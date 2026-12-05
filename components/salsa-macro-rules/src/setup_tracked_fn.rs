@@ -489,6 +489,26 @@ macro_rules! setup_tracked_fn {
 
                         $Configuration::fn_ingredient($db).accumulated_by::<A>($db, key)
                     }
+
+                    /// Reads accumulated values, returning errors from persisted
+                    /// accumulator codecs. Query panics and cancellation retain
+                    /// their normal Salsa behavior.
+                    pub fn try_accumulated<$db_lt, A: ::salsa::Accumulator>(
+                        $db: &$db_lt dyn $Db,
+                        $($input_id: $interned_input_ty,)*
+                    ) -> ::std::result::Result<Vec<&$db_lt A>, ::salsa::AccumulatorReadError> {
+                        use ::salsa::plumbing as $zalsa;
+                        let key = $zalsa::macro_if! {
+                            if $needs_interner {{
+                                let (zalsa, zalsa_local) = $db.zalsas();
+                                $Configuration::intern_ingredient(zalsa).intern_id(zalsa, zalsa_local, ($($input_id),*))
+                            }} else {
+                                $zalsa::AsId::as_id(&($($input_id),*))
+                            }
+                        };
+
+                        $Configuration::fn_ingredient($db).try_accumulated_by::<A>($db, key)
+                    }
                 }
 
                 $zalsa::macro_if! { $is_specifiable =>

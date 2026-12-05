@@ -65,6 +65,7 @@ impl StructMacro {
         let zalsa_struct = self.hygiene.ident("zalsa_struct");
         let CACHE = self.hygiene.ident("CACHE");
         let ingredient = self.hygiene.ident("ingredient");
+        let codec = self.hygiene.ident("Codec");
 
         let persist = self.args.persist.is_some();
         let serialize_fn = self.args.persist.as_ref().map(|p| {
@@ -93,6 +94,7 @@ impl StructMacro {
                     #zalsa_struct,
                     #CACHE,
                     #ingredient,
+                    #codec,
                 ]
             }
         })

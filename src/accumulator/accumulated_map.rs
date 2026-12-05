@@ -4,7 +4,7 @@ use rustc_hash::FxBuildHasher;
 
 use crate::IngredientIndex;
 use crate::accumulator::accumulated::Accumulated;
-use crate::accumulator::{Accumulator, AnyAccumulated};
+use crate::accumulator::{Accumulator, AccumulatorReadError, AnyAccumulated};
 use crate::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Default)]
@@ -32,12 +32,13 @@ impl AccumulatedMap {
         &'slf self,
         index: IngredientIndex,
         output: &mut Vec<&'slf A>,
-    ) {
+    ) -> Result<(), AccumulatorReadError> {
         let Some(a) = self.map.get(&index) else {
-            return;
+            return Ok(());
         };
 
-        a.values::<A>().extend_with_accumulated(output);
+        a.values::<A>()?.extend_with_accumulated(output);
+        Ok(())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -135,13 +136,7 @@ mod persistence {
                     {
                         if result
                             .map
-                            .insert(
-                                index,
-                                Box::new(SavedAccumulated {
-                                    bytes,
-                                    decoded: Default::default(),
-                                }),
-                            )
+                            .insert(index, Box::new(SavedAccumulated::new(bytes)))
                             .is_some()
                         {
                             return Err(de::Error::custom("duplicate accumulator ingredient"));

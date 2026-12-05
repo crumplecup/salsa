@@ -4,7 +4,7 @@ use crate::function::{Configuration, IngredientImpl};
 use crate::hash::FxHashSet;
 use crate::zalsa::ZalsaDatabase;
 use crate::zalsa_local::QueryOriginRef;
-use crate::{DatabaseKeyIndex, Id};
+use crate::{AccumulatorReadError, DatabaseKeyIndex, Id};
 
 impl<C> IngredientImpl<C>
 where
@@ -13,6 +13,20 @@ where
     /// Helper used by `accumulate` functions. Computes the results accumulated by `database_key_index`
     /// and its inputs.
     pub fn accumulated_by<'db, A>(&self, db: &'db C::DbView, key: Id) -> Vec<&'db A>
+    where
+        A: accumulator::Accumulator,
+    {
+        self.try_accumulated_by(db, key)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    /// Fallible accumulator traversal. Query execution and cancellation retain
+    /// their usual semantics; only saved accumulator payload errors are returned.
+    pub fn try_accumulated_by<'db, A>(
+        &self,
+        db: &'db C::DbView,
+        key: Id,
+    ) -> Result<Vec<&'db A>, AccumulatorReadError>
     where
         A: accumulator::Accumulator,
     {
@@ -32,7 +46,7 @@ where
         zalsa_local.report_untracked_read(zalsa.current_revision());
 
         let Some(accumulator) = <accumulator::IngredientImpl<A>>::from_zalsa(zalsa) else {
-            return vec![];
+            return Ok(vec![]);
         };
         let mut output = vec![];
 
@@ -66,7 +80,7 @@ where
             let (accumulated_map, input) =
                 unsafe { ingredient.accumulated(db.into(), k.key_index()) };
             if let Some(accumulated_map) = accumulated_map {
-                accumulated_map.extend_with_accumulated(accumulator.index(), &mut output);
+                accumulated_map.extend_with_accumulated(accumulator.index(), &mut output)?;
             }
             // Skip over the inputs because we know that the entire sub-graph has no accumulated values
             if input.is_empty() {
@@ -103,7 +117,7 @@ where
             visited.reserve(stack.len());
         }
 
-        output
+        Ok(output)
     }
 
     pub(super) fn accumulated_map<'db>(

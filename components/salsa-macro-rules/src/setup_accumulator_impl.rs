@@ -17,6 +17,7 @@ macro_rules! setup_accumulator_impl {
             $zalsa_struct:ident,
             $CACHE:ident,
             $ingredient:ident,
+            $Codec:ident,
         ]
     ) => {
         #[allow(clippy::all)]
@@ -43,33 +44,35 @@ macro_rules! setup_accumulator_impl {
                 unsafe { $CACHE.get_or_create::<$zalsa_struct::JarImpl<$Struct>, 0>(zalsa) }
             }
 
+            $zalsa::macro_if! {
+                if $persist {
+                    pub struct $Codec;
+
+                    impl $zalsa_struct::AccumulatorCodecImpl<$Struct> for $Codec {
+                        fn serialize<S: $zalsa::serde::Serializer>(
+                            value: &$Struct,
+                            serializer: S,
+                        ) -> ::std::result::Result<S::Ok, S::Error> {
+                            $($serialize_fn(value, serializer))?
+                        }
+
+                        fn deserialize<'de, D: $zalsa::serde::Deserializer<'de>>(
+                            deserializer: D,
+                        ) -> ::std::result::Result<$Struct, D::Error> {
+                            $($deserialize_fn(deserializer))?
+                        }
+                    }
+                } else {}
+            }
+
             impl $zalsa::Accumulator for $Struct {
                 const DEBUG_NAME: &'static str = stringify!($Struct);
-                const PERSIST: bool = $persist;
 
-                fn serialize_accumulated<S: $zalsa::serde::Serializer>(
-                    value: &Self,
-                    serializer: S,
-                ) -> ::std::result::Result<S::Ok, S::Error> {
-                    $zalsa::macro_if! {
-                        if $persist {
-                            $($serialize_fn(value, serializer))?
-                        } else {
-                            panic!("attempted to serialize accumulator not marked with `persist` attribute")
-                        }
-                    }
-                }
-
-                fn deserialize_accumulated<'de, D: $zalsa::serde::Deserializer<'de>>(
-                    deserializer: D,
-                ) -> ::std::result::Result<Self, D::Error> {
-                    $zalsa::macro_if! {
-                        if $persist {
-                            $($deserialize_fn(deserializer))?
-                        } else {
-                            panic!("attempted to deserialize accumulator not marked with `persist` attribute")
-                        }
-                    }
+                $zalsa::macro_if! {
+                    if $persist {
+                        const CODEC: ::std::option::Option<$zalsa_struct::AccumulatorCodec<Self>> =
+                            ::std::option::Option::Some($zalsa_struct::AccumulatorCodec::new::<$Codec>());
+                    } else {}
                 }
 
                 fn accumulate<Db>(self, db: &Db)

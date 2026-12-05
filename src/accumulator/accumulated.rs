@@ -1,7 +1,7 @@
 use std::any::Any;
 use std::fmt::Debug;
 
-use crate::accumulator::Accumulator;
+use crate::accumulator::{Accumulator, AccumulatorReadError};
 
 #[derive(Clone, Debug)]
 pub(crate) struct Accumulated<A: Accumulator> {
@@ -51,17 +51,22 @@ where
 
     #[cfg(feature = "persistence")]
     fn is_persistable(&self) -> bool {
-        A::PERSIST
+        A::CODEC.is_some()
     }
 
     #[cfg(feature = "persistence")]
     fn encoded(&self) -> Result<std::borrow::Cow<'_, [u8]>, rmp_serde::encode::Error> {
-        rmp_serde::to_vec(self).map(std::borrow::Cow::Owned)
+        let codec = A::CODEC.ok_or_else(|| {
+            <rmp_serde::encode::Error as serde::ser::Error>::custom(
+                "accumulator has no persistence codec",
+            )
+        })?;
+        codec.encode(&self.values).map(std::borrow::Cow::Owned)
     }
 }
 
 impl dyn AnyAccumulated {
-    pub fn values<A: Accumulator>(&self) -> &Accumulated<A> {
+    pub fn values<A: Accumulator>(&self) -> Result<&Accumulated<A>, AccumulatorReadError> {
         #[cfg(feature = "persistence")]
         if let Some(saved) = self
             .as_dyn_any()
@@ -69,7 +74,7 @@ impl dyn AnyAccumulated {
         {
             return saved.values::<A>();
         }
-        self.as_dyn_any().downcast_ref().unwrap()
+        Ok(self.as_dyn_any().downcast_ref().unwrap())
     }
 
     pub fn accumulate<A: Accumulator>(&mut self, value: A) {
@@ -90,23 +95,44 @@ pub(super) mod persistence {
     // so decoding needs no attached database or erased deserializer registry.
     // The native accumulated read already knows A and supplies its codec.
     pub(crate) struct SavedAccumulated {
-        pub bytes: Box<[u8]>,
-        pub decoded: OnceLock<Box<dyn AnyAccumulated>>,
+        bytes: Box<[u8]>,
+        decoded: OnceLock<Box<dyn AnyAccumulated>>,
+        // Serialize fallible initialization, without caching failures or decoding
+        // the same payload more than once when readers race.
+        decode_lock: parking_lot::Mutex<()>,
     }
 
     impl SavedAccumulated {
-        pub fn values<A: Accumulator>(&self) -> &Accumulated<A> {
-            self.decoded
-                .get_or_init(|| {
-                    let values = rmp_serde::from_slice::<Accumulated<A>>(&self.bytes)
-                        .unwrap_or_else(|error| {
-                            panic!("failed to restore accumulator {}: {error}", A::DEBUG_NAME)
-                        });
-                    Box::new(values)
-                })
-                .as_dyn_any()
-                .downcast_ref()
-                .unwrap()
+        pub fn new(bytes: Box<[u8]>) -> Self {
+            Self {
+                bytes,
+                decoded: OnceLock::new(),
+                decode_lock: parking_lot::Mutex::new(()),
+            }
+        }
+
+        pub fn values<A: Accumulator>(&self) -> Result<&Accumulated<A>, AccumulatorReadError> {
+            let decoded = if let Some(decoded) = self.decoded.get() {
+                decoded
+            } else {
+                let _guard = self.decode_lock.lock();
+                if let Some(decoded) = self.decoded.get() {
+                    decoded
+                } else {
+                    let codec = A::CODEC.ok_or(AccumulatorReadError::MissingCodec {
+                        accumulator: A::DEBUG_NAME,
+                    })?;
+                    let values = codec.decode(&self.bytes).map_err(|source| {
+                        AccumulatorReadError::Decode {
+                            accumulator: A::DEBUG_NAME,
+                            source,
+                        }
+                    })?;
+                    self.decoded
+                        .get_or_init(|| Box::new(Accumulated::<A> { values }))
+                }
+            };
+            Ok(decoded.as_dyn_any().downcast_ref().unwrap())
         }
     }
 
@@ -122,38 +148,6 @@ pub(super) mod persistence {
         }
         fn encoded(&self) -> Result<Cow<'_, [u8]>, rmp_serde::encode::Error> {
             Ok(Cow::Borrowed(&self.bytes))
-        }
-    }
-
-    impl<A: Accumulator> serde::Serialize for Accumulated<A> {
-        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            struct Value<'a, A>(&'a A);
-            impl<A: Accumulator> serde::Serialize for Value<'_, A> {
-                fn serialize<S: serde::Serializer>(
-                    &self,
-                    serializer: S,
-                ) -> Result<S::Ok, S::Error> {
-                    A::serialize_accumulated(self.0, serializer)
-                }
-            }
-            serializer.collect_seq(self.values.iter().map(Value))
-        }
-    }
-
-    impl<'de, A: Accumulator> serde::Deserialize<'de> for Accumulated<A> {
-        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            struct Value<A>(A);
-            impl<'de, A: Accumulator> serde::Deserialize<'de> for Value<A> {
-                fn deserialize<D: serde::Deserializer<'de>>(
-                    deserializer: D,
-                ) -> Result<Self, D::Error> {
-                    A::deserialize_accumulated(deserializer).map(Self)
-                }
-            }
-            let values = <Vec<Value<A>> as serde::Deserialize>::deserialize(deserializer)?;
-            Ok(Self {
-                values: values.into_iter().map(|v| v.0).collect(),
-            })
         }
     }
 }

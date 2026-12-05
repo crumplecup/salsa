@@ -58,6 +58,17 @@ fn push_b_logs(db: &dyn LogDatabase, input: MyInput) {
 }
 
 #[test]
+fn fallible_reads_work_without_persistence_or_serde() {
+    let db = common::LoggerDatabase::default();
+    let input = MyInput::new(&db, 2, 1);
+    let logs = push_logs::try_accumulated::<Log>(&db, input).unwrap();
+    assert_eq!(
+        logs.iter().map(|log| log.0.as_str()).collect::<Vec<_>>(),
+        ["log_a(0 of 2)", "log_a(1 of 2)", "log_b(0 of 1)"]
+    );
+}
+
+#[test]
 fn accumulate_once() {
     let db = common::LoggerDatabase::default();
 

@@ -1,0 +1,7 @@
+error[E0046]: not all trait items implemented, missing: `deserialize`
+ --> tests/compile-fail/incomplete_accumulator_codec.rs:8:1
+  |
+8 | impl AccumulatorCodecImpl<Diagnostic> for IncompleteCodec {
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ missing `deserialize` in implementation
+  |
+  = help: implement the missing item: `fn deserialize<'de, D>(_: D) -> Result<Diagnostic, <D as Deserializer<'de>>::Error> where D: Deserializer { todo!() }`

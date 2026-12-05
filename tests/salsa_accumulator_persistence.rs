@@ -34,15 +34,26 @@ struct Diagnostic(u32);
 #[salsa::accumulator(persist(serialize = encode_opaque, deserialize = decode_opaque))]
 struct Opaque(u32);
 
-thread_local! { static DECODED: Cell<usize> = const { Cell::new(0) }; }
+thread_local! {
+    static DECODED: Cell<usize> = const { Cell::new(0) };
+    static REJECT_DECODE: Cell<Option<u32>> = const { Cell::new(None) };
+    static REJECT_ENCODE: Cell<bool> = const { Cell::new(false) };
+}
 
 fn encode_opaque<S: serde::Serializer>(value: &Opaque, serializer: S) -> Result<S::Ok, S::Error> {
+    if REJECT_ENCODE.get() {
+        return Err(serde::ser::Error::custom("test codec refused to encode"));
+    }
     serde::Serialize::serialize(&value.0, serializer)
 }
 
 fn decode_opaque<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Opaque, D::Error> {
     DECODED.with(|count| count.set(count.get() + 1));
-    serde::Deserialize::deserialize(deserializer).map(Opaque)
+    let value = serde::Deserialize::deserialize(deserializer)?;
+    if REJECT_DECODE.get() == Some(value) {
+        return Err(serde::de::Error::custom("test codec refused to decode"));
+    }
+    Ok(Opaque(value))
 }
 
 #[salsa::accumulator]
@@ -214,6 +225,197 @@ fn custom_payloads_decode_once_on_first_accumulated_read() {
     DECODED.with(|count| assert_eq!(count.get(), 2));
     assert_eq!(save(&mut db), again);
     assert!(db.executed.lock().unwrap().is_empty());
+}
+
+#[test]
+fn fallible_reads_return_codec_errors_without_poisoning_payloads() {
+    let mut db = new_db(3);
+    root(&db);
+    let saved = save(&mut db);
+    let mut db = restore(&saved);
+    DECODED.set(0);
+    REJECT_DECODE.set(Some(1));
+    let result = root::try_accumulated::<Opaque>(&db);
+    REJECT_DECODE.set(None);
+    let error = result
+        .err()
+        .expect("the second contributor's codec rejects its payload");
+    assert!(matches!(
+        &error,
+        salsa::AccumulatorReadError::Decode {
+            accumulator: "Opaque",
+            ..
+        }
+    ));
+    assert!(
+        std::error::Error::source(&error)
+            .unwrap()
+            .is::<rmp_serde::decode::Error>()
+    );
+    assert!(error.to_string().contains("test codec refused to decode"));
+    assert_eq!(DECODED.get(), 2);
+    assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
+    assert_eq!(save(&mut db), saved);
+    assert_eq!(
+        root::try_accumulated::<Opaque>(&db)
+            .unwrap()
+            .iter()
+            .map(|value| value.0)
+            .collect::<Vec<_>>(),
+        [0, 1]
+    );
+    // The successful first contributor was retained; only the failure retries.
+    assert_eq!(DECODED.get(), 3);
+    assert_eq!(root::try_accumulated::<Opaque>(&db).unwrap().len(), 2);
+    assert_eq!(DECODED.get(), 3);
+    assert!(db.executed.lock().unwrap().is_empty());
+}
+
+#[test]
+fn failed_encoding_returns_a_save_error_and_keeps_live_contributions() {
+    let mut db = new_db(3);
+    root(&db);
+    let saved = save(&mut db);
+    REJECT_ENCODE.set(true);
+    let result = serde_json::to_string(&<dyn Database>::as_serialize(&mut db));
+    REJECT_ENCODE.set(false);
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("test codec refused to encode")
+    );
+    assert_eq!(root::try_accumulated::<Opaque>(&db).unwrap().len(), 2);
+    assert_eq!(save(&mut db), saved);
+}
+
+#[test]
+fn malformed_payloads_return_decode_errors_without_reexecuting_queries() {
+    let mut db = new_db(3);
+    root(&db);
+    let mut saved = save(&mut db);
+    // Replace the first leaf's Opaque(0) sequence with an invalid MessagePack
+    // marker, preserving the snapshot's required ordering of fields and ingredients.
+    let offsets: Vec<_> = saved
+        .match_indices("\"accumulated\":{")
+        .filter_map(|(start, _)| {
+            let payloads = &saved[start..];
+            let end = payloads.find('}').unwrap();
+            payloads[..end].find("[145,0]").map(|offset| start + offset)
+        })
+        .collect();
+    assert_eq!(offsets.len(), 1);
+    saved.replace_range(offsets[0]..offsets[0] + "[145,0]".len(), "[193]");
+    let db = restore(&saved);
+    for _ in 0..2 {
+        assert!(matches!(
+            root::try_accumulated::<Opaque>(&db),
+            Err(salsa::AccumulatorReadError::Decode {
+                accumulator: "Opaque",
+                ..
+            })
+        ));
+    }
+    assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
+    assert!(db.executed.lock().unwrap().is_empty());
+}
+
+#[test]
+fn concurrent_restored_reads_share_one_decoded_payload_per_contributor() {
+    let mut db = new_db(3);
+    root(&db);
+    let saved = save(&mut db);
+    let mut db = restore(&saved);
+    let readers = 8;
+    let barrier = Arc::new(std::sync::Barrier::new(readers));
+    let results = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..readers)
+            .map(|_| {
+                let db = db.clone();
+                let barrier = barrier.clone();
+                scope.spawn(move || {
+                    DECODED.with(|count| count.set(0));
+                    barrier.wait();
+                    let values = root::try_accumulated::<Opaque>(&db).unwrap();
+                    assert_eq!(values.iter().map(|v| v.0).collect::<Vec<_>>(), [0, 1]);
+                    let addresses: Vec<_> = values
+                        .iter()
+                        .map(|v| *v as *const Opaque as usize)
+                        .collect();
+                    (addresses, DECODED.with(Cell::get))
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert!(
+        results
+            .iter()
+            .all(|(addresses, _)| *addresses == results[0].0)
+    );
+    assert_eq!(results.iter().map(|(_, decoded)| decoded).sum::<usize>(), 2);
+    assert!(db.executed.lock().unwrap().is_empty());
+    assert_eq!(save(&mut db), saved);
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn interruptible(db: &dyn TestDb) -> u32 {
+    db.record("interruptible");
+    let bits = State::get(db).bits(db);
+    leaf(db, Key::new(db, 0));
+    Diagnostic(bits).accumulate(db);
+    Opaque(bits).accumulate(db);
+    match bits {
+        u32::MAX => panic!("interrupted after accumulating"),
+        value if value == u32::MAX - 1 => {
+            std::panic::resume_unwind(Box::new(salsa::Cancelled::Local));
+        }
+        _ => 0,
+    }
+}
+
+#[test]
+fn failed_executions_do_not_publish_partial_contributions_or_poison_restored_memos() {
+    for previous in [false, true] {
+        for failure in [u32::MAX, u32::MAX - 1] {
+            let mut db = new_db(failure);
+            if previous {
+                State::get(&db).set_bits(&mut db).to(0);
+                assert_eq!(interruptible::accumulated::<Diagnostic>(&db).len(), 1);
+                db = restore(&save(&mut db));
+                State::get(&db).set_bits(&mut db).to(failure);
+            }
+            let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                interruptible::accumulated::<Diagnostic>(&db);
+            }));
+            assert!(failed.is_err());
+
+            // Saving must not publish the failed execution's partial map. Do
+            // not verify here: verification would retry the failing query.
+            let text = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
+            let mut db = restore(&text);
+            State::get(&db).set_bits(&mut db).to(1);
+            assert_eq!(
+                interruptible::accumulated::<Diagnostic>(&db)
+                    .iter()
+                    .map(|d| d.0)
+                    .collect::<Vec<_>>(),
+                [1, 0, 10]
+            );
+            let db = restore(&save(&mut db));
+            assert_eq!(
+                interruptible::accumulated::<Opaque>(&db)
+                    .iter()
+                    .map(|d| d.0)
+                    .collect::<Vec<_>>(),
+                [1, 0]
+            );
+            assert!(db.executed.lock().unwrap().is_empty());
+        }
+    }
 }
 
 #[test]

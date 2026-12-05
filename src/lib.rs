@@ -345,7 +345,7 @@ pub(crate) fn eviction_label(ingredient: &str) -> String {
 }
 
 #[cfg(feature = "accumulator")]
-pub use self::accumulator::Accumulator;
+pub use self::accumulator::{Accumulator, AccumulatorReadError};
 pub use self::active_query::{Backtrace, current_query_inputs, current_query_inputs_in_order};
 pub use self::cancelled::Cancelled;
 
@@ -458,6 +458,8 @@ pub mod plumbing {
 
     #[cfg(feature = "accumulator")]
     pub mod accumulator {
+        #[cfg(feature = "persistence")]
+        pub use crate::accumulator::{AccumulatorCodec, AccumulatorCodecImpl};
         pub use crate::accumulator::{IngredientImpl, JarImpl};
     }
 
