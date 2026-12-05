@@ -314,9 +314,15 @@ impl Zalsa {
         self.spill_storage
     }
 
-    #[cfg(feature = "accumulator")]
     pub(crate) fn has_accumulators(&self) -> bool {
-        self.has_accumulators
+        #[cfg(feature = "accumulator")]
+        {
+            self.has_accumulators
+        }
+        #[cfg(not(feature = "accumulator"))]
+        {
+            false
+        }
     }
 
     pub(crate) fn runtime(&self) -> &Runtime {

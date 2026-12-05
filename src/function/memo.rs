@@ -722,34 +722,6 @@ pub(crate) mod persistence {
             None
         }
 
-        /// Variant matching compares values, then replaces the original query
-        /// links with those comparisons, discarding the memo's extra data. That
-        /// loses its own contributions and cannot validate side outputs of child
-        /// queries, whose values can backdate independently of diagnostics.
-        pub(crate) fn accumulator_variant_replay_reason(
-            &self,
-            zalsa: &crate::zalsa::Zalsa,
-        ) -> Option<AccumulatorReplay> {
-            #[cfg(feature = "accumulator")]
-            if self.header.revisions.accumulated().is_some() {
-                return Some(AccumulatorReplay::Payloads);
-            }
-            let replay = self.accumulator_replay_reason(zalsa);
-            #[cfg(feature = "accumulator")]
-            if zalsa.has_accumulators()
-                && replay.is_none()
-                && self.header.origin().inputs().any(|key| {
-                    zalsa
-                        .lookup_ingredient(key.ingredient_index())
-                        .as_function()
-                        .is_some()
-                })
-            {
-                return Some(AccumulatorReplay::ContributorGraph);
-            }
-            replay
-        }
-
         pub(crate) fn with_origin(
             &self,
             serialized_origin: PersistentQueryOrigin,

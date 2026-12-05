@@ -9,12 +9,19 @@
 
 use salsa::{Accumulator, Database, Setter, Storage};
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 #[salsa::input(persist, singleton)]
 struct State {
     #[returns(copy)]
     bits: u32,
+}
+
+// Separate inputs ensure variant fingerprints for order do not also compare
+// diagnostic-producing state that the parent only reads through its children.
+#[salsa::input(persist, singleton)]
+struct Order {
     #[returns(copy)]
     reversed: bool,
 }
@@ -90,7 +97,7 @@ fn branch(db: &dyn TestDb) -> u32 {
 fn root(db: &dyn TestDb) -> u32 {
     db.record("root");
     Diagnostic(99).accumulate(db);
-    if State::get(db).reversed(db) {
+    if Order::get(db).reversed(db) {
         leaf(db, Key::new(db, 1)) + branch(db)
     } else {
         branch(db) + leaf(db, Key::new(db, 1))
@@ -134,7 +141,8 @@ fn mixed_own(db: &dyn TestDb) -> u32 {
 
 fn new_db(bits: u32) -> Db {
     let db = Db::default();
-    State::new(&db, bits, false);
+    State::new(&db, bits);
+    Order::new(&db, false);
     db
 }
 
@@ -179,7 +187,7 @@ fn restore_reuses_contributions_in_execution_order_with_dag_deduplication() {
     let mut db = restore(&save(&mut db));
     assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
     assert!(db.executed.lock().unwrap().is_empty());
-    State::get(&db).set_reversed(&mut db).to(true);
+    Order::get(&db).set_reversed(&mut db).to(true);
     assert_eq!(diagnostics(&db), [99, 1, 11, 0, 10]);
     assert_eq!(*db.executed.lock().unwrap(), ["root"]);
 }
@@ -341,13 +349,243 @@ fn variants_cannot_drop_their_own_persistable_contributions() {
     // A value-only variant would return zero here but lose the contributions
     // when rebuilding its dependency data, despite their persistence codecs.
     State::get(&db).set_bits(&mut db).to(1);
+    db.executed.lock().unwrap().clear();
     assert_eq!(
         leaf::accumulated::<Diagnostic>(&db, Key::new(&db, 0)).len(),
         2
     );
+    assert!(db.executed.lock().unwrap().is_empty(), "reuse the variant");
     let mut db = restore(&save(&mut db));
     State::get(&db).set_bits(&mut db).to(0);
     assert!(leaf::accumulated::<Diagnostic>(&db, Key::new(&db, 0)).is_empty());
+}
+
+#[test]
+fn restored_variants_keep_custom_payloads_lazy() {
+    let mut db = new_db(0);
+    leaf(&db, Key::new(&db, 0));
+    <dyn Database>::record_memo_layer(&mut db);
+    State::get(&db).set_bits(&mut db).to(1);
+    leaf(&db, Key::new(&db, 0));
+    <dyn Database>::keep_variants(&db);
+    State::get(&db).set_bits(&mut db).to(0);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+
+    let mut db = restore(&save(&mut db));
+    let mut db = restore(&save(&mut db));
+    DECODED.with(|count| count.set(0));
+    State::get(&db).set_bits(&mut db).to(1);
+    leaf(&db, Key::new(&db, 0));
+    assert_eq!(
+        leaf::accumulated::<Diagnostic>(&db, Key::new(&db, 0)).len(),
+        2
+    );
+    DECODED.with(|count| assert_eq!(count.get(), 0));
+    for _ in 0..2 {
+        let values = leaf::accumulated::<Opaque>(&db, Key::new(&db, 0));
+        assert_eq!(values.len(), 1);
+        assert_eq!(values[0].0, 0);
+    }
+    DECODED.with(|count| assert_eq!(count.get(), 1));
+    assert!(db.executed.lock().unwrap().is_empty(), "reuse the variant");
+}
+
+#[test]
+fn variants_preserve_the_contributor_graph_and_refresh_empty_summaries() {
+    for restart in [false, true] {
+        let mut db = new_db(0);
+        assert_eq!(diagnostics(&db), [99]);
+        <dyn Database>::record_memo_layer(&mut db);
+        Order::get(&db).set_reversed(&mut db).to(true);
+        assert_eq!(diagnostics(&db), [99]);
+        <dyn Database>::keep_variants(&db);
+        Order::get(&db).set_reversed(&mut db).to(false);
+        let _layer = <dyn Database>::end_memo_layer(&mut db);
+        if restart {
+            db = restore(&save(&mut db));
+        }
+
+        // Every child still returns zero, but its previously empty side outputs
+        // change. A parent's matching variant must keep the original ordered
+        // graph, refresh children, and recompute its accumulator summary.
+        State::get(&db).set_bits(&mut db).to(3);
+        Order::get(&db).set_reversed(&mut db).to(true);
+        db.executed.lock().unwrap().clear();
+        assert_eq!(diagnostics(&db), [99, 1, 11, 0, 10]);
+        assert_eq!(*db.executed.lock().unwrap(), ["leaf", "leaf"]);
+
+        let mut db = restore(&save(&mut db));
+        assert_eq!(diagnostics(&db), [99, 1, 11, 0, 10]);
+        assert!(db.executed.lock().unwrap().is_empty());
+        State::get(&db).set_bits(&mut db).to(0);
+        assert_eq!(diagnostics(&db), [99]);
+        assert_eq!(*db.executed.lock().unwrap(), ["leaf", "leaf"]);
+    }
+}
+
+#[derive(Default)]
+struct Store(Mutex<HashMap<salsa::SpillKey, Vec<u8>>>);
+
+impl salsa::SpillStore for Store {
+    fn put(&self, key: salsa::SpillKey, bytes: &[u8]) {
+        self.0.lock().unwrap().insert(key, bytes.to_vec());
+    }
+
+    fn get(&self, key: salsa::SpillKey) -> Option<Vec<u8>> {
+        self.0.lock().unwrap().get(&key).cloned()
+    }
+}
+
+// The store is process-wide; only these lifecycle tests install one.
+static STORE_FIXTURE: Mutex<()> = Mutex::new(());
+
+struct ResetStore;
+impl Drop for ResetStore {
+    fn drop(&mut self) {
+        salsa::set_spill_store(None);
+    }
+}
+
+#[test]
+fn spilled_values_keep_diagnostics_through_restore_and_backdating() {
+    let _guard = STORE_FIXTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _reset = ResetStore;
+    salsa::set_spill_store(Some(Arc::new(Store::default())));
+    let mut db = new_db(3);
+    assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
+    db.executed.lock().unwrap().clear();
+    assert_eq!(db.spill_persisted().written, 4);
+    assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
+    assert!(db.executed.lock().unwrap().is_empty());
+
+    let mut db = restore(&save(&mut db));
+    assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
+    assert!(db.executed.lock().unwrap().is_empty());
+    db.spill_persisted();
+    State::get(&db).set_bits(&mut db).to(0);
+    assert_eq!(diagnostics(&db), [99]);
+    assert_eq!(*db.executed.lock().unwrap(), ["leaf", "leaf"]);
+    let db = restore(&save(&mut db));
+    assert_eq!(diagnostics(&db), [99]);
+    assert!(db.executed.lock().unwrap().is_empty());
+}
+
+#[test]
+fn evicting_return_values_replaces_contributions_without_duplicates() {
+    let mut db = new_db(3);
+    assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
+    db.executed.lock().unwrap().clear();
+    db.values_in_memory(true, true, &["leaf"], &mut |_, _| {});
+    assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
+    assert_eq!(*db.executed.lock().unwrap(), ["leaf", "leaf"]);
+
+    State::get(&db).set_bits(&mut db).to(0);
+    db.values_in_memory(true, true, &[], &mut |_, _| {});
+    assert_eq!(diagnostics(&db), [99]);
+    let db = restore(&save(&mut db));
+    assert_eq!(diagnostics(&db), [99]);
+    assert!(db.executed.lock().unwrap().is_empty());
+}
+
+fn leaf_owner(db: &dyn TestDb, _key: salsa::Id) -> salsa::QueryOwnership {
+    use salsa::plumbing::AsId;
+    salsa::QueryOwnership::owned([State::get(db).as_id()])
+}
+
+#[test]
+fn retiring_owned_values_preserves_native_contributions_and_reentry() {
+    use salsa::plumbing::AsId;
+
+    let _guard = STORE_FIXTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _reset = ResetStore;
+    // Persistent values are retained without a store, or spilled with one.
+    for spill in [false, true] {
+        salsa::set_spill_store(
+            spill.then(|| Arc::new(Store::default()) as Arc<dyn salsa::SpillStore>),
+        );
+        let mut db = new_db(3);
+        salsa::register_query_ownership::<leaf, dyn TestDb>(&mut db, leaf_owner);
+        let owners = [State::get(&db).as_id()];
+        salsa::activate_owner_roots(&mut db, &owners);
+        assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
+        db.executed.lock().unwrap().clear();
+        let report = salsa::retire_owned_values(&mut db, &owners);
+        assert_eq!(report.released, if spill { 2 } else { 0 });
+        assert_eq!(report.retained, if spill { 0 } else { 2 });
+        salsa::activate_owner_roots(&mut db, &owners);
+        assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
+        assert!(db.executed.lock().unwrap().is_empty());
+        // Accumulated reads only need child metadata. Fetch the return values
+        // themselves before expecting their RAM ownership links to reattach.
+        leaf(&db, Key::new(&db, 0));
+        leaf(&db, Key::new(&db, 1));
+        assert_eq!(salsa::owner_index_stats(&mut db).memberships, 2);
+        State::get(&db).set_bits(&mut db).to(0);
+        assert_eq!(diagnostics(&db), [99]);
+        let db = restore(&save(&mut db));
+        assert_eq!(diagnostics(&db), [99]);
+        assert!(db.executed.lock().unwrap().is_empty());
+    }
+}
+
+#[salsa::tracked(persist, returns(copy), cycle_fn = recover_cycle, cycle_initial = initial_cycle)]
+fn cyclic(db: &dyn TestDb, key: Key<'_>) -> u32 {
+    Diagnostic(42).accumulate(db);
+    if State::get(db).bits(db) == 0 {
+        0
+    } else {
+        cyclic(db, Key::new(db, 1 - key.n(db)))
+    }
+}
+
+fn initial_cycle(_db: &dyn TestDb, _id: salsa::Id, _last: Option<&u32>, _key: Key<'_>) -> u32 {
+    0
+}
+
+fn recover_cycle(
+    _db: &dyn TestDb,
+    _cycle: &salsa::Cycle,
+    _last: &u32,
+    value: u32,
+    _key: Key<'_>,
+) -> u32 {
+    value
+}
+
+#[test]
+fn restore_preserves_upstreams_rejection_of_accumulators_in_fixpoint_cycles() {
+    for restart in [false, true] {
+        let mut db = new_db(0);
+        assert_eq!(
+            cyclic::accumulated::<Diagnostic>(&db, Key::new(&db, 0)).len(),
+            1
+        );
+        if restart {
+            db = restore(&save(&mut db));
+            assert_eq!(
+                cyclic::accumulated::<Diagnostic>(&db, Key::new(&db, 0)).len(),
+                1
+            );
+        }
+        State::get(&db).set_bits(&mut db).to(1);
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            cyclic::accumulated::<Diagnostic>(&db, Key::new(&db, 0));
+        }))
+        .expect_err("persistence must not bypass native cycle restrictions");
+        let message = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(
+            message.contains("doesn't support accumulated values"),
+            "{message}"
+        );
+    }
 }
 
 #[test]

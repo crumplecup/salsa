@@ -1313,7 +1313,7 @@ where
             if !memo.header.is_verified_at(zalsa.current_revision()) {
                 continue;
             }
-            if let Some(reason) = memo.accumulator_variant_replay_reason(zalsa) {
+            if let Some(reason) = memo.accumulator_replay_reason(zalsa) {
                 not += 1;
                 ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, reason = reason.reason(), "a result requires native accumulator replay and is not kept");
                 continue;
@@ -2378,18 +2378,23 @@ mod persistence {
                             )
                         })
                         .collect();
-                    // A struct the value holds is compared and not depended on.
-                    let edges: Box<[QueryEdge]> = read
-                        .iter()
-                        .filter(|(key, _)| {
-                            !zalsa
-                                .lookup_ingredient(key.ingredient_index())
-                                .is_tracked_struct()
-                        })
-                        .map(|&(key, _)| QueryEdge::input(key))
-                        .collect();
                     // SAFETY: The entry owns the allocation, which is alive while the map is locked.
                     let memo = unsafe { memo.0.as_ref() };
+                    // Accumulated reads need the original contributor links in
+                    // execution order, independently of the value comparisons.
+                    // Other variants can still flatten unsaved queries.
+                    let edges: Box<[QueryEdge]> = if zalsa.has_accumulators() {
+                        memo.header.origin().edges().iter().collect()
+                    } else {
+                        read.iter()
+                            .filter(|(key, _)| {
+                                !zalsa
+                                    .lookup_ingredient(key.ingredient_index())
+                                    .is_tracked_struct()
+                            })
+                            .map(|&(key, _)| QueryEdge::input(key))
+                            .collect()
+                    };
                     let memo = memo.with_origin(
                         PersistentQueryOrigin::shared_derived(Vec::new(), edges),
                         zalsa.current_revision(),
@@ -2675,6 +2680,17 @@ mod persistence {
                 }
 
                 fn visit_byte_buf<E: de::Error>(self, bytes: Vec<u8>) -> Result<FromBytes, E> {
+                    Ok(FromBytes(bytes))
+                }
+
+                fn visit_seq<M: de::SeqAccess<'de>>(
+                    self,
+                    mut seq: M,
+                ) -> Result<Self::Value, M::Error> {
+                    let mut bytes = Vec::new();
+                    while let Some(byte) = seq.next_element()? {
+                        bytes.push(byte);
+                    }
                     Ok(FromBytes(bytes))
                 }
             }

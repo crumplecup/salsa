@@ -83,23 +83,56 @@ where
         };
         self.decode_kept(&mut kept);
         let raw = crate::database::RawDatabase::from(db);
+        #[cfg(feature = "accumulator")]
+        let mut accumulated_inputs =
+            crate::accumulator::accumulated_map::InputAccumulatedValues::Empty;
         let found = kept.iter().position(|result| {
             result.held.as_ref().is_some_and(|(read, memo)| {
                 // SAFETY: The kept entry owns this memo while it is examined.
                 let memo = unsafe { memo.0.as_ref() };
                 if memo.header.revisions.out_of_date(std::sync::atomic::Ordering::Acquire)
-                    || memo.accumulator_variant_replay_reason(zalsa).is_some()
+                    || memo.accumulator_replay_reason(zalsa).is_some()
                 {
                     ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, "a kept result requires reexecution to reconstruct side outputs");
                     return false;
                 }
-                read.iter().all(|(key, held)| {
+                if !read.iter().all(|(key, held)| {
                     zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(
                         zalsa,
                         raw,
                         key.key_index(),
                     ) == Some(*held)
-                })
+                }) {
+                    return false;
+                }
+                // Fingerprinting refreshes the values of child queries. Their
+                // side outputs may have changed even when those values match.
+                // Rebuild the summary from current children before publishing
+                // the retained contributor graph as verified.
+                #[cfg(feature = "accumulator")]
+                if zalsa.has_accumulators() {
+                    use crate::accumulator::accumulated_map::InputAccumulatedValues;
+                    let mut inputs = InputAccumulatedValues::Empty;
+                    for key in memo.header.origin().inputs() {
+                        let Some(function) = zalsa.lookup_ingredient(key.ingredient_index()).as_function() else {
+                            continue;
+                        };
+                        let Some(child) = function.memo(zalsa, key.key_index()) else {
+                            return false;
+                        };
+                        let header = child.header();
+                        if !header.is_verified_at(zalsa.current_revision()) {
+                            return false;
+                        }
+                        inputs |= if header.revisions.accumulated().is_some() {
+                            InputAccumulatedValues::Any
+                        } else {
+                            header.revisions.accumulated_inputs.load()
+                        };
+                    }
+                    accumulated_inputs = inputs;
+                }
+                true
             })
         });
         // Work that was done and is about to be done again: said with the first thing each kept result read that is not what it was.
@@ -138,27 +171,59 @@ where
         }
         let taken = taken?;
         let (read, boxed) = taken.held?;
-        if let Some(saved) = taken.saved {
-            self.given_back
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(id, (read.clone(), saved));
-        }
+        let saved = taken.saved;
+        #[cfg(feature = "accumulator")]
+        let mut saved = saved;
         self.touched.touch();
         let boxed = std::mem::ManuallyDrop::new(boxed);
         // SAFETY: The allocation is the entry's, which is not dropped.
         let mut memo = unsafe { *Box::from_raw(boxed.0.as_ptr()) };
-        // The memo reads what was compared, not what it read when it was computed: queries it read that are not saved have no memo here.
-        let reads: Vec<_> = read
-            .iter()
-            .filter(|(key, _)| {
-                !zalsa
-                    .lookup_ingredient(key.ingredient_index())
-                    .is_tracked_struct()
-            })
-            .map(|&(key, _)| key)
-            .collect();
-        memo.header.revisions.set_reads(reads.into_iter());
+        if zalsa.has_accumulators() {
+            #[cfg(feature = "accumulator")]
+            {
+                if memo.header.revisions.accumulated_inputs.load() != accumulated_inputs {
+                    // Cached bytes describe the previous summary. If kept
+                    // again, this memo must encode its refreshed summary.
+                    saved = None;
+                }
+                memo.header
+                    .revisions
+                    .accumulated_inputs
+                    .store(accumulated_inputs);
+            }
+            // A kept memo's previous publication was superseded. Its canonical
+            // ownership declaration still applies, but needs fresh reverse links.
+            let ownership = memo
+                .header
+                .revisions
+                .ownership()
+                .map(|owner| owner.copy_declaration());
+            memo.header.revisions.set_ownership(ownership);
+        } else {
+            // Without accumulator graphs, depend on the compared keys: unsaved
+            // queries in the original graph may no longer have memos.
+            let reads: Vec<_> = read
+                .iter()
+                .filter(|(key, _)| {
+                    !zalsa
+                        .lookup_ingredient(key.ingredient_index())
+                        .is_tracked_struct()
+                })
+                .map(|&(key, _)| key)
+                .collect();
+            memo.header.revisions.set_reads(reads.into_iter());
+        }
+        {
+            let mut given_back = self
+                .given_back
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(saved) = saved {
+                given_back.insert(id, (read, saved));
+            } else {
+                given_back.remove(&id);
+            }
+        }
         let current = zalsa.current_revision();
         memo.header.revisions.changed_at = current;
         memo.header.verified_at.store(current);
