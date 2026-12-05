@@ -1248,39 +1248,82 @@ impl Zalsa {
     }
 
     /// **NOT SEMVER STABLE**
-    ///
-    /// Spill the values of every persisted memo to the store set with
-    /// [`crate::set_spill_store`] (nothing if none is set).
+    /// Spill persisted payloads, skipping encoding failures for compatibility.
+    /// Storage errors panic with a [`crate::SpillWriteError`] payload.
     #[doc(hidden)]
+    #[track_caller]
     pub fn spill_persisted(&mut self) -> crate::spill::SpillReport {
-        self.spill_persisted_matching(None)
+        self.spill_persisted_matching(None, true)
+            .unwrap_or_else(|error| std::panic::panic_any(error))
     }
 
-    /// Like [`Self::spill_persisted`], restricted to memos keyed directly by these inputs.
-    /// An empty list selects nothing. This does not follow dependency edges or composite keys.
+    /// Like [`Self::spill_persisted`], restricted to directly keyed memos.
     #[doc(hidden)]
+    #[track_caller]
     pub fn spill_persisted_for_inputs(&mut self, inputs: &[Id]) -> crate::spill::SpillReport {
         if inputs.is_empty() {
             return crate::spill::SpillReport::default();
         }
         let inputs = inputs.iter().copied().collect();
-        self.spill_persisted_matching(Some(&inputs))
+        self.spill_persisted_matching(Some(&inputs), true)
+            .unwrap_or_else(|error| std::panic::panic_any(error))
     }
 
+    /// Fallible spill boundary; failed batches retain all selected payloads.
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn try_spill_persisted(&mut self) -> Result<crate::SpillReport, crate::SpillWriteError> {
+        self.spill_persisted_matching(None, false)
+    }
+
+    /// Fallible spill restricted to directly keyed memos.
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn try_spill_persisted_for_inputs(
+        &mut self,
+        inputs: &[Id],
+    ) -> Result<crate::SpillReport, crate::SpillWriteError> {
+        if inputs.is_empty() {
+            return Ok(crate::SpillReport::default());
+        }
+        let inputs = inputs.iter().copied().collect();
+        self.spill_persisted_matching(Some(&inputs), false)
+    }
+
+    #[track_caller]
     fn spill_persisted_matching(
         &mut self,
         inputs: Option<&FxHashSet<Id>>,
-    ) -> crate::spill::SpillReport {
-        let Some(store) = crate::spill::spill_store() else {
-            return crate::spill::SpillReport::default();
-        };
-        let counters = crate::spill::SpillCounters::default();
-        for ingredient in self.ingredients() {
-            // SAFETY: `&mut self` is exclusive access to the storage, and the ingredient is its own.
-            unsafe { ingredient.spill_persisted(self, &*store, &counters, inputs) };
-        }
-        store.flush();
-        counters.report()
+        ignore_encode_errors: bool,
+    ) -> Result<crate::spill::SpillReport, crate::SpillWriteError> {
+        // Capture before the closure: caller tracking does not cross closure calls.
+        let location = std::panic::Location::caller();
+        (|| {
+            let Some(store) = crate::spill::spill_store() else {
+                return Ok(crate::spill::SpillReport::default());
+            };
+            let mut batch = crate::spill::SpillBatch::new(&*store, ignore_encode_errors);
+            for ingredient in self.ingredients() {
+                // SAFETY: Exclusive access is held through preparation, flushing and commit.
+                unsafe { ingredient.spill_persisted(self, &mut batch, inputs) }?;
+            }
+            let mut flushed = batch.flush()?;
+            let keys: Vec<_> = flushed.keys().collect();
+            let counters = crate::spill::SpillCounters::default();
+            for key in keys {
+                // SAFETY: These exact memos have not changed since preparation.
+                unsafe {
+                    self.lookup_ingredient(key.ingredient_index()).commit_spill(
+                        self,
+                        key.key_index(),
+                        &mut flushed,
+                        &counters,
+                    );
+                }
+            }
+            Ok(counters.report())
+        })()
+        .map_err(|error: crate::SpillWriteError| error.at(location))
     }
 
     /// **NOT SEMVER STABLE**

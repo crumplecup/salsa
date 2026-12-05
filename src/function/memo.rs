@@ -542,45 +542,75 @@ impl<C: Configuration> Memo<C> {
         self.header.tracing_debug(self.holds_value())
     }
 
-    /// Write the value to the store and drop it from memory, or, if it was read back, drop that
-    /// copy (the store has it). Needs exclusive access to the memo. Nothing is done to a memo whose
-    /// value cannot be computed again, or is provisional, or whose query is not persisted.
+    /// Stage a spill without releasing any payload or owner membership.
     #[cfg(feature = "persistence")]
-    pub(super) fn spill(
-        &mut self,
-        key: crate::spill::SpillKey,
-        store: &dyn crate::spill::SpillStore,
-        counters: &crate::spill::SpillCounters,
-    ) {
-        use std::sync::atomic::Ordering::Relaxed;
+    pub(super) fn prepare_spill(
+        &self,
+        key: crate::DatabaseKeyIndex,
+        storage: u32,
+        batch: &mut crate::spill::SpillBatch<'_>,
+    ) -> Result<bool, crate::SpillWriteError> {
         if !C::PERSIST || !self.header.can_evict_value() || self.header.may_be_provisional() {
-            return;
+            return Ok(false);
         }
         if let Some(value) = self.value.as_ref() {
             let mut bytes = Vec::new();
-            let written = C::serialize(&value, &mut rmp_serde::Serializer::new(&mut bytes));
-            if written.is_err() {
-                // A value that cannot be encoded stays where it is.
-                return;
+            if let Err(source) = C::serialize(value, &mut rmp_serde::Serializer::new(&mut bytes)) {
+                if batch.ignore_encode_errors {
+                    return Ok(false);
+                }
+                return Err(crate::SpillWriteError::new(
+                    crate::SpillWriteErrorKind::Encode {
+                        query: C::DEBUG_NAME,
+                        key: crate::SpillKey::new(storage, key),
+                    },
+                    Box::new(source),
+                ));
             }
-            store.put(key, &bytes);
-            counters.wrote(C::DEBUG_NAME, bytes.len() as u64);
+            batch.write(C::DEBUG_NAME, storage, key, &bytes)?;
+        } else if let Some(spilled) = self.spilled.as_ref() {
+            match &spilled.at {
+                SpilledAt::Held(bytes) => batch.write(C::DEBUG_NAME, storage, key, bytes)?,
+                SpilledAt::Stored(_) if spilled.restored.get().is_some() => batch.decoded(key),
+                SpilledAt::Stored(_) => return Ok(false),
+            }
+        } else {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// Release only a payload whose batch has successfully flushed.
+    #[cfg(feature = "persistence")]
+    pub(super) fn commit_spill(
+        &mut self,
+        key: crate::DatabaseKeyIndex,
+        storage: u32,
+        flushed: &mut crate::spill::FlushedSpills,
+        counters: &crate::spill::SpillCounters,
+    ) {
+        use crate::spill::PreparedSpill;
+        let Some(prepared) = flushed.take(key) else {
+            return;
+        };
+        if self.value.is_some() {
             self.value = None;
             self.spilled = Some(Box::new(Spilled {
                 from_state: false,
                 saved_as_current: false,
-                at: SpilledAt::Stored(key),
+                at: SpilledAt::Stored(crate::SpillKey::new(storage, key)),
                 restored: std::sync::OnceLock::new(),
             }));
         } else if let Some(spilled) = self.spilled.as_mut() {
-            if let SpilledAt::Held(bytes) = &spilled.at {
-                // The bytes a saved state had are given to the store, and the memo keeps its key.
-                store.put(key, bytes);
-                counters.wrote(C::DEBUG_NAME, bytes.len() as u64);
-                spilled.at = SpilledAt::Stored(key);
-                spilled.restored.take();
-            } else if spilled.restored.take().is_some() {
-                counters.dropped_again.fetch_add(1, Relaxed);
+            if matches!(prepared, PreparedSpill::Written { .. }) {
+                spilled.at = SpilledAt::Stored(crate::SpillKey::new(storage, key));
+            }
+            spilled.restored.take();
+        }
+        match prepared {
+            PreparedSpill::Written { bytes } => counters.wrote(C::DEBUG_NAME, bytes),
+            PreparedSpill::Decoded => {
+                counters.dropped_again.fetch_add(1, Ordering::Relaxed);
             }
         }
         self.detach_if_no_ram_payload();

@@ -319,7 +319,8 @@ pub use salsa_macros::{SalsaValue, Supertype, accumulator, db, input, interned, 
 pub use self::database::{IngredientInfo, PageInfo};
 
 pub use self::spill::{
-    SpillError, SpillErrorKind, SpillKey, SpillReport, SpillStore, SpilledQuery, set_spill_store,
+    SpillError, SpillErrorKind, SpillKey, SpillReport, SpillStore, SpillWriteError,
+    SpillWriteErrorKind, SpilledQuery, set_spill_store,
 };
 
 /// Keep at most `cap` values of each query that evicts the least recently used (0 to keep what
@@ -370,9 +371,9 @@ pub use self::input::setter::Setter;
 pub use self::key::DatabaseKeyIndex;
 pub use self::keyed::describer_executions;
 pub use self::ownership::{
-    OwnerIndexLayout, OwnerIndexStats, OwnerRetirementReport, QueryOwnership, activate_owner_roots,
-    is_owner_root, owner_index_layout, owner_index_stats, register_query_ownership,
-    retire_owned_values,
+    OwnerIndexLayout, OwnerIndexStats, OwnerRetirementError, OwnerRetirementReport, QueryOwnership,
+    activate_owner_roots, is_owner_root, owner_index_layout, owner_index_stats,
+    register_query_ownership, retire_owned_values, try_retire_owned_values,
 };
 #[cfg(feature = "persistence")]
 pub use self::restore::{DependencyRestoreError, RestoreError, RestoreErrorKind};

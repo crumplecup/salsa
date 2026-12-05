@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 mod error;
-pub use error::{SpillError, SpillErrorKind};
+pub use error::{SpillError, SpillErrorKind, SpillWriteError, SpillWriteErrorKind};
 
 /// Where a memo's value is kept in a store: the database it is of, the query, and the key it was
 /// asked with.
@@ -26,10 +26,35 @@ pub struct SpillKey {
     pub id: u64,
 }
 
+impl SpillKey {
+    #[cfg(feature = "persistence")]
+    pub(crate) fn new(storage: u32, key: crate::DatabaseKeyIndex) -> Self {
+        Self {
+            storage,
+            ingredient: key.ingredient_index().as_u32(),
+            id: key.key_index().as_bits(),
+        }
+    }
+}
+
 /// A place values are spilled to, which must give back what was put in it.
 pub trait SpillStore: Send + Sync {
     /// Keep `bytes` under `key`, replacing what was there.
     fn put(&self, key: SpillKey, bytes: &[u8]);
+
+    /// Stage a value, retaining the original error if storage fails.
+    /// Salsa calls this hook rather than `put`. Fallible stores should override it.
+    /// A successful call accepts the bytes for the next [`Self::try_flush`].
+    /// That flush can fail and discard staged writes. Failed writes and flushes
+    /// must preserve previously flushed values.
+    fn try_put(
+        &self,
+        key: SpillKey,
+        bytes: &[u8],
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.put(key, bytes);
+        Ok(())
+    }
 
     /// What was put under `key`.
     fn get(&self, key: SpillKey) -> Option<Vec<u8>>;
@@ -49,6 +74,107 @@ pub trait SpillStore: Send + Sync {
     /// Called when a spill is over, so that a store that keeps what it was given in memory to write
     /// it together can write the rest.
     fn flush(&self) {}
+
+    /// Finish a batch, making its bytes available through [`Self::try_get`].
+    /// Salsa releases resident payloads only after this succeeds. A failed flush
+    /// may discard staged writes, but must preserve previously flushed values.
+    /// This is a readability guarantee; crash durability is the store's policy.
+    fn try_flush(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        self.flush();
+        Ok(())
+    }
+}
+
+/// Prepared writes. Payloads stay in their memos until flushing produces a commit token.
+#[doc(hidden)]
+pub struct SpillBatch<'a> {
+    store: &'a dyn SpillStore,
+    prepared: crate::hash::FxHashMap<crate::DatabaseKeyIndex, PreparedSpill>,
+    #[cfg(feature = "persistence")]
+    pub(crate) ignore_encode_errors: bool,
+}
+
+pub(crate) enum PreparedSpill {
+    #[cfg(feature = "persistence")]
+    Written { bytes: u64 },
+    #[cfg(feature = "persistence")]
+    Decoded,
+}
+
+impl<'a> SpillBatch<'a> {
+    pub(crate) fn new(store: &'a dyn SpillStore, ignore_encode_errors: bool) -> Self {
+        #[cfg(not(feature = "persistence"))]
+        let _ = ignore_encode_errors;
+        Self {
+            store,
+            prepared: Default::default(),
+            #[cfg(feature = "persistence")]
+            ignore_encode_errors,
+        }
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn write(
+        &mut self,
+        query: &'static str,
+        storage: u32,
+        key: crate::DatabaseKeyIndex,
+        bytes: &[u8],
+    ) -> Result<(), SpillWriteError> {
+        let store_key = SpillKey::new(storage, key);
+        self.store.try_put(store_key, bytes).map_err(|source| {
+            SpillWriteError::new(
+                SpillWriteErrorKind::Write {
+                    query,
+                    key: store_key,
+                },
+                source,
+            )
+        })?;
+        self.prepared.insert(
+            key,
+            PreparedSpill::Written {
+                bytes: bytes.len() as u64,
+            },
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn decoded(&mut self, key: crate::DatabaseKeyIndex) {
+        self.prepared.insert(key, PreparedSpill::Decoded);
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.prepared.len()
+    }
+
+    pub(crate) fn flush(self) -> Result<FlushedSpills, SpillWriteError> {
+        self.store
+            .try_flush()
+            .map_err(|source| SpillWriteError::new(SpillWriteErrorKind::Flush, source))?;
+        Ok(FlushedSpills {
+            prepared: self.prepared,
+        })
+    }
+}
+
+/// Only a successfully flushed batch can authorize payload release.
+/// The exclusive storage boundary keeps these exact memos unchanged between passes.
+#[doc(hidden)]
+pub struct FlushedSpills {
+    prepared: crate::hash::FxHashMap<crate::DatabaseKeyIndex, PreparedSpill>,
+}
+
+impl FlushedSpills {
+    pub(crate) fn keys(&self) -> impl Iterator<Item = crate::DatabaseKeyIndex> + '_ {
+        self.prepared.keys().copied()
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn take(&mut self, key: crate::DatabaseKeyIndex) -> Option<PreparedSpill> {
+        self.prepared.remove(&key)
+    }
 }
 
 static STORE: RwLock<Option<Arc<dyn SpillStore>>> = RwLock::new(None);

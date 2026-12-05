@@ -1,0 +1,577 @@
+#![cfg(all(feature = "persistence", feature = "inventory"))]
+
+use salsa::plumbing::AsId;
+use salsa::{
+    Database, Id, QueryOwnership, SpillKey, SpillStore, SpillWriteError, SpillWriteErrorKind,
+};
+use std::collections::HashMap;
+use std::error::Error;
+use std::io;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+#[salsa::input(persist)]
+struct Input {
+    #[returns(copy)]
+    value: u32,
+    #[returns(copy)]
+    owner: Option<Id>,
+}
+
+static EXECUTED: AtomicUsize = AtomicUsize::new(0);
+static DECODED: AtomicUsize = AtomicUsize::new(0);
+static REJECT_ENCODING: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, salsa::SalsaValue)]
+struct Payload {
+    #[serde(serialize_with = "encode", deserialize_with = "decode")]
+    value: u32,
+    #[serde(skip)]
+    alive: Arc<()>,
+}
+
+fn encode<S: serde::Serializer>(value: &u32, serializer: S) -> Result<S::Ok, S::Error> {
+    if REJECT_ENCODING.load(Ordering::SeqCst) && *value == 2 {
+        return Err(serde::ser::Error::custom("fixture rejects encoding"));
+    }
+    serde::Serialize::serialize(value, serializer)
+}
+
+fn decode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    DECODED.fetch_add(1, Ordering::SeqCst);
+    serde::Deserialize::deserialize(deserializer)
+}
+
+fn compute(db: &dyn Database, input: Input) -> Payload {
+    EXECUTED.fetch_add(1, Ordering::SeqCst);
+    Payload {
+        value: input.value(db),
+        alive: Arc::new(()),
+    }
+}
+
+#[salsa::tracked(persist, returns(ref))]
+fn memo(db: &dyn Database, input: Input) -> Payload {
+    compute(db, input)
+}
+
+#[salsa::tracked(returns(ref))]
+fn transient(db: &dyn Database, input: Input) -> Payload {
+    compute(db, input)
+}
+
+#[salsa::db]
+#[derive(Clone, Default)]
+struct Db {
+    storage: salsa::Storage<Self>,
+}
+
+#[salsa::db]
+impl Database for Db {}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Normal,
+    WriteIo(usize),
+    WriteWrapped(usize),
+    FlushIo,
+    FlushWrapped,
+    FlushPanic,
+}
+
+#[derive(Debug)]
+struct StoreFailure(io::Error);
+impl std::fmt::Display for StoreFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("foreign store failure")
+    }
+}
+impl Error for StoreFailure {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+#[derive(Default)]
+struct Bytes {
+    pending: HashMap<SpillKey, Vec<u8>>,
+    flushed: HashMap<SpillKey, Vec<u8>>,
+}
+
+struct Store {
+    bytes: Mutex<Bytes>,
+    mode: Mutex<Mode>,
+    puts: AtomicUsize,
+    flushes: AtomicUsize,
+    reads: AtomicUsize,
+}
+
+impl SpillStore for Store {
+    fn put(&self, _: SpillKey, _: &[u8]) {
+        panic!("Salsa must use try_put");
+    }
+    fn flush(&self) {
+        panic!("Salsa must use try_flush");
+    }
+    fn get(&self, key: SpillKey) -> Option<Vec<u8>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        self.bytes.lock().unwrap().flushed.get(&key).cloned()
+    }
+    fn try_put(&self, key: SpillKey, bytes: &[u8]) -> Result<(), Box<dyn Error + Send + Sync>> {
+        let put = self.puts.fetch_add(1, Ordering::SeqCst) + 1;
+        match *self.mode.lock().unwrap() {
+            Mode::WriteIo(n) if put == n => return Err(Box::new(io::Error::from_raw_os_error(28))),
+            Mode::WriteWrapped(n) if put == n => {
+                return Err(Box::new(StoreFailure(io::Error::from_raw_os_error(28))));
+            }
+            _ => {}
+        }
+        self.bytes
+            .lock()
+            .unwrap()
+            .pending
+            .insert(key, bytes.to_vec());
+        Ok(())
+    }
+    fn try_flush(&self) -> Result<(), Box<dyn Error + Send + Sync>> {
+        self.flushes.fetch_add(1, Ordering::SeqCst);
+        let mode = *self.mode.lock().unwrap();
+        // A failing buffered store can discard this batch. Retaining only decoded
+        // payloads or only held snapshot bytes must still suffice to retry it.
+        let pending = std::mem::take(&mut self.bytes.lock().unwrap().pending);
+        match mode {
+            Mode::FlushIo => Err(Box::new(io::Error::from_raw_os_error(28))),
+            Mode::FlushWrapped => Err(Box::new(StoreFailure(io::Error::from_raw_os_error(28)))),
+            Mode::FlushPanic => panic!("application store panic"),
+            _ => {
+                self.bytes.lock().unwrap().flushed.extend(pending);
+                Ok(())
+            }
+        }
+    }
+}
+
+static SERIAL: Mutex<()> = Mutex::new(());
+struct Fixture {
+    db: Db,
+    store: Arc<Store>,
+    root: Id,
+    inputs: [Input; 2],
+    alive: [Weak<()>; 2],
+    _guard: MutexGuard<'static, ()>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let guard = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+        EXECUTED.store(0, Ordering::SeqCst);
+        DECODED.store(0, Ordering::SeqCst);
+        REJECT_ENCODING.store(false, Ordering::SeqCst);
+        let store = Arc::new(Store {
+            bytes: Mutex::new(Bytes::default()),
+            mode: Mutex::new(Mode::Normal),
+            puts: AtomicUsize::new(0),
+            flushes: AtomicUsize::new(0),
+            reads: AtomicUsize::new(0),
+        });
+        salsa::set_spill_store(Some(store.clone()));
+        let mut db = Db::default();
+        fn owners(db: &dyn Database, id: Id) -> QueryOwnership {
+            use salsa::plumbing::FromId;
+            QueryOwnership::owned(Input::from_id(id).owner(db))
+        }
+        salsa::register_query_ownership::<memo, dyn Database>(&mut db, owners);
+        salsa::register_query_ownership::<transient, dyn Database>(&mut db, owners);
+        let root = Input::new(&db, 0, None).as_id();
+        salsa::activate_owner_roots(&mut db, &[root]);
+        let inputs = [
+            Input::new(&db, 1, Some(root)),
+            Input::new(&db, 2, Some(root)),
+        ];
+        let alive = inputs.map(|input| Arc::downgrade(&memo(&db, input).alive));
+        Self {
+            db,
+            store,
+            root,
+            inputs,
+            alive,
+            _guard: guard,
+        }
+    }
+    fn mode(&self, mode: Mode) {
+        *self.store.mode.lock().unwrap() = mode;
+    }
+    fn resident(&mut self) {
+        assert!(self.alive.iter().all(|alive| alive.strong_count() == 1));
+        assert_eq!(salsa::owner_index_stats(&mut self.db).memberships, 2);
+        for (input, value) in self.inputs.into_iter().zip([1, 2]) {
+            assert_eq!(memo(&self.db, input).value, value);
+        }
+        assert_eq!(self.store.reads.load(Ordering::SeqCst), 0);
+        assert_eq!(EXECUTED.load(Ordering::SeqCst), 2);
+    }
+    fn retry(&mut self) {
+        self.mode(Mode::Normal);
+        let report = self.db.try_spill_persisted().unwrap();
+        assert_eq!((report.written, report.dropped_again), (2, 0));
+        assert_eq!(report.by_query[0].values, 2);
+        assert_eq!(salsa::owner_index_stats(&mut self.db).memberships, 0);
+        assert!(self.alive.iter().all(|alive| alive.strong_count() == 0));
+        for (input, value) in self.inputs.into_iter().zip([1, 2]) {
+            assert_eq!(memo(&self.db, input).value, value);
+        }
+        assert_eq!(EXECUTED.load(Ordering::SeqCst), 2);
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        REJECT_ENCODING.store(false, Ordering::SeqCst);
+        salsa::set_spill_store(None);
+    }
+}
+
+fn source_chain(error: SpillWriteError, wrapped: bool) {
+    if wrapped {
+        assert!(error.source().unwrap().is::<StoreFailure>());
+    } else {
+        assert!(error.source().unwrap().is::<io::Error>());
+    }
+    let report = eyre::Report::new(error);
+    let io = report
+        .chain()
+        .find_map(|error| error.downcast_ref::<io::Error>())
+        .unwrap();
+    assert_eq!(io.raw_os_error(), Some(28));
+}
+
+#[test]
+fn failed_writes_preserve_the_entire_batch_and_foreign_source_chains() {
+    for mode in [Mode::WriteIo(2), Mode::WriteWrapped(2)] {
+        let mut fixture = Fixture::new();
+        fixture.mode(mode);
+        let line = line!() + 1;
+        let error = fixture.db.try_spill_persisted().unwrap_err();
+        assert_eq!(error.location().file(), file!());
+        assert_eq!(error.location().line(), line);
+        let SpillWriteErrorKind::Write { query, key } = error.kind() else {
+            panic!("wrong operation")
+        };
+        assert_eq!(query, "memo");
+        assert!(
+            fixture
+                .inputs
+                .iter()
+                .any(|input| input.as_id().as_bits() == key.id)
+        );
+        assert_eq!(fixture.store.puts.load(Ordering::SeqCst), 2);
+        assert_eq!(fixture.store.flushes.load(Ordering::SeqCst), 0);
+        assert_eq!(fixture.store.bytes.lock().unwrap().pending.len(), 1);
+        source_chain(error, matches!(mode, Mode::WriteWrapped(_)));
+        fixture.resident();
+        fixture.retry();
+    }
+}
+
+#[track_caller]
+fn spill_helper(db: &mut dyn Database) -> Result<salsa::SpillReport, eyre::Report> {
+    db.try_spill_persisted().map_err(eyre::Report::new)
+}
+
+#[test]
+fn failed_flushes_keep_values_and_forward_helper_callers_through_trait_objects() {
+    fn untracked(db: &mut Db) -> (eyre::Report, u32) {
+        let line = line!() + 1;
+        let error = spill_helper(db).unwrap_err();
+        (error, line)
+    }
+    for mode in [Mode::FlushIo, Mode::FlushWrapped] {
+        let mut fixture = Fixture::new();
+        fixture.mode(mode);
+        let line = line!() + 1;
+        let report = spill_helper(&mut fixture.db).unwrap_err();
+        let error = report.downcast_ref::<SpillWriteError>().unwrap();
+        assert_eq!(error.kind(), SpillWriteErrorKind::Flush);
+        assert_eq!(error.location().line(), line);
+        assert_eq!(error.location().file(), file!());
+        assert!(format!("{report:?}").contains(&format!("{}:{line}:", file!())));
+        assert!(report.chain().any(|error| error.is::<io::Error>()));
+        let (report, line) = untracked(&mut fixture.db);
+        let error = report.downcast_ref::<SpillWriteError>().unwrap();
+        assert_eq!(error.location().line(), line);
+        assert_eq!(fixture.store.bytes.lock().unwrap().flushed.len(), 0);
+        assert_eq!(fixture.store.bytes.lock().unwrap().pending.len(), 0);
+        fixture.resident();
+        // Check the immediate source separately from the report's chain.
+        let error = fixture.db.try_spill_persisted().unwrap_err();
+        source_chain(error, matches!(mode, Mode::FlushWrapped));
+        fixture.retry();
+    }
+}
+
+#[test]
+fn codec_errors_are_typed_and_leave_every_value_and_link_available_for_retry() {
+    let mut fixture = Fixture::new();
+    REJECT_ENCODING.store(true, Ordering::SeqCst);
+    let line = line!() + 1;
+    let error = fixture.db.try_spill_persisted().unwrap_err();
+    assert_eq!(error.location().line(), line);
+    assert!(
+        matches!(error.kind(), SpillWriteErrorKind::Encode { query: "memo", key } if key.id == fixture.inputs[1].as_id().as_bits())
+    );
+    assert!(error.source().unwrap().is::<rmp_serde::encode::Error>());
+    assert_eq!(fixture.store.flushes.load(Ordering::SeqCst), 0);
+    fixture.resident();
+    REJECT_ENCODING.store(false, Ordering::SeqCst);
+    fixture.retry();
+}
+
+#[test]
+fn input_selection_limits_writes_and_release_and_an_empty_selection_does_not_flush() {
+    let mut fixture = Fixture::new();
+    fixture.mode(Mode::FlushIo);
+    let selected = [fixture.inputs[0].as_id(), fixture.inputs[0].as_id()];
+    #[track_caller]
+    fn helper(db: &mut dyn Database, inputs: &[Id]) -> Result<salsa::SpillReport, SpillWriteError> {
+        db.try_spill_persisted_for_inputs(inputs)
+    }
+    let line = line!() + 1;
+    let error = helper(&mut fixture.db, &selected).unwrap_err();
+    assert_eq!(error.location().line(), line);
+    assert_eq!(fixture.store.puts.load(Ordering::SeqCst), 1);
+    fixture.resident();
+    let flushes = fixture.store.flushes.load(Ordering::SeqCst);
+    assert_eq!(helper(&mut fixture.db, &[]).unwrap().written, 0);
+    assert_eq!(fixture.store.flushes.load(Ordering::SeqCst), flushes);
+    fixture.mode(Mode::Normal);
+    assert_eq!(helper(&mut fixture.db, &selected).unwrap().written, 1);
+    assert_eq!(
+        (
+            fixture.alive[0].strong_count(),
+            fixture.alive[1].strong_count()
+        ),
+        (0, 1)
+    );
+    assert_eq!(salsa::owner_index_stats(&mut fixture.db).memberships, 1);
+}
+
+#[test]
+fn snapshot_bytes_survive_flush_failure_without_decoding_or_recomputing() {
+    let mut fixture = Fixture::new();
+    let snapshot = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut fixture.db)).unwrap();
+    let mut restored = Db::default();
+    <dyn Database>::deserialize(
+        &mut restored,
+        &mut rmp_serde::Deserializer::new(snapshot.as_slice()),
+    )
+    .unwrap();
+    fixture.mode(Mode::FlushIo);
+    let error = restored.try_spill_persisted().unwrap_err();
+    assert_eq!(error.kind(), SpillWriteErrorKind::Flush);
+    assert_eq!(fixture.store.reads.load(Ordering::SeqCst), 0);
+    assert_eq!(DECODED.load(Ordering::SeqCst), 0);
+    // Decoding one held snapshot payload after the failure needs no store read.
+    assert_eq!(memo(&restored, fixture.inputs[0]).value, 1);
+    assert_eq!(DECODED.load(Ordering::SeqCst), 1);
+    fixture.mode(Mode::Normal);
+    let report = restored.try_spill_persisted().unwrap();
+    assert_eq!(
+        report.written, 2,
+        "both held representations are still spillable"
+    );
+    assert_eq!(DECODED.load(Ordering::SeqCst), 1);
+    for (input, value) in fixture.inputs.into_iter().zip([1, 2]) {
+        assert_eq!(memo(&restored, input).value, value);
+    }
+    assert_eq!(EXECUTED.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn decoded_spill_values_are_not_discarded_when_a_later_flush_fails() {
+    let mut fixture = Fixture::new();
+    assert_eq!(fixture.db.try_spill_persisted().unwrap().written, 2);
+    fixture.alive = fixture
+        .inputs
+        .map(|input| Arc::downgrade(&memo(&fixture.db, input).alive));
+    fixture.store.reads.store(0, Ordering::SeqCst);
+    let puts = fixture.store.puts.load(Ordering::SeqCst);
+    fixture.mode(Mode::FlushIo);
+    assert_eq!(
+        fixture.db.try_spill_persisted().unwrap_err().kind(),
+        SpillWriteErrorKind::Flush
+    );
+    assert_eq!(
+        fixture.store.puts.load(Ordering::SeqCst),
+        puts,
+        "decoded values need no rewrite"
+    );
+    fixture.resident();
+    fixture.mode(Mode::Normal);
+    let report = fixture.db.try_spill_persisted().unwrap();
+    assert_eq!((report.written, report.dropped_again), (0, 2));
+    assert!(fixture.alive.iter().all(|alive| alive.strong_count() == 0));
+    assert_eq!(salsa::owner_index_stats(&mut fixture.db).memberships, 0);
+    assert_eq!(memo(&fixture.db, fixture.inputs[0]).value, 1);
+    assert_eq!(EXECUTED.load(Ordering::SeqCst), 2);
+}
+
+#[track_caller]
+fn retire_helper(db: &mut Db, root: Id) -> Result<salsa::OwnerRetirementReport, eyre::Report> {
+    salsa::try_retire_owned_values(db, &[root]).map_err(eyre::Report::new)
+}
+
+#[test]
+fn retirement_preserves_failure_sources_counts_and_links_for_exact_retry() {
+    for (mode, codec) in [
+        (Mode::WriteWrapped(2), false),
+        (Mode::FlushWrapped, false),
+        (Mode::Normal, true),
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.mode(mode);
+        REJECT_ENCODING.store(codec, Ordering::SeqCst);
+        let transient = Arc::downgrade(&transient(&fixture.db, fixture.inputs[0]).alive);
+        let line = line!() + 1;
+        let report = retire_helper(&mut fixture.db, fixture.root).unwrap_err();
+        let error = report
+            .downcast_ref::<salsa::OwnerRetirementError>()
+            .unwrap();
+        assert_eq!(error.location().file(), file!());
+        assert_eq!(error.location().line(), line);
+        assert_eq!(error.spill_error().location().line(), line);
+        assert_eq!(
+            (
+                error.report().selected,
+                error.report().retained,
+                error.report().released
+            ),
+            (3, 2, 1)
+        );
+        assert_eq!(error.report().spill_failed, 2);
+        assert_eq!(error.report().spill, salsa::SpillReport::default());
+        assert!(error.source().unwrap().is::<SpillWriteError>());
+        if codec {
+            assert!(
+                report
+                    .chain()
+                    .any(|error| error.is::<rmp_serde::encode::Error>())
+            );
+        } else {
+            assert!(report.chain().any(|error| error.is::<StoreFailure>()));
+            assert!(report.chain().any(|error| error.is::<io::Error>()));
+        }
+        assert_eq!(
+            transient.strong_count(),
+            0,
+            "non-persisted retirement already completed"
+        );
+        assert!(fixture.alive.iter().all(|alive| alive.strong_count() == 1));
+        assert_eq!(salsa::owner_index_stats(&mut fixture.db).memberships, 2);
+        fixture.mode(Mode::Normal);
+        REJECT_ENCODING.store(false, Ordering::SeqCst);
+        let report = salsa::try_retire_owned_values(&mut fixture.db, &[fixture.root]).unwrap();
+        assert_eq!(
+            (
+                report.selected,
+                report.released,
+                report.retained,
+                report.spill_failed
+            ),
+            (2, 2, 0, 0)
+        );
+        assert_eq!(report.spill.written, 2);
+        assert_eq!(salsa::owner_index_stats(&mut fixture.db).memberships, 0);
+        assert!(fixture.alive.iter().all(|alive| alive.strong_count() == 0));
+        assert_eq!(EXECUTED.load(Ordering::SeqCst), 3);
+    }
+}
+
+#[test]
+fn store_panics_propagate_without_releasing_any_persisted_payload() {
+    for retirement in [false, true] {
+        let mut fixture = Fixture::new();
+        fixture.mode(Mode::FlushPanic);
+        let payload = catch_unwind(AssertUnwindSafe(|| {
+            if retirement {
+                salsa::try_retire_owned_values(&mut fixture.db, &[fixture.root]).unwrap();
+            } else {
+                fixture.db.try_spill_persisted().unwrap();
+            }
+        }))
+        .unwrap_err();
+        assert_eq!(
+            *payload.downcast::<&str>().unwrap(),
+            "application store panic"
+        );
+        fixture.resident();
+        fixture.retry();
+    }
+}
+
+#[test]
+fn compatibility_boundaries_preserve_typed_storage_errors_and_their_callers() {
+    for retirement in [false, true] {
+        let mut fixture = Fixture::new();
+        fixture.mode(Mode::FlushIo);
+        #[track_caller]
+        fn helper(db: &mut Db, root: Id) {
+            salsa::retire_owned_values(db, &[root]);
+        }
+        let line = std::cell::Cell::new(0);
+        let payload = catch_unwind(AssertUnwindSafe(|| {
+            if retirement {
+                line.set(line!() + 1);
+                helper(&mut fixture.db, fixture.root);
+            } else {
+                line.set(line!() + 1);
+                fixture.db.spill_persisted();
+            }
+        }))
+        .unwrap_err();
+        let line = line.get();
+        if retirement {
+            let error = payload.downcast::<salsa::OwnerRetirementError>().unwrap();
+            assert_eq!(error.location().line(), line);
+            assert!(error.source().unwrap().source().unwrap().is::<io::Error>());
+        } else {
+            let error = payload.downcast::<SpillWriteError>().unwrap();
+            assert_eq!(error.location().line(), line);
+            assert!(error.source().unwrap().is::<io::Error>());
+        }
+        fixture.resident();
+        fixture.retry();
+    }
+}
+
+#[test]
+fn compatibility_encoding_failures_and_missing_stores_leave_values_resident() {
+    let mut fixture = Fixture::new();
+    salsa::set_spill_store(None);
+    assert_eq!(
+        fixture.db.try_spill_persisted().unwrap(),
+        salsa::SpillReport::default()
+    );
+    let report = salsa::try_retire_owned_values(&mut fixture.db, &[fixture.root]).unwrap();
+    assert_eq!((report.spill_unavailable, report.retained), (2, 2));
+    fixture.resident();
+    salsa::set_spill_store(Some(fixture.store.clone()));
+    REJECT_ENCODING.store(true, Ordering::SeqCst);
+    assert_eq!(
+        fixture.db.spill_persisted().written,
+        1,
+        "legacy calls skip encoding failures"
+    );
+    assert_eq!(
+        (
+            fixture.alive[0].strong_count(),
+            fixture.alive[1].strong_count()
+        ),
+        (0, 1)
+    );
+    assert_eq!(salsa::owner_index_stats(&mut fixture.db).memberships, 1);
+    let report = salsa::retire_owned_values(&mut fixture.db, &[fixture.root]);
+    assert_eq!(
+        (report.spill_failed, report.retained, report.released),
+        (1, 1, 0)
+    );
+}

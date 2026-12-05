@@ -242,8 +242,12 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// drop them from memory: the next query that reads one finds it valid and reads its value back.
     /// Use [`crate::SpillError::catch`] around subsequent top-level query calls
     /// to receive failures to read or decode the spilled values.
+    /// Encoding failures leave those values resident. Storage errors panic with
+    /// a [`crate::SpillWriteError`] payload; use [`Self::try_spill_persisted`]
+    /// to receive encoding and storage failures as typed errors.
     ///
     /// **WARNING:** Just like an ordinary write, this method triggers cancellation.
+    #[track_caller]
     fn spill_persisted(&mut self) -> crate::SpillReport {
         let zalsa_mut = self.zalsa_mut();
         zalsa_mut.spill_persisted()
@@ -255,8 +259,35 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// persisted values remain resident.
     ///
     /// **WARNING:** Just like an ordinary write, this method triggers cancellation.
+    #[track_caller]
     fn spill_persisted_for_inputs(&mut self, inputs: &[crate::Id]) -> crate::SpillReport {
         self.zalsa_mut().spill_persisted_for_inputs(inputs)
+    }
+
+    /// Write and flush persisted payloads before releasing them from memory.
+    ///
+    /// Encoding, write and flush failures preserve all selected payloads and their
+    /// owner links for retry. Foreign errors retain their source chains and the
+    /// error records this caller, forwarded through `#[track_caller]` helpers.
+    /// Without a store, this succeeds with an empty report and retains all values.
+    /// Store writes may be partial after a failure; they are overwritten on retry.
+    ///
+    /// **WARNING:** Just like an ordinary write, this method triggers cancellation.
+    #[track_caller]
+    fn try_spill_persisted(&mut self) -> Result<crate::SpillReport, crate::SpillWriteError> {
+        self.zalsa_mut().try_spill_persisted()
+    }
+
+    /// Like [`Self::try_spill_persisted`], restricted to memos keyed directly by
+    /// these input IDs. An empty list selects nothing and does not flush the store.
+    ///
+    /// **WARNING:** Just like an ordinary write, this method triggers cancellation.
+    #[track_caller]
+    fn try_spill_persisted_for_inputs(
+        &mut self,
+        inputs: &[crate::Id],
+    ) -> Result<crate::SpillReport, crate::SpillWriteError> {
+        self.zalsa_mut().try_spill_persisted_for_inputs(inputs)
     }
 
     /// A "synthetic write" causes the system to act *as though* some

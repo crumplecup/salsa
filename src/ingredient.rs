@@ -406,14 +406,13 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         &self,
         _zalsa: &Zalsa,
         _id: Id,
-        _store: Option<&dyn crate::spill::SpillStore>,
-        _counters: &crate::spill::SpillCounters,
+        _batch: Option<&mut crate::spill::SpillBatch<'_>>,
         _report: &mut crate::OwnerRetirementReport,
-    ) {
+    ) -> Result<(), crate::SpillWriteError> {
+        Ok(())
     }
 
-    /// Write the values of this ingredient's persisted memos to `store` and drop them from memory
-    /// (see [`crate::spill`]).
+    /// Stage this ingredient's persisted payloads without releasing them.
     /// If `inputs` is present, visit only memos keyed directly by those IDs.
     ///
     /// # Safety
@@ -424,10 +423,26 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     unsafe fn spill_persisted(
         &self,
         _zalsa: &Zalsa,
-        _store: &dyn crate::spill::SpillStore,
-        _counters: &crate::spill::SpillCounters,
+        _batch: &mut crate::spill::SpillBatch<'_>,
         _inputs: Option<&FxHashSet<Id>>,
-    ) {
+    ) -> Result<(), crate::SpillWriteError> {
+        Ok(())
+    }
+
+    /// Release one exact memo authorized by a successfully flushed batch.
+    /// Returns whether that memo's RAM payload was completely released.
+    ///
+    /// # Safety
+    /// The caller keeps exclusive storage access across preparation, flushing and
+    /// commit. The memo must not have changed since it was prepared.
+    unsafe fn commit_spill(
+        &self,
+        _zalsa: &Zalsa,
+        _id: Id,
+        _flushed: &mut crate::spill::FlushedSpills,
+        _counters: &crate::spill::SpillCounters,
+    ) -> bool {
+        false
     }
 
     /// Verify, at the current revision, every persisted memo of this ingredient that was last

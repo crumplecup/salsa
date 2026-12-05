@@ -1606,102 +1606,129 @@ where
         &self,
         zalsa: &Zalsa,
         id: Id,
-        store: Option<&dyn crate::spill::SpillStore>,
-        counters: &crate::spill::SpillCounters,
+        batch: Option<&mut crate::spill::SpillBatch<'_>>,
         report: &mut crate::OwnerRetirementReport,
-    ) {
+    ) -> Result<(), crate::SpillWriteError> {
         self.touched.touch();
         // SAFETY: The caller grants exclusive storage access. Unlike public interner
         // iteration, this exact memo-table access cannot refresh a retired key.
         let table = unsafe { zalsa.table().dyn_memos_unchecked(id) };
         let memo_index = self.memo_ingredient_index(zalsa, id);
         let Some(mut memo) = table.get::<Memo<C>>(memo_index) else {
-            return;
+            return Ok(());
         };
         // SAFETY: The exclusive boundary prevents any outstanding memo references.
         let memo = unsafe { memo.as_mut() };
         let Some(ownership) = memo.header.revisions.ownership() else {
-            return;
+            return Ok(());
         };
         if !ownership.eligible(&zalsa.owner_index, report) {
             report.protected += 1;
-            return;
+            return Ok(());
         }
         if !memo.has_ram_payload() {
             ownership.detach();
-            return;
+            return Ok(());
         }
         if !memo.header.can_evict_value() || memo.header.may_be_provisional() {
             report.retained += 1;
             report.refused += 1;
-            return;
+            return Ok(());
         }
         if C::PERSIST {
-            if store.is_none() {
+            // All persisted payloads remain resident during preparation. Successful
+            // commit moves these counts from retained to released.
+            report.retained += 1;
+            let Some(batch) = batch else {
                 report.spill_unavailable += 1;
-            }
+                return Ok(());
+            };
             #[cfg(feature = "persistence")]
-            if let Some(store) = store {
-                memo.spill(
-                    crate::spill::SpillKey {
-                        storage: zalsa.spill_storage(),
-                        ingredient: self.index.as_u32(),
-                        id: id.as_bits(),
-                    },
-                    store,
-                    counters,
-                );
+            match memo.prepare_spill(self.database_key_index(id), zalsa.spill_storage(), batch) {
+                Ok(true) => {}
+                Ok(false) => report.spill_failed += 1,
+                Err(error) => {
+                    report.spill_failed += 1;
+                    return Err(error);
+                }
             }
             #[cfg(not(feature = "persistence"))]
-            let _ = (store, counters);
-        } else {
-            memo.drop_in_memory_value();
-        }
-        if memo.has_ram_payload() {
-            report.retained += 1;
-            if C::PERSIST && store.is_some() {
+            {
+                let _ = batch;
                 report.spill_failed += 1;
             }
         } else {
+            memo.drop_in_memory_value();
             report.released += 1;
         }
+        Ok(())
     }
 
     unsafe fn spill_persisted(
         &self,
         zalsa: &Zalsa,
-        store: &dyn crate::spill::SpillStore,
-        counters: &crate::spill::SpillCounters,
+        batch: &mut crate::spill::SpillBatch<'_>,
         inputs: Option<&FxHashSet<Id>>,
-    ) {
+    ) -> Result<(), crate::SpillWriteError> {
         self.touched.touch();
         #[cfg(feature = "persistence")]
         {
             if !C::PERSIST {
-                return;
+                return Ok(());
             }
             let storage = zalsa.spill_storage();
             for entry in Self::selected_entries(zalsa, inputs) {
                 let memo_ingredient_index =
                     self.memo_ingredient_indices.get(entry.ingredient_index());
-                let Some(mut memo) = zalsa
+                let Some(memo) = zalsa
                     .memo_table_for::<C::SalsaStruct<'_>>(entry.key_index())
                     .get::<Memo<C>>(memo_ingredient_index)
                 else {
                     continue;
                 };
-                let key = crate::spill::SpillKey {
+                // SAFETY: The caller holds exclusive access to this storage.
+                unsafe { memo.as_ref() }.prepare_spill(
+                    self.database_key_index(entry.key_index()),
                     storage,
-                    ingredient: self.index.as_u32(),
-                    id: entry.key_index().as_bits(),
-                };
-                // SAFETY: The caller has exclusive access to the storage, so nothing else
-                // reaches this memo.
-                unsafe { memo.as_mut() }.spill(key, store, counters);
+                    batch,
+                )?;
             }
         }
         #[cfg(not(feature = "persistence"))]
-        let _ = (zalsa, store, counters, inputs);
+        let _ = (zalsa, batch, inputs);
+        Ok(())
+    }
+
+    unsafe fn commit_spill(
+        &self,
+        zalsa: &Zalsa,
+        id: Id,
+        flushed: &mut crate::spill::FlushedSpills,
+        counters: &crate::spill::SpillCounters,
+    ) -> bool {
+        #[cfg(feature = "persistence")]
+        {
+            // SAFETY: Exclusive access was retained since preparation, so this exact
+            // memo is unchanged and the slot cannot have been reused.
+            let table = unsafe { zalsa.table().dyn_memos_unchecked(id) };
+            let Some(mut memo) = table.get::<Memo<C>>(self.memo_ingredient_index(zalsa, id)) else {
+                return false;
+            };
+            // SAFETY: The caller excludes readers throughout the spill boundary.
+            let memo = unsafe { memo.as_mut() };
+            memo.commit_spill(
+                self.database_key_index(id),
+                zalsa.spill_storage(),
+                flushed,
+                counters,
+            );
+            !memo.has_ram_payload()
+        }
+        #[cfg(not(feature = "persistence"))]
+        {
+            let _ = (zalsa, id, flushed, counters);
+            false
+        }
     }
 
     #[cfg(feature = "persistence")]

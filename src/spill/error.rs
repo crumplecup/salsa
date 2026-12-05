@@ -150,6 +150,78 @@ impl Error for SpillError {
     }
 }
 
+/// The operation that prevented a spill batch from releasing its payloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SpillWriteErrorKind {
+    /// A query's resident value could not be encoded.
+    Encode { query: &'static str, key: SpillKey },
+    /// The store rejected a query's encoded value.
+    Write { query: &'static str, key: SpillKey },
+    /// The store failed to finish the batch.
+    Flush,
+}
+
+/// A spill encoding, write, or flush failure, retaining the original error.
+///
+/// No payload selected for this batch is released before all writes and the
+/// final flush succeed. The store may contain partial writes after a failure;
+/// retrying writes those keys again. Existing disk-only memos still depend on
+/// the store honoring its contract to retain previously flushed values.
+#[derive(Debug)]
+pub struct SpillWriteError {
+    kind: SpillWriteErrorKind,
+    source: Box<dyn Error + Send + Sync>,
+    location: &'static Location<'static>,
+}
+
+impl SpillWriteError {
+    /// The failed operation and, for encoding or writing, its query and key.
+    pub fn kind(&self) -> SpillWriteErrorKind {
+        self.kind
+    }
+
+    /// The requesting spill or retirement call, forwarded through tracked helpers.
+    pub fn location(&self) -> &'static Location<'static> {
+        self.location
+    }
+
+    #[track_caller]
+    pub(crate) fn new(kind: SpillWriteErrorKind, source: Box<dyn Error + Send + Sync>) -> Self {
+        Self {
+            kind,
+            source,
+            location: Location::caller(),
+        }
+    }
+
+    pub(crate) fn at(mut self, location: &'static Location<'static>) -> Self {
+        self.location = location;
+        self
+    }
+}
+
+impl fmt::Display for SpillWriteError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.kind {
+            SpillWriteErrorKind::Encode { query, key } => {
+                write!(f, "failed to encode query {query} ({key:?})")
+            }
+            SpillWriteErrorKind::Write { query, key } => {
+                write!(f, "failed to spill query {query} ({key:?})")
+            }
+            SpillWriteErrorKind::Flush => f.write_str("failed to flush the spill store"),
+        }?;
+        write!(f, " at {}", self.location)
+    }
+}
+
+impl Error for SpillWriteError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&*self.source)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

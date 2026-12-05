@@ -366,7 +366,7 @@ pub struct OwnerRetirementReport {
     pub refused: usize,
     /// Persisted payloads retained because no spill store is configured.
     pub spill_unavailable: usize,
-    /// Persisted payloads retained after an unsuccessful encoding.
+    /// Persisted payloads retained after an encoding, write, or flush failure.
     pub spill_failed: usize,
     /// All current opted-in payloads protected by an incomplete classifier.
     pub unclassified: usize,
@@ -376,12 +376,85 @@ pub struct OwnerRetirementReport {
     pub spill: crate::SpillReport,
 }
 
+/// A retirement boundary that retained persisted payloads after a spill failure.
+///
+/// Roots have been marked completed and non-persisted values may already have
+/// been released. The report describes that work. All selected persisted payloads
+/// and their owner links remain resident, so retirement can be retried.
+#[derive(Debug)]
+pub struct OwnerRetirementError {
+    report: Box<OwnerRetirementReport>,
+    source: crate::SpillWriteError,
+}
+
+impl OwnerRetirementError {
+    /// Work completed and payloads retained at this boundary.
+    pub fn report(&self) -> &OwnerRetirementReport {
+        &self.report
+    }
+
+    /// The first spill failure encountered.
+    pub fn spill_error(&self) -> &crate::SpillWriteError {
+        &self.source
+    }
+
+    /// The requesting retirement call, forwarded through tracked helpers.
+    pub fn location(&self) -> &'static std::panic::Location<'static> {
+        self.source.location()
+    }
+}
+
+impl std::fmt::Display for OwnerRetirementError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "owner retirement retained persisted payloads at {}",
+            self.location()
+        )
+    }
+}
+
+impl std::error::Error for OwnerRetirementError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
 /// Complete roots and release their eligible current payloads using only reverse links.
 ///
 /// Holds exclusive database access without changing its semantic revision or running LRU.
 /// References to previous values cannot survive this boundary. Re-entry must explicitly
 /// reactivate roots before fetching. Unfinished owners always protect shared memberships.
+/// Encoding failures retain their payloads for compatibility. Storage failures panic
+/// with an [`OwnerRetirementError`] payload; use [`try_retire_owned_values`] for typed errors.
+#[track_caller]
 pub fn retire_owned_values(db: &mut impl Database, roots: &[Id]) -> OwnerRetirementReport {
+    retire_owned_values_impl(db, roots, true).unwrap_or_else(|error| std::panic::panic_any(error))
+}
+
+/// Complete roots and retire their values, returning encoding and storage failures.
+///
+/// All persisted payloads remain resident until the batch flush succeeds. On
+/// failure their reverse links remain intact for retry; non-persisted payloads
+/// may already have been released. Roots remain completed. Inspect the error's
+/// report for work performed and its source chain for the original storage or
+/// codec error. Unfinished owners still protect shared payloads.
+#[track_caller]
+pub fn try_retire_owned_values(
+    db: &mut impl Database,
+    roots: &[Id],
+) -> Result<OwnerRetirementReport, OwnerRetirementError> {
+    retire_owned_values_impl(db, roots, false)
+}
+
+#[track_caller]
+fn retire_owned_values_impl(
+    db: &mut impl Database,
+    roots: &[Id],
+    ignore_encode_errors: bool,
+) -> Result<OwnerRetirementReport, OwnerRetirementError> {
+    // Capture before closures used below to construct errors.
+    let location = std::panic::Location::caller();
     let zalsa = db.zalsa_mut();
     let mut report = OwnerRetirementReport::default();
     report.deferred_released = zalsa.drain_deferred_memos();
@@ -403,23 +476,20 @@ pub fn retire_owned_values(db: &mut impl Database, roots: &[Id]) -> OwnerRetirem
     };
     report.selected = keys.len();
     let store = crate::spill::spill_store();
-    let counters = crate::spill::SpillCounters::default();
+    let mut batch = store
+        .as_deref()
+        .map(|store| crate::spill::SpillBatch::new(store, ignore_encode_errors));
+    let mut failure = None;
     for key in keys {
         // SAFETY: zalsa_mut cancelled readers and grants exclusive storage access.
-        unsafe {
+        let result = unsafe {
             zalsa
                 .lookup_ingredient(key.ingredient_index())
-                .retire_owned_value(
-                    zalsa,
-                    key.key_index(),
-                    store.as_deref(),
-                    &counters,
-                    &mut report,
-                );
+                .retire_owned_value(zalsa, key.key_index(), batch.as_mut(), &mut report)
+        };
+        if let Err(error) = result {
+            failure.get_or_insert(error);
         }
-    }
-    if let Some(store) = store {
-        store.flush();
     }
     report.unclassified = zalsa
         .owner_index
@@ -427,6 +497,39 @@ pub fn retire_owned_values(db: &mut impl Database, roots: &[Id]) -> OwnerRetirem
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .unclassified;
-    report.spill = counters.report();
-    report
+    if let Some(batch) = batch {
+        let staged = batch.len();
+        // A failed preparation aborts the entire persisted batch. Successful writes
+        // may be pending in the store, but no memo has surrendered its RAM payload.
+        let flushed = match failure {
+            Some(error) => Err(error),
+            None => batch.flush(),
+        };
+        match flushed {
+            Err(error) => {
+                report.spill_failed += staged;
+                return Err(OwnerRetirementError {
+                    report: Box::new(report),
+                    source: error.at(location),
+                });
+            }
+            Ok(mut flushed) => {
+                let keys: Vec<_> = flushed.keys().collect();
+                let counters = crate::spill::SpillCounters::default();
+                for key in keys {
+                    // SAFETY: The exclusive boundary has kept this exact memo unchanged.
+                    if unsafe {
+                        zalsa
+                            .lookup_ingredient(key.ingredient_index())
+                            .commit_spill(zalsa, key.key_index(), &mut flushed, &counters)
+                    } {
+                        report.retained -= 1;
+                        report.released += 1;
+                    }
+                }
+                report.spill = counters.report();
+            }
+        }
+    }
+    Ok(report)
 }
