@@ -1787,9 +1787,10 @@ impl QueryEdge {
     /// number of the set among those restored (see `flatten::shared_set`). It stands for every
     /// edge of the set, and is out of date once any of them is. Like the watermark it belongs to
     /// no ingredient (the index below the watermark's) and is checked where edges are verified.
-    pub(crate) const fn set(number: u32) -> QueryEdge {
+    #[cfg(feature = "persistence")]
+    pub(crate) const fn set(number: crate::flatten::RestoredSetId) -> QueryEdge {
         QueryEdge {
-            index: number,
+            index: number.number(),
             generation: 0,
             ingredient: unsafe { IngredientIndex::new_unchecked(IngredientIndex::MAX_INDEX - 1) },
         }
@@ -2210,22 +2211,24 @@ pub(crate) mod persistence {
     use crate::sync::atomic::{AtomicBool, Ordering};
     use crate::{Durability, Revision};
 
+    /// Only origins whose local references have been validated and expanded can
+    /// enter the packed runtime representation.
+    enum RestoredQueryOrigin {
+        Assigned(DatabaseKeyIndex),
+        Derived(Box<[QueryEdge]>),
+        DerivedUntracked(Box<[QueryEdge]>),
+    }
+
     impl OriginAndExtra {
-        pub(crate) fn new(origin: PersistentQueryOrigin, extra: QueryRevisionsExtra) -> Self {
+        fn new(origin: RestoredQueryOrigin, extra: QueryRevisionsExtra) -> Self {
             match origin {
-                PersistentQueryOrigin::Assigned(key) => match extra.0 {
+                RestoredQueryOrigin::Assigned(key) => match extra.0 {
                     Some(extra) => Self::assigned_with_extra(key, extra),
                     None => Self::assigned(key),
                 },
-                PersistentQueryOrigin::Derived(edges) => {
-                    Self::derived(edges.iter().copied(), extra)
-                }
-                PersistentQueryOrigin::DerivedUntracked(edges) => {
+                RestoredQueryOrigin::Derived(edges) => Self::derived(edges.iter().copied(), extra),
+                RestoredQueryOrigin::DerivedUntracked(edges) => {
                     Self::derived_untracked(edges.iter().copied(), extra)
-                }
-                PersistentQueryOrigin::SharedDerived(..)
-                | PersistentQueryOrigin::SharedDerivedUntracked(..) => {
-                    unreachable!("a memo's shared sets are written out when it is deserialized")
                 }
             }
         }
@@ -2254,11 +2257,17 @@ pub(crate) mod persistence {
             let key: DatabaseKeyIndex = serde::Deserialize::deserialize(deserializer)?;
             let id = key.key_index();
 
-            Ok(QueryEdge {
+            let edge = QueryEdge {
                 index: id.index(),
                 generation: id.generation(),
                 ingredient: key.ingredient_index(),
-            })
+            };
+            if edge.ingredient.with_tag(false).as_u32() == crate::IngredientIndex::MAX_INDEX - 1 {
+                return Err(crate::restore::dependency_error(
+                    crate::DependencyRestoreError::EncodedSetEdge,
+                ));
+            }
+            Ok(edge)
         }
     }
 
@@ -2303,16 +2312,18 @@ pub(crate) mod persistence {
         }
 
         /// This origin with the sets it refers to written out, as the memo keeps them.
-        fn expanded(self) -> Self {
-            match self {
+        fn expanded(self) -> Result<RestoredQueryOrigin, crate::DependencyRestoreError> {
+            Ok(match self {
+                Self::Assigned(key) => RestoredQueryOrigin::Assigned(key),
+                Self::Derived(edges) => RestoredQueryOrigin::Derived(edges),
+                Self::DerivedUntracked(edges) => RestoredQueryOrigin::DerivedUntracked(edges),
                 Self::SharedDerived(sets, edges) => {
-                    Self::Derived(crate::flatten::refer_to_saved(&sets, &edges))
+                    RestoredQueryOrigin::Derived(crate::flatten::refer_to_saved(&sets, &edges)?)
                 }
-                Self::SharedDerivedUntracked(sets, edges) => {
-                    Self::DerivedUntracked(crate::flatten::refer_to_saved(&sets, &edges))
-                }
-                other => other,
-            }
+                Self::SharedDerivedUntracked(sets, edges) => RestoredQueryOrigin::DerivedUntracked(
+                    crate::flatten::refer_to_saved(&sets, &edges)?,
+                ),
+            })
         }
 
         #[cfg(test)]
@@ -2424,7 +2435,13 @@ pub(crate) mod persistence {
             Ok(QueryRevisions {
                 changed_at: revisions.changed_at,
                 durability: revisions.durability,
-                origin_and_extra: OriginAndExtra::new(revisions.origin.expanded(), revisions.extra),
+                origin_and_extra: OriginAndExtra::new(
+                    revisions
+                        .origin
+                        .expanded()
+                        .map_err(crate::restore::dependency_error)?,
+                    revisions.extra,
+                ),
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: super::AtomicInputAccumulatedValues::new(
                     if revisions.accumulated_inputs {

@@ -535,12 +535,13 @@ impl EdgeFlattener {
 
     /// The set of the edges of the restored set `number`: the set a memo that refers to it is saved
     /// as referring to, so a state saved again shares what the state restored shared.
-    pub(crate) fn restored_set(&mut self, number: u32) -> LeafSet {
+    pub(crate) fn restored_set(&mut self, id: RestoredSetId) -> LeafSet {
+        let number = id.number();
         if let Some(set) = self.restored.get(&number) {
             return Arc::clone(set);
         }
         let mut builder = RunBuilder::default();
-        for edge in shared_set(number).edges() {
+        for edge in shared_set(id).edges() {
             let bit = self.number(edge);
             builder.set(bit);
         }
@@ -788,9 +789,9 @@ pub(crate) unsafe fn leaves_of(
     let mut direct_leaves: Vec<QueryEdge> = Vec::new();
     let mut closure = memo.header().closure();
     for dependency_edge in memo.header().origin().edges() {
-        if dependency_edge.is_set() {
+        if let Some(id) = dependency_edge.restored_set() {
             // The members of a restored set, as the edges they are.
-            for member in shared_set(dependency_edge.set_number()).edges() {
+            for member in shared_set(id).edges() {
                 let number = flattener.number(member);
                 found.set(number);
                 direct += 1;
@@ -953,15 +954,22 @@ pub(crate) unsafe fn leaves_of(
     Some((result, closure))
 }
 
-thread_local! {
-    /// The number the first of the sets the ingredient being deserialized saved was given among
-    /// all those restored: the set `n` of the ingredient is the restored set `base + n`.
-    static SAVED_BASE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+/// A registry index obtained from a validated local reference or its runtime edge.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RestoredSetId(u32);
+
+impl RestoredSetId {
+    pub(crate) const fn number(self) -> u32 {
+        self.0
+    }
 }
 
-/// The number the first set of the ingredient last restored was given among all those restored.
-pub(crate) fn saved_base() -> u32 {
-    SAVED_BASE.with(std::cell::Cell::get)
+impl QueryEdge {
+    /// Recover a validated handle from an edge constructed by `QueryEdge::set`.
+    /// Deserialization rejects raw set edges, so they cannot bypass validation.
+    pub(crate) fn restored_set(self) -> Option<RestoredSetId> {
+        self.is_set().then(|| RestoredSetId(self.set_number()))
+    }
 }
 
 /// A restored set: runs of positions in the list of edges its ingredient saved. It is as long as
@@ -1013,7 +1021,8 @@ impl RestoredSet {
 static SHARED_SETS: std::sync::RwLock<Vec<Arc<RestoredSet>>> = std::sync::RwLock::new(Vec::new());
 
 /// The restored set `number`.
-pub(crate) fn shared_set(number: u32) -> Arc<RestoredSet> {
+pub(crate) fn shared_set(id: RestoredSetId) -> Arc<RestoredSet> {
+    let number = id.number();
     let sets = SHARED_SETS
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1024,41 +1033,128 @@ pub(crate) fn shared_set(number: u32) -> Arc<RestoredSet> {
     )
 }
 
-/// Hold the sets a saved ingredient listed while its memos are deserialized.
+/// The validated table installed for one ingredient. The fields are private so
+/// callers cannot create a registry range without validating its sets first.
+#[derive(Clone, Copy)]
 #[cfg(feature = "persistence")]
-pub(crate) struct SavedSets;
+pub(crate) struct SavedSets {
+    base: u32,
+    count: u32,
+}
+
+#[cfg(feature = "persistence")]
+thread_local! {
+    static SAVED_SETS: std::cell::Cell<Option<SavedSets>> = const { std::cell::Cell::new(None) };
+}
+
+/// Scope local references to exactly one ingredient, including on error or unwind.
+#[cfg(feature = "persistence")]
+pub(crate) struct RestoringSets {
+    previous: Option<SavedSets>,
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+#[cfg(feature = "persistence")]
+impl RestoringSets {
+    pub(crate) fn enter() -> Self {
+        Self {
+            previous: SAVED_SETS.replace(None),
+            _thread: std::marker::PhantomData,
+        }
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl Drop for RestoringSets {
+    fn drop(&mut self) {
+        SAVED_SETS.set(self.previous);
+    }
+}
 
 #[cfg(feature = "persistence")]
 impl SavedSets {
-    /// The sets of one ingredient: each as runs of positions in `universe`, its list of edges.
-    pub(crate) fn install(universe: Vec<QueryEdge>, sets: Vec<Vec<(u32, u32)>>) -> Self {
+    pub(crate) fn count(self) -> u32 {
+        self.count
+    }
+
+    pub(crate) fn ids(self) -> impl Iterator<Item = RestoredSetId> {
+        (0..self.count).map(move |local| RestoredSetId(self.base + local))
+    }
+
+    fn resolve(self, local: u32) -> Result<RestoredSetId, crate::DependencyRestoreError> {
+        if local >= self.count {
+            return Err(crate::DependencyRestoreError::InvalidReference {
+                set: local,
+                count: self.count,
+            });
+        }
+        Ok(RestoredSetId(self.base + local))
+    }
+
+    /// Validate every range before publishing any set into the shared registry.
+    pub(crate) fn install(
+        universe: Vec<QueryEdge>,
+        sets: Vec<Vec<(u32, u32)>>,
+    ) -> Result<Self, crate::DependencyRestoreError> {
+        use crate::DependencyRestoreError;
+        for (set, runs) in sets.iter().enumerate() {
+            let mut previous_end = 0;
+            for (run, &(start, length)) in runs.iter().enumerate() {
+                let end = start
+                    .checked_add(length)
+                    .filter(|&end| (end as usize) <= universe.len())
+                    .ok_or(DependencyRestoreError::InvalidRange {
+                        set,
+                        run,
+                        start,
+                        length,
+                        universe: universe.len(),
+                    })?;
+                if run > 0 && start < previous_end {
+                    return Err(DependencyRestoreError::UnorderedRuns { set, run });
+                }
+                previous_end = end;
+            }
+        }
         let universe: Arc<[QueryEdge]> = Arc::from(universe);
         let mut shared = SHARED_SETS
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let base = u32::try_from(shared.len()).expect("fewer than 2^32 restored sets");
+        let base = u32::try_from(shared.len()).map_err(|_| DependencyRestoreError::TooManySets)?;
+        let count = u32::try_from(sets.len()).map_err(|_| DependencyRestoreError::TooManySets)?;
+        base.checked_add(count)
+            .ok_or(DependencyRestoreError::TooManySets)?;
         shared.extend(sets.into_iter().map(|runs| {
             Arc::new(RestoredSet {
                 universe: Arc::clone(&universe),
                 runs: runs.into_boxed_slice(),
             })
         }));
-        SAVED_BASE.with(|saved| saved.set(base));
-        Self
+        let installed = Self { base, count };
+        SAVED_SETS.set(Some(installed));
+        Ok(installed)
     }
 }
 
-/// The edges a restored memo has: one for each saved set it refers to, and its own.
+/// Expand only references validated against this ingredient's installed table.
 #[cfg(feature = "persistence")]
-pub(crate) fn refer_to_saved(sets: &[u32], edges: &[QueryEdge]) -> Box<[QueryEdge]> {
-    let base = SAVED_BASE.with(std::cell::Cell::get);
+pub(crate) fn refer_to_saved(
+    sets: &[u32],
+    edges: &[QueryEdge],
+) -> Result<Box<[QueryEdge]>, crate::DependencyRestoreError> {
+    let table = SAVED_SETS.get();
     let all: Box<[QueryEdge]> = sets
         .iter()
-        .map(|set| QueryEdge::set(base + set))
-        .chain(edges.iter().copied())
-        .collect();
+        .map(|&set| {
+            table
+                .ok_or(crate::DependencyRestoreError::MissingSets)?
+                .resolve(set)
+                .map(QueryEdge::set)
+        })
+        .chain(edges.iter().copied().map(Ok))
+        .collect::<Result<_, _>>()?;
     EDGES_EXPANDED.fetch_add(all.len() as u64, std::sync::atomic::Ordering::Relaxed);
-    all
+    Ok(all)
 }
 
 /// The answers [`set_changed_after`] has given in one revision of one database.
@@ -1150,9 +1246,10 @@ pub(crate) fn edge_unchanged(
 pub(crate) fn set_changed_after(
     db: crate::database::RawDatabase<'_>,
     zalsa: &Zalsa,
-    number: u32,
+    id: RestoredSetId,
     since: crate::Revision,
 ) -> Option<QueryEdge> {
+    let number = id.number();
     SET_CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let database = std::ptr::from_ref(zalsa) as usize;
     let revision = zalsa.current_revision();
@@ -1173,7 +1270,7 @@ pub(crate) fn set_changed_after(
         }
     }
     SET_COMPUTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let set = shared_set(number);
+    let set = shared_set(id);
     // What has been found of the edges of this set's list already, in this revision, for memos verified at `since`: held outside the
     // lock, since verifying an edge can run a query that checks a set of its own.
     let (list, length) = set.universe();
@@ -1313,4 +1410,41 @@ pub(crate) unsafe fn explain_low_crate_data(
         &mut path,
     )
     .then(|| path.join(" -> "))
+}
+
+#[cfg(all(test, feature = "persistence"))]
+mod restoration_tests {
+    use super::*;
+
+    #[test]
+    fn nested_ingredient_tables_are_isolated_and_restored_after_unwinding() {
+        let _outer = RestoringSets::enter();
+        let table = SavedSets::install(Vec::new(), vec![Vec::new()]).unwrap();
+        let outer_id = table.resolve(0).unwrap().number();
+        let interrupted = std::panic::catch_unwind(|| {
+            let _inner = RestoringSets::enter();
+            assert!(matches!(
+                refer_to_saved(&[0], &[]),
+                Err(crate::DependencyRestoreError::MissingSets)
+            ));
+            SavedSets::install(Vec::new(), vec![Vec::new()]).unwrap();
+            assert_ne!(refer_to_saved(&[0], &[]).unwrap()[0].set_number(), outer_id);
+            panic!("interrupted ingredient decoder");
+        });
+        assert!(interrupted.is_err());
+        let edge = refer_to_saved(&[0], &[]).unwrap()[0];
+        assert_eq!(edge.set_number(), outer_id);
+        assert_eq!(shared_set(edge.restored_set().unwrap()).edges().count(), 0);
+    }
+
+    #[test]
+    fn invalid_tables_do_not_replace_the_current_validated_table() {
+        let _scope = RestoringSets::enter();
+        let table = SavedSets::install(Vec::new(), vec![Vec::new()]).unwrap();
+        assert!(SavedSets::install(Vec::new(), vec![vec![(0, 1)]]).is_err());
+        assert_eq!(
+            refer_to_saved(&[0], &[]).unwrap()[0].set_number(),
+            table.resolve(0).unwrap().number()
+        );
+    }
 }

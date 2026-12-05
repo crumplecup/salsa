@@ -1068,8 +1068,8 @@ impl Zalsa {
                 QueryOriginRef::Derived(edges) => {
                     let mut reads = Vec::new();
                     for edge in edges.iter() {
-                        if edge.is_set() {
-                            for member in crate::flatten::shared_set(edge.set_number()).edges() {
+                        if let Some(id) = edge.restored_set() {
+                            for member in crate::flatten::shared_set(id).edges() {
                                 if member.kind() == QueryEdgeKind::Input && !member.is_watermark() {
                                     reads.push(member.key());
                                 }

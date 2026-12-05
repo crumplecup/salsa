@@ -268,6 +268,8 @@ mod event;
 mod existence;
 mod generation;
 #[cfg(feature = "persistence")]
+mod restore;
+#[cfg(feature = "persistence")]
 mod save;
 mod variants;
 pub use certify::CertifyReport;
@@ -370,6 +372,8 @@ pub use self::ownership::{
     is_owner_root, owner_index_layout, owner_index_stats, register_query_ownership,
     retire_owned_values,
 };
+#[cfg(feature = "persistence")]
+pub use self::restore::{DependencyRestoreError, RestoreError, RestoreErrorKind};
 pub use self::return_mode::SalsaAsDeref;
 pub use self::return_mode::SalsaAsRef;
 pub use self::revision::Revision;

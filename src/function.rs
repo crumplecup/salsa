@@ -515,7 +515,8 @@ pub struct IngredientImpl<C: Configuration> {
 
     /// The first of the sets a restore gave this ingredient's memos, among all those restored, and how many
     /// there were: what a save that keeps the chunks of the last state numbers its sets from (see `chunks`).
-    restored_sets: Option<(u32, u32)>,
+    #[cfg(feature = "persistence")]
+    restored_sets: Option<crate::flatten::SavedSets>,
 
     /// While a layer is being recorded: the memos that a query running again replaced, as they were, in the order they were replaced. They are kept and not freed, so that
     /// the state before the flip can be put back (see `Zalsa::end_memo_layer`).
@@ -690,6 +691,7 @@ where
             eviction: C::Eviction::new(eviction_capacity),
             deleted_entries: Default::default(),
             touched: Default::default(),
+            #[cfg(feature = "persistence")]
             restored_sets: None,
             recorded: std::sync::Mutex::new(None),
             recorded_stale: std::sync::Mutex::new(Vec::new()),
@@ -2126,9 +2128,10 @@ mod persistence {
             // what the shared flattener found.
             let mut numbers: FxHashMap<*const Runs, u32> = FxHashMap::default();
             let mut distinct: Vec<LeafSet> = Vec::new();
-            if let Some((base, count)) = keeping {
-                for index in 0..count {
-                    let set = flattener.restored_set(base + index);
+            if let Some(sets) = keeping {
+                for (index, id) in sets.ids().enumerate() {
+                    let index = index as u32;
+                    let set = flattener.restored_set(id);
                     numbers.entry(Arc::as_ptr(&set)).or_insert(index);
                     distinct.push(set);
                 }
@@ -2254,7 +2257,7 @@ mod persistence {
             let table_taken: Option<(usize, usize)> = plan
                 .as_ref()
                 .zip(keeping)
-                .filter(|(_, (_, restored))| distinct.len() == *restored as usize)
+                .filter(|(_, restored)| distinct.len() == restored.count() as usize)
                 .and_then(|(plan, _)| {
                     let (index, chunk) = plan
                         .iter()
@@ -2544,8 +2547,8 @@ mod persistence {
                 continue;
             }
             // And the sets it refers to, which are saved as the sets they were.
-            if edge.is_set() {
-                let set = flattener.restored_set(edge.set_number());
+            if let Some(id) = edge.restored_set() {
+                let set = flattener.restored_set(id);
                 if !sets.iter().any(|known| Arc::ptr_eq(known, &set)) {
                     sets.push(set);
                 }
@@ -2799,13 +2802,19 @@ mod persistence {
             let DeserializeIngredient { zalsa, ingredient } = self;
 
             // The sets the memos' dependencies are saved as, until the last memo is read.
-            let mut _sets = None;
+            let _sets = crate::flatten::RestoringSets::enter();
             let mut restored_sets = None;
-            let mut universe: Vec<QueryEdge> = Vec::new();
+            let mut universe: Option<Vec<QueryEdge>> = None;
+            let mut saw_memo = false;
 
             while let Some(IngredientKey(key)) = access.next_key()? {
                 if key == "universe" {
-                    universe = access.next_value()?;
+                    if universe.is_some() || restored_sets.is_some() || saw_memo {
+                        return Err(crate::restore::dependency_error(
+                            crate::DependencyRestoreError::InvalidFieldOrder { field: "universe" },
+                        ));
+                    }
+                    universe = Some(access.next_value()?);
                     continue;
                 }
                 if let Some(id) = key.strip_prefix(HELD) {
@@ -2850,15 +2859,22 @@ mod persistence {
                     continue;
                 }
                 if key == "sets" {
+                    if restored_sets.is_some() || saw_memo {
+                        return Err(crate::restore::dependency_error(
+                            crate::DependencyRestoreError::InvalidFieldOrder { field: "sets" },
+                        ));
+                    }
                     let sets: Vec<Vec<(u32, u32)>> = access.next_value()?;
-                    let count = u32::try_from(sets.len()).expect("fewer than 2^32 sets");
-                    _sets = Some(crate::flatten::SavedSets::install(
-                        std::mem::take(&mut universe),
-                        sets,
-                    ));
-                    restored_sets = Some((crate::flatten::saved_base(), count));
+                    restored_sets = Some(
+                        crate::flatten::SavedSets::install(
+                            universe.take().unwrap_or_default(),
+                            sets,
+                        )
+                        .map_err(crate::restore::dependency_error)?,
+                    );
                     continue;
                 }
+                saw_memo = true;
                 let memo: Memo<C> = access.next_value()?;
                 let (ingredient_index, id) = key
                     .split_once(':')

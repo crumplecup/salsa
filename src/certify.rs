@@ -424,8 +424,8 @@ impl Pass<'_> {
             ));
         }
         // A restored memo's dependencies that other memos share are one edge, for the set.
-        if edge.is_set() {
-            return self.set_change(edge.set_number());
+        if let Some(id) = edge.restored_set() {
+            return self.set_change(id);
         }
         let target = edge.key();
         match self.kind_of(target.ingredient_index()) {
@@ -464,11 +464,12 @@ impl Pass<'_> {
 
     /// Combine value revisions and accumulator summaries for a restored set,
     /// or return `None` if a member is not known.
-    fn set_change(&mut self, number: u32) -> Option<Valid> {
+    fn set_change(&mut self, id: crate::flatten::RestoredSetId) -> Option<Valid> {
+        let number = id.number();
         if let Some(known) = self.sets.get(&number) {
             return *known;
         }
-        let set = crate::flatten::shared_set(number);
+        let set = crate::flatten::shared_set(id);
         let mut latest = Valid::value(Revision::start());
         let mut known = true;
         for member in set.edges() {

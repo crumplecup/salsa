@@ -825,6 +825,25 @@ mod persistence {
             result
         }
 
+        /// Restore a segment, retaining typed dependency failures and the
+        /// requesting caller. Deserializer errors are retained as sources,
+        /// subject to the type-erasure limitation documented by [`crate::RestoreError`].
+        /// Like `restore_segment`, this modifies the database in place and is not transactional.
+        #[track_caller]
+        pub fn try_restore_segment<'de, D>(
+            &mut self,
+            header: &SegmentHeader,
+            index: u32,
+            deserializer: D,
+        ) -> Result<(), crate::RestoreError>
+        where
+            D: serde::Deserializer<'de>,
+            D::Error: Send + Sync + 'static,
+        {
+            let errors = crate::restore::RestoreContext::enter();
+            errors.finish(self.restore_segment(header, index, deserializer))
+        }
+
         /// Take the runtime's state from the header, once every segment is restored.
         pub fn finish_segments(&mut self, mut header: SegmentHeader) {
             let zalsa = self.zalsa_mut();
@@ -843,6 +862,23 @@ mod persistence {
             D: serde::Deserializer<'db>,
         {
             DeserializeDatabase(self.zalsa_mut()).deserialize(deserializer)
+        }
+
+        /// Restore a snapshot, retaining typed dependency failures and the
+        /// requesting caller. Deserializer errors are retained as sources,
+        /// subject to the type-erasure limitation documented by [`crate::RestoreError`].
+        /// Like `deserialize`, this modifies the database in place and is not transactional.
+        #[track_caller]
+        pub fn try_deserialize<'de, D>(
+            &mut self,
+            deserializer: D,
+        ) -> Result<(), crate::RestoreError>
+        where
+            D: serde::Deserializer<'de>,
+            D::Error: Send + Sync + 'static,
+        {
+            let errors = crate::restore::RestoreContext::enter();
+            errors.finish(self.deserialize(deserializer))
         }
     }
 
@@ -1142,7 +1178,7 @@ mod persistence {
                 // Deserialize the ingredient, and say how long it took: which ingredient a restore
                 // waits for is not otherwise visible.
                 let started = std::time::Instant::now();
-                access.next_value_seed(DeserializeIngredient(&mut *ingredient, zalsa))?;
+                let result = access.next_value_seed(DeserializeIngredient(&mut *ingredient, zalsa));
                 crate::tracing::event!(
                     DEBUG,
                     ingredient = ingredient.debug_name(),
@@ -1151,6 +1187,7 @@ mod persistence {
                 );
 
                 zalsa.replace_ingredient(index, ingredient);
+                result?;
             }
 
             Ok(())
