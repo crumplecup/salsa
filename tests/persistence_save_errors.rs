@@ -1,0 +1,318 @@
+#![cfg(all(feature = "persistence", feature = "inventory"))]
+
+use salsa::{Database, SaveError, SaveErrorKind, Setter, Storage};
+use std::cell::Cell;
+use std::error::Error;
+use std::io::{self, Write};
+
+#[salsa::input(persist, singleton)]
+struct Setting {
+    #[returns(copy)]
+    value: u32,
+}
+
+thread_local! {
+    static REJECT: Cell<Option<u32>> = const { Cell::new(None) };
+}
+
+#[derive(Clone, PartialEq, Eq, serde::Deserialize)]
+struct Value(u32);
+
+impl serde::Serialize for Value {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if REJECT.get() == Some(self.0) {
+            return Err(serde::ser::Error::custom(
+                "test memo codec refused to encode",
+            ));
+        }
+        self.0.serialize(serializer)
+    }
+}
+
+#[salsa::tracked(persist, returns(clone))]
+fn read(db: &dyn Database) -> Value {
+    Value(Setting::get(db).value(db))
+}
+
+#[salsa::db]
+#[derive(Default, Clone)]
+struct Db {
+    storage: Storage<Self>,
+}
+
+#[salsa::db]
+impl Database for Db {}
+
+fn new_db() -> Db {
+    let db = Db::default();
+    Setting::new(&db, 1);
+    read(&db);
+    db
+}
+
+#[track_caller]
+fn save(db: &mut Db) -> Result<Vec<u8>, SaveError> {
+    let mut bytes = Vec::new();
+    <dyn Database>::try_serialize(db, &mut serde_json::Serializer::new(&mut bytes))?;
+    Ok(bytes)
+}
+
+#[test]
+fn memo_codec_errors_preserve_the_source_and_requesting_caller() {
+    #[track_caller]
+    fn helper(db: &mut Db) -> SaveError {
+        save(db).unwrap_err()
+    }
+
+    fn untracked(db: &mut Db) -> (SaveError, u32) {
+        let line = line!() + 1;
+        let error = helper(db);
+        (error, line)
+    }
+
+    let mut db = new_db();
+    let expected = save(&mut db).unwrap();
+    REJECT.set(Some(1));
+    let direct_line = line!() + 1;
+    let direct = save(&mut db).unwrap_err();
+    let forwarded_line = line!() + 1;
+    let forwarded = helper(&mut db);
+    let (bounded, bounded_line) = untracked(&mut db);
+    REJECT.set(None);
+
+    for (error, line) in [
+        (direct, direct_line),
+        (forwarded, forwarded_line),
+        (bounded, bounded_line),
+    ] {
+        assert_eq!(error.kind(), SaveErrorKind::Memo { query: "read" });
+        assert_eq!(error.location().file(), file!());
+        assert_eq!(error.location().line(), line);
+        assert!(error.source().unwrap().is::<rmp_serde::encode::Error>());
+        let report = eyre::Report::new(error);
+        let rendered = format!("{report:?}");
+        assert!(rendered.contains("test memo codec refused to encode"));
+        assert!(rendered.contains(&format!("{}:{line}:", file!())));
+    }
+    assert_eq!(save(&mut db).unwrap(), expected);
+    assert_eq!(read(&db).0, 1);
+}
+
+#[test]
+fn retained_variant_errors_keep_the_inner_memo_error() {
+    let mut db = new_db();
+    <dyn Database>::record_memo_layer(&mut db);
+    Setting::get(&db).set_value(&mut db).to(2);
+    read(&db);
+    <dyn Database>::keep_variants(&db);
+    Setting::get(&db).set_value(&mut db).to(1);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    read(&db);
+
+    REJECT.set(Some(2));
+    let line = line!() + 1;
+    let error = save(&mut db).unwrap_err();
+    REJECT.set(None);
+    assert_eq!(error.kind(), SaveErrorKind::Memo { query: "read" });
+    assert_eq!(error.location().line(), line);
+    assert!(error.source().unwrap().is::<rmp_serde::encode::Error>());
+    assert!(
+        format!("{:?}", eyre::Report::new(error)).contains("test memo codec refused to encode")
+    );
+    // A failed variant encoding must be retriable, without changing the live result.
+    let saved = save(&mut db).unwrap();
+    let mut restored = Db::default();
+    <dyn Database>::deserialize(
+        &mut restored,
+        &mut serde_json::Deserializer::from_slice(&saved),
+    )
+    .unwrap();
+    <dyn Database>::init_view_casters(&restored);
+    Setting::get(&restored).set_value(&mut restored).to(2);
+    assert_eq!(read(&restored).0, 2);
+}
+
+struct BrokenWriter {
+    remaining: usize,
+}
+
+#[derive(Debug)]
+struct ForeignFailure(io::Error);
+
+impl std::fmt::Display for ForeignFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("foreign writer failed")
+    }
+}
+
+impl Error for ForeignFailure {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+impl Write for BrokenWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.remaining == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                ForeignFailure(io::Error::from_raw_os_error(13)),
+            ));
+        }
+        let written = self.remaining.min(bytes.len());
+        self.remaining -= written;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn output_errors_keep_the_original_io_source_through_erased_serde() {
+    let mut db = new_db();
+    let expected = save(&mut db).unwrap();
+    // Fail both in the header and deep in an ingredient, beyond erased Serde.
+    for remaining in [0, expected.len() - 5] {
+        let mut serializer = serde_json::Serializer::new(BrokenWriter { remaining });
+        let line = line!() + 1;
+        let error = <dyn Database>::try_serialize(&mut db, &mut serializer).unwrap_err();
+        assert_eq!(error.kind(), SaveErrorKind::Serialize);
+        assert_eq!(error.location().file(), file!());
+        assert_eq!(error.location().line(), line);
+        let json = error
+            .source()
+            .unwrap()
+            .downcast_ref::<serde_json::Error>()
+            .unwrap();
+        assert_eq!(json.io_error_kind(), Some(io::ErrorKind::PermissionDenied));
+        // serde_json skips its owned io::Error in source(), exposing the I/O
+        // error's own source instead. Preserve that original behavior and cause.
+        let report = eyre::Report::new(error);
+        let io = report
+            .chain()
+            .find_map(|error| error.downcast_ref::<io::Error>())
+            .unwrap();
+        assert_eq!(io.raw_os_error(), Some(13));
+    }
+    let bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    let mut serializer = rmp_serde::Serializer::new(BrokenWriter {
+        remaining: bytes.len() - 5,
+    });
+    let error = <dyn Database>::try_serialize(&mut db, &mut serializer).unwrap_err();
+    assert!(error.source().unwrap().is::<rmp_serde::encode::Error>());
+    let report = eyre::Report::new(error);
+    let io = report
+        .chain()
+        .find_map(|error| error.downcast_ref::<io::Error>())
+        .unwrap();
+    assert_eq!(io.kind(), io::ErrorKind::PermissionDenied);
+    assert!(io.get_ref().unwrap().is::<ForeignFailure>());
+    assert!(
+        report
+            .chain()
+            .filter_map(|error| error.downcast_ref::<io::Error>())
+            .any(|io| io.raw_os_error() == Some(13))
+    );
+    assert_eq!(save(&mut db).unwrap(), expected);
+}
+
+#[test]
+fn segmented_callback_errors_preserve_foreign_sources_and_caller() {
+    #[track_caller]
+    fn helper(db: &mut Db, header_fails: bool) -> SaveError {
+        <dyn Database>::try_save_segments(
+            db,
+            |_| {
+                if header_fails {
+                    Err(io::Error::from_raw_os_error(13))
+                } else {
+                    Ok(())
+                }
+            },
+            |_, _| Err(io::Error::from_raw_os_error(28)),
+        )
+        .unwrap_err()
+    }
+
+    let mut db = new_db();
+    for (header_fails, code) in [(true, 13), (false, 28)] {
+        let line = line!() + 1;
+        let error = helper(&mut db, header_fails);
+        assert_eq!(error.kind(), SaveErrorKind::Serialize);
+        assert_eq!(error.location().file(), file!());
+        assert_eq!(error.location().line(), line);
+        let io = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
+        assert_eq!(io.raw_os_error(), Some(code));
+    }
+    assert!(save(&mut db).is_ok());
+}
+
+#[test]
+fn segmented_callbacks_accept_boxed_errors_and_reports() {
+    let mut db = new_db();
+    let source: Box<dyn Error + Send + Sync> = Box::new(io::Error::from_raw_os_error(13));
+    let line = line!() + 2;
+    let error =
+        <dyn Database>::try_save_segments(&mut db, |_| Err(source), |_, _| Ok(())).unwrap_err();
+    assert_eq!(error.location().line(), line);
+    let source = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
+    assert_eq!(source.raw_os_error(), Some(13));
+
+    let source = eyre::Report::new(io::Error::from_raw_os_error(28)).wrap_err("writing snapshot");
+    let error = <dyn Database>::try_save_segments(&mut db, |_| Err::<(), _>(source), |_, _| Ok(()));
+    let report = eyre::Report::new(error.unwrap_err());
+    assert!(format!("{report:?}").contains("writing snapshot"));
+    assert!(
+        report
+            .chain()
+            .filter_map(|error| error.downcast_ref::<io::Error>())
+            .any(|io| io.raw_os_error() == Some(28))
+    );
+}
+
+#[test]
+fn successful_typed_saves_match_legacy_encodings() {
+    fn assert_send_sync<T: Send + Sync>(_: &T) {}
+
+    let mut db = new_db();
+    assert_send_sync(&<dyn Database>::as_serialize(&mut db));
+    let json = serde_json::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    assert_eq!(save(&mut db).unwrap(), json);
+    let msgpack = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    let mut bytes = Vec::new();
+    <dyn Database>::try_serialize(&mut db, &mut rmp_serde::Serializer::new(&mut bytes)).unwrap();
+    assert_eq!(bytes, msgpack);
+
+    let mut legacy = Vec::new();
+    let mut legacy_segments = Vec::new();
+    <dyn Database>::save_segments::<rmp_serde::encode::Error>(
+        &mut db,
+        |header| {
+            legacy.push(rmp_serde::to_vec(header)?);
+            Ok(())
+        },
+        |_, part| {
+            legacy_segments.push(rmp_serde::to_vec(part)?);
+            Ok(())
+        },
+    )
+    .unwrap();
+    let mut typed = Vec::new();
+    let mut segments = Vec::new();
+    <dyn Database>::try_save_segments::<rmp_serde::encode::Error>(
+        &mut db,
+        |header| {
+            typed.push(rmp_serde::to_vec(header)?);
+            Ok(())
+        },
+        |_, part| {
+            segments.push(rmp_serde::to_vec(part)?);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(typed, legacy);
+    assert_eq!(legacy_segments, segments);
+}

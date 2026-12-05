@@ -527,6 +527,22 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
     }
 
+    /// Serialize with an explicit context retaining inner codec errors.
+    ///
+    /// # Safety
+    ///
+    /// The caller must hold exclusive storage access, as for [`Self::serialize`].
+    #[cfg(feature = "persistence")]
+    unsafe fn serialize_with_errors<'db>(
+        &'db self,
+        zalsa: &'db Zalsa,
+        _errors: &'db crate::save::SaveContext,
+        f: &mut dyn FnMut(&dyn erased_serde::Serialize),
+    ) {
+        // SAFETY: The caller provides the same exclusive access as `serialize`.
+        unsafe { self.serialize(zalsa, f) };
+    }
+
     /// Deserialize the ingredient.
     #[cfg(feature = "persistence")]
     fn deserialize(

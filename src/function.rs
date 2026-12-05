@@ -1880,6 +1880,21 @@ where
         f(&persistence::SerializeIngredient {
             zalsa,
             ingredient: self,
+            errors: None,
+        })
+    }
+
+    #[cfg(feature = "persistence")]
+    unsafe fn serialize_with_errors<'db>(
+        &'db self,
+        zalsa: &'db Zalsa,
+        errors: &'db crate::save::SaveContext,
+        f: &mut dyn FnMut(&dyn erased_serde::Serialize),
+    ) {
+        f(&persistence::SerializeIngredient {
+            zalsa,
+            ingredient: self,
+            errors: Some(errors),
         })
     }
 
@@ -2029,6 +2044,7 @@ mod persistence {
     {
         pub zalsa: &'db Zalsa,
         pub ingredient: &'db IngredientImpl<C>,
+        pub errors: Option<&'db crate::save::SaveContext>,
     }
 
     /// What a memo's origin is saved as: the sets its non-persisted dependencies reach (each
@@ -2047,7 +2063,11 @@ mod persistence {
         where
             S: serde::Serializer,
         {
-            let Self { ingredient, zalsa } = self;
+            let Self {
+                ingredient,
+                zalsa,
+                errors,
+            } = self;
 
             // What a query reaches does not depend on which ingredient asks, except for a fingerprint,
             // whose walk goes through the query it fingerprints: every other ingredient of the save shares
@@ -2306,6 +2326,7 @@ mod persistence {
                             origin,
                             zalsa.current_revision(),
                             memo.accumulator_replay_reason(zalsa).is_some(),
+                            *errors,
                         ),
                     )
                 };
@@ -2399,9 +2420,17 @@ mod persistence {
                         PersistentQueryOrigin::shared_derived(Vec::new(), edges),
                         zalsa.current_revision(),
                         memo.accumulator_replay_reason(zalsa).is_some(),
+                        *errors,
                     );
-                    let bytes =
-                        rmp_serde::to_vec(&(said, memo)).map_err(serde::ser::Error::custom)?;
+                    let bytes = rmp_serde::to_vec(&(said, memo)).map_err(|source| {
+                        crate::save::encode_error(
+                            *errors,
+                            crate::SaveErrorKind::Variant {
+                                query: C::DEBUG_NAME,
+                            },
+                            source,
+                        )
+                    })?;
                     crate::variants::ENCODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     result.saved = Some(Arc::from(bytes));
                 }

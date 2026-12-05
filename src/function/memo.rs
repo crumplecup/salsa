@@ -686,6 +686,7 @@ pub(crate) mod persistence {
         /// else the revision it was last shown current.
         pub(crate) verified_at: usize,
         pub(crate) revisions: MappedQueryRevisions<'memo>,
+        errors: Option<&'memo crate::save::SaveContext>,
     }
 
     impl<C: Configuration> Memo<C> {
@@ -722,12 +723,13 @@ pub(crate) mod persistence {
             None
         }
 
-        pub(crate) fn with_origin(
-            &self,
+        pub(crate) fn with_origin<'memo>(
+            &'memo self,
             serialized_origin: PersistentQueryOrigin,
             current: Revision,
             reexecute: bool,
-        ) -> MappedMemo<'_, C> {
+            errors: Option<&'memo crate::save::SaveContext>,
+        ) -> MappedMemo<'memo, C> {
             // A value that is still bytes is saved as the bytes it is, and is not decoded to be encoded.
             let encoded = self.encoded();
             let value = if encoded.is_some() {
@@ -753,7 +755,8 @@ pub(crate) mod persistence {
                 } else {
                     verified_at.load().as_usize()
                 },
-                revisions: revisions.with_origin(serialized_origin),
+                revisions: revisions.with_origin(serialized_origin, errors),
+                errors,
             }
         }
     }
@@ -796,6 +799,7 @@ pub(crate) mod persistence {
                 encoded,
                 verified_at,
                 revisions,
+                errors,
             } = self;
 
             // The value is saved as bytes of its own, so that a restore can keep them until a query
@@ -807,7 +811,15 @@ pub(crate) mod persistence {
                     let mut buffer = Vec::new();
                     SerializeValue::<C>(value)
                         .serialize(&mut rmp_serde::Serializer::new(&mut buffer))
-                        .map_err(serde::ser::Error::custom)?;
+                        .map_err(|source| {
+                            crate::save::encode_error(
+                                *errors,
+                                crate::SaveErrorKind::Memo {
+                                    query: C::DEBUG_NAME,
+                                },
+                                source,
+                            )
+                        })?;
                     owned = buffer;
                     &owned
                 }

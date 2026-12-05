@@ -390,6 +390,7 @@ pub fn extension<T: std::any::Any + Send + Sync + Default, Db: ?Sized + Database
 #[cfg(feature = "persistence")]
 mod persistence {
     use crate::plumbing::Ingredient;
+    use crate::save::SaveContext;
     use crate::zalsa::Zalsa;
     use crate::{Database, IngredientIndex, Runtime};
 
@@ -631,8 +632,31 @@ mod persistence {
         /// current state of the database.
         ///
         /// Cancels other workers and waits for their database handles to be dropped.
+        /// Use `try_serialize` to retain inner codec errors and their sources.
         pub fn as_serialize(&mut self) -> impl serde::Serialize + '_ {
             SerializeDatabase::new(self)
+        }
+
+        /// Serialize a snapshot, retaining codec and output errors with their sources.
+        ///
+        /// The error records this call site. Helpers can forward their caller with
+        /// `#[track_caller]`. Custom Serde implementations must themselves retain any
+        /// sources; errors already converted to text cannot be recovered.
+        ///
+        /// Cancels other workers and waits for their database handles to be dropped.
+        /// A failed save can leave partial output in the supplied serializer.
+        #[track_caller]
+        pub fn try_serialize<S>(&mut self, serializer: S) -> Result<S::Ok, crate::SaveError>
+        where
+            S: serde::Serializer,
+            S::Error: Send + Sync + 'static,
+        {
+            let errors = SaveContext::new();
+            let result = serde::Serialize::serialize(
+                &SerializeDatabase::with_errors(self, Some(&errors)),
+                serializer,
+            );
+            errors.finish(result)
         }
 
         /// How large each ingredient that is saved is, in the encoding `encoded_size` measures: the
@@ -650,7 +674,7 @@ mod persistence {
                 .ingredients()
                 .filter(|ingredient| ingredient.should_serialize(zalsa))
                 .map(|ingredient| {
-                    let saved = SerializeIngredient(ingredient, zalsa);
+                    let saved = SerializeIngredient(ingredient, zalsa, None);
                     (ingredient.debug_name(), encoded_size(&saved))
                 })
                 .collect()
@@ -672,6 +696,33 @@ mod persistence {
         /// Cancels other workers and waits for their database handles to be dropped.
         pub fn save_segments<E>(
             &mut self,
+            header: impl FnOnce(&dyn erased_serde::Serialize) -> Result<(), E>,
+            segment: impl FnMut(Segment, &dyn erased_serde::Serialize) -> Result<(), E>,
+        ) -> Result<(), E> {
+            self.save_segments_with_errors(None, header, segment)
+        }
+
+        /// Save segments while retaining inner codec and callback errors and this call site.
+        ///
+        /// Like `save_segments`, callbacks serialize synchronously. On error,
+        /// output already written by earlier callbacks remains the caller's responsibility.
+        #[track_caller]
+        pub fn try_save_segments<E>(
+            &mut self,
+            header: impl FnOnce(&dyn erased_serde::Serialize) -> Result<(), E>,
+            segment: impl FnMut(Segment, &dyn erased_serde::Serialize) -> Result<(), E>,
+        ) -> Result<(), crate::SaveError>
+        where
+            E: Into<Box<dyn std::error::Error + Send + Sync>>,
+        {
+            let errors = SaveContext::new();
+            let result = self.save_segments_with_errors(Some(&errors), header, segment);
+            errors.finish(result)
+        }
+
+        fn save_segments_with_errors<E>(
+            &mut self,
+            errors: Option<&SaveContext>,
             header: impl FnOnce(&dyn erased_serde::Serialize) -> Result<(), E>,
             mut segment: impl FnMut(Segment, &dyn erased_serde::Serialize) -> Result<(), E>,
         ) -> Result<(), E> {
@@ -721,7 +772,7 @@ mod persistence {
                         && (durabilities_held || ingredient.as_function().is_none()),
                     canonical,
                 };
-                segment(named, &SerializeIngredient(ingredient, zalsa))?;
+                segment(named, &SerializeIngredient(ingredient, zalsa, errors))?;
             }
             Ok(())
         }
@@ -877,24 +928,28 @@ mod persistence {
     impl<'db> SerializeDatabase<'db> {
         /// Acquires exclusive storage access for the lifetime of the serializer.
         fn new(db: &'db mut dyn Database) -> Self {
+            Self::with_errors(db, None)
+        }
+
+        fn with_errors(db: &'db mut dyn Database, errors: Option<&'db SaveContext>) -> Self {
             let zalsa = db.zalsa_mut();
             zalsa.begin_save();
             Self {
                 format: FormatVersion::Canonical,
                 runtime: zalsa.runtime(),
-                ingredients: SerializeIngredients(zalsa, true),
+                ingredients: SerializeIngredients(zalsa, true, errors),
             }
         }
     }
 
-    struct SerializeIngredients<'db>(&'db Zalsa, bool);
+    struct SerializeIngredients<'db>(&'db Zalsa, bool, Option<&'db SaveContext>);
 
     impl serde::Serialize for SerializeIngredients<'_> {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
         where
             S: serde::Serializer,
         {
-            let SerializeIngredients(zalsa, canonical) = self;
+            let SerializeIngredients(zalsa, canonical, errors) = self;
             // The runtime is written before this and keeps its revisions exact; the ingredients
             // are written with their stamps canonical when the state is.
             let _canonical = crate::stamps::Canonical::enter(*canonical);
@@ -912,7 +967,7 @@ mod persistence {
             for ingredient in ingredients {
                 map.serialize_entry(
                     &ingredient.ingredient_index().as_u32(),
-                    &SerializeIngredient(ingredient, zalsa),
+                    &SerializeIngredient(ingredient, zalsa, *errors),
                 )?;
             }
 
@@ -920,7 +975,7 @@ mod persistence {
         }
     }
 
-    struct SerializeIngredient<'db>(&'db dyn Ingredient, &'db Zalsa);
+    struct SerializeIngredient<'db>(&'db dyn Ingredient, &'db Zalsa, Option<&'db SaveContext>);
 
     impl serde::Serialize for SerializeIngredient<'_> {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -930,17 +985,22 @@ mod persistence {
             let mut result = None;
             let mut serializer = Some(serializer);
 
-            // SAFETY: `SerializeDatabase::new` obtains exclusive storage access through `zalsa_mut`
-            // and retains that borrow throughout serialization.
-            unsafe {
-                self.0.serialize(self.1, &mut |serialize| {
-                    let serializer = serializer.take().expect(
-                        "`Ingredient::serialize` must invoke the serialization callback only once",
-                    );
-
-                    result = Some(erased_serde::serialize(&serialize, serializer))
-                })
+            let mut callback = |serialize: &dyn erased_serde::Serialize| {
+                let serializer = serializer.take().expect(
+                    "`Ingredient::serialize` must invoke the serialization callback only once",
+                );
+                result = Some(erased_serde::serialize(serialize, serializer))
             };
+
+            // SAFETY: The save APIs obtain exclusive storage access through `zalsa_mut`
+            // and retain that borrow throughout serialization.
+            unsafe {
+                if let Some(errors) = self.2 {
+                    self.0.serialize_with_errors(self.1, errors, &mut callback);
+                } else {
+                    self.0.serialize(self.1, &mut callback);
+                }
+            }
 
             result.expect("`Ingredient::serialize` must invoke the serialization callback")
         }

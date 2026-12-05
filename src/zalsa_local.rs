@@ -2339,10 +2339,25 @@ pub(crate) mod persistence {
         origin: PersistentQueryOrigin,
         #[serde(with = "verified_final")]
         verified_final: AtomicBool,
-        extra: Option<&'a super::QueryRevisionsExtraInner>,
+        extra: Option<MappedQueryRevisionsExtra<'a>>,
         #[cfg(feature = "accumulator")]
         #[serde(skip_serializing_if = "is_false")]
         accumulated_inputs: bool,
+    }
+
+    // Keep the field order and optional-field behavior of QueryRevisionsExtraInner.
+    // This view carries save errors explicitly to accumulator payload encoding.
+    #[derive(serde::Serialize)]
+    #[serde(rename = "QueryRevisionsExtraInner")]
+    struct MappedQueryRevisionsExtra<'a> {
+        ownership: &'a Option<Box<crate::ownership::MemoOwnership>>,
+        tracked_struct_ids: &'a thin_vec::ThinVec<(super::Identity, crate::Id)>,
+        cycle_heads: &'a crate::cycle::CycleHeads,
+        #[cfg(feature = "accumulator")]
+        #[serde(
+            skip_serializing_if = "crate::accumulator::accumulated_map::persistence::SerializeAccumulatedMap::is_empty"
+        )]
+        accumulated: crate::accumulator::accumulated_map::persistence::SerializeAccumulatedMap<'a>,
     }
 
     #[cfg(feature = "accumulator")]
@@ -2351,10 +2366,11 @@ pub(crate) mod persistence {
     }
 
     impl QueryRevisions {
-        pub(crate) fn with_origin(
-            &self,
+        pub(crate) fn with_origin<'a>(
+            &'a self,
             serialized_origin: PersistentQueryOrigin,
-        ) -> MappedQueryRevisions<'_> {
+            _errors: Option<&'a crate::save::SaveContext>,
+        ) -> MappedQueryRevisions<'a> {
             let QueryRevisions {
                 changed_at,
                 durability,
@@ -2369,7 +2385,15 @@ pub(crate) mod persistence {
                 durability,
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: accumulated_inputs.load().is_any(),
-                extra: origin_and_extra.extra(),
+                extra: origin_and_extra
+                    .extra()
+                    .map(|extra| MappedQueryRevisionsExtra {
+                        ownership: &extra.ownership,
+                        tracked_struct_ids: &extra.tracked_struct_ids,
+                        cycle_heads: &extra.cycle_heads,
+                        #[cfg(feature = "accumulator")]
+                        accumulated: extra.accumulated.for_save(_errors),
+                    }),
                 origin: serialized_origin,
                 verified_final: AtomicBool::new(self.verified_final(Ordering::Relaxed)),
             }

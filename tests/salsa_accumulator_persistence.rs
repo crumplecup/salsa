@@ -35,12 +35,14 @@ struct Diagnostic(u32);
 struct Opaque(u32);
 
 thread_local! {
+    static ENCODED: Cell<usize> = const { Cell::new(0) };
     static DECODED: Cell<usize> = const { Cell::new(0) };
     static REJECT_DECODE: Cell<Option<u32>> = const { Cell::new(None) };
     static REJECT_ENCODE: Cell<bool> = const { Cell::new(false) };
 }
 
 fn encode_opaque<S: serde::Serializer>(value: &Opaque, serializer: S) -> Result<S::Ok, S::Error> {
+    ENCODED.set(ENCODED.get() + 1);
     if REJECT_ENCODE.get() {
         return Err(serde::ser::Error::custom("test codec refused to encode"));
     }
@@ -330,6 +332,104 @@ fn failed_encoding_returns_a_save_error_and_keeps_live_contributions() {
     );
     assert_eq!(root::try_accumulated::<Opaque>(&db).unwrap().len(), 2);
     assert_eq!(save(&mut db), saved);
+}
+
+#[test]
+fn typed_saves_preserve_accumulator_codec_errors_in_live_and_retained_memos() {
+    #[track_caller]
+    fn attempt(db: &mut Db, segmented: bool) -> salsa::SaveError {
+        if segmented {
+            <dyn Database>::try_save_segments::<rmp_serde::encode::Error>(
+                db,
+                |part| rmp_serde::to_vec(part).map(|_| ()),
+                |_, part| rmp_serde::to_vec(part).map(|_| ()),
+            )
+            .unwrap_err()
+        } else {
+            <dyn Database>::try_serialize(db, &mut serde_json::Serializer::new(Vec::new()))
+                .unwrap_err()
+        }
+    }
+
+    for retained in [false, true] {
+        let mut db = new_db(if retained { 0 } else { 1 });
+        leaf(&db, Key::new(&db, 0));
+        if retained {
+            <dyn Database>::record_memo_layer(&mut db);
+            State::get(&db).set_bits(&mut db).to(1);
+            leaf(&db, Key::new(&db, 0));
+            <dyn Database>::keep_variants(&db);
+            State::get(&db).set_bits(&mut db).to(0);
+            let _layer = <dyn Database>::end_memo_layer(&mut db);
+            leaf(&db, Key::new(&db, 0));
+        }
+        db.executed.lock().unwrap().clear();
+        for segmented in [false, true] {
+            REJECT_ENCODE.set(true);
+            let line = line!() + 1;
+            let error = attempt(&mut db, segmented);
+            REJECT_ENCODE.set(false);
+            assert_eq!(
+                error.kind(),
+                salsa::SaveErrorKind::Accumulator {
+                    accumulator: "Opaque"
+                }
+            );
+            assert_eq!(error.location().file(), file!());
+            assert_eq!(error.location().line(), line);
+            assert!(
+                std::error::Error::source(&error)
+                    .unwrap()
+                    .is::<rmp_serde::encode::Error>()
+            );
+            assert!(
+                format!("{:?}", eyre::Report::new(error)).contains("test codec refused to encode")
+            );
+        }
+        // The failure leaves the live memo or held variant available for retry.
+        let saved = save(&mut db);
+        assert!(db.executed.lock().unwrap().is_empty());
+        let mut restored = restore(&saved);
+        if retained {
+            State::get(&restored).set_bits(&mut restored).to(1);
+        }
+        assert_eq!(
+            leaf::try_accumulated::<Opaque>(&restored, Key::new(&restored, 0)).unwrap()[0].0,
+            0
+        );
+        assert!(restored.executed.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn typed_saves_keep_accumulator_bytes_identical_and_restored_payloads_lazy() {
+    let mut db = new_db(3);
+    root(&db);
+    let legacy_json = save(&mut db);
+    let legacy_binary = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    ENCODED.set(0);
+    let mut json = Vec::new();
+    <dyn Database>::try_serialize(&mut db, &mut serde_json::Serializer::new(&mut json)).unwrap();
+    assert_eq!(json, legacy_json.as_bytes());
+    assert_eq!(
+        ENCODED.get(),
+        2,
+        "encode each contributor once, without preflight encoding"
+    );
+    let mut binary = Vec::new();
+    <dyn Database>::try_serialize(&mut db, &mut rmp_serde::Serializer::new(&mut binary)).unwrap();
+    assert_eq!(binary, legacy_binary);
+
+    let mut restored = restore(&legacy_json);
+    ENCODED.set(0);
+    DECODED.set(0);
+    json.clear();
+    <dyn Database>::try_serialize(&mut restored, &mut serde_json::Serializer::new(&mut json))
+        .unwrap();
+    assert_eq!(json, legacy_json.as_bytes());
+    assert_eq!(ENCODED.get(), 0);
+    assert_eq!(DECODED.get(), 0);
+    assert!(restored.executed.lock().unwrap().is_empty());
 }
 
 #[test]

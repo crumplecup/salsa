@@ -16,6 +16,9 @@ pub(crate) trait AnyAccumulated: Any + Send + Sync {
     fn is_persistable(&self) -> bool;
 
     #[cfg(feature = "persistence")]
+    fn debug_name(&self) -> &'static str;
+
+    #[cfg(feature = "persistence")]
     fn encoded(&self) -> Result<std::borrow::Cow<'_, [u8]>, rmp_serde::encode::Error>;
 }
 
@@ -52,6 +55,11 @@ where
     #[cfg(feature = "persistence")]
     fn is_persistable(&self) -> bool {
         A::CODEC.is_some()
+    }
+
+    #[cfg(feature = "persistence")]
+    fn debug_name(&self) -> &'static str {
+        A::DEBUG_NAME
     }
 
     #[cfg(feature = "persistence")]
@@ -149,6 +157,10 @@ pub(super) mod persistence {
         }
         fn is_persistable(&self) -> bool {
             true
+        }
+        fn debug_name(&self) -> &'static str {
+            // Saved payloads are copied without invoking an encoder.
+            "saved accumulator"
         }
         fn encoded(&self) -> Result<Cow<'_, [u8]>, rmp_serde::encode::Error> {
             Ok(Cow::Borrowed(&self.bytes))

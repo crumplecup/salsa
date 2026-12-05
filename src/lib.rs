@@ -267,6 +267,8 @@ mod durability;
 mod event;
 mod existence;
 mod generation;
+#[cfg(feature = "persistence")]
+mod save;
 mod variants;
 pub use certify::CertifyReport;
 mod flatten;
@@ -373,6 +375,8 @@ pub use self::return_mode::SalsaAsRef;
 pub use self::revision::Revision;
 pub use self::runtime::Runtime;
 pub use self::salsa_value::SalsaValue;
+#[cfg(feature = "persistence")]
+pub use self::save::{SaveError, SaveErrorKind};
 pub use self::storage::{Storage, StorageHandle};
 pub use self::variants::{KeptResults, kept_results};
 pub use self::zalsa::{IngredientIndex, MemoLayer};
@@ -427,6 +431,8 @@ pub mod plumbing {
     pub use crate::salsa_value::helper::{
         Dispatch as SalsaValueDispatch, Fallback as SalsaValueFallback, assert_salsa_value,
     };
+    #[cfg(feature = "persistence")]
+    pub use crate::save::SaveContext;
     pub use crate::storage::{HasStorage, Storage};
     pub use crate::table::memo::MemoTableWithTypes;
     pub use crate::tracked_struct::{TrackedStructInDb, update_field};

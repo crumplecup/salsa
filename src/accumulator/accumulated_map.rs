@@ -51,6 +51,14 @@ impl AccumulatedMap {
         self.map.values().all(|values| values.is_persistable())
     }
 
+    #[cfg(feature = "persistence")]
+    pub(crate) fn for_save<'a>(
+        &'a self,
+        errors: Option<&'a crate::save::SaveContext>,
+    ) -> persistence::SerializeAccumulatedMap<'a> {
+        persistence::SerializeAccumulatedMap(self, errors)
+    }
+
     pub fn clear(&mut self) {
         self.map.clear()
     }
@@ -61,7 +69,7 @@ impl AccumulatedMap {
 }
 
 #[cfg(feature = "persistence")]
-mod persistence {
+pub(crate) mod persistence {
     use super::*;
     use crate::accumulator::accumulated::persistence::SavedAccumulated;
     use serde::de::{self, MapAccess, Visitor};
@@ -106,8 +114,26 @@ mod persistence {
 
     impl serde::Serialize for AccumulatedMap {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            self.for_save(None).serialize(serializer)
+        }
+    }
+
+    pub(crate) struct SerializeAccumulatedMap<'a>(
+        pub(super) &'a AccumulatedMap,
+        pub(super) Option<&'a crate::save::SaveContext>,
+    );
+
+    impl SerializeAccumulatedMap<'_> {
+        pub(crate) fn is_empty(&self) -> bool {
+            self.0.is_empty()
+        }
+    }
+
+    impl serde::Serialize for SerializeAccumulatedMap<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
             // Stable ordering also lets an unread, restored map retain its encoding.
             let mut entries: Vec<_> = self
+                .0
                 .map
                 .iter()
                 .filter(|(_, values)| values.is_persistable())
@@ -115,7 +141,15 @@ mod persistence {
             entries.sort_unstable_by_key(|(index, _)| **index);
             let mut map = serializer.serialize_map(Some(entries.len()))?;
             for (index, values) in entries {
-                let bytes = values.encoded().map_err(serde::ser::Error::custom)?;
+                let bytes = values.encoded().map_err(|source| {
+                    crate::save::encode_error(
+                        self.1,
+                        crate::SaveErrorKind::Accumulator {
+                            accumulator: values.debug_name(),
+                        },
+                        source,
+                    )
+                })?;
                 map.serialize_entry(index, &Bytes(bytes))?;
             }
             map.end()
