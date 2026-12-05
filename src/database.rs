@@ -1247,11 +1247,7 @@ mod persistence {
         where
             D: serde::Deserializer<'de>,
         {
-            let deserializer = &mut <dyn erased_serde::Deserializer>::erase(deserializer);
-
-            self.0
-                .deserialize(self.1, deserializer)
-                .map_err(serde::de::Error::custom)
+            crate::restore::deserialize_ingredient(self.0, self.1, deserializer)
         }
     }
 }

@@ -7,6 +7,9 @@ use std::marker::PhantomData;
 use std::panic::Location;
 use std::rc::Rc;
 
+mod deserializer;
+pub(crate) use deserializer::deserialize_ingredient;
+
 /// A malformed persisted dependency table or reference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -85,9 +88,8 @@ pub enum RestoreErrorKind {
 /// Returned by `try_deserialize` and `try_restore_segment` on
 /// [`dyn Database`](crate::Database). Foreign deserializer errors are owned and
 /// retain whatever source chain their `Error::source` implementation exposes.
-/// The legacy type-erased ingredient deserializer can already have converted a
-/// format error into text; that lost source cannot be recovered here. Dependency
-/// validation errors are retained before crossing that boundary.
+/// Concrete format errors are retained across ingredient type erasure, including
+/// errors originating in nested fields, sequences, maps, and enum variants.
 /// Tracked helpers forward the call site; function pointers and untracked
 /// closures stop that forwarding.
 /// Restoration modifies the database in place and is not transactional.
