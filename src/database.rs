@@ -777,10 +777,6 @@ mod persistence {
                 first_of_them = ?not_verified.iter().take(8).collect::<Vec<_>>(),
                 "persisted memos not verified now are written with the revision they were"
             );
-            header(&SerializeHeader {
-                format: FormatVersion::Canonical,
-                runtime: zalsa.runtime(),
-            })?;
             let _canonical = crate::stamps::Canonical::enter(canonical);
             let mut ingredients = zalsa
                 .ingredients()
@@ -788,6 +784,14 @@ mod persistence {
                 .collect::<Vec<_>>();
             // Structs before the tracked functions whose memos refer to them.
             ingredients.sort_by_key(|ingredient| ingredient.jar_kind());
+            header(&SerializeHeader {
+                format: FormatVersion::Canonical,
+                runtime: zalsa.runtime(),
+                ingredients: ingredients
+                    .iter()
+                    .map(|i| i.ingredient_index().as_u32())
+                    .collect(),
+            })?;
             // A memo is saved with the edges it was restored with; which of its own edges are saved
             // as the watermark depends on the durability of what they read, so a write that changed
             // one makes the memos of every function suspect.
@@ -844,7 +848,7 @@ mod persistence {
                     .then(|| header.runtime.current_revision()),
             );
             let zalsa = self.zalsa_mut();
-            let index = IngredientIndex::new(index);
+            let index = restore_ingredient_index(zalsa, index)?;
             let mut ingredient = zalsa.take_ingredient(index);
             let started = std::time::Instant::now();
             let result = DeserializeIngredient(&mut *ingredient, zalsa).deserialize(deserializer);
@@ -859,9 +863,11 @@ mod persistence {
         }
 
         /// Restore a segment, retaining typed dependency failures and the
-        /// requesting caller. Deserializer errors are retained as sources,
-        /// subject to the type-erasure limitation documented by [`crate::RestoreError`].
-        /// Like `restore_segment`, this modifies the database in place and is not transactional.
+        /// requesting caller. Concrete deserializer errors and their source chains
+        /// survive ingredient type erasure.
+        ///
+        /// This compatibility API modifies the database in place. Use
+        /// [`Self::begin_restore`] for atomic restoration across all segments.
         #[track_caller]
         pub fn try_restore_segment<'de, D>(
             &mut self,
@@ -875,6 +881,55 @@ mod persistence {
         {
             let errors = crate::restore::RestoreContext::enter();
             errors.finish(self.restore_segment(header, index, deserializer))
+        }
+
+        /// Stage a segmented snapshot without changing this database until commit.
+        ///
+        /// Restore every segment in the manifest's order, then call
+        /// [`RestoreTransaction::commit`]. Before commit, an error, unwind, or dropped
+        /// transaction discards the incoming state. The mutable borrow prevents queries from
+        /// observing an incomplete restore. Headers saved before manifests were
+        /// added are rejected; the legacy streaming API still accepts them.
+        /// Like `try_deserialize`, successful commit replaces all query state while
+        /// retaining host configuration. Staging holds old and incoming values in
+        /// memory together without copying the old state. Cancels other workers.
+        #[track_caller]
+        pub fn begin_restore(
+            &mut self,
+            header: SegmentHeader,
+        ) -> Result<RestoreTransaction<'_>, crate::RestoreError> {
+            use crate::RestoreStateError;
+            let errors = crate::restore::RestoreContext::enter();
+            let indices = header
+                .ingredients
+                .as_ref()
+                .ok_or_else(|| errors.state(RestoreStateError::MissingManifest))?;
+            let zalsa = self.zalsa_mut_for_inspection();
+            let count = zalsa.ingredients().count();
+            let mut seen = crate::hash::FxHashSet::default();
+            let mut previous_kind = crate::zalsa::JarKind::Struct;
+            for &index in indices {
+                if index > IngredientIndex::MAX_INDEX || index as usize >= count {
+                    return Err(errors.state(RestoreStateError::InvalidIngredient { index, count }));
+                }
+                if !seen.insert(index) {
+                    return Err(errors.state(RestoreStateError::DuplicateIngredient { index }));
+                }
+                let kind = zalsa
+                    .lookup_ingredient(IngredientIndex::new(index))
+                    .jar_kind();
+                if kind < previous_kind {
+                    return Err(errors.state(RestoreStateError::IngredientOrder { index }));
+                }
+                previous_kind = kind;
+            }
+            let staged = zalsa.stage_restore();
+            Ok(RestoreTransaction {
+                db: self,
+                staged: Some(staged),
+                header,
+                next: 0,
+            })
         }
 
         /// Take the runtime's state from the header, once every segment is restored.
@@ -897,10 +952,18 @@ mod persistence {
             DeserializeDatabase(self.zalsa_mut()).deserialize(deserializer)
         }
 
-        /// Restore a snapshot, retaining typed dependency failures and the
-        /// requesting caller. Deserializer errors are retained as sources,
-        /// subject to the type-erasure limitation documented by [`crate::RestoreError`].
-        /// Like `deserialize`, this modifies the database in place and is not transactional.
+        /// Atomically replace the database from a snapshot, retaining original
+        /// deserializer errors, typed validation details, and the requesting caller.
+        ///
+        /// After other workers have been cancelled, a decoding failure or unwind
+        /// discards the staged replacement. Existing inputs,
+        /// memos, ownership links, and runtime revisions remain intact. Success
+        /// replaces all query state; IDs from the previous state must be discarded.
+        /// Host configuration and extensions are retained. Staging holds both the
+        /// old and incoming state in memory until publication; it does not clone
+        /// or serialize the old values. Deserializer side effects outside Salsa
+        /// are not rolled back. Old values are dropped after publication; if an
+        /// application destructor panics, the replacement remains installed.
         #[track_caller]
         pub fn try_deserialize<'de, D>(
             &mut self,
@@ -911,7 +974,10 @@ mod persistence {
             D::Error: Send + Sync + 'static,
         {
             let errors = crate::restore::RestoreContext::enter();
-            errors.finish(self.deserialize(deserializer))
+            let mut staged = self.zalsa_mut_for_inspection().stage_restore();
+            errors.finish(DeserializeDatabase(&mut staged).deserialize(deserializer))?;
+            self.zalsa_commit_restore(staged);
+            Ok(())
         }
     }
 
@@ -971,6 +1037,8 @@ mod persistence {
     pub struct SegmentHeader {
         format: FormatVersion,
         runtime: Runtime,
+        #[serde(default)]
+        ingredients: Option<Vec<u32>>,
     }
 
     impl SegmentHeader {
@@ -980,10 +1048,98 @@ mod persistence {
         }
     }
 
+    /// An atomic, exclusively borrowed segmented restore.
+    ///
+    /// Only a successful [`Self::commit`] publishes the incoming state. Dropping
+    /// this handle, failing a segment, or unwinding before commit leaves the database unchanged.
+    /// A failed transaction cannot be reused or committed.
+    #[must_use = "restore segments and commit, or drop to abort"]
+    pub struct RestoreTransaction<'db> {
+        db: &'db mut dyn Database,
+        staged: Option<Zalsa>,
+        header: SegmentHeader,
+        next: usize,
+    }
+
+    impl RestoreTransaction<'_> {
+        /// Decode the next segment, retaining its concrete errors and this caller.
+        #[track_caller]
+        pub fn restore_segment<'de, D>(
+            &mut self,
+            index: u32,
+            deserializer: D,
+        ) -> Result<(), crate::RestoreError>
+        where
+            D: de::Deserializer<'de>,
+            D::Error: Send + Sync + 'static,
+        {
+            use crate::RestoreStateError;
+            let errors = crate::restore::RestoreContext::enter();
+            // Taking first ensures that even a caught application panic aborts the transaction.
+            let mut staged = self
+                .staged
+                .take()
+                .ok_or_else(|| errors.state(RestoreStateError::Aborted))?;
+            let expected = self
+                .header
+                .ingredients
+                .as_ref()
+                .and_then(|indices| indices.get(self.next))
+                .copied()
+                .ok_or_else(|| errors.state(RestoreStateError::ExtraSegment { index }))?;
+            if index != expected {
+                return Err(errors.state(RestoreStateError::UnexpectedSegment {
+                    expected,
+                    actual: index,
+                }));
+            }
+            let _restoring = crate::stamps::Restoring::enter(
+                (self.header.format == FormatVersion::Canonical)
+                    .then(|| self.header.runtime.current_revision()),
+            );
+            let index = IngredientIndex::new(index); // validated by begin_restore
+            let mut ingredient = staged.take_ingredient(index);
+            let result =
+                DeserializeIngredient(&mut *ingredient, &mut staged).deserialize(deserializer);
+            staged.replace_ingredient(index, ingredient);
+            errors.finish(result)?;
+            self.next += 1;
+            self.staged = Some(staged);
+            Ok(())
+        }
+
+        /// Publish the replacement after every declared segment succeeds.
+        /// Old values are dropped afterwards; if an application destructor panics,
+        /// the replacement remains installed.
+        #[track_caller]
+        pub fn commit(mut self) -> Result<(), crate::RestoreError> {
+            use crate::RestoreStateError;
+            let errors = crate::restore::RestoreContext::enter();
+            let mut staged = self
+                .staged
+                .take()
+                .ok_or_else(|| errors.state(RestoreStateError::Aborted))?;
+            if let Some(&index) = self
+                .header
+                .ingredients
+                .as_ref()
+                .and_then(|indices| indices.get(self.next))
+            {
+                return Err(errors.state(RestoreStateError::MissingSegment { index }));
+            }
+            staged
+                .runtime_mut()
+                .deserialize_from(&mut self.header.runtime);
+            self.db.zalsa_commit_restore(staged);
+            Ok(())
+        }
+    }
+
     #[derive(serde::Serialize)]
     struct SerializeHeader<'db> {
         format: FormatVersion,
         runtime: &'db Runtime,
+        ingredients: Vec<u32>,
     }
 
     #[derive(serde::Serialize)]
@@ -1186,6 +1342,19 @@ mod persistence {
         }
     }
 
+    fn restore_ingredient_index<E: de::Error>(
+        zalsa: &Zalsa,
+        index: u32,
+    ) -> Result<IngredientIndex, E> {
+        let count = zalsa.ingredients().count();
+        if index > IngredientIndex::MAX_INDEX || index as usize >= count {
+            return Err(crate::restore::state_error(
+                crate::RestoreStateError::InvalidIngredient { index, count },
+            ));
+        }
+        Ok(IngredientIndex::new(index))
+    }
+
     struct DeserializeIngredients<'db>(&'db mut Zalsa);
 
     impl<'de> serde::de::Visitor<'de> for DeserializeIngredients<'_> {
@@ -1201,8 +1370,24 @@ mod persistence {
         {
             let DeserializeIngredients(zalsa) = self;
 
+            let mut seen = crate::hash::FxHashSet::default();
+            let mut previous_kind = crate::zalsa::JarKind::Struct;
             while let Some(index) = access.next_key::<u32>()? {
-                let index = IngredientIndex::new(index);
+                if !seen.insert(index) {
+                    return Err(crate::restore::state_error(
+                        crate::RestoreStateError::DuplicateIngredient { index },
+                    ));
+                }
+                let index = restore_ingredient_index(zalsa, index)?;
+                let kind = zalsa.lookup_ingredient(index).jar_kind();
+                if kind < previous_kind {
+                    return Err(crate::restore::state_error(
+                        crate::RestoreStateError::IngredientOrder {
+                            index: index.as_u32(),
+                        },
+                    ));
+                }
+                previous_kind = kind;
 
                 // Remove the ingredient temporarily, to avoid holding an overlapping mutable borrow
                 // to the ingredient as well as the database.
@@ -1253,7 +1438,7 @@ mod persistence {
 }
 
 #[cfg(feature = "persistence")]
-pub use persistence::{Segment, SegmentHeader};
+pub use persistence::{RestoreTransaction, Segment, SegmentHeader};
 
 #[cfg(feature = "salsa_unstable")]
 pub use memory_usage::{IngredientInfo, PageInfo};

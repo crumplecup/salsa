@@ -1589,6 +1589,11 @@ where
 
         serde::de::DeserializeSeed::deserialize(deserialize, deserializer)
     }
+
+    #[cfg(feature = "persistence")]
+    fn copy_restore_configuration(&self, target: &mut dyn Ingredient) {
+        target.assert_type_mut::<Self>().cloner = self.cloner.clone();
+    }
 }
 
 impl<C> std::fmt::Debug for IngredientImpl<C>

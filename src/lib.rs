@@ -361,7 +361,7 @@ pub use self::chunks::{PlannedChunk, REUSED_PREFIX, key_digest};
 pub use self::cycle::Cycle;
 pub use self::database::Database;
 #[cfg(feature = "persistence")]
-pub use self::database::{Segment, SegmentHeader};
+pub use self::database::{RestoreTransaction, Segment, SegmentHeader};
 pub use self::database_impl::DatabaseImpl;
 pub use self::durability::Durability;
 pub use self::event::{Event, EventKind};
@@ -376,7 +376,9 @@ pub use self::ownership::{
     register_query_ownership, retire_owned_values, try_retire_owned_values,
 };
 #[cfg(feature = "persistence")]
-pub use self::restore::{DependencyRestoreError, RestoreError, RestoreErrorKind};
+pub use self::restore::{
+    DependencyRestoreError, RestoreError, RestoreErrorKind, RestoreStateError,
+};
 pub use self::return_mode::SalsaAsDeref;
 pub use self::return_mode::SalsaAsRef;
 pub use self::revision::Revision;

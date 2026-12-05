@@ -477,6 +477,19 @@ impl Ingredient for KeyedIngredient {
         Ok(())
     }
 
+    #[cfg(feature = "persistence")]
+    fn copy_restore_configuration(&self, target: &mut dyn Ingredient) {
+        *target
+            .assert_type_mut::<Self>()
+            .describers
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner()) = self
+            .describers
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+    }
+
     fn jar_kind(&self) -> JarKind {
         JarKind::Struct
     }

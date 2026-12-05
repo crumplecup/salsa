@@ -54,6 +54,11 @@ pub unsafe trait ZalsaDatabase: Any {
         self.zalsa_mut()
     }
 
+    /// Publish a successfully restored replacement and discard local allocation caches.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn zalsa_commit_restore(&mut self, staged: Zalsa);
+
     /// Access the thread-local state associated with this database
     #[doc(hidden)]
     fn zalsa_local(&self) -> &ZalsaLocal;
@@ -186,6 +191,10 @@ pub struct Zalsa {
     /// Notably this is not the reverse mapping of `jar_map`.
     ingredient_to_id_struct_type_id_map: FxHashMap<IngredientIndex, TypeId>,
 
+    /// Factories in their actual registration order, including manually registered jars.
+    #[cfg(feature = "persistence")]
+    jars: Vec<ErasedJar>,
+
     /// Vector of ingredients.
     ingredients_vec: Vec<Box<dyn Ingredient>>,
 
@@ -195,6 +204,11 @@ pub struct Zalsa {
     /// The runtime for this particular salsa database handle.
     /// Each handle gets its own runtime, but the runtimes have shared state between them.
     runtime: Runtime,
+
+    /// Strong ownership of all tables referenced by this runtime. The global
+    /// registry holds only weak entries, so discarded restores release their data.
+    #[cfg(feature = "persistence")]
+    pub(crate) restored_dependency_sets: Vec<std::sync::Arc<crate::flatten::RestoredSet>>,
 
     event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync>>,
 
@@ -229,30 +243,6 @@ impl Zalsa {
         event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
         jars: Vec<ErasedJar>,
     ) -> Self {
-        let mut zalsa = Self {
-            views_of: Views::new::<Db>(),
-            #[cfg(feature = "accumulator")]
-            has_accumulators: false,
-            jar_map: HashMap::default(),
-            ingredient_to_id_struct_type_id_map: Default::default(),
-            ingredients_vec: Vec::new(),
-            ingredients_requiring_reset: Vec::new(),
-            spill_storage: SPILL_STORAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            runtime: Runtime::default(),
-            memo_ingredient_indices: Default::default(),
-            layer_started: Revision::start(),
-            layer_recording: false,
-            event_callback,
-            owner_index: Default::default(),
-            ownership_resolvers: Default::default(),
-            cutoffs: std::sync::RwLock::new(Vec::new()),
-            save_flattener: std::sync::Mutex::new(None),
-            chunk_plan: std::sync::Mutex::new(Default::default()),
-            #[cfg(not(feature = "inventory"))]
-            nonce: NONCE.nonce(),
-            extensions: std::sync::Mutex::new(FxHashMap::default()),
-        };
-
         // Collect and initialize all registered ingredients.
         #[cfg(feature = "inventory")]
         let mut jars = inventory::iter::<ErasedJar>()
@@ -272,6 +262,42 @@ impl Zalsa {
         // builds.
         jars.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.type_name().cmp(b.type_name())));
 
+        Self::with_views(Views::new::<Db>(), event_callback, jars)
+    }
+
+    fn with_views(
+        views_of: Views,
+        event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
+        jars: Vec<ErasedJar>,
+    ) -> Self {
+        let mut zalsa = Self {
+            views_of,
+            #[cfg(feature = "accumulator")]
+            has_accumulators: false,
+            jar_map: HashMap::default(),
+            ingredient_to_id_struct_type_id_map: Default::default(),
+            ingredients_vec: Vec::new(),
+            #[cfg(feature = "persistence")]
+            jars: Vec::new(),
+            #[cfg(feature = "persistence")]
+            restored_dependency_sets: Vec::new(),
+            ingredients_requiring_reset: Vec::new(),
+            spill_storage: SPILL_STORAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            runtime: Runtime::default(),
+            memo_ingredient_indices: Default::default(),
+            layer_started: Revision::start(),
+            layer_recording: false,
+            event_callback,
+            owner_index: Default::default(),
+            ownership_resolvers: Default::default(),
+            cutoffs: std::sync::RwLock::new(Vec::new()),
+            save_flattener: std::sync::Mutex::new(None),
+            chunk_plan: std::sync::Mutex::new(Default::default()),
+            #[cfg(not(feature = "inventory"))]
+            nonce: NONCE.nonce(),
+            extensions: std::sync::Mutex::new(FxHashMap::default()),
+        };
+
         for jar in jars {
             zalsa.insert_jar(jar);
         }
@@ -285,6 +311,44 @@ impl Zalsa {
         }
 
         zalsa
+    }
+
+    /// Build empty storage with the same ingredient layout and host policies.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn stage_restore(&self) -> Self {
+        let mut staged = Self::with_views(self.views_of.clone(), None, self.jars.clone());
+        for (source, target) in self.ingredients_vec.iter().zip(&mut staged.ingredients_vec) {
+            source.copy_restore_configuration(&mut **target);
+        }
+        staged
+    }
+
+    /// Replace runtime data only. Host extensions, callbacks, resolvers, views,
+    /// and cutoffs remain attached to this database.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn commit_restore(&mut self, mut staged: Self) -> Self {
+        std::mem::swap(&mut self.runtime, &mut staged.runtime);
+        std::mem::swap(&mut self.ingredients_vec, &mut staged.ingredients_vec);
+        std::mem::swap(&mut self.owner_index, &mut staged.owner_index);
+        std::mem::swap(&mut self.spill_storage, &mut staged.spill_storage);
+        std::mem::swap(
+            &mut self.restored_dependency_sets,
+            &mut staged.restored_dependency_sets,
+        );
+        self.layer_started = self.current_revision();
+        self.layer_recording = false;
+        *self
+            .save_flattener
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner()) = None;
+        self.chunk_plan
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        for ingredient in self.ingredients() {
+            ingredient.mark_restored();
+        }
+        staged
     }
 
     /// The value of type `T` that belongs to this storage, made with `T::default()` the first time it is asked for.
@@ -565,6 +629,9 @@ impl Zalsa {
         if self.jar_map.contains_key(&jar_type_id) {
             return;
         }
+
+        #[cfg(feature = "persistence")]
+        self.jars.push(jar);
 
         let ingredients = (jar.create_ingredients)(self, index);
         for ingredient in ingredients {

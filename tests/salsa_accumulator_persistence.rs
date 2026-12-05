@@ -1002,3 +1002,71 @@ fn binary_snapshots_preserve_payloads_and_summaries() {
     assert_eq!(diagnostics(&restored), [99, 0, 10, 1, 11]);
     assert!(restored.executed.lock().unwrap().is_empty());
 }
+
+#[test]
+fn atomic_restores_preserve_live_diagnostics_on_failure_and_keep_incoming_payloads_lazy() {
+    let mut source = new_db(3);
+    assert_eq!(diagnostics(&source), [99, 0, 10, 1, 11]);
+    let text = save(&mut source);
+    let mut target = new_db(0);
+    register_views(&target);
+    assert_eq!(diagnostics(&target), [99]);
+    target.executed.lock().unwrap().clear();
+    <dyn Database>::try_deserialize(
+        &mut target,
+        &mut serde_json::Deserializer::from_str(&text[..text.len() - 1]),
+    )
+    .unwrap_err();
+    assert_eq!(diagnostics(&target), [99]);
+    assert!(target.executed.lock().unwrap().is_empty());
+    DECODED.set(0);
+    <dyn Database>::try_deserialize(&mut target, &mut serde_json::Deserializer::from_str(&text))
+        .unwrap();
+    assert_eq!(DECODED.get(), 0);
+    assert_eq!(diagnostics(&target), [99, 0, 10, 1, 11]);
+    assert_eq!(
+        root::accumulated::<Opaque>(&target)
+            .iter()
+            .map(|value| value.0)
+            .collect::<Vec<_>>(),
+        [0, 1]
+    );
+    assert_eq!(DECODED.get(), 2);
+    assert!(target.executed.lock().unwrap().is_empty());
+    State::get(&target).set_bits(&mut target).to(0);
+    assert_eq!(diagnostics(&target), [99]);
+}
+
+#[test]
+fn atomic_segmented_restores_preserve_native_diagnostics_without_replay() {
+    let mut source = new_db(3);
+    root(&source);
+    let mut header = Vec::new();
+    let mut segments = Vec::new();
+    <dyn Database>::save_segments::<rmp_serde::encode::Error>(
+        &mut source,
+        |value| {
+            header = rmp_serde::to_vec(value)?;
+            Ok(())
+        },
+        |segment, value| {
+            segments.push((segment.index, rmp_serde::to_vec(value)?));
+            Ok(())
+        },
+    )
+    .unwrap();
+    let mut target = new_db(0);
+    register_views(&target);
+    assert_eq!(diagnostics(&target), [99]);
+    target.executed.lock().unwrap().clear();
+    let mut txn =
+        <dyn Database>::begin_restore(&mut target, rmp_serde::from_slice(&header).unwrap())
+            .unwrap();
+    for (index, bytes) in &segments {
+        txn.restore_segment(*index, &mut rmp_serde::Deserializer::new(&bytes[..]))
+            .unwrap();
+    }
+    txn.commit().unwrap();
+    assert_eq!(diagnostics(&target), [99, 0, 10, 1, 11]);
+    assert!(target.executed.lock().unwrap().is_empty());
+}

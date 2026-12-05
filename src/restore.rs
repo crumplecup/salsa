@@ -73,6 +73,57 @@ impl fmt::Display for DependencyRestoreError {
 
 impl Error for DependencyRestoreError {}
 
+/// A restore request cannot safely publish a replacement database.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RestoreStateError {
+    /// The snapshot names an ingredient outside this database's layout.
+    InvalidIngredient { index: u32, count: usize },
+    /// An ingredient appears twice in a snapshot or segment manifest.
+    DuplicateIngredient { index: u32 },
+    /// Struct data must precede tracked-function memos.
+    IngredientOrder { index: u32 },
+    /// Atomic segmented restoration requires the manifest written by `save_segments`.
+    MissingManifest,
+    /// Segments must follow their manifest's order (structs before their memos).
+    UnexpectedSegment { expected: u32, actual: u32 },
+    /// A segment not present in the manifest was supplied after the last expected one.
+    ExtraSegment { index: u32 },
+    /// Commit was requested before every segment in the manifest was restored.
+    MissingSegment { index: u32 },
+    /// A prior failure discarded this transaction's staged state.
+    Aborted,
+}
+
+impl fmt::Display for RestoreStateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidIngredient { index, count } => write!(
+                f,
+                "ingredient {index} is outside the database's {count} ingredients"
+            ),
+            Self::DuplicateIngredient { index } => {
+                write!(f, "ingredient {index} occurs more than once")
+            }
+            Self::IngredientOrder { index } => write!(
+                f,
+                "struct ingredient {index} follows tracked-function memos"
+            ),
+            Self::MissingManifest => {
+                f.write_str("atomic segmented restoration requires an ingredient manifest")
+            }
+            Self::UnexpectedSegment { expected, actual } => {
+                write!(f, "expected segment {expected}, received {actual}")
+            }
+            Self::ExtraSegment { index } => write!(f, "unexpected extra segment {index}"),
+            Self::MissingSegment { index } => write!(f, "segment {index} has not been restored"),
+            Self::Aborted => f.write_str("the restore transaction has already failed"),
+        }
+    }
+}
+
+impl Error for RestoreStateError {}
+
 /// Which part of restoring a database failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -81,6 +132,8 @@ pub enum RestoreErrorKind {
     Dependency(DependencyRestoreError),
     /// The deserializer failed while reading the snapshot.
     Deserialize,
+    /// Invalid ingredient layout or incomplete/aborted transaction.
+    State(RestoreStateError),
 }
 
 /// A restore failure retaining its original source and the requesting call site.
@@ -92,7 +145,9 @@ pub enum RestoreErrorKind {
 /// errors originating in nested fields, sequences, maps, and enum variants.
 /// Tracked helpers forward the call site; function pointers and untracked
 /// closures stop that forwarding.
-/// Restoration modifies the database in place and is not transactional.
+/// `try_deserialize` and `RestoreTransaction` stage a replacement and publish it
+/// only on success. The legacy single-segment compatibility method still applies
+/// its segment in place. Deserializer side effects outside Salsa are not rolled back.
 #[derive(Debug)]
 pub struct RestoreError {
     kind: RestoreErrorKind,
@@ -127,11 +182,11 @@ impl Error for RestoreError {
 thread_local! {
     // Ingredient deserialization is type-erased and Serde's custom error accepts
     // only Display. Keep the typed validation failure before that conversion.
-    static FAILURE: RefCell<Option<Option<DependencyRestoreError>>> = const { RefCell::new(None) };
+    static FAILURE: RefCell<Option<Option<RestoreErrorKind>>> = const { RefCell::new(None) };
 }
 
 pub(crate) struct RestoreContext {
-    previous: Option<Option<DependencyRestoreError>>,
+    previous: Option<Option<RestoreErrorKind>>,
     location: &'static Location<'static>,
     // Restoring a thread-local slot must happen on the thread that entered it.
     _thread: PhantomData<Rc<()>>,
@@ -147,14 +202,29 @@ impl RestoreContext {
         }
     }
 
+    pub(crate) fn state(&self, source: RestoreStateError) -> RestoreError {
+        RestoreError {
+            kind: RestoreErrorKind::State(source),
+            source: Box::new(source),
+            location: self.location,
+        }
+    }
+
     pub(crate) fn finish<T, E>(self, result: Result<T, E>) -> Result<T, RestoreError>
     where
         E: Into<Box<dyn Error + Send + Sync>>,
     {
-        if let Some(Some(source)) = FAILURE.take() {
+        if let Some(Some(kind)) = FAILURE.take() {
+            let source: Box<dyn Error + Send + Sync> = match kind {
+                RestoreErrorKind::Dependency(source) => Box::new(source),
+                RestoreErrorKind::State(source) => Box::new(source),
+                RestoreErrorKind::Deserialize => {
+                    unreachable!("format errors are returned directly")
+                }
+            };
             return Err(RestoreError {
-                kind: RestoreErrorKind::Dependency(source),
-                source: Box::new(source),
+                kind,
+                source,
                 location: self.location,
             });
         }
@@ -173,12 +243,21 @@ impl Drop for RestoreContext {
 }
 
 pub(crate) fn dependency_error<E: serde::de::Error>(error: DependencyRestoreError) -> E {
+    retain_failure(RestoreErrorKind::Dependency(error));
+    E::custom(error)
+}
+
+pub(crate) fn state_error<E: serde::de::Error>(error: RestoreStateError) -> E {
+    retain_failure(RestoreErrorKind::State(error));
+    E::custom(error)
+}
+
+fn retain_failure(kind: RestoreErrorKind) {
     FAILURE.with_borrow_mut(|active| {
         if let Some(failure) = active {
-            failure.get_or_insert(error);
+            failure.get_or_insert(kind);
         }
     });
-    E::custom(error)
 }
 
 #[cfg(test)]

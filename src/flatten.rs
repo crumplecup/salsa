@@ -1018,7 +1018,10 @@ impl RestoredSet {
 /// restored memo does not copy the set into an edge list of its own: it holds one edge that
 /// refers to the set, so restoring costs a memo what it reads itself, and the set is checked once
 /// for all of them (see [`set_changed_after`]).
-static SHARED_SETS: std::sync::RwLock<Vec<Arc<RestoredSet>>> = std::sync::RwLock::new(Vec::new());
+// The database owns the tables. Weak registry entries keep their stable numbers
+// without retaining dependency payloads after a database or staged restore is dropped.
+static SHARED_SETS: std::sync::RwLock<Vec<std::sync::Weak<RestoredSet>>> =
+    std::sync::RwLock::new(Vec::new());
 
 /// The restored set `number`.
 pub(crate) fn shared_set(id: RestoredSetId) -> Arc<RestoredSet> {
@@ -1026,11 +1029,9 @@ pub(crate) fn shared_set(id: RestoredSetId) -> Arc<RestoredSet> {
     let sets = SHARED_SETS
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    Arc::clone(
-        sets.get(number as usize).unwrap_or_else(|| {
-            panic!("a memo refers to restored set {number}, which there is not")
-        }),
-    )
+    sets.get(number as usize)
+        .and_then(std::sync::Weak::upgrade)
+        .unwrap_or_else(|| panic!("a live memo must own its restored set {number}"))
 }
 
 /// The validated table installed for one ingredient. The fields are private so
@@ -1095,6 +1096,7 @@ impl SavedSets {
     pub(crate) fn install(
         universe: Vec<QueryEdge>,
         sets: Vec<Vec<(u32, u32)>>,
+        owner: &mut Vec<Arc<RestoredSet>>,
     ) -> Result<Self, crate::DependencyRestoreError> {
         use crate::DependencyRestoreError;
         for (set, runs) in sets.iter().enumerate() {
@@ -1124,12 +1126,17 @@ impl SavedSets {
         let count = u32::try_from(sets.len()).map_err(|_| DependencyRestoreError::TooManySets)?;
         base.checked_add(count)
             .ok_or(DependencyRestoreError::TooManySets)?;
-        shared.extend(sets.into_iter().map(|runs| {
+        owner.extend(sets.into_iter().map(|runs| {
             Arc::new(RestoredSet {
                 universe: Arc::clone(&universe),
                 runs: runs.into_boxed_slice(),
             })
         }));
+        shared.extend(
+            owner[owner.len() - count as usize..]
+                .iter()
+                .map(Arc::downgrade),
+        );
         let installed = Self { base, count };
         SAVED_SETS.set(Some(installed));
         Ok(installed)
@@ -1419,7 +1426,8 @@ mod restoration_tests {
     #[test]
     fn nested_ingredient_tables_are_isolated_and_restored_after_unwinding() {
         let _outer = RestoringSets::enter();
-        let table = SavedSets::install(Vec::new(), vec![Vec::new()]).unwrap();
+        let mut owner = Vec::new();
+        let table = SavedSets::install(Vec::new(), vec![Vec::new()], &mut owner).unwrap();
         let outer_id = table.resolve(0).unwrap().number();
         let interrupted = std::panic::catch_unwind(|| {
             let _inner = RestoringSets::enter();
@@ -1427,7 +1435,7 @@ mod restoration_tests {
                 refer_to_saved(&[0], &[]),
                 Err(crate::DependencyRestoreError::MissingSets)
             ));
-            SavedSets::install(Vec::new(), vec![Vec::new()]).unwrap();
+            SavedSets::install(Vec::new(), vec![Vec::new()], &mut Vec::new()).unwrap();
             assert_ne!(refer_to_saved(&[0], &[]).unwrap()[0].set_number(), outer_id);
             panic!("interrupted ingredient decoder");
         });
@@ -1440,11 +1448,34 @@ mod restoration_tests {
     #[test]
     fn invalid_tables_do_not_replace_the_current_validated_table() {
         let _scope = RestoringSets::enter();
-        let table = SavedSets::install(Vec::new(), vec![Vec::new()]).unwrap();
-        assert!(SavedSets::install(Vec::new(), vec![vec![(0, 1)]]).is_err());
+        let mut owner = Vec::new();
+        let table = SavedSets::install(Vec::new(), vec![Vec::new()], &mut owner).unwrap();
+        assert!(SavedSets::install(Vec::new(), vec![vec![(0, 1)]], &mut owner).is_err());
         assert_eq!(
             refer_to_saved(&[0], &[]).unwrap()[0].set_number(),
             table.resolve(0).unwrap().number()
         );
+    }
+
+    #[test]
+    fn dependency_payloads_are_released_with_their_database_owner() {
+        let _scope = RestoringSets::enter();
+        let mut live = Vec::new();
+        let table = SavedSets::install(Vec::new(), vec![Vec::new()], &mut live).unwrap();
+        let weak = Arc::downgrade(&live[0]);
+        let mut staged = Vec::new();
+        let aborted = SavedSets::install(Vec::new(), vec![Vec::new()], &mut staged).unwrap();
+        let discarded = Arc::downgrade(&staged[0]);
+        drop(staged);
+        assert!(discarded.upgrade().is_none());
+        assert!(
+            SHARED_SETS.read().unwrap()[aborted.base as usize]
+                .upgrade()
+                .is_none()
+        );
+        assert_eq!(shared_set(table.resolve(0).unwrap()).edges().count(), 0);
+        assert!(weak.upgrade().is_some());
+        drop(live);
+        assert!(weak.upgrade().is_none());
     }
 }

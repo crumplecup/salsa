@@ -487,6 +487,9 @@ pub struct IngredientImpl<C: Configuration> {
     /// Used to find memos to throw out when we have too many memoized values.
     eviction: C::Eviction,
 
+    #[cfg(feature = "persistence")]
+    eviction_capacity: usize,
+
     /// An downcaster to `C::DbView`.
     ///
     /// # Safety
@@ -689,6 +692,8 @@ where
             index,
             memo_ingredient_indices,
             eviction: C::Eviction::new(eviction_capacity),
+            #[cfg(feature = "persistence")]
+            eviction_capacity,
             deleted_entries: Default::default(),
             touched: Default::default(),
             #[cfg(feature = "persistence")]
@@ -732,6 +737,10 @@ where
         C::Eviction: HasCapacity,
     {
         self.eviction.set_capacity(capacity);
+        #[cfg(feature = "persistence")]
+        {
+            self.eviction_capacity = capacity;
+        }
     }
 
     fn insert_memo<'db>(
@@ -1940,6 +1949,14 @@ where
 
         serde::de::DeserializeSeed::deserialize(deserialize, deserializer)
     }
+
+    #[cfg(feature = "persistence")]
+    fn copy_restore_configuration(&self, target: &mut dyn Ingredient) {
+        let target = target.assert_type_mut::<Self>();
+        target.eviction = C::Eviction::new(self.eviction_capacity);
+        target.eviction_capacity = self.eviction_capacity;
+        target.view_caster = self.view_caster.clone();
+    }
 }
 
 fn flatten_cycle_head_dependencies(
@@ -2896,6 +2913,7 @@ mod persistence {
                         crate::flatten::SavedSets::install(
                             universe.take().unwrap_or_default(),
                             sets,
+                            &mut zalsa.restored_dependency_sets,
                         )
                         .map_err(crate::restore::dependency_error)?,
                     );

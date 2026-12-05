@@ -261,6 +261,16 @@ unsafe impl<T: HasStorage> ZalsaDatabase for T {
         }
     }
 
+    #[cfg(feature = "persistence")]
+    fn zalsa_commit_restore(&mut self, staged: Zalsa) {
+        let storage = self.storage_mut();
+        let previous = storage.cancel_others().commit_restore(staged);
+        // Page numbers cached by the old runtime must never be used with its replacement.
+        // Clear them before dropping old user values, whose destructors may panic.
+        storage.zalsa_local = ZalsaLocal::new();
+        drop(previous);
+    }
+
     #[inline(always)]
     fn zalsa_local(&self) -> &ZalsaLocal {
         &self.storage().zalsa_local

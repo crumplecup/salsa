@@ -558,6 +558,11 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         unsafe { self.serialize(zalsa, f) };
     }
 
+    /// Copy host configuration into a fresh ingredient with the same type and index.
+    /// Cached values, allocation metadata, and query execution state must not be copied.
+    #[cfg(feature = "persistence")]
+    fn copy_restore_configuration(&self, _target: &mut dyn Ingredient) {}
+
     /// Deserialize the ingredient.
     #[cfg(feature = "persistence")]
     fn deserialize(

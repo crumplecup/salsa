@@ -18,6 +18,20 @@ pub struct Views {
     view_casters: boxcar::Vec<ViewCaster>,
 }
 
+#[cfg(feature = "persistence")]
+impl Clone for Views {
+    fn clone(&self) -> Self {
+        let view_casters = boxcar::Vec::new();
+        for (_, caster) in self.view_casters.iter() {
+            view_casters.push(*caster);
+        }
+        Self {
+            source_type_id: self.source_type_id,
+            view_casters,
+        }
+    }
+}
+
 #[derive(Copy, Clone)]
 struct ViewCaster {
     /// The id of the target type `dyn DbView` that we can cast to.
