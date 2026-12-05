@@ -82,6 +82,27 @@ impl VerifyResult {
     }
 }
 
+thread_local! {
+    static RUNS_NOTHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the thread is verifying without running queries (see [`running_nothing`]).
+pub(crate) fn runs_nothing() -> bool {
+    RUNS_NOTHING.with(std::cell::Cell::get)
+}
+
+/// Do `walk` with verification on this thread running no query: what could only be told by running one is changed.
+pub(crate) fn running_nothing<R>(walk: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            RUNS_NOTHING.with(|flag| flag.set(self.0));
+        }
+    }
+    let _restore = Restore(RUNS_NOTHING.with(|flag| flag.replace(true)));
+    walk()
+}
+
 impl<C> IngredientImpl<C>
 where
     C: Configuration,
@@ -115,7 +136,7 @@ where
                 database_key_index,
                 revision,
                 #[cfg(feature = "detailed-trace")]
-                memo.value.is_some(),
+                memo.holds_value(),
             ) {
                 return result;
             }
@@ -244,7 +265,12 @@ where
             } => {
                 let old_memo = old_memo.downcast::<C>();
 
-                if old_memo.value.is_none() {
+                // A walk that runs nothing takes what it would have to run as changed: the memo that asked stays unverified.
+                if runs_nothing() {
+                    return Some(VerifyResult::changed());
+                }
+
+                if !old_memo.holds_value() {
                     return Some(VerifyResult::changed());
                 }
 
@@ -358,6 +384,13 @@ impl MemoHeader {
         let verified_at = self.verified_at.load();
         let revision_now = zalsa.current_revision();
 
+        if self
+            .revisions
+            .out_of_date(std::sync::atomic::Ordering::Acquire)
+        {
+            return ShallowUpdate::No;
+        }
+
         if verified_at == revision_now {
             // Already verified.
             return ShallowUpdate::Verified;
@@ -470,6 +503,13 @@ impl MemoHeader {
         let zalsa = claim_guard.zalsa();
         let database_key_index = claim_guard.database_key_index();
 
+        if self
+            .revisions
+            .out_of_date(std::sync::atomic::Ordering::Acquire)
+        {
+            return VerifyResult::changed();
+        }
+
         match self.origin() {
             QueryOriginRef::Derived(edges) => {
                 #[cfg(feature = "detailed-trace")]
@@ -507,6 +547,11 @@ impl MemoHeader {
                 }
 
                 let verified_at = self.verified_at.load();
+                crate::flatten::note_deep_verification(
+                    database_key_index.ingredient_index(),
+                    self.revisions.durability,
+                    edges.len(),
+                );
 
                 let result = deep_verify_edges(
                     db,
@@ -517,6 +562,10 @@ impl MemoHeader {
                     database_key_index,
                 );
 
+                crate::flatten::note_deep_outcome(
+                    database_key_index.ingredient_index(),
+                    result.is_unchanged(),
+                );
                 if result.is_unchanged() {
                     self.mark_as_verified(zalsa, database_key_index);
                 }
@@ -593,6 +642,28 @@ fn deep_verify_edges(
     // valid, then some later input I1 might never have executed at all, so verifying
     // it is still up to date is meaningless.
     for edge in edges {
+        // A persisted memo's dependencies on inputs that rarely change are one edge: it is out of
+        // date if any input of that durability changed since the memo was verified.
+        if edge.is_watermark() {
+            if zalsa.last_changed_revision(crate::flatten::WATERMARK_DURABILITY) > old_verified_at {
+                crate::flatten::stale_event(zalsa, edge, database_key_index);
+                return VerifyResult::changed();
+            }
+            continue;
+        }
+
+        // A restored memo's dependencies that other memos share are one edge, checked once for all
+        // of them: it is out of date if any edge of the set has changed since the memo was verified.
+        if edge.is_set() {
+            if let Some(changed) =
+                crate::flatten::set_changed_after(db, zalsa, edge.set_number(), old_verified_at)
+            {
+                crate::flatten::stale_event(zalsa, changed, database_key_index);
+                return VerifyResult::changed();
+            }
+            continue;
+        }
+
         match edge.kind() {
             QueryEdgeKind::Input => {
                 let dependency_index = edge.key();
@@ -600,6 +671,7 @@ fn deep_verify_edges(
 
                 match input_result {
                     VerifyResult::Changed => {
+                        crate::flatten::stale_event(zalsa, edge, database_key_index);
                         return VerifyResult::changed();
                     }
                     #[cfg(feature = "accumulator")]
@@ -697,7 +769,7 @@ fn validate_provisional(
     }
     // Relaxed is sufficient here because there are no other writes we need to ensure have
     // happened before marking this memo as verified-final.
-    memo_revisions.verified_final.store(true, Ordering::Relaxed);
+    memo_revisions.set_verified_final(true, Ordering::Relaxed);
     true
 }
 

@@ -38,6 +38,12 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     fn location(&self) -> &'static Location;
     fn jar_kind(&self) -> JarKind;
 
+    /// Whether this ingredient stores native accumulator values.
+    #[cfg(feature = "accumulator")]
+    fn is_accumulator(&self) -> bool {
+        false
+    }
+
     /// Has the value for `input` in this ingredient changed after `revision`?
     ///
     /// # Safety
@@ -68,8 +74,148 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         zalsa: &Zalsa,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
-        visited_edges: &mut FxHashSet<QueryEdge>,
+        flattener: &mut crate::flatten::EdgeFlattener,
     );
+
+    /// Say how the fields of the struct are copied, so that a layer puts them back: for the ingredient of a tracked struct whose fields are of the type the function copies.
+    #[doc(hidden)]
+    fn keep_fields_with(&self, _cloner: Box<dyn std::any::Any>) -> bool {
+        false
+    }
+
+    /// Whether a layer puts back the fields of the struct.
+    #[doc(hidden)]
+    fn keeps_fields(&self) -> bool {
+        false
+    }
+
+    /// A layer begins: keep what each struct holds before it is first written.
+    #[doc(hidden)]
+    fn record_kept_fields(&self) {}
+
+    /// What was kept since the layer began, which stops being kept.
+    #[doc(hidden)]
+    fn take_kept_fields(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        None
+    }
+
+    /// Exchange what the structs hold with what was kept of them.
+    #[doc(hidden)]
+    fn exchange_kept_fields(
+        &self,
+        _zalsa: &mut Zalsa,
+        _entries: &mut Box<dyn std::any::Any + Send>,
+    ) {
+    }
+
+    /// A number standing for what a dependency on `input` holds now, brought up to date first: the same for the same value in any process of one saved state, in which
+    /// interned ids are never reused. `None` for what cannot be told so, and a result that depends on it is not given back by it (see [`crate::variants`]).
+    #[doc(hidden)]
+    fn fingerprint(
+        &self,
+        _zalsa: &Zalsa,
+        _db: crate::database::RawDatabase<'_>,
+        _input: Id,
+    ) -> Option<u64> {
+        None
+    }
+
+    /// What the memo of `input` read, for a query that is not saved: a dependency on it is a dependency on these. `None` for anything else, which is depended on as it is.
+    #[doc(hidden)]
+    fn unsaved_reads(
+        &self,
+        _zalsa: &Zalsa,
+        _input: Id,
+    ) -> Option<Vec<crate::zalsa_local::QueryEdge>> {
+        None
+    }
+
+    /// The keys of the persisted memos that are not verified in the current revision.
+    #[doc(hidden)]
+    fn unverified_persisted(&self, _zalsa: &Zalsa, _into: &mut Vec<crate::DatabaseKeyIndex>) {}
+
+    /// Verify the memo of `input`, if it is persisted and not current.
+    ///
+    /// # Safety
+    ///
+    /// `db` is the database of this ingredient.
+    #[doc(hidden)]
+    unsafe fn verify_persisted_key(
+        &self,
+        _zalsa: &Zalsa,
+        _db: crate::database::RawDatabase<'_>,
+        _input: Id,
+    ) {
+    }
+
+    /// Mark each kept result that has not been of use since the last time as idle since `now`: how many were marked.
+    #[doc(hidden)]
+    fn age_kept(&self, _now: u64) -> u64 {
+        0
+    }
+
+    /// Since when each kept result has been idle, if it is.
+    #[doc(hidden)]
+    fn kept_idle_since(&self, _into: &mut Vec<Option<u64>>) {}
+
+    /// Keep what the memos the layer recorded hold now depend on, while the values they read are in force (see [`crate::variants`]): how many were, and how many could not
+    /// be for what they read.
+    #[doc(hidden)]
+    fn keep_variants(&self, _zalsa: &Zalsa, _db: crate::database::RawDatabase<'_>) -> (u64, u64) {
+        (0, 0)
+    }
+
+    /// The keys of the memos that said what they read in a flip and are still in their slots, which stop being pending.
+    #[doc(hidden)]
+    fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read)> {
+        Vec::new()
+    }
+
+    /// Keep `memo`, taken out of the slot of `id`, as a result that read `read`.
+    #[doc(hidden)]
+    fn keep_taken(
+        &self,
+        _id: Id,
+        _read: crate::variants::Read,
+        _memo: Box<dyn std::any::Any + Send>,
+    ) {
+    }
+
+    /// Whether this is the ingredient of a tracked struct, whose slots are another struct's once its own is gone: a handle to one is only good while it is that struct.
+    /// Its [`Self::fingerprint`] says whether it is.
+    #[doc(hidden)]
+    fn is_tracked_struct(&self) -> bool {
+        false
+    }
+
+    /// Whether `input`, a key of a query, is still the value it was, made so that it can be read in this revision. Only what is interned or a tracked struct can
+    /// be gone: an input is there.
+    #[doc(hidden)]
+    #[cfg(feature = "persistence")]
+    fn key_is_there(
+        &self,
+        _zalsa: &Zalsa,
+        _db: crate::database::RawDatabase<'_>,
+        _input: Id,
+    ) -> bool {
+        true
+    }
+
+    /// Mark the struct of `id` as not made by the current run of its maker (see the tracked struct's `dormant`).
+    #[doc(hidden)]
+    fn set_dormant(&self, _zalsa: &Zalsa, _id: Id) {}
+
+    /// Whether the struct of `id` is marked so.
+    #[doc(hidden)]
+    fn is_dormant(&self, _zalsa: &Zalsa, _id: Id) -> bool {
+        false
+    }
+
+    /// Whether a tracked field of the struct changed after `revision`: for the ingredient of a tracked struct, and nothing else.
+    #[doc(hidden)]
+    fn struct_fields_changed_after(&self, _zalsa: &Zalsa, _id: Id, _revision: Revision) -> bool {
+        false
+    }
 
     /// Returns the function-specific interface for this ingredient, if any.
     #[doc(hidden)]
@@ -196,12 +342,170 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         false
     }
 
+    /// Whether `maybe_changed_after` of a key of this ingredient answers the same whatever revision is asked about: an interned value is
+    /// valid, or its slot was reused. The answer can then be had once for every memo that reads the key.
+    fn answers_without_a_revision(&self) -> bool {
+        false
+    }
+
+    /// The revision the field `id` of this ingredient last changed in, for an input's or a tracked struct's field,
+    /// and `None` for what is not one. Read from the field's record: nothing runs and nothing is read as a query.
+    fn field_changed_at(&self, _zalsa: &Zalsa, _id: Id) -> Option<Revision> {
+        None
+    }
+
+    /// How many slots of this ingredient exist (a tracked struct's deleted ones included), or `None` for what is
+    /// not a struct. Counted from the table, so nothing is read or marked as read.
+    fn slot_count(&self, _zalsa: &Zalsa) -> Option<u64> {
+        None
+    }
+
+    /// The ids of the structs of this ingredient that exist, or none for what is not a tracked struct. Read from the table:
+    /// nothing is read of a struct or marked as read.
+    fn live_struct_ids(&self, _zalsa: &Zalsa) -> Vec<Id> {
+        Vec::new()
+    }
+
+    /// What became of `id`, an id of this ingredient. Only a tracked struct is ever deleted.
+    fn existence(&self, _zalsa: &Zalsa, _id: Id) -> crate::Existence {
+        crate::Existence::Exists
+    }
+
+    /// How many of this ingredient's memos hold a value in memory, and, if `drop`, drop those
+    /// values (a memo whose value cannot be decoded again from bytes is computed again when
+    /// something reads it). Memos whose value cannot be computed again are left alone.
+    /// If `inputs` is present, visit only memos keyed directly by those IDs.
+    ///
+    /// # Safety
+    ///
+    /// The database must be the one that owns this ingredient, and the caller must have exclusive
+    /// access to its storage for the duration of the call.
+    ///
+    /// A persisted query's values are dropped only if `include_persisted`: a persisted memo with no
+    /// value is not in the state a run saves.
+    unsafe fn values_in_memory(
+        &self,
+        _zalsa: &Zalsa,
+        _drop: bool,
+        _include_persisted: bool,
+        _inputs: Option<&FxHashSet<Id>>,
+    ) -> u64 {
+        0
+    }
+
+    /// Free superseded allocations at an exclusive boundary without a revision or LRU pass.
+    fn drain_deferred_memos(&mut self) -> usize {
+        0
+    }
+
+    /// Retire exactly one indexed function/input pair; never enumerate or refresh inputs.
+    ///
+    /// # Safety
+    /// The caller holds exclusive access to this ingredient's storage.
+    unsafe fn retire_owned_value(
+        &self,
+        _zalsa: &Zalsa,
+        _id: Id,
+        _store: Option<&dyn crate::spill::SpillStore>,
+        _counters: &crate::spill::SpillCounters,
+        _report: &mut crate::OwnerRetirementReport,
+    ) {
+    }
+
+    /// Write the values of this ingredient's persisted memos to `store` and drop them from memory
+    /// (see [`crate::spill`]).
+    /// If `inputs` is present, visit only memos keyed directly by those IDs.
+    ///
+    /// # Safety
+    ///
+    /// The database must be the one that owns this ingredient, and the caller must have exclusive
+    /// access to its storage for the duration of the call: no query may run, and no reference to a
+    /// memo's value may be held.
+    unsafe fn spill_persisted(
+        &self,
+        _zalsa: &Zalsa,
+        _store: &dyn crate::spill::SpillStore,
+        _counters: &crate::spill::SpillCounters,
+        _inputs: Option<&FxHashSet<Id>>,
+    ) {
+    }
+
+    /// Verify, at the current revision, every persisted memo of this ingredient that was last
+    /// verified at an earlier one, so that what is saved of it (its dependencies as they are now)
+    /// goes with the revision they are valid at. A query a memo reads may have run again since the
+    /// memo was verified, onto inputs that did not exist then: the memo is still valid, but
+    /// saved with those inputs and its old revision it would be found out of date.
+    ///
+    /// # Safety
+    ///
+    /// The database must be the one the ingredient was created with.
+    #[cfg(feature = "persistence")]
+    unsafe fn verify_persisted(
+        &self,
+        _zalsa: &Zalsa,
+        _db: RawDatabase<'_>,
+        _part: usize,
+        _parts: usize,
+    ) {
+    }
+
+    /// Verify the persisted memos that what flattening them sees is enough to verify (see
+    /// `flatten::Closure`), at the current revision. It runs no query, so ingredients can do it
+    /// on several threads at once; the rest are verified by `verify_persisted`.
+    ///
+    /// # Safety
+    ///
+    /// The database must be the one the ingredient was created with, and nothing may write to it
+    /// or run a query that could replace a memo while this runs.
+    #[cfg(feature = "persistence")]
+    unsafe fn verify_persisted_by_closure(&self, _zalsa: &Zalsa, _db: RawDatabase<'_>) {}
+
+    /// Set up a tracked function from the views the database has registered, so that a memo that
+    /// depends on it can be verified before anything has called it. Does nothing for the others,
+    /// and for a function whose view has not been registered.
+    fn init_view_caster(&self, _zalsa: &Zalsa) {}
+
+    /// Whether a persisted memo's dependency on `input` is saved as the watermark edge instead:
+    /// the input is of the durability that rarely changes, and the memo is out of date whenever
+    /// any such input has changed, without saying which.
+    fn watermarked(&self, _zalsa: &Zalsa, _input: Id) -> bool {
+        false
+    }
+
+    /// Whether this input is of the lowest durability, the one of what is written while the tool
+    /// runs: what a loader writes is of a higher one.
+    fn is_lowest_durability(&self, _zalsa: &Zalsa, _input: Id) -> bool {
+        false
+    }
+
+    /// Whether what this ingredient would save is what the state it was restored from holds: nothing
+    /// has been inserted, replaced, dropped, made, written or freed in it since. An ingredient that
+    /// does not say is taken to have changed only if it is one that is saved.
+    fn unchanged_since_restore(&self) -> bool {
+        true
+    }
+
+    /// Say that what the ingredient holds is what a state it was restored from holds.
+    fn mark_restored(&self) {}
+
+    /// Whether a write has changed the durability of something in this ingredient since the restore.
+    fn changed_durability(&self) -> bool {
+        false
+    }
+
     /// Whether there is data to serialize for this ingredient.
     ///
     /// If this returns `false`, the ingredient will not be serialized, even if `is_persistable`
     /// returns `true`.
     fn should_serialize(&self, _zalsa: &Zalsa) -> bool {
         false
+    }
+
+    /// Whether every memo this ingredient would serialize is verified as of the current revision.
+    /// A state is saved with canonical revision stamps only when every ingredient says so (see
+    /// `stamps`); an ingredient with no memos has nothing that could be out of date.
+    fn all_verified_now(&self, _zalsa: &Zalsa) -> bool {
+        true
     }
 
     /// Serialize the ingredient.

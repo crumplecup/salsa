@@ -24,9 +24,58 @@ impl<C: Configuration> IngredientImpl<C> {
         memo: NonNull<Memo<C>>,
         memo_ingredient_index: MemoIngredientIndex,
     ) -> Option<NonNull<Memo<C>>> {
-        zalsa
+        self.touched.touch();
+        // SAFETY: The caller owns the allocation being published. Claims serialize
+        // publication for this exact function/key, including provisional replacements.
+        let new = unsafe { memo.as_ref() };
+        let old = zalsa
             .memo_table_for::<C::SalsaStruct<'_>>(id)
-            .insert(memo_ingredient_index, memo)
+            .insert(memo_ingredient_index, memo);
+        if let Some(old) = old {
+            // SAFETY: Replaced memos stay alive in DeletedEntries until exclusive access.
+            if let Some(ownership) = unsafe { old.as_ref() }.header.revisions.ownership() {
+                ownership.supersede();
+            }
+        }
+        if new.has_ram_payload() {
+            if let Some(ownership) = new.header.revisions.ownership() {
+                ownership.attach(&zalsa.owner_index, self.database_key_index(id));
+            }
+        }
+        old
+    }
+
+    /// Put a memo in the slot of its key with exclusive access to the storage: the slot is not checked to have been interned in the latest revision, as a query asking for the key does,
+    /// because a key that was not is one nothing has asked for since, whose slot may be reused by the next revision and its memos with it; and a key that is asked for is interned then.
+    ///
+    /// # Safety
+    ///
+    /// The caller has exclusive access to the storage: no query runs and nothing borrows a memo.
+    pub(super) unsafe fn insert_memo_with_exclusive_access(
+        &self,
+        zalsa: &Zalsa,
+        id: Id,
+        memo: NonNull<Memo<C>>,
+        memo_ingredient_index: MemoIngredientIndex,
+    ) -> Option<NonNull<Memo<C>>> {
+        self.touched.touch();
+        // SAFETY: The caller owns the allocation being published.
+        let new = unsafe { memo.as_ref() };
+        // SAFETY: Exclusive access to the storage: the slot is not reused or destroyed while the table is used.
+        let old =
+            unsafe { zalsa.table().dyn_memos_unchecked(id) }.insert(memo_ingredient_index, memo);
+        if let Some(old) = old {
+            // SAFETY: The replaced memo is owned by the caller from now on.
+            if let Some(ownership) = unsafe { old.as_ref() }.header.revisions.ownership() {
+                ownership.supersede();
+            }
+        }
+        if new.has_ram_payload() {
+            if let Some(ownership) = new.header.revisions.ownership() {
+                ownership.attach(&zalsa.owner_index, self.database_key_index(id));
+            }
+        }
+        old
     }
 
     /// Loads the current memo for `key_index`. This does not hold any sort of
@@ -58,45 +107,41 @@ impl<C: Configuration> IngredientImpl<C> {
         }
     }
 
-    /// Returns the cached memo for `input`, relying on the caller to prevent
-    /// its storage from being reused or freed.
-    ///
-    /// # Safety
-    ///
-    /// The caller must prevent database writes for `'db`, including query execution that can
-    /// reuse slots or modify memos. Concurrent read-only access is allowed.
-    pub(super) unsafe fn memo_unchecked<'db>(
-        &'db self,
-        zalsa: &'db Zalsa,
-        input: Id,
-    ) -> Option<ErasedMemo<'db>> {
-        // SAFETY: The caller prevents database writes, keeping the slot and memo alive for `'db`.
-        let memo_slot = unsafe {
-            MemoSlot::new(
-                zalsa.table().dyn_memos_unchecked(input),
-                self.memo_ingredient_index(zalsa, input),
-            )
-        };
-
-        memo_slot.get_erased()
-    }
-
     /// Evicts the existing memo for the given key, replacing it
     /// with an equivalent memo that has no value. If the memo is untracked
     /// or has values assigned as output of another query, this has no effect.
     pub(super) fn evict_value_from_memo_for(
         table: MemoTableWithTypesMut<'_>,
         memo_ingredient_index: MemoIngredientIndex,
-    ) {
+    ) -> Eviction {
+        let mut outcome = Eviction::Refused;
         let map = |memo: &mut Memo<C>| {
-            if memo.header.can_evict_value() {
+            if memo.header.can_evict_value() && !memo.header.may_be_provisional() {
                 // Set the memo value to `None`.
-                memo.value = None;
+                let spilled = memo.spilled.take().is_some();
+                outcome = if memo.value.take().is_some() || spilled {
+                    Eviction::Dropped
+                } else {
+                    Eviction::NoValue
+                };
             }
+            memo.detach_if_no_ram_payload();
         };
 
-        table.map_memo(memo_ingredient_index, map)
+        table.map_memo(memo_ingredient_index, map);
+        outcome
     }
+}
+
+/// What asking for a memo's value to be dropped did.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Eviction {
+    /// The value was there and is gone.
+    Dropped,
+    /// The memo had no value to drop.
+    NoValue,
+    /// The memo's origin is not one whose value can be computed again.
+    Refused,
 }
 
 /// A memoized query result.
@@ -117,6 +162,34 @@ pub struct Memo<C: Configuration> {
 
     /// The result of the query, if we decide to memoize it.
     pub(super) value: Option<C::Output<'static>>,
+
+    /// Where the value is kept, when it was spilled to the store (see [`crate::spill`]): the memo
+    /// then has no `value` but is valid as it was, and its value is read back when asked for.
+    pub(super) spilled: Option<Box<Spilled<C>>>,
+}
+
+/// A value that is not in memory as a value: it is encoded, in the store or held here, and the copy
+/// of it that was decoded, if any.
+#[derive(Debug)]
+pub(super) struct Spilled<C: Configuration> {
+    /// Whether this is the memo a restored state held, as it was restored: the value as the bytes it was
+    /// saved as. A memo that is replaced is another, and one whose value is dropped or spilled has another
+    /// `Spilled` or none (see [`crate::chunks`]).
+    pub(super) from_state: bool,
+    /// Whether the state this was restored from wrote the memo as current: its bytes say so, and are not kept once it has stopped being.
+    pub(super) saved_as_current: bool,
+    pub(super) at: SpilledAt,
+    pub(super) restored: std::sync::OnceLock<C::Output<'static>>,
+}
+
+/// Where an encoded value is.
+#[derive(Debug)]
+pub(super) enum SpilledAt {
+    /// In the spill store, under this key.
+    Stored(crate::spill::SpillKey),
+    /// Held here as the bytes a saved state had it as, not decoded until something asks: a restored
+    /// memo is valid and its value is not known until a query reads it.
+    Held(Box<[u8]>),
 }
 
 /// A shared, type-erased handle to a [`Memo`].
@@ -165,7 +238,7 @@ impl<'memo> ErasedMemo<'memo> {
 
     /// Returns the configuration-independent header without a table lookup.
     #[inline(always)]
-    pub(super) fn header(self) -> &'memo MemoHeader {
+    pub(crate) fn header(self) -> &'memo MemoHeader {
         // SAFETY: `data` points to the base address of a `Memo` allocation valid for `'memo`, with
         // spatial provenance covering the allocation, and `Memo::header` has offset zero.
         unsafe { self.data.cast::<MemoHeader>().as_ref() }
@@ -177,6 +250,13 @@ impl<'memo> ErasedMemo<'memo> {
         // SAFETY: `to_dyn_fn` matches the concrete memo allocation, which is valid for shared
         // access for `'memo`.
         unsafe { (self.to_dyn_fn)(self.data).as_ref() }.has_value()
+    }
+
+    /// A final value that can be read now without verifying dependencies.
+    pub(crate) fn has_current_value(self, revision: Revision) -> bool {
+        self.header().verified_at.load() == revision
+            && !self.header().may_be_provisional()
+            && self.has_value()
     }
 
     /// Returns the concrete memo after asserting that it uses configuration `C`.
@@ -200,7 +280,7 @@ impl<'memo> ErasedMemo<'memo> {
 }
 
 #[derive(Debug)]
-pub(super) struct MemoHeader {
+pub(crate) struct MemoHeader {
     /// Last revision when this memo was verified; this begins
     /// as the current revision.
     pub(super) verified_at: AtomicRevision,
@@ -212,7 +292,7 @@ pub(super) struct MemoHeader {
 impl MemoHeader {
     fn new(revision_now: Revision, revisions: QueryRevisions) -> Self {
         debug_assert!(
-            !revisions.verified_final.load(Ordering::Relaxed) || revisions.cycle_heads().is_empty(),
+            !revisions.verified_final(Ordering::Relaxed) || revisions.cycle_heads().is_empty(),
             "Memo must be finalized if it has no cycle heads"
         );
         Self {
@@ -222,16 +302,47 @@ impl MemoHeader {
     }
 
     #[inline]
-    pub(super) fn origin(&self) -> QueryOriginRef<'_> {
+    pub(crate) fn origin(&self) -> QueryOriginRef<'_> {
         self.revisions.origin()
     }
 
-    fn can_evict_value(&self) -> bool {
+    /// Tracked identities created by this query, retained independently of its value.
+    pub(crate) fn tracked_output_ids(&self) -> impl Iterator<Item = Id> + '_ {
+        self.revisions
+            .tracked_struct_ids()
+            .iter()
+            .map(|&(_, id)| id)
+    }
+
+    /// What this memo's own query says about a closure that passes through it: when it last
+    /// changed, and whether it is a plain derived one (see [`crate::flatten::Closure`]).
+    pub(crate) fn closure(&self) -> crate::flatten::Closure {
+        crate::flatten::Closure {
+            changed: self.revisions.changed_at,
+            trusted: matches!(self.origin(), QueryOriginRef::Derived(_)),
+        }
+    }
+
+    /// A revision stamp alone cannot make an explicitly invalidated memo current.
+    pub(crate) fn is_verified_at(&self, revision: Revision) -> bool {
+        self.verified_at.load() == revision && !self.revisions.out_of_date(Ordering::Acquire)
+    }
+
+    /// Say the memo is valid at the current revision, which something other than walking what it
+    /// reads has shown (see [`crate::flatten::Closure`]).
+    pub(crate) fn mark_verified_now(&self, zalsa: &Zalsa) {
+        self.verified_at.store(zalsa.current_revision());
+    }
+
+    pub(super) fn can_evict_value(&self) -> bool {
         // Careful: Cannot evict memos whose values were
         // assigned as output of another query
         // or those with untracked inputs
-        // as their values cannot be reconstructed.
-        matches!(self.origin(), QueryOriginRef::Derived(_))
+        // as their values cannot be reconstructed. Nor one that is provisional, an iteration of a
+        // cycle that is still running: with no value it is read as a cycle head that panicked, and
+        // the query that reads it unwinds (an LRU that evicts often, as under memory pressure, meets
+        // this).
+        matches!(self.origin(), QueryOriginRef::Derived(_)) && !self.may_be_provisional()
     }
 
     /// True if this may be a provisional cycle-iteration result.
@@ -241,7 +352,7 @@ impl MemoHeader {
         // `false` to `true`), and changing it to `true` on memos with cycle heads where it was
         // ever `false` is purely an optimization; if we read an out-of-date `false`, it just means
         // we might go validate it again unnecessarily.
-        !self.revisions.verified_final.load(Ordering::Relaxed)
+        !self.revisions.verified_final(Ordering::Relaxed)
     }
 
     /// Cycle heads that should be propagated to dependent queries.
@@ -338,32 +449,179 @@ impl<C: Configuration> Memo<C> {
                 unsafe { std::mem::transmute::<C::Output<'_>, C::Output<'static>>(value) }
             }),
             header: MemoHeader::new(revision_now, revisions),
+            spilled: None,
         }
     }
 
+    /// Whether this is the memo a restored state held, as it was restored (see [`Spilled::from_state`]).
+    pub(super) fn bytes_hold_at(&self, current: Revision) -> bool {
+        self.is_from_state()
+            // A memo flagged since it was restored says so in what is written now, and not in the bytes it was restored as.
+            && !self.header.revisions.out_of_date(std::sync::atomic::Ordering::Acquire)
+            && (self.header.verified_at.load() == current || self.spilled.as_ref().is_some_and(|spilled| !spilled.saved_as_current))
+    }
+
+    pub(super) fn is_from_state(&self) -> bool {
+        self.value.is_none()
+            && self.spilled.as_ref().is_some_and(|spilled| {
+                spilled.from_state && matches!(spilled.at, SpilledAt::Held(_))
+            })
+    }
+
+    /// The value, read back from the store if it was spilled.
     pub(super) fn value(&self) -> Option<&C::Output<'_>> {
-        self.value.as_ref().map(|value| {
-            // SAFETY: Guaranteed by `Configuration`; the restored lifetime is
-            // bounded by the borrow of this memo.
-            unsafe { std::mem::transmute::<&C::Output<'static>, &C::Output<'_>>(value) }
-        })
+        let value = match self.value.as_ref() {
+            Some(value) => value,
+            None => {
+                let spilled = self.spilled.as_ref()?;
+                spilled.restored.get_or_init(|| restore::<C>(&spilled.at))
+            }
+        };
+        // SAFETY: Guaranteed by `Configuration`; the restored lifetime is
+        // bounded by the borrow of this memo.
+        Some(unsafe { std::mem::transmute::<&C::Output<'static>, &C::Output<'_>>(value) })
+    }
+
+    pub(super) fn has_ram_payload(&self) -> bool {
+        self.in_memory()
+            || self
+                .spilled
+                .as_ref()
+                .is_some_and(|spilled| matches!(spilled.at, SpilledAt::Held(_)))
+    }
+
+    /// Whether a value is in memory as a value, as computed or decoded.
+    pub(super) fn in_memory(&self) -> bool {
+        self.value.is_some()
+            || self
+                .spilled
+                .as_ref()
+                .is_some_and(|spilled| spilled.restored.get().is_some())
+    }
+
+    /// Drop the value in memory. A memo that has the value as bytes can decode it again; one that
+    /// does not is computed again when something reads it. Needs exclusive access to the memo, and
+    /// does nothing to one whose value cannot be computed again.
+    pub(super) fn drop_in_memory_value(&mut self) {
+        if let Some(spilled) = self.spilled.as_mut() {
+            spilled.restored.take();
+        } else if self.header.can_evict_value() && !self.header.may_be_provisional() {
+            self.value = None;
+        }
+        self.detach_if_no_ram_payload();
+    }
+
+    pub(super) fn detach_if_no_ram_payload(&self) {
+        if !self.has_ram_payload() {
+            if let Some(ownership) = self.header.revisions.ownership() {
+                ownership.detach();
+            }
+        }
+    }
+
+    /// Whether the memo has a value, in memory or in the store.
+    pub(super) fn holds_value(&self) -> bool {
+        self.value.is_some() || self.spilled.is_some()
     }
 
     /// Returns `true` if this memo should be serialized.
     pub(super) fn should_serialize(&self) -> bool {
         // TODO: Serialization is a good opportunity to prune old query results based on
         // the `verified_at` revision.
-        self.value.is_some() && !self.header.may_be_provisional()
+        self.holds_value() && !self.header.may_be_provisional()
     }
 
     pub(super) fn tracing_debug(&self) -> impl std::fmt::Debug + use<'_, C> {
-        self.header.tracing_debug(self.value.is_some())
+        self.header.tracing_debug(self.holds_value())
+    }
+
+    /// Write the value to the store and drop it from memory, or, if it was read back, drop that
+    /// copy (the store has it). Needs exclusive access to the memo. Nothing is done to a memo whose
+    /// value cannot be computed again, or is provisional, or whose query is not persisted.
+    #[cfg(feature = "persistence")]
+    pub(super) fn spill(
+        &mut self,
+        key: crate::spill::SpillKey,
+        store: &dyn crate::spill::SpillStore,
+        counters: &crate::spill::SpillCounters,
+    ) {
+        use std::sync::atomic::Ordering::Relaxed;
+        if !C::PERSIST || !self.header.can_evict_value() || self.header.may_be_provisional() {
+            return;
+        }
+        if let Some(value) = self.value.as_ref() {
+            let mut bytes = Vec::new();
+            let written = C::serialize(&value, &mut rmp_serde::Serializer::new(&mut bytes));
+            if written.is_err() {
+                // A value that cannot be encoded stays where it is.
+                return;
+            }
+            store.put(key, &bytes);
+            counters.wrote(C::DEBUG_NAME, bytes.len() as u64);
+            self.value = None;
+            self.spilled = Some(Box::new(Spilled {
+                from_state: false,
+                saved_as_current: false,
+                at: SpilledAt::Stored(key),
+                restored: std::sync::OnceLock::new(),
+            }));
+        } else if let Some(spilled) = self.spilled.as_mut() {
+            if let SpilledAt::Held(bytes) = &spilled.at {
+                // The bytes a saved state had are given to the store, and the memo keeps its key.
+                store.put(key, bytes);
+                counters.wrote(C::DEBUG_NAME, bytes.len() as u64);
+                spilled.at = SpilledAt::Stored(key);
+                spilled.restored.take();
+            } else if spilled.restored.take().is_some() {
+                counters.dropped_again.fetch_add(1, Relaxed);
+            }
+        }
+        self.detach_if_no_ram_payload();
+    }
+
+    /// The value as bytes when it is not in memory as a value: what a saved state had it as, or
+    /// what the store holds. `None` for a memo whose value is in memory.
+    #[cfg(feature = "persistence")]
+    pub(super) fn encoded(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
+        let spilled = self.spilled.as_ref()?;
+        Some(match &spilled.at {
+            SpilledAt::Held(bytes) => std::borrow::Cow::Borrowed(bytes),
+            SpilledAt::Stored(key) => std::borrow::Cow::Owned(
+                crate::spill::spill_store()
+                    .and_then(|store| store.get(*key))
+                    .unwrap_or_else(|| panic!("a spilled value is not in the store: {key:?}")),
+            ),
+        })
+    }
+}
+
+/// Decode a value that was spilled or restored without being decoded.
+fn restore<C: Configuration>(at: &SpilledAt) -> C::Output<'static> {
+    #[cfg(feature = "persistence")]
+    {
+        let fetched;
+        let bytes: &[u8] = match at {
+            SpilledAt::Held(bytes) => bytes,
+            SpilledAt::Stored(key) => {
+                fetched = crate::spill::spill_store()
+                    .and_then(|store| store.get(*key))
+                    .unwrap_or_else(|| panic!("a spilled value is not in the store: {key:?}"));
+                &fetched
+            }
+        };
+        C::deserialize(&mut rmp_serde::Deserializer::new(bytes))
+            .unwrap_or_else(|error| panic!("a spilled value could not be decoded: {error}"))
+    }
+    #[cfg(not(feature = "persistence"))]
+    {
+        let _ = at;
+        panic!("a spilled value needs the persistence feature")
     }
 }
 
 impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
     fn has_value(&self) -> bool {
-        self.value.is_some()
+        self.holds_value()
     }
 
     fn remove_outputs(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex) {
@@ -389,29 +647,122 @@ impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
 }
 
 #[cfg(feature = "persistence")]
-mod persistence {
+pub(crate) mod persistence {
     use crate::function::Configuration;
     use crate::function::memo::{Memo, MemoHeader};
-    use crate::revision::AtomicRevision;
+    use crate::revision::Revision;
     use crate::zalsa_local::QueryRevisions;
     use crate::zalsa_local::persistence::{MappedQueryRevisions, PersistentQueryOrigin};
 
     use serde::Deserialize;
     use serde::ser::SerializeStruct;
 
+    /// What stands for "to be run again" where a memo says when it was last shown current: no revision is as large.
+    const OUT_OF_DATE: usize = usize::MAX;
+
+    #[derive(Clone, Copy)]
+    #[cfg_attr(not(feature = "accumulator"), allow(dead_code))]
+    pub(crate) enum AccumulatorReplay {
+        Payloads,
+        ContributorGraph,
+    }
+
+    impl AccumulatorReplay {
+        pub(crate) fn reason(self) -> &'static str {
+            match self {
+                Self::Payloads => "reuse cannot preserve accumulator payloads",
+                Self::ContributorGraph => "reuse would discard the accumulator contributor graph",
+            }
+        }
+    }
+
     /// A reference to the fields of a [`Memo`], with its [`QueryRevisions`] transformed.
     pub(crate) struct MappedMemo<'memo, C: Configuration> {
+        /// The value, when it is in memory as one.
         pub(crate) value: Option<&'memo C::Output<'memo>>,
-        pub(crate) verified_at: AtomicRevision,
+        /// The value as bytes, when it is not: a restored memo nothing has read, or a spilled one.
+        pub(crate) encoded: Option<std::borrow::Cow<'memo, [u8]>>,
+        /// 0 for a memo that is current at the save, which a restore gives the revision it restores; [`OUT_OF_DATE`] for one that is to be run again whatever it read;
+        /// else the revision it was last shown current.
+        pub(crate) verified_at: usize,
         pub(crate) revisions: MappedQueryRevisions<'memo>,
     }
 
     impl<C: Configuration> Memo<C> {
+        /// Payloads without an opt-in codec need replay. Flattening also discards
+        /// contributor links (and their execution order), even if those queries
+        /// currently accumulate nothing. Persisted query links and the input
+        /// summary let native accumulated reads refresh any children needing replay.
+        pub(crate) fn accumulator_replay_reason(
+            &self,
+            zalsa: &crate::zalsa::Zalsa,
+        ) -> Option<AccumulatorReplay> {
+            #[cfg(feature = "accumulator")]
+            if zalsa.has_accumulators() {
+                if self
+                    .header
+                    .revisions
+                    .accumulated()
+                    .is_some_and(|map| !map.is_persistable())
+                {
+                    return Some(AccumulatorReplay::Payloads);
+                }
+                if self.header.origin().edges().iter().any(|edge| {
+                    edge.is_set()
+                        || (!edge.is_watermark()
+                            && !zalsa
+                                .lookup_ingredient(edge.key().ingredient_index())
+                                .is_persistable())
+                }) {
+                    return Some(AccumulatorReplay::ContributorGraph);
+                }
+            }
+            #[cfg(not(feature = "accumulator"))]
+            let _ = zalsa;
+            None
+        }
+
+        /// Variant matching compares values, then replaces the original query
+        /// links with those comparisons, discarding the memo's extra data. That
+        /// loses its own contributions and cannot validate side outputs of child
+        /// queries, whose values can backdate independently of diagnostics.
+        pub(crate) fn accumulator_variant_replay_reason(
+            &self,
+            zalsa: &crate::zalsa::Zalsa,
+        ) -> Option<AccumulatorReplay> {
+            #[cfg(feature = "accumulator")]
+            if self.header.revisions.accumulated().is_some() {
+                return Some(AccumulatorReplay::Payloads);
+            }
+            let replay = self.accumulator_replay_reason(zalsa);
+            #[cfg(feature = "accumulator")]
+            if zalsa.has_accumulators()
+                && replay.is_none()
+                && self.header.origin().inputs().any(|key| {
+                    zalsa
+                        .lookup_ingredient(key.ingredient_index())
+                        .as_function()
+                        .is_some()
+                })
+            {
+                return Some(AccumulatorReplay::ContributorGraph);
+            }
+            replay
+        }
+
         pub(crate) fn with_origin(
             &self,
             serialized_origin: PersistentQueryOrigin,
+            current: Revision,
+            reexecute: bool,
         ) -> MappedMemo<'_, C> {
-            let value = self.value();
+            // A value that is still bytes is saved as the bytes it is, and is not decoded to be encoded.
+            let encoded = self.encoded();
+            let value = if encoded.is_some() {
+                None
+            } else {
+                self.value()
+            };
             let Memo { ref header, .. } = *self;
             let MemoHeader {
                 ref verified_at,
@@ -420,7 +771,16 @@ mod persistence {
 
             MappedMemo {
                 value,
-                verified_at: AtomicRevision::from(verified_at.load()),
+                encoded,
+                verified_at: if reexecute
+                    || revisions.out_of_date(std::sync::atomic::Ordering::Acquire)
+                {
+                    OUT_OF_DATE
+                } else if verified_at.load() == current {
+                    0
+                } else {
+                    verified_at.load().as_usize()
+                },
                 revisions: revisions.with_origin(serialized_origin),
             }
         }
@@ -448,18 +808,44 @@ mod persistence {
                 }
             }
 
+            struct AsBytes<'a>(&'a [u8]);
+
+            impl serde::Serialize for AsBytes<'_> {
+                fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+                where
+                    S: serde::Serializer,
+                {
+                    serializer.serialize_bytes(self.0)
+                }
+            }
+
             let MappedMemo {
                 value,
+                encoded,
                 verified_at,
                 revisions,
             } = self;
 
-            let value = value.expect(
-                "attempted to serialize memo where `Memo::should_serialize` returned `false`",
-            );
+            // The value is saved as bytes of its own, so that a restore can keep them until a query
+            // asks for the value.
+            let owned;
+            let bytes: &[u8] = match (encoded, value) {
+                (Some(encoded), _) => encoded,
+                (None, Some(value)) => {
+                    let mut buffer = Vec::new();
+                    SerializeValue::<C>(value)
+                        .serialize(&mut rmp_serde::Serializer::new(&mut buffer))
+                        .map_err(serde::ser::Error::custom)?;
+                    owned = buffer;
+                    &owned
+                }
+                (None, None) => panic!(
+                    "attempted to serialize memo where `Memo::should_serialize` returned `false`"
+                ),
+            };
 
             let mut s = serializer.serialize_struct("Memo", 3)?;
-            s.serialize_field("value", &SerializeValue::<C>(value))?;
+            s.serialize_field("value", &AsBytes(bytes))?;
             s.serialize_field("verified_at", &verified_at)?;
             s.serialize_field("revisions", &revisions)?;
             s.end()
@@ -476,36 +862,82 @@ mod persistence {
         {
             #[derive(Deserialize)]
             #[serde(rename = "Memo")]
-            pub struct DeserializeMemo<C: Configuration> {
-                #[serde(bound = "C: Configuration")]
-                value: DeserializeValue<C>,
-                verified_at: AtomicRevision,
+            pub struct DeserializeMemo {
+                value: EncodedValue,
+                verified_at: usize,
                 revisions: QueryRevisions,
             }
 
-            struct DeserializeValue<C: Configuration>(C::Output<'static>);
+            /// The value as the bytes it was saved as.
+            struct EncodedValue(Vec<u8>);
 
-            impl<'de, C> serde::Deserialize<'de> for DeserializeValue<C>
-            where
-                C: Configuration,
-            {
+            impl<'de> serde::Deserialize<'de> for EncodedValue {
                 fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
                 where
                     D: serde::Deserializer<'de>,
                 {
-                    C::deserialize(deserializer)
-                        .map(DeserializeValue)
-                        .map_err(serde::de::Error::custom)
+                    struct Bytes;
+
+                    impl<'de> serde::de::Visitor<'de> for Bytes {
+                        type Value = EncodedValue;
+
+                        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                            f.write_str("the bytes of a memo's value")
+                        }
+
+                        fn visit_bytes<E>(self, bytes: &[u8]) -> Result<EncodedValue, E> {
+                            Ok(EncodedValue(bytes.to_vec()))
+                        }
+
+                        fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<EncodedValue, E> {
+                            Ok(EncodedValue(bytes))
+                        }
+
+                        fn visit_seq<A>(self, mut seq: A) -> Result<EncodedValue, A::Error>
+                        where
+                            A: serde::de::SeqAccess<'de>,
+                        {
+                            let mut bytes = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                            while let Some(byte) = seq.next_element::<u8>()? {
+                                bytes.push(byte);
+                            }
+                            Ok(EncodedValue(bytes))
+                        }
+                    }
+
+                    deserializer.deserialize_bytes(Bytes)
                 }
             }
 
-            let memo = DeserializeMemo::<C>::deserialize(deserializer)?;
+            let memo = DeserializeMemo::deserialize(deserializer)?;
 
-            Ok(Memo::new(
-                Some(memo.value.0),
-                memo.verified_at.load(),
-                memo.revisions,
-            ))
+            // The value stays as the bytes it was saved as until a query reads the memo.
+            // A memo is current as of when it was last shown to be, and what has been written since is newer: the revision of the save for one current then.
+            let saved_as_current = memo.verified_at == 0;
+            let out_of_date = memo.verified_at == OUT_OF_DATE;
+            let verified_at = if saved_as_current {
+                crate::stamps::restored_current().unwrap_or_else(Revision::start)
+            } else if out_of_date {
+                Revision::start()
+            } else {
+                Revision::from(memo.verified_at)
+            };
+            let mut restored = Memo::<C>::new(None, verified_at, memo.revisions);
+            restored
+                .header
+                .revisions
+                .set_out_of_date(out_of_date, std::sync::atomic::Ordering::Release);
+            restored.spilled = Some(Box::new(super::Spilled {
+                from_state: false,
+                saved_as_current: false,
+                at: super::SpilledAt::Held(memo.value.0.into_boxed_slice()),
+                restored: std::sync::OnceLock::new(),
+            }));
+            if let Some(spilled) = restored.spilled.as_mut() {
+                spilled.from_state = true;
+                spilled.saved_as_current = saved_as_current;
+            }
+            Ok(restored)
         }
     }
 }
@@ -632,8 +1064,9 @@ mod _memory_usage {
     // Memos are stored a lot, make sure their size doesn't randomly increase.
     const _: [(); std::mem::size_of::<super::MemoHeader>()] =
         [(); std::mem::size_of::<[usize; 4]>()];
+    // A word more than it was: the spilled value's place (a null pointer when there is none).
     const _: [(); std::mem::size_of::<super::Memo<DummyConfiguration>>()] =
-        [(); std::mem::size_of::<[usize; 5]>()];
+        [(); std::mem::size_of::<[usize; 6]>()];
     const _: [(); std::mem::size_of::<super::ErasedMemo<'static>>()] =
         [(); std::mem::size_of::<[usize; 4]>()];
 

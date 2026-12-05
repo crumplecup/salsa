@@ -250,14 +250,9 @@ pub(crate) trait AllowedOptions {
 pub(crate) enum AllowedPersistOptions {
     AllowedIdent,
     AllowedValue,
-    Invalid,
 }
 
 impl AllowedPersistOptions {
-    fn allowed(&self) -> bool {
-        matches!(self, Self::AllowedIdent | Self::AllowedValue)
-    }
-
     fn allowed_value(&self) -> bool {
         matches!(self, Self::AllowedValue)
     }
@@ -345,13 +340,6 @@ impl<A: AllowedOptions> syn::parse::Parse for Options<A> {
                     return Err(syn::Error::new(
                         ident.span(),
                         "the `persist` option cannot be used when the `persistence` feature is disabled",
-                    ));
-                }
-
-                if !A::PERSIST.allowed() {
-                    return Err(syn::Error::new(
-                        ident.span(),
-                        "`persist` option not allowed here",
                     ));
                 }
 

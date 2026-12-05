@@ -31,6 +31,7 @@ intrusive-collections = "0.10.1"
 parking_lot = "0.13"
 portable-atomic = "1"
 rustc-hash = "2"
+typeid = "1.0"
 smallvec = { version = "1", features = ["const_new"] }
 thin-vec = { version = "0.2.15", features = ["const_new"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
@@ -49,6 +50,7 @@ shuttle = { version = "0.9.1", optional = true }
 
 # Persistent caching
 erased-serde = { version = "0.4.6", optional = true }
+rmp-serde = { version = "1", optional = true }
 serde = { version = "1.0.219", features = ["derive"], optional = true }
 
 ordermap = { version = "1", optional = true }
@@ -62,6 +64,7 @@ detailed-trace = []
 persistence = [
     "dep:serde",
     "dep:erased-serde",
+    "dep:rmp-serde",
     "salsa-macros/persistence",
     "thin-vec/serde",
 ]
@@ -80,6 +83,7 @@ salsa_unstable = []
 salsa-macros = { version = "=0.28.7", path = "components/salsa-macros" }
 
 [dev-dependencies]
+serde = { version = "1.0.219", features = ["rc"] }
 # examples
 crossbeam-channel = "=0.5.17"
 dashmap = { version = "=6.2.1", features = ["raw-api"] }
@@ -96,6 +100,7 @@ rustversion = "=1.0.23"
 test-log = { version = "=0.2.21", features = ["trace"] }
 trybuild = "=1.0.125"
 serde_json = "=1.0.154"
+tracing-subscriber = { version = "0.3", features = ["registry"] }
 
 [[bench]]
 name = "creation"

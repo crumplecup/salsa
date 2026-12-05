@@ -19,13 +19,30 @@ where
         revisions: &mut QueryRevisions,
         value: &C::Output<'db>,
     ) {
-        if old_memo.header.can_backdate(revisions)
-            && old_memo
-                .value()
-                .is_some_and(|old_value| C::values_equal(old_value, value))
-        {
-            old_memo.header.backdate(index, revisions);
-        }
+        // Said as an event, so that whatever re-ran and was not found to be what it was is told by reading: a value the
+        // old memo does not hold in memory cannot be compared, and a query that cannot be backdated never is.
+        let verdict = if !old_memo.header.can_backdate(revisions) {
+            "not backdated: in a cycle, provisional, or less durable than before"
+        } else {
+            match old_memo.value() {
+                None if old_memo.holds_value() => {
+                    "not backdated: the old value is in the spill store, not in memory"
+                }
+                None => "not backdated: the old memo holds no value",
+                Some(old_value) if C::values_equal(old_value, value) => {
+                    old_memo.header.backdate(index, revisions);
+                    "backdated: the value is equal"
+                }
+                Some(_) => "not backdated: the value is different",
+            }
+        };
+        ::tracing::debug!(
+            target: "salsa::backdate",
+            query = C::DEBUG_NAME,
+            key = index.key_index().as_bits(),
+            verdict,
+            "a query that ran again is compared with its old value"
+        );
     }
 }
 

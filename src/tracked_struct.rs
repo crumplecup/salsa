@@ -129,6 +129,14 @@ pub fn update_field<T>(
     true
 }
 
+/// How many times in this process the fields of a tracked struct that is gone were read.
+static DEAD_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many times in this process the fields of a tracked struct that is gone were read: what the diagnostic says, as a number a test can hold to zero.
+pub fn dead_reads() -> u64 {
+    DEAD_READS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub struct JarImpl<C>
 where
     C: Configuration,
@@ -203,7 +211,46 @@ where
     /// Store freed ids
     free_list: SegQueue<Id>,
 
+    /// Entities whose deletion was asked for in a revision that read them, and the revision it was asked in: they are
+    /// deleted in a later one (see [`Self::delete_entity`]).
+    deferred_deletions: std::sync::Mutex<Vec<(Id, Revision)>>,
+
+    touched: crate::generation::Touched,
+
+    /// The ids that tracked structs had in the process that saved the database, by the identity
+    /// they were created under, until a query that creates one again takes it.
+    ///
+    /// A tracked struct is found again, when its creating query runs again, in the identity map of
+    /// that query's earlier memo. A query that was not saved has no earlier memo in a process that
+    /// restored the database, and would number what it creates afresh, so that an id that a saved
+    /// memo holds would name something else. Taking the saved id by identity makes the same
+    /// struct the same id.
+    #[cfg(feature = "persistence")]
+    restored: crate::sync::Mutex<crate::hash::FxHashMap<Identity, Id>>,
+
+    /// Whether `restored` has anything in it, so that a database that restored nothing pays
+    /// nothing for each tracked struct it creates.
+    #[cfg(feature = "persistence")]
+    has_restored: std::sync::atomic::AtomicBool,
+
     memo_table_types: Arc<MemoTableTypes>,
+
+    /// How the values of the fields are copied, for a struct whose fields a layer puts back (see `Database::keep_fields_over_layers`).
+    cloner: std::sync::OnceLock<fn(&C::Fields<'static>) -> C::Fields<'static>>,
+
+    /// While a layer is recorded: what each struct that was written held before the first write of it.
+    kept: std::sync::Mutex<crate::hash::FxHashMap<Id, KeptFields<C>>>,
+
+    /// Whether a layer is being recorded: looked at before the log is, so that a write when nothing is recorded takes no lock.
+    keeping: std::sync::atomic::AtomicBool,
+}
+
+/// The fields of a tracked struct as a layer holds them: their values, and when each was last written with a value that was not the one it had.
+struct KeptFields<C: Configuration> {
+    generation: u32,
+    fields: C::Fields<'static>,
+    revisions: Vec<Revision>,
+    durability: Durability,
 }
 
 /// Defines the identity of a tracked struct.
@@ -377,6 +424,10 @@ pub struct Value<C>
 where
     C: Configuration,
 {
+    /// The identity this struct was created under, which a saved database keeps so that the struct
+    /// has the same id when the query that created it runs again in a process that restored it.
+    identity: Identity,
+
     /// The revision when this tracked struct was last updated.
     /// This field also acts as a kind of "lock" over the `value` field. Once it is equal
     /// to `Some(current_revision)`, the fields are locked and
@@ -397,6 +448,10 @@ where
     /// This `None` value should never be observable by users unless they have
     /// leaked a reference across threads somehow.
     updated_at: OptionalAtomicRevision,
+
+    /// The generation of the id this slot holds: an id of an earlier generation names a struct that is gone,
+    /// whether or not the slot has been reused.
+    generation: std::sync::atomic::AtomicU32,
 
     /// The durability minimum durability of all inputs consumed
     /// by the creator query prior to creating this tracked struct.
@@ -420,11 +475,20 @@ where
     /// Memo table storing the results of query functions etc.
     /*unsafe */
     memos: MemoTable,
+
+    /// Whether what is saved of this slot is not what the state the database was restored from holds: it was
+    /// allocated, deleted, or had a field or its generation changed since. A restored slot is not changed, and a
+    /// slot that is only verified again is not: its stamps are saved as canonical ones, which do not move.
+    changed: std::sync::atomic::AtomicBool,
+
+    /// Whether the struct is held (see the function ingredient's `held`) and the current run of its maker did not make it: its slot and id are no one else's, and to
+    /// whatever asks whether it is there or what it holds it answers as one that is gone. Made again, it is itself.
+    dormant: std::sync::atomic::AtomicBool,
 }
 
 // ANCHOR_END: ValueStruct
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Copy, Clone)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Copy, Clone, Hash)]
 #[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "persistence", serde(transparent))]
 pub struct Disambiguator(u32);
@@ -483,8 +547,31 @@ where
             ingredient_index: index,
             phantom: PhantomData,
             free_list: Default::default(),
+            deferred_deletions: Default::default(),
+            touched: Default::default(),
+            #[cfg(feature = "persistence")]
+            restored: Default::default(),
+            #[cfg(feature = "persistence")]
+            has_restored: std::sync::atomic::AtomicBool::new(false),
             memo_table_types: Arc::new(MemoTableTypes::default()),
+            cloner: Default::default(),
+            kept: Default::default(),
+            keeping: Default::default(),
         }
+    }
+
+    /// The id this identity had in the process that saved the database, if nothing has taken it.
+    #[cfg(feature = "persistence")]
+    fn take_restored(&self, identity: &Identity) -> Option<Id> {
+        if !self.has_restored.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        self.restored.lock().remove(identity)
+    }
+
+    #[cfg(not(feature = "persistence"))]
+    fn take_restored(&self, _identity: &Identity) -> Option<Id> {
+        None
     }
 
     /// Returns the database key index for a tracked struct with the given id.
@@ -498,6 +585,7 @@ where
         zalsa_local: &'db ZalsaLocal,
         mut fields: C::Fields<'db>,
     ) -> C::Struct<'db> {
+        self.touched.touch();
         let identity_hash = IdentityHash {
             ingredient_index: self.ingredient_index,
             hash: crate::hash::hash(&C::untracked_fields(&fields)),
@@ -506,7 +594,10 @@ where
         let (current_deps, identity, existing_id) =
             zalsa_local.identify_tracked_struct(identity_hash);
 
-        if let Some(id) = existing_id {
+        // Prefer the creating query's earlier memo, then a saved identity not claimed yet.
+        let restored = existing_id.is_none();
+        let earlier = existing_id.or_else(|| self.take_restored(&identity));
+        if let Some(id) = earlier {
             // The struct already exists in the intern map.
             crate::tracing::trace!(
                 "Reuse tracked struct {id:?}",
@@ -515,6 +606,14 @@ where
 
             // SAFETY: The `id` was present in the interned map, so the value must be initialized.
             let update_result = unsafe { self.update(zalsa, id, &current_deps, fields) };
+            ::tracing::trace!(
+                target: "salsa::create",
+                struct_kind = C::DEBUG_NAME,
+                id = id.as_bits(),
+                revision = ?zalsa.current_revision(),
+                updated = update_result.is_ok(),
+                "a tracked struct that a query made before is made again"
+            );
 
             fields = match update_result {
                 // Overwrite the previous ID if we are reusing the old slot with new fields.
@@ -523,8 +622,14 @@ where
                     return FromId::from_id(updated_id);
                 }
 
-                // The id has not changed.
-                Ok(id) => return FromId::from_id(id),
+                // The id has not changed. One taken from the saved database is not in the
+                // active query's identity map yet.
+                Ok(id) => {
+                    if restored {
+                        zalsa_local.store_tracked_struct_id(identity, id);
+                    }
+                    return FromId::from_id(id);
+                }
 
                 // Failed to perform the update, we are forced to allocate a new slot.
                 Err(fields) => fields,
@@ -533,7 +638,14 @@ where
 
         // We failed to perform the update, or this is a new tracked struct, so allocate a new entry
         // in the struct map.
-        let id = self.allocate(zalsa, zalsa_local, &current_deps, fields);
+        let id = self.allocate(zalsa, zalsa_local, &current_deps, identity, fields);
+        ::tracing::trace!(
+            target: "salsa::create",
+            struct_kind = C::DEBUG_NAME,
+            id = id.as_bits(),
+            revision = ?zalsa.current_revision(),
+            "a tracked struct is made"
+        );
         crate::tracing::trace!(
             "Allocated new tracked struct {key:?}",
             key = self.database_key_index(id)
@@ -547,17 +659,22 @@ where
         zalsa: &'db Zalsa,
         zalsa_local: &'db ZalsaLocal,
         current_deps: &Stamp,
+        identity: Identity,
         fields: C::Fields<'db>,
     ) -> Id {
         let current_revision = zalsa.current_revision();
-        let value = |_| Value {
+        let value = |id: Id| Value {
+            identity,
             updated_at: OptionalAtomicRevision::new(Some(current_revision)),
+            generation: std::sync::atomic::AtomicU32::new(id.generation()),
             durability: current_deps.durability,
             revisions: C::new_revisions(current_deps.changed_at),
 
             // SAFETY: Guaranteed by `Configuration` and retained only in this tracked value.
             fields: unsafe { std::mem::transmute::<C::Fields<'db>, C::Fields<'static>>(fields) },
             memos: MemoTable::default(),
+            changed: std::sync::atomic::AtomicBool::new(true),
+            dormant: std::sync::atomic::AtomicBool::new(false),
         };
 
         while let Some(id) = self.free_list.pop() {
@@ -611,7 +728,40 @@ where
         current_deps: &Stamp,
         fields: C::Fields<'db>,
     ) -> Result<Id, C::Fields<'db>> {
+        self.touched.touch();
         let data_raw = Self::data_raw(zalsa.table(), id);
+
+        // An id of an earlier generation of the slot (one a memo lists, or the saved state gave this identity) names a
+        // struct that is gone, and the slot holds another one now: what is made is a new struct, and the one in the slot is
+        // not touched. Without this, making again what a restored memo lists took over a live struct of another query.
+        // SAFETY: `generation` is atomic.
+        let slot_generation = unsafe {
+            (*data_raw)
+                .generation
+                .load(std::sync::atomic::Ordering::Acquire)
+        };
+        if slot_generation != id.generation() {
+            ::tracing::debug!(
+                target: "salsa::create",
+                struct_kind = C::DEBUG_NAME,
+                id = id.as_bits(),
+                slot_generation,
+                "a tracked struct a memo lists is of an earlier generation of its slot, and is made again as a new one"
+            );
+            return Err(fields);
+        }
+        // Made: it is there again.
+        // SAFETY: `dormant` and `changed` are atomic.
+        unsafe {
+            if (*data_raw)
+                .dormant
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                (*data_raw)
+                    .changed
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
 
         // The protocol is:
         //
@@ -651,10 +801,18 @@ where
         {
             // SAFETY: `updated_at` is never exclusively borrowed, so borrowing it is sound
             let last_updated_at = unsafe { (*data_raw).updated_at.load() };
-            assert!(
-                last_updated_at.is_some(),
-                "two concurrent writers to {id:?}, should not be possible"
-            );
+            // A struct that was deleted (by the creating query not making it again, or by its owner deleting it) is not
+            // updated: the memo of the query that made it, saved or not, still lists its id, and making it again is
+            // making a new one, which takes the slot with the next generation.
+            if last_updated_at.is_none() {
+                ::tracing::debug!(
+                    target: "salsa::create",
+                    struct_kind = C::DEBUG_NAME,
+                    id = id.as_bits(),
+                    "a tracked struct a memo lists was deleted, and is made again as a new one"
+                );
+                return Err(fields);
+            }
 
             // The value is already read-locked, but we can reuse it safely as per above.
             if last_updated_at == Some(zalsa.current_revision()) {
@@ -686,6 +844,34 @@ where
             }
         }
 
+        // What the struct held before the first write of a recorded layer, to be put back as it was.
+        if self.keeping.load(std::sync::atomic::Ordering::Acquire)
+            && let Some(cloner) = self.cloner.get()
+        {
+            self.kept
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(id)
+                .or_insert_with(|| {
+                    // SAFETY: The write lock is held: nothing else reads or writes the fields.
+                    let (fields, revisions, durability) = unsafe {
+                        (
+                            cloner(&(*data_raw).fields),
+                            &(*data_raw).revisions,
+                            (*data_raw).durability,
+                        )
+                    };
+                    KeptFields {
+                        generation: id.generation(),
+                        fields,
+                        revisions: (0..C::TRACKED_FIELD_INDICES.len())
+                            .map(|index| revisions[index].load())
+                            .collect(),
+                        durability,
+                    }
+                });
+        }
+
         // SAFETY: We have claimed mutable access by swapping `None` into
         // `updated_at`, so the retained fields are exclusively borrowed.
         // `Configuration` guarantees that restoring the database lifetime is valid.
@@ -698,6 +884,9 @@ where
         // SAFETY: `revisions` contains `AtomicRevision` values which can be safely accessed
         // concurrently with `tracked_field::maybe_changed_after`.
         let revisions = unsafe { &(*data_raw).revisions };
+        let revisions_before: Vec<_> = (0..C::TRACKED_FIELD_INDICES.len())
+            .map(|i| revisions[i].load())
+            .collect();
 
         let identity_fields_changed =
             C::update_fields(current_deps.changed_at, revisions, old_fields, fields);
@@ -719,6 +908,12 @@ where
             id = id
                 .next_generation()
                 .expect("already verified that generation is not maximum");
+            // SAFETY: We hold the write lock, and `generation` is atomic.
+            unsafe {
+                (*data_raw)
+                    .generation
+                    .store(id.generation(), std::sync::atomic::Ordering::Release)
+            };
         }
 
         let durability = unsafe { &mut (*data_raw).durability };
@@ -728,7 +923,21 @@ where
                 revisions[i].store(new_revisions[i].load());
             }
         }
+        let durability_changed = *durability != current_deps.durability;
         *durability = current_deps.durability;
+        // A field whose value is not the one it had has a revision that moved; what is saved of a slot that is only
+        // verified again is as it was.
+        if identity_fields_changed
+            || durability_changed
+            || (0..revisions_before.len()).any(|i| revisions[i].load() != revisions_before[i])
+        {
+            // SAFETY: `changed` is atomic.
+            unsafe {
+                (*data_raw)
+                    .changed
+                    .store(true, std::sync::atomic::Ordering::Release)
+            };
+        }
         // SAFETY: `updated_at` is never exclusively borrowed, so borrowing it is sound
         // release the lock
         let swapped_out = unsafe { (*data_raw).updated_at.swap(Some(zalsa.current_revision())) };
@@ -738,6 +947,61 @@ where
         );
 
         Ok(id)
+    }
+
+    /// Exchange what each struct holds with what `entries` holds of it, which is then what the struct held: the same whichever way it goes.
+    fn exchange(&self, zalsa: &mut Zalsa, entries: &mut Vec<(Id, KeptFields<C>)>) {
+        for (id, kept) in entries.iter_mut() {
+            let data = Self::data_raw(zalsa.table(), *id);
+            // SAFETY: `&mut Zalsa` is exclusive access to the storage: no query runs and nothing borrows a field.
+            unsafe {
+                if (*data)
+                    .generation
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    != kept.generation
+                {
+                    // The slot is another struct's since: what was held is not its.
+                    continue;
+                }
+                std::mem::swap(&mut (*data).fields, &mut kept.fields);
+                let revisions = &(*data).revisions;
+                for (index, held) in kept.revisions.iter_mut().enumerate() {
+                    let now = revisions[index].load();
+                    revisions[index].store(*held);
+                    *held = now;
+                }
+                std::mem::swap(&mut (*data).durability, &mut kept.durability);
+                (*data)
+                    .changed
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        if !entries.is_empty() {
+            self.touched.touch();
+        }
+    }
+
+    /// A number for what the fields hold, for [`crate::variants`].
+    #[cfg(feature = "persistence")]
+    fn fingerprint_of(zalsa: &Zalsa, id: Id) -> Option<u64> {
+        if !C::PERSIST {
+            return None;
+        }
+        let data = Self::data_raw(zalsa.table(), id);
+        // A slot that has another struct since is not the one that was read, whatever it holds.
+        // SAFETY: The slot is one a dependency names; the generation and the mark are atomics.
+        if unsafe {
+            (*data)
+                .generation
+                .load(std::sync::atomic::Ordering::Acquire)
+                != id.generation()
+                || (*data).dormant.load(std::sync::atomic::Ordering::Acquire)
+        } {
+            return None;
+        }
+        // SAFETY: The slot holds the struct a dependency names; the fields are read while no revision writes them.
+        let fields = unsafe { &(*data).fields };
+        crate::variants::of_serialized(|serializer| C::serialize(fields, serializer))
     }
 
     /// Fetch the data for a given id created by this ingredient from the table,
@@ -761,6 +1025,24 @@ where
         unsafe { std::mem::transmute::<&C::Fields<'static>, &C::Fields<'_>>(&(*data).fields) }
     }
 
+    /// Delete what was left for a later revision, now that one has begun.
+    fn delete_what_was_deferred(&self, zalsa: &Zalsa) {
+        let current = zalsa.current_revision();
+        let ready: Vec<Id> = match self.deferred_deletions.lock() {
+            Ok(mut deferred) if deferred.iter().any(|(_, asked)| *asked < current) => {
+                let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut *deferred)
+                    .into_iter()
+                    .partition(|(_, asked)| *asked < current);
+                *deferred = waiting;
+                ready.into_iter().map(|(id, _)| id).collect()
+            }
+            _ => return,
+        };
+        for id in ready {
+            self.delete_entity(zalsa, id);
+        }
+    }
+
     /// Deletes the given entities. This is used after a query `Q` executes and we can compare
     /// the entities `E_now` that it produced in this revision vs the entities
     /// `E_prev` it produced in the last revision. Any missing entities `E_prev - E_new` can be
@@ -772,13 +1054,34 @@ where
     /// unspecified results (but not UB). See [`InternedIngredient::delete_index`] for more
     /// discussion and important considerations.
     pub(crate) fn delete_entity(&self, zalsa: &Zalsa, id: Id) {
+        self.delete_what_was_deferred(zalsa);
         zalsa.event(&|| {
             Event::new(crate::EventKind::DidDiscard {
                 key: self.database_key_index(id),
             })
         });
 
+        self.touched.touch();
         let data = Self::data_raw(zalsa.table(), id);
+
+        // An id of an earlier generation of the slot names a struct that is already gone, and the slot holds another one: it
+        // is not what is deleted.
+        // SAFETY: `generation` is atomic.
+        let slot_generation = unsafe {
+            (*data)
+                .generation
+                .load(std::sync::atomic::Ordering::Acquire)
+        };
+        if slot_generation != id.generation() {
+            ::tracing::debug!(
+                target: "salsa::discard",
+                struct_kind = C::DEBUG_NAME,
+                id = id.as_bits(),
+                slot_generation,
+                "a tracked struct of an earlier generation of its slot is not deleted: the slot is another struct's"
+            );
+            return;
+        }
 
         // We want to set `updated_at` to `None`, signalling that other field values
         // cannot be read. The current value should be `Some(R0)` for some older revision.
@@ -786,9 +1089,24 @@ where
             None => {
                 panic!("cannot delete write-locked id `{id:?}`; value leaked across threads");
             }
-            Some(r) if r == zalsa.current_revision() => panic!(
-                "cannot delete read-locked id `{id:?}`; value leaked across threads or user functions not deterministic"
-            ),
+            Some(r) if r == zalsa.current_revision() => {
+                // Read in this revision, so something may still hold what it read of it: it is deleted in a later one,
+                // when nothing can. Until then it is what it was, a struct no query makes any longer. Two maps that
+                // read each other's modules (crates that depend on each other, by a dev-dependency or a proc macro)
+                // read what the other is about to delete, whichever is made second.
+                // SAFETY: the read stamp it had is put back, as if it had not been taken.
+                unsafe { (*data).updated_at.swap(Some(r)) };
+                if let Ok(mut deferred) = self.deferred_deletions.lock() {
+                    deferred.push((id, r));
+                }
+                ::tracing::info!(
+                    target: "salsa::deferred",
+                    id = ?id,
+                    revision = ?r,
+                    "the deletion of a tracked struct that was read in this revision is left for a later one"
+                );
+                return;
+            }
             Some(_) => (),
         }
 
@@ -798,6 +1116,13 @@ where
         // SAFETY: We hold the slot's write lock. Its memos were inserted
         // using this ingredient's type list.
         unsafe { self.clear_memos(zalsa, memo_table, id) };
+
+        // SAFETY: `changed` is atomic.
+        unsafe {
+            (*data)
+                .changed
+                .store(true, std::sync::atomic::Ordering::Release)
+        };
 
         // now that all cleanup has occurred, make available for re-use
         self.free_list.push(id);
@@ -832,6 +1157,27 @@ where
         };
     }
 
+    /// Says, as an event, that the fields of a struct that is gone are about to be read, which is a panic: with the
+    /// struct's kind and id and whether it was deleted or its slot was reused, which the panic does not say.
+    fn say_if_gone(zalsa: &Zalsa, id: Id) {
+        let ingredient = zalsa.lookup_ingredient(zalsa.table().ingredient_index(id));
+        let state = ingredient.existence(zalsa, id);
+        let dormant = ingredient.is_dormant(zalsa, id);
+        if state != crate::Existence::Exists || dormant {
+            DEAD_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            ::tracing::error!(
+                target: "salsa::dead_read",
+                struct_kind = C::DEBUG_NAME,
+                id = id.as_bits(),
+                state = ?state,
+                dormant,
+                revision = ?zalsa.current_revision(),
+                queries = %crate::Backtrace::capture().map(|stack| stack.to_string()).unwrap_or_default(),
+                "the fields of a tracked struct that is gone are read"
+            );
+        }
+    }
+
     /// Return reference to the field data ignoring dependency tracking.
     /// Used for debugging.
     pub fn leak_fields<'db>(zalsa: &'db Zalsa, s: C::Struct<'db>) -> &'db C::Fields<'db> {
@@ -850,6 +1196,7 @@ where
         relative_tracked_index: usize,
     ) -> &'db C::Fields<'db> {
         let id = AsId::as_id(&s);
+        Self::say_if_gone(zalsa, id);
         let field_ingredient_index = self.ingredient_index.successor(relative_tracked_index);
         let data = Self::data_raw(zalsa.table(), id);
 
@@ -875,8 +1222,18 @@ where
     /// The caller is responsible for selecting the appropriate element.
     pub fn untracked_field<'db>(zalsa: &'db Zalsa, s: C::Struct<'db>) -> &'db C::Fields<'db> {
         let id = AsId::as_id(&s);
+        Self::say_if_gone(zalsa, id);
         let data = Self::data_raw(zalsa.table(), id);
 
+        // A read of a tracked struct's fields locks it for the revision, and a struct that was read cannot be deleted
+        // in it. Said, so that the read that made a deletion impossible can be found.
+        ::tracing::trace!(
+            target: "salsa::read",
+            struct_kind = C::DEBUG_NAME,
+            id = id.as_bits(),
+            revision = ?zalsa.current_revision(),
+            "the fields of a tracked struct are read"
+        );
         // Note that we do not need to add a dependency on the tracked struct
         // as IDs that are reused increment their generation, invalidating any
         // dependent queries directly.
@@ -890,12 +1247,16 @@ where
             .table()
             .slots_of::<Value<C>>()
             .filter(|(_, value)| {
-                // Deleted values remain allocated for reuse with `updated_at == None`.
+                // Deleted values remain allocated for reuse with `updated_at == None`; a dormant one is allocated and not there.
                 value.updated_at.load().is_some()
+                    && !value.dormant.load(std::sync::atomic::Ordering::Acquire)
             })
             .map(|(id, value)| StructEntry {
                 value,
-                key: self.database_key_index(id),
+                // The id the table gives is of the slot; the generation is the value's.
+                key: self.database_key_index(
+                    id.with_generation(value.generation.load(std::sync::atomic::Ordering::Acquire)),
+                ),
             })
     }
 }
@@ -942,6 +1303,121 @@ where
         self.ingredient_index
     }
 
+    fn keep_fields_with(&self, cloner: Box<dyn std::any::Any>) -> bool {
+        cloner
+            .downcast::<fn(&C::Fields<'static>) -> C::Fields<'static>>()
+            .is_ok_and(|cloner| self.cloner.set(*cloner).is_ok() || self.cloner.get().is_some())
+    }
+
+    fn keeps_fields(&self) -> bool {
+        self.cloner.get().is_some()
+    }
+
+    fn record_kept_fields(&self) {
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.keeping.store(
+            self.cloner.get().is_some(),
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+
+    fn take_kept_fields(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        self.keeping
+            .store(false, std::sync::atomic::Ordering::Release);
+        let kept: Vec<(Id, KeptFields<C>)> = std::mem::take(
+            &mut *self
+                .kept
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+        .into_iter()
+        .collect();
+        if kept.is_empty() {
+            None
+        } else {
+            Some(Box::new(kept))
+        }
+    }
+
+    fn exchange_kept_fields(&self, zalsa: &mut Zalsa, entries: &mut Box<dyn std::any::Any + Send>) {
+        if let Some(entries) = entries.downcast_mut::<Vec<(Id, KeptFields<C>)>>() {
+            self.exchange(zalsa, entries);
+        }
+    }
+
+    fn is_tracked_struct(&self) -> bool {
+        true
+    }
+
+    /// Whether the slot of `input` holds the struct the id is of: its generation, if it does and the struct is there.
+    #[cfg(feature = "persistence")]
+    fn fingerprint(
+        &self,
+        zalsa: &Zalsa,
+        _db: crate::database::RawDatabase<'_>,
+        input: Id,
+    ) -> Option<u64> {
+        let data = Self::data_raw(zalsa.table(), input);
+        // SAFETY: The id is one a value held, of a slot of this ingredient; the generation and the mark of its last update are atomics.
+        let (generation, there) = unsafe {
+            (
+                (*data)
+                    .generation
+                    .load(std::sync::atomic::Ordering::Acquire),
+                (*data).updated_at.load().is_some()
+                    && !(*data).dormant.load(std::sync::atomic::Ordering::Acquire),
+            )
+        };
+        (generation == input.generation() && there).then_some(u64::from(generation))
+    }
+
+    #[cfg(feature = "persistence")]
+    fn key_is_there(&self, zalsa: &Zalsa, db: crate::database::RawDatabase<'_>, input: Id) -> bool {
+        Ingredient::fingerprint(self, zalsa, db, input).is_some()
+    }
+
+    fn set_dormant(&self, zalsa: &Zalsa, id: Id) {
+        let data = Self::data_raw(zalsa.table(), id);
+        // SAFETY: The id is of a slot of this ingredient; the marks are atomics.
+        unsafe {
+            if (*data)
+                .generation
+                .load(std::sync::atomic::Ordering::Acquire)
+                == id.generation()
+                && !(*data)
+                    .dormant
+                    .swap(true, std::sync::atomic::Ordering::AcqRel)
+            {
+                (*data)
+                    .changed
+                    .store(true, std::sync::atomic::Ordering::Release);
+                self.touched.touch();
+            }
+        }
+    }
+
+    fn is_dormant(&self, zalsa: &Zalsa, id: Id) -> bool {
+        let data = Self::data_raw(zalsa.table(), id);
+        // SAFETY: As `set_dormant`.
+        unsafe {
+            (*data)
+                .generation
+                .load(std::sync::atomic::Ordering::Acquire)
+                == id.generation()
+                && (*data).dormant.load(std::sync::atomic::Ordering::Acquire)
+        }
+    }
+
+    fn struct_fields_changed_after(&self, zalsa: &Zalsa, id: Id, revision: Revision) -> bool {
+        let data = Self::data_raw(zalsa.table(), id);
+        // SAFETY: The struct is one the memo of a key made, which is alive.
+        (0..C::TRACKED_FIELD_INDICES.len())
+            .any(|index| unsafe { (&(*data).revisions)[index].load() } > revision)
+    }
+
     unsafe fn maybe_changed_after(
         &self,
         _zalsa: &Zalsa,
@@ -959,7 +1435,7 @@ where
         _zalsa: &Zalsa,
         _edge: QueryEdge,
         _serialized_edges: &mut FxIndexSet<QueryEdge>,
-        _visited_edges: &mut FxHashSet<QueryEdge>,
+        _flattener: &mut crate::flatten::EdgeFlattener,
     ) {
         // Note that tracked structs are referenced by the identity map, but that
         // only matters if we are serializing the creating query, in which case
@@ -984,9 +1460,19 @@ where
     fn remove_stale_output(
         &self,
         zalsa: &Zalsa,
-        _executor: DatabaseKeyIndex,
+        executor: DatabaseKeyIndex,
         stale_output_key: crate::Id,
     ) {
+        // Said as an event, so that a struct that something else made again, and found deleted, can be
+        // traced to the memo that deleted it.
+        ::tracing::debug!(
+            target: "salsa::discard",
+            struct_kind = C::DEBUG_NAME,
+            id = stale_output_key.as_bits(),
+            executor_query = zalsa.lookup_ingredient(executor.ingredient_index()).debug_name(),
+            executor_key = executor.key_index().as_bits(),
+            "a tracked struct is deleted: its query does not make it any more"
+        );
         // This method is called when, in prior revisions,
         // `executor` creates a tracked struct `salsa_output_key`,
         // but it did not in the current revision.
@@ -1026,8 +1512,46 @@ where
         Some(memory_usage)
     }
 
+    fn existence(&self, zalsa: &Zalsa, id: Id) -> crate::Existence {
+        let data = Self::data_raw(zalsa.table(), id);
+        // SAFETY: The slot is initialized, and both fields are atomic: nothing of the struct is read.
+        let (updated_at, generation) = unsafe {
+            (
+                (*data).updated_at.load(),
+                (*data)
+                    .generation
+                    .load(std::sync::atomic::Ordering::Acquire),
+            )
+        };
+        if generation != id.generation() {
+            crate::Existence::Replaced
+        } else if updated_at.is_none() {
+            crate::Existence::Deleted
+        } else {
+            crate::Existence::Exists
+        }
+    }
+
+    fn live_struct_ids(&self, zalsa: &Zalsa) -> Vec<Id> {
+        self.entries(zalsa)
+            .map(|entry| entry.key().key_index())
+            .collect()
+    }
+
+    fn slot_count(&self, zalsa: &Zalsa) -> Option<u64> {
+        Some(zalsa.table().slots_of::<Value<C>>().count() as u64)
+    }
+
     fn is_persistable(&self) -> bool {
         C::PERSIST
+    }
+
+    fn unchanged_since_restore(&self) -> bool {
+        !self.touched.is_touched()
+    }
+
+    fn mark_restored(&self) {
+        self.touched.clear();
     }
 
     fn should_serialize(&self, zalsa: &Zalsa) -> bool {
@@ -1048,7 +1572,7 @@ where
     ) {
         f(&persistence::SerializeIngredient {
             zalsa,
-            _ingredient: self,
+            ingredient: self,
         })
     }
 
@@ -1296,7 +1820,7 @@ mod persistence {
         C: Configuration,
     {
         pub zalsa: &'db Zalsa,
-        pub _ingredient: &'db IngredientImpl<C>,
+        pub ingredient: &'db IngredientImpl<C>,
     }
 
     impl<C> serde::Serialize for SerializeIngredient<'_, C>
@@ -1307,23 +1831,79 @@ mod persistence {
         where
             S: serde::Serializer,
         {
-            let Self { zalsa, .. } = self;
+            let Self { zalsa, ingredient } = self;
 
-            let count = zalsa
+            // Deleted values remain allocated for reuse with `updated_at == None`, and a live value may sit in a slot
+            // after them, or in one that was reused (its id has a generation): every slot is written, so that
+            // restoring allocates them in the same order and gives each the id it had.
+            let count = zalsa.table().slots_of::<Value<C>>().count();
+            let slots: Vec<(String, &Value<C>)> = zalsa
                 .table()
                 .slots_of::<Value<C>>()
-                // Deleted values remain allocated for reuse with `updated_at == None`.
-                .filter(|(_, value)| value.updated_at.load().is_some())
-                .count();
-            let mut map = serializer.serialize_map(Some(count))?;
+                .map(|(id, value)| {
+                    // The id the table gives is of the slot; the generation is the value's. The key is text, as a function
+                    // ingredient's is, so that the tool that cuts the entries into chunks can say which are which.
+                    let id = id.with_generation(
+                        value.generation.load(std::sync::atomic::Ordering::Acquire),
+                    );
+                    (id.as_bits().to_string(), value)
+                })
+                .collect();
 
-            for (id, value) in zalsa
-                .table()
-                .slots_of::<Value<C>>()
-                .filter(|(_, value)| value.updated_at.load().is_some())
-            {
-                map.serialize_entry(&id.as_bits(), value)?;
+            // The chunks of the last state, where the tool said how it cut this ingredient: a run of slots that is one of
+            // them, none of which changed since, is not encoded again.
+            let plan = zalsa.chunk_plan_of(ingredient.ingredient_index);
+            let first: crate::hash::FxHashMap<&str, (usize, &crate::chunks::PlannedChunk)> = plan
+                .as_ref()
+                .map(|plan| {
+                    plan.iter()
+                        .enumerate()
+                        .map(|(index, chunk)| (chunk.first_key.as_str(), (index, chunk)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let unchanged =
+                |value: &Value<C>| !value.changed.load(std::sync::atomic::Ordering::Acquire);
+
+            // Each slot, and each run that stands for a chunk, is an entry; the length is not known before the runs are.
+            let mut map = serializer.serialize_map(None)?;
+            let (mut reused_chunks, mut reused_slots) = (0_u64, 0_u64);
+            let mut at = 0;
+            while at < slots.len() {
+                let (key, value) = &slots[at];
+                if unchanged(value)
+                    && let Some((index, chunk)) = first.get(key.as_str())
+                {
+                    let end =
+                        at.saturating_add(usize::try_from(chunk.entries).unwrap_or(usize::MAX));
+                    if end <= slots.len()
+                        && slots[at..end].iter().all(|(_, value)| unchanged(value))
+                        && crate::chunks::key_digest(
+                            slots[at..end].iter().map(|(key, _)| key.as_str()),
+                        ) == chunk.keys
+                    {
+                        map.serialize_entry(
+                            &format!("{}{index}", crate::chunks::REUSED_PREFIX),
+                            &(),
+                        )?;
+                        reused_chunks += 1;
+                        reused_slots += chunk.entries;
+                        at = end;
+                        continue;
+                    }
+                }
+                map.serialize_entry(key, *value)?;
+                at += 1;
             }
+            ::tracing::debug!(
+                target: "salsa::persistence",
+                ingredient = C::DEBUG_NAME,
+                slots = count,
+                planned_chunks = plan.as_ref().map_or(0, |plan| plan.len()),
+                reused_chunks,
+                reused_slots,
+                "tracked structs saved, where the chunks of the last state that nothing changed in are linked"
+            );
 
             map.end()
         }
@@ -1337,20 +1917,29 @@ mod persistence {
         where
             S: serde::Serializer,
         {
-            let mut value = serializer.serialize_struct("Value", 4)?;
+            let mut value = serializer.serialize_struct("Value", 6)?;
 
             let Value {
+                identity,
                 durability,
                 updated_at,
+                generation: _,
                 revisions,
                 fields: _,
                 memos: _,
+                changed: _,
+                dormant,
             } = self;
 
+            value.serialize_field("identity", &identity)?;
             value.serialize_field("durability", &durability)?;
             value.serialize_field("updated_at", &updated_at)?;
             value.serialize_field("revisions", &revisions)?;
             value.serialize_field("fields", &SerializeFields(self))?;
+            value.serialize_field(
+                "dormant",
+                &dormant.load(std::sync::atomic::Ordering::Acquire),
+            )?;
 
             value.end()
         }
@@ -1408,16 +1997,35 @@ mod persistence {
         {
             let DeserializeIngredient { zalsa, ingredient } = self;
 
-            while let Some((id, value)) = access.next_entry::<u64, DeserializeValue<C>>()? {
-                let id = Id::from_bits(id);
+            let mut restored_before = 0_u64;
+            while let Some((id, value)) = access.next_entry::<String, DeserializeValue<C>>()? {
+                restored_before += 1;
+                let id = Id::from_bits(id.parse::<u64>().map_err(|error| {
+                    de::Error::custom(format_args!(
+                        "tracked struct `{}`: the key {id:?} is not the bits of an id: {error}",
+                        std::any::type_name::<C>(),
+                    ))
+                })?);
                 let (page_idx, _) = crate::table::split_id(id);
 
+                let deleted = value.updated_at.load().is_none();
+                if !deleted {
+                    ingredient.restored.lock().insert(value.identity, id);
+                    ingredient
+                        .has_restored
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+
                 let value = Value::<C> {
+                    identity: value.identity,
                     updated_at: value.updated_at,
+                    generation: std::sync::atomic::AtomicU32::new(id.generation()),
                     durability: value.durability,
                     revisions: value.revisions,
                     fields: value.fields.0,
                     memos: MemoTable::default(),
+                    changed: std::sync::atomic::AtomicBool::new(false),
+                    dormant: std::sync::atomic::AtomicBool::new(value.dormant),
                 };
 
                 // Force initialize the relevant page.
@@ -1435,13 +2043,33 @@ mod persistence {
                         .table()
                         .page::<Value<C>>(page_idx)
                         .allocate(page_idx, |_| value)
-                        .unwrap_or_else(|_| panic!("serialized an invalid `Id`: {id:?}"))
+                        .map_err(|_| {
+                            de::Error::custom(format_args!(
+                                "tracked struct `{}`: the page {page_idx:?} of the serialized id {id:?} (slot {}, generation {}) has no room for it",
+                                std::any::type_name::<C>(),
+                                id.index(),
+                                id.generation(),
+                            ))
+                        })?
                 };
 
-                assert_eq!(
-                    allocated_id, id,
-                    "values are serialized in allocation order"
-                );
+                // The slot is where it was; its generation is the value's, as it is at runtime (a slot that was
+                // reused has an id with a generation, and a fresh allocation has none).
+                if allocated_id.index() != id.index() {
+                    return Err(de::Error::custom(format_args!(
+                        "tracked struct `{}`: values must be serialized in allocation order, and the serialized id {id:?} (slot {}, generation {}) was allocated at slot {} (the {} before it in this ingredient)",
+                        std::any::type_name::<C>(),
+                        id.index(),
+                        id.generation(),
+                        allocated_id.index(),
+                        restored_before,
+                    )));
+                }
+
+                if deleted {
+                    // A deleted value is free to be reused, with the next generation after the one it last had.
+                    ingredient.free_list.push(id);
+                }
             }
 
             Ok(())
@@ -1451,11 +2079,13 @@ mod persistence {
     #[derive(Deserialize)]
     #[serde(rename = "Value")]
     pub struct DeserializeValue<C: Configuration> {
+        identity: crate::tracked_struct::Identity,
         durability: Durability,
         updated_at: OptionalAtomicRevision,
         revisions: C::Revisions,
         #[serde(bound = "C: Configuration")]
         fields: DeserializeFields<C>,
+        dormant: bool,
     }
 
     struct DeserializeFields<C: Configuration>(C::Fields<'static>);

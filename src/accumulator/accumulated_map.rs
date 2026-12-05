@@ -37,14 +37,16 @@ impl AccumulatedMap {
             return;
         };
 
-        a.as_dyn_any()
-            .downcast_ref::<Accumulated<A>>()
-            .unwrap()
-            .extend_with_accumulated(output);
+        a.values::<A>().extend_with_accumulated(output);
     }
 
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn is_persistable(&self) -> bool {
+        self.map.values().all(|values| values.is_persistable())
     }
 
     pub fn clear(&mut self) {
@@ -53,6 +55,103 @@ impl AccumulatedMap {
 
     pub fn allocation_size(&self) -> usize {
         self.map.allocation_size()
+    }
+}
+
+#[cfg(feature = "persistence")]
+mod persistence {
+    use super::*;
+    use crate::accumulator::accumulated::persistence::SavedAccumulated;
+    use serde::de::{self, MapAccess, Visitor};
+    use serde::ser::SerializeMap;
+
+    struct Bytes<B>(B);
+
+    impl<B: AsRef<[u8]>> serde::Serialize for Bytes<B> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.serialize_bytes(self.0.as_ref())
+        }
+    }
+
+    impl<'de> serde::Deserialize<'de> for Bytes<Box<[u8]>> {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct ByteVisitor;
+            impl<'de> Visitor<'de> for ByteVisitor {
+                type Value = Bytes<Box<[u8]>>;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("accumulator payload bytes")
+                }
+                fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                    Ok(Bytes(bytes.into()))
+                }
+                fn visit_byte_buf<E: de::Error>(self, bytes: Vec<u8>) -> Result<Self::Value, E> {
+                    Ok(Bytes(bytes.into_boxed_slice()))
+                }
+                fn visit_seq<M: de::SeqAccess<'de>>(
+                    self,
+                    mut seq: M,
+                ) -> Result<Self::Value, M::Error> {
+                    let mut bytes = Vec::new();
+                    while let Some(byte) = seq.next_element()? {
+                        bytes.push(byte);
+                    }
+                    Ok(Bytes(bytes.into_boxed_slice()))
+                }
+            }
+            deserializer.deserialize_bytes(ByteVisitor)
+        }
+    }
+
+    impl serde::Serialize for AccumulatedMap {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            // Stable ordering also lets an unread, restored map retain its encoding.
+            let mut entries: Vec<_> = self
+                .map
+                .iter()
+                .filter(|(_, values)| values.is_persistable())
+                .collect();
+            entries.sort_unstable_by_key(|(index, _)| **index);
+            let mut map = serializer.serialize_map(Some(entries.len()))?;
+            for (index, values) in entries {
+                let bytes = values.encoded().map_err(serde::ser::Error::custom)?;
+                map.serialize_entry(index, &Bytes(bytes))?;
+            }
+            map.end()
+        }
+    }
+
+    impl<'de> serde::Deserialize<'de> for AccumulatedMap {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            struct MapVisitor;
+            impl<'de> Visitor<'de> for MapVisitor {
+                type Value = AccumulatedMap;
+                fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    f.write_str("accumulator payloads by ingredient")
+                }
+                fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                    let mut result = AccumulatedMap::default();
+                    while let Some((index, Bytes(bytes))) =
+                        map.next_entry::<IngredientIndex, Bytes<Box<[u8]>>>()?
+                    {
+                        if result
+                            .map
+                            .insert(
+                                index,
+                                Box::new(SavedAccumulated {
+                                    bytes,
+                                    decoded: Default::default(),
+                                }),
+                            )
+                            .is_some()
+                        {
+                            return Err(de::Error::custom("duplicate accumulator ingredient"));
+                        }
+                    }
+                    Ok(result)
+                }
+            }
+            deserializer.deserialize_map(MapVisitor)
+        }
     }
 }
 

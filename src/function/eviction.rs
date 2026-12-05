@@ -8,7 +8,7 @@ mod noop;
 #[cfg(feature = "salsa_unstable")]
 mod sieve;
 
-pub use lru::Lru;
+pub use lru::{Lru, cap_capacities, lift_capacities};
 pub use noop::NoopEviction;
 #[cfg(feature = "salsa_unstable")]
 pub use sieve::Sieve;

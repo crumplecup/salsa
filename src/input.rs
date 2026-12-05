@@ -118,6 +118,9 @@ pub struct IngredientImpl<C: Configuration> {
     ingredient_index: IngredientIndex,
     singleton: C::Singleton,
     memo_table_types: Arc<MemoTableTypes>,
+    touched: crate::generation::Touched,
+    /// Set when a write changes the durability of a field: which edges a memo is saved with depends on it.
+    durability_changed: crate::generation::Touched,
     _phantom: std::marker::PhantomData<C::Struct>,
 }
 
@@ -127,8 +130,20 @@ impl<C: Configuration> IngredientImpl<C> {
             ingredient_index: index,
             singleton: Default::default(),
             memo_table_types: Arc::new(MemoTableTypes::default()),
+            touched: Default::default(),
+            durability_changed: Default::default(),
             _phantom: std::marker::PhantomData,
         }
+    }
+
+    /// A number for what the fields hold, for [`crate::variants`].
+    #[cfg(feature = "persistence")]
+    fn fingerprint_of(zalsa: &Zalsa, id: Id) -> Option<u64> {
+        if !C::PERSIST {
+            return None;
+        }
+        let fields = &Self::data(zalsa, id).fields;
+        crate::variants::of_serialized(|serializer| C::serialize(fields, serializer))
     }
 
     fn data(zalsa: &Zalsa, id: Id) -> &Value<C> {
@@ -151,6 +166,7 @@ impl<C: Configuration> IngredientImpl<C> {
         revisions: C::Revisions,
         durabilities: C::Durabilities,
     ) -> C::Struct {
+        self.touched.touch();
         let id = self.singleton.with_scope(|| {
             zalsa_local
                 .allocate(zalsa, self.ingredient_index, |_| Value::<C> {
@@ -186,6 +202,7 @@ impl<C: Configuration> IngredientImpl<C> {
         durability: Option<Durability>,
         setter: impl FnOnce(&mut C::Fields) -> R,
     ) -> R {
+        self.touched.touch();
         let id: Id = id.as_id();
 
         let data_raw = Self::data_raw(runtime.table(), id);
@@ -193,6 +210,16 @@ impl<C: Configuration> IngredientImpl<C> {
         // SAFETY: We hold `&mut` on the runtime so no `&`-references can be active.
         // Also, we don't access any other data from the table while `r` is active.
         let data = unsafe { &mut *data_raw };
+
+        crate::flatten::note_input_write(C::DEBUG_NAME);
+        ::tracing::debug!(
+            target: "salsa::write",
+            input = C::DEBUG_NAME,
+            field = C::FIELD_DEBUG_NAMES[field_index],
+            key = id.as_bits(),
+            durability = ?data.durabilities[field_index],
+            "an input is written"
+        );
 
         assert_ne!(
             data.durabilities[field_index],
@@ -205,6 +232,9 @@ impl<C: Configuration> IngredientImpl<C> {
         let field_durability = &mut data.durabilities[field_index];
         if *field_durability != Durability::MIN {
             runtime.report_tracked_write(*field_durability);
+        }
+        if durability.is_some_and(|new| new != *field_durability) {
+            self.durability_changed.touch();
         }
         *field_durability = durability.unwrap_or(*field_durability);
 
@@ -237,6 +267,55 @@ impl<C: Configuration> IngredientImpl<C> {
         let value = Self::data(zalsa, id);
         let durability = value.durabilities[field_index];
         let revision = value.revisions[field_index];
+        // Said, for the one field a crate's cfg is, so that what depends on all of it and not on the atoms it asked about is
+        // told by reading: the queries that were running are what asked.
+        if ::tracing::enabled!(target: "salsa::input_read", ::tracing::Level::DEBUG) {
+            let field = zalsa.lookup_ingredient(field_ingredient_index).debug_name();
+            if field == "cfg_options" {
+                let queries = crate::Backtrace::capture()
+                    .map(|stack| {
+                        stack
+                            .to_string()
+                            .lines()
+                            .filter(|line| !line.trim_start().starts_with("at "))
+                            .take(4)
+                            .collect::<Vec<_>>()
+                            .join(" < ")
+                    })
+                    .unwrap_or_default();
+                // The Rust functions that read it, said once for each distinct stack of queries: the queries do not say which
+                // call made the read.
+                static SAID: std::sync::LazyLock<
+                    std::sync::Mutex<std::collections::HashSet<String>>,
+                > = std::sync::LazyLock::new(Default::default);
+                let first = SAID
+                    .lock()
+                    .map(|mut said| said.insert(queries.clone()))
+                    .unwrap_or(false);
+                let rust = if first {
+                    std::backtrace::Backtrace::force_capture()
+                        .to_string()
+                        .lines()
+                        .filter(|line| {
+                            !line.trim_start().starts_with("at ")
+                                && (line.contains("cordial") || line.contains("ra_ap"))
+                        })
+                        .take(14)
+                        .map(|line| line.trim().to_owned())
+                        .collect::<Vec<_>>()
+                        .join(" < ")
+                } else {
+                    String::new()
+                };
+                ::tracing::debug!(
+                    target: "salsa::input_read",
+                    field,
+                    %queries,
+                    rust = %rust,
+                    "a whole input field is read, not an atom of it"
+                );
+            }
+        }
         zalsa_local.report_tracked_read_simple(
             DatabaseKeyIndex::new(field_ingredient_index, id),
             durability,
@@ -321,7 +400,7 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
         _zalsa: &Zalsa,
         _edge: QueryEdge,
         _serialized_edges: &mut FxIndexSet<QueryEdge>,
-        _visited_edges: &mut FxHashSet<QueryEdge>,
+        _flattener: &mut crate::flatten::EdgeFlattener,
     ) {
         panic!("nothing should ever depend on an input struct directly")
     }
@@ -370,6 +449,19 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
 
     fn is_persistable(&self) -> bool {
         C::PERSIST
+    }
+
+    fn unchanged_since_restore(&self) -> bool {
+        !self.touched.is_touched()
+    }
+
+    fn mark_restored(&self) {
+        self.touched.clear();
+        self.durability_changed.clear();
+    }
+
+    fn changed_durability(&self) -> bool {
+        self.durability_changed.is_touched()
     }
 
     fn should_serialize(&self, zalsa: &Zalsa) -> bool {

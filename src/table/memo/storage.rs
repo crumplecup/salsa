@@ -199,6 +199,39 @@ impl Entries<'_> {
 }
 
 impl MemoTableWithTypesMut<'_> {
+    /// Detach one memo while retaining the other entries and their storage.
+    ///
+    /// # Safety
+    ///
+    /// There must be no outstanding references to the memo.
+    pub(crate) unsafe fn take_memo(
+        self,
+        memo_ingredient_index: MemoIngredientIndex,
+    ) -> Option<Box<dyn Memo>> {
+        let index = memo_ingredient_index.as_usize();
+        let storage_ptr = self.memos.entries.storage_ptr.get_mut();
+        if storage_ptr.is_null() {
+            return None;
+        }
+        if let Some(inline) = InlineMemo::from_storage_ptr(*storage_ptr) {
+            if inline.index() != index {
+                return None;
+            }
+            *storage_ptr = ptr::null_mut();
+            let type_ = &self.types.types[index];
+            let memo = NonNull::new(inline.memo_ptr()).unwrap();
+            // SAFETY: Insertion checked the type, we detached the box, and the caller
+            // guarantees no remaining borrows of this memo.
+            return Some(unsafe { Box::from_raw((type_.to_dyn_fn)(memo).as_ptr()) });
+        }
+        // SAFETY: This is the initialized array allocated by `promote`, and
+        // exclusive table access permits taking one entry.
+        let entries = unsafe { std::slice::from_raw_parts_mut(*storage_ptr, self.types.len()) };
+        let entry = entries.get_mut(index)?;
+        // SAFETY: The type list belongs to this table, and no memo borrows remain.
+        unsafe { entry.take(&self.types.types[index]) }
+    }
+
     /// Drain the table in memo index order. If `f` panics, drop the remaining memos.
     ///
     /// # Safety
@@ -358,4 +391,111 @@ fn inline_encoding_limits() {
 
     assert!(InlineMemo::encode(max_index + 1, memo).is_none());
     assert!(InlineMemo::encode(0, pointer(max_address + 1)).is_none());
+}
+
+#[cfg(all(test, not(feature = "shuttle")))]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::table::memo::{MemoEntryType, MemoTable, MemoTableTypes};
+
+    struct CountedMemo<const VALUE: bool>(Arc<AtomicUsize>);
+
+    impl<const VALUE: bool> Drop for CountedMemo<VALUE> {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    impl<const VALUE: bool> Memo for CountedMemo<VALUE> {
+        fn has_value(&self) -> bool {
+            VALUE
+        }
+
+        fn remove_outputs(&self, _: &crate::zalsa::Zalsa, _: crate::DatabaseKeyIndex) {}
+
+        #[cfg(feature = "salsa_unstable")]
+        fn memory_usage(&self) -> crate::database::MemoInfo {
+            unreachable!("this fixture only exercises memo ownership")
+        }
+    }
+
+    #[test]
+    fn detach_one_memo_preserves_other_slots_and_drops_each_value_once() {
+        let first = MemoIngredientIndex::from_usize(0);
+        let second = MemoIngredientIndex::from_usize(1);
+        let mut types = MemoTableTypes::default();
+        types.set(first, MemoEntryType::of::<CountedMemo<true>>());
+        types.set(second, MemoEntryType::of::<CountedMemo<false>>());
+
+        // One memo exercises inline storage; two force promotion to an array.
+        for promoted in [false, true] {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let mut table = MemoTable::default();
+            // SAFETY: This test exclusively owns the table, uses this type list for
+            // every access, and never borrows a stored memo through its pointer.
+            unsafe {
+                assert!(
+                    types
+                        .attach_memos_mut(&mut table)
+                        .take_memo(first)
+                        .is_none()
+                );
+                let memo = Box::leak(Box::new(CountedMemo::<true>(drops.clone())));
+                assert!(
+                    types
+                        .attach_memos(&table)
+                        .insert(first, NonNull::from(memo))
+                        .is_none()
+                );
+                assert!(
+                    types
+                        .attach_memos_mut(&mut table)
+                        .take_memo(second)
+                        .is_none()
+                );
+
+                if promoted {
+                    let memo = Box::leak(Box::new(CountedMemo::<false>(drops.clone())));
+                    assert!(
+                        types
+                            .attach_memos(&table)
+                            .insert(second, NonNull::from(memo))
+                            .is_none()
+                    );
+                    assert!(matches!(
+                        types.attach_memos(&table).entries(),
+                        Entries::Array(_)
+                    ));
+                }
+
+                let detached = types.attach_memos_mut(&mut table).take_memo(first).unwrap();
+                assert!(detached.has_value());
+                assert!(
+                    types
+                        .attach_memos_mut(&mut table)
+                        .take_memo(first)
+                        .is_none()
+                );
+                assert_eq!(drops.load(Ordering::Relaxed), 0);
+                drop(detached);
+                assert_eq!(drops.load(Ordering::Relaxed), 1);
+                assert_eq!(
+                    types
+                        .attach_memos(&table)
+                        .get::<CountedMemo<false>>(second)
+                        .is_some(),
+                    promoted
+                );
+
+                types.attach_memos_mut(&mut table).drop();
+                assert_eq!(drops.load(Ordering::Relaxed), if promoted { 2 } else { 1 });
+                // Draining again must not drop either allocation twice.
+                types.attach_memos_mut(&mut table).drop();
+                assert_eq!(drops.load(Ordering::Relaxed), if promoted { 2 } else { 1 });
+            }
+        }
+    }
 }

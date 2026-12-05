@@ -258,11 +258,27 @@ mod accumulator;
 mod active_query;
 mod attach;
 mod cancelled;
+mod certify;
+mod chunks;
 mod cycle;
 mod database;
 mod database_impl;
 mod durability;
 mod event;
+mod existence;
+mod generation;
+mod variants;
+pub use certify::CertifyReport;
+mod flatten;
+#[cfg(feature = "persistence")]
+mod stamps;
+pub use flatten::{
+    RunBuilder, Runs, deep_unchanged_by_ingredient, deep_verification_outcomes, deep_verifications,
+    deep_verifications_by_durability, deep_verifications_by_ingredient, edges_expanded,
+    flatten_breadth, input_writes, last_forgotten, persisted_executions, revisions_started,
+    set_verifications, stale_by_cause,
+};
+pub use tracked_struct::dead_reads;
 mod function;
 mod hash;
 mod id;
@@ -271,12 +287,15 @@ mod ingredient_cache;
 mod input;
 mod interned;
 mod key;
+pub mod keyed;
 mod memo_ingredient_indices;
+mod ownership;
 mod return_mode;
 mod revision;
 mod runtime;
 mod salsa_struct;
 mod salsa_value;
+mod spill;
 mod storage;
 mod sync;
 mod table;
@@ -295,26 +314,68 @@ pub use salsa_macros::{SalsaValue, Supertype, accumulator, db, input, interned, 
 #[cfg(feature = "salsa_unstable")]
 pub use self::database::{IngredientInfo, PageInfo};
 
+pub use self::spill::{SpillKey, SpillReport, SpillStore, SpilledQuery, set_spill_store};
+
+/// Keep at most `cap` values of each query that evicts the least recently used (0 to keep what
+/// each is marked with), at the next eviction.
+pub fn cap_lru_capacities(cap: usize) {
+    crate::function::cap_capacities(cap);
+}
+
+/// Keep every value of every query that has a capacity, or (`false`) keep what each is marked with again.
+pub fn lift_lru_capacities(lifted: bool) {
+    crate::function::lift_capacities(lifted);
+}
+
+static EVICTION_LABEL: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+/// Say what the program is doing around an eviction, so that the events of the values it drops
+/// name it (empty for nothing).
+pub fn set_eviction_label(label: &str) {
+    if let Ok(mut current) = EVICTION_LABEL.lock() {
+        label.clone_into(&mut current);
+    }
+}
+
+pub(crate) fn eviction_label(ingredient: &str) -> String {
+    match EVICTION_LABEL.lock() {
+        Ok(label) if !label.is_empty() => format!("{label} {ingredient}"),
+        _ => ingredient.to_owned(),
+    }
+}
+
 #[cfg(feature = "accumulator")]
 pub use self::accumulator::Accumulator;
-pub use self::active_query::Backtrace;
+pub use self::active_query::{Backtrace, current_query_inputs, current_query_inputs_in_order};
 pub use self::cancelled::Cancelled;
 
+#[cfg(feature = "persistence")]
+pub use self::chunks::{PlannedChunk, REUSED_PREFIX, key_digest};
 pub use self::cycle::Cycle;
 pub use self::database::Database;
+#[cfg(feature = "persistence")]
+pub use self::database::{Segment, SegmentHeader};
 pub use self::database_impl::DatabaseImpl;
 pub use self::durability::Durability;
 pub use self::event::{Event, EventKind};
+pub use self::existence::Existence;
 pub use self::id::Id;
 pub use self::input::setter::Setter;
 pub use self::key::DatabaseKeyIndex;
+pub use self::keyed::describer_executions;
+pub use self::ownership::{
+    OwnerIndexLayout, OwnerIndexStats, OwnerRetirementReport, QueryOwnership, activate_owner_roots,
+    is_owner_root, owner_index_layout, owner_index_stats, register_query_ownership,
+    retire_owned_values,
+};
 pub use self::return_mode::SalsaAsDeref;
 pub use self::return_mode::SalsaAsRef;
 pub use self::revision::Revision;
 pub use self::runtime::Runtime;
 pub use self::salsa_value::SalsaValue;
 pub use self::storage::{Storage, StorageHandle};
-pub use self::zalsa::IngredientIndex;
+pub use self::variants::{KeptResults, kept_results};
+pub use self::zalsa::{IngredientIndex, MemoLayer};
 pub use self::zalsa_local::CancellationToken;
 pub use crate::attach::{attach, attach_allow_change, with_attached_database};
 pub use crate::interned::{HashEqLike, Lookup};
@@ -349,7 +410,7 @@ pub mod plumbing {
     pub use crate::accumulator::Accumulator;
     pub use crate::attach::{attach, attach_query, with_attached_database};
     pub use crate::cycle::CycleRecoveryStrategy;
-    pub use crate::database::{Database, current_revision};
+    pub use crate::database::{Database, current_revision, extension, live_struct_ids};
     pub use crate::durability::Durability;
     pub use crate::id::{AsId, FromId, FromIdWithDb, Id};
     pub use crate::ingredient::{Ingredient, Jar, Location};

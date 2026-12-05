@@ -32,6 +32,11 @@ where
 
         // SAFETY: We just refreshed the memo so it is guaranteed to contain a value now.
         let memo_value = unsafe { memo.value().unwrap_unchecked() };
+        // Attach after successful decoding, before exposing a borrowed value. Exclusive
+        // retirement cannot overlap fetch, and an unwinding decoder must not leave a link.
+        if let Some(ownership) = memo.header.revisions.ownership() {
+            ownership.attach(&zalsa.owner_index, database_key_index);
+        }
 
         self.eviction.record_use(id);
 
@@ -97,7 +102,9 @@ where
     ) -> Option<&'db Memo<C>> {
         let memo = slot.get::<Memo<C>>()?;
 
-        memo.value.as_ref()?;
+        if !memo.holds_value() {
+            return None;
+        }
 
         let database_key_index = self.database_key_index(id);
 
@@ -153,7 +160,7 @@ where
         let opt_old_memo = slot.get::<Memo<C>>();
 
         if let Some(old_memo) = opt_old_memo
-            && old_memo.value.is_some()
+            && old_memo.holds_value()
             && old_memo.header.verify_memo(
                 db.into(),
                 &claim_guard,
@@ -205,7 +212,7 @@ where
                 if let Some(memo) = last_provisional_memo {
                     let revisions = &memo.header.revisions;
                     // Don't replace a poisoned memo from this execution with a new initial value.
-                    if memo.value.is_none() {
+                    if !memo.holds_value() {
                         Cancelled::PropagatedPanic.throw();
                     }
 
@@ -250,9 +257,10 @@ where
                     C::id_to_input(zalsa, id),
                 );
 
-                let revisions = complete_cycle_query(zalsa, active_query, iteration)
+                let mut revisions = complete_cycle_query(zalsa, active_query, iteration)
                     .revisions
                     .into_fixpoint_initial(database_key_index, iteration);
+                revisions.set_ownership(zalsa_local.copy_query_ownership(database_key_index));
                 // The initial memo is replaced without transferring ownership of tracked structs.
                 assert!(
                     revisions.tracked_struct_ids().is_empty(),

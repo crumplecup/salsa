@@ -56,6 +56,207 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
         zalsa_mut.evict_lru();
     }
 
+    /// For each query, how many memos hold a value in memory; and, if `drop`, drop them, one
+    /// query at a time, calling `after` with the query's name and the count when each is done. The
+    /// queries run again when something reads what was dropped.
+    ///
+    /// **WARNING:** Dropping values triggers cancellation, just like an ordinary
+    /// write. Read-only inspection cancels other handles if any exist; with a sole
+    /// handle it does not advance cancellation state or the database revision.
+    fn values_in_memory(
+        &mut self,
+        drop: bool,
+        include_persisted: bool,
+        only: &[&str],
+        after: &mut dyn FnMut(&'static str, u64),
+    ) {
+        let zalsa_mut = if drop {
+            self.zalsa_mut()
+        } else {
+            self.zalsa_mut_for_inspection()
+        };
+        zalsa_mut.values_in_memory(drop, include_persisted, only, |query, held| {
+            after(query, held)
+        });
+    }
+
+    /// Collect these keys and the tracked identities created by queries keyed by them,
+    /// transitively. Uses existing memo producer records without executing queries or
+    /// decoding values. Does not follow reads, interned fields or composite arguments.
+    /// Missing producer memos (including non-persisted ones after restore) add no keys.
+    /// All keys must belong to this database. An empty list selects nothing.
+    ///
+    /// **WARNING:** Cancels other database handles if any exist. With a sole handle,
+    /// inspection does not advance cancellation state or the database revision.
+    #[doc(hidden)]
+    fn tracked_output_keys(&mut self, inputs: &[crate::Id]) -> Vec<crate::Id> {
+        self.zalsa_mut_for_inspection().tracked_output_keys(inputs)
+    }
+
+    /// Forget every memo keyed directly by these ids: the memo is removed, with the tracked structs it made, and
+    /// whatever read it finds "no memo, so changed" and does not run it. For ids of things that no longer
+    /// exist, such as the items of a module a cfg flipped away: a memo keyed by one runs against a module that is
+    /// gone, which is a panic. Returns how many memos were forgotten.
+    ///
+    /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[doc(hidden)]
+    fn forget_memos_for_inputs(&mut self, inputs: &[crate::Id]) -> u64 {
+        self.zalsa_mut().forget_memos_for_inputs(inputs)
+    }
+
+    /// Keep the memos that queries replace when they run again, from now until `end_memo_layer`.
+    ///
+    /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[doc(hidden)]
+    fn record_memo_layer(&mut self) {
+        self.zalsa_mut().record_memo_layer();
+    }
+
+    /// Put back the memos that were replaced since `record_memo_layer`, as they were, and give back the ones they replaced.
+    ///
+    /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[doc(hidden)]
+    fn end_memo_layer(&mut self) -> crate::zalsa::MemoLayer {
+        self.zalsa_mut().end_memo_layer()
+    }
+
+    /// Say that what the ingredients hold is what a save wrote: the next save finds unchanged the ingredients nothing is done in after this, as one after a restore does, and a
+    /// caller that keeps the encoding of the save it made can keep it of those.
+    ///
+    /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[doc(hidden)]
+    fn mark_saved(&mut self) {
+        for ingredient in self.zalsa_mut().ingredients() {
+            ingredient.mark_restored();
+        }
+    }
+
+    /// Swap a layer's memos with the ones in their slots.
+    ///
+    /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[doc(hidden)]
+    fn swap_memo_layer(&mut self, layer: crate::zalsa::MemoLayer) -> crate::zalsa::MemoLayer {
+        self.zalsa_mut().swap_memo_layer(layer)
+    }
+
+    /// Forget every query result whose value changed after `revision`: what a cfg that was flipped and flipped
+    /// back made of the crate while it was flipped. A value that did not change is kept, and is valid when the
+    /// cfg is back; one that did is a flipped state's, and is not verified or saved. Memos that are inputs'
+    /// fields, or hold a value another query assigned, are not touched. Returns how many were forgotten.
+    ///
+    /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[doc(hidden)]
+    fn forget_memos_changed_after(&mut self, revision: crate::Revision) -> u64 {
+        self.zalsa_mut().forget_memos_changed_after(revision)
+    }
+
+    /// Every key the named queries hold a memo for (see `Zalsa::memo_keys`). For finding what a persisted
+    /// query holds that no longer exists, without asking the query.
+    ///
+    /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[doc(hidden)]
+    fn memo_keys(&mut self, only: &[&str]) -> Vec<crate::Id> {
+        self.zalsa_mut_for_inspection().memo_keys(only)
+    }
+
+    /// Show, without running a query, which memos cannot be out of date in the current revision, and mark them verified, as a shallow
+    /// verification does. A memo is shown so when every input it read last changed no later than it was verified, and every query it
+    /// read is shown so in turn: the rule of verification, applied to every memo at once from the bottom. A memo that cannot be shown
+    /// so is left for verification to walk as it would have, so what this does is only what verification would have done, and what
+    /// it costs a memo that is certified is nothing. See [`crate::certify`].
+    ///
+    /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[doc(hidden)]
+    fn certify_unchanged_memos(&mut self) -> crate::CertifyReport {
+        self.zalsa_mut_for_inspection();
+        let db = crate::database::RawDatabase::from(&*self);
+        // SAFETY: `&mut self` was taken for exclusive access: no query runs and nothing is written meanwhile.
+        unsafe { crate::certify::certify(self.zalsa(), db) }
+    }
+
+    /// How many slots each named struct (interned or tracked) holds, for saying what grows. Reads nothing.
+    #[doc(hidden)]
+    fn struct_slots(&self, only: &[&str]) -> Vec<(&'static str, u64)> {
+        self.zalsa().struct_slots(only)
+    }
+
+    /// What became of `id`: a tracked struct that a query stopped making is deleted, and its slot is reused for
+    /// another with the next generation. Nothing of the struct is read, so this is for asking about an id that
+    /// may name something that is gone, as an item's id does of its module. Every other id exists.
+    #[doc(hidden)]
+    fn existence(&self, id: crate::Id) -> crate::Existence {
+        let zalsa = self.zalsa();
+        zalsa
+            .lookup_ingredient(zalsa.ingredient_index(id))
+            .existence(zalsa, id)
+    }
+
+    /// Return exact input keys with a value in one of the named queries, verified
+    /// and final in the current revision. Encoded values count; empty `only` matches
+    /// all queries. Does not execute, validate or decode queries, or follow edges.
+    /// Missing, stale and provisional memos are excluded. Keys must belong to this
+    /// database; each matching key is returned once, in input order.
+    ///
+    /// **WARNING:** Cancels other database handles if any exist. With a sole handle,
+    /// inspection does not advance cancellation state or the database revision.
+    #[doc(hidden)]
+    fn cached_query_keys(&mut self, inputs: &[crate::Id], only: &[&str]) -> Vec<crate::Id> {
+        self.zalsa_mut_for_inspection()
+            .cached_query_keys(inputs, only)
+    }
+
+    /// Like [`Self::values_in_memory`], restricted to query memos keyed directly by `inputs`.
+    /// Pass input IDs from this database. An empty list selects nothing; dependency edges,
+    /// tracked identities and composite query keys are not followed.
+    ///
+    /// **WARNING:** Dropping values triggers cancellation, just like an ordinary
+    /// write. Read-only inspection cancels other handles if any exist; with a sole
+    /// handle it does not advance cancellation state or the database revision.
+    fn values_in_memory_for_inputs(
+        &mut self,
+        inputs: &[crate::Id],
+        drop: bool,
+        include_persisted: bool,
+        only: &[&str],
+        after: &mut dyn FnMut(&'static str, u64),
+    ) {
+        let zalsa_mut = if drop {
+            self.zalsa_mut()
+        } else {
+            self.zalsa_mut_for_inspection()
+        };
+        zalsa_mut.values_in_memory_for_inputs(inputs, drop, include_persisted, only, after);
+    }
+
+    /// Drop the values of every query that is not persisted: what a query computes again when
+    /// something reads it, and that a saved state does not hold. Returns how many were dropped.
+    ///
+    /// **WARNING:** Just like an ordinary write, this method triggers cancellation.
+    fn drop_regenerable_values(&mut self) -> u64 {
+        let mut dropped = 0;
+        self.values_in_memory(true, false, &[], &mut |_, held| dropped += held);
+        dropped
+    }
+
+    /// Write the values of persisted memos to the spill store (see [`crate::set_spill_store`]) and
+    /// drop them from memory: the next query that reads one finds it valid and reads its value back.
+    ///
+    /// **WARNING:** Just like an ordinary write, this method triggers cancellation.
+    fn spill_persisted(&mut self) -> crate::SpillReport {
+        let zalsa_mut = self.zalsa_mut();
+        zalsa_mut.spill_persisted()
+    }
+
+    /// Like [`Self::spill_persisted`], restricted to query memos keyed directly by `inputs`.
+    /// Pass input IDs from this database. An empty list selects nothing; dependency edges,
+    /// tracked identities and composite query keys are not followed. Without a spill store,
+    /// persisted values remain resident.
+    ///
+    /// **WARNING:** Just like an ordinary write, this method triggers cancellation.
+    fn spill_persisted_for_inputs(&mut self, inputs: &[crate::Id]) -> crate::SpillReport {
+        self.zalsa_mut().spill_persisted_for_inputs(inputs)
+    }
+
     /// A "synthetic write" causes the system to act *as though* some
     /// input of durability `durability` has changed, triggering a new revision.
     /// This is mostly useful for profiling scenarios.
@@ -168,8 +369,22 @@ impl<T: Database> AsDynDatabase for T {
     }
 }
 
+/// The ids of the tracked structs of the ingredient named `name` that exist, without reading any of them: what a state that
+/// was restored holds of a struct before the query that makes it again has.
+pub fn live_struct_ids<Db: ?Sized + Database>(db: &Db, name: &str) -> Vec<crate::Id> {
+    db.zalsa().live_struct_ids(name)
+}
+
 pub fn current_revision<Db: ?Sized + Database>(db: &Db) -> Revision {
     db.zalsa().current_revision()
+}
+
+/// The value of type `T` that belongs to this database: made with `T::default()` the first time it is asked for,
+/// shared by the database's handles, and dropped with it.
+pub fn extension<T: std::any::Any + Send + Sync + Default, Db: ?Sized + Database>(
+    db: &Db,
+) -> std::sync::Arc<T> {
+    db.zalsa().extension::<T>()
 }
 
 #[cfg(feature = "persistence")]
@@ -184,12 +399,389 @@ mod persistence {
     use serde::ser::SerializeMap;
 
     impl dyn Database {
+        /// Say how to tell what a key of a kind holds now (see `salsa::keyed::read_of`): `describe` gives a number for what the key, read under a scope, holds in the
+        /// values in force, the same for the same, and a number for a key nothing holds too; `None` for what it cannot tell. A result that read keys no one describes
+        /// is not kept (see [`Self::keep_variants`]). It reads what it reads without being depended on.
+        pub fn describe_keys<View: ?Sized + std::any::Any>(
+            &mut self,
+            kind: u32,
+            describe: fn(&View, crate::Id, crate::Id) -> Option<u64>,
+        ) {
+            let describer: std::sync::Arc<crate::keyed::Describer> = std::sync::Arc::new(
+                move |zalsa: &crate::zalsa::Zalsa,
+                      db: crate::database::RawDatabase<'_>,
+                      scope,
+                      key| {
+                    // SAFETY: `db` is the database the describer was registered with, which has the view.
+                    let view = unsafe {
+                        zalsa
+                            .views()
+                            .downcaster_for::<View>()
+                            .downcast_unchecked(db)
+                    };
+                    describe(view, scope, key)
+                },
+            );
+            crate::keyed::KeyedIngredient::describe(self.zalsa(), kind, describer);
+        }
+
+        /// Say which kept results the pass that just ended had no use for: one that was neither computed nor given back since the last call, and is not marked, is idle
+        /// since the current revision. A host calls it when a pass that asks what it asks has completed, so that what a cleanup drops first is what has gone longest
+        /// unused. Returns how many were marked now.
+        pub fn age_kept_results(&self) -> u64 {
+            let zalsa = self.zalsa();
+            let now = zalsa.current_revision().as_usize() as u64;
+            let marked = zalsa
+                .ingredients()
+                .map(|ingredient| ingredient.age_kept(now))
+                .sum();
+            crate::variants::MARKED.fetch_add(marked, std::sync::atomic::Ordering::Relaxed);
+            ::tracing::info!(target: "salsa::variants", marked, now, "kept results the pass had no use for are marked idle");
+            marked
+        }
+
+        /// Since which revision each kept result has been idle, `None` for one in use.
+        pub fn kept_idle_since(&self) -> Vec<Option<u64>> {
+            let mut found = Vec::new();
+            for ingredient in self.zalsa().ingredients() {
+                ingredient.kept_idle_since(&mut found);
+            }
+            found
+        }
+
+        /// Keep, by what each read, the results the layer being recorded has computed, while the values they read are in force: called before what a flip wrote is
+        /// written back. A kept result is given back in place of running its query when everything it read holds what it held.
+        ///
+        /// Runs nothing: a result that read something not current is not kept. Serializing a value may need the database attached, which is the caller's to do.
+        pub fn keep_variants(&self) {
+            let started = std::time::Instant::now();
+            let zalsa = self.zalsa();
+            let (mut kept, mut not_kept) = (0_u64, 0_u64);
+            crate::function::maybe_changed_after::running_nothing(|| {
+                for ingredient in zalsa.ingredients() {
+                    let (said, not) =
+                        ingredient.keep_variants(zalsa, crate::database::RawDatabase::from(self));
+                    kept += said;
+                    not_kept += not;
+                }
+            });
+            ::tracing::info!(target: "salsa::variants", variants_kept = kept, variants_not_kept = not_kept, micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX), "the results of a flip are kept by what they read");
+        }
+
+        /// Have a layer put back the fields of the tracked struct `S`, whose fields are of the types of `F` in order, as it puts back memos: what a recorded layer writes
+        /// in them is kept in the layer, and what they held before, with when each was last written, is put back. A struct whose fields a layer does not put back is
+        /// written back by running again the query that made it, which dates a field with a value it may never have changed from. Returns whether `F` is the fields of
+        /// `S`.
+        pub fn keep_fields_over_layers<
+            S: crate::salsa_struct::SalsaStructInDb,
+            F: Clone + 'static,
+        >(
+            &mut self,
+        ) -> bool {
+            let zalsa = self.zalsa_mut();
+            let indices: Vec<_> = S::lookup_ingredient_index(zalsa).iter().collect();
+            indices.into_iter().all(|index| {
+                zalsa
+                    .lookup_ingredient(index)
+                    .keep_fields_with(Box::new(<F as Clone>::clone as fn(&F) -> F))
+            })
+        }
+
+        /// Verify every persisted memo at the current revision, running again the queries whose
+        /// dependencies changed. Call it before [`Self::as_serialize`]: a memo is saved with the
+        /// dependencies of the queries it reads as they are now, and so must be valid as of now.
+        pub fn verify_persisted_memos(&self) {
+            self.verify_persisted_memos_part(0, 1);
+        }
+
+        /// Verify the persisted memos that flattening what they read is enough to verify, for the
+        /// ingredients of one part of `parts`: part `part` takes every `parts`th ingredient. It runs
+        /// no query, so the parts may run at once; call it for every part before
+        /// [`Self::verify_persisted_memos_part`], which verifies the rest.
+        ///
+        /// If the database registers native accumulators, this uses ordinary
+        /// verification without executing queries instead of flattening. This
+        /// preserves diagnostic changes that are independent of return values.
+        pub fn verify_persisted_memos_by_closure_part(&self, part: usize, parts: usize) {
+            let zalsa = self.zalsa();
+            for (index, ingredient) in zalsa
+                .ingredients()
+                .filter(|ingredient| ingredient.is_persistable())
+                .enumerate()
+            {
+                if index % parts.max(1) != part {
+                    continue;
+                }
+                // SAFETY: `self` is the database the ingredient was created with, and the caller
+                // runs no query while the parts run.
+                unsafe {
+                    ingredient.verify_persisted_by_closure(
+                        zalsa,
+                        crate::database::RawDatabase::from(self),
+                    )
+                };
+            }
+        }
+
+        /// The memos of one part of `parts` of every persisted ingredient: part `part` takes the memos whose
+        /// key, as a number, is `part` modulo `parts`: a part does not depend on which memos exist when it looks. Calling it for each part, each from a handle of its own on its own
+        /// thread, verifies every memo as [`Self::verify_persisted_memos`] does, with the walks
+        /// through what the memos read shared between the threads as queries are.
+        pub fn verify_persisted_memos_part(&self, part: usize, parts: usize) {
+            let zalsa = self.zalsa();
+            for ingredient in zalsa
+                .ingredients()
+                .filter(|ingredient| ingredient.is_persistable())
+            {
+                // SAFETY: `self` is the database the ingredient was created with.
+                unsafe {
+                    ingredient.verify_persisted(
+                        zalsa,
+                        crate::database::RawDatabase::from(self),
+                        part,
+                        parts,
+                    )
+                };
+            }
+        }
+
+        /// [`Self::verify_persisted_memos_part`] running no query: what each memo read is walked and compared by revision, and a memo that could only be shown
+        /// current by running something is left as it is, unverified. A save stores what the run has and calculates nothing.
+        pub fn verify_persisted_memos_without_running_part(&self, part: usize, parts: usize) {
+            crate::function::maybe_changed_after::running_nothing(|| {
+                self.verify_persisted_memos_part(part, parts)
+            });
+        }
+
+        /// The persisted memos that are not verified in the current revision, found by looking at each once: what a save has to walk. A save that walked every memo
+        /// in each of its parts looked at all of them as many times as it had parts, to walk the few that were not current.
+        pub fn unverified_persisted_memos(&self) -> Vec<crate::DatabaseKeyIndex> {
+            let zalsa = self.zalsa();
+            let mut found = Vec::new();
+            for ingredient in zalsa
+                .ingredients()
+                .filter(|ingredient| ingredient.is_persistable())
+            {
+                ingredient.unverified_persisted(zalsa, &mut found);
+            }
+            found
+        }
+
+        /// [`Self::verify_persisted_memos_without_running_part`] for the memos given, which any share of [`Self::unverified_persisted_memos`] is.
+        pub fn verify_memos_without_running(&self, memos: &[crate::DatabaseKeyIndex]) {
+            let zalsa = self.zalsa();
+            let db = crate::database::RawDatabase::from(self);
+            crate::function::maybe_changed_after::running_nothing(|| {
+                for memo in memos {
+                    // SAFETY: `self` is the database the ingredient was created with.
+                    unsafe {
+                        zalsa
+                            .lookup_ingredient(memo.ingredient_index())
+                            .verify_persisted_key(zalsa, db, memo.key_index())
+                    };
+                }
+            });
+        }
+
+        /// Set up every tracked function whose database view has been registered, without calling
+        /// any. A tracked function is otherwise set up the first time it is called, and a restored
+        /// memo that depends on one is verified before anything has called it: call this after
+        /// the views are registered (`zalsa_register_downcaster` of each trait) and a state is
+        /// restored.
+        pub fn init_view_casters(&self) {
+            let zalsa = self.zalsa();
+            for ingredient in zalsa.ingredients() {
+                ingredient.init_view_caster(zalsa);
+            }
+        }
+
+        /// Say that the persisted tracked function `fingerprint` stands for the tracked function
+        /// `query`, both called by the names they are declared with, and taking the same salsa
+        /// struct as their only argument.
+        ///
+        /// A persisted memo that read `query` is then saved as depending on `fingerprint` of the
+        /// same argument, not on everything `query` read. It stays valid across an edit that makes
+        /// `query` read something else and give the same answer, because `fingerprint` is verified
+        /// as a query is: it runs again and, giving the same value as before, does not change.
+        ///
+        /// The value of `fingerprint` must determine what anything can read of the value of
+        /// `query`: if it leaves something out, a memo that read that stays valid when it changes.
+        /// `fingerprint` must be asked for, for each argument `query` was, before a save: where it
+        /// has not been, the save goes through `query` as before. Returns whether both were found.
+        pub fn register_cutoff(&self, query: &str, fingerprint: &str) -> bool {
+            let zalsa = self.zalsa();
+            let find = |name: &str| {
+                zalsa
+                    .ingredients()
+                    .find(|ingredient| {
+                        ingredient.debug_name() == name && ingredient.as_function().is_some()
+                    })
+                    .map(|ingredient| ingredient.ingredient_index())
+            };
+            match (find(query), find(fingerprint)) {
+                (Some(query), Some(fingerprint)) => {
+                    zalsa.register_cutoff(query, fingerprint);
+                    true
+                }
+                _ => false,
+            }
+        }
+
         /// Returns a type implementing [`serde::Serialize`], that can be used to serialize the
         /// current state of the database.
         ///
         /// Cancels other workers and waits for their database handles to be dropped.
         pub fn as_serialize(&mut self) -> impl serde::Serialize + '_ {
             SerializeDatabase::new(self)
+        }
+
+        /// How large each ingredient that is saved is, in the encoding `encoded_size` measures: the
+        /// name of the ingredient and what `encoded_size` says of what is saved of it. This
+        /// encodes the whole database once more, so it is for finding out where the size of a
+        /// saved database is, not for every save.
+        pub fn ingredient_sizes(
+            &mut self,
+            encoded_size: &dyn Fn(&dyn erased_serde::Serialize) -> usize,
+        ) -> Vec<(&'static str, usize)> {
+            let zalsa = self.zalsa_mut();
+            let zalsa: &Zalsa = zalsa;
+            zalsa.begin_save();
+            zalsa
+                .ingredients()
+                .filter(|ingredient| ingredient.should_serialize(zalsa))
+                .map(|ingredient| {
+                    let saved = SerializeIngredient(ingredient, zalsa);
+                    (ingredient.debug_name(), encoded_size(&saved))
+                })
+                .collect()
+        }
+
+        /// Say how the state this database was restored from cut each ingredient into chunks (by
+        /// ingredient index), so that a save can leave to it the entries nothing has changed (see
+        /// [`PlannedChunk`](crate::PlannedChunk)). It is used by the next [`Self::save_segments`] that writes
+        /// canonical stamps, as the state it describes was.
+        pub fn set_chunk_plan(&mut self, plan: Vec<(u32, Vec<crate::chunks::PlannedChunk>)>) {
+            self.zalsa_mut().set_chunk_plan(plan);
+        }
+
+        /// Save the database as a header and then one serialization per ingredient, in the order a
+        /// restore has to read them, so that each can be written (and later reused or read) by
+        /// itself and only one is encoded at a time. `header` is given what [`SegmentHeader`]
+        /// deserializes; `segment` is given each ingredient with what names it.
+        ///
+        /// Cancels other workers and waits for their database handles to be dropped.
+        pub fn save_segments<E>(
+            &mut self,
+            header: impl FnOnce(&dyn erased_serde::Serialize) -> Result<(), E>,
+            mut segment: impl FnMut(Segment, &dyn erased_serde::Serialize) -> Result<(), E>,
+        ) -> Result<(), E> {
+            let zalsa = self.zalsa_mut();
+            let zalsa: &Zalsa = zalsa;
+            zalsa.begin_save();
+            // Every state can be reused by a later save: what dependencies are compared with is written as it is, so a memo that is
+            // not verified is found out of date by the process after as by this one (see `stamps`). Said, for what did not verify.
+            let not_verified: Vec<&'static str> = zalsa
+                .ingredients()
+                .filter(|ingredient| ingredient.should_serialize(zalsa))
+                .filter(|ingredient| !ingredient.all_verified_now(zalsa))
+                .map(|ingredient| ingredient.debug_name())
+                .collect();
+            let canonical = true;
+            ::tracing::info!(
+                target: "salsa::persistence",
+                ingredients_with_memos_not_verified = not_verified.len() as u64,
+                first_of_them = ?not_verified.iter().take(8).collect::<Vec<_>>(),
+                "persisted memos not verified now are written with the revision they were"
+            );
+            header(&SerializeHeader {
+                format: FormatVersion::Canonical,
+                runtime: zalsa.runtime(),
+            })?;
+            let _canonical = crate::stamps::Canonical::enter(canonical);
+            let mut ingredients = zalsa
+                .ingredients()
+                .filter(|ingredient| ingredient.should_serialize(zalsa))
+                .collect::<Vec<_>>();
+            // Structs before the tracked functions whose memos refer to them.
+            ingredients.sort_by_key(|ingredient| ingredient.jar_kind());
+            // A memo is saved with the edges it was restored with; which of its own edges are saved
+            // as the watermark depends on the durability of what they read, so a write that changed
+            // one makes the memos of every function suspect.
+            let durabilities_held = zalsa
+                .ingredients()
+                .all(|ingredient| !ingredient.changed_durability());
+            for ingredient in ingredients {
+                let named = Segment {
+                    index: ingredient.ingredient_index().as_u32(),
+                    name: ingredient.debug_name(),
+                    file: ingredient.location().file,
+                    // An ingredient whose memos have not all stayed current is encoded again: what the last state wrote says they were.
+                    unchanged: ingredient.unchanged_since_restore()
+                        && ingredient.all_verified_now(zalsa)
+                        && (durabilities_held || ingredient.as_function().is_none()),
+                    canonical,
+                };
+                segment(named, &SerializeIngredient(ingredient, zalsa))?;
+            }
+            Ok(())
+        }
+
+        /// Every ingredient that is saved when it has something to save, or not, by index: its name and
+        /// the file it is declared in. What a state restores into has to number its ingredients as the
+        /// one that saved it did, and this is how that is checked.
+        pub fn ingredient_layout(&mut self) -> Vec<(u32, &'static str, &'static str)> {
+            let zalsa = self.zalsa_mut();
+            let zalsa: &Zalsa = zalsa;
+            zalsa
+                .ingredients()
+                .map(|ingredient| {
+                    (
+                        ingredient.ingredient_index().as_u32(),
+                        ingredient.debug_name(),
+                        ingredient.location().file,
+                    )
+                })
+                .collect()
+        }
+
+        /// Restore one ingredient that [`Self::save_segments`] wrote, from `deserializer`. Segments
+        /// are restored in the order they were written, and [`Self::finish_segments`] follows the last.
+        pub fn restore_segment<'db, D>(
+            &mut self,
+            header: &SegmentHeader,
+            index: u32,
+            deserializer: D,
+        ) -> Result<(), D::Error>
+        where
+            D: serde::Deserializer<'db>,
+        {
+            let _restoring = crate::stamps::Restoring::enter(
+                (header.format == FormatVersion::Canonical)
+                    .then(|| header.runtime.current_revision()),
+            );
+            let zalsa = self.zalsa_mut();
+            let index = IngredientIndex::new(index);
+            let mut ingredient = zalsa.take_ingredient(index);
+            let started = std::time::Instant::now();
+            let result = DeserializeIngredient(&mut *ingredient, zalsa).deserialize(deserializer);
+            crate::tracing::event!(
+                DEBUG,
+                ingredient = ingredient.debug_name(),
+                micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                "deserialized an ingredient"
+            );
+            zalsa.replace_ingredient(index, ingredient);
+            result
+        }
+
+        /// Take the runtime's state from the header, once every segment is restored.
+        pub fn finish_segments(&mut self, mut header: SegmentHeader) {
+            let zalsa = self.zalsa_mut();
+            zalsa.runtime_mut().deserialize_from(&mut header.runtime);
+            // What the ingredients hold now is what the state holds.
+            for ingredient in zalsa.ingredients() {
+                ingredient.mark_restored();
+            }
         }
 
         /// Deserialize the database using a [`serde::Deserializer`].
@@ -203,9 +795,81 @@ mod persistence {
         }
     }
 
+    // Ownership declarations change the memo encoding. Reject snapshots that cannot
+    // distinguish absent policy from a proved shared declaration before loading memos.
+    //
+    // Version 1 writes every stamp (the revision a memo was verified at, a slot interned at, an input
+    // changed at) as it is; version 2 writes them all as the first revision, which is what a state
+    // saved when every memo is verified as of the save means by them (see `stamps`).
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum FormatVersion {
+        Stamped,
+        Canonical,
+    }
+
+    impl serde::Serialize for FormatVersion {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.serialize_u32(match self {
+                Self::Stamped => 1,
+                Self::Canonical => 2,
+            })
+        }
+    }
+
+    impl<'de> serde::Deserialize<'de> for FormatVersion {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            match <u32 as serde::Deserialize>::deserialize(deserializer)? {
+                1 => Ok(Self::Stamped),
+                2 => Ok(Self::Canonical),
+                _ => Err(de::Error::custom("unsupported Salsa ownership format")),
+            }
+        }
+    }
+
+    /// Names an ingredient written by [`Database::save_segments`]: its index in the database, which
+    /// a restore needs, and its name, which says what it is.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Segment {
+        pub index: u32,
+        pub name: &'static str,
+        /// The source file the ingredient is declared in: who it belongs to, for a caller that keeps
+        /// what one crate made apart from what another did.
+        pub file: &'static str,
+        /// Whether what the ingredient would encode is what the state the database was restored from
+        /// holds: nothing has changed it (and, for a tracked function, whose memos' edges are saved as
+        /// sets of what they read, no write has changed the durability of an input). The encoding is
+        /// then the one that state holds, if it was written with the stamps this save writes: see [`Self::canonical`].
+        pub unchanged: bool,
+        /// Whether this save writes canonical stamps (see `stamps`).
+        pub canonical: bool,
+    }
+
+    /// What a segmented state says before its ingredients: how its stamps are written and the
+    /// runtime's state. It is serialized by [`Database::save_segments`] and read back by the
+    /// restore.
+    #[derive(serde::Deserialize)]
+    pub struct SegmentHeader {
+        format: FormatVersion,
+        runtime: Runtime,
+    }
+
+    impl SegmentHeader {
+        /// Whether the state was written with canonical stamps.
+        pub fn is_canonical(&self) -> bool {
+            self.format == FormatVersion::Canonical
+        }
+    }
+
+    #[derive(serde::Serialize)]
+    struct SerializeHeader<'db> {
+        format: FormatVersion,
+        runtime: &'db Runtime,
+    }
+
     #[derive(serde::Serialize)]
     #[serde(rename = "Database")]
     pub struct SerializeDatabase<'db> {
+        format: FormatVersion,
         runtime: &'db Runtime,
         ingredients: SerializeIngredients<'db>,
     }
@@ -214,21 +878,26 @@ mod persistence {
         /// Acquires exclusive storage access for the lifetime of the serializer.
         fn new(db: &'db mut dyn Database) -> Self {
             let zalsa = db.zalsa_mut();
+            zalsa.begin_save();
             Self {
+                format: FormatVersion::Canonical,
                 runtime: zalsa.runtime(),
-                ingredients: SerializeIngredients(zalsa),
+                ingredients: SerializeIngredients(zalsa, true),
             }
         }
     }
 
-    struct SerializeIngredients<'db>(&'db Zalsa);
+    struct SerializeIngredients<'db>(&'db Zalsa, bool);
 
     impl serde::Serialize for SerializeIngredients<'_> {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
         where
             S: serde::Serializer,
         {
-            let SerializeIngredients(zalsa) = self;
+            let SerializeIngredients(zalsa, canonical) = self;
+            // The runtime is written before this and keeps its revisions exact; the ingredients
+            // are written with their stamps canonical when the state is.
+            let _canonical = crate::stamps::Canonical::enter(*canonical);
 
             let mut ingredients = zalsa
                 .ingredients()
@@ -280,6 +949,7 @@ mod persistence {
     #[derive(serde::Deserialize)]
     #[serde(field_identifier, rename_all = "lowercase")]
     enum DatabaseField {
+        Format,
         Runtime,
         Ingredients,
     }
@@ -295,7 +965,7 @@ mod persistence {
         {
             // Note that we have to deserialize using a manual visitor here because the
             // `Deserialize` derive does not support fields that use `DeserializeSeed`.
-            deserializer.deserialize_struct("Database", &["runtime", "ingredients"], self)
+            deserializer.deserialize_struct("Database", &["format", "runtime", "ingredients"], self)
         }
     }
 
@@ -310,12 +980,18 @@ mod persistence {
         where
             V: SeqAccess<'de>,
         {
-            let mut runtime = seq
+            let format: FormatVersion = seq
                 .next_element()?
                 .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+            let mut runtime: Runtime = seq
+                .next_element()?
+                .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+            let _restoring = crate::stamps::Restoring::enter(
+                (format == FormatVersion::Canonical).then(|| runtime.current_revision()),
+            );
             let () = seq
                 .next_element_seed(DeserializeIngredients(self.0))?
-                .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                .ok_or_else(|| de::Error::invalid_length(2, &self))?;
 
             self.0.runtime_mut().deserialize_from(&mut runtime);
             Ok(())
@@ -325,11 +1001,18 @@ mod persistence {
         where
             V: serde::de::MapAccess<'de>,
         {
+            let mut format = None;
             let mut runtime = None;
             let mut ingredients = None;
 
             while let Some(key) = map.next_key()? {
                 match key {
+                    DatabaseField::Format => {
+                        if format.is_some() {
+                            return Err(de::Error::duplicate_field("format"));
+                        }
+                        format = Some(map.next_value::<FormatVersion>()?);
+                    }
                     DatabaseField::Runtime => {
                         if runtime.is_some() {
                             return Err(serde::de::Error::duplicate_field("runtime"));
@@ -338,15 +1021,33 @@ mod persistence {
                         runtime = Some(map.next_value()?);
                     }
                     DatabaseField::Ingredients => {
+                        if format.is_none() {
+                            return Err(de::Error::missing_field("format before ingredients"));
+                        }
                         if ingredients.is_some() {
                             return Err(serde::de::Error::duplicate_field("ingredients"));
                         }
 
+                        // Canonical stamps stand for the revision the state was saved at, which is
+                        // the runtime's: it has to be known before the ingredients.
+                        let current = match (format, runtime.as_ref()) {
+                            (Some(FormatVersion::Canonical), Some(runtime)) => {
+                                Some(Runtime::current_revision(runtime))
+                            }
+                            (Some(FormatVersion::Canonical), None) => {
+                                return Err(de::Error::custom(
+                                    "the runtime must come before the ingredients",
+                                ));
+                            }
+                            _ => None,
+                        };
+                        let _restoring = crate::stamps::Restoring::enter(current);
                         ingredients = Some(map.next_value_seed(DeserializeIngredients(self.0))?);
                     }
                 }
             }
 
+            let _ = format.ok_or_else(|| de::Error::missing_field("format"))?;
             let mut runtime = runtime.ok_or_else(|| serde::de::Error::missing_field("runtime"))?;
             let () = ingredients.ok_or_else(|| serde::de::Error::missing_field("ingredients"))?;
 
@@ -378,8 +1079,16 @@ mod persistence {
                 // to the ingredient as well as the database.
                 let mut ingredient = zalsa.take_ingredient(index);
 
-                // Deserialize the ingredient.
+                // Deserialize the ingredient, and say how long it took: which ingredient a restore
+                // waits for is not otherwise visible.
+                let started = std::time::Instant::now();
                 access.next_value_seed(DeserializeIngredient(&mut *ingredient, zalsa))?;
+                crate::tracing::event!(
+                    DEBUG,
+                    ingredient = ingredient.debug_name(),
+                    micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                    "deserialized an ingredient"
+                );
 
                 zalsa.replace_ingredient(index, ingredient);
             }
@@ -416,6 +1125,9 @@ mod persistence {
         }
     }
 }
+
+#[cfg(feature = "persistence")]
+pub use persistence::{Segment, SegmentHeader};
 
 #[cfg(feature = "salsa_unstable")]
 pub use memory_usage::{IngredientInfo, PageInfo};

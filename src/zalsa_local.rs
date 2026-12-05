@@ -24,7 +24,6 @@ use crate::cycle::{AtomicIterationStamp, CycleHeads, IterationStamp, empty_cycle
 use crate::durability::Durability;
 use crate::key::DatabaseKeyIndex;
 use crate::runtime::Stamp;
-use crate::sync::atomic::AtomicBool;
 use crate::table::{PageIndex, Slot, Table};
 use crate::tracked_struct::{Identity, IdentityHash};
 use crate::zalsa::{IngredientIndex, Zalsa};
@@ -48,6 +47,25 @@ pub struct ZalsaLocal {
     most_recent_pages: UnsafeCell<FxHashMap<IngredientIndex, PageIndex>>,
 
     cancelled: CancellationToken,
+
+    /// How many scopes are reading without recording what they read (see `keyed::unrecorded`).
+    unrecorded: std::cell::Cell<u32>,
+
+    /// How deep the query stack was when the outermost of them began: what is read in a deeper frame, a query
+    /// that ran inside the scope, is recorded as it always is.
+    unrecorded_frame: std::cell::Cell<usize>,
+
+    /// The lowest durability of what the scopes that do not record have read.
+    unrecorded_durability: std::cell::Cell<Durability>,
+}
+
+/// While alive, what the thread reads is not recorded as a dependency of the running query.
+pub(crate) struct UnrecordedScope<'a>(&'a std::cell::Cell<u32>);
+
+impl Drop for UnrecordedScope<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
 }
 
 /// A cancellation token that can be used to cancel a query computation for a specific local `Database`.
@@ -93,7 +111,40 @@ impl ZalsaLocal {
             query_stack: RefCell::new(QueryStack::default()),
             most_recent_pages: UnsafeCell::new(FxHashMap::default()),
             cancelled: CancellationToken::default(),
+            unrecorded: std::cell::Cell::new(0),
+            unrecorded_frame: std::cell::Cell::new(0),
+            unrecorded_durability: std::cell::Cell::new(Durability::NEVER_CHANGE),
         }
+    }
+
+    pub(crate) fn unrecorded_scope(&self) -> UnrecordedScope<'_> {
+        if self.unrecorded.get() == 0 {
+            self.unrecorded_durability.set(Durability::NEVER_CHANGE);
+            self.unrecorded_frame.set(self.stack_len());
+        }
+        self.unrecorded.set(self.unrecorded.get() + 1);
+        UnrecordedScope(&self.unrecorded)
+    }
+
+    /// How many queries are running on this thread, the one that is starting not counted: how deep a chain of
+    /// queries is, for the event that says a query began.
+    pub(crate) fn query_depth(&self) -> usize {
+        self.stack_len()
+    }
+
+    fn stack_len(&self) -> usize {
+        self.with_query_stack(|stack| stack.len())
+    }
+
+    /// Whether what the running query reads is not to be recorded: a scope is open and it is the frame that
+    /// opened it that reads.
+    fn not_recording(&self) -> bool {
+        self.unrecorded.get() > 0 && self.stack_len() == self.unrecorded_frame.get()
+    }
+
+    /// The lowest durability of what was read in the scopes that did not record it, since the outermost began.
+    pub(crate) fn unrecorded_durability(&self) -> Durability {
+        self.unrecorded_durability.get()
     }
 
     pub(crate) fn record_unfilled_pages(&mut self, table: &Table) {
@@ -321,6 +372,13 @@ impl ZalsaLocal {
         #[cfg(feature = "accumulator")] has_accumulated: bool,
         #[cfg(feature = "accumulator")] accumulated_inputs: &AtomicInputAccumulatedValues,
     ) {
+        if self.not_recording() {
+            // A query is read inside a scope that says it reads fields only. It is recorded: a read that is not
+            // would leave the running query without the cycles and the changes of what it read.
+            crate::tracing::info!(
+                "a query was read inside an unrecorded scope; the read is recorded: {input:?}"
+            );
+        }
         crate::tracing::debug!(
             "report_tracked_read(input={:?}, durability={:?}, changed_at={:?})",
             input,
@@ -350,6 +408,11 @@ impl ZalsaLocal {
         durability: Durability,
         changed_at: Revision,
     ) {
+        if self.not_recording() {
+            self.unrecorded_durability
+                .set(self.unrecorded_durability.get().min(durability));
+            return;
+        }
         crate::tracing::debug!(
             "report_tracked_read(input={:?}, durability={:?}, changed_at={:?})",
             input,
@@ -364,6 +427,9 @@ impl ZalsaLocal {
 
     /// Update the active query's changed revision and return its durability.
     pub(crate) fn report_tracked_read_revision(&self, changed_at: Revision) -> Option<Durability> {
+        if self.not_recording() {
+            return None;
+        }
         self.with_active_query_mut(|query| {
             query.add_changed_at(changed_at);
             query.stamp().durability
@@ -460,15 +526,57 @@ pub(crate) struct QueryRevisions {
     #[cfg(feature = "accumulator")]
     pub(super) accumulated_inputs: AtomicInputAccumulatedValues,
 
-    /// Are the `cycle_heads` verified to not be provisional anymore?
-    ///
-    /// Note that this field could be in `QueryRevisionsExtra` as it is only
-    /// relevant for queries that participate in a cycle, but we get it for
-    /// free anyways due to padding.
-    pub(super) verified_final: AtomicBool,
+    /// Bit 0: cycle heads are verified final. Bit 1: a layer swap made this
+    /// memo out of date regardless of its inputs. Sharing one byte preserves
+    /// the compact layout of every memo's revisions.
+    pub(super) flags: crate::sync::atomic::AtomicU8,
 }
 
 impl QueryRevisions {
+    pub(crate) fn verified_final(&self, order: Ordering) -> bool {
+        self.flags.load(order) & 1 != 0
+    }
+
+    pub(crate) fn set_verified_final(&self, value: bool, order: Ordering) {
+        if value {
+            self.flags.fetch_or(1, order);
+        } else {
+            self.flags.fetch_and(!1, order);
+        }
+    }
+
+    pub(crate) fn out_of_date(&self, order: Ordering) -> bool {
+        self.flags.load(order) & 2 != 0
+    }
+
+    pub(crate) fn set_out_of_date(&self, value: bool, order: Ordering) {
+        if value {
+            self.flags.fetch_or(2, order);
+        } else {
+            self.flags.fetch_and(!2, order);
+        }
+    }
+
+    /// Say the memo read `keys` and nothing else: what a kept result is installed reading (see `crate::variants`).
+    #[cfg(feature = "persistence")]
+    pub(crate) fn set_reads(&mut self, keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>) {
+        self.origin_and_extra =
+            OriginAndExtra::derived(keys.map(QueryEdge::input), QueryRevisionsExtra(None));
+    }
+
+    pub(crate) fn set_ownership(
+        &mut self,
+        ownership: Option<Box<crate::ownership::MemoOwnership>>,
+    ) {
+        if ownership.is_some() {
+            self.origin_and_extra.get_or_insert_extra().ownership = ownership;
+        }
+    }
+
+    pub(crate) fn ownership(&self) -> Option<&crate::ownership::MemoOwnership> {
+        self.extra()?.ownership.as_deref()
+    }
+
     /// Returns the semantic origin of this query.
     #[inline]
     pub(crate) const fn origin(&self) -> QueryOriginRef<'_> {
@@ -508,7 +616,7 @@ impl QueryRevisions {
         let QueryRevisions {
             changed_at: _,
             durability: _,
-            verified_final: _,
+            flags: _,
             origin_and_extra,
             #[cfg(feature = "accumulator")]
                 accumulated_inputs: _,
@@ -529,6 +637,17 @@ impl QueryRevisions {
 pub(crate) struct QueryRevisionsExtra(Option<QueryRevisionsExtraInner>);
 
 impl QueryRevisionsExtra {
+    pub(crate) fn set_ownership(
+        &mut self,
+        ownership: Option<Box<crate::ownership::MemoOwnership>>,
+    ) {
+        if ownership.is_some() {
+            self.0
+                .get_or_insert_with(QueryRevisionsExtraInner::empty)
+                .ownership = ownership;
+        }
+    }
+
     /// Builds the extra data for a completing query.
     ///
     /// `accumulated` and `cycle_heads` are taken by reference because most queries neither
@@ -560,6 +679,7 @@ impl QueryRevisionsExtra {
             tracked_struct_ids.shrink_to_fit();
 
             Some(QueryRevisionsExtraInner {
+                ownership: None,
                 #[cfg(feature = "accumulator")]
                 accumulated: std::mem::take(accumulated),
                 cycle_heads: std::mem::take(cycle_heads),
@@ -575,10 +695,7 @@ impl QueryRevisionsExtra {
 
 #[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 struct QueryRevisionsExtraInner {
-    #[cfg(feature = "accumulator")]
-    #[cfg_attr(feature = "persistence", serde(skip))] // TODO: Support serializing accumulators
-    accumulated: AccumulatedMap,
-
+    ownership: Option<Box<crate::ownership::MemoOwnership>>,
     /// The ids of tracked structs created by this query.
     ///
     /// This table plays an important role when queries are
@@ -619,11 +736,20 @@ struct QueryRevisionsExtraInner {
     /// This value is always `false` for other queries.
     #[cfg_attr(feature = "persistence", serde(skip))]
     cycle_converged: bool,
+
+    // Append optional persistence fields so older sequence encodings still deserialize.
+    #[cfg(feature = "accumulator")]
+    #[cfg_attr(
+        feature = "persistence",
+        serde(default, skip_serializing_if = "AccumulatedMap::is_empty")
+    )]
+    accumulated: AccumulatedMap,
 }
 
 impl QueryRevisionsExtraInner {
     fn empty() -> Self {
         QueryRevisionsExtraInner {
+            ownership: None,
             #[cfg(feature = "accumulator")]
             accumulated: AccumulatedMap::default(),
             tracked_struct_ids: ThinVec::default(),
@@ -636,6 +762,7 @@ impl QueryRevisionsExtraInner {
     #[cfg(feature = "salsa_unstable")]
     fn allocation_size(&self) -> usize {
         let QueryRevisionsExtraInner {
+            ownership,
             #[cfg(feature = "accumulator")]
             accumulated,
             tracked_struct_ids,
@@ -648,7 +775,11 @@ impl QueryRevisionsExtraInner {
         let b = accumulated.allocation_size();
         #[cfg(not(feature = "accumulator"))]
         let b = 0;
-        b + cycle_heads.allocation_size() + std::mem::size_of_val(tracked_struct_ids.as_slice())
+        b + cycle_heads.allocation_size()
+            + std::mem::size_of_val(tracked_struct_ids.as_slice())
+            + ownership
+                .as_ref()
+                .map_or(0, |ownership| ownership.allocation_size())
     }
 }
 
@@ -697,7 +828,7 @@ const _: [(); std::mem::size_of::<QueryRevisions>()] = [(); std::mem::size_of::<
 #[cfg(not(feature = "shuttle"))]
 #[cfg(target_pointer_width = "64")]
 const _: [(); std::mem::size_of::<QueryRevisionsExtraInner>()] =
-    [(); std::mem::size_of::<[usize; if cfg!(feature = "accumulator") { 7 } else { 3 }]>()];
+    [(); std::mem::size_of::<[usize; if cfg!(feature = "accumulator") { 8 } else { 4 }]>()];
 
 impl QueryRevisions {
     /// Revisions for a computation that has read no inputs or created any outputs.
@@ -711,7 +842,7 @@ impl QueryRevisions {
             ),
             #[cfg(feature = "accumulator")]
             accumulated_inputs: Default::default(),
-            verified_final: AtomicBool::new(true),
+            flags: crate::sync::atomic::AtomicU8::new(u8::from(true)),
         }
     }
 
@@ -725,7 +856,7 @@ impl QueryRevisions {
         extra.cycle_heads.insert(query, iteration);
         extra.iteration = iteration.into();
         extra.cycle_converged = false;
-        *self.verified_final.get_mut() = false;
+        self.set_verified_final(false, std::sync::atomic::Ordering::Relaxed);
         self
     }
 
@@ -836,6 +967,8 @@ impl<'a> QueryOriginRef<'a> {
     #[inline]
     pub(crate) fn inputs(self) -> impl DoubleEndedIterator<Item = DatabaseKeyIndex> + use<'a> {
         self.edges().iter().filter_map(|edge| match edge.kind() {
+            // The watermark and a set stand for inputs, not for a query.
+            QueryEdgeKind::Input if edge.is_summary() => None,
             QueryEdgeKind::Input => Some(edge.key()),
             QueryEdgeKind::Output => None,
         })
@@ -1633,6 +1766,50 @@ impl QueryEdge {
         }
     }
 
+    /// The edge a persisted memo has in place of its dependencies on inputs of the watermark
+    /// durability or higher: it stands for all of them, and is out of date once any input of
+    /// that durability has changed since the memo was verified. It belongs to no ingredient
+    /// (it uses the one index no ingredient has) and is checked where edges are verified.
+    pub(crate) const fn watermark() -> QueryEdge {
+        QueryEdge {
+            index: 0,
+            generation: 0,
+            ingredient: unsafe { IngredientIndex::new_unchecked(IngredientIndex::MAX_INDEX) },
+        }
+    }
+
+    /// Whether this is [`Self::watermark`].
+    pub(crate) const fn is_watermark(self) -> bool {
+        self.ingredient.as_u32() == IngredientIndex::MAX_INDEX
+    }
+
+    /// The edge a restored memo has in place of a set of edges it shares with other memos: the
+    /// number of the set among those restored (see `flatten::shared_set`). It stands for every
+    /// edge of the set, and is out of date once any of them is. Like the watermark it belongs to
+    /// no ingredient (the index below the watermark's) and is checked where edges are verified.
+    pub(crate) const fn set(number: u32) -> QueryEdge {
+        QueryEdge {
+            index: number,
+            generation: 0,
+            ingredient: unsafe { IngredientIndex::new_unchecked(IngredientIndex::MAX_INDEX - 1) },
+        }
+    }
+
+    /// Whether this is a [`Self::set`].
+    pub(crate) const fn is_set(self) -> bool {
+        self.ingredient.as_u32() == IngredientIndex::MAX_INDEX - 1
+    }
+
+    /// The number of the set this edge stands for.
+    pub(crate) const fn set_number(self) -> u32 {
+        self.index
+    }
+
+    /// Whether this edge stands for inputs, not for a query: the watermark or a set.
+    pub(crate) const fn is_summary(self) -> bool {
+        self.is_watermark() || self.is_set()
+    }
+
     const fn id(self) -> Id {
         // SAFETY: `index` came from a valid `Id` in `QueryEdge::input`.
         unsafe { Id::from_index(self.index) }.with_generation(self.generation)
@@ -1743,7 +1920,6 @@ impl<'a> QueryEdges<'a> {
         }
     }
 
-    #[cfg(feature = "accumulator")]
     pub(crate) const fn len(self) -> usize {
         match self.data {
             QueryEdgesData::Packed(edges) => edges.len(),
@@ -1891,6 +2067,10 @@ impl<'me> ActiveQueryGuard<'me> {
             assert_eq!(stack.len(), self.push_len, "mismatched push and pop");
             f(stack.last_mut().unwrap())
         })
+    }
+
+    pub(crate) fn set_ownership(&self, ownership: Option<Box<crate::ownership::MemoOwnership>>) {
+        self.with_frame_mut(|frame| frame.ownership = ownership);
     }
 
     /// Initialize the tracked struct ids with the values from the prior execution.
@@ -2043,6 +2223,10 @@ pub(crate) mod persistence {
                 PersistentQueryOrigin::DerivedUntracked(edges) => {
                     Self::derived_untracked(edges.iter().copied(), extra)
                 }
+                PersistentQueryOrigin::SharedDerived(..)
+                | PersistentQueryOrigin::SharedDerivedUntracked(..) => {
+                    unreachable!("a memo's shared sets are written out when it is deserialized")
+                }
             }
         }
     }
@@ -2094,27 +2278,41 @@ pub(crate) mod persistence {
         Assigned(DatabaseKeyIndex),
         Derived(Box<[QueryEdge]>),
         DerivedUntracked(Box<[QueryEdge]>),
+        /// The edges of the saved sets with these numbers, and these edges besides: a set that
+        /// many memos depend on is saved once, in the ingredient's list of sets.
+        SharedDerived(Box<[u32]>, Box<[QueryEdge]>),
+        SharedDerivedUntracked(Box<[u32]>, Box<[QueryEdge]>),
     }
 
     impl PersistentQueryOrigin {
-        pub(crate) fn derived<I>(input_outputs: I) -> Self
-        where
-            I: IntoIterator<Item = QueryEdge>,
-            I::IntoIter: ExactSizeIterator,
-        {
-            Self::Derived(input_outputs.into_iter().collect())
-        }
-
-        pub(crate) fn derived_untracked<I>(input_outputs: I) -> Self
-        where
-            I: IntoIterator<Item = QueryEdge>,
-            I::IntoIter: ExactSizeIterator,
-        {
-            Self::DerivedUntracked(input_outputs.into_iter().collect())
-        }
-
         pub(crate) const fn assigned(key: DatabaseKeyIndex) -> Self {
             Self::Assigned(key)
+        }
+
+        #[cfg(test)]
+        pub(crate) fn derived_untracked(edges: impl IntoIterator<Item = QueryEdge>) -> Self {
+            Self::DerivedUntracked(edges.into_iter().collect())
+        }
+
+        pub(crate) fn shared_derived(sets: Vec<u32>, edges: Box<[QueryEdge]>) -> Self {
+            Self::SharedDerived(sets.into_boxed_slice(), edges)
+        }
+
+        pub(crate) fn shared_derived_untracked(sets: Vec<u32>, edges: Box<[QueryEdge]>) -> Self {
+            Self::SharedDerivedUntracked(sets.into_boxed_slice(), edges)
+        }
+
+        /// This origin with the sets it refers to written out, as the memo keeps them.
+        fn expanded(self) -> Self {
+            match self {
+                Self::SharedDerived(sets, edges) => {
+                    Self::Derived(crate::flatten::refer_to_saved(&sets, &edges))
+                }
+                Self::SharedDerivedUntracked(sets, edges) => {
+                    Self::DerivedUntracked(crate::flatten::refer_to_saved(&sets, &edges))
+                }
+                other => other,
+            }
         }
 
         #[cfg(test)]
@@ -2124,6 +2322,9 @@ pub(crate) mod persistence {
                 Self::Derived(edges) => QueryOriginRef::Derived(QueryEdges::wide(edges)),
                 Self::DerivedUntracked(edges) => {
                     QueryOriginRef::DerivedUntracked(QueryEdges::wide(edges))
+                }
+                Self::SharedDerived(..) | Self::SharedDerivedUntracked(..) => {
+                    panic!("shared origins must be expanded before borrowing their edges")
                 }
             }
         }
@@ -2139,6 +2340,14 @@ pub(crate) mod persistence {
         #[serde(with = "verified_final")]
         verified_final: AtomicBool,
         extra: Option<&'a super::QueryRevisionsExtraInner>,
+        #[cfg(feature = "accumulator")]
+        #[serde(skip_serializing_if = "is_false")]
+        accumulated_inputs: bool,
+    }
+
+    #[cfg(feature = "accumulator")]
+    fn is_false(value: &bool) -> bool {
+        !value
     }
 
     impl QueryRevisions {
@@ -2149,18 +2358,20 @@ pub(crate) mod persistence {
             let QueryRevisions {
                 changed_at,
                 durability,
-                ref verified_final,
+                flags: _,
                 #[cfg(feature = "accumulator")]
-                    accumulated_inputs: _, // TODO: Support serializing accumulators
+                ref accumulated_inputs,
                 ref origin_and_extra,
             } = *self;
 
             MappedQueryRevisions {
                 changed_at,
                 durability,
+                #[cfg(feature = "accumulator")]
+                accumulated_inputs: accumulated_inputs.load().is_any(),
                 extra: origin_and_extra.extra(),
                 origin: serialized_origin,
-                verified_final: AtomicBool::new(verified_final.load(Ordering::Relaxed)),
+                verified_final: AtomicBool::new(self.verified_final(Ordering::Relaxed)),
             }
         }
     }
@@ -2179,6 +2390,9 @@ pub(crate) mod persistence {
                 #[serde(with = "verified_final")]
                 verified_final: AtomicBool,
                 extra: QueryRevisionsExtra,
+                #[cfg(feature = "accumulator")]
+                #[serde(default)]
+                accumulated_inputs: bool,
             }
 
             let revisions = DeserializeQueryRevisions::deserialize(deserializer)?;
@@ -2186,10 +2400,18 @@ pub(crate) mod persistence {
             Ok(QueryRevisions {
                 changed_at: revisions.changed_at,
                 durability: revisions.durability,
-                origin_and_extra: OriginAndExtra::new(revisions.origin, revisions.extra),
+                origin_and_extra: OriginAndExtra::new(revisions.origin.expanded(), revisions.extra),
                 #[cfg(feature = "accumulator")]
-                accumulated_inputs: Default::default(), // TODO: Support serializing accumulators
-                verified_final: revisions.verified_final,
+                accumulated_inputs: super::AtomicInputAccumulatedValues::new(
+                    if revisions.accumulated_inputs {
+                        crate::accumulator::accumulated_map::InputAccumulatedValues::Any
+                    } else {
+                        crate::accumulator::accumulated_map::InputAccumulatedValues::Empty
+                    },
+                ),
+                flags: crate::sync::atomic::AtomicU8::new(u8::from(
+                    revisions.verified_final.load(Ordering::Relaxed),
+                )),
             })
         }
     }
@@ -2228,6 +2450,57 @@ mod tests {
     };
     use super::{OriginAndExtra, PackedQueryEdge, QueryEdge, QueryOriginRef};
     use crate::{DatabaseKeyIndex, Id, IngredientIndex};
+
+    #[test]
+    #[cfg(feature = "persistence")]
+    fn revisions_without_accumulator_fields_still_restore() {
+        // The pre-codec format used positional MessagePack structs. Optional
+        // accumulator fields must remain at the end of both nested structs.
+        #[derive(serde::Serialize)]
+        struct OldRevisions<'a> {
+            changed_at: crate::Revision,
+            durability: crate::Durability,
+            origin: PersistentQueryOrigin,
+            verified_final: bool,
+            extra: (Option<()>, Vec<()>, &'a super::CycleHeads),
+        }
+        let old = OldRevisions {
+            changed_at: crate::Revision::start(),
+            durability: crate::Durability::LOW,
+            origin: PersistentQueryOrigin::derived_untracked([]),
+            verified_final: true,
+            extra: (None, vec![], super::empty_cycle_heads()),
+        };
+        let bytes = rmp_serde::to_vec(&old).unwrap();
+        let restored: super::QueryRevisions = rmp_serde::from_slice(&bytes).unwrap();
+        assert!(restored.is_derived_untracked());
+        assert_eq!(restored.changed_at, old.changed_at);
+        #[cfg(feature = "accumulator")]
+        {
+            assert!(restored.accumulated().is_none());
+            assert!(restored.accumulated_inputs.load().is_empty());
+        }
+    }
+
+    #[test]
+    #[cfg(not(feature = "shuttle"))]
+    fn layer_invalidation_preserves_cycle_finality_and_vice_versa() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let revisions = super::QueryRevisions::empty();
+        assert!(revisions.verified_final(Relaxed));
+        assert!(!revisions.out_of_date(Relaxed));
+        revisions.set_out_of_date(true, Relaxed);
+        assert!(revisions.verified_final(Relaxed));
+        assert!(revisions.out_of_date(Relaxed));
+        revisions.set_verified_final(false, Relaxed);
+        assert!(!revisions.verified_final(Relaxed));
+        assert!(revisions.out_of_date(Relaxed));
+        revisions.set_verified_final(true, Relaxed);
+        revisions.set_out_of_date(false, Relaxed);
+        assert!(revisions.verified_final(Relaxed));
+        assert!(!revisions.out_of_date(Relaxed));
+    }
 
     #[test]
     #[cfg(not(feature = "shuttle"))]
@@ -2493,5 +2766,27 @@ mod tests {
         let id = unsafe { Id::from_index(index) }.with_generation(generation);
 
         DatabaseKeyIndex::new(IngredientIndex::new(ingredient), id)
+    }
+}
+
+impl ZalsaLocal {
+    pub(crate) fn copy_query_ownership(
+        &self,
+        key: DatabaseKeyIndex,
+    ) -> Option<Box<crate::ownership::MemoOwnership>> {
+        {
+            self.with_query_stack(|stack| {
+                stack
+                    .iter()
+                    .rev()
+                    .find(|frame| frame.database_key_index == key)
+                    .and_then(|frame| {
+                        frame
+                            .ownership
+                            .as_ref()
+                            .map(|ownership| ownership.copy_declaration())
+                    })
+            })
+        }
     }
 }

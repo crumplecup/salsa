@@ -4,7 +4,6 @@ use crate::active_query::CompletedQuery;
 use crate::function::memo::Memo;
 use crate::function::sync::{ClaimResult, Reentrancy};
 use crate::function::{Configuration, IngredientImpl};
-use crate::sync::atomic::AtomicBool;
 use crate::table::memo::MemoSlot;
 use crate::tracked_struct::TrackedStructInDb;
 use crate::zalsa::{Zalsa, ZalsaDatabase};
@@ -22,6 +21,9 @@ where
         C::Input<'db>: TrackedStructInDb,
     {
         let (zalsa, zalsa_local) = db.zalsas();
+
+        // Classification reads belong to the assigning frame's normal dependencies.
+        let ownership = zalsa.resolve_ownership(db.into(), self.database_key_index(key));
 
         // `specify` only works if the key is a tracked struct created in the current query.
         //
@@ -80,7 +82,7 @@ where
 
         if let Some(old_memo) = old_memo
             && old_memo.header.verified_at.load() == revision
-            && old_memo.value.is_some()
+            && old_memo.holds_value()
         {
             // A value produced by another query wins this revision.
             let QueryOriginRef::Assigned(owner) = old_memo.header.origin() else {
@@ -107,10 +109,11 @@ where
                 origin_and_extra: OriginAndExtra::assigned(active_query_key),
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: Default::default(),
-                verified_final: AtomicBool::new(!is_provisional),
+                flags: crate::sync::atomic::AtomicU8::new(u8::from(!is_provisional)),
             },
             stale_tracked_structs: Vec::new(),
         };
+        completed_query.revisions.set_ownership(ownership);
         if is_provisional {
             // Assigned memos aren't cycle heads, so only their inherited head stamps matter.
             completed_query

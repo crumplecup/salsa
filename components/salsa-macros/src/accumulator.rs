@@ -17,7 +17,7 @@ pub(crate) fn accumulator(
     let ident = struct_item.ident.clone();
     let m = StructMacro {
         hygiene,
-        _args: args,
+        args,
         struct_item,
     };
     match m.try_expand() {
@@ -47,13 +47,12 @@ impl AllowedOptions for Accumulator {
     const REVISIONS: bool = false;
     const HEAP_SIZE: bool = false;
     const SELF_TY: bool = false;
-    // TODO: Support serializing accumulators.
-    const PERSIST: AllowedPersistOptions = AllowedPersistOptions::Invalid;
+    const PERSIST: AllowedPersistOptions = AllowedPersistOptions::AllowedValue;
 }
 
 struct StructMacro {
     hygiene: Hygiene,
-    _args: Options<Accumulator>,
+    args: Options<Accumulator>,
     struct_item: syn::ItemStruct,
 }
 
@@ -67,6 +66,18 @@ impl StructMacro {
         let CACHE = self.hygiene.ident("CACHE");
         let ingredient = self.hygiene.ident("ingredient");
 
+        let persist = self.args.persist.is_some();
+        let serialize_fn = self.args.persist.as_ref().map(|p| {
+            p.serialize_fn
+                .clone()
+                .unwrap_or_else(|| syn::parse_quote!(serde::Serialize::serialize))
+        });
+        let deserialize_fn = self.args.persist.as_ref().map(|p| {
+            p.deserialize_fn
+                .clone()
+                .unwrap_or_else(|| syn::parse_quote!(serde::Deserialize::deserialize))
+        });
+
         let struct_item = self.struct_item;
 
         Ok(quote! {
@@ -74,6 +85,9 @@ impl StructMacro {
 
             salsa::plumbing::setup_accumulator_impl! {
                 Struct: #ident,
+                persist: #persist,
+                serialize_fn: #serialize_fn,
+                deserialize_fn: #deserialize_fn,
                 unused_names: [
                     #zalsa,
                     #zalsa_struct,

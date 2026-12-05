@@ -32,13 +32,15 @@ impl<C: Configuration> DeletedEntries<C> {
     }
 
     /// Free all deleted memos, keeping the list available for reuse.
-    pub(super) fn clear(&mut self) {
+    pub(super) fn clear(&mut self) -> usize {
+        let count = self.memos.count();
         self.memos.clear();
+        count
     }
 }
 
 /// A wrapper around `NonNull` that frees the allocation when it is dropped.
-struct SharedBox<T>(NonNull<T>);
+pub(super) struct SharedBox<T>(pub(super) NonNull<T>);
 
 impl<T> Drop for SharedBox<T> {
     fn drop(&mut self) {

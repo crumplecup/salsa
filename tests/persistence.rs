@@ -56,6 +56,7 @@ fn everything() {
 
     let expected = expect![[r#"
         {
+          "format": 2,
           "runtime": {
             "revisions": [
               1,
@@ -106,6 +107,7 @@ fn everything() {
 
     let expected = expect![[r#"
         {
+          "format": 2,
           "runtime": {
             "revisions": [
               1,
@@ -182,17 +184,23 @@ fn everything() {
                 ]
               }
             },
-            "5": {
+            "6": {
               "513": {
+                "identity": {
+                  "ingredient_index": 6,
+                  "hash": 6073466998405137972,
+                  "disambiguator": 0
+                },
                 "durability": 0,
                 "updated_at": 1,
                 "revisions": [],
                 "fields": [
                   "a"
-                ]
+                ],
+                "dormant": false
               }
             },
-            "7": {
+            "8": {
               "641": {
                 "durability": 3,
                 "last_interned_at": 18446744073709551615,
@@ -202,29 +210,39 @@ fn everything() {
                 ]
               }
             },
-            "19": {
+            "20": {
               "257": {
                 "durability": 3,
                 "last_interned_at": 18446744073709551615,
                 "fields": null
               }
             },
-            "6": {
-              "7:641": {
-                "value": "aaa",
-                "verified_at": 1,
+            "7": {
+              "universe": [],
+              "sets": [],
+              "8:641": {
+                "value": [
+                  163,
+                  97,
+                  97,
+                  97
+                ],
+                "verified_at": 0,
                 "revisions": {
                   "changed_at": 1,
                   "durability": 0,
                   "origin": {
-                    "Derived": [
+                    "SharedDerived": [
+                      [],
                       [
-                        3,
-                        1
-                      ],
-                      [
-                        4,
-                        1
+                        [
+                          3,
+                          1
+                        ],
+                        [
+                          4,
+                          1
+                        ]
                       ]
                     ]
                   },
@@ -233,27 +251,37 @@ fn everything() {
                 }
               }
             },
-            "8": {
+            "9": {
+              "universe": [],
+              "sets": [],
               "0:3": {
-                "value": 513,
-                "verified_at": 1,
+                "value": [
+                  205,
+                  2,
+                  1
+                ],
+                "verified_at": 0,
                 "revisions": {
                   "changed_at": 1,
                   "durability": 0,
                   "origin": {
-                    "Derived": [
+                    "SharedDerived": [
+                      [],
                       [
-                        3,
-                        1
+                        [
+                          3,
+                          1
+                        ]
                       ]
                     ]
                   },
                   "verified_final": true,
                   "extra": {
+                    "ownership": null,
                     "tracked_struct_ids": [
                       [
                         {
-                          "ingredient_index": 5,
+                          "ingredient_index": 6,
                           "hash": 6073466998405137972,
                           "disambiguator": 0
                         },
@@ -265,15 +293,24 @@ fn everything() {
                 }
               }
             },
-            "18": {
-              "19:257": {
-                "value": 385,
-                "verified_at": 1,
+            "19": {
+              "universe": [],
+              "sets": [],
+              "20:257": {
+                "value": [
+                  205,
+                  1,
+                  129
+                ],
+                "verified_at": 0,
                 "revisions": {
                   "changed_at": 1,
                   "durability": 3,
                   "origin": {
-                    "Derived": []
+                    "SharedDerived": [
+                      [],
+                      []
+                    ]
                   },
                   "verified_final": true,
                   "extra": null
@@ -334,6 +371,7 @@ fn partial_query() {
         serde_json::to_string_pretty(&<dyn salsa::Database>::as_serialize(&mut db)).unwrap();
     let expected = expect![[r#"
         {
+          "format": 2,
           "runtime": {
             "revisions": [
               1,
@@ -355,19 +393,35 @@ fn partial_query() {
                 ]
               }
             },
-            "13": {
+            "14": {
+              "universe": [
+                [
+                  1,
+                  1
+                ]
+              ],
+              "sets": [
+                [
+                  [
+                    0,
+                    1
+                  ]
+                ]
+              ],
               "0:1": {
-                "value": 1,
-                "verified_at": 1,
+                "value": [
+                  1
+                ],
+                "verified_at": 0,
                 "revisions": {
                   "changed_at": 1,
                   "durability": 0,
                   "origin": {
-                    "Derived": [
+                    "SharedDerived": [
                       [
-                        1,
-                        1
-                      ]
+                        0
+                      ],
+                      []
                     ]
                   },
                   "verified_final": true,
@@ -445,6 +499,7 @@ fn partial_query_interned() {
         serde_json::to_string_pretty(&<dyn salsa::Database>::as_serialize(&mut db)).unwrap();
     let expected = expect![[r#"
         {
+          "format": 2,
           "runtime": {
             "revisions": [
               1,
@@ -475,7 +530,7 @@ fn partial_query_interned() {
                 ]
               }
             },
-            "17": {
+            "18": {
               "129": {
                 "durability": 3,
                 "last_interned_at": 18446744073709551615,
@@ -485,23 +540,41 @@ fn partial_query_interned() {
                 ]
               }
             },
-            "16": {
-              "17:129": {
-                "value": 385,
-                "verified_at": 1,
+            "17": {
+              "universe": [
+                [
+                  1,
+                  1
+                ],
+                [
+                  385,
+                  4
+                ]
+              ],
+              "sets": [
+                [
+                  [
+                    0,
+                    2
+                  ]
+                ]
+              ],
+              "18:129": {
+                "value": [
+                  205,
+                  1,
+                  129
+                ],
+                "verified_at": 0,
                 "revisions": {
                   "changed_at": 1,
                   "durability": 0,
                   "origin": {
-                    "Derived": [
+                    "SharedDerived": [
                       [
-                        1,
-                        1
+                        0
                       ],
-                      [
-                        385,
-                        4
-                      ]
+                      []
                     ]
                   },
                   "verified_final": true,
@@ -604,6 +677,7 @@ fn serialize_nothing() {
     // Empty ingredients should not be serialized.
     let expected = expect![[r#"
         {
+          "format": 2,
           "runtime": {
             "revisions": [
               1,

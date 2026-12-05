@@ -52,12 +52,28 @@ impl<C> Ingredient for FieldIngredientImpl<C>
 where
     C: Configuration,
 {
+    #[cfg(feature = "persistence")]
+    fn fingerprint(
+        &self,
+        zalsa: &crate::zalsa::Zalsa,
+        _db: crate::database::RawDatabase<'_>,
+        input: Id,
+    ) -> Option<u64> {
+        <super::IngredientImpl<C>>::fingerprint_of(zalsa, input)
+    }
+
     fn location(&self) -> &'static crate::ingredient::Location {
         &C::LOCATION
     }
 
     fn ingredient_index(&self) -> IngredientIndex {
         self.ingredient_index
+    }
+
+    fn field_changed_at(&self, zalsa: &crate::zalsa::Zalsa, id: Id) -> Option<crate::Revision> {
+        let data = <super::IngredientImpl<C>>::data_raw(zalsa.table(), id);
+        // SAFETY: the slot is initialized, and the revision is atomic.
+        Some(unsafe { (&(*data).revisions)[self.field_index].load() })
     }
 
     unsafe fn maybe_changed_after(
@@ -69,18 +85,23 @@ where
     ) -> VerifyResult {
         let data = <super::IngredientImpl<C>>::data_raw(zalsa.table(), input);
         let field_changed_at = unsafe { (&(*data).revisions)[self.field_index].load() };
-        VerifyResult::changed_if(field_changed_at > revision)
+        // SAFETY: The mark is atomic.
+        let dormant = unsafe { (*data).dormant.load(std::sync::atomic::Ordering::Acquire) };
+        VerifyResult::changed_if(dormant || field_changed_at > revision)
     }
 
     unsafe fn collect_minimum_serialized_edges(
         &self,
         _zalsa: &Zalsa,
-        _edge: QueryEdge,
-        _serialized_edges: &mut FxIndexSet<QueryEdge>,
-        _visited_edges: &mut FxHashSet<QueryEdge>,
+        edge: QueryEdge,
+        serialized_edges: &mut FxIndexSet<QueryEdge>,
+        _flattener: &mut crate::flatten::EdgeFlattener,
     ) {
-        // Tracked fields do not have transitive dependencies, and their dependencies are covered by
-        // the base inputs.
+        // A tracked field has no transitive dependencies, but it is not covered by the inputs of the
+        // query that made it: that query can run again to a value that is equal as a whole (the ids of
+        // its structs) while this field changed, and then it is the field that says so. A reader that
+        // is saved keeps its edge to the field.
+        serialized_edges.insert(edge);
     }
 
     fn flatten_cycle_head_dependencies(

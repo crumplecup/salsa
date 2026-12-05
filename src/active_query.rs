@@ -9,7 +9,6 @@ use crate::accumulator::{
 use crate::hash::FxIndexSet;
 use crate::key::DatabaseKeyIndex;
 use crate::runtime::Stamp;
-use crate::sync::atomic::AtomicBool;
 use crate::tracked_struct::{Disambiguator, DisambiguatorMap, IdentityHash, IdentityMap};
 use crate::zalsa_local::{OriginAndExtra, QueryEdge, QueryRevisions, QueryRevisionsExtra};
 use crate::{
@@ -20,6 +19,8 @@ use crate::{durability::Durability, tracked_struct::Identity};
 
 #[derive(Debug)]
 pub(crate) struct ActiveQuery {
+    pub(crate) ownership: Option<Box<crate::ownership::MemoOwnership>>,
+
     /// What query is executing
     pub(crate) database_key_index: DatabaseKeyIndex,
 
@@ -209,6 +210,7 @@ impl ActiveQuery {
 impl ActiveQuery {
     fn new(database_key_index: DatabaseKeyIndex) -> Self {
         ActiveQuery {
+            ownership: None,
             database_key_index,
             durability: Durability::MAX,
             changed_at: Revision::start(),
@@ -230,6 +232,7 @@ impl ActiveQuery {
         force_extra: bool,
     ) -> QueryCompletion {
         let &mut Self {
+            ref mut ownership,
             database_key_index: _,
             durability,
             changed_at,
@@ -251,7 +254,7 @@ impl ActiveQuery {
         let verified_final = cycle_heads.is_empty();
         let (active_tracked_structs, stale_tracked_structs) = tracked_struct_ids.drain();
 
-        let extra = QueryRevisionsExtra::new(
+        let mut extra = QueryRevisionsExtra::new(
             #[cfg(feature = "accumulator")]
             accumulated,
             active_tracked_structs,
@@ -259,6 +262,7 @@ impl ActiveQuery {
             iteration,
             force_extra,
         );
+        extra.set_ownership(ownership.take());
         QueryCompletion {
             changed_at,
             durability,
@@ -273,6 +277,7 @@ impl ActiveQuery {
 
     pub(crate) fn clear(&mut self, #[cfg(feature = "accumulator")] discarded: &mut AccumulatedMap) {
         let Self {
+            ownership,
             database_key_index: _,
             durability: _,
             changed_at: _,
@@ -286,6 +291,7 @@ impl ActiveQuery {
             #[cfg(feature = "accumulator")]
                 accumulated_inputs: _,
         } = self;
+        *ownership = None;
         clear_input_outputs(input_outputs);
         disambiguator_map.clear();
         tracked_struct_ids.clear();
@@ -296,6 +302,7 @@ impl ActiveQuery {
 
     fn reset_for(&mut self, new_database_key_index: DatabaseKeyIndex) {
         let Self {
+            ownership,
             database_key_index,
             durability,
             changed_at,
@@ -309,6 +316,7 @@ impl ActiveQuery {
             #[cfg(feature = "accumulator")]
             accumulated_inputs,
         } = self;
+        *ownership = None;
         *database_key_index = new_database_key_index;
         *durability = Durability::MAX;
         *changed_at = Revision::start();
@@ -495,7 +503,7 @@ impl QueryCompletion {
                 origin_and_extra,
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: self.accumulated_inputs,
-                verified_final: AtomicBool::new(self.verified_final),
+                flags: crate::sync::atomic::AtomicU8::new(u8::from(self.verified_final)),
             },
             stale_tracked_structs: self.stale_tracked_structs,
         }
@@ -549,6 +557,70 @@ impl fmt::Debug for CapturedQuery {
         }
         debug_struct.finish()
     }
+}
+
+impl ActiveQuery {
+    /// The queries and inputs this query has read so far.
+    fn read_keys(&self) -> impl Iterator<Item = DatabaseKeyIndex> + '_ {
+        self.input_outputs
+            .iter()
+            .filter(|edge| matches!(edge.kind(), crate::zalsa_local::QueryEdgeKind::Input))
+            .map(|edge| edge.key())
+    }
+}
+
+/// What the query that is running has read so far, by the name of what it read and how many times, most first: what
+/// the memo it will make depends on. Empty when no query is running. For saying, in the log, why a memo is not out of
+/// date when something it should have read has changed: the thing is not in this list.
+pub fn current_query_inputs() -> Vec<(&'static str, u64)> {
+    crate::with_attached_database(|db| {
+        let zalsa = db.zalsa();
+        db.zalsa_local()
+            .try_with_query_stack(|stack| {
+                let mut counted: std::collections::HashMap<&'static str, u64> =
+                    std::collections::HashMap::new();
+                if let Some(active) = stack.last() {
+                    for key in active.read_keys() {
+                        *counted
+                            .entry(zalsa.lookup_ingredient(key.ingredient_index()).debug_name())
+                            .or_default() += 1;
+                    }
+                }
+                let mut sorted: Vec<(&'static str, u64)> = counted.into_iter().collect();
+                sorted.sort_by_key(|(name, count)| (std::cmp::Reverse(*count), *name));
+                sorted
+            })
+            .unwrap_or_default()
+    })
+    .unwrap_or_default()
+}
+
+/// What the query that is running has read so far, in the order it read it, by the name of what it read and its number:
+/// the order a memo's dependencies are verified in, and verifying stops at the first that changed. Empty when no query is
+/// running.
+pub fn current_query_inputs_in_order() -> Vec<(&'static str, u64)> {
+    crate::with_attached_database(|db| {
+        let zalsa = db.zalsa();
+        db.zalsa_local()
+            .try_with_query_stack(|stack| {
+                stack
+                    .last()
+                    .map(|active| {
+                        active
+                            .read_keys()
+                            .map(|key| {
+                                (
+                                    zalsa.lookup_ingredient(key.ingredient_index()).debug_name(),
+                                    crate::plumbing::AsId::as_id(&key.key_index()).as_bits(),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+    })
+    .unwrap_or_default()
 }
 
 pub struct Backtrace(Box<[CapturedQuery]>);

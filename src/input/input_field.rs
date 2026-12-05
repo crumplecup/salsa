@@ -47,12 +47,26 @@ impl<C> Ingredient for FieldIngredientImpl<C>
 where
     C: Configuration,
 {
+    #[cfg(feature = "persistence")]
+    fn fingerprint(
+        &self,
+        zalsa: &Zalsa,
+        _db: crate::database::RawDatabase<'_>,
+        input: Id,
+    ) -> Option<u64> {
+        <super::IngredientImpl<C>>::fingerprint_of(zalsa, input)
+    }
+
     fn location(&self) -> &'static crate::ingredient::Location {
         &C::LOCATION
     }
 
     fn ingredient_index(&self) -> IngredientIndex {
         self.index
+    }
+
+    fn field_changed_at(&self, zalsa: &Zalsa, id: Id) -> Option<Revision> {
+        Some(<IngredientImpl<C>>::data(zalsa, id).revisions[self.field_index])
     }
 
     unsafe fn maybe_changed_after(
@@ -68,10 +82,10 @@ where
 
     unsafe fn collect_minimum_serialized_edges(
         &self,
-        _zalsa: &Zalsa,
+        zalsa: &Zalsa,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
-        _visited_edges: &mut FxHashSet<QueryEdge>,
+        _flattener: &mut crate::flatten::EdgeFlattener,
     ) {
         assert!(
             C::PERSIST,
@@ -79,8 +93,13 @@ where
             C::DEBUG_NAME
         );
 
-        // Input dependencies are the leaves of the minimum dependency tree.
-        serialized_edges.insert(edge);
+        // Input dependencies are the leaves of the minimum dependency tree; the ones that
+        // rarely change are covered by one edge.
+        if self.watermarked(zalsa, edge.key().key_index()) {
+            serialized_edges.insert(QueryEdge::watermark());
+        } else {
+            serialized_edges.insert(edge);
+        }
     }
 
     fn flatten_cycle_head_dependencies(
@@ -101,6 +120,16 @@ where
             field = C::FIELD_DEBUG_NAMES[self.field_index],
             id = index
         )
+    }
+
+    fn watermarked(&self, zalsa: &Zalsa, input: Id) -> bool {
+        let value = <IngredientImpl<C>>::data(zalsa, input);
+        value.durabilities[self.field_index] >= crate::flatten::WATERMARK_DURABILITY
+    }
+
+    fn is_lowest_durability(&self, zalsa: &Zalsa, input: Id) -> bool {
+        let value = <IngredientImpl<C>>::data(zalsa, input);
+        value.durabilities[self.field_index] == crate::Durability::LOW
     }
 
     fn debug_name(&self) -> &'static str {

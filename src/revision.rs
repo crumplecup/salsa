@@ -160,7 +160,10 @@ impl serde::Serialize for OptionalAtomicRevision {
     where
         S: serde::Serializer,
     {
-        serde::Serialize::serialize(&self.data.load(Ordering::Relaxed), serializer)
+        serde::Serialize::serialize(
+            &crate::stamps::stamp(self.data.load(Ordering::Relaxed)),
+            serializer,
+        )
     }
 }
 

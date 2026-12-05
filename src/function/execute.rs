@@ -18,6 +18,163 @@ impl<C> IngredientImpl<C>
 where
     C: Configuration,
 {
+    /// Give the slot of `id` a kept result that matches, if it holds nothing: for one that compares what read it, which computes nothing. Nothing is done for a slot
+    /// that is being computed or looked at, which is what a result whose reads lead back to it comes to.
+    #[cfg(feature = "persistence")]
+    pub(super) fn give_back_into_empty_slot<'db>(
+        &'db self,
+        db: &'db C::DbView,
+        zalsa: &'db crate::zalsa::Zalsa,
+        id: crate::Id,
+    ) {
+        if !self.has_variants.load(std::sync::atomic::Ordering::Acquire)
+            || crate::function::maybe_changed_after::runs_nothing()
+        {
+            return;
+        }
+        let memo_ingredient_index = self.memo_ingredient_index(zalsa, id);
+        if self
+            .get_memo_from_table_for(zalsa, id, memo_ingredient_index)
+            .is_some()
+        {
+            return;
+        }
+        let zalsa_local = crate::plumbing::ZalsaDatabase::zalsa_local(db);
+        let crate::function::sync::ClaimResult::Claimed(_claim) = self.sync_table.try_claim(
+            zalsa,
+            zalsa_local,
+            id,
+            crate::function::sync::Reentrancy::Deny,
+        ) else {
+            return;
+        };
+        if self
+            .get_memo_from_table_for(zalsa, id, memo_ingredient_index)
+            .is_none()
+        {
+            self.matching_variant(db, zalsa, id, None);
+        }
+    }
+
+    /// The kept result of `id` whose dependencies each hold what they held, put in the slot as current: its value is dated as the one before it when it is equal to it, as a
+    /// result that was computed is.
+    #[cfg(feature = "persistence")]
+    fn matching_variant<'db>(
+        &'db self,
+        db: &'db C::DbView,
+        zalsa: &'db crate::zalsa::Zalsa,
+        id: crate::Id,
+        opt_old_memo: Option<&'db Memo<C>>,
+    ) -> Option<&'db Memo<C>> {
+        if !self.has_variants.load(std::sync::atomic::Ordering::Acquire)
+            || opt_old_memo.is_some_and(|old| old.header.tracked_output_ids().next().is_some())
+        {
+            return None;
+        }
+        // Taken out while it is looked at: fetching what it read runs queries, which look at their own.
+        let Some(mut kept) = self
+            .variants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id)
+        else {
+            ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "nothing is kept for this key, which is computed");
+            return None;
+        };
+        self.decode_kept(&mut kept);
+        let raw = crate::database::RawDatabase::from(db);
+        let found = kept.iter().position(|result| {
+            result.held.as_ref().is_some_and(|(read, memo)| {
+                // SAFETY: The kept entry owns this memo while it is examined.
+                let memo = unsafe { memo.0.as_ref() };
+                if memo.header.revisions.out_of_date(std::sync::atomic::Ordering::Acquire)
+                    || memo.accumulator_variant_replay_reason(zalsa).is_some()
+                {
+                    ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, "a kept result requires reexecution to reconstruct side outputs");
+                    return false;
+                }
+                read.iter().all(|(key, held)| {
+                    zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(
+                        zalsa,
+                        raw,
+                        key.key_index(),
+                    ) == Some(*held)
+                })
+            })
+        });
+        // Work that was done and is about to be done again: said with the first thing each kept result read that is not what it was.
+        if found.is_none()
+            && ::tracing::enabled!(target: "salsa::variants", ::tracing::Level::DEBUG)
+        {
+            for (read, _) in kept.iter().filter_map(|result| result.held.as_ref()) {
+                let differs = read.iter().find(|(key, held)| {
+                    zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(
+                        zalsa,
+                        raw,
+                        key.key_index(),
+                    ) != Some(*held)
+                });
+                ::tracing::debug!(
+                    target: "salsa::variants",
+                    query = C::DEBUG_NAME,
+                    key = id.as_bits(),
+                    variants = kept.len() as u64,
+                    differs = differs.map_or("nothing", |(key, _)| zalsa.lookup_ingredient(key.ingredient_index()).debug_name()),
+                    differs_key = differs.map_or(0, |(key, _)| key.key_index().as_bits()),
+                    // Whether there is a value to compare at all, which a mismatch of values and a value that cannot be told are not the same.
+                    told = differs.is_some_and(|(key, _)| zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(zalsa, raw, key.key_index()).is_some()),
+                    "a kept result is not given back: what it read is not what it was"
+                );
+            }
+        }
+        let taken = found.map(|found| kept.swap_remove(found));
+        if !kept.is_empty() {
+            self.variants
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(id)
+                .or_default()
+                .extend(kept);
+        }
+        let taken = taken?;
+        let (read, boxed) = taken.held?;
+        if let Some(saved) = taken.saved {
+            self.given_back
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(id, (read.clone(), saved));
+        }
+        self.touched.touch();
+        let boxed = std::mem::ManuallyDrop::new(boxed);
+        // SAFETY: The allocation is the entry's, which is not dropped.
+        let mut memo = unsafe { *Box::from_raw(boxed.0.as_ptr()) };
+        // The memo reads what was compared, not what it read when it was computed: queries it read that are not saved have no memo here.
+        let reads: Vec<_> = read
+            .iter()
+            .filter(|(key, _)| {
+                !zalsa
+                    .lookup_ingredient(key.ingredient_index())
+                    .is_tracked_struct()
+            })
+            .map(|&(key, _)| key)
+            .collect();
+        memo.header.revisions.set_reads(reads.into_iter());
+        let current = zalsa.current_revision();
+        memo.header.revisions.changed_at = current;
+        memo.header.verified_at.store(current);
+        // Dated as the value before it when it is that value, as a computed result is.
+        if let Some(old) = opt_old_memo
+            // Decoded to be compared, as a run's value is compared with them: a restored memo nothing has read is still bytes.
+            && let (Some(before), Some(value)) = (old.value(), memo.value())
+            && C::values_equal(before, value)
+            && memo.header.revisions.durability >= old.header.revisions.durability
+        {
+            memo.header.revisions.changed_at = old.header.revisions.changed_at;
+        }
+        ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "a kept result is given back: everything it read holds what it held");
+        Some(self.insert_memo(zalsa, id, memo, self.memo_ingredient_index(zalsa, id)))
+    }
+
     /// Executes the query function for the given `active_query`. Creates and stores
     /// a new memo with the result, backdated if possible. Once this completes,
     /// the query will have been popped off the active query stack.
@@ -41,11 +198,27 @@ where
     ) -> Option<&'db Memo<C>> {
         let database_key_index = claim_guard.database_key_index();
         let zalsa = claim_guard.zalsa();
+        crate::keyed::said_if_describing(C::DEBUG_NAME);
+
+        // A kept result whose dependencies all hold what they held is the answer, and is not computed again.
+        #[cfg(feature = "persistence")]
+        if let Some(memo) =
+            self.matching_variant(db, zalsa, database_key_index.key_index(), opt_old_memo)
+        {
+            return Some(memo);
+        }
 
         let id = database_key_index.key_index();
         let memo_ingredient_index = self.memo_ingredient_index(zalsa, id);
 
-        crate::tracing::info!("{:?}: executing query", database_key_index);
+        crate::tracing::info!(
+            "{:?}: executing query (depth {})",
+            database_key_index,
+            claim_guard.zalsa_local().query_depth()
+        );
+        if C::PERSIST {
+            crate::flatten::note_persisted_execution();
+        }
 
         zalsa.event(&|| {
             Event::new(EventKind::WillExecute {
@@ -55,10 +228,14 @@ where
 
         let (new_value, mut completed_query) = match C::CYCLE_STRATEGY {
             CycleRecoveryStrategy::Panic => {
+                let active_query = claim_guard.zalsa_local().push_query(database_key_index);
+                // Before the old memo's ids, which stand where both have one.
+                active_query
+                    .seed_tracked_struct_ids(&self.held_of(zalsa, database_key_index.key_index()));
                 let (new_value, active_query) = Self::execute_query(
                     db,
                     zalsa,
-                    claim_guard.zalsa_local().push_query(database_key_index),
+                    active_query,
                     opt_old_memo.map(|memo| &memo.header),
                 );
 
@@ -78,6 +255,13 @@ where
                 )
             }
         };
+
+        // A struct a flip is why this run did not make is held and not deleted.
+        self.delete_of_stale(
+            zalsa,
+            database_key_index.key_index(),
+            &mut completed_query.stale_tracked_structs,
+        );
 
         if let Some(old_memo) = opt_old_memo {
             // If the new value is equal to the old one, then it didn't
@@ -153,7 +337,7 @@ where
             match old_memo.header.previous_iteration(
                 database_key_index,
                 cancellation_count,
-                old_memo.value.is_some(),
+                old_memo.holds_value(),
             ) {
                 Some(previous_iteration) => {
                     if previous_iteration.reuse_as_provisional {
@@ -339,15 +523,66 @@ where
             old_header.seed_active_query(zalsa, &active_query);
         }
 
+        let ownership = zalsa.resolve_ownership(db.into(), active_query.database_key_index);
+        active_query.set_ownership(ownership);
+
         // Query was not previously executed, or value is potentially
         // stale, or value is absent. Let's execute!
+        Self::execute_timed(db, zalsa, active_query, opt_old_header.is_some())
+    }
+
+    fn execute_timed<'db>(
+        db: &'db C::DbView,
+        zalsa: &'db Zalsa,
+        active_query: ActiveQueryGuard<'db>,
+        again: bool,
+    ) -> (C::Output<'db>, ActiveQueryGuard<'db>) {
+        let timed = ::tracing::enabled!(target: "salsa::execution", ::tracing::Level::INFO);
+        if !timed {
+            let new_value = C::execute(
+                db,
+                C::id_to_input(zalsa, active_query.database_key_index.key_index()),
+            );
+            return (new_value, active_query);
+        }
+        // What this query took on its own: the time it ran less the time of the queries it
+        // started, which are told to it through the thread's running total.
+        let outer = CHILDREN_NANOS.replace(0);
+        let started = std::time::Instant::now();
         let new_value = C::execute(
             db,
             C::id_to_input(zalsa, active_query.database_key_index.key_index()),
         );
+        let total = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let children = CHILDREN_NANOS.replace(outer.saturating_add(total));
+        // Which query asked for this one: the one below it on the stack, or none, when what asked is not a query (the host, or a verification running it again).
+        let asked_by = crate::plumbing::ZalsaDatabase::zalsa_local(db)
+            .try_with_query_stack(|stack| {
+                stack.iter().rev().nth(1).map(|query| {
+                    zalsa
+                        .lookup_ingredient(query.database_key_index.ingredient_index())
+                        .debug_name()
+                })
+            })
+            .flatten()
+            .unwrap_or("none");
+        ::tracing::info!(
+            target: "salsa::execution",
+            asked_by,
+            ingredient = C::DEBUG_NAME,
+            nanos = total.saturating_sub(children),
+            again = u64::from(again),
+            key = active_query.database_key_index.key_index().as_bits(),
+            "a query executed"
+        );
 
         (new_value, active_query)
     }
+}
+
+crate::sync::thread_local! {
+    /// The time the queries started by the one now running have taken, in nanoseconds.
+    static CHILDREN_NANOS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 struct PreviousIteration {
@@ -389,8 +624,14 @@ impl MemoHeader {
         //    (we can't rely on `iteration` being updated for nested cycles because the nested cycles may have completed successfully).
         // b) It's guaranteed that this query will panic again anyway.
         // That's why we simply propagate the panic here. It simplifies our lives and it also avoids duplicate panic messages.
+        // A memo that is final and holds no value had its value dropped (see `drop_regenerable_values`): it is
+        // computed again, as a query with no memo is. Only a provisional one with no value is a poisoned memo.
+        if !has_value && !self.may_be_provisional() {
+            return None;
+        }
         if !has_value {
             tracing::warn!(
+                query = ?database_key_index,
                 "Propagating panic for cycle head that panicked in an earlier execution in that revision"
             );
             Cancelled::PropagatedPanic.throw();
@@ -556,6 +797,11 @@ impl<'a, C: Configuration> PoisonProvisionalIfPanicking<'a, C> {
 impl<C: Configuration> Drop for PoisonProvisionalIfPanicking<'_, C> {
     fn drop(&mut self) {
         if thread::panicking() {
+            tracing::warn!(
+                query = ?self.ingredient.database_key_index(self.id),
+                thread = ?thread::current().name(),
+                "a query is unwound by a panic or a cancellation, and its memo is poisoned for the revision"
+            );
             let revisions = QueryRevisions::empty().into_fixpoint_initial(
                 self.ingredient.database_key_index(self.id),
                 IterationStamp::initial(self.zalsa.runtime().cancellation_count()),
@@ -757,7 +1003,9 @@ fn complete_cycle_participant(
 
     let mut completed_query = complete_cycle_query(zalsa, active_query, iteration);
 
-    *completed_query.revisions.verified_final.get_mut() = false;
+    completed_query
+        .revisions
+        .set_verified_final(false, std::sync::atomic::Ordering::Relaxed);
     completed_query
         .revisions
         .set_cycle_heads(cycle_heads, iteration);
@@ -807,7 +1055,9 @@ fn try_complete_cycle_head(
         completed_query
             .revisions
             .set_cycle_converged(this_converged);
-        *completed_query.revisions.verified_final.get_mut() = false;
+        completed_query
+            .revisions
+            .set_verified_final(false, std::sync::atomic::Ordering::Relaxed);
 
         // Transfer ownership of this query to the outer cycle, so that it can claim it
         // and other threads don't compete for the same lock.
@@ -855,7 +1105,9 @@ fn try_complete_cycle_head(
             }
         }
 
-        *completed_query.revisions.verified_final.get_mut() = true;
+        completed_query
+            .revisions
+            .set_verified_final(true, std::sync::atomic::Ordering::Relaxed);
 
         zalsa.event(&|| {
             Event::new(EventKind::DidFinalizeCycle {
@@ -903,7 +1155,9 @@ fn try_complete_cycle_head(
     completed_query
         .revisions
         .set_cycle_heads(cycle_heads, iteration);
-    *completed_query.revisions.verified_final.get_mut() = false;
+    completed_query
+        .revisions
+        .set_verified_final(false, std::sync::atomic::Ordering::Relaxed);
 
     Err((completed_query, iteration))
 }
