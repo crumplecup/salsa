@@ -1,0 +1,8 @@
+# Both harnesses generate target/tests/trybuild/salsa/Cargo.toml and reuse its
+# trybuildNNN binary names. Running them together can execute the wrong fixture.
+[test-groups.trybuild]
+max-threads = 1
+
+[[profile.default.overrides]]
+filter = 'binary(=compile_fail) | binary(=compile_pass)'
+test-group = 'trybuild'
