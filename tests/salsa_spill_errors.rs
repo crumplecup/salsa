@@ -1,0 +1,392 @@
+#![cfg(all(feature = "persistence", feature = "inventory"))]
+
+use salsa::{Database, SaveError, SaveErrorKind, SpillError, SpillErrorKind, SpillKey, SpillStore};
+use std::collections::HashMap;
+use std::error::Error;
+use std::io;
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+#[salsa::input(persist, singleton)]
+struct Setting {
+    #[returns(copy)]
+    value: u32,
+}
+
+static EXECUTED: AtomicUsize = AtomicUsize::new(0);
+
+#[salsa::tracked(persist, returns(ref))]
+fn memo(db: &dyn Database) -> String {
+    EXECUTED.fetch_add(1, Ordering::SeqCst);
+    format!("answer {}", Setting::get(db).value(db))
+}
+
+#[salsa::tracked]
+fn outer(db: &dyn Database) -> String {
+    memo(db).clone()
+}
+
+#[salsa::db]
+#[derive(Clone, Default)]
+struct Db {
+    storage: salsa::Storage<Self>,
+}
+
+#[salsa::db]
+impl Database for Db {}
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Normal,
+    Missing,
+    Io,
+    WrappedIo,
+    Corrupt,
+    Truncated,
+    IoOnce,
+}
+
+#[derive(Debug)]
+struct StoreFailure(io::Error);
+
+impl std::fmt::Display for StoreFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("foreign store failure")
+    }
+}
+
+impl Error for StoreFailure {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+struct Store {
+    values: Mutex<HashMap<SpillKey, Vec<u8>>>,
+    mode: Mutex<Mode>,
+    reads: AtomicUsize,
+}
+
+impl SpillStore for Store {
+    fn put(&self, key: SpillKey, bytes: &[u8]) {
+        self.values.lock().unwrap().insert(key, bytes.to_vec());
+    }
+
+    fn get(&self, _: SpillKey) -> Option<Vec<u8>> {
+        panic!("Salsa must use the fallible read hook")
+    }
+
+    fn try_get(&self, key: SpillKey) -> Result<Option<Vec<u8>>, Box<dyn Error + Send + Sync>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        let mode = {
+            let mut mode = self.mode.lock().unwrap();
+            let result = *mode;
+            if matches!(result, Mode::IoOnce) {
+                *mode = Mode::Normal;
+            }
+            result
+        };
+        match mode {
+            Mode::Normal => Ok(self.values.lock().unwrap().get(&key).cloned()),
+            Mode::Missing => Ok(None),
+            Mode::Io | Mode::IoOnce => Err(Box::new(io::Error::from_raw_os_error(13))),
+            Mode::WrappedIo => Err(Box::new(StoreFailure(io::Error::from_raw_os_error(13)))),
+            Mode::Corrupt => Ok(Some(vec![0xc1])),
+            Mode::Truncated => Ok(Some(vec![0xd9, 5, b'a'])),
+        }
+    }
+}
+
+// The installed store is process-global. Restore it even if an assertion fails,
+// and keep these tests independent of the harness's thread count.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+struct Fixture {
+    db: Db,
+    store: Arc<Store>,
+    _guard: MutexGuard<'static, ()>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let guard = SERIAL.lock().unwrap_or_else(|error| error.into_inner());
+        let store = Arc::new(Store {
+            values: Mutex::new(HashMap::new()),
+            mode: Mutex::new(Mode::Normal),
+            reads: AtomicUsize::new(0),
+        });
+        salsa::set_spill_store(Some(store.clone()));
+        EXECUTED.store(0, Ordering::SeqCst);
+        let mut db = Db::default();
+        Setting::new(&db, 42);
+        assert_eq!(memo(&db), "answer 42");
+        assert_eq!(db.spill_persisted().written, 1);
+        Self {
+            db,
+            store,
+            _guard: guard,
+        }
+    }
+
+    fn mode(&self, mode: Mode) {
+        *self.store.mode.lock().unwrap() = mode;
+    }
+
+    fn key(&self) -> SpillKey {
+        *self.store.values.lock().unwrap().keys().next().unwrap()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        salsa::set_spill_store(None);
+    }
+}
+
+#[track_caller]
+fn read(db: &Db) -> Result<&String, SpillError> {
+    SpillError::catch(AssertUnwindSafe(|| memo(db)))
+}
+
+#[test]
+fn absent_store_and_absent_value_are_distinct_and_retriable() {
+    let fixture = Fixture::new();
+    salsa::set_spill_store(None);
+    let absent = read(&fixture.db).unwrap_err();
+    assert_eq!(absent.kind(), SpillErrorKind::StoreUnavailable);
+    assert_eq!(absent.key(), Some(fixture.key()));
+    assert_eq!(absent.query(), "memo");
+    assert!(absent.source().is_none());
+
+    salsa::set_spill_store(Some(fixture.store.clone()));
+    fixture.mode(Mode::Missing);
+    let missing = read(&fixture.db).unwrap_err();
+    assert_eq!(missing.kind(), SpillErrorKind::MissingValue);
+    assert_eq!(missing.key(), absent.key());
+    assert!(missing.source().is_none());
+
+    fixture.mode(Mode::Normal);
+    assert_eq!(read(&fixture.db).unwrap(), "answer 42");
+    assert_eq!(EXECUTED.load(Ordering::SeqCst), 1);
+    // Successful restoration is cached; the store is no longer read.
+    fixture.mode(Mode::Io);
+    assert_eq!(read(&fixture.db).unwrap(), "answer 42");
+}
+
+#[test]
+fn foreign_errors_keep_their_types_and_full_source_chains() {
+    let fixture = Fixture::new();
+    for mode in [Mode::Io, Mode::WrappedIo] {
+        fixture.mode(mode);
+        let error = read(&fixture.db).unwrap_err();
+        assert_eq!(error.kind(), SpillErrorKind::Read);
+        assert_eq!(error.key(), Some(fixture.key()));
+        if matches!(mode, Mode::Io) {
+            assert!(error.source().unwrap().is::<io::Error>());
+        } else {
+            assert!(error.source().unwrap().is::<StoreFailure>());
+        }
+        let report = eyre::Report::new(error);
+        let io = report
+            .chain()
+            .find_map(|error| error.downcast_ref::<io::Error>())
+            .unwrap();
+        assert_eq!(io.raw_os_error(), Some(13));
+    }
+    fixture.mode(Mode::Normal);
+    assert_eq!(read(&fixture.db).unwrap(), "answer 42");
+    assert_eq!(EXECUTED.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn tracked_helpers_forward_the_boundary_caller_before_boxing_and_mapping() {
+    #[track_caller]
+    fn helper(db: &Db) -> Result<(), eyre::Report> {
+        read(db).map(|_| ()).map_err(eyre::Report::new)
+    }
+
+    fn untracked(db: &Db) -> (eyre::Report, u32) {
+        let line = line!() + 1;
+        let error = helper(db).unwrap_err();
+        (error, line)
+    }
+
+    let fixture = Fixture::new();
+    fixture.mode(Mode::Io);
+    let direct_line = line!() + 1;
+    let direct = SpillError::catch(AssertUnwindSafe(|| memo(&fixture.db))).unwrap_err();
+    let helper_line = line!() + 1;
+    let forwarded = helper(&fixture.db).unwrap_err();
+    let (bounded, bounded_line) = untracked(&fixture.db);
+    for (report, line) in [
+        (eyre::Report::new(direct), direct_line),
+        (forwarded, helper_line),
+        (bounded, bounded_line),
+    ] {
+        let error = report.downcast_ref::<SpillError>().unwrap();
+        assert_eq!(error.location().file(), file!());
+        assert_eq!(error.location().line(), line);
+        assert!(format!("{report:?}").contains(&format!("{}:{line}:", file!())));
+        assert!(report.chain().any(|error| error.is::<io::Error>()));
+    }
+}
+
+#[test]
+fn a_nested_query_can_be_retried_after_a_read_failure() {
+    let fixture = Fixture::new();
+    fixture.mode(Mode::Io);
+    let line = line!() + 1;
+    let error = SpillError::catch(AssertUnwindSafe(|| outer(&fixture.db))).unwrap_err();
+    assert_eq!(error.kind(), SpillErrorKind::Read);
+    assert_eq!(error.location().line(), line);
+    assert_eq!(error.query(), "memo");
+    fixture.mode(Mode::Normal);
+    assert_eq!(outer(&fixture.db), "answer 42");
+    assert_eq!(EXECUTED.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn invalid_store_encoding_retains_the_codec_error_and_allows_repair() {
+    let fixture = Fixture::new();
+    fixture.mode(Mode::Corrupt);
+    let error = read(&fixture.db).unwrap_err();
+    assert_eq!(error.kind(), SpillErrorKind::Decode);
+    assert_eq!(error.key(), Some(fixture.key()));
+    assert!(error.source().unwrap().is::<rmp_serde::decode::Error>());
+    fixture.mode(Mode::Normal);
+    assert_eq!(read(&fixture.db).unwrap(), "answer 42");
+    assert_eq!(EXECUTED.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn foreign_errors_inside_the_decoder_keep_their_source_chain() {
+    let fixture = Fixture::new();
+    fixture.mode(Mode::Truncated);
+    let error = read(&fixture.db).unwrap_err();
+    assert_eq!(error.kind(), SpillErrorKind::Decode);
+    assert!(error.source().unwrap().is::<rmp_serde::decode::Error>());
+    let report = eyre::Report::new(error);
+    let io = report
+        .chain()
+        .find_map(|source| source.downcast_ref::<io::Error>())
+        .unwrap();
+    assert_eq!(io.kind(), io::ErrorKind::UnexpectedEof);
+    fixture.mode(Mode::Normal);
+    assert_eq!(read(&fixture.db).unwrap(), "answer 42");
+}
+
+#[track_caller]
+fn save(db: &mut Db) -> Result<Vec<u8>, SaveError> {
+    let mut bytes = Vec::new();
+    <dyn Database>::try_serialize(db, &mut serde_json::Serializer::new(&mut bytes))?;
+    Ok(bytes)
+}
+
+#[test]
+fn lazy_snapshot_decode_failures_are_typed_without_a_store() {
+    let mut fixture = Fixture::new();
+    let text = String::from_utf8(save(&mut fixture.db).unwrap()).unwrap();
+    let encoded = serde_json::to_string(&rmp_serde::to_vec("answer 42").unwrap()).unwrap();
+    let payload = format!("\"value\":{encoded}");
+    assert!(text.contains(&payload));
+    let corrupt = text.replacen(&payload, "\"value\":[193]", 1);
+    let mut db = Db::default();
+    <dyn Database>::try_deserialize(&mut db, &mut serde_json::Deserializer::from_str(&corrupt))
+        .unwrap();
+    salsa::set_spill_store(None);
+    let error = read(&db).unwrap_err();
+    assert_eq!(error.kind(), SpillErrorKind::Decode);
+    assert_eq!(error.query(), "memo");
+    assert_eq!(error.key(), None);
+    assert!(error.source().unwrap().is::<rmp_serde::decode::Error>());
+}
+
+#[test]
+fn simultaneous_initializers_retry_after_one_foreign_failure() {
+    let fixture = Fixture::new();
+    fixture.mode(Mode::IoOnce);
+    let results = std::thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for _ in 0..2 {
+            let db = fixture.db.clone();
+            workers.push(scope.spawn(move || read(&db).cloned()));
+        }
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1);
+    assert_eq!(
+        results
+            .iter()
+            .filter(|result| matches!(result, Err(error) if error.kind() == SpillErrorKind::Read))
+            .count(),
+        1
+    );
+    assert_eq!(fixture.store.reads.load(Ordering::SeqCst), 2);
+    assert_eq!(read(&fixture.db).unwrap(), "answer 42");
+    assert_eq!(EXECUTED.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn saving_spilled_memos_retains_store_sources_and_the_save_caller() {
+    let mut fixture = Fixture::new();
+    let expected = save(&mut fixture.db).unwrap();
+    for mode in [Mode::Missing, Mode::WrappedIo] {
+        fixture.mode(mode);
+        let line = line!() + 1;
+        let error = save(&mut fixture.db).unwrap_err();
+        assert_eq!(error.kind(), SaveErrorKind::Spill { query: "memo" });
+        assert_eq!(error.location().file(), file!());
+        assert_eq!(error.location().line(), line);
+        let spill = error
+            .source()
+            .unwrap()
+            .downcast_ref::<SpillError>()
+            .unwrap();
+        assert_eq!(spill.location(), error.location());
+        assert_eq!(spill.key(), Some(fixture.key()));
+        if matches!(mode, Mode::WrappedIo) {
+            let report = eyre::Report::new(error);
+            assert!(report.chain().any(|error| error.is::<StoreFailure>()));
+            assert_eq!(
+                report
+                    .chain()
+                    .find_map(|error| error.downcast_ref::<io::Error>())
+                    .unwrap()
+                    .raw_os_error(),
+                Some(13)
+            );
+        } else {
+            assert_eq!(spill.kind(), SpillErrorKind::MissingValue);
+        }
+    }
+    fixture.mode(Mode::Normal);
+    assert_eq!(save(&mut fixture.db).unwrap(), expected);
+    assert_eq!(EXECUTED.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn segment_callbacks_cannot_swallow_a_retained_spill_failure() {
+    let mut fixture = Fixture::new();
+    fixture.mode(Mode::WrappedIo);
+    let line = line!() + 1;
+    let error = <dyn Database>::try_save_segments::<io::Error>(
+        &mut fixture.db,
+        |_| Ok(()),
+        |_, value| {
+            let _ = serde_json::to_vec(value);
+            Ok(())
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), SaveErrorKind::Spill { query: "memo" });
+    assert_eq!(error.location().line(), line);
+    let report = eyre::Report::new(error);
+    assert!(report.chain().any(|error| error.is::<StoreFailure>()));
+    assert!(report.chain().any(|error| error.is::<io::Error>()));
+    fixture.mode(Mode::Normal);
+    assert!(save(&mut fixture.db).is_ok());
+}

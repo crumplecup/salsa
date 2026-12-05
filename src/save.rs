@@ -14,6 +14,8 @@ pub enum SaveErrorKind {
     Memo { query: &'static str },
     /// Encoding a retained query variant.
     Variant { query: &'static str },
+    /// Reading an already encoded query result from the spill store.
+    Spill { query: &'static str },
     /// The outer serializer or a segmented-save callback failed.
     Serialize,
 }
@@ -54,6 +56,7 @@ impl fmt::Display for SaveError {
             }
             SaveErrorKind::Memo { query } => write!(f, "failed to save query {query}")?,
             SaveErrorKind::Variant { query } => write!(f, "failed to save variant of {query}")?,
+            SaveErrorKind::Spill { query } => write!(f, "failed to save spilled query {query}")?,
             SaveErrorKind::Serialize => f.write_str("failed to serialize database")?,
         }
         write!(f, " at {}", self.location)
@@ -117,6 +120,31 @@ pub(crate) fn encode_error<E: serde::ser::Error>(
         if first.is_none() {
             *first = Some(SaveError {
                 kind,
+                source: Box::new(source),
+                location: errors.location,
+            });
+        }
+    }
+    serialized
+}
+
+/// Retain store errors before the compatibility Serde API converts them to text.
+pub(crate) fn spill_error<E: serde::ser::Error>(
+    errors: Option<&SaveContext>,
+    source: crate::SpillError,
+) -> E {
+    let source = match errors {
+        Some(errors) => source.at(errors.location),
+        None => source,
+    };
+    let serialized = E::custom(&source);
+    if let Some(errors) = errors {
+        let mut first = errors.error.lock();
+        if first.is_none() {
+            *first = Some(SaveError {
+                kind: SaveErrorKind::Spill {
+                    query: source.query(),
+                },
                 source: Box::new(source),
                 location: errors.location,
             });

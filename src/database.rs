@@ -240,6 +240,8 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
 
     /// Write the values of persisted memos to the spill store (see [`crate::set_spill_store`]) and
     /// drop them from memory: the next query that reads one finds it valid and reads its value back.
+    /// Use [`crate::SpillError::catch`] around subsequent top-level query calls
+    /// to receive failures to read or decode the spilled values.
     ///
     /// **WARNING:** Just like an ordinary write, this method triggers cancellation.
     fn spill_persisted(&mut self) -> crate::SpillReport {
@@ -637,7 +639,7 @@ mod persistence {
             SerializeDatabase::new(self)
         }
 
-        /// Serialize a snapshot, retaining codec and output errors with their sources.
+        /// Serialize a snapshot, retaining codec, spill-read and output errors with their sources.
         ///
         /// The error records this call site. Helpers can forward their caller with
         /// `#[track_caller]`. Custom Serde implementations must themselves retain any

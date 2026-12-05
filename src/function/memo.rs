@@ -474,7 +474,14 @@ impl<C: Configuration> Memo<C> {
             Some(value) => value,
             None => {
                 let spilled = self.spilled.as_ref()?;
-                spilled.restored.get_or_init(|| restore::<C>(&spilled.at))
+                // A failed initializer leaves OnceLock empty, so repairing a
+                // transient store failure allows the same memo to be retried.
+                spilled
+                    .restored
+                    .get_or_init(|| match restore::<C>(&spilled.at) {
+                        Ok(value) => value,
+                        Err(error) => error.throw(),
+                    })
             }
         };
         // SAFETY: Guaranteed by `Configuration`; the restored lifetime is
@@ -583,39 +590,61 @@ impl<C: Configuration> Memo<C> {
     /// what the store holds. `None` for a memo whose value is in memory.
     #[cfg(feature = "persistence")]
     pub(super) fn encoded(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
-        let spilled = self.spilled.as_ref()?;
-        Some(match &spilled.at {
+        match self.try_encoded() {
+            Ok(encoded) => encoded,
+            Err(error) => error.throw(),
+        }
+    }
+
+    #[cfg(feature = "persistence")]
+    fn try_encoded(&self) -> Result<Option<std::borrow::Cow<'_, [u8]>>, crate::SpillError> {
+        let Some(spilled) = self.spilled.as_ref() else {
+            return Ok(None);
+        };
+        Ok(Some(match &spilled.at {
             SpilledAt::Held(bytes) => std::borrow::Cow::Borrowed(bytes),
-            SpilledAt::Stored(key) => std::borrow::Cow::Owned(
-                crate::spill::spill_store()
-                    .and_then(|store| store.get(*key))
-                    .unwrap_or_else(|| panic!("a spilled value is not in the store: {key:?}")),
-            ),
-        })
+            SpilledAt::Stored(key) => {
+                std::borrow::Cow::Owned(crate::spill::read(C::DEBUG_NAME, *key)?)
+            }
+        }))
     }
 }
 
 /// Decode a value that was spilled or restored without being decoded.
-fn restore<C: Configuration>(at: &SpilledAt) -> C::Output<'static> {
+#[track_caller]
+fn restore<C: Configuration>(at: &SpilledAt) -> Result<C::Output<'static>, crate::SpillError> {
     #[cfg(feature = "persistence")]
     {
         let fetched;
         let bytes: &[u8] = match at {
             SpilledAt::Held(bytes) => bytes,
             SpilledAt::Stored(key) => {
-                fetched = crate::spill::spill_store()
-                    .and_then(|store| store.get(*key))
-                    .unwrap_or_else(|| panic!("a spilled value is not in the store: {key:?}"));
+                fetched = crate::spill::read(C::DEBUG_NAME, *key)?;
                 &fetched
             }
         };
-        C::deserialize(&mut rmp_serde::Deserializer::new(bytes))
-            .unwrap_or_else(|error| panic!("a spilled value could not be decoded: {error}"))
+        match C::deserialize(&mut rmp_serde::Deserializer::new(bytes)) {
+            Ok(value) => Ok(value),
+            Err(source) => Err(crate::SpillError::new(
+                crate::SpillErrorKind::Decode,
+                C::DEBUG_NAME,
+                match at {
+                    SpilledAt::Stored(key) => Some(*key),
+                    SpilledAt::Held(_) => None,
+                },
+                Some(Box::new(source)),
+            )),
+        }
     }
     #[cfg(not(feature = "persistence"))]
     {
         let _ = at;
-        panic!("a spilled value needs the persistence feature")
+        Err(crate::SpillError::new(
+            crate::SpillErrorKind::PersistenceUnavailable,
+            C::DEBUG_NAME,
+            None,
+            None,
+        ))
     }
 }
 
@@ -678,10 +707,8 @@ pub(crate) mod persistence {
 
     /// A reference to the fields of a [`Memo`], with its [`QueryRevisions`] transformed.
     pub(crate) struct MappedMemo<'memo, C: Configuration> {
-        /// The value, when it is in memory as one.
-        pub(crate) value: Option<&'memo C::Output<'memo>>,
-        /// The value as bytes, when it is not: a restored memo nothing has read, or a spilled one.
-        pub(crate) encoded: Option<std::borrow::Cow<'memo, [u8]>>,
+        // Defer store reads until Serialize, where errors can be returned to Serde.
+        memo: &'memo Memo<C>,
         /// 0 for a memo that is current at the save, which a restore gives the revision it restores; [`OUT_OF_DATE`] for one that is to be run again whatever it read;
         /// else the revision it was last shown current.
         pub(crate) verified_at: usize,
@@ -730,13 +757,6 @@ pub(crate) mod persistence {
             reexecute: bool,
             errors: Option<&'memo crate::save::SaveContext>,
         ) -> MappedMemo<'memo, C> {
-            // A value that is still bytes is saved as the bytes it is, and is not decoded to be encoded.
-            let encoded = self.encoded();
-            let value = if encoded.is_some() {
-                None
-            } else {
-                self.value()
-            };
             let Memo { ref header, .. } = *self;
             let MemoHeader {
                 ref verified_at,
@@ -744,8 +764,7 @@ pub(crate) mod persistence {
             } = *header;
 
             MappedMemo {
-                value,
-                encoded,
+                memo: self,
                 verified_at: if reexecute
                     || revisions.out_of_date(std::sync::atomic::Ordering::Acquire)
                 {
@@ -795,17 +814,19 @@ pub(crate) mod persistence {
             }
 
             let MappedMemo {
-                value,
-                encoded,
+                memo,
                 verified_at,
                 revisions,
                 errors,
             } = self;
 
+            let encoded = memo
+                .try_encoded()
+                .map_err(|source| crate::save::spill_error(*errors, source))?;
             // The value is saved as bytes of its own, so that a restore can keep them until a query
             // asks for the value.
             let owned;
-            let bytes: &[u8] = match (encoded, value) {
+            let bytes: &[u8] = match (encoded.as_deref(), memo.value.as_ref()) {
                 (Some(encoded), _) => encoded,
                 (None, Some(value)) => {
                     let mut buffer = Vec::new();

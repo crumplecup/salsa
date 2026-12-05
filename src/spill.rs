@@ -11,6 +11,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
+mod error;
+pub use error::{SpillError, SpillErrorKind};
+
 /// Where a memo's value is kept in a store: the database it is of, the query, and the key it was
 /// asked with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -31,6 +34,18 @@ pub trait SpillStore: Send + Sync {
     /// What was put under `key`.
     fn get(&self, key: SpillKey) -> Option<Vec<u8>>;
 
+    /// Read a value, distinguishing missing data from a storage failure.
+    ///
+    /// Salsa uses this entry point for restoration and saving spilled memos.
+    /// Fallible stores should override it and return their original error,
+    /// preserving its source chain. Existing infallible stores can use the default.
+    fn try_get(
+        &self,
+        key: SpillKey,
+    ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(self.get(key))
+    }
+
     /// Called when a spill is over, so that a store that keeps what it was given in memory to write
     /// it together can write the rest.
     fn flush(&self) {}
@@ -47,6 +62,34 @@ pub fn set_spill_store(store: Option<Arc<dyn SpillStore>>) {
 
 pub(crate) fn spill_store() -> Option<Arc<dyn SpillStore>> {
     STORE.read().ok().and_then(|store| store.clone())
+}
+
+#[cfg(feature = "persistence")]
+#[track_caller]
+pub(crate) fn read(query: &'static str, key: SpillKey) -> Result<Vec<u8>, SpillError> {
+    let Some(store) = spill_store() else {
+        return Err(SpillError::new(
+            SpillErrorKind::StoreUnavailable,
+            query,
+            Some(key),
+            None,
+        ));
+    };
+    match store.try_get(key) {
+        Ok(Some(bytes)) => Ok(bytes),
+        Ok(None) => Err(SpillError::new(
+            SpillErrorKind::MissingValue,
+            query,
+            Some(key),
+            None,
+        )),
+        Err(source) => Err(SpillError::new(
+            SpillErrorKind::Read,
+            query,
+            Some(key),
+            Some(source),
+        )),
+    }
 }
 
 /// What a spill did.
