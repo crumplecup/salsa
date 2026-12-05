@@ -1,0 +1,108 @@
+#![cfg(all(feature = "persistence", feature = "inventory"))]
+
+//! A database saved after a tracked struct was deleted is restored, and what is made again has the ids it had.
+//!
+//! A deleted tracked struct stays allocated, to be reused with the next generation. A live one may be in a slot after
+//! a deleted one, or in a slot that was reused, so its id has a generation: the state must be restored slot by slot
+//! and not as though the live ones were allocated one after the other, or it cannot be restored at all, and a run that
+//! flipped a cfg and put it back (which makes and deletes the modules only one cfg has) starts again from nothing.
+
+use salsa::plumbing::AsId;
+use salsa::{Database, Setter, Storage};
+
+#[salsa::input(persist, singleton)]
+struct Source {
+    #[returns(copy)]
+    value: usize,
+}
+
+#[salsa::tracked(persist)]
+struct Module<'db> {
+    #[returns(copy)]
+    name: usize,
+}
+
+#[salsa::db]
+#[derive(Clone, Default)]
+struct Db {
+    storage: Storage<Self>,
+}
+
+#[salsa::db]
+impl Database for Db {}
+
+/// Not saved. Makes the modules the source says: the second of four is not made when the source is 2.
+#[salsa::tracked(returns(ref))]
+fn modules(db: &dyn Database) -> Vec<Module<'_>> {
+    let names: &[usize] = if Source::get(db).value(db) == 2 {
+        &[0, 2, 3]
+    } else {
+        &[0, 1, 2, 3]
+    };
+    names.iter().map(|name| Module::new(db, *name)).collect()
+}
+
+fn ids(db: &Db) -> Vec<u64> {
+    modules(db)
+        .iter()
+        .map(|module| module.as_id().as_bits())
+        .collect()
+}
+
+/// The ids `modules` gives in a database whose source goes through `values`, and in one restored from it.
+fn saved_and_restored(values: &[usize]) -> (Vec<u64>, Vec<u64>) {
+    let mut db = Db::default();
+    let source = Source::new(&db, values[0]);
+    ids(&db);
+    for value in &values[1..] {
+        source.set_value(&mut db).to(*value);
+        ids(&db);
+    }
+    let before = ids(&db);
+    let saved = serde_json::to_string(&<dyn Database>::as_serialize(&mut db))
+        .expect("the database is serialized");
+
+    let mut restored = Db::default();
+    <dyn Database>::deserialize(
+        &mut restored,
+        &mut serde_json::Deserializer::from_str(&saved),
+    )
+    .unwrap_or_else(|error| panic!("the saved database is restored: {error}"));
+    (before, ids(&restored))
+}
+
+#[test]
+fn a_database_saved_with_a_deleted_struct_before_a_live_one_is_restored_with_the_ids_it_had() {
+    // The module `1` is deleted, and `2` and `3` are in the slots after it.
+    let (saved, restored) = saved_and_restored(&[1, 2]);
+    assert_eq!(saved.len(), 3);
+    assert_eq!(restored, saved);
+}
+
+#[test]
+fn a_database_saved_with_a_reused_slot_is_restored_with_the_ids_it_had() {
+    // The module `1` is deleted and made again, in the slot it had, with the next generation.
+    let (saved, restored) = saved_and_restored(&[1, 2, 1]);
+    assert_eq!(saved.len(), 4);
+    assert_eq!(restored, saved);
+}
+
+#[test]
+fn the_live_structs_of_a_database_are_listed_with_the_ids_they_have() {
+    // The module `1` is deleted and made again with the next generation: the list says that id and not the slot's.
+    let mut db = Db::default();
+    let source = Source::new(&db, 1);
+    ids(&db);
+    for value in [2, 1] {
+        source.set_value(&mut db).to(value);
+        ids(&db);
+    }
+    let mut made = ids(&db);
+    let mut listed: Vec<u64> = salsa::plumbing::live_struct_ids(&db, "Module")
+        .into_iter()
+        .map(|id| id.as_bits())
+        .collect();
+    made.sort_unstable();
+    listed.sort_unstable();
+    assert_eq!(listed, made);
+}

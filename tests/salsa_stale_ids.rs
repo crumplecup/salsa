@@ -1,0 +1,140 @@
+#![cfg(all(feature = "persistence", feature = "inventory"))]
+
+//! An id that a restored memo lists, of a struct that has since been deleted and whose slot another query's struct has,
+//! is not taken over when the query makes the struct again.
+//!
+//! A saved memo lists the ids of the structs it made. If one of them is deleted (the query that took it from the saved
+//! state stops making it) and a struct of another query is made in its slot, with the next generation, the memo's id
+//! names a slot that is another struct's now. Making it again used to update that slot as if it were the old struct: the
+//! other query's struct was overwritten, and what held its id read a struct that was gone.
+
+use salsa::plumbing::AsId;
+use salsa::{Database, Setter, Storage};
+
+#[salsa::input(persist, singleton)]
+struct Source {
+    #[returns(copy)]
+    value: usize,
+}
+
+/// Identified by its name, as a module is.
+#[salsa::tracked(persist)]
+struct Module<'db> {
+    #[returns(copy)]
+    name: usize,
+    #[tracked]
+    #[returns(copy)]
+    size: usize,
+}
+
+#[salsa::db]
+#[derive(Clone, Default)]
+struct Db {
+    storage: Storage<Self>,
+}
+
+#[salsa::db]
+impl Database for Db {}
+
+/// Saved: its memo lists the module `1`, and runs again whenever the source changes.
+#[salsa::tracked(persist, returns(ref))]
+fn owner(db: &dyn Database) -> Vec<Module<'_>> {
+    vec![Module::new(db, 1, Source::get(db).value(db))]
+}
+
+/// Not saved. Makes the module `1` while the source is 1: the first to make it in the restored process takes what the
+/// saved state gave it, and when it stops making it the module is deleted.
+#[salsa::tracked(returns(ref))]
+fn thief(db: &dyn Database) -> Vec<Module<'_>> {
+    if Source::get(db).value(db) == 1 {
+        vec![Module::new(db, 1, 0)]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Not saved. Makes another module, which takes the slot the deleted one left.
+#[salsa::tracked(returns(ref))]
+fn other(db: &dyn Database) -> Vec<Module<'_>> {
+    let _ = Source::get(db).value(db);
+    vec![Module::new(db, 99, 7)]
+}
+
+/// Whether the slot the saved memo lists is taken by another query's struct before the owner makes its module again.
+#[derive(Clone, Copy, Debug)]
+enum Slot {
+    /// It is: the owner's memo lists an id of an earlier generation of a slot that holds `other`'s module.
+    ReusedByAnother,
+    /// It is not: nothing makes a struct in the slot the deleted module left.
+    Free,
+}
+
+/// What `other`'s module holds after the owner made its module again, what the owner's module holds, and whether the two
+/// are in one slot.
+fn after(slot: Slot) -> (Option<usize>, usize, bool) {
+    let mut db = Db::default();
+    Source::new(&db, 1);
+    owner(&db);
+    let saved = serde_json::to_string(&<dyn Database>::as_serialize(&mut db))
+        .expect("the database is saved");
+
+    let mut restored = Db::default();
+    <dyn Database>::deserialize(
+        &mut restored,
+        &mut serde_json::Deserializer::from_str(&saved),
+    )
+    .unwrap_or_else(|error| panic!("the saved database is restored: {error}"));
+
+    // The module `1` is taken from the saved state by `thief`, then deleted when `thief` does not make it.
+    let listed = thief(&restored)[0].as_id();
+    let source = Source::get(&restored);
+    source.set_value(&mut restored).to(2);
+    assert!(thief(&restored).is_empty());
+    let others = matches!(slot, Slot::ReusedByAnother).then(|| {
+        let taken = other(&restored)[0].as_id();
+        assert_eq!(
+            taken.index(),
+            listed.index(),
+            "the deleted module's slot is the one `other` makes its module in"
+        );
+        assert_ne!(taken.generation(), listed.generation());
+        taken
+    });
+    // The owner's memo is of the revision before: it runs again and makes the module `1` again.
+    let mine = owner(&restored)[0];
+    let others_size = others.map(|_| other(&restored)[0].size(&restored));
+    (
+        others_size,
+        mine.size(&restored),
+        others.is_some_and(|taken| taken.index() == mine.as_id().index()),
+    )
+}
+
+#[test]
+fn a_slot_another_query_has_is_not_taken_over_by_a_memo_that_lists_the_struct_that_was_in_it() {
+    let (others_size, mine_size, in_one_slot) = after(Slot::ReusedByAnother);
+    assert_eq!(
+        others_size,
+        Some(7),
+        "the module of the other query is as it was made"
+    );
+    assert_eq!(
+        mine_size, 2,
+        "the owner's module is made with what the owner read"
+    );
+    assert!(
+        !in_one_slot,
+        "the owner's module is a new one, not the slot of another query's"
+    );
+}
+
+#[test]
+fn a_slot_nobody_took_is_made_again_for_the_memo_that_lists_the_struct_that_was_in_it() {
+    let (others_size, mine_size, in_one_slot) = after(Slot::Free);
+    assert_eq!(others_size, None);
+    assert_eq!(
+        mine_size, 2,
+        "the owner's module is made with what the owner read"
+    );
+    assert!(!in_one_slot);
+}

@@ -1,0 +1,137 @@
+#![cfg(all(feature = "persistence", feature = "inventory"))]
+
+//! Sets that overlap are verified for what they share only once in a revision.
+//!
+//! A restored memo refers to the set of edges it reaches, and the set is checked once for every memo that shares it. In cordial the
+//! sets are not the same ones: 275,205 of them, of about 122 edges each, drawn from 374,060 edges in all, because a crate's functions
+//! each reach the crate's common edges and a few of their own. An incremental run that changed one constant checked 97.5 million
+//! members of sets (60 s of loading), where a verdict kept for each edge would have looked at the 374,060 once.
+
+use salsa::{Database, Setter, Storage};
+
+/// Held at a high durability: a watermark every set has among its edges.
+#[salsa::input(persist, singleton)]
+struct Library {
+    #[returns(copy)]
+    value: usize,
+}
+
+#[salsa::input(persist)]
+struct Cell {
+    #[returns(copy)]
+    value: usize,
+}
+
+/// The cells a group of queries reads.
+#[salsa::input(persist)]
+struct Group {
+    #[returns(ref)]
+    cells: Vec<Cell>,
+}
+
+#[salsa::interned(persist)]
+struct Key<'db> {
+    n: usize,
+}
+
+#[salsa::db]
+#[derive(Clone, Default)]
+struct Db {
+    storage: Storage<Self>,
+}
+
+#[salsa::db]
+impl Database for Db {}
+
+/// Not persisted: what a persisted query of the group reaches goes through here, so its set is the group's cells and the library.
+#[salsa::tracked(returns(copy))]
+fn total(db: &dyn Database, group: Group) -> usize {
+    let cells: usize = group.cells(db).iter().map(|cell| cell.value(db)).sum();
+    cells + Library::get(db).value(db)
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn member<'db>(db: &'db dyn Database, group: Group, key: Key<'db>) -> usize {
+    total(db, group) + key.n(db)
+}
+
+const GROUPS: usize = 60;
+const COMMON: usize = 150;
+const OWN: usize = 10;
+
+struct Fixture {
+    groups: Vec<Group>,
+    /// A cell no query reads.
+    unread: Cell,
+}
+
+impl Fixture {
+    fn new(db: &Db) -> Self {
+        let _library = Library::builder(10)
+            .durability(salsa::Durability::HIGH)
+            .new(db);
+        let common: Vec<Cell> = (0..COMMON).map(|n| Cell::new(db, n)).collect();
+        let groups = (0..GROUPS)
+            .map(|group| {
+                let own = (0..OWN).map(|n| Cell::new(db, 1000 * (group + 1) + n));
+                Group::new(db, common.iter().copied().chain(own).collect())
+            })
+            .collect();
+        Self {
+            groups,
+            unread: Cell::new(db, 5),
+        }
+    }
+
+    fn ask_all(&self, db: &Db) {
+        for (group, handle) in self.groups.iter().enumerate() {
+            for n in 0..2 {
+                member(db, *handle, Key::new(db, group * 2 + n));
+            }
+        }
+    }
+}
+
+fn round_trip(db: &mut Db) -> Db {
+    let saved = serde_json::to_string(&<dyn Database>::as_serialize(db)).expect("serializing");
+    let mut restored = Db::default();
+    <dyn Database>::deserialize(
+        &mut restored,
+        &mut serde_json::Deserializer::from_str(&saved),
+    )
+    .expect("deserializing");
+    restored
+}
+
+#[test]
+fn what_overlapping_sets_share_is_looked_at_once_in_a_revision() {
+    let mut db = Db::default();
+    let fixture = Fixture::new(&db);
+    fixture.ask_all(&db);
+    let mut restored = round_trip(&mut db);
+
+    // A write that nothing reads is a new revision: every memo is verified through its set, and none finds anything changed.
+    fixture.unread.set_value(&mut restored).to(6);
+    let before = salsa::set_verifications();
+    fixture.ask_all(&restored);
+    let now = salsa::set_verifications();
+    let (references, checks, members) = (now.0 - before.0, now.1 - before.1, now.2 - before.2);
+
+    let universe = (COMMON + GROUPS * OWN + 1) as u64;
+    assert!(
+        references >= (2 * GROUPS) as u64,
+        "every memo had its set verified: {references}"
+    );
+    assert_eq!(
+        checks, GROUPS as u64,
+        "each of the distinct sets was checked once"
+    );
+    let separately = checks * (COMMON + OWN + 1) as u64;
+    // Each edge is looked at in each of the two passes (the queries, then the rest), and each set has the library's watermark among its own.
+    assert!(
+        members <= 3 * universe,
+        "{checks} sets that overlap were checked at {members} members, where the {universe} edges they are made of are looked at at \
+         most {} times in all; each set separately is {separately}",
+        3 * universe
+    );
+}
