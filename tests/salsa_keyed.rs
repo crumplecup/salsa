@@ -1,0 +1,344 @@
+#![cfg(all(feature = "persistence", feature = "inventory"))]
+
+//! A reader of one key of a scope depends on that key and on no other, a key that is not there included.
+//!
+//! A tracked field is one dependency however much it holds, so a reader of one name of a module's scope runs again
+//! when any other name of the scope changes. A keyed dependency is on one name: whoever makes the scope says which
+//! names changed (`salsa::keyed::touch`), and a reader says which it read (`salsa::keyed::read`).
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use salsa::plumbing::AsId;
+use salsa::{Database, Durability, Setter, Storage};
+
+/// A name, as a module's scope has them.
+#[salsa::interned(revisions = usize::MAX)]
+struct Name<'db> {
+    text: String,
+}
+
+thread_local! {
+    /// What the scope holds, outside the database: it is read without a dependency on all of it.
+    static SCOPE: RefCell<BTreeMap<String, u32>> = const { RefCell::new(BTreeMap::new()) };
+    /// The names a reader ran for.
+    static RAN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+#[salsa::db]
+#[derive(Clone, Default)]
+struct Db {
+    storage: Storage<Self>,
+}
+
+#[salsa::db]
+impl Database for Db {}
+
+/// What the scope holds for a name: a reader of exactly that name.
+#[salsa::tracked]
+fn lookup<'db>(db: &'db dyn Database, name: Name<'db>) -> Option<u32> {
+    let text = name.text(db);
+    salsa::keyed::read(db, scope_of(db, text), name.as_id(), Durability::LOW);
+    RAN.with(|ran| ran.borrow_mut().push(text.clone()));
+    SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied())
+}
+
+/// The scope of a name: those that begin with `b.` are of one, as the names of one crate are, and the rest of another.
+fn scope_of(db: &dyn Database, text: &str) -> salsa::Id {
+    Name::new(
+        db,
+        if text.starts_with("b.") { "<b>" } else { "<a>" }.to_owned(),
+    )
+    .as_id()
+}
+
+impl Db {
+    /// The scope changes: `then` is what it holds from the next revision on, and the names the maker says
+    /// changed are touched in it.
+    fn change(&mut self, then: &[(&str, u32)], touched: &[&str]) {
+        SCOPE.with(|scope| {
+            *scope.borrow_mut() = then
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), *value))
+                .collect();
+        });
+        self.synthetic_write(Durability::LOW);
+        for text in touched {
+            let name = Name::new(&*self, (*text).to_owned());
+            salsa::keyed::touch(&*self, name.as_id());
+        }
+    }
+
+    fn read(&self, text: &str) -> Option<u32> {
+        *lookup(self, Name::new(self, text.to_owned()))
+    }
+
+    fn ran(&self) -> Vec<String> {
+        RAN.with(|ran| std::mem::take(&mut *ran.borrow_mut()))
+    }
+}
+
+/// What the maker says changed when `mod tests` is added to a scope of `twice` and `plain`.
+enum Touches {
+    /// The name that was added.
+    TheName,
+    /// A name nobody added, as a maker that touched the wrong thing would.
+    Another,
+}
+
+fn names_run_again_after_adding_tests(touches: Touches) -> Vec<String> {
+    let mut db = Db::default();
+    SCOPE.with(|scope| {
+        *scope.borrow_mut() = [("twice".to_owned(), 1), ("plain".to_owned(), 2)].into()
+    });
+    assert_eq!(db.read("twice"), Some(1));
+    assert_eq!(db.read("plain"), Some(2));
+    assert_eq!(
+        db.read("tests"),
+        None,
+        "a name that is not there is read as not there"
+    );
+    let _ = db.ran();
+
+    let touched = match touches {
+        Touches::TheName => "tests",
+        Touches::Another => "twice",
+    };
+    db.change(&[("twice", 1), ("plain", 2), ("tests", 3)], &[touched]);
+    let _ = (db.read("twice"), db.read("plain"), db.read("tests"));
+    let mut ran = db.ran();
+    ran.sort();
+    ran
+}
+
+#[test]
+fn adding_a_name_runs_the_reader_of_that_name_and_of_no_other() {
+    assert_eq!(
+        names_run_again_after_adding_tests(Touches::TheName),
+        ["tests"]
+    );
+}
+
+#[test]
+fn a_reader_of_a_name_that_was_not_there_finds_it_when_it_is_added() {
+    let mut db = Db::default();
+    assert_eq!(db.read("tests"), None);
+    db.change(&[("tests", 3)], &["tests"]);
+    assert_eq!(db.read("tests"), Some(3));
+}
+
+#[test]
+fn the_test_can_fail_when_the_wrong_name_is_touched() {
+    // The reader of `twice` runs again and the one of `tests` does not: the keyed dependency is what decides.
+    assert_eq!(
+        names_run_again_after_adding_tests(Touches::Another),
+        ["twice"]
+    );
+}
+
+/// A scope that is a field of the database, as a module's is: reading it as a whole is a dependency on all of it.
+#[salsa::input]
+struct Held {
+    #[returns(clone)]
+    names: Vec<String>,
+}
+
+/// A reader that says which name it read and takes the field without depending on it, or depends on all of it.
+#[salsa::tracked]
+fn contains<'db>(db: &'db dyn Database, held: Held, name: Name<'db>, whole: bool) -> bool {
+    RAN.with(|ran| ran.borrow_mut().push(name.text(db).clone()));
+    if whole {
+        return held.names(db).contains(name.text(db));
+    }
+    let (found, durability) =
+        salsa::keyed::unrecorded(db, || held.names(db).contains(name.text(db)));
+    salsa::keyed::read(db, scope_of(db, name.text(db)), name.as_id(), durability);
+    found
+}
+
+/// What runs again for a reader of `twice` when `tests` is added to the field and only `tests` is touched.
+fn reader_of_twice_after_adding_tests(whole: bool) -> Vec<String> {
+    let mut db = Db::default();
+    let held = Held::new(&db, vec!["twice".to_owned()]);
+    assert!(contains(
+        &db,
+        held,
+        Name::new(&db, "twice".to_owned()),
+        whole
+    ));
+    let _ = RAN.with(|ran| std::mem::take(&mut *ran.borrow_mut()));
+
+    held.set_names(&mut db)
+        .to(vec!["twice".to_owned(), "tests".to_owned()]);
+    let tests = Name::new(&db, "tests".to_owned());
+    salsa::keyed::touch(&db, tests.as_id());
+    assert!(contains(
+        &db,
+        held,
+        Name::new(&db, "twice".to_owned()),
+        whole
+    ));
+    RAN.with(|ran| std::mem::take(&mut *ran.borrow_mut()))
+}
+
+#[test]
+fn a_field_read_without_a_dependency_does_not_run_its_reader_when_another_name_is_added() {
+    assert_eq!(
+        reader_of_twice_after_adding_tests(false),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn the_same_field_read_as_a_whole_does_run_it() {
+    assert_eq!(reader_of_twice_after_adding_tests(true), ["twice"]);
+}
+
+#[test]
+fn when_what_changed_is_not_known_every_reader_runs_again() {
+    let mut db = Db::default();
+    SCOPE.with(|scope| *scope.borrow_mut() = [("twice".to_owned(), 1)].into());
+    assert_eq!(db.read("twice"), Some(1));
+    assert_eq!(db.read("plain"), None);
+    let _ = db.ran();
+    db.synthetic_write(Durability::LOW);
+    salsa::keyed::touch_all(&db, scope_of(&db, "twice"));
+    let _ = (db.read("twice"), db.read("plain"));
+    let mut ran = db.ran();
+    ran.sort();
+    assert_eq!(ran, ["plain", "twice"]);
+}
+
+#[test]
+fn when_what_changed_is_not_known_in_one_scope_only_the_readers_of_that_scope_run_again() {
+    let mut db = Db::default();
+    SCOPE.with(|scope| {
+        *scope.borrow_mut() = [("twice".to_owned(), 1), ("b.twice".to_owned(), 2)].into()
+    });
+    assert_eq!(db.read("twice"), Some(1));
+    assert_eq!(db.read("b.twice"), Some(2));
+    let _ = db.ran();
+    // A scope is made for the first time, in a later revision.
+    db.synthetic_write(Durability::LOW);
+    salsa::keyed::touch_all(&db, scope_of(&db, "b.twice"));
+    let _ = (db.read("twice"), db.read("b.twice"));
+    assert_eq!(
+        db.ran(),
+        ["b.twice"],
+        "the reader of the other scope does not run again"
+    );
+}
+
+#[test]
+fn what_is_read_without_a_dependency_says_the_durability_of_what_it_read() {
+    let mut db = Db::default();
+    let held = Held::new(&db, vec![]);
+    held.set_names(&mut db)
+        .with_durability(Durability::HIGH)
+        .to(vec!["a".to_owned()]);
+    let (_, read) = salsa::keyed::unrecorded(&db, || held.names(&db));
+    assert_eq!(read, Durability::HIGH);
+    let low = Held::new(&db, vec![]);
+    let (_, read) = salsa::keyed::unrecorded(&db, || low.names(&db));
+    assert_eq!(read, Durability::LOW);
+}
+
+/// A name, as a module's scope has them, in a database that is saved.
+#[salsa::interned(persist, revisions = usize::MAX)]
+struct SavedName<'db> {
+    text: String,
+}
+
+/// A reader of one name that is saved with the database.
+#[salsa::tracked(persist)]
+fn saved_lookup<'db>(db: &'db dyn Database, name: SavedName<'db>) -> Option<u32> {
+    let text = name.text(db);
+    salsa::keyed::read(db, scope_of(db, text), name.as_id(), Durability::LOW);
+    RAN.with(|ran| ran.borrow_mut().push(text.clone()));
+    SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied())
+}
+
+fn read_saved(db: &Db, text: &str) -> Option<u32> {
+    *saved_lookup(db, SavedName::new(db, text.to_owned()))
+}
+
+fn save(db: &mut Db) -> String {
+    serde_json::to_string(&<dyn Database>::as_serialize(db)).unwrap()
+}
+
+fn restore(saved: &str) -> Db {
+    let mut db = Db::default();
+    <dyn Database>::deserialize(&mut db, &mut serde_json::Deserializer::from_str(saved)).unwrap();
+    db
+}
+
+#[test]
+fn a_reader_of_a_key_that_was_saved_is_not_run_again_when_nothing_touched_the_key() {
+    let mut db = Db::default();
+    SCOPE.with(|scope| {
+        *scope.borrow_mut() = [("twice".to_owned(), 1), ("plain".to_owned(), 2)].into()
+    });
+    assert_eq!(read_saved(&db, "twice"), Some(1));
+    assert_eq!(read_saved(&db, "plain"), Some(2));
+    assert_eq!(read_saved(&db, "tests"), None);
+    let _ = db.ran();
+
+    let restored = restore(&save(&mut db));
+    assert_eq!(read_saved(&restored, "twice"), Some(1));
+    assert_eq!(read_saved(&restored, "plain"), Some(2));
+    assert_eq!(read_saved(&restored, "tests"), None);
+    assert_eq!(
+        restored.ran(),
+        Vec::<String>::new(),
+        "what was saved is read from what was saved"
+    );
+}
+
+#[test]
+fn a_key_touched_after_a_restore_runs_its_reader_and_no_other() {
+    let mut db = Db::default();
+    SCOPE.with(|scope| {
+        *scope.borrow_mut() = [("twice".to_owned(), 1), ("plain".to_owned(), 2)].into()
+    });
+    for name in ["twice", "plain", "tests"] {
+        let _ = read_saved(&db, name);
+    }
+    let mut restored = restore(&save(&mut db));
+    let _ = restored.ran();
+
+    SCOPE.with(|scope| scope.borrow_mut().insert("tests".to_owned(), 3));
+    restored.synthetic_write(Durability::LOW);
+    let tests = SavedName::new(&restored, "tests".to_owned());
+    salsa::keyed::touch(&restored, tests.as_id());
+    let found: Vec<_> = ["twice", "plain", "tests"]
+        .iter()
+        .map(|name| read_saved(&restored, name))
+        .collect();
+    assert_eq!(found, [Some(1), Some(2), Some(3)]);
+    assert_eq!(
+        restored.ran(),
+        ["tests"],
+        "only the reader of the key that was touched runs"
+    );
+}
+
+#[test]
+fn a_reader_that_was_stale_when_the_state_was_saved_is_not_taken_as_current_after_the_restore() {
+    let mut db = Db::default();
+    SCOPE.with(|scope| *scope.borrow_mut() = [("twice".to_owned(), 1)].into());
+    assert_eq!(read_saved(&db, "twice"), Some(1));
+    assert_eq!(read_saved(&db, "tests"), None);
+
+    // `tests` is added and its key touched, and nothing reads it before the state is saved.
+    SCOPE.with(|scope| scope.borrow_mut().insert("tests".to_owned(), 3));
+    db.synthetic_write(Durability::LOW);
+    let tests = SavedName::new(&db, "tests".to_owned());
+    salsa::keyed::touch(&db, tests.as_id());
+
+    let restored = restore(&save(&mut db));
+    assert_eq!(
+        read_saved(&restored, "tests"),
+        Some(3),
+        "the reader of the key that changed does not answer from before"
+    );
+}
