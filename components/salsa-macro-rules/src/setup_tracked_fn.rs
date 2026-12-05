@@ -493,6 +493,9 @@ macro_rules! setup_tracked_fn {
                     /// Reads accumulated values, returning errors from persisted
                     /// accumulator codecs. Query panics and cancellation retain
                     /// their normal Salsa behavior.
+                    /// Errors record this call site; `#[track_caller]` helpers
+                    /// can forward the location of their own callers.
+                    #[track_caller]
                     pub fn try_accumulated<$db_lt, A: ::salsa::Accumulator>(
                         $db: &$db_lt dyn $Db,
                         $($input_id: $interned_input_ty,)*

@@ -28,6 +28,7 @@ impl AccumulatedMap {
             .accumulate(value);
     }
 
+    #[track_caller]
     pub fn extend_with_accumulated<'slf, A: Accumulator>(
         &'slf self,
         index: IngredientIndex,

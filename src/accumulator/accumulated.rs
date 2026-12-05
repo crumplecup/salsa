@@ -66,6 +66,7 @@ where
 }
 
 impl dyn AnyAccumulated {
+    #[track_caller]
     pub fn values<A: Accumulator>(&self) -> Result<&Accumulated<A>, AccumulatorReadError> {
         #[cfg(feature = "persistence")]
         if let Some(saved) = self
@@ -111,6 +112,7 @@ pub(super) mod persistence {
             }
         }
 
+        #[track_caller]
         pub fn values<A: Accumulator>(&self) -> Result<&Accumulated<A>, AccumulatorReadError> {
             let decoded = if let Some(decoded) = self.decoded.get() {
                 decoded
@@ -119,15 +121,17 @@ pub(super) mod persistence {
                 if let Some(decoded) = self.decoded.get() {
                     decoded
                 } else {
-                    let codec = A::CODEC.ok_or(AccumulatorReadError::MissingCodec {
-                        accumulator: A::DEBUG_NAME,
-                    })?;
-                    let values = codec.decode(&self.bytes).map_err(|source| {
-                        AccumulatorReadError::Decode {
-                            accumulator: A::DEBUG_NAME,
-                            source,
+                    let Some(codec) = A::CODEC else {
+                        return Err(AccumulatorReadError::missing_codec(A::DEBUG_NAME));
+                    };
+                    // Call tracked constructors directly: a map_err closure or
+                    // function pointer would stop caller propagation here.
+                    let values = match codec.decode(&self.bytes) {
+                        Ok(values) => values,
+                        Err(source) => {
+                            return Err(AccumulatorReadError::decode(A::DEBUG_NAME, source));
                         }
-                    })?;
+                    };
                     self.decoded
                         .get_or_init(|| Box::new(Accumulated::<A> { values }))
                 }

@@ -22,6 +22,7 @@ where
 
     /// Fallible accumulator traversal. Query execution and cancellation retain
     /// their usual semantics; only saved accumulator payload errors are returned.
+    #[track_caller]
     pub fn try_accumulated_by<'db, A>(
         &self,
         db: &'db C::DbView,

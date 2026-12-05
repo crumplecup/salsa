@@ -228,6 +228,49 @@ fn custom_payloads_decode_once_on_first_accumulated_read() {
 }
 
 #[test]
+fn codec_errors_report_the_read_call_site_through_tracked_helpers() {
+    #[track_caller]
+    fn inner(db: &Db) -> salsa::AccumulatorReadError {
+        root::try_accumulated::<Opaque>(db).err().unwrap()
+    }
+
+    #[track_caller]
+    fn outer(db: &Db) -> salsa::AccumulatorReadError {
+        inner(db)
+    }
+
+    fn untracked(db: &Db) -> (salsa::AccumulatorReadError, u32) {
+        let line = line!() + 1;
+        let error = outer(db);
+        (error, line)
+    }
+
+    let mut db = new_db(3);
+    root(&db);
+    let db = restore(&save(&mut db));
+    REJECT_DECODE.set(Some(1));
+    let direct_line = line!() + 1;
+    let direct = root::try_accumulated::<Opaque>(&db).err().unwrap();
+    let forwarded_line = line!() + 1;
+    let forwarded = outer(&db);
+    let (bounded, bounded_line) = untracked(&db);
+    REJECT_DECODE.set(None);
+
+    for (error, line) in [
+        (direct, direct_line),
+        (forwarded, forwarded_line),
+        (bounded, bounded_line),
+    ] {
+        assert_eq!(error.location().file(), file!());
+        assert_eq!(error.location().line(), line);
+        assert!(error.location().column() > 0);
+        assert!(
+            format!("{:?}", eyre::Report::new(error)).contains(&format!("{}:{line}:", file!()))
+        );
+    }
+}
+
+#[test]
 fn fallible_reads_return_codec_errors_without_poisoning_payloads() {
     let mut db = new_db(3);
     root(&db);
@@ -293,9 +336,9 @@ fn failed_encoding_returns_a_save_error_and_keeps_live_contributions() {
 fn malformed_payloads_return_decode_errors_without_reexecuting_queries() {
     let mut db = new_db(3);
     root(&db);
-    let mut saved = save(&mut db);
-    // Replace the first leaf's Opaque(0) sequence with an invalid MessagePack
-    // marker, preserving the snapshot's required ordering of fields and ingredients.
+    let saved = save(&mut db);
+    // Replace the first leaf's Opaque(0) sequence with an invalid marker or
+    // truncated data, preserving the snapshot's field and ingredient ordering.
     let offsets: Vec<_> = saved
         .match_indices("\"accumulated\":{")
         .filter_map(|(start, _)| {
@@ -305,19 +348,31 @@ fn malformed_payloads_return_decode_errors_without_reexecuting_queries() {
         })
         .collect();
     assert_eq!(offsets.len(), 1);
-    saved.replace_range(offsets[0]..offsets[0] + "[145,0]".len(), "[193]");
-    let db = restore(&saved);
-    for _ in 0..2 {
-        assert!(matches!(
-            root::try_accumulated::<Opaque>(&db),
-            Err(salsa::AccumulatorReadError::Decode {
-                accumulator: "Opaque",
-                ..
-            })
-        ));
+    for (payload, has_io_source) in [("[193]", false), ("[]", true)] {
+        let mut malformed = saved.clone();
+        malformed.replace_range(offsets[0]..offsets[0] + "[145,0]".len(), payload);
+        let db = restore(&malformed);
+        for _ in 0..2 {
+            let error = root::try_accumulated::<Opaque>(&db).err().unwrap();
+            assert!(matches!(
+                &error,
+                salsa::AccumulatorReadError::Decode {
+                    accumulator: "Opaque",
+                    ..
+                }
+            ));
+            let report = eyre::Report::new(error);
+            let io = report
+                .chain()
+                .find_map(|error| error.downcast_ref::<std::io::Error>());
+            assert_eq!(io.is_some(), has_io_source);
+            if let Some(io) = io {
+                assert_eq!(io.kind(), std::io::ErrorKind::UnexpectedEof);
+            }
+        }
+        assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
+        assert!(db.executed.lock().unwrap().is_empty());
     }
-    assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
-    assert!(db.executed.lock().unwrap().is_empty());
 }
 
 #[test]
