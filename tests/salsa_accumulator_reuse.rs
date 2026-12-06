@@ -982,6 +982,127 @@ fn native_output_variants_reuse_equal_fields_with_new_revision_stamps() {
     assert_executed(&db, &[]);
 }
 
+#[test]
+fn native_output_variants_reuse_equal_fields_after_restart() {
+    for format in 0..6 {
+        let mut db = Db::default();
+        State::new(&db, 0);
+        assert!(<dyn Database>::keep_fields_over_layers::<
+            SavedScratch<'static>,
+            (u32,),
+        >(&mut db));
+        read_output_only(&db, 0);
+        <dyn Database>::record_memo_layer(&mut db);
+        State::get(&db).set_bits(&mut db).to(1);
+        read_output_only(&db, 1);
+        <dyn Database>::keep_variants(&db);
+        State::get(&db).set_bits(&mut db).to(0);
+        let _layer = <dyn Database>::end_memo_layer(&mut db);
+        read_output_only(&db, 0);
+        for bits in [2, 3] {
+            State::get(&db).set_bits(&mut db).to(bits);
+            read_output_only(&db, bits);
+        }
+        // Re-saving an unread variant must retain the guards as well.
+        for _ in 0..2 {
+            db = native_roundtrip(&mut db, format);
+        }
+        State::get(&db).set_bits(&mut db).to(1);
+        read_output_only(&db, 1);
+        assert_executed(&db, &[]);
+        db = native_roundtrip(&mut db, format);
+        read_output_only(&db, 1);
+        assert_executed(&db, &[]);
+    }
+}
+
+#[cfg(feature = "accumulator")]
+#[test]
+fn malformed_saved_output_guards_fall_back_to_execution() {
+    #[derive(serde::Deserialize)]
+    struct GuardedVariant {
+        _reads: serde::de::IgnoredAny,
+        _memo: serde::de::IgnoredAny,
+        fingerprints: Vec<u64>,
+    }
+
+    fn guarded_variant(value: &serde_json::Value) -> Option<(Vec<u8>, Vec<u64>)> {
+        match value {
+            serde_json::Value::Object(entries) => entries.iter().find_map(|(key, value)| {
+                if key.starts_with("kept:") {
+                    value.as_array()?.iter().find_map(|entry| {
+                        let bytes: Vec<u8> = serde_json::from_value(entry.get(1)?.clone()).ok()?;
+                        let guarded: GuardedVariant = rmp_serde::from_slice(&bytes).ok()?;
+                        Some((bytes, guarded.fingerprints))
+                    })
+                } else {
+                    guarded_variant(value)
+                }
+            }),
+            serde_json::Value::Array(values) => values.iter().find_map(guarded_variant),
+            _ => None,
+        }
+    }
+
+    for damage in 0..5 {
+        let mut db = Db::default();
+        State::new(&db, 0);
+        assert!(<dyn Database>::keep_fields_over_layers::<
+            SavedScratch<'static>,
+            (u32,),
+        >(&mut db));
+        read_output_only(&db, 0);
+        <dyn Database>::record_memo_layer(&mut db);
+        State::get(&db).set_bits(&mut db).to(1);
+        read_output_only(&db, 1);
+        <dyn Database>::keep_variants(&db);
+        State::get(&db).set_bits(&mut db).to(0);
+        let _layer = <dyn Database>::end_memo_layer(&mut db);
+        read_output_only(&db, 0);
+        State::get(&db).set_bits(&mut db).to(3);
+        read_output_only(&db, 3);
+
+        let text = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
+        let (original, fingerprints) =
+            guarded_variant(&serde_json::from_str(&text).unwrap()).expect("saved output guards");
+        assert_eq!(fingerprints.len(), 1);
+        let suffix = rmp_serde::to_vec(&fingerprints).unwrap();
+        assert!(original.ends_with(&suffix));
+        let damaged = match damage {
+            0 => vec![],
+            1 => vec![fingerprints[0]; 2],
+            _ => vec![fingerprints[0] ^ 1],
+        };
+        let mut bytes = original[..original.len() - suffix.len()].to_vec();
+        match damage {
+            3 => bytes.push(0xc0), // Explicitly absent guards.
+            4 => {
+                // An old two-element variant cannot prove creator ownership.
+                assert_eq!(bytes[0], 0x93);
+                bytes[0] = 0x92;
+            }
+            _ => bytes.extend(rmp_serde::to_vec(&damaged).unwrap()),
+        }
+        // Replace only the payload, preserving ingredient entry order and all
+        // other snapshot metadata.
+        let text = text.replace(
+            &serde_json::to_string(&original).unwrap(),
+            &serde_json::to_string(&bytes).unwrap(),
+        );
+        let mut restored = Db::default();
+        <dyn Database>::deserialize(
+            &mut restored,
+            &mut serde_json::Deserializer::from_str(&text),
+        )
+        .unwrap();
+        TestDb::zalsa_register_downcaster(&restored);
+        <dyn Database>::init_view_casters(&restored);
+        State::get(&restored).set_bits(&mut restored).to(1);
+        read_output_only(&restored, 1);
+        assert_executed(&restored, &["native_output_only"]);
+    }
+}
+
 #[cfg(feature = "accumulator")]
 #[salsa::tracked(returns(clone))]
 fn native_output_with_reader(db: &dyn TestDb) -> NativeValue {
@@ -1040,4 +1161,38 @@ fn tracing_rejected_output_variants_does_not_refresh_stale_fields() {
         .finish();
     let traced = tracing::subscriber::with_default(subscriber, run);
     assert_eq!(traced, expected, "debug tracing must preserve execution");
+}
+
+#[cfg(feature = "accumulator")]
+#[test]
+fn saved_output_guards_reject_changed_fields_before_refreshing_children() {
+    for format in 0..6 {
+        let mut db = Db::default();
+        State::new(&db, 0);
+        assert!(<dyn Database>::keep_fields_over_layers::<
+            SavedScratch<'static>,
+            (u32,),
+        >(&mut db));
+        assert_eq!(native_output_with_reader_root(&db), 0);
+        <dyn Database>::record_memo_layer(&mut db);
+        State::get(&db).set_bits(&mut db).to(1);
+        assert_eq!(native_output_with_reader_root(&db), 1);
+        <dyn Database>::keep_variants(&db);
+        State::get(&db).set_bits(&mut db).to(0);
+        let _layer = <dyn Database>::end_memo_layer(&mut db);
+        assert_eq!(native_output_with_reader_root(&db), 0);
+        State::get(&db).set_bits(&mut db).to(2);
+        assert_eq!(native_output_with_reader_root(&db), 2);
+        db = native_roundtrip(&mut db, format);
+        State::get(&db).set_bits(&mut db).to(1);
+        assert_eq!(native_output_with_reader_root(&db), 1);
+        assert_eq!(
+            native_output_with_reader_root::accumulated::<Diagnostic>(&db)
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [81, 11]
+        );
+        assert_executed(&db, &["native_output_with_reader"]);
+    }
 }

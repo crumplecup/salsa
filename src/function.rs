@@ -672,7 +672,7 @@ where
         let of_key = variants.entry(id).or_default();
         // To replace the one that reads the same, what each reads is wanted.
         #[cfg(feature = "persistence")]
-        self.decode_kept(of_key);
+        self.decode_kept(id, of_key);
         let mut given = self
             .given_back
             .lock()
@@ -2775,7 +2775,15 @@ mod persistence {
                     );
                     #[cfg(feature = "accumulator")]
                     let memo = memo.with_contributors(contributors);
-                    let bytes = rmp_serde::to_vec(&(said, memo)).map_err(|source| {
+                    // Old variants use a two-element tuple. Append value guards
+                    // only for creators; revision stamps must not cross a restart.
+                    let bytes = match &read.outputs {
+                        Some(outputs) => {
+                            rmp_serde::to_vec(&(said, memo, outputs.saved_fingerprints()))
+                        }
+                        None => rmp_serde::to_vec(&(said, memo)),
+                    }
+                    .map_err(|source| {
                         crate::save::encode_error(
                             *errors,
                             crate::SaveErrorKind::Variant {
@@ -3102,18 +3110,52 @@ mod persistence {
         /// Decode what of `results` is only as a state has it. One that cannot be decoded is dropped, and said: its query runs.
         pub(super) fn decode_kept(
             &self,
+            id: Id,
             results: &mut Vec<crate::variants::Kept<crate::function::delete::SharedBox<Memo<C>>>>,
         ) {
             results.retain_mut(|result| {
                 if result.held.is_some() {
                     return true;
                 }
-                let Some(saved) = result.saved.as_deref() else { return false };
-                match rmp_serde::from_slice::<(Vec<(u32, u64, u64)>, Memo<C>)>(saved) {
-                    Ok((said, memo)) => {
-                        let read = said.into_iter().map(|(ingredient, id, held)| (crate::key::DatabaseKeyIndex::new(IngredientIndex::new(ingredient), Id::from_bits(id)), held)).collect();
+                let Some(saved) = result.saved.as_deref() else {
+                    return false;
+                };
+                match rmp_serde::from_slice::<SavedVariant<C>>(saved) {
+                    Ok(SavedVariant {
+                        said,
+                        memo,
+                        output_fingerprints,
+                    }) => {
+                        let mut read: crate::variants::Read = said
+                            .into_iter()
+                            .map(|(ingredient, id, held)| {
+                                (
+                                    crate::key::DatabaseKeyIndex::new(
+                                        IngredientIndex::new(ingredient),
+                                        Id::from_bits(id),
+                                    ),
+                                    held,
+                                )
+                            })
+                            .collect();
+                        if let Some(fingerprints) = output_fingerprints {
+                            let Some(outputs) = crate::variants::TrackedOutputs::from_saved(
+                                self.database_key_index(id),
+                                memo.header.revisions.tracked_struct_ids(),
+                                fingerprints,
+                            ) else {
+                                ::tracing::warn!(target: "salsa::variants", query = C::DEBUG_NAME, "a kept result has an invalid output guard count");
+                                return false;
+                            };
+                            read.outputs = Some(outputs);
+                        }
                         crate::variants::DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        result.held = Some((read, crate::function::delete::SharedBox(NonNull::from(Box::leak(Box::new(memo))))));
+                        result.held = Some((
+                            read,
+                            crate::function::delete::SharedBox(NonNull::from(Box::leak(Box::new(
+                                memo,
+                            )))),
+                        ));
                         true
                     }
                     Err(error) => {
@@ -3123,6 +3165,17 @@ mod persistence {
                 }
             });
         }
+    }
+
+    /// The default third field accepts the original two-element MessagePack
+    /// sequence without reinterpreting a failed memo decode as another format.
+    #[derive(serde::Deserialize)]
+    #[serde(bound(deserialize = "Memo<C>: serde::Deserialize<'de>"))]
+    struct SavedVariant<C: Configuration> {
+        said: Vec<(u32, u64, u64)>,
+        memo: Memo<C>,
+        #[serde(default)]
+        output_fingerprints: Option<Box<[u64]>>,
     }
 
     // Slice deserializers can lend a key; reader deserializers reuse their input buffers.

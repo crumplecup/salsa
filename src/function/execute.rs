@@ -80,7 +80,7 @@ where
             ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "nothing is kept for this key, which is computed");
             return None;
         };
-        self.decode_kept(&mut kept);
+        self.decode_kept(id, &mut kept);
         let raw = crate::database::RawDatabase::from(db);
         #[cfg(feature = "accumulator")]
         let mut accumulated_inputs =
@@ -118,7 +118,8 @@ where
                     return false;
                 }
                 if read.outputs.is_none()
-                    && opt_old_memo.is_some_and(|old| old.header.tracked_output_ids().next().is_some())
+                    && (memo.header.tracked_output_ids().next().is_some()
+                        || opt_old_memo.is_some_and(|old| old.header.tracked_output_ids().next().is_some()))
                 {
                     return false;
                 }

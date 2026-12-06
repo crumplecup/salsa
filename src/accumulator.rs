@@ -78,8 +78,9 @@ pub use error::AccumulatorReadError;
 /// A retained query that itself creates tracked structs can also be reused
 /// while its current memo owns exactly the same live structs with unchanged
 /// field values, or unchanged field revisions when no codec is available.
-/// Changed or replaced outputs, specified query results, and
-/// outputs needed after restart are reconstructed by executing their creator.
+/// Persisted field-value guards also permit this reuse after restart; saved
+/// revision stamps never establish equality. Changed or replaced outputs and
+/// specified query results are reconstructed by executing their creator.
 pub trait Accumulator: Send + Sync + Any + Sized + UnwindSafe {
     const DEBUG_NAME: &'static str;
 

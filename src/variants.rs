@@ -25,13 +25,14 @@ pub struct Read {
 
 /// A retained creator can reuse its structs only while the current memo owns
 /// precisely the same live outputs with the same field versions or values.
-/// These process-local guards cannot restore fields and are never serialized.
+/// Saved guards compare field values only: revision stamps belong to the live
+/// database. Neither form restores or writes fields.
 #[cfg(feature = "persistence")]
 #[derive(PartialEq, Eq)]
 pub(crate) struct TrackedOutputs {
     creator: DatabaseKeyIndex,
     identities: Box<[(crate::tracked_struct::Identity, crate::Id)]>,
-    stamps: Box<[Box<[crate::Revision]>]>,
+    stamps: Option<Box<[Box<[crate::Revision]>]>>,
     fingerprints: Box<[Option<u64>]>,
 }
 
@@ -65,8 +66,27 @@ impl TrackedOutputs {
         Some(Self {
             creator: claim.database_key_index(),
             identities: identities.into(),
-            stamps,
+            stamps: Some(stamps),
             fingerprints,
+        })
+    }
+
+    pub(crate) fn saved_fingerprints(&self) -> Option<Box<[u64]>> {
+        self.fingerprints.iter().copied().collect()
+    }
+
+    /// Validate the shape before constructing a guard; a shortened list must
+    /// never silently skip fields during matching.
+    pub(crate) fn from_saved(
+        creator: DatabaseKeyIndex,
+        identities: &[(crate::tracked_struct::Identity, crate::Id)],
+        fingerprints: Box<[u64]>,
+    ) -> Option<Self> {
+        (identities.len() == fingerprints.len()).then(|| Self {
+            creator,
+            identities: identities.into(),
+            stamps: None,
+            fingerprints: fingerprints.into_iter().map(Some).collect(),
         })
     }
 
@@ -84,14 +104,16 @@ impl TrackedOutputs {
             && self
                 .identities
                 .iter()
-                .zip(self.stamps.iter())
+                .enumerate()
                 .zip(self.fingerprints.iter())
-                .all(|(((identity, id), stamps), fingerprint)| {
+                .all(|((index, (identity, id)), fingerprint)| {
                     let ingredient = zalsa.lookup_ingredient(identity.ingredient_index());
                     let Some(current_stamps) = ingredient.tracked_output_stamps(zalsa, *id) else {
                         return false;
                     };
-                    current_stamps.as_ref() == stamps.as_ref()
+                    self.stamps
+                        .as_ref()
+                        .is_some_and(|stamps| current_stamps.as_ref() == stamps[index].as_ref())
                         || fingerprint.is_some_and(|held| {
                             // SAFETY: Matching holds the creator's query claim
                             // and its current memo owns these same live IDs.
@@ -148,10 +170,15 @@ impl Read {
         Some(edges.into_iter().collect())
     }
 
-    /// Native payloads, producer links and output guards have no disk representation.
+    /// Native identities, payloads and fields without codecs remain local.
     #[cfg(feature = "persistence")]
     pub(crate) fn is_persistable(&self) -> bool {
-        if self.outputs.is_some() || !self.native_keys.is_empty() {
+        if !self.native_keys.is_empty()
+            || self
+                .outputs
+                .as_ref()
+                .is_some_and(|outputs| outputs.fingerprints.iter().any(Option::is_none))
+        {
             return false;
         }
         #[cfg(feature = "accumulator")]

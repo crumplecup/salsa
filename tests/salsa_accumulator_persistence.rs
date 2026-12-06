@@ -2058,7 +2058,7 @@ fn live_output_owner_variants_require_unchanged_fields_and_ownership() {
 }
 
 #[test]
-fn restored_output_owner_variants_replay_process_local_guards() {
+fn restored_output_owner_variants_reuse_persisted_field_guards() {
     for format in ["json", "binary", "segments"] {
         for mode in [0, 4] {
             let mut db = new_db(3);
@@ -2086,9 +2086,10 @@ fn restored_output_owner_variants_replay_process_local_guards() {
             Order::get(&db).set_reversed(&mut db).to(true);
             db.executed.lock().unwrap().clear();
             check_output_owner(&db, mode, 3);
-            assert!(
+            assert_eq!(
                 db.executed.lock().unwrap().contains(&"output_owner"),
-                "{format}: outputs require replay after restart"
+                mode == 0,
+                "{format}: native diagnostic payloads require replay; saved output guards permit reuse"
             );
         }
     }
