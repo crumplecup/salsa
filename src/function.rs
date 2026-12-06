@@ -1206,6 +1206,15 @@ where
         if !C::PERSIST {
             return None;
         }
+        // Shared dependency sets are unordered: a query can be compared before
+        // the interned argument edge that originally validated its memo slot.
+        // Validate here so both capture and later variant matching are safe.
+        if !zalsa
+            .lookup_ingredient(zalsa.ingredient_index(input))
+            .key_is_there(zalsa, db, input)
+        {
+            return None;
+        }
         // What is compared with may never have been asked for in this process, which is what sets a query up: set up here, if its view is registered, and told nothing of
         // if not.
         Ingredient::init_view_caster(self, zalsa);
@@ -1375,6 +1384,13 @@ where
             // In the order they were read: an interned slot is validated, as verification validates it, before what is keyed by it is asked.
             let mut pending: Vec<crate::zalsa_local::QueryEdge> = edges.iter().collect();
             pending.reverse();
+            #[cfg(feature = "accumulator")]
+            if let Some(capture) = &contributors {
+                // Verify queries in the retained execution order before any
+                // fields from an unordered set that their producers may update.
+                pending.extend(capture.edges.iter().rev().copied());
+            }
+            let mut seen_sets = rustc_hash::FxHashSet::default();
             let mut seen = rustc_hash::FxHashSet::default();
             let values = crate::variants::Read::new();
             #[cfg(feature = "accumulator")]
@@ -1390,6 +1406,23 @@ where
                 if edge.is_watermark() {
                     read = None;
                     break;
+                }
+                if let Some(set) = edge.restored_set() {
+                    if seen_sets.insert(set.number()) {
+                        let set = crate::flatten::shared_set(set);
+                        // Without a contributor graph, visit queries before
+                        // fields as native restored-set verification does.
+                        let is_query = |edge: &crate::zalsa_local::QueryEdge| {
+                            !edge.is_summary()
+                                && zalsa
+                                    .lookup_ingredient(edge.key().ingredient_index())
+                                    .as_function()
+                                    .is_some()
+                        };
+                        pending.extend(set.edges().rev().filter(|edge| !is_query(edge)));
+                        pending.extend(set.edges().rev().filter(is_query));
+                    }
+                    continue;
                 }
                 let key = edge.key();
                 #[cfg(feature = "accumulator")]

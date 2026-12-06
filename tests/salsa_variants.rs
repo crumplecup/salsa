@@ -168,6 +168,46 @@ fn a_result_of_a_flip_is_given_back_to_the_next_flip_of_the_same_values() {
 }
 
 #[test]
+fn a_restored_result_can_be_captured_as_a_variant() {
+    let _serial = serial();
+    let mut db = Db::default();
+    Setting::new(&db, 1);
+    assert_eq!(derived(&db), 10);
+    let mut db = restore(&save(&mut db));
+    let setting = Setting::get(&db);
+
+    // Separate the restored memo, whose unsaved reads became shared sets,
+    // from a newly computed memo for the other context.
+    <dyn Database>::record_memo_layer(&mut db);
+    setting.set_value(&mut db).to(2);
+    assert_eq!(derived(&db), 20);
+    let computed = <dyn Database>::end_memo_layer(&mut db);
+    let restored = <dyn Database>::swap_memo_layer(&mut db, computed);
+
+    <dyn Database>::record_memo_layer(&mut db);
+    setting.set_value(&mut db).to(1);
+    assert_eq!(derived(&db), 10);
+    let _computed = <dyn Database>::swap_memo_layer(&mut db, restored);
+    let before = RUNS.load(Ordering::Relaxed);
+    assert_eq!(derived(&db), 10);
+    <dyn Database>::keep_variants(&db);
+    assert_eq!(RUNS.load(Ordering::Relaxed), before, "capture runs nothing");
+    setting.set_value(&mut db).to(2);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    assert_eq!(derived(&db), 20);
+
+    let mut db = restore(&save(&mut db));
+    Setting::get(&db).set_value(&mut db).to(1);
+    let before = RUNS.load(Ordering::Relaxed);
+    assert_eq!(derived(&db), 10);
+    assert_eq!(
+        RUNS.load(Ordering::Relaxed),
+        before,
+        "reuse the captured memo"
+    );
+}
+
+#[test]
 fn a_result_that_was_given_back_is_computed_again_when_what_it_read_is_written() {
     let _serial = serial();
     let mut db = flipped_once();
@@ -1177,6 +1217,29 @@ struct Asked<'db> {
 #[salsa::tracked(returns(copy), persist)]
 fn of_the_asked<'db>(db: &'db dyn Database, asked: Asked<'db>) -> usize {
     *asked.number(db)
+}
+
+#[salsa::tracked(returns(copy))]
+fn asked_key(db: &dyn Database) -> Asked<'_> {
+    Asked::new(db, Setting::get(db).value(db))
+}
+
+#[test]
+fn a_query_fingerprint_validates_an_idle_interned_key_first() {
+    use salsa::plumbing::{AsId, ZalsaDatabase};
+
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 7);
+    let key = asked_key(&db);
+    assert_eq!(of_the_asked(&db, key), 7);
+    let id = key.as_id();
+    setting.set_value(&mut db).to(8);
+
+    // A shared set can put the function before the key's own validation edge.
+    // Ask for its fingerprint without interning the key in this revision.
+    let zalsa = db.zalsa();
+    let query = zalsa.lookup_ingredient(zalsa.lookup_jar_by_type::<of_the_asked>());
+    assert!(query.fingerprint(zalsa, (&db).into(), id).is_some());
 }
 
 /// Interns its key only under the first context's setting.

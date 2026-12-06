@@ -192,6 +192,48 @@ fn variant_forwarded(db: &dyn TestDb) -> bool {
 }
 
 #[salsa::tracked(persist, returns(copy))]
+fn variant_order(db: &dyn TestDb) -> bool {
+    Order::get(db).reversed(db)
+}
+
+#[salsa::tracked(returns(copy))]
+fn summary_forwarding(db: &dyn TestDb) -> bool {
+    let reversed = variant_order(db);
+    if reversed {
+        leaf(db, Key::new(db, 1));
+        branch(db);
+    } else {
+        branch(db);
+        leaf(db, Key::new(db, 1));
+    }
+    reversed
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn variant_restored(db: &dyn TestDb) -> bool {
+    db.record("variant_restored");
+    Diagnostic(90).accumulate(db);
+    summary_forwarding(db)
+}
+
+#[salsa::tracked(returns(copy))]
+fn scalar_forwarding(db: &dyn TestDb) -> bool {
+    let reversed = variant_order(db);
+    let changed = State::get(db).bits(db) != 0;
+    if changed {
+        Diagnostic(88).accumulate(db);
+    }
+    reversed
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn scalar_variant(db: &dyn TestDb) -> bool {
+    db.record("scalar_variant");
+    Diagnostic(90).accumulate(db);
+    scalar_forwarding(db)
+}
+
+#[salsa::tracked(persist, returns(copy))]
 fn guarded_variant<'db>(db: &'db dyn TestDb, key: Key<'db>) -> bool {
     db.record("guarded_variant");
     match *key.n(db) {
@@ -1184,6 +1226,142 @@ fn forwarding_variants_keep_the_captured_order_and_refresh_contributions() {
                 }
             }
         }
+    }
+}
+
+// `query` was restored under true. Isolate that restored memo in a layer,
+// record a replacement, and capture the restored memo after swapping it back.
+// Its shared sets must survive; executing it again would test an ordinary origin.
+fn capture_restored_variant(db: &mut Db, query: fn(&dyn TestDb) -> bool, name: &str) {
+    <dyn Database>::record_memo_layer(db);
+    Order::get(db).set_reversed(db).to(false);
+    assert!(!query(db));
+    let false_layer = <dyn Database>::end_memo_layer(db);
+    let restored_layer = <dyn Database>::swap_memo_layer(db, false_layer);
+
+    <dyn Database>::record_memo_layer(db);
+    Order::get(db).set_reversed(db).to(true);
+    assert!(query(db));
+    let _computed_layer = <dyn Database>::swap_memo_layer(db, restored_layer);
+    db.executed.lock().unwrap().clear();
+    DECODED.set(0);
+    assert!(query(db));
+    assert!(!db.executed.lock().unwrap().contains(&name));
+    let executed = db.executed.lock().unwrap().clone();
+    <dyn Database>::keep_variants(db);
+    assert_eq!(
+        *db.executed.lock().unwrap(),
+        executed,
+        "capture runs nothing"
+    );
+    assert_eq!(DECODED.get(), 0, "capture leaves accumulator codecs lazy");
+    Order::get(db).set_reversed(db).to(false);
+    let _layer = <dyn Database>::end_memo_layer(db);
+    assert!(!query(db));
+}
+
+#[test]
+fn variants_capture_restored_sets_without_reconstructing_the_contributor_order() {
+    for segmented in [false, true] {
+        for bits in [0, 3] {
+            let mut db = new_db(bits);
+            Order::get(&db).set_reversed(&mut db).to(true);
+            assert!(variant_restored(&db));
+            db = if segmented {
+                SegmentSnapshot::save(&mut db).restore()
+            } else {
+                restore(&save(&mut db))
+            };
+
+            capture_restored_variant(&mut db, variant_restored, "variant_restored");
+
+            // Child return values stay equal as their contributions change.
+            // Refresh the captured result in memory and after saving it again.
+            for (restart, current_bits) in [(false, bits), (true, 3 - bits), (true, bits)] {
+                if restart {
+                    db = restore(&save(&mut db));
+                }
+                <dyn Database>::record_memo_layer(&mut db);
+                if State::get(&db).bits(&db) != current_bits {
+                    State::get(&db).set_bits(&mut db).to(current_bits);
+                }
+                Order::get(&db).set_reversed(&mut db).to(true);
+                db.executed.lock().unwrap().clear();
+                DECODED.set(0);
+                assert!(variant_restored(&db));
+                assert_eq!(DECODED.get(), 0);
+                let expected = if current_bits == 0 {
+                    vec![90]
+                } else {
+                    vec![90, 1, 11, 0, 10]
+                };
+                assert_eq!(
+                    variant_restored::accumulated::<Diagnostic>(&db)
+                        .iter()
+                        .map(|d| d.0)
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                let opaque = variant_restored::accumulated::<Opaque>(&db);
+                assert_eq!(
+                    opaque.iter().map(|d| d.0).collect::<Vec<_>>(),
+                    if current_bits == 0 {
+                        vec![]
+                    } else {
+                        vec![1, 0]
+                    }
+                );
+                let executed = db.executed.lock().unwrap();
+                assert!(
+                    !executed.contains(&"variant_restored"),
+                    "segmented={segmented}, bits={bits}, current_bits={current_bits}, restart={restart}: {executed:?}"
+                );
+                drop(executed);
+                <dyn Database>::keep_variants(&db);
+                Order::get(&db).set_reversed(&mut db).to(false);
+                let _layer = <dyn Database>::end_memo_layer(&mut db);
+                assert!(!variant_restored(&db));
+            }
+        }
+    }
+}
+
+#[test]
+fn restored_variant_sets_keep_scalar_reads_of_initially_empty_producers() {
+    for restart in [false, true] {
+        let mut db = new_db(0);
+        Order::get(&db).set_reversed(&mut db).to(true);
+        assert!(scalar_variant(&db));
+        let mut db = SegmentSnapshot::save(&mut db).restore();
+        capture_restored_variant(&mut db, scalar_variant, "scalar_variant");
+        if restart {
+            db = restore(&save(&mut db));
+        }
+        // Prove capture retained a usable variant before testing its invalidation.
+        <dyn Database>::record_memo_layer(&mut db);
+        Order::get(&db).set_reversed(&mut db).to(true);
+        db.executed.lock().unwrap().clear();
+        assert!(scalar_variant(&db));
+        assert!(!db.executed.lock().unwrap().contains(&"scalar_variant"));
+        <dyn Database>::keep_variants(&db);
+        Order::get(&db).set_reversed(&mut db).to(false);
+        let _layer = <dyn Database>::end_memo_layer(&mut db);
+        assert!(!scalar_variant(&db));
+
+        State::get(&db).set_bits(&mut db).to(1);
+        Order::get(&db).set_reversed(&mut db).to(true);
+        db.executed.lock().unwrap().clear();
+        // Its return value stays true, but reusing the captured variant must
+        // not hide the formerly empty producer's new contribution.
+        assert!(scalar_variant(&db));
+        assert_eq!(
+            scalar_variant::accumulated::<Diagnostic>(&db)
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [90, 88]
+        );
+        assert!(db.executed.lock().unwrap().contains(&"scalar_variant"));
     }
 }
 

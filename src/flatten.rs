@@ -1006,7 +1006,7 @@ impl RestoredSet {
     }
 
     /// The edges of the set.
-    pub(crate) fn edges(&self) -> impl Iterator<Item = QueryEdge> + '_ {
+    pub(crate) fn edges(&self) -> impl DoubleEndedIterator<Item = QueryEdge> + '_ {
         self.runs.iter().flat_map(|(first, length)| {
             self.universe[*first as usize..(*first + *length) as usize]
                 .iter()

@@ -51,14 +51,15 @@ impl AccumulatorGraph {
         header: &MemoHeader,
     ) -> Option<CapturedContributors> {
         let origin = header.origin();
-        // Variant fingerprints do not yet expand summary dependencies. In
-        // particular, a restored set must never be treated as a query key.
+        // A watermark has discarded the exact dependencies needed for value
+        // comparisons. Restored sets retain them; `inputs` separately checks
+        // that their function links also have an explicit execution order.
         if !header.is_verified_at(zalsa.current_revision())
             || header.was_cycle_participant()
             || header.tracked_output_ids().next().is_some()
             || !matches!(origin, QueryOriginRef::Derived(_))
             || origin.outputs().next().is_some()
-            || origin.edges().iter().any(QueryEdge::is_summary)
+            || origin.edges().iter().any(QueryEdge::is_watermark)
         {
             return None;
         }
