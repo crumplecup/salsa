@@ -2331,7 +2331,7 @@ fn cutoff_variants_retain_empty_and_nonempty_native_producers() {
 }
 
 #[test]
-fn cutoff_variants_replay_after_restart_in_all_snapshot_formats() {
+fn cutoff_variants_reuse_after_restart_in_all_snapshot_formats() {
     for format in ["json", "binary", "segments"] {
         for bits in [0, 3] {
             let mut db = new_db(bits);
@@ -2378,7 +2378,7 @@ fn cutoff_variants_replay_after_restart_in_all_snapshot_formats() {
                     vec![50, 0, 10, 1, 11]
                 }
             );
-            assert!(db.executed.lock().unwrap().contains(&"guarded_variant"));
+            assert!(!db.executed.lock().unwrap().contains(&"guarded_variant"));
         }
     }
 }

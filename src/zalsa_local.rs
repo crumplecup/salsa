@@ -577,6 +577,13 @@ impl QueryRevisions {
         self.extra()?.contributors.as_deref()
     }
 
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    pub(crate) fn set_contributors(&mut self, contributors: Option<Arc<[QueryEdge]>>) {
+        if contributors.is_some() || self.extra().is_some() {
+            self.origin_and_extra.get_or_insert_extra().contributors = contributors;
+        }
+    }
+
     #[cfg(feature = "accumulator")]
     pub(crate) fn accumulator_origin(&self) -> QueryOriginRef<'_> {
         #[cfg(feature = "persistence")]

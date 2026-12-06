@@ -136,7 +136,7 @@ where
                         Some(edges) => crate::zalsa_local::QueryOriginRef::Derived(
                             crate::zalsa_local::QueryEdges::wide(edges),
                         ),
-                        None => memo.header.origin(),
+                        None => memo.header.revisions.accumulator_origin(),
                     };
                     for key in origin.inputs() {
                         let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
@@ -230,10 +230,41 @@ where
                     // The comparisons above validate the value lane; publish
                     // the captured order without consulting live forwarding
                     // memos that may describe another branch by now.
-                    memo.header
-                        .revisions
-                        .set_reads_preserving_extra(edges.into_iter().map(|edge| edge.key()));
+                    if read.is_persistable() {
+                        let reads: Vec<_> = read
+                            .iter()
+                            .filter_map(|&(key, _)| {
+                                (!zalsa
+                                    .lookup_ingredient(key.ingredient_index())
+                                    .is_tracked_struct())
+                                .then_some(key)
+                            })
+                            .collect();
+                        memo.header
+                            .revisions
+                            .set_reads_preserving_extra(reads.into_iter());
+                        memo.header
+                            .revisions
+                            .set_contributors(Some(std::sync::Arc::from(edges)));
+                    } else {
+                        // Live output owners still belong in native validation:
+                        // their creator must refresh before any output is read.
+                        memo.header
+                            .revisions
+                            .set_reads_preserving_extra(edges.into_iter().map(|edge| edge.key()));
+                        memo.header.revisions.set_contributors(None);
+                    }
                 }
+                let accumulated_inputs = if memo
+                    .header
+                    .revisions
+                    .contributors()
+                    .is_some_and(|edges| !edges.is_empty())
+                {
+                    crate::accumulator::accumulated_map::InputAccumulatedValues::Any
+                } else {
+                    accumulated_inputs
+                };
                 if memo.header.revisions.accumulated_inputs.load() != accumulated_inputs {
                     // Cached bytes describe the previous summary. If kept
                     // again, this memo must encode its refreshed summary.

@@ -2658,15 +2658,25 @@ mod persistence {
                         .collect();
                     // SAFETY: The entry owns the allocation, which is alive while the map is locked.
                     let memo = unsafe { memo.0.as_ref() };
-                    // Accumulated reads need the original contributor links in
-                    // execution order, independently of the value comparisons.
-                    // Other variants can still flatten unsaved queries.
-                    let edges: Box<[QueryEdge]> = if zalsa.has_accumulators() {
-                        #[cfg(feature = "accumulator")]
-                        let captured = read.contributor_edges(zalsa);
-                        #[cfg(not(feature = "accumulator"))]
-                        let captured: Option<Box<[QueryEdge]>> = None;
-                        captured.unwrap_or_else(|| memo.header.origin().edges().iter().collect())
+                    // Keep ordered contribution links beside the compared
+                    // scalar reads. A native header has no old return value;
+                    // putting it in scalar validation would force reexecution.
+                    #[cfg(feature = "accumulator")]
+                    let contributors = read
+                        .contributor_edges(zalsa)
+                        .map(std::sync::Arc::from)
+                        .or_else(|| {
+                            memo.header
+                                .revisions
+                                .contributors()
+                                .map(std::sync::Arc::from)
+                        });
+                    #[cfg(feature = "accumulator")]
+                    let has_contributors = contributors.is_some();
+                    #[cfg(not(feature = "accumulator"))]
+                    let has_contributors = false;
+                    let edges: Box<[QueryEdge]> = if zalsa.has_accumulators() && !has_contributors {
+                        memo.header.origin().edges().iter().collect()
                     } else {
                         read.iter()
                             .filter(|(key, _)| {
@@ -2683,6 +2693,8 @@ mod persistence {
                         memo.accumulator_replay_for_variant(zalsa, read).is_some(),
                         *errors,
                     );
+                    #[cfg(feature = "accumulator")]
+                    let memo = memo.with_contributors(contributors);
                     let bytes = rmp_serde::to_vec(&(said, memo)).map_err(|source| {
                         crate::save::encode_error(
                             *errors,

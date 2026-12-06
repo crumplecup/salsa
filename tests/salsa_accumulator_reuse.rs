@@ -158,6 +158,7 @@ fn read(db: &Db, outputs: u32, expected: &[u32]) {
     let _ = expected;
 }
 
+#[track_caller]
 fn assert_executed(db: &Db, expected: &[&str]) {
     let mut actual = db.executed.lock().unwrap().clone();
     let mut expected = expected.to_vec();
@@ -406,6 +407,110 @@ fn native_payloads_reuse_without_persisting_return_values() {
             db.executed.lock().unwrap().clear();
             read_native(&db, &[20, 30]);
             assert_executed(&db, &["native_root"]);
+        }
+    }
+}
+
+#[test]
+fn retained_native_contributors_reuse_across_restarts() {
+    for format in 0..6 {
+        for bits in [0, 1] {
+            let mut db = Db::default();
+            State::new(&db, bits);
+            Order::new(&db, false);
+            let expected: &[u32] = if bits == 0 { &[] } else { &[20, 30] };
+            read_native(&db, expected);
+            <dyn Database>::record_memo_layer(&mut db);
+            Order::get(&db).set_reversed(&mut db).to(true);
+            read_native(&db, expected);
+            <dyn Database>::keep_variants(&db);
+            Order::get(&db).set_reversed(&mut db).to(false);
+            let _layer = <dyn Database>::end_memo_layer(&mut db);
+            // Resave the retained variant unread as well as after publication.
+            for _ in 0..2 {
+                db = native_roundtrip(&mut db, format);
+                assert_executed(&db, &[]);
+            }
+            Order::get(&db).set_reversed(&mut db).to(true);
+            read_native(&db, expected);
+            assert_executed(&db, &[]);
+            db = native_roundtrip(&mut db, format);
+            read_native(&db, expected);
+            assert_executed(&db, &[]);
+            // A real value read reconstructs only that value, while keeping the
+            // producer in the same memo slot and preserving DAG deduplication.
+            assert_eq!(native_producer(&db, Key::new(&db, 0)).0, 0);
+            assert_executed(&db, &["native_producer"]);
+            db.executed.lock().unwrap().clear();
+            read_native(&db, expected);
+            assert_executed(&db, &[]);
+        }
+    }
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn native_fingerprint<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
+    db.record("native_fingerprint");
+    native_producer(db, key).0
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn native_cutoff_root<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
+    db.record("native_cutoff_root");
+    native_producer(db, key).0
+}
+
+fn cutoff_roundtrip(db: &mut Db, format: usize) -> Db {
+    let restored = native_roundtrip(db, format);
+    // Cutoffs are host policy, so install them on each fresh database too.
+    assert!(<dyn Database>::register_cutoff(
+        &restored,
+        "native_producer",
+        "native_fingerprint"
+    ));
+    restored
+}
+
+#[test]
+fn native_cutoffs_preserve_reuse_through_stale_saves() {
+    for format in 0..6 {
+        for durability in [salsa::Durability::LOW, salsa::Durability::HIGH] {
+            for initially in [0, 1] {
+                let mut db = Db::default();
+                let _ = State::builder(initially).durability(durability).new(&db);
+                assert!(<dyn Database>::register_cutoff(
+                    &db,
+                    "native_producer",
+                    "native_fingerprint"
+                ));
+                assert_eq!(native_cutoff_root(&db, Key::new(&db, 0)), 0);
+                native_fingerprint(&db, Key::new(&db, 0));
+                db = cutoff_roundtrip(&mut db, format);
+                for bits in [initially, 1 - initially, initially] {
+                    if *State::get(&db).bits(&db) != bits {
+                        State::get(&db).set_bits(&mut db).to(bits);
+                        // Save without bringing scalar values or diagnostics
+                        // current; restore must still see the changed input.
+                        db = cutoff_roundtrip(&mut db, format);
+                        assert_eq!(native_cutoff_root(&db, Key::new(&db, 0)), 0);
+                        assert_executed(&db, &["native_fingerprint", "native_producer"]);
+                    } else {
+                        assert_eq!(native_cutoff_root(&db, Key::new(&db, 0)), 0);
+                        assert_executed(&db, &[]);
+                    }
+                    db.executed.lock().unwrap().clear();
+                    #[cfg(feature = "accumulator")]
+                    assert_eq!(
+                        native_cutoff_root::accumulated::<Diagnostic>(&db, Key::new(&db, 0))
+                            .iter()
+                            .map(|d| d.0)
+                            .collect::<Vec<_>>(),
+                        if bits == 0 { vec![] } else { vec![20] }
+                    );
+                    assert_executed(&db, &[]);
+                    db = cutoff_roundtrip(&mut db, format);
+                }
+            }
         }
     }
 }

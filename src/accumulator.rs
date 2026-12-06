@@ -70,8 +70,10 @@ pub use error::AccumulatorReadError;
 /// Native producers that create tracked structs or specify query results also
 /// retain their own output validation and ownership when a caller is reused.
 /// Their links are refreshed natively and keep each producer's identity for
-/// ordered, deduplicated reads. These variants are omitted from disk snapshots;
-/// after restart, the queries run again to recreate the unsaved producers.
+/// ordered, deduplicated reads. Variants whose argument identities and payloads
+/// are persistent also survive restart, including cutoff producers. Other native
+/// variants are omitted from disk snapshots; after restart, queries recreate
+/// those unsaved producers.
 /// Save reports count the omitted variants as `native_only_variants`.
 /// A retained query that itself creates tracked structs can also be reused
 /// while its current memo owns exactly the same live structs with unchanged

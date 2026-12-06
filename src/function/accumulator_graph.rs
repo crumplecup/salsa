@@ -342,7 +342,7 @@ impl AccumulatorGraph {
             // producer may also be reached through another branch of the DAG.
             // Its tracked and specified outputs remain validated and owned by
             // the producer's original memo, never by the reused caller.
-            self.has_native = true;
+            self.has_native |= !Self::can_save_producer(zalsa, key, header);
             let mut links = Vec::with_capacity(2);
             let key_ingredient = zalsa.ingredient_index(key.key_index());
             if zalsa
