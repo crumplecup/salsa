@@ -294,6 +294,25 @@ fn guarded_variant<'db>(db: &'db dyn TestDb, key: Key<'db>) -> bool {
     Order::get(db).reversed(db)
 }
 
+// A native own payload must not mask an unsupported child graph. Payload and
+// contributor replay are separate requirements even when only one is reported.
+#[salsa::tracked(persist, returns(copy))]
+fn native_guarded_variant<'db>(db: &'db dyn TestDb, key: Key<'db>) -> bool {
+    db.record("native_guarded_variant");
+    TransientDiagnostic(80).accumulate(db);
+    match *key.n(db) {
+        0 => {
+            db.report_untracked_read();
+            transient(db)
+        }
+        1 => untracked_forwarding(db),
+        2 => forwarding_with_outputs(db),
+        3 => cutoff_producer(db, State::get(db)),
+        _ => unreachable!(),
+    };
+    Order::get(db).reversed(db)
+}
+
 #[salsa::tracked(returns(copy))]
 fn unsaved_producer(db: &dyn TestDb) -> u32 {
     db.record("unsaved_producer");
@@ -1555,7 +1574,6 @@ fn variants_do_not_bypass_unsaved_side_outputs_untracked_reads_or_cutoffs() {
             (1, "untracked_forwarding"),
             (2, "forwarding_with_outputs"),
             (3, "cutoff_producer"),
-            (4, "payload without a codec"),
         ] {
             // An empty cutoff producer is still unsafe to bypass: a value
             // fingerprint can hide inputs that would start accumulating later.
@@ -1588,6 +1606,197 @@ fn variants_do_not_bypass_unsaved_side_outputs_untracked_reads_or_cutoffs() {
             );
         }
     }
+}
+
+#[test]
+fn variants_reuse_their_own_payloads_without_codecs() {
+    for segmented in [false, true] {
+        let mut db = new_db(0);
+        mixed_own(&db);
+        <dyn Database>::record_memo_layer(&mut db);
+        State::get(&db).set_bits(&mut db).to(1);
+        mixed_own(&db);
+        let executed = db.executed.lock().unwrap().clone();
+        <dyn Database>::keep_variants(&db);
+        assert_eq!(*db.executed.lock().unwrap(), executed);
+        State::get(&db).set_bits(&mut db).to(0);
+        let _layer = <dyn Database>::end_memo_layer(&mut db);
+        mixed_own(&db);
+
+        for _ in 0..2 {
+            // Both codecs and native payloads must stay with the retained memo
+            // across saves and repeated memo-layer swaps.
+            if segmented {
+                let _snapshot = SegmentSnapshot::save(&mut db);
+            } else {
+                let _snapshot = save(&mut db);
+            }
+            <dyn Database>::record_memo_layer(&mut db);
+            State::get(&db).set_bits(&mut db).to(1);
+            db.executed.lock().unwrap().clear();
+            assert_eq!(mixed_own(&db), 0);
+            assert_eq!(mixed_own::accumulated::<Diagnostic>(&db), [&Diagnostic(80)]);
+            assert_eq!(
+                mixed_own::accumulated::<TransientDiagnostic>(&db)
+                    .iter()
+                    .map(|d| d.0)
+                    .collect::<Vec<_>>(),
+                [1]
+            );
+            assert!(
+                db.executed.lock().unwrap().is_empty(),
+                "reuse the native payloads"
+            );
+            <dyn Database>::keep_variants(&db);
+            State::get(&db).set_bits(&mut db).to(0);
+            let _layer = <dyn Database>::end_memo_layer(&mut db);
+            mixed_own(&db);
+        }
+
+        let mut db = if segmented {
+            SegmentSnapshot::save(&mut db).restore()
+        } else {
+            restore(&save(&mut db))
+        };
+        State::get(&db).set_bits(&mut db).to(1);
+        assert_eq!(
+            mixed_own::accumulated::<TransientDiagnostic>(&db)
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [1]
+        );
+        assert!(db.executed.lock().unwrap().contains(&"mixed_own"));
+    }
+}
+
+#[test]
+fn native_own_payload_variants_refresh_forwarded_children() {
+    for restart in [false, true] {
+        let mut db = new_db(1);
+        let key = Key::new(&db, 4);
+        assert!(!guarded_variant(&db, key));
+        <dyn Database>::record_memo_layer(&mut db);
+        Order::get(&db).set_reversed(&mut db).to(true);
+        assert!(guarded_variant(&db, Key::new(&db, 4)));
+        <dyn Database>::keep_variants(&db);
+        Order::get(&db).set_reversed(&mut db).to(false);
+        let _layer = <dyn Database>::end_memo_layer(&mut db);
+        if restart {
+            db = restore(&save(&mut db));
+        }
+        State::get(&db).set_bits(&mut db).to(3);
+        Order::get(&db).set_reversed(&mut db).to(true);
+        db.executed.lock().unwrap().clear();
+        assert!(guarded_variant(&db, Key::new(&db, 4)));
+        assert_eq!(
+            guarded_variant::accumulated::<Diagnostic>(&db, Key::new(&db, 4))
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [1, 11, 0, 10]
+        );
+        assert_eq!(
+            guarded_variant::accumulated::<TransientDiagnostic>(&db, Key::new(&db, 4))
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [80]
+        );
+        assert_eq!(
+            db.executed.lock().unwrap().contains(&"guarded_variant"),
+            restart
+        );
+    }
+}
+
+#[test]
+fn native_own_payloads_do_not_mask_unsupported_variant_graphs() {
+    for restart in [false, true] {
+        for n in 0..4 {
+            let mut db = new_db(if n == 3 { 0 } else { 3 });
+            if n == 3 {
+                assert!(<dyn Database>::register_cutoff(
+                    &db,
+                    "cutoff_producer",
+                    "producer_fingerprint"
+                ));
+                producer_fingerprint(&db, State::get(&db));
+            }
+            assert!(!native_guarded_variant(&db, Key::new(&db, n)));
+            <dyn Database>::record_memo_layer(&mut db);
+            Order::get(&db).set_reversed(&mut db).to(true);
+            assert!(native_guarded_variant(&db, Key::new(&db, n)));
+            <dyn Database>::keep_variants(&db);
+            Order::get(&db).set_reversed(&mut db).to(false);
+            let _layer = <dyn Database>::end_memo_layer(&mut db);
+            if restart {
+                db = restore(&save(&mut db));
+            }
+            State::get(&db).set_bits(&mut db).to(3);
+            Order::get(&db).set_reversed(&mut db).to(true);
+            db.executed.lock().unwrap().clear();
+            assert!(native_guarded_variant(&db, Key::new(&db, n)));
+            assert_eq!(
+                native_guarded_variant::accumulated::<Diagnostic>(&db, Key::new(&db, n))
+                    .iter()
+                    .map(|d| d.0)
+                    .collect::<Vec<_>>(),
+                if n == 3 {
+                    vec![50, 0, 10, 1, 11]
+                } else {
+                    vec![0, 10, 1, 11]
+                }
+            );
+            assert_eq!(
+                native_guarded_variant::accumulated::<TransientDiagnostic>(&db, Key::new(&db, n))
+                    .iter()
+                    .map(|d| d.0)
+                    .collect::<Vec<_>>(),
+                [80]
+            );
+            assert!(
+                db.executed
+                    .lock()
+                    .unwrap()
+                    .contains(&"native_guarded_variant"),
+                "native payloads must not bypass graph validation (n={n}, restart={restart})"
+            );
+        }
+    }
+}
+
+#[test]
+fn native_own_variants_preserve_starting_and_stopping_accumulation() {
+    let mut db = new_db(0);
+    plain_leaf(&db);
+    <dyn Database>::record_memo_layer(&mut db);
+    State::get(&db).set_bits(&mut db).to(1);
+    plain_leaf(&db);
+    <dyn Database>::keep_variants(&db);
+    State::get(&db).set_bits(&mut db).to(0);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    assert!(plain_leaf::accumulated::<TransientDiagnostic>(&db).is_empty());
+
+    <dyn Database>::record_memo_layer(&mut db);
+    State::get(&db).set_bits(&mut db).to(1);
+    db.executed.lock().unwrap().clear();
+    assert_eq!(
+        plain_leaf::accumulated::<TransientDiagnostic>(&db)
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        [7]
+    );
+    assert!(db.executed.lock().unwrap().is_empty());
+    <dyn Database>::keep_variants(&db);
+    State::get(&db).set_bits(&mut db).to(0);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    assert!(plain_leaf::accumulated::<TransientDiagnostic>(&db).is_empty());
+    State::get(&db).set_bits(&mut db).to(2);
+    assert_eq!(plain_leaf::accumulated::<TransientDiagnostic>(&db).len(), 1);
+    State::get(&db).set_bits(&mut db).to(0);
+    assert!(plain_leaf::accumulated::<TransientDiagnostic>(&db).is_empty());
 }
 
 #[test]

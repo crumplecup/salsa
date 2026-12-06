@@ -1353,14 +1353,16 @@ where
             let replay = memo.accumulator_replay_reason(zalsa);
             #[cfg(feature = "accumulator")]
             let (replay, contributors) = {
-                let contributors = matches!(
-                    replay,
-                    Some(memo::persistence::AccumulatorReplay::ContributorGraph)
-                )
-                .then(|| {
-                    accumulator_graph::AccumulatorGraph::capture_current(zalsa, db, &memo.header)
-                })
-                .flatten();
+                let contributors = replay
+                    .is_some()
+                    .then(|| {
+                        accumulator_graph::AccumulatorGraph::capture_current(
+                            zalsa,
+                            db,
+                            &memo.header,
+                        )
+                    })
+                    .flatten();
                 (
                     if contributors.is_some() { None } else { replay },
                     contributors,
@@ -2517,7 +2519,7 @@ mod persistence {
                     let Some((read, memo)) = result.held.as_ref() else {
                         continue;
                     };
-                    // These variants retain live, unsaved producer identities.
+                    // These variants retain native payloads or unsaved producer identities.
                     // Keep them usable in memory; a restart uses native replay.
                     if !read.is_persistable() {
                         native_only_variants += 1;

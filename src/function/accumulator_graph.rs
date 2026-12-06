@@ -23,8 +23,8 @@ pub(crate) struct AccumulatorGraph {
     has_native: bool,
 }
 
-/// Native contributor identities remain valid only in the current database.
-/// Only persisted links can be carried into a snapshot.
+/// Native payloads or contributor identities remain local to the current database.
+/// Only fully persisted contributions can be carried into a snapshot.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) enum ContributorLinks {
     Persisted(Arc<[QueryEdge]>),
@@ -103,6 +103,10 @@ impl AccumulatorGraph {
         }
         let mut graph = Self {
             retain_native: true,
+            has_native: header
+                .revisions
+                .accumulated()
+                .is_some_and(|map| !map.is_persistable()),
             ..Self::default()
         };
         let edges = graph.inputs(zalsa, origin, &mut |key| {

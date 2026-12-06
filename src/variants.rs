@@ -52,7 +52,7 @@ impl Read {
         Some(edges.into_iter().collect())
     }
 
-    /// Native producer links have no representation in a disk snapshot.
+    /// Native payloads and producer links have no representation in a disk snapshot.
     #[cfg(feature = "persistence")]
     pub(crate) fn is_persistable(&self) -> bool {
         #[cfg(feature = "accumulator")]

@@ -752,8 +752,9 @@ pub(crate) mod persistence {
 
     impl<C: Configuration> Memo<C> {
         /// A variant's captured links describe the graph when it was kept,
-        /// independently of subsequently replaced forwarding memos. Payloads
-        /// without a codec still require replay.
+        /// independently of subsequently replaced forwarding memos. Native
+        /// variants retain their own payloads even without a codec; snapshots
+        /// omit those variants rather than saving partial contributions.
         pub(crate) fn accumulator_replay_for_variant(
             &self,
             zalsa: &crate::zalsa::Zalsa,
@@ -761,8 +762,17 @@ pub(crate) mod persistence {
         ) -> Option<AccumulatorReplay> {
             let replay = self.accumulator_replay_reason(zalsa);
             #[cfg(feature = "accumulator")]
-            if matches!(replay, Some(AccumulatorReplay::ContributorGraph))
-                && _read.contributors.is_some()
+            if _read
+                .contributors
+                .as_ref()
+                .is_some_and(|links| match replay {
+                    Some(AccumulatorReplay::ContributorGraph) => true,
+                    // Capturing native own payloads also validates their complete
+                    // contributor graph. They remain owned by this retained memo
+                    // and are never encoded as a saved variant.
+                    Some(AccumulatorReplay::Payloads) => !links.is_persistable(),
+                    None => false,
+                })
             {
                 return None;
             }
