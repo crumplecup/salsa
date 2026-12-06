@@ -85,6 +85,8 @@ where
         #[cfg(feature = "accumulator")]
         let mut accumulated_inputs =
             crate::accumulator::accumulated_map::InputAccumulatedValues::Empty;
+        #[cfg(feature = "accumulator")]
+        let mut matched_snapshot = None;
         let value_matches = |&(key, held): &(DatabaseKeyIndex, u64)| {
             let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
             let current = ingredient.fingerprint(zalsa, raw, key.key_index());
@@ -137,6 +139,11 @@ where
                 // fields in this revision and prevent the creator's fallback update.
                 if !outputs_match() {
                     return false;
+                }
+                #[cfg(feature = "accumulator")]
+                if let Some(snapshot) = read.contribution_snapshot.as_ref().filter(|snapshot| snapshot.matches(zalsa, raw)) {
+                    matched_snapshot = Some(snapshot.clone());
+                    return true;
                 }
                 // Native interned dependencies have no value codec. Validate
                 // their generations before any query can access their slots.
@@ -265,7 +272,53 @@ where
         if zalsa.has_accumulators() {
             #[cfg(feature = "accumulator")]
             {
-                if let Some(edges) = read.contributor_edges(zalsa) {
+                let had_snapshot = memo.header.revisions.contribution_snapshot().is_some();
+                // A scalar match can refresh diagnostics through its original
+                // contributors even when the historical snapshot no longer matches.
+                memo.header.revisions.set_contribution_snapshot(None);
+                if let Some(snapshot) = matched_snapshot {
+                    // Ordinary scalar boundaries must remain boundaries: changes
+                    // below an equal-valued child need not execute this parent.
+                    // Historical tracked keys, however, cannot be dereferenced
+                    // until their creators have reconstructed their live slots.
+                    let scalar_keys_are_live = read.keys().all(|key| {
+                        !zalsa
+                            .lookup_ingredient(zalsa.ingredient_index(key.key_index()))
+                            .is_tracked_struct()
+                    });
+                    let contributors = scalar_keys_are_live
+                        .then(|| {
+                            read.contributor_edges(zalsa)
+                                .or_else(|| memo.header.revisions.contributors().map(Box::from))
+                        })
+                        .flatten();
+                    let reads: Vec<_> = if scalar_keys_are_live {
+                        read.keys().collect()
+                    } else {
+                        snapshot
+                            .native_keys()
+                            .iter()
+                            .copied()
+                            .chain(snapshot.reads().map(|(key, _)| key))
+                            .collect()
+                    };
+                    memo.header
+                        .revisions
+                        .set_reads_preserving_extra(reads.into_iter());
+                    memo.header
+                        .revisions
+                        .set_contributors(if scalar_keys_are_live {
+                            contributors.map(std::sync::Arc::from)
+                        } else {
+                            Some(std::sync::Arc::from([]))
+                        });
+                    memo.header
+                        .revisions
+                        .set_contribution_snapshot(Some(snapshot));
+                    saved = None;
+                    accumulated_inputs =
+                        crate::accumulator::accumulated_map::InputAccumulatedValues::Any;
+                } else if let Some(edges) = read.contributor_edges(zalsa) {
                     // The comparisons above validate the value lane; publish
                     // the captured order without consulting live forwarding
                     // memos that may describe another branch by now.
@@ -292,6 +345,9 @@ where
                             .set_reads_preserving_extra(edges.into_iter().map(|edge| edge.key()));
                         memo.header.revisions.set_contributors(None);
                     }
+                }
+                if had_snapshot && memo.header.revisions.contribution_snapshot().is_none() {
+                    saved = None;
                 }
                 let accumulated_inputs = if memo
                     .header

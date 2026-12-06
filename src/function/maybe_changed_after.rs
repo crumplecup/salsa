@@ -510,6 +510,16 @@ impl MemoHeader {
             return VerifyResult::changed();
         }
 
+        #[cfg(all(feature = "persistence", feature = "accumulator"))]
+        if self
+            .revisions
+            .contribution_snapshot()
+            .is_some_and(|snapshot| !snapshot.matches(zalsa, db))
+        {
+            self.revisions
+                .invalidate_contribution_snapshot(zalsa, database_key_index);
+        }
+
         match self.origin() {
             QueryOriginRef::Derived(edges) => {
                 #[cfg(feature = "detailed-trace")]

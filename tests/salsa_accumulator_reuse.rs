@@ -957,6 +957,35 @@ fn read_output_only(db: &Db, bits: u32) {
 }
 
 #[test]
+fn retained_diagnostics_reuse_despite_changed_unobserved_fields() {
+    for format in 0..7 {
+        let mut db = Db::default();
+        State::new(&db, 0);
+        assert!(<dyn Database>::keep_fields_over_layers::<
+            SavedScratch<'static>,
+            (u32,),
+        >(&mut db));
+        read_output_only(&db, 0);
+        <dyn Database>::record_memo_layer(&mut db);
+        State::get(&db).set_bits(&mut db).to(1);
+        read_output_only(&db, 1);
+        <dyn Database>::keep_variants(&db);
+        State::get(&db).set_bits(&mut db).to(0);
+        let _layer = <dyn Database>::end_memo_layer(&mut db);
+        read_output_only(&db, 0);
+        State::get(&db).set_bits(&mut db).to(2);
+        read_output_only(&db, 2);
+        if format < 6 {
+            db = native_roundtrip(&mut db, format);
+        }
+        State::get(&db).set_bits(&mut db).to(1);
+        db.executed.lock().unwrap().clear();
+        read_output_only(&db, 1);
+        assert_executed(&db, &[]);
+    }
+}
+
+#[test]
 fn native_output_variants_reuse_equal_fields_with_new_revision_stamps() {
     let mut db = Db::default();
     State::new(&db, 0);
@@ -1018,7 +1047,7 @@ fn native_output_variants_reuse_equal_fields_after_restart() {
 
 #[cfg(feature = "accumulator")]
 #[test]
-fn malformed_saved_output_guards_fall_back_to_execution() {
+fn damaged_creator_guards_preserve_independent_diagnostics() {
     #[derive(serde::Deserialize)]
     struct GuardedVariant {
         _reads: serde::de::IgnoredAny,
@@ -1099,22 +1128,24 @@ fn malformed_saved_output_guards_fall_back_to_execution() {
         <dyn Database>::init_view_casters(&restored);
         State::get(&restored).set_bits(&mut restored).to(1);
         read_output_only(&restored, 1);
+        assert_executed(&restored, &[]);
+        // The historical diagnostics did not validate the creator's scalar memo.
+        assert_eq!(native_output_only(&restored).0, 0);
         assert_executed(&restored, &["native_output_only"]);
     }
 }
 
-#[cfg(feature = "accumulator")]
 #[salsa::tracked(returns(clone))]
 fn native_output_with_reader(db: &dyn TestDb) -> NativeValue {
     db.record("native_output_with_reader");
     let bits = *State::get(db).bits(db);
     let scratch = SavedScratch::new(db, bits % 2);
     output_leaf(db, scratch);
+    #[cfg(feature = "accumulator")]
     Diagnostic(80 + bits).accumulate(db);
     NativeValue(0)
 }
 
-#[cfg(feature = "accumulator")]
 #[salsa::tracked(persist, returns(copy))]
 fn native_output_with_reader_root(db: &dyn TestDb) -> u32 {
     db.record("native_output_with_reader_root");
@@ -1144,6 +1175,7 @@ fn tracing_rejected_output_variants_does_not_refresh_stale_fields() {
         State::get(&db).set_bits(&mut db).to(1);
         db.executed.lock().unwrap().clear();
         assert_eq!(native_output_with_reader_root(&db), 1);
+        #[cfg(feature = "accumulator")]
         assert_eq!(
             native_output_with_reader_root::accumulated::<Diagnostic>(&db)
                 .iter()
@@ -1163,9 +1195,8 @@ fn tracing_rejected_output_variants_does_not_refresh_stale_fields() {
     assert_eq!(traced, expected, "debug tracing must preserve execution");
 }
 
-#[cfg(feature = "accumulator")]
 #[test]
-fn saved_output_guards_reject_changed_fields_before_refreshing_children() {
+fn retained_descendant_diagnostics_do_not_require_live_fields() {
     for format in 0..6 {
         let mut db = Db::default();
         State::new(&db, 0);
@@ -1186,6 +1217,7 @@ fn saved_output_guards_reject_changed_fields_before_refreshing_children() {
         db = native_roundtrip(&mut db, format);
         State::get(&db).set_bits(&mut db).to(1);
         assert_eq!(native_output_with_reader_root(&db), 1);
+        #[cfg(feature = "accumulator")]
         assert_eq!(
             native_output_with_reader_root::accumulated::<Diagnostic>(&db)
                 .iter()
@@ -1193,6 +1225,367 @@ fn saved_output_guards_reject_changed_fields_before_refreshing_children() {
                 .collect::<Vec<_>>(),
             [81, 11]
         );
+        assert_executed(&db, &[]);
+        // A scalar fetch must still reconstruct the native creator. This also
+        // checks that diagnostic validation never read-locked its stale fields.
+        assert_eq!(native_output_with_reader(&db).0, 0);
         assert_executed(&db, &["native_output_with_reader"]);
+        #[cfg(feature = "accumulator")]
+        assert_eq!(
+            native_output_with_reader::accumulated::<Diagnostic>(&db)
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [81, 11]
+        );
+    }
+}
+
+#[salsa::tracked(persist)]
+struct HistoricalOutput<'db> {
+    name: u32,
+    #[tracked]
+    #[returns(copy)]
+    value: u32,
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn historical_shared<'db>(db: &'db dyn TestDb, output: HistoricalOutput<'db>) -> u32 {
+    db.record("historical_shared");
+    let value = output.value(db);
+    #[cfg(feature = "accumulator")]
+    Diagnostic(400 + value).accumulate(db);
+    value
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn historical_left<'db>(db: &'db dyn TestDb, output: HistoricalOutput<'db>) -> u32 {
+    db.record("historical_left");
+    let value = output.value(db);
+    #[cfg(feature = "accumulator")]
+    Diagnostic(200 + value).accumulate(db);
+    #[cfg(not(feature = "accumulator"))]
+    let _ = value;
+    historical_shared(db, output)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn historical_right<'db>(db: &'db dyn TestDb, output: HistoricalOutput<'db>) -> u32 {
+    db.record("historical_right");
+    let value = output.value(db);
+    #[cfg(feature = "accumulator")]
+    Diagnostic(300 + value).accumulate(db);
+    #[cfg(not(feature = "accumulator"))]
+    let _ = value;
+    historical_shared(db, output)
+}
+
+#[salsa::tracked(returns(clone))]
+fn historical_creator(db: &dyn TestDb) -> NativeValue {
+    db.record("historical_creator");
+    let bits = *State::get(db).bits(db);
+    let output = HistoricalOutput::new(db, bits % 3, bits);
+    #[cfg(feature = "accumulator")]
+    Diagnostic(100 + bits).accumulate(db);
+    if bits % 2 == 1 {
+        historical_left(db, output);
+        historical_right(db, output);
+    } else {
+        historical_right(db, output);
+        historical_left(db, output);
+    }
+    NativeValue(0)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn historical_root(db: &dyn TestDb) -> u32 {
+    db.record("historical_root");
+    *State::get(db).bits(db) + historical_creator(db).0
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn historical_wrapper(db: &dyn TestDb) -> u32 {
+    db.record("historical_wrapper");
+    historical_root(db)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn historical_value_child(db: &dyn TestDb) -> u32 {
+    db.record("historical_value_child");
+    historical_creator(db).0
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn historical_value_parent(db: &dyn TestDb) -> bool {
+    db.record("historical_value_parent");
+    historical_value_child(db);
+    *Order::get(db).reversed(db)
+}
+
+#[test_log::test]
+fn changed_historical_diagnostics_preserve_scalar_parent_reuse() {
+    for adopt_first in [false, true] {
+        for format in 0..7 {
+            let mut db = Db::default();
+            State::new(&db, 0);
+            Order::new(&db, false);
+            assert!(!historical_value_parent(&db));
+            <dyn Database>::record_memo_layer(&mut db);
+            State::get(&db).set_bits(&mut db).to(1);
+            Order::get(&db).set_reversed(&mut db).to(true);
+            assert!(historical_value_parent(&db));
+            <dyn Database>::keep_variants(&db);
+            State::get(&db).set_bits(&mut db).to(0);
+            Order::get(&db).set_reversed(&mut db).to(false);
+            let _layer = <dyn Database>::end_memo_layer(&mut db);
+            assert!(!historical_value_parent(&db));
+            State::get(&db).set_bits(&mut db).to(2);
+            assert!(!historical_value_parent(&db));
+            if format < 6 {
+                db = native_roundtrip(&mut db, format);
+            }
+            // First adopt the exact historical graph. Its scalar dependency on the
+            // equal-valued child must survive adoption and another restart.
+            if adopt_first {
+                State::get(&db).set_bits(&mut db).to(1);
+                Order::get(&db).set_reversed(&mut db).to(true);
+                db.executed.lock().unwrap().clear();
+                assert!(historical_value_parent(&db));
+                #[cfg(feature = "accumulator")]
+                assert_eq!(
+                    historical_value_parent::accumulated::<Diagnostic>(&db)
+                        .iter()
+                        .map(|d| d.0)
+                        .collect::<Vec<_>>(),
+                    [101, 201, 401, 301]
+                );
+                assert!(
+                    !db.executed
+                        .lock()
+                        .unwrap()
+                        .contains(&"historical_value_parent")
+                );
+                if format < 6 {
+                    db = native_roundtrip(&mut db, format);
+                }
+            }
+            State::get(&db).set_bits(&mut db).to(3);
+            if !adopt_first {
+                Order::get(&db).set_reversed(&mut db).to(true);
+            }
+            db.executed.lock().unwrap().clear();
+            assert!(historical_value_parent(&db));
+            #[cfg(feature = "accumulator")]
+            assert_eq!(
+                historical_value_parent::accumulated::<Diagnostic>(&db)
+                    .iter()
+                    .map(|d| d.0)
+                    .collect::<Vec<_>>(),
+                [103, 203, 403, 303]
+            );
+            {
+                let mut executed = db.executed.lock().unwrap();
+                assert!(
+                    !executed.contains(&"historical_value_parent"),
+                    "format={format}, adopt_first={adopt_first}, executed={executed:?}"
+                );
+                // Refreshing the native child's equal value may itself prove
+                // the persisted child current. Either route must spare the parent.
+                assert!(
+                    executed
+                        .iter()
+                        .filter(|&&name| name == "historical_value_child")
+                        .count()
+                        <= 1
+                );
+                executed.retain(|&name| name != "historical_value_child");
+            }
+            assert_executed(
+                &db,
+                &[
+                    "historical_creator",
+                    "historical_left",
+                    "historical_shared",
+                    "historical_right",
+                ],
+            );
+        }
+    }
+}
+
+#[test]
+fn historical_diagnostics_survive_replaced_outputs_and_shared_descendants() {
+    for format in 0..7 {
+        let mut db = Db::default();
+        State::new(&db, 0);
+        assert_eq!(historical_root(&db), 0);
+        <dyn Database>::record_memo_layer(&mut db);
+        State::get(&db).set_bits(&mut db).to(1);
+        assert_eq!(historical_root(&db), 1);
+        <dyn Database>::keep_variants(&db);
+        State::get(&db).set_bits(&mut db).to(0);
+        let _layer = <dyn Database>::end_memo_layer(&mut db);
+        assert_eq!(historical_root(&db), 0);
+        State::get(&db).set_bits(&mut db).to(2);
+        assert_eq!(historical_root(&db), 2);
+        if format < 6 {
+            // Preserve unread snapshots without looking up deleted node keys.
+            for _ in 0..2 {
+                db = native_roundtrip(&mut db, format);
+            }
+        }
+        State::get(&db).set_bits(&mut db).to(1);
+        db.executed.lock().unwrap().clear();
+        #[cfg(feature = "accumulator")]
+        {
+            // Contributions alone do not need to resurrect their tracked keys.
+            let retained = historical_creator::accumulated::<Diagnostic>(&db);
+            assert_eq!(
+                retained.iter().map(|d| d.0).collect::<Vec<_>>(),
+                [101, 201, 401, 301]
+            );
+            assert_executed(&db, &[]);
+            assert_eq!(historical_root(&db), 1);
+            assert_executed(&db, &[]);
+            assert_eq!(
+                historical_root::accumulated::<Diagnostic>(&db)
+                    .iter()
+                    .map(|d| d.0)
+                    .collect::<Vec<_>>(),
+                [101, 201, 401, 301]
+            );
+            // Replacing a creator memo must not invalidate borrowed diagnostics.
+            historical_creator(&db);
+            assert_eq!(
+                retained.iter().map(|d| d.0).collect::<Vec<_>>(),
+                [101, 201, 401, 301]
+            );
+        }
+        #[cfg(not(feature = "accumulator"))]
+        {
+            assert_eq!(historical_root(&db), 1);
+            // Without historical contributions, the native creator must
+            // rebuild its replaced outputs before scalar reuse is possible.
+            assert_executed(&db, &["historical_creator", "historical_root"]);
+        }
+        // Invalidating external reads must invalidate the historical graph too.
+        State::get(&db).set_bits(&mut db).to(4);
+        assert_eq!(historical_root(&db), 4);
+        #[cfg(feature = "accumulator")]
+        assert_eq!(
+            historical_root::accumulated::<Diagnostic>(&db)
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [104, 304, 404, 204]
+        );
+    }
+}
+
+#[test]
+fn retained_snapshots_can_be_captured_by_new_callers() {
+    let mut db = Db::default();
+    State::new(&db, 0);
+    historical_root(&db);
+    <dyn Database>::record_memo_layer(&mut db);
+    State::get(&db).set_bits(&mut db).to(1);
+    historical_root(&db);
+    <dyn Database>::keep_variants(&db);
+    State::get(&db).set_bits(&mut db).to(0);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    historical_root(&db);
+    State::get(&db).set_bits(&mut db).to(2);
+    historical_root(&db);
+    <dyn Database>::record_memo_layer(&mut db);
+    State::get(&db).set_bits(&mut db).to(1);
+    assert_eq!(historical_wrapper(&db), 1);
+    <dyn Database>::keep_variants(&db);
+    State::get(&db).set_bits(&mut db).to(2);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    historical_root(&db);
+    db = native_roundtrip(&mut db, 1);
+    State::get(&db).set_bits(&mut db).to(1);
+    assert_eq!(historical_wrapper(&db), 1);
+    #[cfg(feature = "accumulator")]
+    assert_eq!(
+        historical_wrapper::accumulated::<Diagnostic>(&db)
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        [101, 201, 401, 301]
+    );
+    #[cfg(feature = "accumulator")]
+    assert_executed(&db, &[]);
+    #[cfg(not(feature = "accumulator"))]
+    assert_executed(&db, &["historical_creator", "historical_root"]);
+}
+
+#[salsa::tracked(returns(clone))]
+fn historical_transient(db: &dyn TestDb) -> NativeValue {
+    db.record("historical_transient");
+    let bits = *State::get(db).bits(db);
+    #[cfg(feature = "accumulator")]
+    TransientDiagnostic(600 + bits).accumulate(db);
+    #[cfg(not(feature = "accumulator"))]
+    let _ = bits;
+    historical_creator(db)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn historical_transient_root(db: &dyn TestDb) -> u32 {
+    db.record("historical_transient_root");
+    *State::get(db).bits(db) + historical_transient(db).0
+}
+
+#[test]
+fn historical_diagnostics_without_codecs_reuse_live_and_replay_after_restart() {
+    for restart in [false, true] {
+        let mut db = Db::default();
+        State::new(&db, 0);
+        historical_transient_root(&db);
+        <dyn Database>::record_memo_layer(&mut db);
+        State::get(&db).set_bits(&mut db).to(1);
+        historical_transient_root(&db);
+        <dyn Database>::keep_variants(&db);
+        State::get(&db).set_bits(&mut db).to(0);
+        let _layer = <dyn Database>::end_memo_layer(&mut db);
+        historical_transient_root(&db);
+        State::get(&db).set_bits(&mut db).to(2);
+        historical_transient_root(&db);
+        if restart {
+            db = native_roundtrip(&mut db, 1);
+        }
+        State::get(&db).set_bits(&mut db).to(1);
+        db.executed.lock().unwrap().clear();
+        assert_eq!(historical_transient_root(&db), 1);
+        #[cfg(feature = "accumulator")]
+        {
+            assert_eq!(
+                historical_transient_root::accumulated::<TransientDiagnostic>(&db)
+                    .iter()
+                    .map(|d| d.0)
+                    .collect::<Vec<_>>(),
+                [601]
+            );
+            assert_eq!(
+                historical_transient_root::accumulated::<Diagnostic>(&db)
+                    .iter()
+                    .map(|d| d.0)
+                    .collect::<Vec<_>>(),
+                [101, 201, 401, 301]
+            );
+        }
+        if restart || !cfg!(feature = "accumulator") {
+            assert_executed(
+                &db,
+                &[
+                    "historical_transient_root",
+                    "historical_transient",
+                    "historical_creator",
+                ],
+            );
+        } else {
+            assert_executed(&db, &[]);
+        }
     }
 }

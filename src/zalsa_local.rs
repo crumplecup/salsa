@@ -528,7 +528,8 @@ pub(crate) struct QueryRevisions {
 
     /// Bit 0: cycle heads are verified final. Bit 1: a layer swap made this
     /// memo out of date regardless of its inputs. Bit 2: its accumulator input
-    /// summary changed since restoration. Sharing one byte preserves
+    /// summary changed since restoration. Bit 3: its historical contributions
+    /// no longer match. Sharing one byte preserves
     /// the compact layout of every memo's revisions.
     pub(super) flags: crate::sync::atomic::AtomicU8,
 }
@@ -545,13 +546,17 @@ impl QueryRevisions {
         inputs: crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
         #[cfg(feature = "persistence")]
-        let inputs = self.contributors().map_or(inputs, |edges| {
-            if edges.is_empty() {
-                crate::accumulator::accumulated_map::InputAccumulatedValues::Empty
-            } else {
-                crate::accumulator::accumulated_map::InputAccumulatedValues::Any
-            }
-        });
+        let inputs = if self.contribution_snapshot().is_some() {
+            crate::accumulator::accumulated_map::InputAccumulatedValues::Any
+        } else {
+            self.contributors().map_or(inputs, |edges| {
+                if edges.is_empty() {
+                    crate::accumulator::accumulated_map::InputAccumulatedValues::Empty
+                } else {
+                    crate::accumulator::accumulated_map::InputAccumulatedValues::Any
+                }
+            })
+        };
         #[cfg(feature = "persistence")]
         if self.accumulated_inputs.load() != inputs {
             self.flags.fetch_or(4, Ordering::Release);
@@ -582,6 +587,46 @@ impl QueryRevisions {
         if contributors.is_some() || self.extra().is_some() {
             self.origin_and_extra.get_or_insert_extra().contributors = contributors;
         }
+    }
+
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    pub(crate) fn contribution_snapshot(
+        &self,
+    ) -> Option<&std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot>> {
+        (self.flags.load(Ordering::Acquire) & 8 == 0)
+            .then(|| self.extra()?.contribution_snapshot.as_ref())
+            .flatten()
+    }
+
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    pub(crate) fn invalidate_contribution_snapshot(&self, zalsa: &Zalsa, key: DatabaseKeyIndex) {
+        self.flags.fetch_or(8 | 4, Ordering::Release);
+        zalsa
+            .lookup_ingredient(key.ingredient_index())
+            .as_function()
+            .expect("contribution snapshots belong to function memos")
+            .accumulator_summary_changed();
+    }
+
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    pub(crate) fn set_contribution_snapshot(
+        &mut self,
+        snapshot: Option<
+            std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot>,
+        >,
+    ) {
+        self.flags.fetch_and(!8, Ordering::Release);
+        if snapshot.is_some() || self.extra().is_some() {
+            self.origin_and_extra
+                .get_or_insert_extra()
+                .contribution_snapshot = snapshot;
+        }
+    }
+
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    pub(crate) fn shared_accumulated(&self) -> Option<std::sync::Arc<AccumulatedMap>> {
+        let map = &self.extra()?.accumulated;
+        (!map.is_empty()).then(|| map.clone())
     }
 
     #[cfg(feature = "accumulator")]
@@ -756,9 +801,11 @@ impl QueryRevisionsExtra {
             Some(QueryRevisionsExtraInner {
                 ownership: None,
                 #[cfg(feature = "accumulator")]
-                accumulated: std::mem::take(accumulated),
+                accumulated: std::mem::take(accumulated).into(),
                 #[cfg(all(feature = "persistence", feature = "accumulator"))]
                 contributors: None,
+                #[cfg(all(feature = "persistence", feature = "accumulator"))]
+                contribution_snapshot: None,
                 cycle_heads: std::mem::take(cycle_heads),
                 tracked_struct_ids,
                 iteration: iteration.into(),
@@ -769,6 +816,13 @@ impl QueryRevisionsExtra {
         Self(inner)
     }
 }
+
+// Ordinary accumulators keep their inline map. Persistence shares payloads
+// with immutable historical graphs without requiring user values to be Clone.
+#[cfg(all(feature = "accumulator", feature = "persistence"))]
+type MemoAccumulatedMap = std::sync::Arc<AccumulatedMap>;
+#[cfg(all(feature = "accumulator", not(feature = "persistence")))]
+type MemoAccumulatedMap = AccumulatedMap;
 
 #[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 struct QueryRevisionsExtraInner {
@@ -820,11 +874,15 @@ struct QueryRevisionsExtraInner {
         feature = "persistence",
         serde(default, skip_serializing_if = "AccumulatedMap::is_empty")
     )]
-    accumulated: AccumulatedMap,
+    accumulated: MemoAccumulatedMap,
     // Serialized at the end of QueryRevisions, leaving the legacy extra format intact.
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
     #[serde(skip)]
     contributors: Option<std::sync::Arc<[QueryEdge]>>,
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    #[serde(skip)]
+    contribution_snapshot:
+        Option<std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot>>,
 }
 
 impl QueryRevisionsExtraInner {
@@ -832,9 +890,11 @@ impl QueryRevisionsExtraInner {
         QueryRevisionsExtraInner {
             ownership: None,
             #[cfg(feature = "accumulator")]
-            accumulated: AccumulatedMap::default(),
+            accumulated: MemoAccumulatedMap::default(),
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
             contributors: None,
+            #[cfg(all(feature = "persistence", feature = "accumulator"))]
+            contribution_snapshot: None,
             tracked_struct_ids: ThinVec::default(),
             cycle_heads: empty_cycle_heads().clone(),
             iteration: IterationStamp::default().into(),
@@ -854,6 +914,8 @@ impl QueryRevisionsExtraInner {
             cycle_converged: _,
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
             contributors,
+            #[cfg(all(feature = "persistence", feature = "accumulator"))]
+            contribution_snapshot,
         } = self;
 
         #[cfg(feature = "accumulator")]
@@ -861,7 +923,11 @@ impl QueryRevisionsExtraInner {
         #[cfg(not(feature = "accumulator"))]
         let b = 0;
         #[cfg(all(feature = "persistence", feature = "accumulator"))]
-        let b = b + contributors.as_deref().map_or(0, std::mem::size_of_val);
+        let b = b
+            + contributors.as_deref().map_or(0, std::mem::size_of_val)
+            + contribution_snapshot
+                .as_ref()
+                .map_or(0, |snapshot| snapshot.allocation_size());
         b + cycle_heads.allocation_size()
             + std::mem::size_of_val(tracked_struct_ids.as_slice())
             + ownership
@@ -914,13 +980,8 @@ const _: [(); std::mem::size_of::<QueryRevisions>()] = [(); std::mem::size_of::<
 
 #[cfg(not(feature = "shuttle"))]
 #[cfg(target_pointer_width = "64")]
-const _: [(); std::mem::size_of::<QueryRevisionsExtraInner>()] = [(); std::mem::size_of::<
-    [usize; if cfg!(feature = "accumulator") {
-        if cfg!(feature = "persistence") { 10 } else { 8 }
-    } else {
-        4
-    }],
->()];
+const _: [(); std::mem::size_of::<QueryRevisionsExtraInner>()] =
+    [(); std::mem::size_of::<[usize; if cfg!(feature = "accumulator") { 8 } else { 4 }]>()];
 
 impl QueryRevisions {
     /// Revisions for a computation that has read no inputs or created any outputs.
@@ -957,7 +1018,7 @@ impl QueryRevisions {
     pub(crate) fn accumulated(&self) -> Option<&AccumulatedMap> {
         self.origin_and_extra
             .extra()
-            .map(|extra| &extra.accumulated)
+            .map(|extra| -> &AccumulatedMap { &extra.accumulated })
             .filter(|map| !map.is_empty())
     }
 
@@ -2448,6 +2509,10 @@ pub(crate) mod persistence {
         #[cfg(feature = "accumulator")]
         #[serde(skip_serializing_if = "Option::is_none")]
         pub(crate) contributors: Option<std::sync::Arc<[QueryEdge]>>,
+        #[cfg(feature = "accumulator")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub(crate) contribution_snapshot:
+            Option<crate::function::contribution_snapshot::SnapshotForSave<'a>>,
     }
 
     // Keep the field order and optional-field behavior of QueryRevisionsExtraInner.
@@ -2486,7 +2551,29 @@ pub(crate) mod persistence {
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: accumulated_inputs.load().is_any(),
                 #[cfg(feature = "accumulator")]
-                contributors: None,
+                contributors: self
+                    .contribution_snapshot()
+                    .filter(|snapshot| snapshot.is_persistable())
+                    .map(|_| {
+                        self.contributors()
+                            .map(std::sync::Arc::from)
+                            .unwrap_or_else(|| {
+                                self.accumulator_origin()
+                                    .inputs()
+                                    .map(QueryEdge::input)
+                                    .collect()
+                            })
+                    }),
+                #[cfg(feature = "accumulator")]
+                contribution_snapshot: self
+                    .contribution_snapshot()
+                    .filter(|snapshot| snapshot.is_persistable())
+                    .map(|snapshot| {
+                        crate::function::contribution_snapshot::SnapshotForSave::new(
+                            snapshot.clone(),
+                            _errors,
+                        )
+                    }),
                 extra: origin_and_extra
                     .extra()
                     .map(|extra| MappedQueryRevisionsExtra {
@@ -2522,11 +2609,25 @@ pub(crate) mod persistence {
                 #[cfg(feature = "accumulator")]
                 #[serde(default)]
                 contributors: Option<std::sync::Arc<[QueryEdge]>>,
+                #[cfg(feature = "accumulator")]
+                #[serde(default)]
+                contribution_snapshot: Option<
+                    std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot>,
+                >,
             }
 
             let revisions = DeserializeQueryRevisions::deserialize(deserializer)?;
             #[cfg(feature = "accumulator")]
             let mut revisions = revisions;
+
+            #[cfg(feature = "accumulator")]
+            if let Some(snapshot) = revisions.contribution_snapshot {
+                revisions
+                    .extra
+                    .0
+                    .get_or_insert_with(super::QueryRevisionsExtraInner::empty)
+                    .contribution_snapshot = Some(snapshot);
+            }
 
             #[cfg(feature = "accumulator")]
             if let Some(contributors) = revisions.contributors {
@@ -2551,6 +2652,12 @@ pub(crate) mod persistence {
                 .as_ref()
                 .and_then(|extra| extra.contributors.as_ref())
                 .is_some_and(|edges| !edges.is_empty());
+            #[cfg(feature = "accumulator")]
+            let has_snapshot = revisions
+                .extra
+                .0
+                .as_ref()
+                .is_some_and(|extra| extra.contribution_snapshot.is_some());
             Ok(QueryRevisions {
                 changed_at: revisions.changed_at,
                 durability: revisions.durability,
@@ -2563,7 +2670,7 @@ pub(crate) mod persistence {
                 ),
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: super::AtomicInputAccumulatedValues::new(
-                    if revisions.accumulated_inputs || has_contributors {
+                    if revisions.accumulated_inputs || has_contributors || has_snapshot {
                         crate::accumulator::accumulated_map::InputAccumulatedValues::Any
                     } else {
                         crate::accumulator::accumulated_map::InputAccumulatedValues::Empty

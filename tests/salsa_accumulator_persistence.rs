@@ -3572,3 +3572,125 @@ fn memo_layer_swaps_keep_diagnostics_with_their_contributors() {
         }
     }
 }
+
+#[salsa::tracked(returns(copy))]
+fn diagnostic_history_creator(db: &dyn TestDb) -> u32 {
+    db.record("diagnostic_history_creator");
+    let bits = State::get(db).bits(db);
+    OwnedOutput::new(db, bits, bits);
+    Opaque(bits).accumulate(db);
+    0
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn diagnostic_history_root(db: &dyn TestDb) -> u32 {
+    db.record("diagnostic_history_root");
+    State::get(db).bits(db) + diagnostic_history_creator(db)
+}
+
+fn diagnostic_history() -> Db {
+    let mut db = new_db(0);
+    diagnostic_history_root(&db);
+    <dyn Database>::record_memo_layer(&mut db);
+    State::get(&db).set_bits(&mut db).to(1);
+    diagnostic_history_root(&db);
+    <dyn Database>::keep_variants(&db);
+    State::get(&db).set_bits(&mut db).to(0);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    diagnostic_history_root(&db);
+    State::get(&db).set_bits(&mut db).to(2);
+    diagnostic_history_root(&db);
+    db.executed.lock().unwrap().clear();
+    db
+}
+
+#[test]
+fn historical_snapshot_encoding_preserves_typed_errors_and_call_sites() {
+    #[track_caller]
+    fn attempt(db: &mut Db) -> salsa::SaveError {
+        // Isolate the parent segment: the failing payload is owned by its
+        // historical graph, not by the native creator's live/retained memos.
+        <dyn Database>::try_save_segments::<serde_json::Error>(
+            db,
+            |_| Ok(()),
+            |segment, part| {
+                if segment.name == "diagnostic_history_root" {
+                    serde_json::to_vec(part)?;
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err()
+    }
+    for adopted in [false, true] {
+        let mut db = diagnostic_history();
+        if adopted {
+            State::get(&db).set_bits(&mut db).to(1);
+            assert_eq!(diagnostic_history_root(&db), 1);
+        }
+        REJECT_ENCODE.set(true);
+        let line = line!() + 1;
+        let error = attempt(&mut db);
+        REJECT_ENCODE.set(false);
+        assert_eq!(
+            error.kind(),
+            salsa::SaveErrorKind::Accumulator {
+                accumulator: "Opaque"
+            }
+        );
+        assert_eq!(error.location().file(), file!());
+        assert_eq!(error.location().line(), line);
+        assert!(
+            std::error::Error::source(&error)
+                .unwrap()
+                .is::<rmp_serde::encode::Error>()
+        );
+        assert!(format!("{:?}", eyre::Report::new(error)).contains("test codec refused to encode"));
+        assert!(db.executed.lock().unwrap().is_empty());
+        // Retry both encoding and reading after the failed save.
+        save(&mut db);
+        State::get(&db).set_bits(&mut db).to(1);
+        assert_eq!(diagnostic_history_root::accumulated::<Opaque>(&db)[0].0, 1);
+    }
+}
+
+#[test]
+fn historical_snapshot_decoding_preserves_typed_errors_and_call_sites() {
+    #[track_caller]
+    fn read(db: &Db, adopted: bool) -> salsa::AccumulatorReadError {
+        if adopted {
+            diagnostic_history_root::try_accumulated::<Opaque>(db)
+                .err()
+                .unwrap()
+        } else {
+            diagnostic_history_creator::try_accumulated::<Opaque>(db)
+                .err()
+                .unwrap()
+        }
+    }
+    for adopted in [false, true] {
+        let mut db = diagnostic_history();
+        let mut restored = restore(&save(&mut db));
+        State::get(&restored).set_bits(&mut restored).to(1);
+        if adopted {
+            assert_eq!(diagnostic_history_root(&restored), 1);
+        }
+        REJECT_DECODE.set(Some(1));
+        let line = line!() + 1;
+        let error = read(&restored, adopted);
+        REJECT_DECODE.set(None);
+        assert_eq!(error.location().file(), file!());
+        assert_eq!(error.location().line(), line);
+        assert!(
+            std::error::Error::source(&error)
+                .unwrap()
+                .is::<rmp_serde::decode::Error>()
+        );
+        assert!(restored.executed.lock().unwrap().is_empty());
+        assert_eq!(
+            diagnostic_history_root::accumulated::<Opaque>(&restored)[0].0,
+            1
+        );
+        assert!(restored.executed.lock().unwrap().is_empty());
+    }
+}

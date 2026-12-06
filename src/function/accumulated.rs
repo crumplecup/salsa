@@ -13,7 +13,7 @@ where
     /// Helper used by `accumulate` functions. Computes the results accumulated by `database_key_index`
     /// and its inputs.
     #[track_caller]
-    pub fn accumulated_by<'db, A>(&self, db: &'db C::DbView, key: Id) -> Vec<&'db A>
+    pub fn accumulated_by<'db, A>(&'db self, db: &'db C::DbView, key: Id) -> Vec<&'db A>
     where
         A: accumulator::Accumulator,
     {
@@ -27,7 +27,7 @@ where
     /// their usual semantics; only saved accumulator payload errors are returned.
     #[track_caller]
     pub fn try_accumulated_by<'db, A>(
-        &self,
+        &'db self,
         db: &'db C::DbView,
         key: Id,
     ) -> Result<Vec<&'db A>, AccumulatorReadError>
@@ -55,6 +55,22 @@ where
         };
         let mut output = vec![];
 
+        #[cfg(feature = "persistence")]
+        if let Some(snapshot) = self.retained_contributions(db, key) {
+            // This read proves contributions only, not the current scalar memo
+            // or any tracked fields it owns. Enclosing queries remain untracked.
+            zalsa_local.report_tracked_read(
+                self.database_key_index(key),
+                crate::Durability::LOW,
+                zalsa.current_revision(),
+                crate::cycle::empty_cycle_heads(),
+                true,
+                &crate::accumulator::accumulated_map::AtomicInputAccumulatedValues::default(),
+            );
+            snapshot.extend(accumulator.index(), &mut FxHashSet::default(), &mut output)?;
+            return Ok(output);
+        }
+
         // Refresh the contributor graph without materializing the return value.
         // Diagnostics remain available even when an unrelated spilled value
         // cannot be read or decoded. Keep the native query edge as well as the
@@ -79,15 +95,24 @@ where
                 continue;
             };
 
-            // Already visited `k`?
-            if !visited.insert(k) {
+            if visited.contains(&k) {
                 continue;
             }
 
-            // Extend `output` with any values accumulated by `k`.
-            // SAFETY: `db` owns the `ingredient`
+            // Refresh first: verification itself may adopt a retained graph.
+            // SAFETY: `db` owns the `ingredient`.
             let (accumulated_map, input) =
                 unsafe { ingredient.accumulated(db.into(), k.key_index()) };
+            #[cfg(feature = "persistence")]
+            if let Some(snapshot) = function
+                .memo(zalsa, k.key_index())
+                .and_then(|memo| memo.header().revisions.contribution_snapshot())
+            {
+                snapshot.extend(accumulator.index(), &mut visited, &mut output)?;
+                continue;
+            }
+            visited.insert(k);
+
             if let Some(accumulated_map) = accumulated_map {
                 accumulated_map.extend_with_accumulated(accumulator.index(), &mut output)?;
             }
@@ -140,5 +165,66 @@ where
             memo.header.revisions.accumulated(),
             memo.header.revisions.accumulated_inputs.load(),
         )
+    }
+
+    #[cfg(feature = "persistence")]
+    fn retained_contributions<'db>(
+        &'db self,
+        db: &'db C::DbView,
+        key: Id,
+    ) -> Option<&'db super::contribution_snapshot::ContributionSnapshot> {
+        let (zalsa, _) = db.zalsas();
+        if !self.has_variants.load(std::sync::atomic::Ordering::Acquire)
+            || !super::accumulator_graph::AccumulatorGraph::validate_key(
+                zalsa,
+                db.into(),
+                self.database_key_index(key),
+            )
+        {
+            return None;
+        }
+        let candidates: Vec<_> = {
+            let mut variants = self
+                .variants
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let variants = variants.get_mut(&key)?;
+            self.decode_kept(key, variants);
+            variants
+                .iter()
+                .filter_map(|variant| variant.held.as_ref()?.0.contribution_snapshot.clone())
+                .collect()
+        };
+        let snapshot = candidates
+            .into_iter()
+            .find(|snapshot| snapshot.matches(zalsa, db.into()))?;
+        {
+            let mut variants = self
+                .variants
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(variants) = variants.get_mut(&key) {
+                for variant in variants {
+                    if variant
+                        .held
+                        .as_ref()
+                        .and_then(|held| held.0.contribution_snapshot.as_ref())
+                        .is_some_and(|held| std::sync::Arc::ptr_eq(held, &snapshot))
+                    {
+                        variant.used = true;
+                    }
+                }
+            }
+        }
+        // Repeated diagnostic reads share one anchor until the next revision.
+        if let Some((_, held)) = self
+            .contribution_reads
+            .iter()
+            .find(|(_, held)| std::sync::Arc::ptr_eq(held, &snapshot))
+        {
+            return Some(held);
+        }
+        let index = self.contribution_reads.push(snapshot);
+        Some(&self.contribution_reads[index])
     }
 }

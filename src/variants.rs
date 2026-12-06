@@ -19,6 +19,9 @@ pub struct Read {
     pub(crate) native_keys: Vec<DatabaseKeyIndex>,
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     pub(crate) contributors: Option<crate::function::accumulator_graph::ContributorLinks>,
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    pub(crate) contribution_snapshot:
+        Option<Arc<crate::function::contribution_snapshot::ContributionSnapshot>>,
     #[cfg(feature = "persistence")]
     pub(crate) outputs: Option<TrackedOutputs>,
 }
@@ -182,6 +185,10 @@ impl Read {
             return false;
         }
         #[cfg(feature = "accumulator")]
+        if let Some(snapshot) = &self.contribution_snapshot {
+            return snapshot.is_persistable();
+        }
+        #[cfg(feature = "accumulator")]
         if let Some(links) = &self.contributors {
             return links.is_persistable();
         }
@@ -197,6 +204,8 @@ impl FromIterator<(DatabaseKeyIndex, u64)> for Read {
             native_keys: Vec::new(),
             #[cfg(feature = "accumulator")]
             contributors: None,
+            #[cfg(feature = "accumulator")]
+            contribution_snapshot: None,
             outputs: None,
         }
     }

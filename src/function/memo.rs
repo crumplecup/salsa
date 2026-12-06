@@ -760,6 +760,10 @@ pub(crate) mod persistence {
             zalsa: &crate::zalsa::Zalsa,
             _read: &crate::variants::Read,
         ) -> Option<AccumulatorReplay> {
+            #[cfg(feature = "accumulator")]
+            if _read.contribution_snapshot.is_some() {
+                return None;
+            }
             let replay = self.accumulator_replay_reason(zalsa);
             #[cfg(feature = "accumulator")]
             if _read
@@ -818,6 +822,9 @@ pub(crate) mod persistence {
         ) -> Option<AccumulatorReplay> {
             #[cfg(feature = "accumulator")]
             if zalsa.has_accumulators() {
+                if let Some(snapshot) = self.header.revisions.contribution_snapshot() {
+                    return (!snapshot.is_persistable()).then_some(AccumulatorReplay::Payloads);
+                }
                 if self
                     .header
                     .revisions
@@ -879,7 +886,30 @@ pub(crate) mod persistence {
             mut self,
             contributors: Option<std::sync::Arc<[crate::zalsa_local::QueryEdge]>>,
         ) -> Self {
-            self.revisions.contributors = contributors;
+            self.revisions.contributors = contributors
+                .or_else(|| self.revisions.contributors.take())
+                .or_else(|| {
+                    self.revisions
+                        .contribution_snapshot
+                        .as_ref()
+                        .map(|_| std::sync::Arc::from([]))
+                });
+            self
+        }
+
+        #[cfg(feature = "accumulator")]
+        pub(crate) fn with_contribution_snapshot(
+            mut self,
+            snapshot: Option<
+                std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot>,
+            >,
+        ) -> Self {
+            if snapshot.is_some() && self.revisions.contributors.is_none() {
+                self.revisions.contributors = Some(std::sync::Arc::from([]));
+            }
+            self.revisions.contribution_snapshot = snapshot.map(|snapshot| {
+                crate::function::contribution_snapshot::SnapshotForSave::new(snapshot, self.errors)
+            });
             self
         }
     }

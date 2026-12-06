@@ -30,6 +30,8 @@ mod accumulated;
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
 pub(crate) mod accumulator_graph;
 mod backdate;
+#[cfg(all(feature = "accumulator", feature = "persistence"))]
+pub(crate) mod contribution_snapshot;
 mod delete;
 mod diff_outputs;
 mod eviction;
@@ -566,6 +568,11 @@ pub struct IngredientImpl<C: Configuration> {
 
     /// Whether there is a kept result: looked at before the map is, so that a query that runs when none is takes no lock.
     has_variants: std::sync::atomic::AtomicBool,
+
+    /// Keep borrowed diagnostic payloads alive through this revision, even if
+    /// their retained variant is adopted or replaced after the read.
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    contribution_reads: boxcar::Vec<std::sync::Arc<contribution_snapshot::ContributionSnapshot>>,
 }
 
 impl<C> IngredientImpl<C>
@@ -720,6 +727,8 @@ where
             held: Default::default(),
             has_held: Default::default(),
             has_variants: Default::default(),
+            #[cfg(all(feature = "accumulator", feature = "persistence"))]
+            contribution_reads: Default::default(),
             view_caster: OnceLock::new(),
             sync_table: SyncTable::new(index),
         }
@@ -1481,6 +1490,53 @@ where
                 values
             };
             let mut read = Some(values);
+            #[cfg(feature = "accumulator")]
+            let snapshot = (zalsa.has_accumulators()
+                && (!C::PERSIST || {
+                    // A scalar result carrying tracked handles still requires the
+                    // native creators to establish live fields before publication.
+                    let written = match memo.value() {
+                        Some(value) => crate::variants::ids_written(|serializer| {
+                            C::serialize(value, serializer)
+                        }),
+                        None => memo
+                            .encoded()
+                            .and_then(|bytes| {
+                                C::deserialize(&mut rmp_serde::Deserializer::new(bytes.as_ref()))
+                                    .ok()
+                            })
+                            .and_then(|value| {
+                                crate::variants::ids_written(|serializer| {
+                                    C::serialize(&value, serializer)
+                                })
+                            }),
+                    };
+                    written.is_some_and(|ids| {
+                        ids.into_iter().all(|id| {
+                            !zalsa
+                                .lookup_ingredient(zalsa.ingredient_index(id))
+                                .is_tracked_struct()
+                        })
+                    })
+                }))
+            .then(|| {
+                contribution_snapshot::ContributionSnapshot::capture(
+                    zalsa,
+                    db,
+                    self.database_key_index(id),
+                    &memo.header,
+                )
+            })
+            .flatten();
+            #[cfg(feature = "accumulator")]
+            if let Some(snapshot) = &snapshot {
+                // The snapshot validates historical contributions independently
+                // of the scalar dependencies captured below. A child may return
+                // the same value while emitting different diagnostics.
+                if let Some(values) = &mut read {
+                    values.contribution_snapshot = Some(snapshot.clone());
+                }
+            }
             while let Some(edge) = pending.pop() {
                 if edge.is_watermark() {
                     read = None;
@@ -1724,6 +1780,8 @@ where
     }
 
     fn reset_for_new_revision(&mut self, table: &mut Table) {
+        #[cfg(all(feature = "accumulator", feature = "persistence"))]
+        self.contribution_reads.clear();
         let (mut nominated, mut dropped, mut no_value, mut refused) = (0_u64, 0_u64, 0_u64, 0_u64);
         self.eviction.for_each_evicted(|evict| {
             let (ingredient_index, memos) = table.ingredient_and_memos_mut(evict);
@@ -2750,6 +2808,16 @@ mod persistence {
                                 .revisions
                                 .contributors()
                                 .map(std::sync::Arc::from)
+                        })
+                        .or_else(|| {
+                            read.contribution_snapshot.as_ref().map(|_| {
+                                memo.header
+                                    .revisions
+                                    .accumulator_origin()
+                                    .inputs()
+                                    .map(QueryEdge::input)
+                                    .collect()
+                            })
                         });
                     #[cfg(feature = "accumulator")]
                     let has_contributors = contributors.is_some();
@@ -2775,6 +2843,8 @@ mod persistence {
                     );
                     #[cfg(feature = "accumulator")]
                     let memo = memo.with_contributors(contributors);
+                    #[cfg(feature = "accumulator")]
+                    let memo = memo.with_contribution_snapshot(read.contribution_snapshot.clone());
                     // Old variants use a two-element tuple. Append value guards
                     // only for creators; revision stamps must not cross a restart.
                     let bytes = match &read.outputs {
@@ -3126,6 +3196,13 @@ mod persistence {
                         memo,
                         output_fingerprints,
                     }) => {
+                        #[cfg(feature = "accumulator")]
+                        if let Some(snapshot) = memo.header.revisions.contribution_snapshot()
+                            && let Err(error) = snapshot.validate_root(self.database_key_index(id))
+                        {
+                            ::tracing::warn!(target: "salsa::variants", query = C::DEBUG_NAME, %error, "a kept contribution graph has the wrong root");
+                            return false;
+                        }
                         let mut read: crate::variants::Read = said
                             .into_iter()
                             .map(|(ingredient, id, held)| {
@@ -3138,6 +3215,13 @@ mod persistence {
                                 )
                             })
                             .collect();
+                        #[cfg(feature = "accumulator")]
+                        {
+                            read.contribution_snapshot = memo.header.revisions.contribution_snapshot().cloned();
+                            read.contributors = memo.header.revisions.contributors().map(|edges| {
+                                crate::function::accumulator_graph::ContributorLinks::Persisted(std::sync::Arc::from(edges))
+                            });
+                        }
                         if let Some(fingerprints) = output_fingerprints {
                             let Some(outputs) = crate::variants::TrackedOutputs::from_saved(
                                 self.database_key_index(id),
@@ -3307,6 +3391,13 @@ mod persistence {
                 );
 
                 let id = Id::from_bits(id.parse::<u64>().map_err(de::Error::custom)?);
+
+                #[cfg(feature = "accumulator")]
+                if let Some(snapshot) = memo.header.revisions.contribution_snapshot() {
+                    snapshot
+                        .validate_root(ingredient.database_key_index(id))
+                        .map_err(crate::restore::dependency_error)?;
+                }
 
                 let memo_ingredient_index =
                     ingredient.memo_ingredient_indices.get(ingredient_index);
