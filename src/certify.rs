@@ -78,32 +78,6 @@ pub struct CertifyReport {
     pub certified_for: Vec<(String, u64)>,
 }
 
-thread_local! {
-    /// Whether this thread is scanning the database's structs while it holds the database exclusively.
-    static EXCLUSIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Whether the scan of structs under way on this thread holds the database exclusively, and so needs no lock and marks no value as used.
-pub(crate) fn scanning_exclusively() -> bool {
-    EXCLUSIVE.with(std::cell::Cell::get)
-}
-
-/// Says, until it is dropped, that this thread scans the database's structs with exclusive access.
-struct Exclusive;
-
-impl Exclusive {
-    fn scan() -> Self {
-        EXCLUSIVE.with(|flag| flag.set(true));
-        Self
-    }
-}
-
-impl Drop for Exclusive {
-    fn drop(&mut self) {
-        EXCLUSIVE.with(|flag| flag.set(false));
-    }
-}
-
 /// How deep a chain of queries reading queries is followed. A deeper one is left to verification, which has a stack for it.
 const DEPTH: usize = 4_000;
 
@@ -184,6 +158,8 @@ struct Pass<'z> {
 /// The caller has exclusive access to the database: no query runs, and nothing is written, while this does.
 pub(crate) unsafe fn certify(zalsa: &Zalsa, db: RawDatabase<'_>) -> CertifyReport {
     let started = Instant::now();
+    // SAFETY: Certification's caller excludes queries and storage writes for this pass.
+    let inspection = unsafe { crate::zalsa::MemoInspection::for_certification(zalsa) };
     let functions: Vec<_> = zalsa
         .ingredients()
         .filter(|ingredient| ingredient.as_function().is_some())
@@ -203,14 +179,7 @@ pub(crate) unsafe fn certify(zalsa: &Zalsa, db: RawDatabase<'_>) -> CertifyRepor
         certified_for: FxHashMap::default(),
     };
     for index in functions {
-        let ingredient = zalsa.lookup_ingredient(index);
-        let Some(function) = ingredient.as_function() else {
-            continue;
-        };
-        let keys = {
-            let _exclusive = Exclusive::scan();
-            function.certify_keys(zalsa)
-        };
+        let keys = inspection.keys(index);
         for key in keys {
             pass.settle(DatabaseKeyIndex::new(index, key));
         }

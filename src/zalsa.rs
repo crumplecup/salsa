@@ -1,3 +1,7 @@
+mod exclusive;
+
+pub use exclusive::{ExclusiveMemo, ExclusiveMemos, MemoInspection};
+
 use std::any::{Any, TypeId};
 use std::hash::BuildHasherDefault;
 use std::panic::RefUnwindSafe;
@@ -210,6 +214,10 @@ pub struct Zalsa {
     #[cfg(feature = "persistence")]
     pub(crate) restored_dependency_sets: Vec<std::sync::Arc<crate::flatten::RestoredSet>>,
 
+    /// Dependency verdicts belong to this runtime, including across moves. They
+    /// must be replaced together with the runtime and its restored sets.
+    pub(crate) set_answers: std::sync::Mutex<crate::flatten::SetAnswers>,
+
     event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync>>,
 
     pub(crate) owner_index: std::sync::Arc<crate::ownership::OwnerIndex>,
@@ -281,6 +289,7 @@ impl Zalsa {
             jars: Vec::new(),
             #[cfg(feature = "persistence")]
             restored_dependency_sets: Vec::new(),
+            set_answers: Default::default(),
             ingredients_requiring_reset: Vec::new(),
             spill_storage: SPILL_STORAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             runtime: Runtime::default(),
@@ -335,6 +344,7 @@ impl Zalsa {
             &mut self.restored_dependency_sets,
             &mut staged.restored_dependency_sets,
         );
+        std::mem::swap(&mut self.set_answers, &mut staged.set_answers);
         self.layer_started = self.current_revision();
         self.layer_recording = false;
         *self
@@ -702,6 +712,15 @@ impl Zalsa {
     }
 
     /// **NOT SEMVER STABLE**
+    /// Borrow memo storage exclusively, without executing queries or locking keys for a revision.
+    ///
+    /// Obtaining `&mut Zalsa` through a database first cancels and drains other handles.
+    /// Memo references borrow the returned guard, so they cannot survive its release.
+    #[doc(hidden)]
+    pub fn exclusive_memos(&mut self) -> ExclusiveMemos<'_> {
+        ExclusiveMemos::new(self)
+    }
+
     /// Triggers a new revision.
     #[doc(hidden)]
     pub fn new_revision(&mut self) -> Revision {
@@ -739,6 +758,7 @@ impl Zalsa {
     /// producer memos add no keys. All keys must belong to this database.
     #[doc(hidden)]
     pub fn tracked_output_keys(&mut self, inputs: &[Id]) -> Vec<Id> {
+        let memos = self.exclusive_memos();
         let mut seen = FxHashSet::default();
         let mut keys: Vec<_> = inputs
             .iter()
@@ -747,23 +767,12 @@ impl Zalsa {
             .collect();
         let mut cursor = 0;
         while let Some(&key) = keys.get(cursor) {
-            let index = self.ingredient_index(key).as_u32() as usize;
-            // Struct ingredients with no registered queries may have no mapping entry.
-            for &ingredient in self
-                .memo_ingredient_indices
-                .get(index)
-                .into_iter()
-                .flatten()
-            {
-                let Some(function) = self.lookup_ingredient(ingredient).as_function() else {
+            let index = memos.ingredient_index(key).as_u32() as usize;
+            for ingredient in memos.functions_for_input(index) {
+                let Some(memo) = memos.get(DatabaseKeyIndex::new(ingredient, key)) else {
                     continue;
                 };
-                // SAFETY: Exclusive storage access prevents queries, slot reuse and memo
-                // replacement. The mapping lists only queries compatible with this key.
-                let Some(memo) = (unsafe { function.memo_unchecked(self, key) }) else {
-                    continue;
-                };
-                for output in memo.header().tracked_output_ids() {
+                for output in memo.tracked_output_ids() {
                     if seen.insert(output) {
                         keys.push(output);
                     }
@@ -779,16 +788,13 @@ impl Zalsa {
     /// of several arguments, or of one that is not a salsa struct, is keyed by an interned tuple.
     #[doc(hidden)]
     pub fn memo_keys(&mut self, only: &[&str]) -> Vec<Id> {
-        let mut keys = Vec::new();
-        for ingredient in self.ingredients() {
-            if !only.contains(&ingredient.debug_name()) {
-                continue;
-            }
-            if let Some(function) = ingredient.as_function() {
-                keys.extend(function.memo_keys(self));
-            }
-        }
-        keys
+        let memos = self.exclusive_memos();
+        memos
+            .functions()
+            .into_iter()
+            .filter(|(_, name)| only.contains(name))
+            .flat_map(|(index, _)| memos.keys(index))
+            .collect()
     }
 
     /// The ids of the structs that exist of the tracked struct ingredient named by its debug name. Nothing of them is read.
@@ -819,9 +825,10 @@ impl Zalsa {
         self.layer_started = self.current_revision();
         for ingredient in self.ingredients() {
             ingredient.record_kept_fields();
-            if let Some(function) = ingredient.as_function() {
-                function.record_replaced_memos(true);
-            }
+        }
+        let mut memos = self.exclusive_memos();
+        for (index, _) in memos.functions() {
+            memos.record_replaced(index, true);
         }
     }
 
@@ -837,22 +844,19 @@ impl Zalsa {
             Vec<(Id, Option<Box<dyn std::any::Any + Send>>)>,
         )> = Vec::new();
         let mut layer = MemoLayer::default();
-        for ingredient in self.ingredients() {
-            let Some(function) = ingredient.as_function() else {
-                continue;
-            };
-            let index = ingredient.ingredient_index();
-            let created: FxHashSet<Id> = function.take_created_memo_keys().into_iter().collect();
+        let mut memos = self.exclusive_memos();
+        for (index, _) in memos.functions() {
+            let created: FxHashSet<Id> = memos.take_created(index).into_iter().collect();
             let mut entries: Vec<(Id, Option<Box<dyn std::any::Any + Send>>)> = Vec::new();
             // What the memo was before the flip, for a key that had one then. A key that got its memo during the flip had none, and what was replaced after is the flip's own.
-            for (id, memo) in function.take_replaced_memos() {
+            for (id, memo) in memos.take_replaced(index) {
                 if !created.contains(&id) {
                     entries.push((id, Some(memo)));
                 }
             }
             // A key that got a memo during the flip: one that read what the flip changed is the flipped state's and leaves its slot; one that did not holds what both states give, and stays.
             for &id in &created {
-                if self.depends_on_a_change_after(
+                if memos.depends_on_a_change_after(
                     DatabaseKeyIndex::new(index, id),
                     started,
                     &mut tainted,
@@ -860,12 +864,7 @@ impl Zalsa {
                     entries.push((id, None));
                 }
             }
-            // SAFETY: `&mut self` is exclusive access to the storage.
-            let (put_back, replaced) = unsafe {
-                function.take_replaced_struct_makers(self, &|struct_index| {
-                    self.lookup_ingredient(struct_index).keeps_fields()
-                })
-            };
+            let (put_back, replaced) = memos.take_replaced_struct_makers(index);
             entries.extend(
                 put_back
                     .into_iter()
@@ -875,15 +874,7 @@ impl Zalsa {
             let makers: Vec<Id> = replaced
                 .into_iter()
                 // A maker whose structs the flip left as they were is what it was: only one whose struct has a field the flip changed is run again.
-                .filter(|&id| {
-                    // SAFETY: `&mut self` is exclusive access to the storage.
-                    unsafe { function.made_structs(self, id) }.into_iter().any(
-                        |(struct_index, struct_id)| {
-                            self.lookup_ingredient(struct_index)
-                                .struct_fields_changed_after(self, struct_id, started)
-                        },
-                    )
-                })
+                .filter(|&id| memos.made_structs_changed_after(index, id, started))
                 .collect();
             if !makers.is_empty() {
                 layer.stale.push((index, makers));
@@ -892,6 +883,7 @@ impl Zalsa {
                 planned.push((index, entries));
             }
         }
+        drop(memos);
         // What the flip's memos read was said while it was in force: each is kept by that and not with the layer, whether the swap takes it out of its slot or leaves it
         // there (one that read nothing that changed, or had no memo before), in which case it is taken out here: whoever asks with the values it read is given it.
         let pending: Vec<(IngredientIndex, Vec<(Id, crate::variants::Read)>)> = self
@@ -961,46 +953,15 @@ impl Zalsa {
         index: IngredientIndex,
         entries: Vec<(Id, Option<Box<dyn std::any::Any + Send>>)>,
     ) -> Vec<(Id, Option<Box<dyn std::any::Any + Send>>)> {
-        let mut displaced = Vec::new();
-        let mut installs = Vec::new();
-        for (id, entry) in entries {
-            match entry {
-                Some(memo) => installs.push((id, memo)),
-                None => {
-                    let function = self
-                        .lookup_ingredient(index)
-                        .as_function()
-                        .map(|function| function.memo_slot_index(self, id));
-                    let taken = function.and_then(|memo_index| {
-                        // SAFETY: `&mut self` is exclusive access to the storage: no query runs and nothing borrows a memo.
-                        unsafe {
-                            self.runtime
-                                .table_mut()
-                                .ingredient_and_memos_mut(id)
-                                .1
-                                .take_memo(memo_index)
-                        }
-                    });
-                    displaced.push((id, taken.map(|memo| memo as Box<dyn std::any::Any + Send>)));
-                }
-            }
-        }
-        if !installs.is_empty()
-            && let Some(function) = self.lookup_ingredient(index).as_function()
-        {
-            // SAFETY: `&mut self` is exclusive access to the storage.
-            displaced.extend(unsafe { function.swap_in_memos(self, installs) });
-        }
-        displaced
+        self.exclusive_memos().swap(index, entries)
     }
 
-    /// Make out of date the memos that made tracked structs and that the flip ran again: they are not in the layer, and run against the state that was swapped in.
-    fn make_layer_stale(&self, layer: &MemoLayer) {
+    /// Invalidate makers after restoring the layer's fields. Their old output identities remain
+    /// available to replay; this neither removes the memo nor evicts its value.
+    fn make_layer_stale(&mut self, layer: &MemoLayer) {
+        let mut memos = self.exclusive_memos();
         for (index, ids) in &layer.stale {
-            if let Some(function) = self.lookup_ingredient(*index).as_function() {
-                // SAFETY: Called with exclusive access to the storage.
-                unsafe { function.make_memos_out_of_date(self, ids) };
-            }
+            memos.invalidate(*index, ids);
         }
     }
 
@@ -1033,13 +994,9 @@ impl Zalsa {
                 .into_iter()
                 .flatten()
             {
-                let Some(function) = self.lookup_ingredient(ingredient).as_function() else {
-                    continue;
-                };
-                planned.push((
-                    DatabaseKeyIndex::new(ingredient, key),
-                    function.memo_index_for(self, key),
-                ));
+                if self.lookup_ingredient(ingredient).as_function().is_some() {
+                    planned.push(DatabaseKeyIndex::new(ingredient, key));
+                }
             }
         }
         self.forget_planned(planned)
@@ -1051,14 +1008,10 @@ impl Zalsa {
     pub fn forget_memos_changed_after(&mut self, revision: Revision) -> u64 {
         let mut planned = Vec::new();
         let mut tainted = FxHashMap::default();
-        for ingredient in self.ingredients() {
-            let Some(function) = ingredient.as_function() else {
-                continue;
-            };
-            for key in function.memo_keys(self) {
-                // SAFETY: `&mut self` is exclusive access to the storage: no query runs and nothing
-                // borrows a memo.
-                let Some(memo) = (unsafe { function.memo_unchecked(self, key) }) else {
+        let memos = self.exclusive_memos();
+        for (index, _) in memos.functions() {
+            for key in memos.keys(index) {
+                let Some(memo) = memos.get(DatabaseKeyIndex::new(index, key)) else {
                     continue;
                 };
                 // A query's own result, which running it again makes again: not an input's field, and not
@@ -1073,138 +1026,21 @@ impl Zalsa {
                 if closure.trusted
                     && closure.changed > revision
                     && !makes_structs
-                    && self.depends_on_a_change_after(
-                        DatabaseKeyIndex::new(ingredient.ingredient_index(), key),
+                    && memos.depends_on_a_change_after(
+                        DatabaseKeyIndex::new(index, key),
                         revision,
                         &mut tainted,
                     )
                 {
-                    planned.push((
-                        DatabaseKeyIndex::new(ingredient.ingredient_index(), key),
-                        function.memo_index_for(self, key),
-                    ));
+                    planned.push(DatabaseKeyIndex::new(index, key));
                 }
             }
         }
+        drop(memos);
         self.forget_planned(planned)
     }
 
-    /// Whether the memo at `root` read, directly or through the memos it read, something that changed after
-    /// `revision`: an input written after it, or a memo whose value is not what it was. A memo whose value has not
-    /// changed since is not walked into, whatever it read (it was verified and found the same), and one that is not
-    /// there to be looked at, or has an untracked read, is taken to have read a change.
-    ///
-    /// The walk uses the memos' own records and executes nothing. `known` holds the answers for the memos already
-    /// walked, which the dependencies of many memos share.
-    fn depends_on_a_change_after(
-        &self,
-        root: DatabaseKeyIndex,
-        revision: Revision,
-        known: &mut FxHashMap<DatabaseKeyIndex, bool>,
-    ) -> bool {
-        use crate::zalsa_local::{QueryEdgeKind, QueryOriginRef};
-        enum Look {
-            Answer(bool),
-            Reads(Vec<DatabaseKeyIndex>),
-        }
-        struct Frame {
-            key: DatabaseKeyIndex,
-            reads: Vec<DatabaseKeyIndex>,
-            next: usize,
-            found: bool,
-        }
-        let look = |key: DatabaseKeyIndex| -> Look {
-            let ingredient = self.lookup_ingredient(key.ingredient_index());
-            // An input's or a tracked struct's field changed when its record says it did; what else is not a query
-            // (an interned value) is never written.
-            let Some(function) = ingredient.as_function() else {
-                return Look::Answer(
-                    ingredient
-                        .field_changed_at(self, key.key_index())
-                        .is_some_and(|changed| changed > revision),
-                );
-            };
-            // SAFETY: the caller has exclusive access to the storage: no query runs and nothing borrows a memo.
-            let Some(memo) = (unsafe { function.memo_unchecked(self, key.key_index()) }) else {
-                return Look::Answer(true);
-            };
-            if memo.header().closure().changed <= revision {
-                return Look::Answer(false);
-            }
-            match memo.header().origin() {
-                QueryOriginRef::Derived(edges) => {
-                    let mut reads = Vec::new();
-                    for edge in edges.iter() {
-                        if let Some(id) = edge.restored_set() {
-                            for member in crate::flatten::shared_set(id).edges() {
-                                if member.kind() == QueryEdgeKind::Input && !member.is_watermark() {
-                                    reads.push(member.key());
-                                }
-                            }
-                        } else if edge.kind() == QueryEdgeKind::Input && !edge.is_watermark() {
-                            reads.push(edge.key());
-                        }
-                    }
-                    Look::Reads(reads)
-                }
-                // An input field written after `revision`, a value assigned by another query, or an untracked read.
-                _ => Look::Answer(true),
-            }
-        };
-        // Look at `key`: its answer if it is known at once, and otherwise a frame for it, which makes the answer
-        // one that is open (a cycle that comes back to it reads nothing that changed).
-        let enter = |key: DatabaseKeyIndex,
-                     stack: &mut Vec<Frame>,
-                     known: &mut FxHashMap<DatabaseKeyIndex, bool>|
-         -> Option<bool> {
-            if let Some(found) = known.get(&key) {
-                return Some(*found);
-            }
-            match look(key) {
-                Look::Answer(found) => {
-                    known.insert(key, found);
-                    Some(found)
-                }
-                Look::Reads(reads) => {
-                    known.insert(key, false);
-                    stack.push(Frame {
-                        key,
-                        reads,
-                        next: 0,
-                        found: false,
-                    });
-                    None
-                }
-            }
-        };
-        let mut stack: Vec<Frame> = Vec::new();
-        if let Some(found) = enter(root, &mut stack, known) {
-            return found;
-        }
-        loop {
-            let Some(frame) = stack.last_mut() else {
-                return false;
-            };
-            if frame.found || frame.next >= frame.reads.len() {
-                let done = stack.pop().expect("a frame is open");
-                known.insert(done.key, done.found);
-                match stack.last_mut() {
-                    None => return done.found,
-                    Some(parent) => parent.found |= done.found,
-                }
-                continue;
-            }
-            let read = frame.reads[frame.next];
-            frame.next += 1;
-            if let Some(found) = enter(read, &mut stack, known) {
-                if let Some(parent) = stack.last_mut() {
-                    parent.found |= found;
-                }
-            }
-        }
-    }
-
-    fn forget_planned(&mut self, planned: Vec<(DatabaseKeyIndex, MemoIngredientIndex)>) -> u64 {
+    fn forget_planned(&mut self, planned: Vec<DatabaseKeyIndex>) -> u64 {
         if planned.is_empty() {
             return 0;
         }
@@ -1213,27 +1049,20 @@ impl Zalsa {
         self.new_revision();
         let names: Vec<&'static str> = planned
             .iter()
-            .map(|(executor, _)| {
+            .map(|executor| {
                 self.lookup_ingredient(executor.ingredient_index())
                     .debug_name()
             })
             .collect();
         crate::flatten::note_forgotten(&names);
         let mut taken = Vec::new();
-        for (executor, memo_index) in planned {
-            // SAFETY: `&mut self` is exclusive access to the storage: no query runs and nothing
-            // borrows a memo.
-            let memo = unsafe {
-                self.runtime
-                    .table_mut()
-                    .ingredient_and_memos_mut(executor.key_index())
-                    .1
-                    .take_memo(memo_index)
-            };
-            if let Some(memo) = memo {
+        let mut memos = self.exclusive_memos();
+        for executor in planned {
+            if let Some(memo) = memos.take(executor) {
                 taken.push((executor, memo));
             }
         }
+        drop(memos);
         // What a memo made goes with it, as when the query runs again without making it.
         for (executor, memo) in &taken {
             memo.remove_outputs(self, *executor);
@@ -1245,6 +1074,8 @@ impl Zalsa {
     /// Inspect metadata only, including for encoded values; never run or decode queries.
     #[doc(hidden)]
     pub fn cached_query_keys(&mut self, inputs: &[Id], only: &[&str]) -> Vec<Id> {
+        let memos = self.exclusive_memos();
+        let current = memos.current_revision();
         let mut seen = FxHashSet::default();
         inputs
             .iter()
@@ -1253,24 +1084,15 @@ impl Zalsa {
                 if !seen.insert(key) {
                     return false;
                 }
-                let index = self.ingredient_index(key).as_u32() as usize;
-                self.memo_ingredient_indices
-                    .get(index)
-                    .into_iter()
-                    .flatten()
-                    .any(|&index| {
-                        let ingredient = self.lookup_ingredient(index);
-                        if !only.is_empty() && !only.contains(&ingredient.debug_name()) {
-                            return false;
-                        }
-                        let Some(function) = ingredient.as_function() else {
-                            return false;
-                        };
-                        // SAFETY: Exclusive storage access prevents queries, slot reuse and memo
-                        // replacement. The mapping lists only queries compatible with this key.
-                        unsafe { function.memo_unchecked(self, key) }
-                            .is_some_and(|memo| memo.has_current_value(self.current_revision()))
-                    })
+                let index = memos.ingredient_index(key).as_u32() as usize;
+                memos.functions_for_input(index).into_iter().any(|index| {
+                    if !only.is_empty() && !only.contains(&memos.debug_name(index)) {
+                        return false;
+                    }
+                    memos
+                        .get(DatabaseKeyIndex::new(index, key))
+                        .is_some_and(|memo| memo.has_current_value(current))
+                })
             })
             .collect()
     }

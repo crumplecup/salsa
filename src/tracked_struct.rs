@@ -1295,6 +1295,17 @@ impl<C> Ingredient for IngredientImpl<C>
 where
     C: Configuration,
 {
+    fn inspect_ids(&self, inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
+        self.entries(inspection.storage())
+            .map(|entry| entry.key.key_index())
+            .collect()
+    }
+
+    fn inspect_slot_matches(&self, inspection: &crate::zalsa::MemoInspection<'_>, id: Id) -> bool {
+        let value = inspection.storage().table().get::<Value<C>>(id);
+        value.generation.load(std::sync::atomic::Ordering::Acquire) == id.generation()
+    }
+
     fn location(&self) -> &'static crate::ingredient::Location {
         &C::LOCATION
     }

@@ -38,6 +38,23 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     fn location(&self) -> &'static Location;
     fn jar_kind(&self) -> JarKind;
 
+    /// Enumerate owned struct identities without extending their lifetime or exposing fields.
+    /// The capability guarantees that slot identities cannot change during the scan.
+    #[doc(hidden)]
+    fn inspect_ids(&self, _inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
+        Vec::new()
+    }
+
+    /// Whether `id` still names this slot's generation, without validating or reviving its key.
+    #[doc(hidden)]
+    fn inspect_slot_matches(
+        &self,
+        _inspection: &crate::zalsa::MemoInspection<'_>,
+        _id: Id,
+    ) -> bool {
+        false
+    }
+
     /// Whether this ingredient stores native accumulator values.
     #[cfg(feature = "accumulator")]
     fn is_accumulator(&self) -> bool {

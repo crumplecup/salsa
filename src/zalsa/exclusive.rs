@@ -1,0 +1,424 @@
+//! Exclusive access to memo allocations, including those whose keys are idle this revision.
+//!
+//! This guard owns the storage borrow. Unlike revision read locks, it permits inspection without
+//! keeping a key alive for a revision. Destructive operations need a mutable guard borrow, so a
+//! reference obtained from the guard cannot overlap removal, replacement, or invalidation.
+
+use crate::function::{ErasedMemo, MemoHeader};
+use crate::table::memo::Memo;
+use crate::{DatabaseKeyIndex, Id, IngredientIndex, Revision};
+use rustc_hash::FxHashMap;
+
+use super::{MemoIngredientIndex, Zalsa};
+
+type OwnedMemo = Box<dyn std::any::Any + Send>;
+
+/// A borrow of the database's memo storage that excludes query execution and storage mutation.
+///
+/// Constructed by [`Zalsa::exclusive_memos`]. No query-capable database reference or unchecked
+/// table handle escapes this guard. Dropping it releases the exclusive borrow; it does not begin
+/// a revision or change memo validity.
+#[doc(hidden)]
+pub struct ExclusiveMemos<'storage> {
+    zalsa: &'storage mut Zalsa,
+}
+
+/// Proof that this storage cannot execute queries or replace slots during inspection.
+///
+/// Its private field ties the proof to one storage borrow. Inspectors return owned IDs rather
+/// than borrowed fields, so enumeration does not need to keep interned keys alive this revision.
+#[doc(hidden)]
+pub struct MemoInspection<'storage> {
+    zalsa: &'storage Zalsa,
+}
+
+impl<'storage> MemoInspection<'storage> {
+    /// Bridge for certification's existing shared database access.
+    ///
+    /// # Safety
+    /// The caller must exclude queries and storage writes for the entire returned lifetime.
+    pub(crate) unsafe fn for_certification(zalsa: &'storage Zalsa) -> Self {
+        Self { zalsa }
+    }
+
+    pub(crate) fn storage(&self) -> &Zalsa {
+        self.zalsa
+    }
+
+    /// Enumerate the registered input types, including each leaf of a supertype query.
+    pub(crate) fn keys(&self, query: IngredientIndex) -> Vec<Id> {
+        let mut keys = Vec::new();
+        for (input, queries) in self.zalsa.memo_ingredient_indices.iter().enumerate() {
+            if queries.contains(&query) {
+                keys.extend(
+                    self.zalsa
+                        .lookup_ingredient(IngredientIndex::new(input as u32))
+                        .inspect_ids(self),
+                );
+            }
+        }
+        keys
+    }
+}
+
+/// A memo reference tied to an exclusive guard borrow, rather than to a revision read lock.
+#[doc(hidden)]
+pub struct ExclusiveMemo<'guard> {
+    memo: ErasedMemo<'guard>,
+}
+
+impl ExclusiveMemo<'_> {
+    /// Whether this memo has been verified at `revision` and has not been explicitly invalidated.
+    pub fn is_verified_at(&self, revision: Revision) -> bool {
+        self.memo.header().is_verified_at(revision)
+    }
+
+    /// Tracked output identities, retained even when the memo needs replay or has no value in RAM.
+    pub fn tracked_output_ids(&self) -> impl Iterator<Item = Id> + '_ {
+        self.memo.header().tracked_output_ids()
+    }
+
+    pub(crate) fn header(&self) -> &MemoHeader {
+        self.memo.header()
+    }
+
+    pub(crate) fn has_current_value(&self, revision: Revision) -> bool {
+        self.memo.has_current_value(revision)
+    }
+}
+
+impl<'storage> ExclusiveMemos<'storage> {
+    pub(super) fn new(zalsa: &'storage mut Zalsa) -> Self {
+        Self { zalsa }
+    }
+
+    /// Inspect a memo without locking its key for a revision, decoding its value, or running a query.
+    /// Non-query ingredients, stale generations, and query/input type mismatches have no memo.
+    /// IDs must originate in this database, as for all Salsa handles.
+    ///
+    /// A memo cannot outlive its guard:
+    ///
+    /// ```compile_fail,E0515
+    /// use salsa::plumbing::{DatabaseKeyIndex, ExclusiveMemo, Zalsa};
+    /// fn escape(storage: &mut Zalsa, key: DatabaseKeyIndex) -> ExclusiveMemo<'_> {
+    ///     storage.exclusive_memos().get(key).unwrap()
+    /// }
+    /// ```
+    ///
+    /// Storage cannot be changed while a memo reference is in use:
+    ///
+    /// ```compile_fail,E0499
+    /// use salsa::plumbing::{DatabaseKeyIndex, Zalsa};
+    /// fn overlap(storage: &mut Zalsa, key: DatabaseKeyIndex) {
+    ///     let guard = storage.exclusive_memos();
+    ///     let memo = guard.get(key).unwrap();
+    ///     let revision = storage.new_revision();
+    ///     assert!(memo.is_verified_at(revision));
+    /// }
+    /// ```
+    pub fn get(&self, key: DatabaseKeyIndex) -> Option<ExclusiveMemo<'_>> {
+        self.slot_index(key)?;
+        let function = self
+            .zalsa
+            .lookup_ingredient(key.ingredient_index())
+            .as_function()?;
+        // SAFETY: The guard holds the unique storage borrow. Its shared borrow bounds this
+        // reference, preventing mutation through the guard until the reference is released.
+        let memo = unsafe { function.memo_unchecked(self.zalsa, key.key_index()) }?;
+        Some(ExclusiveMemo { memo })
+    }
+
+    pub(super) fn functions(&self) -> Vec<(IngredientIndex, &'static str)> {
+        self.zalsa
+            .ingredients()
+            .filter(|ingredient| ingredient.as_function().is_some())
+            .map(|ingredient| (ingredient.ingredient_index(), ingredient.debug_name()))
+            .collect()
+    }
+
+    pub(super) fn functions_for_input(&self, index: usize) -> Vec<IngredientIndex> {
+        self.zalsa
+            .memo_ingredient_indices
+            .get(index)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(super) fn ingredient_index(&self, id: Id) -> IngredientIndex {
+        self.zalsa.ingredient_index(id)
+    }
+
+    pub(super) fn debug_name(&self, index: IngredientIndex) -> &'static str {
+        self.zalsa.lookup_ingredient(index).debug_name()
+    }
+
+    pub(super) fn current_revision(&self) -> Revision {
+        self.zalsa.current_revision()
+    }
+
+    pub(super) fn slot_index(&self, key: DatabaseKeyIndex) -> Option<MemoIngredientIndex> {
+        let function = self
+            .zalsa
+            .lookup_ingredient(key.ingredient_index())
+            .as_function()?;
+        let input = self.zalsa.ingredient_index(key.key_index()).as_u32() as usize;
+        if !self
+            .zalsa
+            .memo_ingredient_indices
+            .get(input)?
+            .contains(&key.ingredient_index())
+        {
+            return None;
+        }
+        let inspection = MemoInspection { zalsa: self.zalsa };
+        if !self
+            .zalsa
+            .lookup_ingredient(IngredientIndex::new(input as u32))
+            .inspect_slot_matches(&inspection, key.key_index())
+        {
+            return None;
+        }
+        Some(function.memo_index_for(self.zalsa, key.key_index()))
+    }
+
+    pub(super) fn keys(&self, index: IngredientIndex) -> Vec<Id> {
+        // The unique storage borrow constructs the proof; no ambient thread state is involved.
+        MemoInspection { zalsa: self.zalsa }
+            .keys(index)
+            .into_iter()
+            .filter(|&id| self.get(DatabaseKeyIndex::new(index, id)).is_some())
+            .collect()
+    }
+
+    pub(super) fn record_replaced(&mut self, index: IngredientIndex, on: bool) {
+        if let Some(function) = self.zalsa.lookup_ingredient(index).as_function() {
+            // SAFETY: Any allocations discarded by stopping recording have no outstanding
+            // references: the guard exclusively borrows the whole storage.
+            unsafe { function.record_replaced_memos(on) };
+        }
+    }
+
+    pub(super) fn take_replaced(&mut self, index: IngredientIndex) -> Vec<(Id, OwnedMemo)> {
+        let Some(function) = self.zalsa.lookup_ingredient(index).as_function() else {
+            return Vec::new();
+        };
+        // SAFETY: Neither database borrows nor memo references borrowed from this guard remain.
+        unsafe { function.take_replaced_memos() }
+    }
+
+    pub(super) fn take_created(&mut self, index: IngredientIndex) -> Vec<Id> {
+        self.zalsa
+            .lookup_ingredient(index)
+            .as_function()
+            .map(|function| function.take_created_memo_keys())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn take_replaced_struct_makers(
+        &mut self,
+        index: IngredientIndex,
+    ) -> (Vec<(Id, OwnedMemo)>, Vec<Id>) {
+        let Some(function) = self.zalsa.lookup_ingredient(index).as_function() else {
+            return (Vec::new(), Vec::new());
+        };
+        // SAFETY: The mutable guard borrow excludes all memo references and query execution.
+        unsafe {
+            function.take_replaced_struct_makers(self.zalsa, &|index| {
+                self.zalsa.lookup_ingredient(index).keeps_fields()
+            })
+        }
+    }
+
+    pub(super) fn made_structs_changed_after(
+        &self,
+        index: IngredientIndex,
+        id: Id,
+        revision: Revision,
+    ) -> bool {
+        self.get(DatabaseKeyIndex::new(index, id))
+            .is_some_and(|memo| {
+                memo.header().tracked_outputs().any(|(index, id)| {
+                    self.zalsa
+                        .lookup_ingredient(index)
+                        .struct_fields_changed_after(self.zalsa, id, revision)
+                })
+            })
+    }
+
+    /// Require a maker to replay after restoring its fields. Retain the old value, dependencies,
+    /// accumulated contributions and tracked identities to seed that replay. Invalidation does
+    /// not remove outputs or advance a revision: the layer caller has already restored inputs.
+    pub(super) fn invalidate(&mut self, index: IngredientIndex, ids: &[Id]) {
+        let ids: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|&id| self.slot_index(DatabaseKeyIndex::new(index, id)).is_some())
+            .collect();
+        if let Some(function) = self.zalsa.lookup_ingredient(index).as_function() {
+            // SAFETY: The mutable guard borrow excludes all memo references and query execution.
+            // The keys have been checked against the query's input ingredients.
+            unsafe { function.make_memos_out_of_date(self.zalsa, &ids) };
+        }
+    }
+
+    /// Transfer ownership out of a slot. This does not invalidate dependents or delete outputs;
+    /// the caller chooses the lifecycle policy (a layer swap or forgetting in a new revision).
+    pub(super) fn take(&mut self, key: DatabaseKeyIndex) -> Option<Box<dyn Memo>> {
+        let index = self.slot_index(key)?;
+        // SAFETY: The mutable guard borrow excludes outstanding memo references. The checked
+        // function/input mapping supplies the index for this table, which detaches the box once.
+        unsafe {
+            self.zalsa
+                .runtime
+                .table_mut()
+                .ingredient_and_memos_mut(key.key_index())
+                .1
+                .take_memo(index)
+        }
+    }
+
+    pub(super) fn swap(
+        &mut self,
+        index: IngredientIndex,
+        entries: Vec<(Id, Option<OwnedMemo>)>,
+    ) -> Vec<(Id, Option<OwnedMemo>)> {
+        let mut displaced = Vec::new();
+        let mut installs = Vec::new();
+        for (id, entry) in entries {
+            match entry {
+                Some(memo) => {
+                    if self.slot_index(DatabaseKeyIndex::new(index, id)).is_some() {
+                        installs.push((id, memo));
+                    }
+                }
+                None => displaced.push((
+                    id,
+                    self.take(DatabaseKeyIndex::new(index, id))
+                        .map(|memo| memo as OwnedMemo),
+                )),
+            }
+        }
+        if !installs.is_empty()
+            && let Some(function) = self.zalsa.lookup_ingredient(index).as_function()
+        {
+            // SAFETY: Exclusive storage and mutable guard access exclude every memo borrower.
+            // All input keys were checked against this function before installing anything.
+            displaced.extend(unsafe { function.swap_in_memos(self.zalsa, installs) });
+        }
+        displaced
+    }
+
+    /// Whether the memo at `root` read, directly or through the memos it read, something that changed after
+    /// `revision`: an input written after it, or a memo whose value is not what it was. A memo whose value has not
+    /// changed since is not walked into, whatever it read (it was verified and found the same), and one that is not
+    /// there to be looked at, or has an untracked read, is taken to have read a change.
+    ///
+    /// The walk uses the memos' own records and executes nothing. `known` holds the answers for the memos already
+    /// walked, which the dependencies of many memos share.
+    pub(super) fn depends_on_a_change_after(
+        &self,
+        root: DatabaseKeyIndex,
+        revision: Revision,
+        known: &mut FxHashMap<DatabaseKeyIndex, bool>,
+    ) -> bool {
+        use crate::zalsa_local::{QueryEdgeKind, QueryOriginRef};
+        enum Look {
+            Answer(bool),
+            Reads(Vec<DatabaseKeyIndex>),
+        }
+        struct Frame {
+            key: DatabaseKeyIndex,
+            reads: Vec<DatabaseKeyIndex>,
+            next: usize,
+            found: bool,
+        }
+        let look = |key: DatabaseKeyIndex| -> Look {
+            let ingredient = self.zalsa.lookup_ingredient(key.ingredient_index());
+            // An input's or a tracked struct's field changed when its record says it did; what else is not a query
+            // (an interned value) is never written.
+            let Some(_) = ingredient.as_function() else {
+                return Look::Answer(
+                    ingredient
+                        .field_changed_at(self.zalsa, key.key_index())
+                        .is_some_and(|changed| changed > revision),
+                );
+            };
+            let Some(memo) = self.get(key) else {
+                return Look::Answer(true);
+            };
+            if memo.header().closure().changed <= revision {
+                return Look::Answer(false);
+            }
+            match memo.header().origin() {
+                QueryOriginRef::Derived(edges) => {
+                    let mut reads = Vec::new();
+                    for edge in edges.iter() {
+                        if let Some(id) = edge.restored_set() {
+                            for member in crate::flatten::shared_set(id).edges() {
+                                if member.kind() == QueryEdgeKind::Input && !member.is_watermark() {
+                                    reads.push(member.key());
+                                }
+                            }
+                        } else if edge.kind() == QueryEdgeKind::Input && !edge.is_watermark() {
+                            reads.push(edge.key());
+                        }
+                    }
+                    Look::Reads(reads)
+                }
+                // An input field written after `revision`, a value assigned by another query, or an untracked read.
+                _ => Look::Answer(true),
+            }
+        };
+        // Look at `key`: its answer if it is known at once, and otherwise a frame for it, which makes the answer
+        // one that is open (a cycle that comes back to it reads nothing that changed).
+        let enter = |key: DatabaseKeyIndex,
+                     stack: &mut Vec<Frame>,
+                     known: &mut FxHashMap<DatabaseKeyIndex, bool>|
+         -> Option<bool> {
+            if let Some(found) = known.get(&key) {
+                return Some(*found);
+            }
+            match look(key) {
+                Look::Answer(found) => {
+                    known.insert(key, found);
+                    Some(found)
+                }
+                Look::Reads(reads) => {
+                    known.insert(key, false);
+                    stack.push(Frame {
+                        key,
+                        reads,
+                        next: 0,
+                        found: false,
+                    });
+                    None
+                }
+            }
+        };
+        let mut stack: Vec<Frame> = Vec::new();
+        if let Some(found) = enter(root, &mut stack, known) {
+            return found;
+        }
+        loop {
+            let Some(frame) = stack.last_mut() else {
+                return false;
+            };
+            if frame.found || frame.next >= frame.reads.len() {
+                let done = stack.pop().expect("a frame is open");
+                known.insert(done.key, done.found);
+                match stack.last_mut() {
+                    None => return done.found,
+                    Some(parent) => parent.found |= done.found,
+                }
+                continue;
+            }
+            let read = frame.reads[frame.next];
+            frame.next += 1;
+            if let Some(found) = enter(read, &mut stack, known) {
+                if let Some(parent) = stack.last_mut() {
+                    parent.found |= found;
+                }
+            }
+        }
+    }
+}

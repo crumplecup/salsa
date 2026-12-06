@@ -375,6 +375,17 @@ where
 }
 
 impl<C: Configuration> Ingredient for IngredientImpl<C> {
+    fn inspect_ids(&self, inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
+        self.entries(inspection.storage())
+            .map(|entry| entry.key.key_index())
+            .collect()
+    }
+
+    fn inspect_slot_matches(&self, inspection: &crate::zalsa::MemoInspection<'_>, id: Id) -> bool {
+        let _value = inspection.storage().table().get::<Value<C>>(id);
+        id.generation() == 0
+    }
+
     fn location(&self) -> &'static crate::ingredient::Location {
         &C::LOCATION
     }

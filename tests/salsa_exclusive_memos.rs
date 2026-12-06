@@ -1,0 +1,306 @@
+#![cfg(all(feature = "persistence", feature = "inventory"))]
+
+use std::sync::{Arc, Mutex};
+
+use salsa::plumbing::{AsId, DatabaseKeyIndex, ZalsaDatabase, current_revision};
+use salsa::{Database, EventKind, Setter, Storage};
+
+#[salsa::input(persist, singleton)]
+struct Setting {
+    #[returns(copy)]
+    value: u32,
+}
+
+#[salsa::interned(persist)]
+struct Key<'db> {
+    n: u32,
+}
+
+#[salsa::tracked(persist)]
+struct Cell<'db> {
+    key: u32,
+    #[tracked]
+    value: u32,
+}
+
+#[salsa::tracked(persist, returns(ref))]
+fn payload<'db>(db: &'db dyn Database, key: Key<'db>) -> Vec<u32> {
+    vec![Setting::get(db).value(db) + key.n(db); 8]
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn maker(db: &dyn Database) -> Cell<'_> {
+    Cell::new(db, 0, Setting::get(db).value(db) / 10)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn observed(db: &dyn Database) -> u32 {
+    *maker(db).value(db)
+}
+
+#[salsa::db]
+#[derive(Clone)]
+struct Db {
+    storage: Storage<Self>,
+    executions: Arc<Mutex<Vec<DatabaseKeyIndex>>>,
+}
+
+impl Default for Db {
+    fn default() -> Self {
+        let executions = Arc::new(Mutex::new(Vec::new()));
+        let record = executions.clone();
+        Self {
+            storage: Storage::new(Some(Box::new(move |event| {
+                if let EventKind::WillExecute { database_key } = event.kind {
+                    record.lock().unwrap().push(database_key);
+                }
+            }))),
+            executions,
+        }
+    }
+}
+
+#[salsa::db]
+impl Database for Db {}
+
+impl Db {
+    fn execution_key(&self, name: &str) -> DatabaseKeyIndex {
+        *self
+            .executions
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|key| {
+                self.zalsa()
+                    .lookup_ingredient(key.ingredient_index())
+                    .debug_name()
+                    == name
+            })
+            .unwrap()
+    }
+
+    fn execution_count(&self) -> usize {
+        self.executions.lock().unwrap().len()
+    }
+}
+
+#[test]
+fn guard_inspects_idle_keys_without_executing_or_extending_the_revision() {
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    let key = Key::new(&db, 5);
+    assert_eq!(payload(&db, key), &[6; 8]);
+    let memo_key = db.execution_key("payload");
+    let verified = current_revision(&db);
+    setting.set_value(&mut db).to(2);
+    let current = current_revision(&db);
+    let executions = db.execution_count();
+    {
+        let memos = db.zalsa_mut_for_inspection().exclusive_memos();
+        let memo = memos.get(memo_key).unwrap();
+        assert!(memo.is_verified_at(verified));
+        assert!(!memo.is_verified_at(current));
+        assert_eq!(memo.tracked_output_ids().count(), 0);
+    }
+    assert_eq!(current_revision(&db), current);
+    assert_eq!(db.execution_count(), executions);
+    assert_eq!(payload(&db, Key::new(&db, 5)), &[7; 8]);
+}
+
+#[test]
+fn guard_inspection_keeps_restored_payloads_encoded() {
+    let mut original = Db::default();
+    Setting::new(&original, 1);
+    let key = Key::new(&original, 5);
+    assert_eq!(payload(&original, key), &[6; 8]);
+    let memo_key = original.execution_key("payload");
+    let saved = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut original)).unwrap();
+    let mut db = Db::default();
+    <dyn Database>::deserialize(&mut db, &mut rmp_serde::Deserializer::new(saved.as_slice()))
+        .unwrap();
+    let current = current_revision(&db);
+    {
+        let memos = db.zalsa_mut_for_inspection().exclusive_memos();
+        assert!(memos.get(memo_key).unwrap().is_verified_at(current));
+    }
+    let mut resident = 0;
+    db.values_in_memory(false, true, &["payload"], &mut |_, count| resident += count);
+    assert_eq!(resident, 0);
+    assert_eq!(db.execution_count(), 0);
+    assert_eq!(payload(&db, Key::new(&db, 5)), &[6; 8]);
+    assert_eq!(db.execution_count(), 0);
+}
+
+#[test]
+fn invalidation_retains_output_identity_but_requires_replay_after_save_and_restore() {
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    assert_eq!(observed(&db), 0);
+    let output = maker(&db).as_id();
+    db.record_memo_layer();
+    setting.set_value(&mut db).to(20);
+    assert_eq!(observed(&db), 2);
+    maker(&db);
+    let memo_key = db.execution_key("maker");
+    setting.set_value(&mut db).to(1);
+    let layer = db.end_memo_layer();
+    assert!(!layer.is_empty());
+    let current = current_revision(&db);
+    {
+        let memos = db.zalsa_mut_for_inspection().exclusive_memos();
+        let memo = memos.get(memo_key).unwrap();
+        assert!(!memo.is_verified_at(current));
+        assert_eq!(memo.tracked_output_ids().collect::<Vec<_>>(), [output]);
+    }
+    assert!(
+        db.cached_query_keys(&[memo_key.key_index()], &["maker"])
+            .is_empty()
+    );
+    db.certify_unchanged_memos();
+    assert!(
+        db.cached_query_keys(&[memo_key.key_index()], &["maker"])
+            .is_empty()
+    );
+
+    let saved = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    let mut restored = Db::default();
+    <dyn Database>::deserialize(
+        &mut restored,
+        &mut rmp_serde::Deserializer::new(saved.as_slice()),
+    )
+    .unwrap();
+    <dyn Database>::init_view_casters(&restored);
+    assert_eq!(restored.execution_count(), 0);
+    assert!(
+        restored
+            .cached_query_keys(&[memo_key.key_index()], &["maker"])
+            .is_empty()
+    );
+    assert_eq!(observed(&restored), 0);
+    assert_eq!(maker(&restored).as_id(), output);
+    assert!(
+        restored.execution_count() > 0,
+        "the invalidated maker must replay"
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, salsa::Supertype)]
+enum MixedKey<'db> {
+    Key(Key<'db>),
+    Setting(Setting),
+    Cell(Cell<'db>),
+}
+
+#[salsa::tracked(returns(copy))]
+fn mixed_value(db: &dyn Database, key: MixedKey<'_>) -> u32 {
+    match key {
+        MixedKey::Key(key) => *key.n(db),
+        MixedKey::Setting(setting) => setting.value(db),
+        MixedKey::Cell(cell) => *cell.value(db),
+    }
+}
+
+#[test]
+fn inspection_covers_each_supertype_leaf_and_rejects_mismatched_memo_keys() {
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 10);
+    let key = Key::new(&db, 7);
+    let cell = maker(&db);
+    let ids = [key.as_id(), setting.as_id(), cell.as_id()];
+    assert_eq!(mixed_value(&db, MixedKey::Key(key)), 7);
+    assert_eq!(mixed_value(&db, MixedKey::Setting(setting)), 10);
+    assert_eq!(mixed_value(&db, MixedKey::Cell(cell)), 1);
+    payload(&db, key);
+    let query = db.execution_key("mixed_value").ingredient_index();
+    let memo_keys: Vec<_> = db
+        .executions
+        .lock()
+        .unwrap()
+        .iter()
+        .copied()
+        .filter(|key| key.ingredient_index() == query)
+        .collect();
+    let payload_query = db.execution_key("payload").ingredient_index();
+    let executions = db.execution_count();
+    let mut found = db.memo_keys(&["mixed_value"]);
+    found.sort();
+    let mut expected = ids;
+    expected.sort();
+    assert_eq!(found, expected);
+    let revision = current_revision(&db);
+    {
+        let memos = db.zalsa_mut_for_inspection().exclusive_memos();
+        for key in memo_keys {
+            assert!(memos.get(key).unwrap().is_verified_at(revision));
+        }
+        // The same physical table slot index cannot be interpreted as a different input type.
+        for id in &ids[1..] {
+            let mismatched =
+                serde_json::from_value(serde_json::json!([id, payload_query])).unwrap();
+            assert!(memos.get(mismatched).is_none());
+        }
+    }
+    assert_eq!(db.execution_count(), executions);
+    assert_eq!(current_revision(&db), revision);
+}
+
+// Force one shard so that this small fixture deterministically reuses the previous slot.
+#[derive(Clone, PartialEq, Eq, salsa::SalsaValue)]
+struct ReusableNumber(u32);
+
+impl std::hash::Hash for ReusableNumber {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u8(0);
+    }
+}
+
+#[salsa::interned(revisions = 1)]
+struct ReusableKey<'db> {
+    number: ReusableNumber,
+}
+
+#[salsa::tracked(returns(copy))]
+fn reusable_key(db: &dyn Database) -> ReusableKey<'_> {
+    ReusableKey::new(db, ReusableNumber(Setting::get(db).value(db)))
+}
+
+#[salsa::tracked(returns(copy))]
+fn key_number(db: &dyn Database, key: ReusableKey<'_>) -> u32 {
+    key.number(db).0
+}
+
+#[test]
+fn passive_inspection_preserves_slot_reuse_while_field_enumeration_keeps_slots_alive() {
+    use salsa::plumbing::SalsaStructInDb;
+
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 0);
+    let first = reusable_key(&db);
+    assert_eq!(key_number(&db, first), 0);
+    let first_id = first.as_id();
+    let old_memo = db.execution_key("key_number");
+    setting.set_value(&mut db).to(1);
+    assert_eq!(db.memo_keys(&["key_number"]), [first_id]);
+    db.certify_unchanged_memos();
+    let second = reusable_key(&db);
+    assert_eq!(second.as_id(), first_id.next_generation().unwrap());
+    assert_eq!(key_number(&db, second), 1);
+    let second_id = second.as_id();
+    {
+        let current_memo = db.execution_key("key_number");
+        let memos = db.zalsa_mut_for_inspection().exclusive_memos();
+        assert!(
+            memos.get(old_memo).is_none(),
+            "a stale ID cannot expose the replacement's memo"
+        );
+        assert!(memos.get(current_memo).is_some());
+    }
+
+    setting.set_value(&mut db).to(2);
+    let entries = <ReusableKey<'_> as SalsaStructInDb>::entries(db.zalsa()).collect::<Vec<_>>();
+    assert_eq!(entries.len(), 1);
+    let third = reusable_key(&db);
+    assert_ne!(third.as_id(), second_id.next_generation().unwrap());
+    assert_eq!(key_number(&db, third), 2);
+}

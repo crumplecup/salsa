@@ -821,7 +821,20 @@ fn after(format: Format, trips: Trips, changes: &[Change]) -> (Vec<[usize; 2]>, 
                 fixture.unread.set_value(&mut restored).to(8_000 + step);
             }
         }
-        answers.push(fixture.ask_all(&restored));
+        let actual = fixture.ask_all(&restored);
+        let expected = [0, 1].map(|group| {
+            let total = fixture.cells[group]
+                .iter()
+                .map(|cell| cell.value(&restored))
+                .sum::<usize>()
+                + Library::get(&restored).value(&restored);
+            (0..MEMBERS * 2)
+                .filter(|n| n % 2 == group)
+                .map(|n| total + n)
+                .sum::<usize>()
+        });
+        assert_eq!(actual, expected, "{format:?}, {trips:?}, {change:?}");
+        answers.push(actual);
         let now = executions();
         computed.push([now[0] - before[0], now[1] - before[1]]);
     }

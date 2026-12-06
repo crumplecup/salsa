@@ -982,48 +982,22 @@ where
 
     /// Returns all data corresponding to the interned struct.
     pub fn entries<'db>(&'db self, zalsa: &'db Zalsa) -> impl Iterator<Item = StructEntry<'db, C>> {
-        // A scan that holds the database exclusively (see [`crate::certify`]) takes no lock and marks nothing: marking every value as interned
-        // in this revision would keep alive what should expire.
-        let exclusive = crate::certify::scanning_exclusively();
-        // SAFETY: `should_lock` is `true` unless the scan holds the database exclusively.
-        unsafe { self.entries_inner(!exclusive, zalsa) }
-    }
-
-    /// Returns all data corresponding to the interned struct.
-    ///
-    /// # Safety
-    ///
-    /// If `should_lock` is `false`, the caller must hold the locks for all shards
-    /// of the key map or ensure exclusive access to the database's storage while
-    /// consuming the iterator.
-    unsafe fn entries_inner<'db>(
-        &'db self,
-        should_lock: bool,
-        zalsa: &'db Zalsa,
-    ) -> impl Iterator<Item = StructEntry<'db, C>> {
-        // TODO: Grab all locks eagerly.
         zalsa.table().slots_of::<Value<C>>().map(move |(_, value)| {
-            let id = if should_lock {
-                let _shard =
-                    // SAFETY: `value.shard` is guaranteed to be in-bounds for `self.shards`.
-                    unsafe { self.shards.get_unchecked(value.shard as usize) }.lock();
+            let _shard =
+                // SAFETY: `value.shard` is guaranteed to be in-bounds for `self.shards`.
+                unsafe { self.shards.get_unchecked(value.shard as usize) }.lock();
 
-                // Entries expose borrowed fields, so keep the slot alive for this revision.
-                // Preserve the maximum revision used by values interned outside queries.
-                // TODO: Ideally, enumeration would keep entries alive without marking them as
-                // interned in this revision, which can hide missing dependency validation.
-                let last_interned_at = value.lru.last_interned_at.load();
-                value
-                    .lru
-                    .last_interned_at
-                    .store(last_interned_at.max(zalsa.current_revision()));
-                // SAFETY: We hold the lock for the shard containing the value.
-                unsafe { *value.lru.id.get() }
-            } else {
-                // SAFETY: The caller guarantees the shard is locked or the database's
-                // storage is exclusively accessible, so the ID cannot be modified.
-                unsafe { *value.lru.id.get() }
-            };
+            // Entries expose borrowed fields, so keep the slot alive for this revision.
+            // Preserve the maximum revision used by values interned outside queries.
+            // TODO: Ideally, enumeration would keep entries alive without marking them as
+            // interned in this revision, which can hide missing dependency validation.
+            let last_interned_at = value.lru.last_interned_at.load();
+            value
+                .lru
+                .last_interned_at
+                .store(last_interned_at.max(zalsa.current_revision()));
+            // SAFETY: We hold the lock for the shard containing the value.
+            let id = unsafe { *value.lru.id.get() };
 
             StructEntry {
                 value,
@@ -1111,6 +1085,25 @@ impl<C> Ingredient for IngredientImpl<C>
 where
     C: Configuration,
 {
+    fn inspect_ids(&self, inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
+        inspection
+            .storage()
+            .table()
+            .slots_of::<Value<C>>()
+            .map(|(_, value)| {
+                // SAFETY: The capability excludes slot reuse throughout this scan. Only the
+                // owned ID escapes; no fields are borrowed and no key lifetime is extended.
+                unsafe { *value.lru.id.get() }
+            })
+            .collect()
+    }
+
+    fn inspect_slot_matches(&self, inspection: &crate::zalsa::MemoInspection<'_>, id: Id) -> bool {
+        let value = inspection.storage().table().get::<Value<C>>(id);
+        // SAFETY: The capability excludes slot reuse until this comparison completes.
+        unsafe { *value.lru.id.get() == id }
+    }
+
     /// Validate the immutable identity independently of any value codec.
     #[cfg(feature = "persistence")]
     fn key_is_there(&self, zalsa: &Zalsa, db: crate::database::RawDatabase<'_>, input: Id) -> bool {
@@ -1256,13 +1249,13 @@ where
         &self,
         db: &dyn crate::Database,
     ) -> Option<Vec<crate::database::SlotInfo>> {
-        // SAFETY: The caller guarantees exclusive access to the database's storage.
-        let entries = unsafe { self.entries_inner(false, db.zalsa()) };
-
-        let memory_usage = entries
+        let memory_usage = db
+            .zalsa()
+            .table()
+            .slots_of::<Value<C>>()
             // SAFETY: Each value's memos were inserted using this ingredient's
             // type list. The caller guarantees exclusive database access.
-            .map(|entry| unsafe { entry.value.memory_usage(&self.memo_table_types) })
+            .map(|(_, value)| unsafe { value.memory_usage(&self.memo_table_types) })
             .collect();
 
         Some(memory_usage)

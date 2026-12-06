@@ -980,6 +980,9 @@ impl QueryEdge {
 /// the runs are, not as the set is, so the sets of a crate of a thousand files are a few numbers each.
 pub(crate) struct RestoredSet {
     universe: Arc<[QueryEdge]>,
+    // The first registry entry of this installation. Registry indices are never
+    // reused, unlike the allocation address of a dropped universe.
+    universe_id: u32,
     runs: Box<[(u32, u32)]>,
 }
 
@@ -998,11 +1001,8 @@ impl RestoredSet {
     }
 
     /// Which list of edges the set is positions in, and how long it is.
-    fn universe(&self) -> (usize, usize) {
-        (
-            Arc::as_ptr(&self.universe).cast::<()>() as usize,
-            self.universe.len(),
-        )
+    fn universe(&self) -> (u32, usize) {
+        (self.universe_id, self.universe.len())
     }
 
     /// The edges of the set.
@@ -1133,6 +1133,7 @@ impl SavedSets {
         owner.extend(sets.into_iter().map(|runs| {
             Arc::new(RestoredSet {
                 universe: Arc::clone(&universe),
+                universe_id: base,
                 runs: runs.into_boxed_slice(),
             })
         }));
@@ -1170,18 +1171,15 @@ pub(crate) fn refer_to_saved(
 
 /// The answers [`set_changed_after`] has given in one revision of one database.
 #[derive(Default)]
-struct SetAnswers {
-    database: usize,
+pub(crate) struct SetAnswers {
     revision: Option<crate::Revision>,
     /// For each set and revision a memo was verified at: the edge that changed after it, if one did.
     answers: FxHashMap<(u32, crate::Revision), Option<QueryEdge>>,
     /// For each list of edges a set is positions in, and the revision a memo was verified at: which of its edges have been found
     /// not to have changed after it. A set is a handful of runs of its ingredient's list, and its neighbours are runs of the same
     /// list that mostly overlap it, so what one found of an edge is what the next is told of it.
-    known: FxHashMap<(usize, crate::Revision), Arc<[std::sync::atomic::AtomicU8]>>,
+    known: FxHashMap<(u32, crate::Revision), Arc<[std::sync::atomic::AtomicU8]>>,
 }
-
-static SET_ANSWERS: std::sync::Mutex<Option<SetAnswers>> = std::sync::Mutex::new(None);
 
 static LAST_BREADTH: std::sync::Mutex<Vec<(&'static str, String)>> =
     std::sync::Mutex::new(Vec::new());
@@ -1262,16 +1260,14 @@ pub(crate) fn set_changed_after(
 ) -> Option<QueryEdge> {
     let number = id.number();
     SET_CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let database = std::ptr::from_ref(zalsa) as usize;
     let revision = zalsa.current_revision();
     {
-        let mut kept = SET_ANSWERS
+        let mut answers = zalsa
+            .set_answers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let answers = kept.get_or_insert_with(SetAnswers::default);
-        if answers.database != database || answers.revision != Some(revision) {
+        if answers.revision != Some(revision) {
             *answers = SetAnswers {
-                database,
                 revision: Some(revision),
                 answers: FxHashMap::default(),
                 known: FxHashMap::default(),
@@ -1286,19 +1282,18 @@ pub(crate) fn set_changed_after(
     // lock, since verifying an edge can run a query that checks a set of its own.
     let (list, length) = set.universe();
     let known = {
-        let mut kept = SET_ANSWERS
+        let mut answers = zalsa
+            .set_answers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        kept.as_mut()
-            .filter(|answers| answers.database == database && answers.revision == Some(revision))
-            .map(|answers| {
-                Arc::clone(answers.known.entry((list, since)).or_insert_with(|| {
-                    (0..length)
-                        .map(|_| std::sync::atomic::AtomicU8::new(0))
-                        .collect::<Vec<_>>()
-                        .into()
-                }))
-            })
+        (answers.revision == Some(revision)).then(|| {
+            Arc::clone(answers.known.entry((list, since)).or_insert_with(|| {
+                (0..length)
+                    .map(|_| std::sync::atomic::AtomicU8::new(0))
+                    .collect::<Vec<_>>()
+                    .into()
+            }))
+        })
     };
     let unchanged_before = |position: usize| {
         known
@@ -1372,13 +1367,11 @@ pub(crate) fn set_changed_after(
             found_unchanged(position);
         }
     }
-    let mut kept = SET_ANSWERS
+    let mut answers = zalsa
+        .set_answers
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(answers) = kept.as_mut()
-        && answers.database == database
-        && answers.revision == Some(revision)
-    {
+    if answers.revision == Some(revision) {
         answers.answers.insert((number, since), changed);
     }
     changed
@@ -1450,6 +1443,46 @@ pub(crate) unsafe fn explain_low_crate_data(
 #[cfg(all(test, feature = "persistence"))]
 mod restoration_tests {
     use super::*;
+
+    #[test]
+    fn dependency_universe_identity_is_not_reused_after_its_owner_is_dropped() {
+        let _scope = RestoringSets::enter();
+        let mut owner = Vec::new();
+        SavedSets::install(Vec::new(), vec![Vec::new(), Vec::new()], &mut owner).unwrap();
+        let first = owner[0].universe().0;
+        assert_eq!(owner[1].universe().0, first);
+        let weak = Arc::downgrade(&owner[0]);
+        owner.clear();
+        assert!(weak.upgrade().is_none());
+
+        SavedSets::install(Vec::new(), vec![Vec::new()], &mut owner).unwrap();
+        assert_ne!(owner[0].universe().0, first);
+    }
+
+    #[test]
+    fn restore_replaces_cached_verdicts_even_at_the_same_revision_and_storage_address() {
+        let mut storage = Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
+        let revision = storage.current_revision();
+        {
+            let cache = storage.set_answers.get_mut().unwrap();
+            cache.revision = Some(revision);
+            cache.answers.insert((0, revision), None);
+            cache.known.insert(
+                (0, revision),
+                vec![std::sync::atomic::AtomicU8::new(1)].into(),
+            );
+        }
+        let staged = storage.stage_restore();
+        assert_eq!(staged.current_revision(), revision);
+        let address = std::ptr::from_ref(&storage);
+        let previous = storage.commit_restore(staged);
+        assert_eq!(std::ptr::from_ref(&storage), address);
+        let cache = storage.set_answers.get_mut().unwrap();
+        assert!(cache.revision.is_none());
+        assert!(cache.answers.is_empty());
+        assert!(cache.known.is_empty());
+        assert_eq!(previous.set_answers.lock().unwrap().answers.len(), 1);
+    }
 
     #[test]
     fn nested_ingredient_tables_are_isolated_and_restored_after_unwinding() {

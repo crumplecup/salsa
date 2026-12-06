@@ -1,5 +1,5 @@
 pub(crate) use maybe_changed_after::VerifyResult;
-pub(crate) use memo::ErasedMemo;
+pub(crate) use memo::{ErasedMemo, MemoHeader};
 pub(crate) use sync::{ClaimGuard, ClaimResult, Reentrancy, SyncGuard, SyncOwner, SyncTable};
 
 use std::any::Any;
@@ -256,17 +256,18 @@ impl<'db> FunctionIngredientRef<'db> {
         self.ingredient.memo_index_for(zalsa, input)
     }
 
-    /// Every key this query holds a memo for.
-    pub(crate) fn memo_keys(&self, zalsa: &Zalsa) -> Vec<Id> {
-        self.ingredient.memo_keys(zalsa)
+    /// # Safety
+    ///
+    /// The caller must hold exclusive storage access, with no outstanding memo references.
+    pub(crate) unsafe fn record_replaced_memos(&self, on: bool) {
+        unsafe { self.ingredient.record_replaced_memos(on) };
     }
 
-    pub(crate) fn record_replaced_memos(&self, on: bool) {
-        self.ingredient.record_replaced_memos(on);
-    }
-
-    pub(crate) fn take_replaced_memos(&self) -> Vec<(Id, Box<dyn std::any::Any + Send>)> {
-        self.ingredient.take_replaced_memos()
+    /// # Safety
+    ///
+    /// The caller must hold exclusive storage access, with no outstanding memo references.
+    pub(crate) unsafe fn take_replaced_memos(&self) -> Vec<(Id, Box<dyn std::any::Any + Send>)> {
+        unsafe { self.ingredient.take_replaced_memos() }
     }
 
     /// The memos that made tracked structs and were replaced while recording, as [`Self::take_replaced_memos`] gives those that made none: those that can be put back, and the
@@ -286,21 +287,8 @@ impl<'db> FunctionIngredientRef<'db> {
         }
     }
 
-    /// The structs the memo of a key made, as the ingredient of each and its id.
-    ///
-    /// # Safety
-    ///
-    /// The caller has exclusive access to the storage.
-    pub(crate) unsafe fn made_structs(&self, zalsa: &Zalsa, id: Id) -> Vec<(IngredientIndex, Id)> {
-        unsafe { self.ingredient.made_structs(zalsa, id) }
-    }
-
     pub(crate) fn take_created_memo_keys(&self) -> Vec<Id> {
         self.ingredient.take_created_memo_keys()
-    }
-
-    pub(crate) fn memo_slot_index(&self, zalsa: &Zalsa, input: Id) -> MemoIngredientIndex {
-        self.ingredient.memo_slot_index(zalsa, input)
     }
 
     /// # Safety
@@ -321,11 +309,6 @@ impl<'db> FunctionIngredientRef<'db> {
     ) -> Vec<(Id, Option<Box<dyn std::any::Any + Send>>)> {
         // SAFETY: The caller has exclusive access.
         unsafe { self.ingredient.swap_in_memos(zalsa, entries) }
-    }
-
-    /// Every key of the struct this query is of, with or without a memo.
-    pub(crate) fn certify_keys(&self, zalsa: &Zalsa) -> Vec<Id> {
-        self.ingredient.certify_keys(zalsa)
     }
 
     /// What the memo of `input` says of itself for bulk certification.
@@ -395,14 +378,17 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     /// Where this query's memo for `input` is in the memo table of `input`.
     fn memo_index_for(&self, zalsa: &Zalsa, input: Id) -> MemoIngredientIndex;
 
-    /// Every key this query holds a memo for.
-    fn memo_keys(&self, zalsa: &Zalsa) -> Vec<Id>;
-
     /// Start or stop keeping the memos that running a query again replaces (see `Zalsa::record_memo_layer`).
-    fn record_replaced_memos(&self, on: bool);
+    /// # Safety
+    ///
+    /// The caller must hold exclusive storage access, with no outstanding memo references.
+    unsafe fn record_replaced_memos(&self, on: bool);
 
     /// The memos replaced while recording, as they were, the first of each key; recording stops.
-    fn take_replaced_memos(&self) -> Vec<(Id, Box<dyn std::any::Any + Send>)>;
+    /// # Safety
+    ///
+    /// The caller must hold exclusive storage access, with no outstanding memo references.
+    unsafe fn take_replaced_memos(&self) -> Vec<(Id, Box<dyn std::any::Any + Send>)>;
 
     /// The memos that made tracked structs and were replaced while recording. One whose run since made the same structs, of kinds whose fields are put back, is given back to
     /// be put back with them; the key of any other is given to be made out of date at each swap.
@@ -425,9 +411,6 @@ pub(crate) trait FunctionIngredient: Send + Sync {
 
     /// The keys that got a memo for the first time while recording.
     fn take_created_memo_keys(&self) -> Vec<Id>;
-
-    /// Where this query's memo for `input` is, for taking it out of its slot.
-    fn memo_slot_index(&self, zalsa: &Zalsa, input: Id) -> MemoIngredientIndex;
 
     /// Make the memos of these keys out of date, so that what reads them runs them again.
     ///
@@ -457,9 +440,6 @@ pub(crate) trait FunctionIngredient: Send + Sync {
         zalsa: &'db Zalsa,
         input: Id,
     ) -> Option<CertifyView<'db>>;
-
-    /// Every key of the struct this query is of: those that have a memo, and those that have not.
-    fn certify_keys(&self, zalsa: &Zalsa) -> Vec<Id>;
 
     /// Returns information about the current provisional status of `input`.
     ///
@@ -917,21 +897,7 @@ where
         self.memo_ingredient_index(zalsa, input)
     }
 
-    fn memo_keys(&self, zalsa: &Zalsa) -> Vec<Id> {
-        // Looked at through the unchecked table, which does not lock the struct a memo is keyed by: looking up a
-        // memo through the checked one locks the struct for the revision, and a struct that is locked cannot be
-        // deleted in it. This is called with exclusive access to the storage, and only looks.
-        <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa)
-            .filter(|entry| {
-                // SAFETY: The caller has exclusive access to the storage: no query runs and nothing is replaced.
-                unsafe { FunctionIngredient::memo_unchecked(self, zalsa, entry.key_index()) }
-                    .is_some()
-            })
-            .map(|entry| entry.key_index())
-            .collect()
-    }
-
-    fn record_replaced_memos(&self, on: bool) {
+    unsafe fn record_replaced_memos(&self, on: bool) {
         let mut recorded = self
             .recorded
             .lock()
@@ -946,7 +912,7 @@ where
             .store(on, std::sync::atomic::Ordering::Release);
     }
 
-    fn take_replaced_memos(&self) -> Vec<(Id, Box<dyn std::any::Any + Send>)> {
+    unsafe fn take_replaced_memos(&self) -> Vec<(Id, Box<dyn std::any::Any + Send>)> {
         self.recording
             .store(false, std::sync::atomic::Ordering::Release);
         let log = self
@@ -1097,10 +1063,8 @@ where
         for &id in ids {
             // SAFETY: The caller has exclusive access to the storage.
             if let Some(memo) = unsafe { FunctionIngredient::memo_unchecked(self, zalsa, id) } {
-                memo.header().verified_at.store(Revision::start());
-                memo.header()
-                    .revisions
-                    .set_out_of_date(true, std::sync::atomic::Ordering::Release);
+                memo.header().invalidate();
+                self.touched.touch();
             }
         }
     }
@@ -1115,10 +1079,6 @@ where
         ids.sort_unstable();
         ids.dedup();
         ids
-    }
-
-    fn memo_slot_index(&self, zalsa: &Zalsa, input: Id) -> MemoIngredientIndex {
-        self.memo_ingredient_index(zalsa, input)
     }
 
     unsafe fn swap_in_memos(
@@ -1174,12 +1134,6 @@ where
                 && zalsa.last_changed_revision(header.revisions.durability) <= verified_at,
             memo,
         })
-    }
-
-    fn certify_keys(&self, zalsa: &Zalsa) -> Vec<Id> {
-        <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa)
-            .map(|entry| entry.key_index())
-            .collect()
     }
 
     /// Returns `final` if the memo has the `verified_final` flag set.
@@ -1765,9 +1719,7 @@ where
             if memo.header().revisions.contributors().is_none()
                 && !graph.restored_order_is_complete(zalsa, memo.header().origin())
             {
-                memo.header()
-                    .revisions
-                    .set_out_of_date(true, std::sync::atomic::Ordering::Release);
+                memo.header().invalidate();
                 replays += 1;
             }
         }

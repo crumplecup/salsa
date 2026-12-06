@@ -254,7 +254,7 @@ impl<'memo> ErasedMemo<'memo> {
 
     /// A final value that can be read now without verifying dependencies.
     pub(crate) fn has_current_value(self, revision: Revision) -> bool {
-        self.header().verified_at.load() == revision
+        self.header().is_verified_at(revision)
             && !self.header().may_be_provisional()
             && self.has_value()
     }
@@ -314,6 +314,16 @@ impl MemoHeader {
             .map(|&(_, id)| id)
     }
 
+    /// The ingredient and identity of each tracked output, without exposing mutable revisions.
+    pub(crate) fn tracked_outputs(
+        &self,
+    ) -> impl Iterator<Item = (crate::IngredientIndex, Id)> + '_ {
+        self.revisions
+            .tracked_struct_ids()
+            .iter()
+            .map(|&(identity, id)| (identity.ingredient_index(), id))
+    }
+
     /// What this memo's own query says about a closure that passes through it: when it last
     /// changed, and whether it is a plain derived one (see [`crate::flatten::Closure`]).
     pub(crate) fn closure(&self) -> crate::flatten::Closure {
@@ -326,6 +336,14 @@ impl MemoHeader {
     /// A revision stamp alone cannot make an explicitly invalidated memo current.
     pub(crate) fn is_verified_at(&self, revision: Revision) -> bool {
         self.verified_at.load() == revision && !self.revisions.out_of_date(Ordering::Acquire)
+    }
+
+    /// Require replay, even if a revision stamp still says current. Keep the old memo's
+    /// identities and contributions until its replacement is published. Resetting the stamp
+    /// also prevents persisted metadata from presenting this as previously verified.
+    pub(super) fn invalidate(&self) {
+        self.verified_at.store(Revision::start());
+        self.revisions.set_out_of_date(true, Ordering::Release);
     }
 
     /// Say the memo is valid at the current revision, which something other than walking what it
@@ -1295,5 +1313,26 @@ mod _memory_usage {
         {
             unimplemented!()
         }
+    }
+}
+
+#[cfg(all(test, not(feature = "shuttle")))]
+mod validity_tests {
+    use super::*;
+
+    #[test]
+    fn an_invalidated_memo_cannot_be_verified_by_a_revision_stamp() {
+        let revision = Revision::start().next();
+        let header = MemoHeader::new(revision, QueryRevisions::empty());
+        assert!(header.is_verified_at(revision));
+        header.invalidate();
+        assert!(!header.is_verified_at(revision));
+        // Bulk marking or a stale saved stamp is not permission to clear explicit invalidation.
+        header.verified_at.store(revision);
+        assert!(!header.is_verified_at(revision));
+        assert!(
+            header.can_evict_value(),
+            "invalidation is separate from eviction eligibility"
+        );
     }
 }

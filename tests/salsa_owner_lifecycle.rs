@@ -435,6 +435,8 @@ fn slot_reuse_detaches_old_generations_before_indexing_new_memos() {
     let mut reused = false;
     for revision in 0..5 {
         source.set_value(&mut db).to(revision);
+        // Inspecting idle memo keys must not keep their interned slots alive this revision.
+        db.memo_keys(&["reused_payload"]);
         for key in keys(&db, source) {
             reused |= key.as_id().generation() > 0;
             markers.push(Arc::downgrade(&reused_payload(&db, *key).alive));
