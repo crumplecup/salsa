@@ -352,9 +352,10 @@ impl AccumulatorGraph {
             // producer may also be reached through another branch of the DAG.
             // Its tracked and specified outputs remain validated and owned by
             // the producer's original memo, never by the reused caller.
-            // Retained output owners still need live field-version guards;
-            // snapshot headers can restore their persisted structs directly.
-            self.has_native |= has_outputs || !Self::can_save_producer(zalsa, key, header);
+            // A creator variant still needs exact output guards of its own.
+            // Callers can save its link when its current contribution header
+            // and output structs survive the snapshot.
+            self.has_native |= !Self::can_save_producer(zalsa, key, header);
             let mut links = Vec::with_capacity(2);
             let key_ingredient = zalsa.ingredient_index(key.key_index());
             if zalsa

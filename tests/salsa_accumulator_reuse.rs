@@ -449,6 +449,69 @@ fn retained_native_contributors_reuse_across_restarts() {
 }
 
 #[salsa::tracked(persist, returns(copy))]
+fn native_changing_root(db: &dyn TestDb) -> u32 {
+    db.record("native_changing_root");
+    *State::get(db).bits(db) + native_producer(db, Key::new(db, 0)).0 + native_constant(db).0
+}
+
+fn read_native_changing(db: &Db, bits: u32, expected: &[u32]) {
+    assert_eq!(native_changing_root(db), bits);
+    #[cfg(feature = "accumulator")]
+    assert_eq!(
+        native_changing_root::accumulated::<Diagnostic>(db)
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    #[cfg(not(feature = "accumulator"))]
+    let _ = expected;
+}
+
+#[test]
+fn retained_native_payloads_reuse_after_input_changes() {
+    for format in 0..6 {
+        for restart in [false, true] {
+            let mut db = Db::default();
+            State::new(&db, 0);
+            Order::new(&db, false);
+            read_native_changing(&db, 0, &[]);
+            <dyn Database>::record_memo_layer(&mut db);
+            State::get(&db).set_bits(&mut db).to(1);
+            read_native_changing(&db, 1, &[20, 30]);
+            <dyn Database>::keep_variants(&db);
+            State::get(&db).set_bits(&mut db).to(0);
+            let _layer = <dyn Database>::end_memo_layer(&mut db);
+            read_native_changing(&db, 0, &[]);
+            if restart {
+                db = native_roundtrip(&mut db, format);
+                db = native_roundtrip(&mut db, format);
+            }
+            State::get(&db).set_bits(&mut db).to(1);
+            db.executed.lock().unwrap().clear();
+            read_native_changing(&db, 1, &[20, 30]);
+            assert_executed(&db, &[]);
+            // Live header reuse must discard the old native return value too.
+            assert_eq!(native_producer(&db, Key::new(&db, 0)).0, 0);
+            assert_executed(&db, &["native_producer"]);
+            db.executed.lock().unwrap().clear();
+            read_native_changing(&db, 1, &[20, 30]);
+            assert_executed(&db, &[]);
+            db = native_roundtrip(&mut db, format);
+            read_native_changing(&db, 1, &[20, 30]);
+            assert_executed(&db, &[]);
+            // Reusing a native header never publishes an unguarded old return
+            // value. A real value read still reconstructs that value once.
+            assert_eq!(native_producer(&db, Key::new(&db, 0)).0, 0);
+            assert_executed(&db, &["native_producer"]);
+            db.executed.lock().unwrap().clear();
+            read_native_changing(&db, 1, &[20, 30]);
+            assert_executed(&db, &[]);
+        }
+    }
+}
+
+#[salsa::tracked(persist, returns(copy))]
 fn native_fingerprint<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
     db.record("native_fingerprint");
     native_producer(db, key).0
@@ -521,10 +584,13 @@ fn native_output<'db>(db: &'db dyn TestDb, key: Key<'db>) -> NativeValue {
     let bits = *State::get(db).bits(db);
     let output = SavedScratch::new(db, bits);
     assert_eq!(*output.n(db), bits);
+    let own_payload = key.n(db) == 0;
     #[cfg(feature = "accumulator")]
-    Diagnostic(40 + key.n(db)).accumulate(db);
+    if own_payload {
+        Diagnostic(40).accumulate(db);
+    }
     #[cfg(not(feature = "accumulator"))]
-    let _ = key.n(db);
+    let _ = own_payload;
     output_leaf(db, output);
     native_output_consumer(db, output);
     NativeValue(0)
@@ -638,6 +704,63 @@ fn native_tracked_arguments_preserve_snapshot_reuse() {
                 read_persisted_output(&db, bits);
                 assert_executed(&db, &[]);
             }
+        }
+    }
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn native_output_variant_root<'db>(db: &'db dyn TestDb, key: Key<'db>) -> bool {
+    db.record("native_output_variant_root");
+    native_output(db, key);
+    *Order::get(db).reversed(db)
+}
+
+fn read_native_output_variant(db: &Db, mode: u32, reversed: bool, bits: u32) {
+    let key = Key::new(db, mode);
+    assert_eq!(native_output_variant_root(db, key), reversed);
+    #[cfg(feature = "accumulator")]
+    assert_eq!(
+        native_output_variant_root::accumulated::<Diagnostic>(db, key)
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        if mode == 0 {
+            vec![40, 10 + bits, 50 + bits]
+        } else {
+            vec![10 + bits, 50 + bits]
+        }
+    );
+    #[cfg(not(feature = "accumulator"))]
+    let _ = bits;
+}
+
+#[test]
+fn retained_native_output_contributors_preserve_snapshot_reuse() {
+    for format in 0..6 {
+        for mode in [0, 1] {
+            let mut db = Db::default();
+            State::new(&db, 0);
+            Order::new(&db, false);
+            read_native_output_variant(&db, mode, false, 0);
+            <dyn Database>::record_memo_layer(&mut db);
+            Order::get(&db).set_reversed(&mut db).to(true);
+            read_native_output_variant(&db, mode, true, 0);
+            <dyn Database>::keep_variants(&db);
+            Order::get(&db).set_reversed(&mut db).to(false);
+            let _layer = <dyn Database>::end_memo_layer(&mut db);
+            read_native_output_variant(&db, mode, false, 0);
+            db = native_roundtrip(&mut db, format);
+            db = native_roundtrip(&mut db, format);
+            Order::get(&db).set_reversed(&mut db).to(true);
+            db.executed.lock().unwrap().clear();
+            read_native_output_variant(&db, mode, true, 0);
+            assert_executed(&db, &[]);
+            db = native_roundtrip(&mut db, format);
+            read_native_output_variant(&db, mode, true, 0);
+            assert_executed(&db, &[]);
+            // The reused graph still observes changed fields in later revisions.
+            State::get(&db).set_bits(&mut db).to(2);
+            read_native_output_variant(&db, mode, true, 2);
         }
     }
 }

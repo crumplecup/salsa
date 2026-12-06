@@ -52,14 +52,14 @@ where
             .get_memo_from_table_for(zalsa, id, memo_ingredient_index)
             .is_none()
         {
-            self.matching_variant(db, zalsa, id, None);
+            self.matching_variant::<true>(db, zalsa, id, None);
         }
     }
 
     /// The kept result of `id` whose dependencies each hold what they held, put in the slot as current: its value is dated as the one before it when it is equal to it, as a
     /// result that was computed is.
     #[cfg(feature = "persistence")]
-    fn matching_variant<'db>(
+    pub(super) fn matching_variant<'db, const NEEDS_VALUE: bool>(
         &'db self,
         db: &'db C::DbView,
         zalsa: &'db crate::zalsa::Zalsa,
@@ -88,6 +88,11 @@ where
             result.held.as_ref().is_some_and(|(read, memo)| {
                 // SAFETY: The kept entry owns this memo while it is examined.
                 let memo = unsafe { memo.0.as_ref() };
+                // Native variants retain contribution headers without guarding
+                // arbitrary return values. Only metadata readers may use them.
+                if NEEDS_VALUE && (!C::PERSIST || !memo.holds_value()) {
+                    return false;
+                }
                 if memo.header.revisions.out_of_date(std::sync::atomic::Ordering::Acquire)
                     || memo.accumulator_replay_for_variant(zalsa, read).is_some()
                 {
@@ -113,6 +118,43 @@ where
                 // fields in this revision and prevent the creator's fallback update.
                 if !outputs_match() {
                     return false;
+                }
+                // Reject changed external inputs before refreshing creators or
+                // letting a query fingerprint lock any of their old fields.
+                if !read.iter().filter(|(key, _)| {
+                    let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+                    ingredient.as_function().is_none()
+                        && !zalsa.lookup_ingredient(zalsa.ingredient_index(key.key_index())).is_tracked_struct()
+                }).all(|(key, held)| {
+                    zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(
+                        zalsa, raw, key.key_index(),
+                    ) == Some(*held)
+                }) {
+                    return false;
+                }
+                #[cfg(feature = "accumulator")]
+                if zalsa.has_accumulators() {
+                    let captured = read.contributor_edges(zalsa);
+                    let origin = match captured.as_deref() {
+                        Some(edges) => crate::zalsa_local::QueryOriginRef::Derived(
+                            crate::zalsa_local::QueryEdges::wide(edges),
+                        ),
+                        None => memo.header.revisions.accumulator_origin(),
+                    };
+                    for key in origin.inputs() {
+                        let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+                        if ingredient.is_persistable() || ingredient.as_function().is_none() {
+                            continue;
+                        }
+                        if !crate::function::accumulator_graph::AccumulatorGraph::validate_key(zalsa, raw, key) {
+                            return false;
+                        }
+                        // Refresh native output owners before any scalar child
+                        // can read-lock their fields. Header variants may supply
+                        // contributions without reconstructing return values.
+                        // SAFETY: The key was validated for this database.
+                        unsafe { ingredient.accumulated(raw, key.key_index()); }
+                    }
                 }
                 if !read.iter().all(|(key, held)| {
                     zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(
@@ -145,19 +187,6 @@ where
                         };
                         if !crate::function::accumulator_graph::AccumulatorGraph::validate_key(zalsa, raw, key) {
                             return false;
-                        }
-                        if !ingredient.is_persistable() {
-                            // Its value reads were compared above, but its own
-                            // payloads and subtree still belong to the native
-                            // producer. Refresh them before publishing reuse,
-                            // even if eviction or retirement dropped its value.
-                            // `maybe_changed_after` cannot reexecute a memo
-                            // without an old value to compare; the native
-                            // accumulator path can recreate that producer.
-                            // SAFETY: The key was validated for this database.
-                            unsafe {
-                                ingredient.accumulated(raw, key.key_index());
-                            }
                         }
                         let Some(child) = function.memo(zalsa, key.key_index()) else {
                             return false;
@@ -223,6 +252,11 @@ where
         let boxed = std::mem::ManuallyDrop::new(boxed);
         // SAFETY: The allocation is the entry's, which is not dropped.
         let mut memo = unsafe { *Box::from_raw(boxed.0.as_ptr()) };
+        if !C::PERSIST {
+            // This value was never fingerprinted for held tracked IDs. Do not
+            // let a subsequent scalar fetch observe it through the hot path.
+            memo.value = None;
+        }
         if zalsa.has_accumulators() {
             #[cfg(feature = "accumulator")]
             {
@@ -352,7 +386,7 @@ where
         // A kept result whose dependencies all hold what they held is the answer, and is not computed again.
         #[cfg(feature = "persistence")]
         if let Some(memo) =
-            self.matching_variant(db, zalsa, database_key_index.key_index(), opt_old_memo)
+            self.matching_variant::<true>(db, zalsa, database_key_index.key_index(), opt_old_memo)
         {
             return Some(memo);
         }

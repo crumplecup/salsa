@@ -1305,7 +1305,15 @@ where
 
     #[cfg(feature = "persistence")]
     fn keep_variants(&self, zalsa: &Zalsa, db: RawDatabase<'_>) -> (u64, u64) {
-        if !C::PERSIST || !self.recording.load(std::sync::atomic::Ordering::Acquire) {
+        if !self.recording.load(std::sync::atomic::Ordering::Acquire) {
+            return (0, 0);
+        }
+        if !C::PERSIST {
+            #[cfg(feature = "accumulator")]
+            if !zalsa.has_accumulators() {
+                return (0, 0);
+            }
+            #[cfg(not(feature = "accumulator"))]
             return (0, 0);
         }
         let (mut kept, mut not) = (0_u64, 0_u64);
@@ -1359,6 +1367,10 @@ where
             if !memo.header.is_verified_at(zalsa.current_revision()) {
                 continue;
             }
+            #[cfg(feature = "accumulator")]
+            if !C::PERSIST && !self.should_serialize_contributions(zalsa, id, memo) {
+                continue;
+            }
             let replay = memo.accumulator_replay_reason(zalsa);
             #[cfg(feature = "accumulator")]
             let (replay, contributors) = {
@@ -1385,7 +1397,7 @@ where
             let can_keep_outputs = false;
             // A creator needs an exact graph and a live output guard; its memo
             // alone cannot restore the fields of the structs it made.
-            if (memo.value().is_none() && memo.encoded().is_none())
+            if (C::PERSIST && memo.value().is_none() && memo.encoded().is_none())
                 || (memo.header.tracked_output_ids().next().is_some() && !can_keep_outputs)
             {
                 continue;
@@ -1484,6 +1496,11 @@ where
             }
             // And every struct the value holds a handle to, however deep: the result is only that while each is the struct it was.
             let read = read.and_then(|mut read| {
+                // A native variant is only a contribution header. Its return
+                // value has no codec and will not be published during reuse.
+                if !C::PERSIST {
+                    return Some(read);
+                }
                 let written = match memo.value() {
                     Some(value) => {
                         crate::variants::ids_written(|serializer| C::serialize(value, serializer))
@@ -2035,6 +2052,9 @@ where
         if !C::PERSIST {
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
             if zalsa.has_accumulators() {
+                if self.has_variants.load(std::sync::atomic::Ordering::Acquire) {
+                    return true;
+                }
                 return <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa).any(|entry| {
                     let memo_index = self.memo_ingredient_indices.get(entry.ingredient_index());
                     self.get_memo_from_table_for(zalsa, entry.key_index(), memo_index)
@@ -2119,7 +2139,9 @@ where
 #[cfg(all(feature = "persistence", feature = "accumulator"))]
 impl<C: Configuration> IngredientImpl<C> {
     fn should_serialize_contributions(&self, zalsa: &Zalsa, id: Id, memo: &Memo<C>) -> bool {
-        (memo.header.revisions.accumulated().is_some() || zalsa.cutoff_of(self.index).is_some())
+        (memo.header.revisions.accumulated().is_some()
+            || zalsa.cutoff_of(self.index).is_some()
+            || memo.header.tracked_output_ids().next().is_some())
             && accumulator_graph::AccumulatorGraph::can_save_producer(
                 zalsa,
                 self.database_key_index(id),
