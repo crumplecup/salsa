@@ -8,8 +8,61 @@
 use crate::key::DatabaseKeyIndex;
 use crate::sync::Arc;
 
-/// What each dependency of a kept memo held.
-pub(crate) type Read = Vec<(DatabaseKeyIndex, u64)>;
+/// What each dependency of a kept memo held, and any contributor links captured
+/// through unsaved forwarding queries while those dependencies were in force.
+#[derive(Default, PartialEq, Eq)]
+pub struct Read {
+    values: Vec<(DatabaseKeyIndex, u64)>,
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    pub(crate) contributors: Option<Arc<[crate::zalsa_local::QueryEdge]>>,
+}
+
+impl Read {
+    #[cfg(feature = "persistence")]
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn push(&mut self, value: (DatabaseKeyIndex, u64)) {
+        self.values.push(value);
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn iter(&self) -> std::slice::Iter<'_, (DatabaseKeyIndex, u64)> {
+        self.values.iter()
+    }
+
+    /// Value comparisons validate the scalar dependencies; only the captured
+    /// function order can define the contributor walk. Put its validation keys
+    /// before its queries, then retain the remaining value edges for future
+    /// revisions. Tracked structs held by the result remain fingerprint checks.
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    pub(crate) fn contributor_edges(
+        &self,
+        zalsa: &crate::zalsa::Zalsa,
+    ) -> Option<Box<[crate::zalsa_local::QueryEdge]>> {
+        use crate::zalsa_local::QueryEdge;
+        let mut edges = crate::hash::FxIndexSet::default();
+        edges.extend(self.contributors.as_ref()?.iter().copied());
+        edges.extend(self.values.iter().filter_map(|&(key, _)| {
+            let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+            (!ingredient.is_tracked_struct()).then_some(QueryEdge::input(key))
+        }));
+        Some(edges.into_iter().collect())
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl FromIterator<(DatabaseKeyIndex, u64)> for Read {
+    fn from_iter<T: IntoIterator<Item = (DatabaseKeyIndex, u64)>>(iter: T) -> Self {
+        Self {
+            values: iter.into_iter().collect(),
+            #[cfg(feature = "accumulator")]
+            contributors: None,
+        }
+    }
+}
 
 /// One kept result of a key: as it is saved, as it is read, or both. A restore has the bytes and decodes nothing until the key is looked at, and a save writes the bytes
 /// it has, so that what did not change is the state's still and costs neither.

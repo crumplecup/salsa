@@ -1341,7 +1341,23 @@ where
             if !memo.header.is_verified_at(zalsa.current_revision()) {
                 continue;
             }
-            if let Some(reason) = memo.accumulator_replay_reason(zalsa) {
+            let replay = memo.accumulator_replay_reason(zalsa);
+            #[cfg(feature = "accumulator")]
+            let (replay, contributors) = {
+                let contributors = matches!(
+                    replay,
+                    Some(memo::persistence::AccumulatorReplay::ContributorGraph)
+                )
+                .then(|| {
+                    accumulator_graph::AccumulatorGraph::capture_current(zalsa, db, &memo.header)
+                })
+                .flatten();
+                (
+                    if contributors.is_some() { None } else { replay },
+                    contributors,
+                )
+            };
+            if let Some(reason) = replay {
                 not += 1;
                 ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, reason = reason.reason(), "a result requires native accumulator replay and is not kept");
                 continue;
@@ -1360,13 +1376,29 @@ where
             let mut pending: Vec<crate::zalsa_local::QueryEdge> = edges.iter().collect();
             pending.reverse();
             let mut seen = rustc_hash::FxHashSet::default();
-            let mut read = Some(crate::variants::Read::new());
+            let values = crate::variants::Read::new();
+            #[cfg(feature = "accumulator")]
+            let values = {
+                let mut values = values;
+                values.contributors = contributors
+                    .as_ref()
+                    .map(|capture| Arc::clone(&capture.edges));
+                values
+            };
+            let mut read = Some(values);
             while let Some(edge) = pending.pop() {
                 if edge.is_watermark() {
                     read = None;
                     break;
                 }
                 let key = edge.key();
+                #[cfg(feature = "accumulator")]
+                if contributors
+                    .as_ref()
+                    .is_some_and(|capture| capture.bypassed_keys.contains(&key))
+                {
+                    continue;
+                }
                 if !seen.insert(key) {
                     continue;
                 }
@@ -2469,7 +2501,11 @@ mod persistence {
                     // execution order, independently of the value comparisons.
                     // Other variants can still flatten unsaved queries.
                     let edges: Box<[QueryEdge]> = if zalsa.has_accumulators() {
-                        memo.header.origin().edges().iter().collect()
+                        #[cfg(feature = "accumulator")]
+                        let captured = read.contributor_edges(zalsa);
+                        #[cfg(not(feature = "accumulator"))]
+                        let captured: Option<Box<[QueryEdge]>> = None;
+                        captured.unwrap_or_else(|| memo.header.origin().edges().iter().collect())
                     } else {
                         read.iter()
                             .filter(|(key, _)| {
@@ -2483,7 +2519,7 @@ mod persistence {
                     let memo = memo.with_origin(
                         PersistentQueryOrigin::shared_derived(Vec::new(), edges),
                         zalsa.current_revision(),
-                        memo.accumulator_replay_reason(zalsa).is_some(),
+                        memo.accumulator_replay_for_variant(zalsa, read).is_some(),
                         *errors,
                     );
                     let bytes = rmp_serde::to_vec(&(said, memo)).map_err(|source| {

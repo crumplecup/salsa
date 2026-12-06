@@ -91,7 +91,7 @@ where
                 // SAFETY: The kept entry owns this memo while it is examined.
                 let memo = unsafe { memo.0.as_ref() };
                 if memo.header.revisions.out_of_date(std::sync::atomic::Ordering::Acquire)
-                    || memo.accumulator_replay_reason(zalsa).is_some()
+                    || memo.accumulator_replay_for_variant(zalsa, read).is_some()
                 {
                     ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, "a kept result requires reexecution to reconstruct side outputs");
                     return false;
@@ -113,10 +113,22 @@ where
                 if zalsa.has_accumulators() {
                     use crate::accumulator::accumulated_map::InputAccumulatedValues;
                     let mut inputs = InputAccumulatedValues::Empty;
-                    for key in memo.header.origin().inputs() {
+                    let captured = read.contributor_edges(zalsa);
+                    let origin = match captured.as_deref() {
+                        Some(edges) => crate::zalsa_local::QueryOriginRef::Derived(
+                            crate::zalsa_local::QueryEdges::wide(edges),
+                        ),
+                        None => memo.header.origin(),
+                    };
+                    for key in origin.inputs() {
                         let Some(function) = zalsa.lookup_ingredient(key.ingredient_index()).as_function() else {
                             continue;
                         };
+                        if !zalsa.lookup_ingredient(zalsa.ingredient_index(key.key_index()))
+                            .key_is_there(zalsa, raw, key.key_index())
+                        {
+                            return false;
+                        }
                         let Some(child) = function.memo(zalsa, key.key_index()) else {
                             return false;
                         };
@@ -181,6 +193,14 @@ where
         if zalsa.has_accumulators() {
             #[cfg(feature = "accumulator")]
             {
+                if let Some(edges) = read.contributor_edges(zalsa) {
+                    // The comparisons above validate the value lane; publish
+                    // the captured order without consulting live forwarding
+                    // memos that may describe another branch by now.
+                    memo.header
+                        .revisions
+                        .set_reads_preserving_extra(edges.into_iter().map(|edge| edge.key()));
+                }
                 if memo.header.revisions.accumulated_inputs.load() != accumulated_inputs {
                     // Cached bytes describe the previous summary. If kept
                     // again, this memo must encode its refreshed summary.

@@ -181,6 +181,33 @@ fn forwarded(db: &dyn TestDb) -> u32 {
     forwarding(db) + flattened(db)
 }
 
+// Its value changes with the order, so returning a kept result is observable
+// independently of the equal-valued diagnostic producers below it.
+#[salsa::tracked(persist, returns(copy))]
+fn variant_forwarded(db: &dyn TestDb) -> bool {
+    db.record("variant_forwarded");
+    Diagnostic(90).accumulate(db);
+    forwarding(db);
+    Order::get(db).reversed(db)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn guarded_variant<'db>(db: &'db dyn TestDb, key: Key<'db>) -> bool {
+    db.record("guarded_variant");
+    match *key.n(db) {
+        0 => unsaved_producer(db),
+        1 => untracked_forwarding(db),
+        2 => forwarding_with_outputs(db),
+        3 => cutoff_producer(db, State::get(db)),
+        4 => {
+            TransientDiagnostic(80).accumulate(db);
+            forwarding(db)
+        }
+        _ => unreachable!(),
+    };
+    Order::get(db).reversed(db)
+}
+
 #[salsa::tracked(returns(copy))]
 fn unsaved_producer(db: &dyn TestDb) -> u32 {
     db.record("unsaved_producer");
@@ -1079,6 +1106,168 @@ fn saving_stale_memos_preserves_diagnostic_invalidation() {
     let text = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
     let db = restore(&text);
     assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
+}
+
+#[test]
+fn forwarding_variants_keep_the_captured_order_and_refresh_contributions() {
+    for restart in [false, true] {
+        for before in [0, 3] {
+            let mut db = new_db(before);
+            assert!(!variant_forwarded(&db));
+            <dyn Database>::record_memo_layer(&mut db);
+            Order::get(&db).set_reversed(&mut db).to(true);
+            assert!(variant_forwarded(&db));
+            <dyn Database>::keep_variants(&db);
+            Order::get(&db).set_reversed(&mut db).to(false);
+            let _layer = <dyn Database>::end_memo_layer(&mut db);
+            assert!(!variant_forwarded(&db));
+            if restart {
+                // Serialize while the live forwarding graph has the opposite
+                // order. A variant must retain the graph captured under true.
+                db = restore(&save(&mut db));
+                db = SegmentSnapshot::save(&mut db).restore();
+            }
+            for (turn, bits) in [before, 3 - before, before, 1].into_iter().enumerate() {
+                <dyn Database>::record_memo_layer(&mut db);
+                if State::get(&db).bits(&db) != bits {
+                    State::get(&db).set_bits(&mut db).to(bits);
+                }
+                Order::get(&db).set_reversed(&mut db).to(true);
+                db.executed.lock().unwrap().clear();
+                DECODED.set(0);
+                assert!(variant_forwarded(&db));
+                assert_eq!(DECODED.get(), 0, "value reads leave codecs lazy");
+                let mut expected = vec![90];
+                for n in [1, 0] {
+                    if bits & (1 << n) != 0 {
+                        expected.extend([n, n + 10]);
+                    }
+                }
+                assert_eq!(
+                    variant_forwarded::accumulated::<Diagnostic>(&db)
+                        .iter()
+                        .map(|d| d.0)
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                let expected_opaque: Vec<_> = [1, 0]
+                    .into_iter()
+                    .filter(|n| bits & (1 << n) != 0)
+                    .collect();
+                assert_eq!(
+                    variant_forwarded::accumulated::<Opaque>(&db)
+                        .iter()
+                        .map(|v| v.0)
+                        .collect::<Vec<_>>(),
+                    expected_opaque
+                );
+                let decoded = DECODED.get();
+                if restart && turn == 0 {
+                    assert_eq!(decoded, expected_opaque.len());
+                }
+                assert_eq!(
+                    variant_forwarded::accumulated::<Opaque>(&db).len(),
+                    expected_opaque.len()
+                );
+                assert_eq!(DECODED.get(), decoded, "payloads decode only once");
+                let executed = db.executed.lock().unwrap();
+                assert!(!executed.contains(&"variant_forwarded"), "{executed:?}");
+                drop(executed);
+                // Keep the reused variant again, including its refreshed input
+                // summary, rather than accidentally reusing its old bytes.
+                <dyn Database>::keep_variants(&db);
+                Order::get(&db).set_reversed(&mut db).to(false);
+                let _layer = <dyn Database>::end_memo_layer(&mut db);
+                assert!(!variant_forwarded(&db));
+                if restart {
+                    db = restore(&save(&mut db));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn variants_do_not_bypass_unsaved_side_outputs_untracked_reads_or_cutoffs() {
+    for restart in [false, true] {
+        for (n, query) in [
+            (0, "unsaved_producer"),
+            (1, "untracked_forwarding"),
+            (2, "forwarding_with_outputs"),
+            (3, "cutoff_producer"),
+            (4, "payload without a codec"),
+        ] {
+            // An empty cutoff producer is still unsafe to bypass: a value
+            // fingerprint can hide inputs that would start accumulating later.
+            let mut db = new_db(if n == 3 { 0 } else { 3 });
+            if n == 3 {
+                assert!(<dyn Database>::register_cutoff(
+                    &db,
+                    "cutoff_producer",
+                    "producer_fingerprint",
+                ));
+            }
+            assert!(!guarded_variant(&db, Key::new(&db, n)));
+            <dyn Database>::record_memo_layer(&mut db);
+            Order::get(&db).set_reversed(&mut db).to(true);
+            assert!(guarded_variant(&db, Key::new(&db, n)));
+            <dyn Database>::keep_variants(&db);
+            Order::get(&db).set_reversed(&mut db).to(false);
+            let _layer = <dyn Database>::end_memo_layer(&mut db);
+            if restart {
+                db = restore(&save(&mut db));
+            }
+            Order::get(&db).set_reversed(&mut db).to(true);
+            db.executed.lock().unwrap().clear();
+            assert!(guarded_variant(&db, Key::new(&db, n)));
+            let actual = guarded_variant::accumulated::<Diagnostic>(&db, Key::new(&db, n));
+            assert_eq!(
+                actual.len(),
+                if n == 3 {
+                    0
+                } else if n == 0 {
+                    5
+                } else {
+                    4
+                }
+            );
+            assert!(
+                db.executed.lock().unwrap().contains(&"guarded_variant"),
+                "{query} must keep the parent replay requirement (restart={restart})"
+            );
+        }
+    }
+}
+
+#[test]
+fn forwarding_variants_still_observe_initially_empty_unsaved_producers() {
+    for restart in [false, true] {
+        let mut db = new_db(0);
+        assert!(!guarded_variant(&db, Key::new(&db, 0)));
+        <dyn Database>::record_memo_layer(&mut db);
+        Order::get(&db).set_reversed(&mut db).to(true);
+        assert!(guarded_variant(&db, Key::new(&db, 0)));
+        <dyn Database>::keep_variants(&db);
+        Order::get(&db).set_reversed(&mut db).to(false);
+        let _layer = <dyn Database>::end_memo_layer(&mut db);
+        if restart {
+            db = restore(&save(&mut db));
+        }
+        State::get(&db).set_bits(&mut db).to(3);
+        Order::get(&db).set_reversed(&mut db).to(true);
+        db.executed.lock().unwrap().clear();
+        assert!(guarded_variant(&db, Key::new(&db, 0)));
+        assert_eq!(
+            guarded_variant::accumulated::<Diagnostic>(&db, Key::new(&db, 0))
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [50, 0, 10, 1, 11],
+        );
+        let executed = db.executed.lock().unwrap();
+        assert!(executed.contains(&"guarded_variant"), "{executed:?}");
+        assert!(executed.contains(&"unsaved_producer"), "{executed:?}");
+    }
 }
 
 #[test]

@@ -594,6 +594,21 @@ impl QueryRevisions {
             OriginAndExtra::derived(keys.map(QueryEdge::input), QueryRevisionsExtra(None));
     }
 
+    /// Replace a kept variant's read graph without losing its own accumulated
+    /// values or the ownership declaration refreshed by its publication.
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    pub(crate) fn set_reads_preserving_extra(
+        &mut self,
+        keys: impl ExactSizeIterator<Item = DatabaseKeyIndex>,
+    ) {
+        let extra = self
+            .origin_and_extra
+            .extra_mut()
+            .map(|extra| std::mem::replace(extra, QueryRevisionsExtraInner::empty()));
+        self.origin_and_extra =
+            OriginAndExtra::derived(keys.map(QueryEdge::input), QueryRevisionsExtra(extra));
+    }
+
     pub(crate) fn set_ownership(
         &mut self,
         ownership: Option<Box<crate::ownership::MemoOwnership>>,
@@ -1945,7 +1960,7 @@ impl<'a> QueryEdges<'a> {
         }
     }
 
-    const fn wide(edges: &'a [QueryEdge]) -> Self {
+    pub(crate) const fn wide(edges: &'a [QueryEdge]) -> Self {
         QueryEdges {
             data: QueryEdgesData::Wide(edges),
         }
