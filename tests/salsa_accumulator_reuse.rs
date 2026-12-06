@@ -221,3 +221,191 @@ fn persisted_reuse_is_independent_of_accumulator_instrumentation() {
         }
     }
 }
+
+// There is deliberately no return-value codec on this native producer.
+#[derive(Clone, PartialEq, Eq)]
+struct NativeValue(u32);
+
+#[salsa::tracked(returns(clone))]
+fn native_producer<'db>(db: &'db dyn TestDb, key: Key<'db>) -> NativeValue {
+    db.record("native_producer");
+    let bits = *State::get(db).bits(db);
+    if bits != 0 {
+        #[cfg(feature = "accumulator")]
+        Diagnostic(key.n(db) + 20).accumulate(db);
+    }
+    #[cfg(not(feature = "accumulator"))]
+    let _ = key.n(db);
+    NativeValue(0)
+}
+
+#[salsa::tracked(returns(clone))]
+fn native_constant(db: &dyn TestDb) -> NativeValue {
+    db.record("native_constant");
+    let bits = *State::get(db).bits(db);
+    if bits != 0 {
+        #[cfg(feature = "accumulator")]
+        Diagnostic(30).accumulate(db);
+    }
+    NativeValue(0)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn native_left(db: &dyn TestDb) -> u32 {
+    db.record("native_left");
+    native_producer(db, Key::new(db, 0)).0 + native_constant(db).0
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn native_right(db: &dyn TestDb) -> u32 {
+    db.record("native_right");
+    native_producer(db, Key::new(db, 0)).0
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn native_root(db: &dyn TestDb) -> u32 {
+    db.record("native_root");
+    if *Order::get(db).reversed(db) {
+        native_right(db) + native_left(db)
+    } else {
+        native_left(db) + native_right(db)
+    }
+}
+
+fn read_native(db: &Db, expected: &[u32]) {
+    assert_eq!(native_root(db), 0);
+    #[cfg(feature = "accumulator")]
+    assert_eq!(
+        native_root::accumulated::<Diagnostic>(db)
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    #[cfg(not(feature = "accumulator"))]
+    let _ = expected;
+}
+
+// Exercise both monolithic encodings and every segmented/typed restore entry.
+fn native_roundtrip(db: &mut Db, format: usize) -> Db {
+    if format < 2 {
+        return roundtrip(db, format == 1);
+    }
+    let mut header = String::new();
+    let mut parts = Vec::new();
+    <dyn Database>::try_save_segments::<serde_json::Error>(
+        db,
+        |value| {
+            header = serde_json::to_string(value)?;
+            Ok(())
+        },
+        |segment, value| {
+            parts.push((segment, serde_json::to_string(value)?));
+            Ok(())
+        },
+    )
+    .unwrap();
+    let mut restored = Db::default();
+    TestDb::zalsa_register_downcaster(&restored);
+    <dyn Database>::init_view_casters(&restored);
+    if format == 2 {
+        let mut txn =
+            <dyn Database>::begin_restore(&mut restored, serde_json::from_str(&header).unwrap())
+                .unwrap();
+        for (segment, text) in parts {
+            txn.restore_segment(
+                segment.index,
+                &mut serde_json::Deserializer::from_str(&text),
+            )
+            .unwrap();
+        }
+        txn.commit().unwrap();
+    } else if format == 3 {
+        let header = serde_json::from_str(&header).unwrap();
+        for (segment, text) in parts {
+            <dyn Database>::restore_segment(
+                &mut restored,
+                &header,
+                segment.index,
+                &mut serde_json::Deserializer::from_str(&text),
+            )
+            .unwrap();
+        }
+        <dyn Database>::finish_segments(&mut restored, header);
+    } else {
+        let header: serde_json::Value = serde_json::from_str(&header).unwrap();
+        let parts = parts
+            .into_iter()
+            .map(|(segment, text)| format!("\"{}\":{text}", segment.index))
+            .collect::<Vec<_>>()
+            .join(",");
+        let text = format!(
+            r#"{{"format":{},"runtime":{},"ingredients":{{{parts}}}}}"#,
+            header["format"], header["runtime"]
+        );
+        if format == 4 {
+            <dyn Database>::deserialize(
+                &mut restored,
+                &mut serde_json::Deserializer::from_str(&text),
+            )
+            .unwrap();
+        } else {
+            <dyn Database>::try_deserialize(
+                &mut restored,
+                &mut serde_json::Deserializer::from_str(&text),
+            )
+            .unwrap();
+        }
+    }
+    restored
+}
+
+#[test]
+fn native_payloads_reuse_without_persisting_return_values() {
+    for format in 0..6 {
+        for durability in [salsa::Durability::LOW, salsa::Durability::HIGH] {
+            let mut db = Db::default();
+            let _ = State::builder(1).durability(durability).new(&db);
+            Order::new(&db, false);
+            read_native(&db, &[20, 30]);
+            assert_executed(
+                &db,
+                &[
+                    "native_root",
+                    "native_left",
+                    "native_right",
+                    "native_producer",
+                    "native_constant",
+                ],
+            );
+            for _ in 0..2 {
+                db = native_roundtrip(&mut db, format);
+                read_native(&db, &[20, 30]);
+                assert_executed(&db, &[]);
+            }
+            // The two saved parents share one native producer. Keep its own
+            // contributions in its original slot, so the DAG emits it once.
+            for bits in [0, 1, 0, 1] {
+                State::get(&db).set_bits(&mut db).to(bits);
+                db.executed.lock().unwrap().clear();
+                read_native(&db, if bits == 0 { &[] } else { &[20, 30] });
+                assert_executed(
+                    &db,
+                    &[
+                        "native_left",
+                        "native_right",
+                        "native_producer",
+                        "native_constant",
+                    ],
+                );
+                db = native_roundtrip(&mut db, format);
+                read_native(&db, if bits == 0 { &[] } else { &[20, 30] });
+                assert_executed(&db, &[]);
+            }
+            Order::get(&db).set_reversed(&mut db).to(true);
+            db.executed.lock().unwrap().clear();
+            read_native(&db, &[20, 30]);
+            assert_executed(&db, &["native_root"]);
+        }
+    }
+}

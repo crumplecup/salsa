@@ -190,6 +190,9 @@ impl Macro {
         }
 
         let persist = self.args.persist();
+        // Unit argument identities need no user codec, even when the result is
+        // intentionally kept out of persistence.
+        let persist_arguments = persist || matches!(function_type, FunctionType::Constant);
 
         let assert_output_is_salsa_value_or_static = if requires_salsa_value {
             crate::salsa_value::assert_salsa_value_or_static(&db_lt, &zalsa, &output_ty)
@@ -237,6 +240,7 @@ impl Macro {
                 capacity_setter: #setter,
                 return_mode: #return_mode,
                 persist: #persist,
+                persist_arguments: #persist_arguments,
                 assert_interned_inputs_are_salsa_values: { #assert_interned_inputs_are_salsa_values },
                 assert_output_is_salsa_value_or_static: { #assert_output_is_salsa_value_or_static },
                 #self_ty

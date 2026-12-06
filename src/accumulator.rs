@@ -48,6 +48,14 @@ pub use error::AccumulatorReadError;
 /// `accumulator_payload_replays` and `accumulator_graph_replays`.
 /// A forwarding query's tracked or specified outputs alone do not require
 /// snapshot replay when its contributions all come from persisted descendants.
+/// Native producers with persisted input or interned argument identities can
+/// save their contribution headers independently of their return values. This
+/// includes argument-free queries and cutoff producers, even when initially
+/// empty. Their return types need no codec. Ordered contributor links occupy a
+/// separate lane from scalar validation, retaining producer identity and DAG
+/// deduplication without invalidating otherwise reusable callers.
+/// Reading contributions also reuses valid headers after return-value eviction;
+/// a scalar read still reconstructs the evicted value when needed.
 /// Restored value dependency sets never define contributor order. If any
 /// required ordered link is missing, the query reexecutes before exposing its
 /// accumulated values; saving that memo unread preserves the replay requirement.

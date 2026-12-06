@@ -545,6 +545,14 @@ impl QueryRevisions {
         inputs: crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
         #[cfg(feature = "persistence")]
+        let inputs = self.contributors().map_or(inputs, |edges| {
+            if edges.is_empty() {
+                crate::accumulator::accumulated_map::InputAccumulatedValues::Empty
+            } else {
+                crate::accumulator::accumulated_map::InputAccumulatedValues::Any
+            }
+        });
+        #[cfg(feature = "persistence")]
         if self.accumulated_inputs.load() != inputs {
             self.flags.fetch_or(4, Ordering::Release);
             zalsa
@@ -561,6 +569,21 @@ impl QueryRevisions {
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     pub(crate) fn accumulator_summary_changed(&self) -> bool {
         self.flags.load(Ordering::Acquire) & 4 != 0
+    }
+
+    /// Snapshot contributor links are independent of scalar validation edges.
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    pub(crate) fn contributors(&self) -> Option<&[QueryEdge]> {
+        self.extra()?.contributors.as_deref()
+    }
+
+    #[cfg(feature = "accumulator")]
+    pub(crate) fn accumulator_origin(&self) -> QueryOriginRef<'_> {
+        #[cfg(feature = "persistence")]
+        if let Some(edges) = self.contributors() {
+            return QueryOriginRef::Derived(QueryEdges::wide(edges));
+        }
+        self.origin()
     }
 
     pub(crate) fn verified_final(&self, order: Ordering) -> bool {
@@ -727,6 +750,8 @@ impl QueryRevisionsExtra {
                 ownership: None,
                 #[cfg(feature = "accumulator")]
                 accumulated: std::mem::take(accumulated),
+                #[cfg(all(feature = "persistence", feature = "accumulator"))]
+                contributors: None,
                 cycle_heads: std::mem::take(cycle_heads),
                 tracked_struct_ids,
                 iteration: iteration.into(),
@@ -789,6 +814,10 @@ struct QueryRevisionsExtraInner {
         serde(default, skip_serializing_if = "AccumulatedMap::is_empty")
     )]
     accumulated: AccumulatedMap,
+    // Serialized at the end of QueryRevisions, leaving the legacy extra format intact.
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    #[serde(skip)]
+    contributors: Option<std::sync::Arc<[QueryEdge]>>,
 }
 
 impl QueryRevisionsExtraInner {
@@ -797,6 +826,8 @@ impl QueryRevisionsExtraInner {
             ownership: None,
             #[cfg(feature = "accumulator")]
             accumulated: AccumulatedMap::default(),
+            #[cfg(all(feature = "persistence", feature = "accumulator"))]
+            contributors: None,
             tracked_struct_ids: ThinVec::default(),
             cycle_heads: empty_cycle_heads().clone(),
             iteration: IterationStamp::default().into(),
@@ -814,12 +845,16 @@ impl QueryRevisionsExtraInner {
             cycle_heads,
             iteration: _,
             cycle_converged: _,
+            #[cfg(all(feature = "persistence", feature = "accumulator"))]
+            contributors,
         } = self;
 
         #[cfg(feature = "accumulator")]
         let b = accumulated.allocation_size();
         #[cfg(not(feature = "accumulator"))]
         let b = 0;
+        #[cfg(all(feature = "persistence", feature = "accumulator"))]
+        let b = b + contributors.as_deref().map_or(0, std::mem::size_of_val);
         b + cycle_heads.allocation_size()
             + std::mem::size_of_val(tracked_struct_ids.as_slice())
             + ownership
@@ -872,8 +907,13 @@ const _: [(); std::mem::size_of::<QueryRevisions>()] = [(); std::mem::size_of::<
 
 #[cfg(not(feature = "shuttle"))]
 #[cfg(target_pointer_width = "64")]
-const _: [(); std::mem::size_of::<QueryRevisionsExtraInner>()] =
-    [(); std::mem::size_of::<[usize; if cfg!(feature = "accumulator") { 8 } else { 4 }]>()];
+const _: [(); std::mem::size_of::<QueryRevisionsExtraInner>()] = [(); std::mem::size_of::<
+    [usize; if cfg!(feature = "accumulator") {
+        if cfg!(feature = "persistence") { 10 } else { 8 }
+    } else {
+        4
+    }],
+>()];
 
 impl QueryRevisions {
     /// Revisions for a computation that has read no inputs or created any outputs.
@@ -2397,8 +2437,10 @@ pub(crate) mod persistence {
         verified_final: AtomicBool,
         extra: Option<MappedQueryRevisionsExtra<'a>>,
         #[cfg(feature = "accumulator")]
-        #[serde(skip_serializing_if = "is_false")]
         accumulated_inputs: bool,
+        #[cfg(feature = "accumulator")]
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub(crate) contributors: Option<std::sync::Arc<[QueryEdge]>>,
     }
 
     // Keep the field order and optional-field behavior of QueryRevisionsExtraInner.
@@ -2414,11 +2456,6 @@ pub(crate) mod persistence {
             skip_serializing_if = "crate::accumulator::accumulated_map::persistence::SerializeAccumulatedMap::is_empty"
         )]
         accumulated: crate::accumulator::accumulated_map::persistence::SerializeAccumulatedMap<'a>,
-    }
-
-    #[cfg(feature = "accumulator")]
-    fn is_false(value: &bool) -> bool {
-        !value
     }
 
     impl QueryRevisions {
@@ -2441,6 +2478,8 @@ pub(crate) mod persistence {
                 durability,
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: accumulated_inputs.load().is_any(),
+                #[cfg(feature = "accumulator")]
+                contributors: None,
                 extra: origin_and_extra
                     .extra()
                     .map(|extra| MappedQueryRevisionsExtra {
@@ -2473,10 +2512,38 @@ pub(crate) mod persistence {
                 #[cfg(feature = "accumulator")]
                 #[serde(default)]
                 accumulated_inputs: bool,
+                #[cfg(feature = "accumulator")]
+                #[serde(default)]
+                contributors: Option<std::sync::Arc<[QueryEdge]>>,
             }
 
             let revisions = DeserializeQueryRevisions::deserialize(deserializer)?;
+            #[cfg(feature = "accumulator")]
+            let mut revisions = revisions;
 
+            #[cfg(feature = "accumulator")]
+            if let Some(contributors) = revisions.contributors {
+                if let Some(index) = contributors.iter().position(|edge| {
+                    edge.is_summary() || edge.kind() != super::QueryEdgeKind::Input
+                }) {
+                    return Err(crate::restore::dependency_error(
+                        crate::DependencyRestoreError::InvalidContributorEdge { index },
+                    ));
+                }
+                revisions
+                    .extra
+                    .0
+                    .get_or_insert_with(super::QueryRevisionsExtraInner::empty)
+                    .contributors = Some(contributors);
+            }
+
+            #[cfg(feature = "accumulator")]
+            let has_contributors = revisions
+                .extra
+                .0
+                .as_ref()
+                .and_then(|extra| extra.contributors.as_ref())
+                .is_some_and(|edges| !edges.is_empty());
             Ok(QueryRevisions {
                 changed_at: revisions.changed_at,
                 durability: revisions.durability,
@@ -2489,7 +2556,7 @@ pub(crate) mod persistence {
                 ),
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: super::AtomicInputAccumulatedValues::new(
-                    if revisions.accumulated_inputs {
+                    if revisions.accumulated_inputs || has_contributors {
                         crate::accumulator::accumulated_map::InputAccumulatedValues::Any
                     } else {
                         crate::accumulator::accumulated_map::InputAccumulatedValues::Empty

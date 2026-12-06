@@ -34,6 +34,8 @@ pub enum DependencyRestoreError {
     TooManySets,
     /// A serialized edge attempted to bypass local set-reference validation.
     EncodedSetEdge,
+    /// Contributor links must be concrete input edges, not outputs or summaries.
+    InvalidContributorEdge { index: usize },
 }
 
 impl fmt::Display for DependencyRestoreError {
@@ -66,6 +68,9 @@ impl fmt::Display for DependencyRestoreError {
             Self::TooManySets => f.write_str("too many restored dependency sets"),
             Self::EncodedSetEdge => {
                 f.write_str("dependency set references must use the ingredient's local set table")
+            }
+            Self::InvalidContributorEdge { index } => {
+                write!(f, "contributor edge {index} must be a concrete input")
             }
         }
     }

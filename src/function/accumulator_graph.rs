@@ -4,15 +4,16 @@
 //! walk. Its value dependencies still have to be saved: they determine whether it
 //! might execute differently (including accumulating values) in a later revision.
 //! In-memory variants can retain native producers with side outputs; snapshots
-//! only retain links to persisted producers.
+//! can also retain a native producer's contribution header when its argument
+//! identity and accumulated payloads are persistent.
 
 use crate::DatabaseKeyIndex;
 use crate::database::RawDatabase;
 use crate::function::memo::MemoHeader;
 use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
-use crate::sync::Arc;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::{QueryEdge, QueryEdgeKind, QueryOriginRef};
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(crate) struct AccumulatorGraph {
@@ -54,6 +55,29 @@ pub(crate) struct CapturedContributors {
 }
 
 impl AccumulatorGraph {
+    /// A native producer's identity must survive independently of its return
+    /// value. Its side outputs can then be saved in the original memo slot.
+    pub(crate) fn can_save_producer(
+        zalsa: &Zalsa,
+        key: DatabaseKeyIndex,
+        header: &MemoHeader,
+    ) -> bool {
+        let key_ingredient = zalsa.lookup_ingredient(zalsa.ingredient_index(key.key_index()));
+        key_ingredient.is_persistable()
+            && !key_ingredient.is_tracked_struct()
+            && !header.was_cycle_participant()
+            && !header
+                .revisions
+                .out_of_date(std::sync::atomic::Ordering::Acquire)
+            && matches!(header.origin(), QueryOriginRef::Derived(_))
+            && header.tracked_output_ids().next().is_none()
+            && header.origin().outputs().next().is_none()
+            && header
+                .revisions
+                .accumulated()
+                .is_none_or(|map| map.is_persistable())
+    }
+
     /// Validate a native query key without requiring an argument codec.
     pub(crate) fn validate_key(zalsa: &Zalsa, db: RawDatabase<'_>, key: DatabaseKeyIndex) -> bool {
         let ingredient = zalsa.lookup_ingredient(zalsa.ingredient_index(key.key_index()));
@@ -72,15 +96,18 @@ impl AccumulatorGraph {
     ///
     /// The caller must prevent database writes, including query execution,
     /// throughout the traversal and subsequent use of this save's cached graph.
-    pub(crate) unsafe fn preserves(&mut self, zalsa: &Zalsa, origin: QueryOriginRef<'_>) -> bool {
-        self.inputs(zalsa, origin, &mut |key| {
+    pub(crate) unsafe fn snapshot_inputs(
+        &mut self,
+        zalsa: &Zalsa,
+        header: &MemoHeader,
+    ) -> Option<Arc<[QueryEdge]>> {
+        self.inputs(zalsa, header.revisions.accumulator_origin(), &mut |key| {
             let function = zalsa
                 .lookup_ingredient(key.ingredient_index())
                 .as_function()?;
             // SAFETY: The caller prevents database writes throughout this save.
             Some(unsafe { function.memo_unchecked(zalsa, key.key_index()) }?.header())
         })
-        .is_some()
     }
 
     /// Capture a variant's contributor links while its dependencies are current.
@@ -111,7 +138,7 @@ impl AccumulatorGraph {
                 .is_some_and(|map| !map.is_persistable()),
             ..Self::default()
         };
-        let edges = graph.inputs(zalsa, origin, &mut |key| {
+        let edges = graph.inputs(zalsa, header.revisions.accumulator_origin(), &mut |key| {
             if !Self::validate_key(zalsa, db, key) {
                 return None;
             }
@@ -246,7 +273,7 @@ impl AccumulatorGraph {
 
     /// # Safety
     ///
-    /// As for [`Self::preserves`]. Idle interned keys need not have been
+    /// As for [`Self::snapshot_inputs`]. Idle interned keys need not have been
     /// validated in this revision, so reading their memos requires exclusive
     /// save access rather than an ordinary checked memo lookup.
     pub(crate) unsafe fn transparent_inputs(
@@ -254,13 +281,23 @@ impl AccumulatorGraph {
         zalsa: &Zalsa,
         key: DatabaseKeyIndex,
     ) -> Option<Arc<[QueryEdge]>> {
-        self.transparent_inputs_with(zalsa, key, &mut |key| {
+        let inputs = self.transparent_inputs_with(zalsa, key, &mut |key| {
             let function = zalsa
                 .lookup_ingredient(key.ingredient_index())
                 .as_function()?;
             // SAFETY: The caller prevents writes that could reuse slots or memos.
             Some(unsafe { function.memo_unchecked(zalsa, key.key_index()) }?.header())
-        })
+        })?;
+        // Native headers have no return value. They belong only to the side
+        // output lane, never the scalar validation edges.
+        inputs
+            .iter()
+            .all(|edge| {
+                zalsa
+                    .lookup_ingredient(edge.key().ingredient_index())
+                    .is_persistable()
+            })
+            .then_some(inputs)
     }
 
     fn transparent_inputs_with<'db>(
@@ -277,11 +314,9 @@ impl AccumulatorGraph {
         // A saved cutoff fingerprint can hide changes that start or stop
         // accumulation. Live variants compare the exact native value reads and
         // can retain the producer, even when it currently has no own payloads.
-        // Snapshots cannot retain that identity and still require replay.
+        // Snapshots retain it only when the argument identity and payloads
+        // survive independently of the return value.
         let has_cutoff = zalsa.cutoff_of(key.ingredient_index()).is_some();
-        if has_cutoff && !self.retain_native {
-            return None;
-        }
         let header = lookup(key)?;
         let has_outputs = header.tracked_output_ids().next().is_some()
             || header.origin().outputs().next().is_some();
@@ -294,10 +329,13 @@ impl AccumulatorGraph {
             return None;
         }
         let has_own_values = header.revisions.accumulated().is_some();
-        if has_own_values && !self.retain_native {
+        if (has_own_values || has_cutoff)
+            && !self.retain_native
+            && !Self::can_save_producer(zalsa, key, header)
+        {
             return None;
         }
-        let inputs = self.inputs(zalsa, header.origin(), lookup)?;
+        let inputs = self.inputs(zalsa, header.revisions.accumulator_origin(), lookup)?;
         let inputs = if has_own_values || has_cutoff || (has_outputs && self.retain_native) {
             // Preserve this producer's identity, payloads and native subtree.
             // In particular, do not merge its payloads into a caller: the same

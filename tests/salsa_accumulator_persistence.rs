@@ -1331,7 +1331,7 @@ fn forwarding_value_dependencies_still_invalidate_execution_order() {
 }
 
 #[test]
-fn unsaved_side_outputs_replay_and_initially_empty_producers_can_start_accumulating() {
+fn native_side_outputs_restore_without_replay_and_can_start_accumulating() {
     for bits in [0, 3] {
         let mut db = new_db(bits);
         unsaved_parent(&db);
@@ -1360,10 +1360,7 @@ fn unsaved_side_outputs_replay_and_initially_empty_producers_can_start_accumulat
             );
             assert!(db.executed.lock().unwrap().contains(&"unsaved_producer"));
         } else {
-            assert_eq!(
-                *db.executed.lock().unwrap(),
-                ["unsaved_parent", "unsaved_producer", "transient"]
-            );
+            assert!(db.executed.lock().unwrap().is_empty());
         }
     }
 }
@@ -1404,7 +1401,7 @@ fn value_fingerprint_cutoffs_cannot_hide_new_contributions_in_forwarding_queries
     let mut db = restore(&save(&mut db));
     State::get(&db).set_bits(&mut db).to(3);
     // Its value fingerprint stays zero while the unsaved query starts producing
-    // diagnostics. This boundary still needs replay to retain those outputs.
+    // diagnostics. Its separate contribution record must still refresh.
     assert_eq!(
         cutoff_parent::accumulated::<Diagnostic>(&db)
             .iter()
@@ -1536,8 +1533,8 @@ fn restored_durability_summaries_cannot_hide_new_native_contributions_in_variant
             [90, 88]
         );
         assert!(db.executed.lock().unwrap().contains(&"scalar_variant"));
-        // The populated native producer still has no codec: resaving requires
-        // execution after restart, rather than publishing a partial payload.
+        // The populated native producer has a persistent argument identity;
+        // preserve its diagnostics independently of its unsaved return value.
         db = SegmentSnapshot::save(&mut db).restore_via(format);
         assert_eq!(
             scalar_variant::accumulated::<Diagnostic>(&db)
@@ -1546,7 +1543,7 @@ fn restored_durability_summaries_cannot_hide_new_native_contributions_in_variant
                 .collect::<Vec<_>>(),
             [90, 88]
         );
-        assert_eq!(*db.executed.lock().unwrap(), ["scalar_variant"]);
+        assert!(db.executed.lock().unwrap().is_empty());
     }
 }
 

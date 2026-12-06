@@ -183,6 +183,32 @@ fn malformed_ranges_fail_during_restore_and_keep_typed_details() {
     }
 }
 
+#[cfg(feature = "accumulator")]
+#[test]
+fn contributor_headers_reject_output_and_summary_edges_with_typed_details() {
+    for ingredient in [0x8000_0000_u32, 0x7fff_ffff] {
+        let mut snapshot = Snapshot::new();
+        let memo = &mut snapshot
+            .query()
+            .0
+            .iter_mut()
+            .find(|(key, _)| key.contains(':'))
+            .unwrap()
+            .1;
+        memo["revisions"]["contributors"] = json!([[1, ingredient]]);
+        let line = line!() + 1;
+        let error = snapshot.restore(&mut Db::default()).unwrap_err();
+        let expected = Invalid::InvalidContributorEdge { index: 0 };
+        assert_eq!(error.kind(), RestoreErrorKind::Dependency(expected));
+        assert_eq!(
+            error.source().unwrap().downcast_ref::<Invalid>(),
+            Some(&expected)
+        );
+        assert_eq!(error.location().file(), file!());
+        assert_eq!(error.location().line(), line);
+    }
+}
+
 #[test]
 fn overlapping_and_unordered_runs_are_rejected() {
     for runs in [json!([[0, 1], [0, 1]]), json!([[1, 0], [0, 1]])] {

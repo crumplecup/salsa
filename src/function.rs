@@ -1631,7 +1631,9 @@ where
             else {
                 continue;
             };
-            if !graph.restored_order_is_complete(zalsa, memo.header().origin()) {
+            if memo.header().revisions.contributors().is_none()
+                && !graph.restored_order_is_complete(zalsa, memo.header().origin())
+            {
                 memo.header()
                     .revisions
                     .set_out_of_date(true, std::sync::atomic::Ordering::Release);
@@ -2031,6 +2033,16 @@ where
 
     fn should_serialize(&self, zalsa: &Zalsa) -> bool {
         if !C::PERSIST {
+            #[cfg(all(feature = "persistence", feature = "accumulator"))]
+            if zalsa.has_accumulators() {
+                return <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa).any(|entry| {
+                    let memo_index = self.memo_ingredient_indices.get(entry.ingredient_index());
+                    self.get_memo_from_table_for(zalsa, entry.key_index(), memo_index)
+                        .is_some_and(|memo| {
+                            self.should_serialize_contributions(zalsa, entry.key_index(), memo)
+                        })
+                });
+            }
             return false;
         }
         if self.has_variants.load(std::sync::atomic::Ordering::Acquire)
@@ -2101,6 +2113,18 @@ where
         target.eviction = C::Eviction::new(self.eviction_capacity);
         target.eviction_capacity = self.eviction_capacity;
         target.view_caster = self.view_caster.clone();
+    }
+}
+
+#[cfg(all(feature = "persistence", feature = "accumulator"))]
+impl<C: Configuration> IngredientImpl<C> {
+    fn should_serialize_contributions(&self, zalsa: &Zalsa, id: Id, memo: &Memo<C>) -> bool {
+        (memo.header.revisions.accumulated().is_some() || zalsa.cutoff_of(self.index).is_some())
+            && accumulator_graph::AccumulatorGraph::can_save_producer(
+                zalsa,
+                self.database_key_index(id),
+                &memo.header,
+            )
     }
 }
 
@@ -2280,7 +2304,24 @@ mod persistence {
                     .get(entry.ingredient_index());
                 ingredient
                     .get_memo_from_table_for(zalsa, entry.key_index(), memo_ingredient_index)
-                    .filter(|memo| memo.should_serialize())
+                    .filter(|memo| {
+                        if C::PERSIST {
+                            memo.should_serialize()
+                        } else {
+                            #[cfg(feature = "accumulator")]
+                            {
+                                ingredient.should_serialize_contributions(
+                                    zalsa,
+                                    entry.key_index(),
+                                    memo,
+                                )
+                            }
+                            #[cfg(not(feature = "accumulator"))]
+                            {
+                                false
+                            }
+                        }
+                    })
             };
             // Flatten the dependencies of a query down to the base inputs.
             let flat_of = |memo: &Memo<C>, flattener: &mut EdgeFlattener| match memo.header.origin()
@@ -2517,10 +2558,27 @@ mod persistence {
                 };
                 // SAFETY: Serialization has exclusive storage access throughout this save.
                 let replay = unsafe { memo.accumulator_replay_for_save(zalsa, &mut flattener) };
-                map.serialize_entry(
-                    key,
-                    &memo.with_origin(origin, zalsa.current_revision(), replay.is_some(), *errors),
-                )
+                let mapped =
+                    memo.with_origin(origin, zalsa.current_revision(), replay.is_some(), *errors);
+                #[cfg(feature = "accumulator")]
+                let mapped = {
+                    // SAFETY: Serialization has exclusive storage access throughout this save.
+                    let contributors = unsafe {
+                        flattener
+                            .accumulator_graph
+                            .snapshot_inputs(zalsa, &memo.header)
+                    }
+                    .filter(|edges| {
+                        !C::PERSIST
+                            || edges.iter().any(|edge| {
+                                !zalsa
+                                    .lookup_ingredient(edge.key().ingredient_index())
+                                    .is_persistable()
+                            })
+                    });
+                    mapped.with_contributors(contributors)
+                };
+                map.serialize_entry(key, &mapped)
             };
             if let Some(plan) = plan.as_ref().filter(|_| keeping.is_some()) {
                 let first: FxHashMap<&str, (usize, &crate::chunks::PlannedChunk)> = plan

@@ -69,6 +69,7 @@ macro_rules! setup_tracked_fn {
 
         // If true, the input and output values implement `serde::{Serialize, Deserialize}`.
         persist: $persist:tt,
+        persist_arguments: $persist_arguments:tt,
 
         assert_interned_inputs_are_salsa_values: {$($assert_interned_inputs_are_salsa_values:tt)*},
 
@@ -216,7 +217,7 @@ macro_rules! setup_tracked_fn {
                             line: line!(),
                         };
                         const DEBUG_NAME: &'static str = concat!($(stringify!($self_ty), "::",)? stringify!($fn_name), "::interned_arguments");
-                        const PERSIST: bool = $persist;
+                        const PERSIST: bool = $persist_arguments;
 
                         type Fields<$db_lt> = ($($interned_input_ty),*);
 
@@ -227,7 +228,7 @@ macro_rules! setup_tracked_fn {
                             serializer: S,
                         ) -> ::std::result::Result<S::Ok, S::Error> {
                             $zalsa::macro_if! {
-                                if $persist {
+                                if $persist_arguments {
                                     $zalsa::serde::Serialize::serialize(fields, serializer)
                                 } else {
                                     panic!("attempted to serialize value not marked with `persist` attribute")
@@ -239,7 +240,7 @@ macro_rules! setup_tracked_fn {
                             deserializer: D,
                         ) -> ::std::result::Result<Self::Fields<'static>, D::Error> {
                             $zalsa::macro_if! {
-                                if $persist {
+                                if $persist_arguments {
                                     $zalsa::serde::Deserialize::deserialize(deserializer)
                                 } else {
                                     panic!("attempted to deserialize value not marked with `persist` attribute")

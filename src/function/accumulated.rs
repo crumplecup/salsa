@@ -104,7 +104,7 @@ where
             // from the stack.
             let Some(origin) = function
                 .memo(zalsa, k.key_index())
-                .map(|memo| memo.header().origin())
+                .map(|memo| memo.header().revisions.accumulator_origin())
             else {
                 continue;
             };

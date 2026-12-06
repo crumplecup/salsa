@@ -799,7 +799,7 @@ pub(crate) mod persistence {
                 && unsafe {
                     _flattener
                         .accumulator_graph
-                        .preserves(zalsa, self.header.origin())
+                        .snapshot_inputs(zalsa, &self.header).is_some()
                 }
             {
                 return None;
@@ -826,13 +826,15 @@ pub(crate) mod persistence {
                 {
                     return Some(AccumulatorReplay::Payloads);
                 }
-                if self.header.origin().edges().iter().any(|edge| {
-                    edge.is_set()
-                        || (!edge.is_watermark()
-                            && !zalsa
-                                .lookup_ingredient(edge.key().ingredient_index())
-                                .is_persistable())
-                }) {
+                if self.header.revisions.contributors().is_none()
+                    && self.header.origin().edges().iter().any(|edge| {
+                        edge.is_set()
+                            || (!edge.is_watermark()
+                                && !zalsa
+                                    .lookup_ingredient(edge.key().ingredient_index())
+                                    .is_persistable())
+                    })
+                {
                     return Some(AccumulatorReplay::ContributorGraph);
                 }
             }
@@ -868,6 +870,17 @@ pub(crate) mod persistence {
                 revisions: revisions.with_origin(serialized_origin, errors),
                 errors,
             }
+        }
+    }
+
+    impl<C: Configuration> MappedMemo<'_, C> {
+        #[cfg(feature = "accumulator")]
+        pub(crate) fn with_contributors(
+            mut self,
+            contributors: Option<std::sync::Arc<[crate::zalsa_local::QueryEdge]>>,
+        ) -> Self {
+            self.revisions.contributors = contributors;
+            self
         }
     }
 
@@ -918,6 +931,7 @@ pub(crate) mod persistence {
             // asks for the value.
             let owned;
             let bytes: &[u8] = match (encoded.as_deref(), memo.value.as_ref()) {
+                _ if !C::PERSIST => &[],
                 (Some(encoded), _) => encoded,
                 (None, Some(value)) => {
                     let mut buffer = Vec::new();
@@ -1023,6 +1037,9 @@ pub(crate) mod persistence {
                 .header
                 .revisions
                 .set_out_of_date(out_of_date, std::sync::atomic::Ordering::Release);
+            if !C::PERSIST {
+                return Ok(restored);
+            }
             restored.spilled = Some(Box::new(super::Spilled {
                 from_state: false,
                 saved_as_current: false,
