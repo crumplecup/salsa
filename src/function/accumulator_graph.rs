@@ -19,6 +19,9 @@ pub(crate) struct AccumulatorGraph {
     // Shared with the save's flattener so shared forwarding queries are walked
     // once, rather than once for every persisted caller.
     links: FxHashMap<DatabaseKeyIndex, Option<Arc<[QueryEdge]>>>,
+    // A shared value set may contain thousands of scalar edges and serve many
+    // memos. Classify its function links once per save, restore or capture.
+    ordered_sets: FxHashMap<u32, Box<[QueryEdge]>>,
     retain_native: bool,
     has_native: bool,
 }
@@ -189,26 +192,56 @@ impl AccumulatorGraph {
             }
         }
 
+        self.inputs_cover_sets(zalsa, origin, &inputs)?;
+        Some(inputs.into_iter().collect())
+    }
+
+    /// Check restored sets before publishing a memo as current. Value sets can
+    /// validate scalar results, but cannot reconstruct the contributor order.
+    pub(crate) fn restored_order_is_complete(
+        &mut self,
+        zalsa: &Zalsa,
+        origin: QueryOriginRef<'_>,
+    ) -> bool {
+        if !origin.edges().iter().any(QueryEdge::is_set) {
+            return true;
+        }
+        let inputs = origin.inputs().map(QueryEdge::input).collect();
+        self.inputs_cover_sets(zalsa, origin, &inputs).is_some()
+    }
+
+    fn inputs_cover_sets(
+        &mut self,
+        zalsa: &Zalsa,
+        origin: QueryOriginRef<'_>,
+        inputs: &FxIndexSet<QueryEdge>,
+    ) -> Option<()> {
         // Older flattened origins may hide function links inside unordered sets.
         // A set alone cannot recover execution order. New saves also retain the
         // ordered links explicitly; require those before allowing reuse.
         for edge in origin.edges() {
             if let Some(set) = edge.restored_set() {
-                for member in crate::flatten::shared_set(set).edges() {
-                    if member.kind() == QueryEdgeKind::Input
-                        && !member.is_summary()
-                        && zalsa
-                            .lookup_ingredient(member.key().ingredient_index())
-                            .as_function()
-                            .is_some()
-                        && !inputs.contains(&member)
-                    {
+                let members = self.ordered_sets.entry(set.number()).or_insert_with(|| {
+                    crate::flatten::shared_set(set)
+                        .edges()
+                        .filter(|member| {
+                            member.kind() == QueryEdgeKind::Input
+                                && !member.is_summary()
+                                && zalsa
+                                    .lookup_ingredient(member.key().ingredient_index())
+                                    .as_function()
+                                    .is_some()
+                        })
+                        .collect()
+                });
+                for member in members.iter() {
+                    if !inputs.contains(member) {
                         return None;
                     }
                 }
             }
         }
-        Some(inputs.into_iter().collect())
+        Some(())
     }
 
     /// # Safety

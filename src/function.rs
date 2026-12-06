@@ -1616,6 +1616,36 @@ where
         self.touched.clear();
     }
 
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    unsafe fn finish_restoring_accumulators(&self, zalsa: &Zalsa) {
+        if !zalsa.has_accumulators() || self.restored_sets.is_none_or(|sets| sets.count() == 0) {
+            return;
+        }
+        let mut replays = 0_u64;
+        let mut graph = accumulator_graph::AccumulatorGraph::default();
+        for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
+            // SAFETY: Restoration excludes readers and execution; idle keys need
+            // not have been validated in this revision to inspect their memos.
+            let Some(memo) =
+                (unsafe { FunctionIngredient::memo_unchecked(self, zalsa, entry.key_index()) })
+            else {
+                continue;
+            };
+            if !graph.restored_order_is_complete(zalsa, memo.header().origin()) {
+                memo.header()
+                    .revisions
+                    .set_out_of_date(true, std::sync::atomic::Ordering::Release);
+                replays += 1;
+            }
+        }
+        if replays != 0 {
+            self.touched.touch();
+            ::tracing::debug!(target: "salsa::persistence", ingredient = C::DEBUG_NAME,
+                accumulator_graph_replays = replays,
+                "restored memos require replay to recover contributor order");
+        }
+    }
+
     fn reset_for_new_revision(&mut self, table: &mut Table) {
         let (mut nominated, mut dropped, mut no_value, mut refused) = (0_u64, 0_u64, 0_u64, 0_u64);
         self.eviction.for_each_evicted(|evict| {

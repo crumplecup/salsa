@@ -46,6 +46,11 @@ pub use error::AccumulatorReadError;
 /// order and deduplication. Other persisted memos can reuse their values. Save reports on the
 /// `salsa::persistence` tracing target count these cases as
 /// `accumulator_payload_replays` and `accumulator_graph_replays`.
+/// Restored value dependency sets never define contributor order. If any
+/// required ordered link is missing, the query reexecutes before exposing its
+/// accumulated values; saving that memo unread preserves the replay requirement.
+/// High-durability summaries still invalidate producers when their inputs change,
+/// but cannot replace exact dependency fingerprints for retained variant reuse.
 ///
 /// In-memory retained variants can also reuse native producers with their own
 /// contributions, without codecs on those producers' keys or return values.

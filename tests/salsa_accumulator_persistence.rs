@@ -1111,10 +1111,18 @@ fn unordered_restored_sets_cannot_stand_in_for_ordered_contributor_links() {
         .unwrap();
     assert!(!origin[0].as_array().unwrap().is_empty());
     assert!(!origin[1].as_array().unwrap().is_empty());
-    // Older flattened origins kept just the value sets. Saving one unread must
-    // demand replay, rather than inventing contributor order from set members.
+    // Older flattened origins kept just the value sets. Restoring or saving one
+    // unread must demand replay rather than invent order from set members.
     origin[1] = serde_json::json!([]);
     *text = serde_json::to_string(&entries).unwrap();
+    let direct = saved.restore();
+    assert_eq!(
+        flattened::accumulated::<Diagnostic>(&direct)
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        [0, 10, 1, 11]
+    );
     let mut db = saved.restore();
     let text = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
     assert!(db.executed.lock().unwrap().is_empty());
@@ -1127,6 +1135,92 @@ fn unordered_restored_sets_cannot_stand_in_for_ordered_contributor_links() {
         [0, 10, 1, 11]
     );
     assert_eq!(*db.executed.lock().unwrap(), ["flattened", "transient"]);
+}
+
+#[test]
+fn missing_restored_contributor_links_replay_in_every_restore_api() {
+    for format in 0..4 {
+        for bits in [0, 3] {
+            for reversed in [false, true] {
+                for partial in [false, true] {
+                    let mut source = new_db(bits);
+                    Order::get(&source).set_reversed(&mut source).to(reversed);
+                    variant_forwarded(&source);
+                    let mut saved = SegmentSnapshot::save(&mut source);
+                    let (_, text) = saved
+                        .parts
+                        .iter_mut()
+                        .find(|(s, _)| s.name == "variant_forwarded")
+                        .unwrap();
+                    let mut entries: OrderedEntries = serde_json::from_str(text).unwrap();
+                    let links =
+                        entries.0.last_mut().unwrap().1["revisions"]["origin"]["SharedDerived"][1]
+                            .as_array_mut()
+                            .unwrap();
+                    assert!(links.len() > 1);
+                    links.truncate(usize::from(partial));
+                    *text = serde_json::to_string(&entries).unwrap();
+
+                    DECODED.set(0);
+                    let mut db = saved.restore_via(format);
+                    assert_eq!(DECODED.get(), 0);
+                    assert!(db.executed.lock().unwrap().is_empty());
+                    for current in [bits, 3 - bits, bits] {
+                        if State::get(&db).bits(&db) != current {
+                            State::get(&db).set_bits(&mut db).to(current);
+                        }
+                        let mut expected = vec![90];
+                        if current != 0 {
+                            expected.extend(if reversed {
+                                [1, 11, 0, 10]
+                            } else {
+                                [0, 10, 1, 11]
+                            });
+                        }
+                        assert_eq!(
+                            variant_forwarded::try_accumulated::<Diagnostic>(&db)
+                                .unwrap()
+                                .iter()
+                                .map(|d| d.0)
+                                .collect::<Vec<_>>(),
+                            expected,
+                            "format={format}, bits={current}, reversed={reversed}, partial={partial}"
+                        );
+                        assert_eq!(DECODED.get(), 0, "unrelated codecs stay lazy");
+                        assert_eq!(
+                            db.executed
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .filter(|&&q| q == "variant_forwarded")
+                                .count(),
+                            1,
+                            "rebuild order once; backdated child changes keep the parent reusable"
+                        );
+                    }
+                    // A repaired graph remains reusable after another save.
+                    let db = SegmentSnapshot::save(&mut db).restore_via(format);
+                    let mut expected = vec![90];
+                    if bits != 0 {
+                        expected.extend(if reversed {
+                            [1, 11, 0, 10]
+                        } else {
+                            [0, 10, 1, 11]
+                        });
+                    }
+                    assert_eq!(
+                        variant_forwarded::accumulated::<Diagnostic>(&db)
+                            .iter()
+                            .map(|d| d.0)
+                            .collect::<Vec<_>>(),
+                        expected
+                    );
+                    assert_eq!(variant_forwarded(&db), reversed);
+                    assert!(db.executed.lock().unwrap().is_empty());
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -1359,6 +1453,104 @@ fn saving_stale_memos_preserves_diagnostic_invalidation() {
     let text = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
     let db = restore(&text);
     assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
+}
+
+#[test]
+fn durability_watermarks_preserve_contributors_through_backdating_and_resaves() {
+    for format in 0..4 {
+        for before in [0, 3] {
+            for reversed in [false, true] {
+                let mut db = new_db(before);
+                State::get(&db)
+                    .set_bits(&mut db)
+                    .with_durability(salsa::Durability::HIGH)
+                    .to(before);
+                Order::get(&db).set_reversed(&mut db).to(reversed);
+                forwarded(&db);
+                db = SegmentSnapshot::save(&mut db).restore_via(format);
+                for bits in [before, 3 - before, before, 1, 0] {
+                    if State::get(&db).bits(&db) != bits {
+                        State::get(&db)
+                            .set_bits(&mut db)
+                            .with_durability(salsa::Durability::HIGH)
+                            .to(bits);
+                    }
+                    DECODED.set(0);
+                    let mut expected = vec![90];
+                    for n in if reversed { [1, 0] } else { [0, 1] } {
+                        if bits & (1 << n) != 0 {
+                            expected.extend([n, n + 10]);
+                        }
+                    }
+                    assert_eq!(
+                        forwarded::try_accumulated::<Diagnostic>(&db)
+                            .unwrap()
+                            .iter()
+                            .map(|d| d.0)
+                            .collect::<Vec<_>>(),
+                        expected,
+                        "format={format}, before={before}, bits={bits}, reversed={reversed}"
+                    );
+                    assert_eq!(DECODED.get(), 0);
+                    assert!(
+                        !db.executed.lock().unwrap().contains(&"forwarded"),
+                        "equal-valued children backdate independently of their contributions"
+                    );
+                    db = SegmentSnapshot::save(&mut db).restore_via(format);
+                    assert_eq!(
+                        forwarded::accumulated::<Diagnostic>(&db)
+                            .iter()
+                            .map(|d| d.0)
+                            .collect::<Vec<_>>(),
+                        expected
+                    );
+                    assert!(db.executed.lock().unwrap().is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn restored_durability_summaries_cannot_hide_new_native_contributions_in_variants() {
+    for format in 0..4 {
+        let mut db = new_db(0);
+        State::get(&db)
+            .set_bits(&mut db)
+            .with_durability(salsa::Durability::HIGH)
+            .to(0);
+        Order::get(&db).set_reversed(&mut db).to(true);
+        assert!(scalar_variant(&db));
+        db = SegmentSnapshot::save(&mut db).restore_via(format);
+        // The initially empty native producer's high-durability input has become
+        // a summary. It cannot supply an exact fingerprint for variant reuse.
+        capture_restored_variant(&mut db, scalar_variant, "scalar_variant");
+        State::get(&db)
+            .set_bits(&mut db)
+            .with_durability(salsa::Durability::HIGH)
+            .to(1);
+        Order::get(&db).set_reversed(&mut db).to(true);
+        db.executed.lock().unwrap().clear();
+        assert_eq!(
+            scalar_variant::accumulated::<Diagnostic>(&db)
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [90, 88]
+        );
+        assert!(db.executed.lock().unwrap().contains(&"scalar_variant"));
+        // The populated native producer still has no codec: resaving requires
+        // execution after restart, rather than publishing a partial payload.
+        db = SegmentSnapshot::save(&mut db).restore_via(format);
+        assert_eq!(
+            scalar_variant::accumulated::<Diagnostic>(&db)
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [90, 88]
+        );
+        assert_eq!(*db.executed.lock().unwrap(), ["scalar_variant"]);
+    }
 }
 
 #[test]
@@ -3044,6 +3236,56 @@ struct SegmentSnapshot {
 }
 
 impl SegmentSnapshot {
+    fn restore_via(&self, format: usize) -> Db {
+        if format == 0 {
+            return self.restore();
+        }
+        let mut db = Db::default();
+        register_views(&db);
+        match format {
+            1 => {
+                let header = serde_json::from_str(&self.header).unwrap();
+                for (segment, text) in &self.parts {
+                    <dyn Database>::restore_segment(
+                        &mut db,
+                        &header,
+                        segment.index,
+                        &mut serde_json::Deserializer::from_str(text),
+                    )
+                    .unwrap();
+                }
+                <dyn Database>::finish_segments(&mut db, header);
+            }
+            2 | 3 => {
+                let text = self.monolithic_json();
+                let mut de = serde_json::Deserializer::from_str(&text);
+                if format == 2 {
+                    <dyn Database>::deserialize(&mut db, &mut de).unwrap();
+                } else {
+                    <dyn Database>::try_deserialize(&mut db, &mut de).unwrap();
+                }
+            }
+            _ => unreachable!(),
+        }
+        db
+    }
+
+    // Keep each segment's raw JSON, including its entry order, so the same
+    // incomplete contributor graph reaches the monolithic restore unchanged.
+    fn monolithic_json(&self) -> String {
+        let header: serde_json::Value = serde_json::from_str(&self.header).unwrap();
+        let ingredients = self
+            .parts
+            .iter()
+            .map(|(segment, text)| format!("\"{}\":{text}", segment.index))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            r#"{{"format":{},"runtime":{},"ingredients":{{{ingredients}}}}}"#,
+            header["format"], header["runtime"]
+        )
+    }
+
     fn save(db: &mut Db) -> Self {
         <dyn Database>::verify_persisted_memos(db);
         let mut header = String::new();
