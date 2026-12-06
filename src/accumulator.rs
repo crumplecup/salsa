@@ -46,6 +46,13 @@ pub use error::AccumulatorReadError;
 /// order and deduplication. Other persisted memos can reuse their values. Save reports on the
 /// `salsa::persistence` tracing target count these cases as
 /// `accumulator_payload_replays` and `accumulator_graph_replays`.
+///
+/// In-memory retained variants can also reuse native producers with their own
+/// contributions, without codecs on those producers' keys or return values.
+/// Their links are refreshed natively and keep each producer's identity for
+/// ordered, deduplicated reads. These variants are omitted from disk snapshots;
+/// after restart, the queries run again to recreate the unsaved producers.
+/// Save reports count the omitted variants as `native_only_variants`.
 pub trait Accumulator: Send + Sync + Any + Sized + UnwindSafe {
     const DEBUG_NAME: &'static str;
 

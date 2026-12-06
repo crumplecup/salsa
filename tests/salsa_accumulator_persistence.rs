@@ -233,6 +233,50 @@ fn scalar_variant(db: &dyn TestDb) -> bool {
     scalar_forwarding(db)
 }
 
+// Neither the return value nor the generated multi-argument tuple has a codec.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NativeValue;
+
+#[salsa::tracked(returns(copy))]
+fn native_producer<'db>(db: &'db dyn TestDb, key: Key<'db>, offset: u32) -> NativeValue {
+    let n = *key.n(db) + offset;
+    db.record(if n == 0 {
+        "native_producer_0"
+    } else {
+        "native_producer_1"
+    });
+    let base = if Order::get(db).reversed(db) { 60 } else { 70 };
+    if State::get(db).bits(db) & (1 << n) != 0 {
+        Diagnostic(base + n).accumulate(db);
+        Opaque(base + n).accumulate(db);
+        TransientDiagnostic(base + n).accumulate(db);
+    }
+    forwarding(db);
+    NativeValue
+}
+
+#[salsa::tracked(returns(copy))]
+fn native_forwarding(db: &dyn TestDb) -> u32 {
+    native_producer(db, Key::new(db, 0), 0);
+    native_producer(db, Key::new(db, 1), 0);
+    0
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn native_variant(db: &dyn TestDb) -> bool {
+    db.record("native_variant");
+    Diagnostic(90).accumulate(db);
+    let reversed = Order::get(db).reversed(db);
+    if reversed {
+        native_producer(db, Key::new(db, 1), 0);
+        native_forwarding(db);
+    } else {
+        native_forwarding(db);
+        native_producer(db, Key::new(db, 1), 0);
+    }
+    reversed
+}
+
 #[salsa::tracked(persist, returns(copy))]
 fn guarded_variant<'db>(db: &'db dyn TestDb, key: Key<'db>) -> bool {
     db.record("guarded_variant");
@@ -1365,11 +1409,149 @@ fn restored_variant_sets_keep_scalar_reads_of_initially_empty_producers() {
     }
 }
 
+fn capture_native_variant(db: &mut Db) {
+    assert!(!native_variant(db));
+    <dyn Database>::record_memo_layer(db);
+    Order::get(db).set_reversed(db).to(true);
+    assert!(native_variant(db));
+    let executed = db.executed.lock().unwrap().clone();
+    <dyn Database>::keep_variants(db);
+    assert_eq!(*db.executed.lock().unwrap(), executed);
+    Order::get(db).set_reversed(db).to(false);
+    let _layer = <dyn Database>::end_memo_layer(db);
+    assert!(!native_variant(db));
+}
+
+#[test]
+fn variants_keep_native_producer_identity_order_and_payloads_without_codecs() {
+    for bits in [1, 3] {
+        let mut db = new_db(bits);
+        capture_native_variant(&mut db);
+        for pass in 0..2 {
+            if pass == 1 {
+                // Saving must omit the native-only variant without evicting
+                // it from the live database or encoding its unsaved producers.
+                if bits == 1 {
+                    let _snapshot = save(&mut db);
+                } else {
+                    let _snapshot = SegmentSnapshot::save(&mut db);
+                }
+            }
+            <dyn Database>::record_memo_layer(&mut db);
+            Order::get(&db).set_reversed(&mut db).to(true);
+            db.executed.lock().unwrap().clear();
+            assert!(native_variant(&db));
+            let executed = db.executed.lock().unwrap().clone();
+            assert!(!executed.contains(&"native_variant"), "{executed:?}");
+            assert!(executed.contains(&"native_producer_0"), "{executed:?}");
+            assert_eq!(
+                native_variant::accumulated::<Diagnostic>(&db)
+                    .iter()
+                    .map(|d| d.0)
+                    .collect::<Vec<_>>(),
+                if bits == 1 {
+                    vec![90, 0, 10, 60]
+                } else {
+                    vec![90, 61, 1, 11, 0, 10, 60]
+                }
+            );
+            assert_eq!(
+                native_variant::accumulated::<Opaque>(&db)
+                    .iter()
+                    .map(|d| d.0)
+                    .collect::<Vec<_>>(),
+                if bits == 1 {
+                    vec![0, 60]
+                } else {
+                    vec![61, 1, 0, 60]
+                }
+            );
+            assert_eq!(
+                native_variant::accumulated::<TransientDiagnostic>(&db)
+                    .iter()
+                    .map(|d| d.0)
+                    .collect::<Vec<_>>(),
+                if bits == 1 { vec![60] } else { vec![61, 60] }
+            );
+            <dyn Database>::keep_variants(&db);
+            Order::get(&db).set_reversed(&mut db).to(false);
+            let _layer = <dyn Database>::end_memo_layer(&mut db);
+            assert!(!native_variant(&db));
+        }
+    }
+}
+
+#[test]
+fn native_producer_variants_fall_back_to_replay_after_restart() {
+    for format in ["json", "binary", "segments"] {
+        let mut db = new_db(3);
+        capture_native_variant(&mut db);
+        let mut db = match format {
+            "json" => restore(&save(&mut db)),
+            "binary" => {
+                <dyn Database>::verify_persisted_memos(&mut db);
+                let bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
+                let mut restored = Db::default();
+                <dyn Database>::deserialize(
+                    &mut restored,
+                    &mut rmp_serde::Deserializer::new(bytes.as_slice()),
+                )
+                .unwrap();
+                register_views(&restored);
+                restored
+            }
+            _ => SegmentSnapshot::save(&mut db).restore(),
+        };
+        Order::get(&db).set_reversed(&mut db).to(true);
+        db.executed.lock().unwrap().clear();
+        assert!(native_variant(&db));
+        assert!(db.executed.lock().unwrap().contains(&"native_variant"));
+        assert_eq!(
+            native_variant::accumulated::<Diagnostic>(&db)
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [90, 61, 1, 11, 0, 10, 60]
+        );
+        assert_eq!(
+            native_variant::accumulated::<TransientDiagnostic>(&db).len(),
+            2
+        );
+    }
+}
+
+#[test]
+fn native_variants_observe_producers_starting_and_stopping_accumulation() {
+    for bits in [0, 3] {
+        let mut db = new_db(1);
+        capture_native_variant(&mut db);
+        State::get(&db).set_bits(&mut db).to(bits);
+        Order::get(&db).set_reversed(&mut db).to(true);
+        db.executed.lock().unwrap().clear();
+        assert!(native_variant(&db));
+        assert!(db.executed.lock().unwrap().contains(&"native_variant"));
+        assert_eq!(
+            native_variant::accumulated::<Diagnostic>(&db)
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            if bits == 0 {
+                vec![90]
+            } else {
+                vec![90, 61, 1, 11, 0, 10, 60]
+            }
+        );
+        assert_eq!(
+            native_variant::accumulated::<TransientDiagnostic>(&db).len(),
+            if bits == 0 { 0 } else { 2 }
+        );
+    }
+}
+
 #[test]
 fn variants_do_not_bypass_unsaved_side_outputs_untracked_reads_or_cutoffs() {
     for restart in [false, true] {
         for (n, query) in [
-            (0, "unsaved_producer"),
             (1, "untracked_forwarding"),
             (2, "forwarding_with_outputs"),
             (3, "cutoff_producer"),
@@ -1399,16 +1581,7 @@ fn variants_do_not_bypass_unsaved_side_outputs_untracked_reads_or_cutoffs() {
             db.executed.lock().unwrap().clear();
             assert!(guarded_variant(&db, Key::new(&db, n)));
             let actual = guarded_variant::accumulated::<Diagnostic>(&db, Key::new(&db, n));
-            assert_eq!(
-                actual.len(),
-                if n == 3 {
-                    0
-                } else if n == 0 {
-                    5
-                } else {
-                    4
-                }
-            );
+            assert_eq!(actual.len(), if n == 3 { 0 } else { 4 });
             assert!(
                 db.executed.lock().unwrap().contains(&"guarded_variant"),
                 "{query} must keep the parent replay requirement (restart={restart})"

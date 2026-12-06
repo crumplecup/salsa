@@ -1388,7 +1388,7 @@ where
             if let Some(capture) = &contributors {
                 // Verify queries in the retained execution order before any
                 // fields from an unordered set that their producers may update.
-                pending.extend(capture.edges.iter().rev().copied());
+                pending.extend(capture.links.edges().iter().rev().copied());
             }
             let mut seen_sets = rustc_hash::FxHashSet::default();
             let mut seen = rustc_hash::FxHashSet::default();
@@ -1396,9 +1396,7 @@ where
             #[cfg(feature = "accumulator")]
             let values = {
                 let mut values = values;
-                values.contributors = contributors
-                    .as_ref()
-                    .map(|capture| Arc::clone(&capture.edges));
+                values.contributors = contributors.as_ref().map(|capture| capture.links.clone());
                 values
             };
             let mut read = Some(values);
@@ -2510,6 +2508,7 @@ mod persistence {
             // memos are. Each result is the bytes it has, and is encoded only when it has none.
             let mut keys: Vec<Id> = kept.keys().copied().collect();
             keys.sort_unstable_by_key(|id| id.as_bits());
+            let mut native_only_variants = 0u64;
             for id in keys {
                 let Some(of_key) = kept.get_mut(&id) else {
                     continue;
@@ -2518,6 +2517,12 @@ mod persistence {
                     let Some((read, memo)) = result.held.as_ref() else {
                         continue;
                     };
+                    // These variants retain live, unsaved producer identities.
+                    // Keep them usable in memory; a restart uses native replay.
+                    if !read.is_persistable() {
+                        native_only_variants += 1;
+                        continue;
+                    }
                     let said: Vec<(u32, u64, u64)> = read
                         .iter()
                         .map(|(key, held)| {
@@ -2608,6 +2613,7 @@ mod persistence {
                     // on restore, even if their return values are unchanged.
                     accumulator_payload_replays,
                     accumulator_graph_replays,
+                    native_only_variants,
                     sets = distinct.len(),
                     table_taken = table_taken.is_some(),
                     set_edges,

@@ -3,6 +3,8 @@
 //! A query that has no side outputs of its own can be bypassed in the contributor
 //! walk. Its value dependencies still have to be saved: they determine whether it
 //! might execute differently (including accumulating values) in a later revision.
+//! In-memory variants can retain native producers with side outputs; snapshots
+//! only retain links to persisted producers.
 
 use crate::DatabaseKeyIndex;
 use crate::database::RawDatabase;
@@ -16,17 +18,53 @@ use crate::zalsa_local::{QueryEdge, QueryEdgeKind, QueryOriginRef};
 pub(crate) struct AccumulatorGraph {
     // Shared with the save's flattener so shared forwarding queries are walked
     // once, rather than once for every persisted caller.
-    transparent: FxHashMap<DatabaseKeyIndex, Option<Arc<[QueryEdge]>>>,
+    links: FxHashMap<DatabaseKeyIndex, Option<Arc<[QueryEdge]>>>,
+    retain_native: bool,
+    has_native: bool,
+}
+
+/// Native contributor identities remain valid only in the current database.
+/// Only persisted links can be carried into a snapshot.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) enum ContributorLinks {
+    Persisted(Arc<[QueryEdge]>),
+    Native(Arc<[QueryEdge]>),
+}
+
+impl ContributorLinks {
+    pub(crate) fn edges(&self) -> &[QueryEdge] {
+        match self {
+            Self::Persisted(edges) | Self::Native(edges) => edges,
+        }
+    }
+
+    pub(crate) fn is_persistable(&self) -> bool {
+        matches!(self, Self::Persisted(_))
+    }
 }
 
 pub(crate) struct CapturedContributors {
-    pub(crate) edges: Arc<[QueryEdge]>,
-    /// Validation edges for the argument tuples of queries bypassed by `edges`.
-    /// Those tuples need not be saved or compared once their queries are gone.
+    pub(crate) links: ContributorLinks,
+    /// Unsaved argument tuples cannot be fingerprinted. Their queries are
+    /// either bypassed or validated and refreshed through native memo links.
     pub(crate) bypassed_keys: FxHashSet<DatabaseKeyIndex>,
 }
 
 impl AccumulatorGraph {
+    /// Validate a native query key without requiring an argument codec.
+    pub(crate) fn validate_key(zalsa: &Zalsa, db: RawDatabase<'_>, key: DatabaseKeyIndex) -> bool {
+        let ingredient = zalsa.lookup_ingredient(zalsa.ingredient_index(key.key_index()));
+        if ingredient.answers_without_a_revision() {
+            // SAFETY: `db` and this ingredient belong to `zalsa`.
+            unsafe {
+                ingredient.maybe_changed_after(zalsa, db, key.key_index(), zalsa.current_revision())
+            }
+            .is_unchanged()
+        } else {
+            ingredient.key_is_there(zalsa, db, key.key_index())
+        }
+    }
+
     /// # Safety
     ///
     /// The caller must prevent database writes, including query execution,
@@ -63,26 +101,12 @@ impl AccumulatorGraph {
         {
             return None;
         }
-        let mut graph = Self::default();
+        let mut graph = Self {
+            retain_native: true,
+            ..Self::default()
+        };
         let edges = graph.inputs(zalsa, origin, &mut |key| {
-            let key_ingredient = zalsa.lookup_ingredient(zalsa.ingredient_index(key.key_index()));
-            // Unsaved forwarding queries also have unsaved argument tuples.
-            // Validate their interned slots without requiring a storage codec.
-            let key_is_there = if key_ingredient.answers_without_a_revision() {
-                // SAFETY: `db` and this ingredient belong to `zalsa`.
-                unsafe {
-                    key_ingredient.maybe_changed_after(
-                        zalsa,
-                        db,
-                        key.key_index(),
-                        zalsa.current_revision(),
-                    )
-                }
-                .is_unchanged()
-            } else {
-                key_ingredient.key_is_there(zalsa, db, key.key_index())
-            };
-            if !key_is_there {
+            if !Self::validate_key(zalsa, db, key) {
                 return None;
             }
             let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
@@ -117,7 +141,7 @@ impl AccumulatorGraph {
                 .then_some(header)
         })?;
         let bypassed_keys = graph
-            .transparent
+            .links
             .keys()
             .filter_map(|key| {
                 let index = zalsa.ingredient_index(key.key_index());
@@ -127,7 +151,11 @@ impl AccumulatorGraph {
             })
             .collect();
         Some(CapturedContributors {
-            edges,
+            links: if graph.has_native {
+                ContributorLinks::Native(edges)
+            } else {
+                ContributorLinks::Persisted(edges)
+            },
             bypassed_keys,
         })
     }
@@ -208,11 +236,11 @@ impl AccumulatorGraph {
         key: DatabaseKeyIndex,
         lookup: &mut impl FnMut(DatabaseKeyIndex) -> Option<&'db MemoHeader>,
     ) -> Option<Arc<[QueryEdge]>> {
-        if let Some(inputs) = self.transparent.get(&key) {
+        if let Some(inputs) = self.links.get(&key) {
             return inputs.clone();
         }
         // An unfinished node is conservatively unsupported if a cycle reaches it.
-        self.transparent.insert(key, None);
+        self.links.insert(key, None);
         // A value fingerprint can hide changes to this query's own inputs while
         // its return value stays equal. Those changes could make an initially
         // empty query start accumulating, so its bypass would lose diagnostics.
@@ -220,8 +248,7 @@ impl AccumulatorGraph {
             return None;
         }
         let header = lookup(key)?;
-        if header.revisions.accumulated().is_some()
-            || header.was_cycle_participant()
+        if header.was_cycle_participant()
             || header
                 .revisions
                 .out_of_date(std::sync::atomic::Ordering::Acquire)
@@ -230,8 +257,21 @@ impl AccumulatorGraph {
         {
             return None;
         }
+        let has_own_values = header.revisions.accumulated().is_some();
+        if has_own_values && !self.retain_native {
+            return None;
+        }
         let inputs = self.inputs(zalsa, header.origin(), lookup)?;
-        self.transparent.insert(key, Some(Arc::clone(&inputs)));
+        let inputs = if has_own_values {
+            // Preserve this producer's identity, payloads and native subtree.
+            // In particular, do not merge its payloads into a caller: the same
+            // producer may also be reached through another branch of the DAG.
+            self.has_native = true;
+            Arc::from([QueryEdge::input(key)])
+        } else {
+            inputs
+        };
+        self.links.insert(key, Some(Arc::clone(&inputs)));
         Some(inputs)
     }
 }

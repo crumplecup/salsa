@@ -121,13 +121,21 @@ where
                         None => memo.header.origin(),
                     };
                     for key in origin.inputs() {
-                        let Some(function) = zalsa.lookup_ingredient(key.ingredient_index()).as_function() else {
+                        let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+                        let Some(function) = ingredient.as_function() else {
                             continue;
                         };
-                        if !zalsa.lookup_ingredient(zalsa.ingredient_index(key.key_index()))
-                            .key_is_there(zalsa, raw, key.key_index())
-                        {
+                        if !crate::function::accumulator_graph::AccumulatorGraph::validate_key(zalsa, raw, key) {
                             return false;
+                        }
+                        if !ingredient.is_persistable() {
+                            // Its value reads were compared above, but its own
+                            // payloads and subtree still belong to the native
+                            // producer. Refresh them before publishing reuse.
+                            // SAFETY: The key was validated for this database.
+                            unsafe {
+                                ingredient.maybe_changed_after(zalsa, raw, key.key_index(), zalsa.current_revision());
+                            }
                         }
                         let Some(child) = function.memo(zalsa, key.key_index()) else {
                             return false;

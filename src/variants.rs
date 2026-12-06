@@ -14,7 +14,7 @@ use crate::sync::Arc;
 pub struct Read {
     values: Vec<(DatabaseKeyIndex, u64)>,
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
-    pub(crate) contributors: Option<Arc<[crate::zalsa_local::QueryEdge]>>,
+    pub(crate) contributors: Option<crate::function::accumulator_graph::ContributorLinks>,
 }
 
 impl Read {
@@ -44,12 +44,22 @@ impl Read {
     ) -> Option<Box<[crate::zalsa_local::QueryEdge]>> {
         use crate::zalsa_local::QueryEdge;
         let mut edges = crate::hash::FxIndexSet::default();
-        edges.extend(self.contributors.as_ref()?.iter().copied());
+        edges.extend(self.contributors.as_ref()?.edges().iter().copied());
         edges.extend(self.values.iter().filter_map(|&(key, _)| {
             let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
             (!ingredient.is_tracked_struct()).then_some(QueryEdge::input(key))
         }));
         Some(edges.into_iter().collect())
+    }
+
+    /// Native producer links have no representation in a disk snapshot.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn is_persistable(&self) -> bool {
+        #[cfg(feature = "accumulator")]
+        if let Some(links) = &self.contributors {
+            return links.is_persistable();
+        }
+        true
     }
 }
 
