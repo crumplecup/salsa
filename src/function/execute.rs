@@ -131,10 +131,14 @@ where
                         if !ingredient.is_persistable() {
                             // Its value reads were compared above, but its own
                             // payloads and subtree still belong to the native
-                            // producer. Refresh them before publishing reuse.
+                            // producer. Refresh them before publishing reuse,
+                            // even if eviction or retirement dropped its value.
+                            // `maybe_changed_after` cannot reexecute a memo
+                            // without an old value to compare; the native
+                            // accumulator path can recreate that producer.
                             // SAFETY: The key was validated for this database.
                             unsafe {
-                                ingredient.maybe_changed_after(zalsa, raw, key.key_index(), zalsa.current_revision());
+                                ingredient.accumulated(raw, key.key_index());
                             }
                         }
                         let Some(child) = function.memo(zalsa, key.key_index()) else {

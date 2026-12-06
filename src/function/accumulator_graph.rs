@@ -273,7 +273,22 @@ impl AccumulatorGraph {
             // In particular, do not merge its payloads into a caller: the same
             // producer may also be reached through another branch of the DAG.
             self.has_native = true;
-            Arc::from([QueryEdge::input(key)])
+            let mut links = Vec::with_capacity(2);
+            let key_ingredient = zalsa.ingredient_index(key.key_index());
+            if zalsa
+                .lookup_ingredient(key_ingredient)
+                .answers_without_a_revision()
+            {
+                // Validation during matching only protects this revision.
+                // Future verification must validate reusable argument tuples
+                // before looking up the producer's memo, even without a codec.
+                links.push(QueryEdge::input(DatabaseKeyIndex::new(
+                    key_ingredient,
+                    key.key_index(),
+                )));
+            }
+            links.push(QueryEdge::input(key));
+            Arc::from(links)
         } else {
             inputs
         };

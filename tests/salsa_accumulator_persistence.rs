@@ -2212,9 +2212,138 @@ fn evicting_return_values_replaces_contributions_without_duplicates() {
     assert!(db.executed.lock().unwrap().is_empty());
 }
 
+#[test]
+fn reused_native_variants_validate_argument_tuples_in_later_revisions() {
+    let mut db = new_db(3);
+    capture_native_variant(&mut db);
+    Order::get(&db).set_reversed(&mut db).to(true);
+    db.executed.lock().unwrap().clear();
+    assert!(native_variant(&db));
+    assert!(!db.executed.lock().unwrap().contains(&"native_variant"));
+
+    // The original tuple validation edges cannot be fingerprinted and were
+    // bypassed at capture. They must still precede retained native query links
+    // when ordinary verification visits those memos in a later revision.
+    for bits in [0, 3, 0] {
+        State::get(&db).set_bits(&mut db).to(bits);
+        assert_eq!(
+            native_variant::accumulated::<Diagnostic>(&db)
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            if bits == 0 {
+                vec![90]
+            } else {
+                vec![90, 61, 1, 11, 0, 10, 60]
+            }
+        );
+        assert_eq!(
+            native_variant::accumulated::<TransientDiagnostic>(&db).len(),
+            if bits == 0 { 0 } else { 2 }
+        );
+    }
+}
+
+#[test]
+fn native_variants_recreate_evicted_producers_without_reexecuting_the_parent() {
+    let mut db = new_db(3);
+    capture_native_variant(&mut db);
+    for _ in 0..2 {
+        db.values_in_memory(true, false, &["native_producer"], &mut |_, _| {});
+        <dyn Database>::record_memo_layer(&mut db);
+        Order::get(&db).set_reversed(&mut db).to(true);
+        db.executed.lock().unwrap().clear();
+        assert!(native_variant(&db));
+        let executed = db.executed.lock().unwrap().clone();
+        assert!(!executed.contains(&"native_variant"), "{executed:?}");
+        assert!(executed.contains(&"native_producer_0"), "{executed:?}");
+        assert!(executed.contains(&"native_producer_1"), "{executed:?}");
+        assert_eq!(
+            native_variant::accumulated::<Diagnostic>(&db)
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [90, 61, 1, 11, 0, 10, 60]
+        );
+        assert_eq!(
+            native_variant::accumulated::<TransientDiagnostic>(&db)
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [61, 60]
+        );
+        <dyn Database>::keep_variants(&db);
+        Order::get(&db).set_reversed(&mut db).to(false);
+        let _layer = <dyn Database>::end_memo_layer(&mut db);
+        assert!(!native_variant(&db));
+    }
+}
+
 fn leaf_owner(db: &dyn TestDb, _key: salsa::Id) -> salsa::QueryOwnership {
     use salsa::plumbing::AsId;
     salsa::QueryOwnership::owned([State::get(db).as_id()])
+}
+
+#[test]
+fn native_variant_reuse_reattaches_ownership_after_retirement() {
+    let _guard = STORE_FIXTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _reset = ResetStore;
+    for spill in [false, true] {
+        salsa::set_spill_store(
+            spill.then(|| Arc::new(Store::default()) as Arc<dyn salsa::SpillStore>),
+        );
+        let mut db = new_db(3);
+        salsa::register_query_ownership::<native_variant, dyn TestDb>(&mut db, leaf_owner);
+        salsa::register_query_ownership::<native_producer, dyn TestDb>(&mut db, leaf_owner);
+        let owners = [State::get(&db).as_id()];
+        salsa::activate_owner_roots(&mut db, &owners);
+        capture_native_variant(&mut db);
+
+        let report = salsa::retire_owned_values(&mut db, &owners);
+        assert_eq!(report.released, if spill { 3 } else { 2 });
+        assert_eq!(report.retained, if spill { 0 } else { 1 });
+        salsa::activate_owner_roots(&mut db, &owners);
+        Order::get(&db).set_reversed(&mut db).to(true);
+        db.executed.lock().unwrap().clear();
+        assert!(native_variant(&db));
+        assert!(
+            !db.executed.lock().unwrap().contains(&"native_variant"),
+            "reuse the kept parent while recreating retired native producers"
+        );
+        assert_eq!(
+            native_variant::accumulated::<Diagnostic>(&db)
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [90, 61, 1, 11, 0, 10, 60]
+        );
+        assert_eq!(
+            native_variant::accumulated::<TransientDiagnostic>(&db)
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [61, 60]
+        );
+        // The reused parent needs fresh reverse links just like its recreated
+        // children. A second retirement must find all three current payloads.
+        assert_eq!(salsa::owner_index_stats(&mut db).memberships, 3);
+        let report = salsa::retire_owned_values(&mut db, &owners);
+        assert_eq!(report.released, if spill { 3 } else { 2 });
+        assert_eq!(report.retained, if spill { 0 } else { 1 });
+
+        salsa::activate_owner_roots(&mut db, &owners);
+        State::get(&db).set_bits(&mut db).to(0);
+        assert_eq!(
+            native_variant::accumulated::<Diagnostic>(&db)
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [90]
+        );
+        assert!(native_variant::accumulated::<TransientDiagnostic>(&db).is_empty());
+    }
 }
 
 #[test]
