@@ -70,17 +70,40 @@ where
         zalsa_local: &'db ZalsaLocal,
         id: Id,
     ) -> &'db Memo<C> {
+        self.refresh_memo_for::<true>(db, zalsa, zalsa_local, id)
+    }
+
+    /// Accumulators live in the memo header, independently of an evicted value.
+    #[cfg(feature = "accumulator")]
+    pub(super) fn refresh_accumulated_memo<'db>(
+        &'db self,
+        db: &'db C::DbView,
+        zalsa: &'db Zalsa,
+        zalsa_local: &'db ZalsaLocal,
+        id: Id,
+    ) -> &'db Memo<C> {
+        self.refresh_memo_for::<false>(db, zalsa, zalsa_local, id)
+    }
+
+    #[inline(always)]
+    fn refresh_memo_for<'db, const NEEDS_VALUE: bool>(
+        &'db self,
+        db: &'db C::DbView,
+        zalsa: &'db Zalsa,
+        zalsa_local: &'db ZalsaLocal,
+        id: Id,
+    ) -> &'db Memo<C> {
         // Resolve the table once, but reload the pointer after acquiring the claim.
         // Keep retries out of the first probe so a hit can return directly.
         let slot = self.memo_slot(zalsa, id, self.memo_ingredient_index(zalsa, id));
 
-        if let Some(memo) = self.fetch_hot(zalsa, id, &slot) {
+        if let Some(memo) = self.fetch_hot::<NEEDS_VALUE>(zalsa, id, &slot) {
             return memo;
         }
-        self.refresh_memo_cold(db, zalsa, zalsa_local, id, &slot)
+        self.refresh_memo_cold::<NEEDS_VALUE>(db, zalsa, zalsa_local, id, &slot)
     }
 
-    fn refresh_memo_cold<'db>(
+    fn refresh_memo_cold<'db, const NEEDS_VALUE: bool>(
         &'db self,
         db: &'db C::DbView,
         zalsa: &'db Zalsa,
@@ -89,19 +112,19 @@ where
         slot: &MemoSlot<'db>,
     ) -> &'db Memo<C> {
         loop {
-            if let Some(memo) = self.fetch_cold(zalsa, zalsa_local, db, id, slot) {
+            if let Some(memo) = self.fetch_cold::<NEEDS_VALUE>(zalsa, zalsa_local, db, id, slot) {
                 return memo;
             }
 
             // A different thread may have finished the query while we waited.
-            if let Some(memo) = self.fetch_hot(zalsa, id, slot) {
+            if let Some(memo) = self.fetch_hot::<NEEDS_VALUE>(zalsa, id, slot) {
                 return memo;
             }
         }
     }
 
     #[inline(always)]
-    fn fetch_hot<'db>(
+    fn fetch_hot<'db, const NEEDS_VALUE: bool>(
         &'db self,
         zalsa: &'db Zalsa,
         id: Id,
@@ -109,7 +132,7 @@ where
     ) -> Option<&'db Memo<C>> {
         let memo = slot.get::<Memo<C>>()?;
 
-        if !memo.holds_value() {
+        if NEEDS_VALUE && !memo.holds_value() {
             return None;
         }
 
@@ -119,7 +142,7 @@ where
             zalsa,
             database_key_index,
             #[cfg(feature = "detailed-trace")]
-            true,
+            memo.holds_value(),
         );
 
         if can_shallow_update.yes() && !memo.header.may_be_provisional() {
@@ -132,7 +155,7 @@ where
         }
     }
 
-    fn fetch_cold<'db>(
+    fn fetch_cold<'db, const NEEDS_VALUE: bool>(
         &'db self,
         zalsa: &'db Zalsa,
         zalsa_local: &'db ZalsaLocal,
@@ -167,13 +190,13 @@ where
         let opt_old_memo = slot.get::<Memo<C>>();
 
         if let Some(old_memo) = opt_old_memo
-            && old_memo.holds_value()
+            && (!NEEDS_VALUE || old_memo.holds_value())
             && old_memo.header.verify_memo(
                 db.into(),
                 &claim_guard,
                 C::CYCLE_STRATEGY,
                 #[cfg(feature = "detailed-trace")]
-                true,
+                old_memo.holds_value(),
             )
         {
             return Some(old_memo);

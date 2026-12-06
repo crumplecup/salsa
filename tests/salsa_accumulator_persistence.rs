@@ -2817,13 +2817,16 @@ fn spilled_values_keep_diagnostics_through_restore_and_backdating() {
 }
 
 #[test]
-fn evicting_return_values_replaces_contributions_without_duplicates() {
+fn evicting_return_values_preserves_contributions_without_reexecution() {
     let mut db = new_db(3);
     assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
     db.executed.lock().unwrap().clear();
     db.values_in_memory(true, true, &["leaf"], &mut |_, _| {});
     assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
-    assert_eq!(*db.executed.lock().unwrap(), ["leaf", "leaf"]);
+    assert!(db.executed.lock().unwrap().is_empty());
+    db.values_in_memory(true, true, &[], &mut |_, _| {});
+    assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
+    assert!(db.executed.lock().unwrap().is_empty());
 
     State::get(&db).set_bits(&mut db).to(0);
     db.values_in_memory(true, true, &[], &mut |_, _| {});

@@ -59,7 +59,7 @@ where
         // Diagnostics remain available even when an unrelated spilled value
         // cannot be read or decoded. Keep the native query edge as well as the
         // untracked read above: enclosing queries inherit this contributor graph.
-        let memo = self.refresh_memo(db, zalsa, zalsa_local, key);
+        let memo = self.refresh_accumulated_memo(db, zalsa, zalsa_local, key);
         self.record_memo_read(zalsa_local, key, memo);
 
         let db_key = self.database_key_index(key);
@@ -135,8 +135,7 @@ where
         key: Id,
     ) -> (Option<&'db AccumulatedMap>, InputAccumulatedValues) {
         let (zalsa, zalsa_local) = db.zalsas();
-        // NEXT STEP: stash and refactor `fetch` to return an `&Memo` so we can make this work
-        let memo = self.refresh_memo(db, zalsa, zalsa_local, key);
+        let memo = self.refresh_accumulated_memo(db, zalsa, zalsa_local, key);
         (
             memo.header.revisions.accumulated(),
             memo.header.revisions.accumulated_inputs.load(),
