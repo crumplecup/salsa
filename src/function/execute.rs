@@ -66,9 +66,7 @@ where
         id: crate::Id,
         opt_old_memo: Option<&'db Memo<C>>,
     ) -> Option<&'db Memo<C>> {
-        if !self.has_variants.load(std::sync::atomic::Ordering::Acquire)
-            || opt_old_memo.is_some_and(|old| old.header.tracked_output_ids().next().is_some())
-        {
+        if !self.has_variants.load(std::sync::atomic::Ordering::Acquire) {
             return None;
         }
         // Taken out while it is looked at: fetching what it read runs queries, which look at their own.
@@ -94,6 +92,26 @@ where
                     || memo.accumulator_replay_for_variant(zalsa, read).is_some()
                 {
                     ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, "a kept result requires reexecution to reconstruct side outputs");
+                    return false;
+                }
+                if read.outputs.is_none()
+                    && opt_old_memo.is_some_and(|old| old.header.tracked_output_ids().next().is_some())
+                {
+                    return false;
+                }
+                let outputs_match = || read.outputs.as_ref().is_none_or(|outputs| {
+                    let current = opt_old_memo
+                        .filter(|old| old.header.origin().outputs().next().is_none())
+                        .map(|old| old.header.revisions.tracked_struct_ids());
+                    let matched = outputs.matches(zalsa, current);
+                    if !matched {
+                        ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, "a kept creator requires replay: its output ownership or field versions changed");
+                    }
+                    matched
+                });
+                // Reject changed outputs before any child can read-lock their
+                // fields in this revision and prevent the creator's fallback update.
+                if !outputs_match() {
                     return false;
                 }
                 if !read.iter().all(|(key, held)| {
@@ -156,7 +174,10 @@ where
                     }
                     accumulated_inputs = inputs;
                 }
-                true
+                // Child refreshes can affect outputs, so check the creator's
+                // ownership and exact field versions last. Layer restoration
+                // can rewind revisions: an older stamp is not an equal stamp.
+                outputs_match()
             })
         });
         // Work that was done and is about to be done again: said with the first thing each kept result read that is not what it was.

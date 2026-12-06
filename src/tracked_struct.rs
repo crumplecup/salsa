@@ -1418,6 +1418,31 @@ where
             .any(|index| unsafe { (&(*data).revisions)[index].load() } > revision)
     }
 
+    #[cfg(feature = "persistence")]
+    fn tracked_output_stamps(&self, zalsa: &Zalsa, id: Id) -> Option<Box<[Revision]>> {
+        let data = Self::data_raw(zalsa.table(), id);
+        // SAFETY: This only reads atomic metadata in a slot owned by this
+        // ingredient. Callers capture a verified creator or hold its query
+        // claim while matching; only that creator can update these fields.
+        // Do not lock the fields: a rejected variant must let its creator update them.
+        unsafe {
+            if (*data)
+                .generation
+                .load(std::sync::atomic::Ordering::Acquire)
+                != id.generation()
+                || (*data).updated_at.load().is_none()
+                || (*data).dormant.load(std::sync::atomic::Ordering::Acquire)
+            {
+                return None;
+            }
+            Some(
+                (0..C::TRACKED_FIELD_INDICES.len())
+                    .map(|index| (&(*data).revisions)[index].load())
+                    .collect(),
+            )
+        }
+    }
+
     unsafe fn maybe_changed_after(
         &self,
         _zalsa: &Zalsa,

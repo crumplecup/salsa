@@ -94,7 +94,6 @@ impl AccumulatorGraph {
         // that their function links also have an explicit execution order.
         if !header.is_verified_at(zalsa.current_revision())
             || header.was_cycle_participant()
-            || header.tracked_output_ids().next().is_some()
             || !matches!(origin, QueryOriginRef::Derived(_))
             || origin.outputs().next().is_some()
             || origin.edges().iter().any(QueryEdge::is_watermark)

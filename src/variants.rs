@@ -15,6 +15,61 @@ pub struct Read {
     values: Vec<(DatabaseKeyIndex, u64)>,
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     pub(crate) contributors: Option<crate::function::accumulator_graph::ContributorLinks>,
+    #[cfg(feature = "persistence")]
+    pub(crate) outputs: Option<TrackedOutputs>,
+}
+
+/// A retained creator can reuse its structs only while the current memo owns
+/// precisely the same live outputs with precisely the same field versions.
+/// These process-local guards cannot restore fields and are never serialized.
+#[cfg(feature = "persistence")]
+#[derive(PartialEq, Eq)]
+pub(crate) struct TrackedOutputs {
+    identities: Box<[(crate::tracked_struct::Identity, crate::Id)]>,
+    stamps: Box<[Box<[crate::Revision]>]>,
+}
+
+#[cfg(feature = "persistence")]
+impl TrackedOutputs {
+    pub(crate) fn capture(
+        zalsa: &crate::zalsa::Zalsa,
+        identities: &[(crate::tracked_struct::Identity, crate::Id)],
+    ) -> Option<Self> {
+        let stamps = identities
+            .iter()
+            .map(|(identity, id)| {
+                zalsa
+                    .lookup_ingredient(identity.ingredient_index())
+                    .tracked_output_stamps(zalsa, *id)
+            })
+            .collect::<Option<Box<[_]>>>()?;
+        Some(Self {
+            identities: identities.into(),
+            stamps,
+        })
+    }
+
+    pub(crate) fn matches(
+        &self,
+        zalsa: &crate::zalsa::Zalsa,
+        current: Option<&[(crate::tracked_struct::Identity, crate::Id)]>,
+    ) -> bool {
+        let Some(current) = current else {
+            return false;
+        };
+        current == self.identities.as_ref()
+            && self
+                .identities
+                .iter()
+                .zip(self.stamps.iter())
+                .all(|((identity, id), stamps)| {
+                    zalsa
+                        .lookup_ingredient(identity.ingredient_index())
+                        .tracked_output_stamps(zalsa, *id)
+                        .as_ref()
+                        == Some(stamps)
+                })
+    }
 }
 
 impl Read {
@@ -52,9 +107,12 @@ impl Read {
         Some(edges.into_iter().collect())
     }
 
-    /// Native payloads and producer links have no representation in a disk snapshot.
+    /// Native payloads, producer links and output guards have no disk representation.
     #[cfg(feature = "persistence")]
     pub(crate) fn is_persistable(&self) -> bool {
+        if self.outputs.is_some() {
+            return false;
+        }
         #[cfg(feature = "accumulator")]
         if let Some(links) = &self.contributors {
             return links.is_persistable();
@@ -70,6 +128,7 @@ impl FromIterator<(DatabaseKeyIndex, u64)> for Read {
             values: iter.into_iter().collect(),
             #[cfg(feature = "accumulator")]
             contributors: None,
+            outputs: None,
         }
     }
 }

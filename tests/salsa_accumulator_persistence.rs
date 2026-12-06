@@ -406,6 +406,63 @@ fn side_output_variant(db: &dyn TestDb) -> bool {
     reversed
 }
 
+#[salsa::tracked(persist)]
+struct OwnedOutput<'db> {
+    #[returns(copy)]
+    name: u32,
+    #[tracked]
+    #[returns(copy)]
+    value: u32,
+}
+
+#[salsa::tracked(specify, returns(copy))]
+fn owned_specified<'db>(_db: &'db dyn TestDb, _output: OwnedOutput<'db>) -> u32 {
+    0
+}
+
+#[salsa::tracked(returns(copy))]
+fn observe_output<'db>(db: &'db dyn TestDb, output: OwnedOutput<'db>) -> u32 {
+    db.record("observe_output");
+    TransientDiagnostic(100 + output.value(db)).accumulate(db);
+    0
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn output_owner<'db>(db: &'db dyn TestDb, key: Key<'db>) -> (bool, OwnedOutput<'db>) {
+    db.record("output_owner");
+    let mode = *key.n(db);
+    let reversed = Order::get(db).reversed(db);
+    Diagnostic(90).accumulate(db);
+    // Exercise both codec-free and fully persistable own contributions.
+    if mode != 4 {
+        TransientDiagnostic(91).accumulate(db);
+    }
+    if reversed {
+        leaf(db, Key::new(db, 1));
+        transient(db);
+    } else {
+        transient(db);
+        leaf(db, Key::new(db, 1));
+    }
+    let output = OwnedOutput::new(
+        db,
+        if mode == 2 { u32::from(reversed) } else { 0 },
+        if mode == 1 && reversed { 8 } else { 7 },
+    );
+    if (mode == 5 && reversed) || (mode == 6 && !reversed) {
+        // This output is not held by the return value. Both adding and dropping
+        // it must reject reuse even when the returned output is unchanged.
+        OwnedOutput::new(db, 99, 7);
+    }
+    if mode == 3 {
+        owned_specified::specify(db, output, u32::from(reversed));
+    }
+    if matches!(mode, 0 | 1) {
+        observe_output(db, output);
+    }
+    (reversed, output)
+}
+
 #[salsa::tracked(persist, returns(copy))]
 fn outputs_parent(db: &dyn TestDb) -> u32 {
     db.record("outputs_parent");
@@ -1721,6 +1778,171 @@ fn variants_refresh_native_tracked_and_specified_outputs_without_reexecuting_the
         for bits in [3 - bits, bits, 3 - bits] {
             State::get(&db).set_bits(&mut db).to(bits);
             check_side_output_variant(&db, bits);
+        }
+    }
+}
+
+fn capture_output_owner(db: &mut Db, mode: u32) {
+    assert!(!output_owner(db, Key::new(db, mode)).0);
+    <dyn Database>::record_memo_layer(db);
+    Order::get(db).set_reversed(db).to(true);
+    assert!(output_owner(db, Key::new(db, mode)).0);
+    let executed = db.executed.lock().unwrap().clone();
+    <dyn Database>::keep_variants(db);
+    assert_eq!(
+        *db.executed.lock().unwrap(),
+        executed,
+        "capture runs nothing"
+    );
+    Order::get(db).set_reversed(db).to(false);
+    let _layer = <dyn Database>::end_memo_layer(db);
+    let (reversed, output) = output_owner(db, Key::new(db, mode));
+    assert!(!reversed);
+    assert_eq!(output.name(db), 0);
+    assert_eq!(output.value(db), 7);
+}
+
+fn check_output_owner(db: &Db, mode: u32, bits: u32) {
+    let (reversed, output) = output_owner(db, Key::new(db, mode));
+    assert!(reversed);
+    assert_eq!(output.name(db), u32::from(mode == 2));
+    assert_eq!(output.value(db), if mode == 1 { 8 } else { 7 });
+    if mode == 3 {
+        assert_eq!(owned_specified(db, output), 1);
+    }
+    assert_eq!(
+        output_owner::accumulated::<Diagnostic>(db, Key::new(db, mode))
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        if bits == 0 {
+            vec![90]
+        } else {
+            vec![90, 1, 11, 0, 10]
+        }
+    );
+    assert_eq!(
+        output_owner::accumulated::<TransientDiagnostic>(db, Key::new(db, mode))
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        match mode {
+            0 => vec![91, 107],
+            1 => vec![91, 108],
+            4 => vec![],
+            _ => vec![91],
+        }
+    );
+}
+
+#[test]
+fn live_output_owner_variants_require_unchanged_fields_and_ownership() {
+    for bits in [0, 3] {
+        for mode in 0..=6 {
+            let mut db = new_db(bits);
+            assert!(<dyn Database>::keep_fields_over_layers::<
+                OwnedOutput<'static>,
+                (u32, u32),
+            >(&mut db));
+            for segmented in [false, true] {
+                capture_output_owner(&mut db, mode);
+                if segmented {
+                    let _snapshot = SegmentSnapshot::save(&mut db);
+                } else {
+                    let _snapshot = save(&mut db);
+                }
+                Order::get(&db).set_reversed(&mut db).to(true);
+                db.executed.lock().unwrap().clear();
+                check_output_owner(&db, mode, bits);
+                assert_eq!(
+                    db.executed.lock().unwrap().contains(&"output_owner"),
+                    !matches!(mode, 0 | 4),
+                    "mode {mode}: only unchanged owned outputs permit reuse"
+                );
+                Order::get(&db).set_reversed(&mut db).to(false);
+            }
+            // Reused ownership must survive subsequent ordinary invalidation.
+            State::get(&db).set_bits(&mut db).to(3 - bits);
+            Order::get(&db).set_reversed(&mut db).to(true);
+            check_output_owner(&db, mode, 3 - bits);
+        }
+    }
+}
+
+#[test]
+fn restored_output_owner_variants_replay_process_local_guards() {
+    for format in ["json", "binary", "segments"] {
+        for mode in [0, 4] {
+            let mut db = new_db(3);
+            assert!(<dyn Database>::keep_fields_over_layers::<
+                OwnedOutput<'static>,
+                (u32, u32),
+            >(&mut db));
+            capture_output_owner(&mut db, mode);
+            let mut db = match format {
+                "json" => restore(&save(&mut db)),
+                "binary" => {
+                    <dyn Database>::verify_persisted_memos(&mut db);
+                    let bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
+                    let mut restored = Db::default();
+                    <dyn Database>::deserialize(
+                        &mut restored,
+                        &mut rmp_serde::Deserializer::new(bytes.as_slice()),
+                    )
+                    .unwrap();
+                    register_views(&restored);
+                    restored
+                }
+                _ => SegmentSnapshot::save(&mut db).restore(),
+            };
+            Order::get(&db).set_reversed(&mut db).to(true);
+            db.executed.lock().unwrap().clear();
+            check_output_owner(&db, mode, 3);
+            assert!(
+                db.executed.lock().unwrap().contains(&"output_owner"),
+                "{format}: outputs require replay after restart"
+            );
+        }
+    }
+}
+
+#[test]
+fn output_owner_variants_reattach_ownership_after_retirement() {
+    let _guard = STORE_FIXTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _reset = ResetStore;
+    for spill in [false, true] {
+        for mode in [0, 4] {
+            salsa::set_spill_store(
+                spill.then(|| Arc::new(Store::default()) as Arc<dyn salsa::SpillStore>),
+            );
+            let mut db = new_db(3);
+            assert!(<dyn Database>::keep_fields_over_layers::<
+                OwnedOutput<'static>,
+                (u32, u32),
+            >(&mut db));
+            salsa::register_query_ownership::<output_owner, dyn TestDb>(&mut db, leaf_owner);
+            let owners = [State::get(&db).as_id()];
+            salsa::activate_owner_roots(&mut db, &owners);
+            capture_output_owner(&mut db, mode);
+
+            let report = salsa::retire_owned_values(&mut db, &owners);
+            assert_eq!(report.released, usize::from(spill));
+            assert_eq!(report.retained, usize::from(!spill));
+            salsa::activate_owner_roots(&mut db, &owners);
+            Order::get(&db).set_reversed(&mut db).to(true);
+            db.executed.lock().unwrap().clear();
+            check_output_owner(&db, mode, 3);
+            assert!(!db.executed.lock().unwrap().contains(&"output_owner"));
+            assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
+
+            let report = salsa::retire_owned_values(&mut db, &owners);
+            assert_eq!(report.released, usize::from(spill));
+            assert_eq!(report.retained, usize::from(!spill));
+            salsa::activate_owner_roots(&mut db, &owners);
+            State::get(&db).set_bits(&mut db).to(0);
+            check_output_owner(&db, mode, 0);
         }
     }
 }

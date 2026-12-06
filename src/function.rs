@@ -1324,6 +1324,15 @@ where
                 .iter()
                 .copied(),
         );
+        keys.extend(
+            self.recorded_stale
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .map(|(id, _)| *id),
+        );
+        keys.sort_unstable();
+        keys.dedup();
         // A query nothing has asked for yet has no view to be asked through, and no key.
         if keys.is_empty() {
             return (0, 0);
@@ -1353,16 +1362,13 @@ where
             let replay = memo.accumulator_replay_reason(zalsa);
             #[cfg(feature = "accumulator")]
             let (replay, contributors) = {
-                let contributors = replay
-                    .is_some()
-                    .then(|| {
-                        accumulator_graph::AccumulatorGraph::capture_current(
-                            zalsa,
-                            db,
-                            &memo.header,
-                        )
-                    })
-                    .flatten();
+                let contributors = (replay.is_some()
+                    || (zalsa.has_accumulators()
+                        && memo.header.tracked_output_ids().next().is_some()))
+                .then(|| {
+                    accumulator_graph::AccumulatorGraph::capture_current(zalsa, db, &memo.header)
+                })
+                .flatten();
                 (
                     if contributors.is_some() { None } else { replay },
                     contributors,
@@ -1373,14 +1379,30 @@ where
                 ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, reason = reason.reason(), "a result requires native accumulator replay and is not kept");
                 continue;
             }
-            // A memo that made structs is not what it made, and one with no value to give back is nothing to keep.
+            #[cfg(feature = "accumulator")]
+            let can_keep_outputs = contributors.is_some();
+            #[cfg(not(feature = "accumulator"))]
+            let can_keep_outputs = false;
+            // A creator needs an exact graph and a live output guard; its memo
+            // alone cannot restore the fields of the structs it made.
             if (memo.value().is_none() && memo.encoded().is_none())
-                || memo.header.tracked_output_ids().next().is_some()
+                || (memo.header.tracked_output_ids().next().is_some() && !can_keep_outputs)
             {
                 continue;
             }
             let crate::zalsa_local::QueryOriginRef::Derived(edges) = memo.header.origin() else {
                 continue;
+            };
+            let outputs = if memo.header.tracked_output_ids().next().is_some() {
+                let Some(outputs) = crate::variants::TrackedOutputs::capture(
+                    zalsa,
+                    memo.header.revisions.tracked_struct_ids(),
+                ) else {
+                    continue;
+                };
+                Some(outputs)
+            } else {
+                None
             };
             // What it read of queries that are not saved is what those read, and so on down to what is.
             // In the order they were read: an interned slot is validated, as verification validates it, before what is keyed by it is asked.
@@ -1394,7 +1416,8 @@ where
             }
             let mut seen_sets = rustc_hash::FxHashSet::default();
             let mut seen = rustc_hash::FxHashSet::default();
-            let values = crate::variants::Read::new();
+            let mut values = crate::variants::Read::new();
+            values.outputs = outputs;
             #[cfg(feature = "accumulator")]
             let values = {
                 let mut values = values;

@@ -217,6 +217,13 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         false
     }
 
+    /// Exact field revision stamps of a live tracked output, without locking its fields.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn tracked_output_stamps(&self, _zalsa: &Zalsa, _id: Id) -> Option<Box<[Revision]>> {
+        None
+    }
+
     /// Returns the function-specific interface for this ingredient, if any.
     #[doc(hidden)]
     fn as_function(&self) -> Option<FunctionIngredientRef<'_>> {
