@@ -47,6 +47,28 @@ fn serialize_through_stale_nonpersistent_key() {
 }
 
 #[test]
+fn restored_flattened_queries_validate_idle_interned_keys_before_reading_their_memos() {
+    let mut db = salsa::DatabaseImpl::new();
+    let input = Input::new(&db, 1);
+    assert_eq!(flattened_value(&db, input), 1);
+    let serialized = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    let mut db = salsa::DatabaseImpl::new();
+    <dyn Database>::deserialize(
+        &mut db,
+        &mut serde_json::Deserializer::from_str(&serialized),
+    )
+    .unwrap();
+    <dyn Database>::init_view_casters(&db);
+
+    db.synthetic_write(salsa::Durability::LOW);
+    // The flattened set is unordered: its query is verified before its interned
+    // key edge. A new revision has made the key's validation idle, not invalid.
+    assert_eq!(flattened_value(&db, input), 1);
+    input.set_value(&mut db).to(2);
+    assert_eq!(flattened_value(&db, input), 2);
+}
+
+#[test]
 fn restore_into_a_later_revision() {
     let mut source = salsa::DatabaseImpl::new();
     let input = Input::new(&source, 1);
@@ -89,4 +111,19 @@ fn outer(db: &dyn Database, input: Input) -> u32 {
 #[salsa::tracked(returns(copy))]
 fn inner(db: &dyn Database, value: TransientValue<'_>) -> u32 {
     value.value(db)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn flattened_value(db: &dyn Database, input: Input) -> u32 {
+    forwarding_value(db, input)
+}
+
+#[salsa::tracked(returns(copy))]
+fn forwarding_value(db: &dyn Database, input: Input) -> u32 {
+    persisted_value(db, Value::new(db, input.value(db)))
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn persisted_value<'db>(db: &'db dyn Database, value: Value<'db>) -> u32 {
+    *value.value(db)
 }

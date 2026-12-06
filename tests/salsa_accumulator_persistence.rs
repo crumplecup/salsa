@@ -154,6 +154,7 @@ fn inspect_diagnostics(db: &dyn TestDb) -> usize {
 
 #[salsa::tracked(returns(copy))]
 fn transient(db: &dyn TestDb) -> u32 {
+    db.record("transient");
     branch(db)
 }
 
@@ -161,6 +162,112 @@ fn transient(db: &dyn TestDb) -> u32 {
 fn flattened(db: &dyn TestDb) -> u32 {
     db.record("flattened");
     transient(db)
+}
+
+#[salsa::tracked(returns(copy))]
+fn forwarding(db: &dyn TestDb) -> u32 {
+    db.record("forwarding");
+    if Order::get(db).reversed(db) {
+        leaf(db, Key::new(db, 1)) + transient(db)
+    } else {
+        transient(db) + leaf(db, Key::new(db, 1))
+    }
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn forwarded(db: &dyn TestDb) -> u32 {
+    db.record("forwarded");
+    Diagnostic(90).accumulate(db);
+    forwarding(db) + flattened(db)
+}
+
+#[salsa::tracked(returns(copy))]
+fn unsaved_producer(db: &dyn TestDb) -> u32 {
+    db.record("unsaved_producer");
+    if State::get(db).bits(db) != 0 {
+        Diagnostic(50).accumulate(db);
+    }
+    transient(db)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn unsaved_parent(db: &dyn TestDb) -> u32 {
+    db.record("unsaved_parent");
+    unsaved_producer(db)
+}
+
+#[salsa::tracked(returns(copy))]
+fn cutoff_producer(db: &dyn TestDb, state: State) -> u32 {
+    db.record("cutoff_producer");
+    if state.bits(db) != 0 {
+        Diagnostic(50).accumulate(db);
+    }
+    transient(db)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn producer_fingerprint(db: &dyn TestDb, state: State) -> u32 {
+    cutoff_producer(db, state)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn cutoff_parent(db: &dyn TestDb) -> u32 {
+    db.record("cutoff_parent");
+    cutoff_producer(db, State::get(db))
+}
+
+#[salsa::tracked(returns(copy))]
+fn untracked_forwarding(db: &dyn TestDb) -> u32 {
+    db.record("untracked_forwarding");
+    db.report_untracked_read();
+    transient(db)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn untracked_parent(db: &dyn TestDb) -> u32 {
+    db.record("untracked_parent");
+    untracked_forwarding(db)
+}
+
+#[salsa::tracked]
+struct Scratch<'db> {
+    n: u32,
+}
+
+#[salsa::tracked(returns(copy))]
+fn forwarding_with_outputs(db: &dyn TestDb) -> u32 {
+    db.record("forwarding_with_outputs");
+    let scratch = Scratch::new(db, 0);
+    specified_output::specify(db, scratch, 1);
+    transient(db)
+}
+
+#[salsa::tracked(specify, returns(copy))]
+fn specified_output<'db>(_db: &'db dyn TestDb, _scratch: Scratch<'db>) -> u32 {
+    0
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn outputs_parent(db: &dyn TestDb) -> u32 {
+    db.record("outputs_parent");
+    forwarding_with_outputs(db)
+}
+
+#[salsa::interned]
+struct TransientKey<'db> {
+    n: u32,
+}
+
+#[salsa::tracked(returns(copy))]
+fn keyed_forwarding<'db>(db: &'db dyn TestDb, key: TransientKey<'db>) -> u32 {
+    db.record("keyed_forwarding");
+    leaf(db, Key::new(db, *key.n(db)))
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn keyed_forwarded(db: &dyn TestDb) -> u32 {
+    db.record("keyed_forwarded");
+    keyed_forwarding(db, TransientKey::new(db, 0))
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -672,7 +779,7 @@ fn mixed_codecs_refresh_only_the_child_without_a_codec() {
 }
 
 #[test]
-fn transient_contributor_links_still_require_replay() {
+fn transparent_contributor_links_restore_without_replay() {
     let mut db = new_db(3);
     flattened(&db);
     let db = restore(&save(&mut db));
@@ -683,7 +790,257 @@ fn transient_contributor_links_still_require_replay() {
             .collect::<Vec<_>>(),
         [0, 10, 1, 11]
     );
-    assert_eq!(*db.executed.lock().unwrap(), ["flattened"]);
+    assert!(db.executed.lock().unwrap().is_empty());
+}
+
+#[test]
+fn saving_forwarded_contributors_does_not_require_idle_interned_keys_to_be_current() {
+    let mut db = new_db(3);
+    keyed_forwarded(&db);
+    db.synthetic_write(salsa::Durability::LOW);
+    // Neither this key nor its forwarding query is persisted or enumerated by
+    // the save. Inspecting the contributor graph must tolerate its idle key.
+    let text = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    let mut db = restore(&text);
+    assert_eq!(
+        keyed_forwarded::accumulated::<Diagnostic>(&db)
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        [0, 10]
+    );
+    assert!(db.executed.lock().unwrap().is_empty());
+    State::get(&db).set_bits(&mut db).to(0);
+    assert!(keyed_forwarded::accumulated::<Diagnostic>(&db).is_empty());
+}
+
+#[test]
+fn unordered_restored_sets_cannot_stand_in_for_ordered_contributor_links() {
+    let mut db = new_db(3);
+    flattened(&db);
+    let mut saved = SegmentSnapshot::save(&mut db);
+    let (_, text) = saved
+        .parts
+        .iter_mut()
+        .find(|(s, _)| s.name == "flattened")
+        .unwrap();
+    let mut entries: OrderedEntries = serde_json::from_str(text).unwrap();
+    let memo = &mut entries.0.last_mut().unwrap().1;
+    let origin = memo["revisions"]["origin"]["SharedDerived"]
+        .as_array_mut()
+        .unwrap();
+    assert!(!origin[0].as_array().unwrap().is_empty());
+    assert!(!origin[1].as_array().unwrap().is_empty());
+    // Older flattened origins kept just the value sets. Saving one unread must
+    // demand replay, rather than inventing contributor order from set members.
+    origin[1] = serde_json::json!([]);
+    *text = serde_json::to_string(&entries).unwrap();
+    let mut db = saved.restore();
+    let text = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    assert!(db.executed.lock().unwrap().is_empty());
+    let db = restore(&text);
+    assert_eq!(
+        flattened::accumulated::<Diagnostic>(&db)
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        [0, 10, 1, 11]
+    );
+    assert_eq!(*db.executed.lock().unwrap(), ["flattened", "transient"]);
+}
+
+#[test]
+fn forwarded_contributors_preserve_order_deduplication_and_lazy_codecs_across_resaves() {
+    for reversed in [false, true] {
+        let mut db = new_db(3);
+        Order::get(&db).set_reversed(&mut db).to(reversed);
+        let expected = if reversed {
+            vec![90, 1, 11, 0, 10]
+        } else {
+            vec![90, 0, 10, 1, 11]
+        };
+        assert_eq!(
+            forwarded::accumulated::<Diagnostic>(&db)
+                .iter()
+                .map(|v| v.0)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let mut db = restore(&save(&mut db));
+        ENCODED.set(0);
+        DECODED.set(0);
+        // Save unread maps twice, including a binary round trip: neither the
+        // value sets nor the ordered contributor lane may replace the other.
+        let bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
+        let mut db = Db::default();
+        <dyn Database>::deserialize(&mut db, &mut rmp_serde::Deserializer::new(bytes.as_slice()))
+            .unwrap();
+        register_views(&db);
+        let db = SegmentSnapshot::save(&mut db).restore();
+        assert_eq!(ENCODED.get(), 0);
+        assert_eq!(DECODED.get(), 0);
+        assert_eq!(
+            forwarded::accumulated::<Diagnostic>(&db)
+                .iter()
+                .map(|v| v.0)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            forwarded::accumulated::<Opaque>(&db)
+                .iter()
+                .map(|v| v.0)
+                .collect::<Vec<_>>(),
+            if reversed { vec![1, 0] } else { vec![0, 1] }
+        );
+        assert_eq!(DECODED.get(), 2);
+        assert!(db.executed.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn forwarded_summaries_follow_backdated_values_without_reexecuting_parents() {
+    for certify in [false, true] {
+        for before in [0, 3] {
+            let mut db = new_db(before);
+            forwarded(&db);
+            let mut db = restore(&save(&mut db));
+            assert_eq!(forwarded(&db), 0);
+            assert!(db.executed.lock().unwrap().is_empty());
+            for bits in [3, 0, 2, 1] {
+                change_diagnostics_without_changing_parent_values(&mut db, bits, certify);
+                let mut expected = vec![90];
+                for n in 0..2 {
+                    if bits & (1 << n) != 0 {
+                        expected.extend([n, n + 10]);
+                    }
+                }
+                assert_eq!(
+                    forwarded::accumulated::<Diagnostic>(&db)
+                        .iter()
+                        .map(|v| v.0)
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                assert!(db.executed.lock().unwrap().is_empty());
+                db = SegmentSnapshot::save(&mut db).restore();
+                assert_eq!(
+                    forwarded::accumulated::<Diagnostic>(&db)
+                        .iter()
+                        .map(|v| v.0)
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                assert!(db.executed.lock().unwrap().is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn forwarding_value_dependencies_still_invalidate_execution_order() {
+    let mut db = new_db(3);
+    forwarded(&db);
+    let mut db = restore(&save(&mut db));
+    Order::get(&db).set_reversed(&mut db).to(true);
+    assert_eq!(
+        forwarded::accumulated::<Diagnostic>(&db)
+            .iter()
+            .map(|v| v.0)
+            .collect::<Vec<_>>(),
+        [90, 1, 11, 0, 10]
+    );
+    assert_eq!(
+        *db.executed.lock().unwrap(),
+        ["forwarded", "forwarding", "transient"]
+    );
+}
+
+#[test]
+fn unsaved_side_outputs_replay_and_initially_empty_producers_can_start_accumulating() {
+    for bits in [0, 3] {
+        let mut db = new_db(bits);
+        unsaved_parent(&db);
+        let mut db = restore(&save(&mut db));
+        let expected = if bits == 0 {
+            vec![]
+        } else {
+            vec![50, 0, 10, 1, 11]
+        };
+        assert_eq!(
+            unsaved_parent::accumulated::<Diagnostic>(&db)
+                .iter()
+                .map(|v| v.0)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        if bits == 0 {
+            assert!(db.executed.lock().unwrap().is_empty());
+            State::get(&db).set_bits(&mut db).to(3);
+            assert_eq!(
+                unsaved_parent::accumulated::<Diagnostic>(&db)
+                    .iter()
+                    .map(|v| v.0)
+                    .collect::<Vec<_>>(),
+                [50, 0, 10, 1, 11]
+            );
+            assert!(db.executed.lock().unwrap().contains(&"unsaved_producer"));
+        } else {
+            assert_eq!(
+                *db.executed.lock().unwrap(),
+                ["unsaved_parent", "unsaved_producer", "transient"]
+            );
+        }
+    }
+}
+
+#[test]
+fn untracked_forwarding_queries_keep_the_replay_requirement() {
+    let mut db = new_db(3);
+    untracked_parent(&db);
+    let db = restore(&save(&mut db));
+    assert_eq!(untracked_parent::accumulated::<Diagnostic>(&db).len(), 4);
+    assert!(
+        db.executed
+            .lock()
+            .unwrap()
+            .contains(&"untracked_forwarding")
+    );
+}
+
+#[test]
+fn forwarding_queries_with_specified_outputs_keep_the_replay_requirement() {
+    let mut db = new_db(3);
+    outputs_parent(&db);
+    let db = restore(&save(&mut db));
+    assert_eq!(outputs_parent::accumulated::<Diagnostic>(&db).len(), 4);
+    assert_eq!(
+        *db.executed.lock().unwrap(),
+        ["outputs_parent", "forwarding_with_outputs", "transient"]
+    );
+}
+
+#[test]
+fn value_fingerprint_cutoffs_cannot_hide_new_contributions_in_forwarding_queries() {
+    let mut db = new_db(0);
+    assert!(<dyn Database>::register_cutoff(
+        &db,
+        "cutoff_producer",
+        "producer_fingerprint"
+    ));
+    cutoff_parent(&db);
+    producer_fingerprint(&db, State::get(&db));
+    let mut db = restore(&save(&mut db));
+    State::get(&db).set_bits(&mut db).to(3);
+    // Its value fingerprint stays zero while the unsaved query starts producing
+    // diagnostics. This boundary still needs replay to retain those outputs.
+    assert_eq!(
+        cutoff_parent::accumulated::<Diagnostic>(&db)
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        [50, 0, 10, 1, 11]
+    );
 }
 
 #[test]

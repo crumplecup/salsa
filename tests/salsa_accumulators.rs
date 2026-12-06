@@ -81,6 +81,19 @@ fn root(db: &dyn TestDb) -> u32 {
     }
 }
 
+#[salsa::tracked(returns(copy))]
+fn unsaved_producer(db: &dyn TestDb) -> u32 {
+    if State::get(db).diagnostics(db) != 0 {
+        Diagnostic(10).accumulate(db);
+    }
+    leaf(db, 0)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn unsaved_parent(db: &dyn TestDb) -> u32 {
+    unsaved_producer(db)
+}
+
 /// No transient links: an empty diagnostic graph can be reused across a restore.
 #[salsa::tracked(persist, returns(copy))]
 fn direct(db: &dyn TestDb) -> u32 {
@@ -283,7 +296,7 @@ fn changing_a_branch_retires_its_contributions_after_restore() {
 }
 
 #[test]
-fn save_reports_distinguish_missing_payloads_from_flattened_contributor_links() {
+fn save_reports_distinguish_missing_payloads_from_unsaved_contributors() {
     use tracing_subscriber::layer::SubscriberExt as _;
 
     #[derive(Clone)]
@@ -341,6 +354,7 @@ fn save_reports_distinguish_missing_payloads_from_flattened_contributor_links() 
         reports.0.lock().unwrap().clear();
         let mut db = new_db(bits);
         root(&db);
+        unsaved_parent(&db);
         serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
         let reports = reports.0.lock().unwrap();
         let root = reports
@@ -348,7 +362,15 @@ fn save_reports_distinguish_missing_payloads_from_flattened_contributor_links() 
             .find(|report| report.ingredient == "root")
             .unwrap_or_else(|| panic!("no root save report: {reports:?}"));
         assert_eq!(root.payloads, Some(0));
-        assert_eq!(root.graph, Some(1));
+        // The forwarding query has no contributions of its own. Its ordered
+        // persisted contributor links survive separately from the value sets.
+        assert_eq!(root.graph, Some(0));
+        let unsaved = reports
+            .iter()
+            .find(|report| report.ingredient == "unsaved_parent")
+            .unwrap();
+        assert_eq!(unsaved.payloads, Some(0));
+        assert_eq!(unsaved.graph, Some(u64::from(bits != 0)));
         let leaf = reports
             .iter()
             .find(|report| report.ingredient == "leaf_query")

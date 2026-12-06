@@ -27,6 +27,8 @@ use crate::{Cycle, Id, Revision};
 
 #[cfg(feature = "accumulator")]
 mod accumulated;
+#[cfg(all(feature = "accumulator", feature = "persistence"))]
+pub(crate) mod accumulator_graph;
 mod backdate;
 mod delete;
 mod diff_outputs;
@@ -2157,12 +2159,12 @@ mod persistence {
             {
                 QueryOriginRef::Derived(edges) => {
                     // SAFETY: Serialization's exclusive storage access prevents database writes.
-                    let (sets, own, _) = unsafe { flatten_memo(zalsa, edges, flattener) };
+                    let (sets, own, _) = unsafe { flatten_memo(zalsa, edges, flattener, true) };
                     Flat::Derived(sets, own)
                 }
                 QueryOriginRef::DerivedUntracked(edges) => {
                     // SAFETY: Serialization's exclusive storage access prevents database writes.
-                    let (sets, own, _) = unsafe { flatten_memo(zalsa, edges, flattener) };
+                    let (sets, own, _) = unsafe { flatten_memo(zalsa, edges, flattener, true) };
                     Flat::DerivedUntracked(sets, own)
                 }
                 QueryOriginRef::Assigned(key) => {
@@ -2215,7 +2217,8 @@ mod persistence {
                 };
                 count += 1;
                 // A memo as the state held it keeps its bytes whatever else changed: not flattened.
-                let replay = memo.accumulator_replay_reason(zalsa);
+                // SAFETY: Serialization has exclusive storage access throughout this save.
+                let replay = unsafe { memo.accumulator_replay_for_save(zalsa, &mut flattener) };
                 if let Some(reason) = replay {
                     match reason {
                         crate::function::memo::persistence::AccumulatorReplay::Payloads => {
@@ -2366,32 +2369,31 @@ mod persistence {
             // memos that is a chunk of the last state and as it was, the chunk and not the memos.
             let mut reused_chunks = u64::from(table_taken.is_some());
             let mut reused_memos = table_taken.map_or(0, |(_, memos)| memos as u64);
-            let mut write =
-                |map: &mut S::SerializeMap, key: &str, memo: &Memo<C>| -> Result<(), S::Error> {
-                    let number = |set: &LeafSet| numbers[&Arc::as_ptr(set)];
-                    let origin = match flat_of(memo, &mut flattener) {
-                        Flat::Assigned(key) => PersistentQueryOrigin::assigned(key),
-                        Flat::Derived(sets, own) => PersistentQueryOrigin::shared_derived(
+            let mut write = |map: &mut S::SerializeMap,
+                             key: &str,
+                             memo: &Memo<C>|
+             -> Result<(), S::Error> {
+                let number = |set: &LeafSet| numbers[&Arc::as_ptr(set)];
+                let origin = match flat_of(memo, &mut flattener) {
+                    Flat::Assigned(key) => PersistentQueryOrigin::assigned(key),
+                    Flat::Derived(sets, own) => PersistentQueryOrigin::shared_derived(
+                        sets.iter().map(number).collect(),
+                        own,
+                    ),
+                    Flat::DerivedUntracked(sets, own) => {
+                        PersistentQueryOrigin::shared_derived_untracked(
                             sets.iter().map(number).collect(),
                             own,
-                        ),
-                        Flat::DerivedUntracked(sets, own) => {
-                            PersistentQueryOrigin::shared_derived_untracked(
-                                sets.iter().map(number).collect(),
-                                own,
-                            )
-                        }
-                    };
-                    map.serialize_entry(
-                        key,
-                        &memo.with_origin(
-                            origin,
-                            zalsa.current_revision(),
-                            memo.accumulator_replay_reason(zalsa).is_some(),
-                            *errors,
-                        ),
-                    )
+                        )
+                    }
                 };
+                // SAFETY: Serialization has exclusive storage access throughout this save.
+                let replay = unsafe { memo.accumulator_replay_for_save(zalsa, &mut flattener) };
+                map.serialize_entry(
+                    key,
+                    &memo.with_origin(origin, zalsa.current_revision(), replay.is_some(), *errors),
+                )
+            };
             if let Some(plan) = plan.as_ref().filter(|_| keeping.is_some()) {
                 let first: FxHashMap<&str, (usize, &crate::chunks::PlannedChunk)> = plan
                     .iter()
@@ -2592,6 +2594,7 @@ mod persistence {
         zalsa: &Zalsa,
         edges: crate::zalsa_local::QueryEdges<'_>,
         flattener: &mut EdgeFlattener,
+        _preserve_contributors: bool,
     ) -> (Vec<LeafSet>, Box<[QueryEdge]>, crate::flatten::Closure) {
         let mut sets: Vec<LeafSet> = Vec::new();
         let mut own = FxIndexSet::default();
@@ -2633,6 +2636,22 @@ mod persistence {
                     if !sets.iter().any(|known| Arc::ptr_eq(known, &set)) {
                         sets.push(set);
                     }
+                }
+                // The shared sets validate values, but their order cannot serve
+                // as a contributor graph. Keep ordered persisted boundaries of
+                // transparent forwarding queries in the explicit edge lane.
+                #[cfg(feature = "accumulator")]
+                if _preserve_contributors
+                    && zalsa.has_accumulators()
+                    && edge.kind() == crate::zalsa_local::QueryEdgeKind::Input
+                    // SAFETY: The caller prevents writes throughout this traversal.
+                    && let Some(inputs) = unsafe {
+                        flattener
+                            .accumulator_graph
+                            .transparent_inputs(zalsa, edge.key())
+                    }
+                {
+                    own.extend(inputs.iter().copied());
                 }
             } else {
                 // Otherwise, serialize the minimum edges necessary to cover the dependency.
@@ -2701,7 +2720,7 @@ mod persistence {
                 continue;
             };
             // SAFETY: The caller prevents database writes and queries running.
-            let (sets, own, closure) = unsafe { flatten_memo(zalsa, edges, &mut flattener) };
+            let (sets, own, closure) = unsafe { flatten_memo(zalsa, edges, &mut flattener, false) };
             if !closure.trusted || closure.changed > verified_at {
                 continue;
             }

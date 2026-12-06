@@ -751,10 +751,39 @@ pub(crate) mod persistence {
     }
 
     impl<C: Configuration> Memo<C> {
-        /// Payloads without an opt-in codec need replay. Flattening also discards
-        /// contributor links (and their execution order), even if those queries
-        /// currently accumulate nothing. Persisted query links and the input
-        /// summary let native accumulated reads refresh any children needing replay.
+        /// Saves can bypass transparent unsaved queries while retaining ordered
+        /// persisted contributors beside the flattened value dependency sets.
+        /// In-memory variants still require their original native graph.
+        ///
+        /// # Safety
+        ///
+        /// The caller must prevent database writes, including query execution,
+        /// throughout this save's use of the flattener.
+        pub(crate) unsafe fn accumulator_replay_for_save(
+            &self,
+            zalsa: &crate::zalsa::Zalsa,
+            _flattener: &mut crate::flatten::EdgeFlattener,
+        ) -> Option<AccumulatorReplay> {
+            let replay = self.accumulator_replay_reason(zalsa);
+            #[cfg(feature = "accumulator")]
+            if matches!(replay, Some(AccumulatorReplay::ContributorGraph))
+                // SAFETY: The caller prevents database writes throughout this save.
+                && unsafe {
+                    _flattener
+                        .accumulator_graph
+                        .preserves(zalsa, self.header.origin())
+                }
+            {
+                return None;
+            }
+            replay
+        }
+
+        /// Payloads without an opt-in codec need replay. Edges to unsaved queries
+        /// and unordered dependency sets also require replay unless a save can
+        /// preserve their contributor links (see `accumulator_replay_for_save`).
+        /// Persisted query links and the input summary let native accumulated
+        /// reads refresh any children needing replay.
         pub(crate) fn accumulator_replay_reason(
             &self,
             zalsa: &crate::zalsa::Zalsa,

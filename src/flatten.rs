@@ -411,6 +411,8 @@ impl RunBuilder {
 /// does not depend on which ingredient asks).
 #[doc(hidden)]
 pub struct EdgeFlattener {
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    pub(crate) accumulator_graph: crate::function::accumulator_graph::AccumulatorGraph,
     /// The number of each persisted edge seen, and the edge of each number.
     numbers: FxHashMap<QueryEdge, u32>,
     edges: Vec<QueryEdge>,
@@ -488,6 +490,8 @@ pub(crate) struct FlattenStats {
 impl Default for EdgeFlattener {
     fn default() -> Self {
         Self {
+            #[cfg(all(feature = "accumulator", feature = "persistence"))]
+            accumulator_graph: Default::default(),
             numbers: FxHashMap::default(),
             edges: Vec::new(),
             interned: HashSet::new(),
@@ -1330,6 +1334,19 @@ pub(crate) fn set_changed_after(
                 .is_some();
             if is_query != queries {
                 continue;
+            }
+            // Sets do not retain execution order. In particular, a query can
+            // precede the interned key edge that originally made its memo safe
+            // to read. Validate that key before touching the query's memo table;
+            // a reused slot invalidates the saved dependency instead.
+            #[cfg(feature = "persistence")]
+            if is_query
+                && !zalsa
+                    .lookup_ingredient(zalsa.ingredient_index(edge.key().key_index()))
+                    .key_is_there(zalsa, db, edge.key().key_index())
+            {
+                changed = Some(edge);
+                break 'passes;
             }
             if edge.kind() == crate::zalsa_local::QueryEdgeKind::Input
                 && matches!(
