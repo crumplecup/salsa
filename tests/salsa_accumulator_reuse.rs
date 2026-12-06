@@ -514,3 +514,130 @@ fn native_cutoffs_preserve_reuse_through_stale_saves() {
         }
     }
 }
+
+#[salsa::tracked(returns(clone))]
+fn native_output<'db>(db: &'db dyn TestDb, key: Key<'db>) -> NativeValue {
+    db.record("native_output");
+    let bits = *State::get(db).bits(db);
+    let output = SavedScratch::new(db, bits);
+    assert_eq!(*output.n(db), bits);
+    #[cfg(feature = "accumulator")]
+    Diagnostic(40 + key.n(db)).accumulate(db);
+    #[cfg(not(feature = "accumulator"))]
+    let _ = key.n(db);
+    output_leaf(db, output);
+    native_output_consumer(db, output);
+    NativeValue(0)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn native_output_root<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
+    db.record("native_output_root");
+    native_output(db, key).0
+}
+
+fn read_native_output(db: &Db, bits: u32) {
+    let key = Key::new(db, 0);
+    assert_eq!(native_output_root(db, key), 0);
+    #[cfg(feature = "accumulator")]
+    assert_eq!(
+        native_output_root::accumulated::<Diagnostic>(db, key)
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        [40, 10 + bits, 50 + bits]
+    );
+    #[cfg(not(feature = "accumulator"))]
+    let _ = bits;
+}
+
+#[test]
+fn native_persisted_output_owners_preserve_snapshot_reuse() {
+    for format in 0..6 {
+        for durability in [salsa::Durability::LOW, salsa::Durability::HIGH] {
+            let mut db = Db::default();
+            let _ = State::builder(1).durability(durability).new(&db);
+            read_native_output(&db, 1);
+            for _ in 0..2 {
+                db = native_roundtrip(&mut db, format);
+                read_native_output(&db, 1);
+                assert_executed(&db, &[]);
+            }
+            for bits in [0, 2, 1] {
+                State::get(&db).set_bits(&mut db).to(bits);
+                db = native_roundtrip(&mut db, format);
+                read_native_output(&db, bits);
+                assert_executed(
+                    &db,
+                    &[
+                        "native_output_root",
+                        "native_output",
+                        "output_leaf",
+                        "native_output_consumer",
+                    ],
+                );
+                db = native_roundtrip(&mut db, format);
+                read_native_output(&db, bits);
+                assert_executed(&db, &[]);
+            }
+        }
+    }
+}
+
+#[salsa::tracked(returns(clone))]
+fn native_output_consumer<'db>(db: &'db dyn TestDb, output: SavedScratch<'db>) -> NativeValue {
+    db.record("native_output_consumer");
+    let bits = *output.n(db);
+    #[cfg(feature = "accumulator")]
+    Diagnostic(50 + bits).accumulate(db);
+    #[cfg(not(feature = "accumulator"))]
+    let _ = bits;
+    NativeValue(0)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn persisted_output_root(db: &dyn TestDb) -> u32 {
+    db.record("persisted_output_root");
+    let bits = *State::get(db).bits(db);
+    let output = SavedScratch::new(db, bits);
+    native_output_consumer(db, output).0
+}
+
+fn read_persisted_output(db: &Db, bits: u32) {
+    assert_eq!(persisted_output_root(db), 0);
+    #[cfg(feature = "accumulator")]
+    assert_eq!(
+        persisted_output_root::accumulated::<Diagnostic>(db)
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        [50 + bits]
+    );
+    #[cfg(not(feature = "accumulator"))]
+    let _ = bits;
+}
+
+#[test]
+fn native_tracked_arguments_preserve_snapshot_reuse() {
+    for format in 0..6 {
+        for durability in [salsa::Durability::LOW, salsa::Durability::HIGH] {
+            let mut db = Db::default();
+            let _ = State::builder(1).durability(durability).new(&db);
+            read_persisted_output(&db, 1);
+            for _ in 0..2 {
+                db = native_roundtrip(&mut db, format);
+                read_persisted_output(&db, 1);
+                assert_executed(&db, &[]);
+            }
+            for bits in [0, 2, 1] {
+                State::get(&db).set_bits(&mut db).to(bits);
+                db = native_roundtrip(&mut db, format);
+                read_persisted_output(&db, bits);
+                assert_executed(&db, &["persisted_output_root", "native_output_consumer"]);
+                db = native_roundtrip(&mut db, format);
+                read_persisted_output(&db, bits);
+                assert_executed(&db, &[]);
+            }
+        }
+    }
+}

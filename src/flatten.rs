@@ -1311,18 +1311,19 @@ pub(crate) fn set_changed_after(
         }
     };
     let mut changed = None;
-    // The queries first, then the rest: a tracked field is set when the query that made its struct
-    // has run, and that query is among the edges. A set holds its edges in the order they were first
-    // seen, which can put a field before the query that makes it, and a field read first says it
-    // has not changed because its query has not yet run again.
-    'passes: for queries in [true, false] {
+    // Check external inputs before queries, then tracked fields. An input that
+    // changed must stop verification before a consumer locks an old tracked
+    // output: its native creator may have been flattened away, and must run
+    // again before that output can be read. Queries still precede tracked fields
+    // so persisted creators can update their outputs before field comparison.
+    'passes: for pass in 0..3 {
         for (position, edge) in set.positioned() {
             if unchanged_before(position) {
                 continue;
             }
             SET_MEMBERS_CHECKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if edge.is_watermark() {
-                if !queries && zalsa.last_changed_revision(WATERMARK_DURABILITY) > since {
+                if pass == 0 && zalsa.last_changed_revision(WATERMARK_DURABILITY) > since {
                     changed = Some(edge);
                     break 'passes;
                 }
@@ -1332,7 +1333,17 @@ pub(crate) fn set_changed_after(
                 .lookup_ingredient(edge.key().ingredient_index())
                 .as_function()
                 .is_some();
-            if is_query != queries {
+            let edge_pass = if is_query {
+                1
+            } else if zalsa
+                .lookup_ingredient(zalsa.ingredient_index(edge.key().key_index()))
+                .is_tracked_struct()
+            {
+                2
+            } else {
+                0
+            };
+            if edge_pass != pass {
                 continue;
             }
             // Sets do not retain execution order. In particular, a query can
