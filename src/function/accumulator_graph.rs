@@ -290,7 +290,6 @@ impl AccumulatorGraph {
                 .revisions
                 .out_of_date(std::sync::atomic::Ordering::Acquire)
             || !matches!(header.origin(), QueryOriginRef::Derived(_))
-            || (has_outputs && !self.retain_native)
         {
             return None;
         }
@@ -299,7 +298,7 @@ impl AccumulatorGraph {
             return None;
         }
         let inputs = self.inputs(zalsa, header.origin(), lookup)?;
-        let inputs = if has_own_values || has_cutoff || has_outputs {
+        let inputs = if has_own_values || has_cutoff || (has_outputs && self.retain_native) {
             // Preserve this producer's identity, payloads and native subtree.
             // In particular, do not merge its payloads into a caller: the same
             // producer may also be reached through another branch of the DAG.
@@ -323,6 +322,11 @@ impl AccumulatorGraph {
             links.push(QueryEdge::input(key));
             Arc::from(links)
         } else {
+            // A snapshot's scalar lane already flattens this unsaved query.
+            // If it has no contributions of its own, its tracked/specifying
+            // outputs need not be recreated just to visit persisted descendants.
+            // Live variants still retain the owner above: they may revive a
+            // different execution while those outputs remain in the database.
             inputs
         };
         self.links.insert(key, Some(Arc::clone(&inputs)));

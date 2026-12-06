@@ -46,6 +46,8 @@ pub use error::AccumulatorReadError;
 /// order and deduplication. Other persisted memos can reuse their values. Save reports on the
 /// `salsa::persistence` tracing target count these cases as
 /// `accumulator_payload_replays` and `accumulator_graph_replays`.
+/// A forwarding query's tracked or specified outputs alone do not require
+/// snapshot replay when its contributions all come from persisted descendants.
 /// Restored value dependency sets never define contributor order. If any
 /// required ordered link is missing, the query reexecutes before exposing its
 /// accumulated values; saving that memo unread preserves the replay requirement.

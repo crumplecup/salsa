@@ -1383,15 +1383,12 @@ fn untracked_forwarding_queries_keep_the_replay_requirement() {
 }
 
 #[test]
-fn forwarding_queries_with_specified_outputs_keep_the_replay_requirement() {
+fn forwarding_queries_with_specified_outputs_preserve_persisted_contributors() {
     let mut db = new_db(3);
     outputs_parent(&db);
     let db = restore(&save(&mut db));
     assert_eq!(outputs_parent::accumulated::<Diagnostic>(&db).len(), 4);
-    assert_eq!(
-        *db.executed.lock().unwrap(),
-        ["outputs_parent", "forwarding_with_outputs", "transient"]
-    );
+    assert!(db.executed.lock().unwrap().is_empty());
 }
 
 #[test]
