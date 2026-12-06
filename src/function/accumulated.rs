@@ -12,12 +12,15 @@ where
 {
     /// Helper used by `accumulate` functions. Computes the results accumulated by `database_key_index`
     /// and its inputs.
+    #[track_caller]
     pub fn accumulated_by<'db, A>(&self, db: &'db C::DbView, key: Id) -> Vec<&'db A>
     where
         A: accumulator::Accumulator,
     {
-        self.try_accumulated_by(db, key)
-            .unwrap_or_else(|error| panic!("{error}"))
+        match self.try_accumulated_by(db, key) {
+            Ok(values) => values,
+            Err(error) => error.throw(),
+        }
     }
 
     /// Fallible accumulator traversal. Query execution and cancellation retain

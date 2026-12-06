@@ -547,6 +547,70 @@ fn codec_errors_report_the_read_call_site_through_tracked_helpers() {
 }
 
 #[test]
+fn infallible_reads_preserve_typed_codec_errors_and_tracked_call_sites() {
+    use std::error::Error;
+
+    #[track_caller]
+    fn inner(db: &Db, keyed: bool) -> Vec<&Opaque> {
+        if keyed {
+            leaf::accumulated::<Opaque>(db, Key::new(db, 1))
+        } else {
+            root::accumulated::<Opaque>(db)
+        }
+    }
+
+    #[track_caller]
+    fn outer(db: &Db, keyed: bool) -> Vec<&Opaque> {
+        inner(db, keyed)
+    }
+
+    fn untracked<'db>(db: &'db Db, keyed: bool, line: &Cell<u32>) -> Vec<&'db Opaque> {
+        line.set(line!() + 1);
+        outer(db, keyed)
+    }
+
+    let mut db = new_db(3);
+    root(&db);
+    let db = restore(&save(&mut db));
+    REJECT_DECODE.set(Some(1));
+    let mut failures = vec![];
+    for keyed in [false, true] {
+        for mode in 0..3 {
+            let line = Cell::new(0);
+            let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match mode {
+                0 if keyed => {
+                    line.set(line!() + 1);
+                    leaf::accumulated::<Opaque>(&db, Key::new(&db, 1))
+                }
+                0 => {
+                    line.set(line!() + 1);
+                    root::accumulated::<Opaque>(&db)
+                }
+                1 => {
+                    line.set(line!() + 1);
+                    outer(&db, keyed)
+                }
+                _ => untracked(&db, keyed, &line),
+            }))
+            .err()
+            .expect("the infallible wrapper must propagate the failed read");
+            failures.push((failure, line.get()));
+        }
+    }
+    REJECT_DECODE.set(None);
+
+    for (failure, line) in failures {
+        let error = failure
+            .downcast::<salsa::AccumulatorReadError>()
+            .expect("the codec error must remain typed rather than becoming a string");
+        assert!(error.source().unwrap().is::<rmp_serde::decode::Error>());
+        assert_eq!(error.location().file(), file!());
+        assert_eq!(error.location().line(), line);
+    }
+    assert_eq!(root::try_accumulated::<Opaque>(&db).unwrap().len(), 2);
+}
+
+#[test]
 fn fallible_reads_return_codec_errors_without_poisoning_payloads() {
     let mut db = new_db(3);
     root(&db);

@@ -2,6 +2,8 @@
 ///
 /// Returned by generated `query::try_accumulated` methods. Query execution can
 /// still panic or be cancelled according to the normal Salsa query semantics.
+/// The infallible `query::accumulated` methods panic with this typed payload;
+/// prefer `try_accumulated` to handle saved payload failures as a `Result`.
 /// The location identifies the accumulated read that failed, rather than the
 /// internal codec helper. Helpers can forward their caller with `#[track_caller]`.
 /// Calls through a function pointer or an untracked closure stop that forwarding.
@@ -27,6 +29,13 @@ pub enum AccumulatorReadError {
 }
 
 impl AccumulatorReadError {
+    /// Preserve the error and its foreign sources through the infallible API.
+    #[cold]
+    #[track_caller]
+    pub(crate) fn throw(self) -> ! {
+        std::panic::panic_any(self)
+    }
+
     /// The call site that requested the failed accumulated read.
     pub fn location(&self) -> &'static std::panic::Location<'static> {
         match self {
@@ -131,7 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn foreign_sources_survive_helpers_boxing_and_reporting() {
+    fn foreign_sources_survive_helpers_boxing_unwinding_and_reporting() {
         let line = line!() + 1;
         let error = decode_through_helper();
         let location = error.location();
@@ -145,6 +154,10 @@ mod tests {
             .map_err(|error| Box::new(error) as Box<dyn Error + Send + Sync>)
             .unwrap_err();
         let error = boxed.downcast::<AccumulatorReadError>().unwrap();
+        assert!(std::ptr::eq(error.location(), location));
+        let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (*error).throw()))
+            .unwrap_err();
+        let error = payload.downcast::<AccumulatorReadError>().unwrap();
         assert!(std::ptr::eq(error.location(), location));
         let report = eyre::Report::new(*error).wrap_err("reading diagnostics");
         assert!(

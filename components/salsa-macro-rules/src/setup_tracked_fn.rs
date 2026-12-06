@@ -473,6 +473,10 @@ macro_rules! setup_tracked_fn {
 
             impl $fn_name {
                 $zalsa::gate_accumulated! {
+                    /// Reads accumulated values, panicking with a typed
+                    /// `AccumulatorReadError` if saved payloads cannot be read.
+                    /// Use `try_accumulated` to handle these errors as a `Result`.
+                    #[track_caller]
                     pub fn accumulated<$db_lt, A: ::salsa::Accumulator>(
                         $db: &$db_lt dyn $Db,
                         $($input_id: $interned_input_ty,)*
