@@ -24,10 +24,36 @@ struct Key<'db> {
     n: u32,
 }
 
+#[salsa::interned(revisions = 1)]
+struct TransientKey<'db> {
+    #[returns(copy)]
+    n: SameShard,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, salsa::SalsaValue)]
+struct SameShard(u32);
+
+impl std::hash::Hash for SameShard {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // Make slot reuse deterministic in the native identity guard test.
+        state.write_u8(0);
+    }
+}
+
+#[salsa::tracked(returns(copy))]
+fn transient_key(db: &dyn TestDb, state: State, n: u32) -> TransientKey<'_> {
+    let _ = state.bits(db);
+    TransientKey::new(db, SameShard(n))
+}
+
 #[cfg(feature = "accumulator")]
 #[salsa::accumulator(persist)]
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Diagnostic(u32);
+
+#[cfg(feature = "accumulator")]
+#[salsa::accumulator]
+struct TransientDiagnostic(u32);
 
 #[salsa::db]
 trait TestDb: Database {
@@ -763,4 +789,255 @@ fn retained_native_output_contributors_preserve_snapshot_reuse() {
             read_native_output_variant(&db, mode, true, 2);
         }
     }
+}
+
+#[salsa::tracked(returns(clone))]
+fn transient_producer(db: &dyn TestDb) -> NativeValue {
+    db.record("transient_producer");
+    let bits = *State::get(db).bits(db);
+    #[cfg(feature = "accumulator")]
+    TransientDiagnostic(bits).accumulate(db);
+    #[cfg(not(feature = "accumulator"))]
+    let _ = bits;
+    NativeValue(0)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn transient_root(db: &dyn TestDb) -> u32 {
+    db.record("transient_root");
+    *State::get(db).bits(db) + transient_producer(db).0
+}
+
+fn read_transient(db: &Db, bits: u32) {
+    assert_eq!(transient_root(db), bits);
+    #[cfg(feature = "accumulator")]
+    assert_eq!(
+        transient_root::accumulated::<TransientDiagnostic>(db)
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        [bits]
+    );
+}
+
+#[test]
+fn live_native_payload_variants_do_not_require_a_disk_codec() {
+    let mut db = Db::default();
+    State::new(&db, 0);
+    read_transient(&db, 0);
+    for _ in 0..2 {
+        <dyn Database>::record_memo_layer(&mut db);
+        State::get(&db).set_bits(&mut db).to(1);
+        read_transient(&db, 1);
+        <dyn Database>::keep_variants(&db);
+        State::get(&db).set_bits(&mut db).to(0);
+        let _layer = <dyn Database>::end_memo_layer(&mut db);
+        read_transient(&db, 0);
+        State::get(&db).set_bits(&mut db).to(1);
+        db.executed.lock().unwrap().clear();
+        read_transient(&db, 1);
+        assert_executed(&db, &[]);
+        // Header reuse never publishes an arbitrary native return value.
+        transient_producer(&db);
+        assert_executed(&db, &["transient_producer"]);
+        State::get(&db).set_bits(&mut db).to(0);
+        read_transient(&db, 0);
+    }
+}
+
+#[salsa::tracked(returns(clone))]
+fn transient_key_producer<'db>(db: &'db dyn TestDb, key: TransientKey<'db>) -> NativeValue {
+    db.record("transient_key_producer");
+    let value = *State::get(db).bits(db) + key.n(db).0;
+    #[cfg(feature = "accumulator")]
+    Diagnostic(value).accumulate(db);
+    #[cfg(not(feature = "accumulator"))]
+    let _ = value;
+    NativeValue(0)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn transient_key_root(db: &dyn TestDb) -> u32 {
+    db.record("transient_key_root");
+    *State::get(db).bits(db) + transient_key_producer(db, transient_key(db, State::get(db), 7)).0
+}
+
+#[test]
+fn live_native_payload_variants_do_not_require_an_argument_codec() {
+    let mut db = Db::default();
+    State::new(&db, 0);
+    assert_eq!(transient_key_root(&db), 0);
+    <dyn Database>::record_memo_layer(&mut db);
+    State::get(&db).set_bits(&mut db).to(1);
+    assert_eq!(transient_key_root(&db), 1);
+    <dyn Database>::keep_variants(&db);
+    State::get(&db).set_bits(&mut db).to(0);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    assert_eq!(transient_key_root(&db), 0);
+    State::get(&db).set_bits(&mut db).to(1);
+    db.executed.lock().unwrap().clear();
+    assert_eq!(transient_key_root(&db), 1);
+    #[cfg(feature = "accumulator")]
+    assert_eq!(
+        transient_key_root::accumulated::<Diagnostic>(&db)
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        [8]
+    );
+    assert_executed(&db, &[]);
+}
+
+#[test]
+fn native_argument_variants_reject_reused_slots_and_restart() {
+    use salsa::plumbing::AsId;
+    for restart in [false, true] {
+        let mut db = Db::default();
+        State::new(&db, 0);
+        let original = transient_key(&db, State::get(&db), 7).as_id();
+        assert_eq!(transient_key_root(&db), 0);
+        <dyn Database>::record_memo_layer(&mut db);
+        State::get(&db).set_bits(&mut db).to(1);
+        assert_eq!(transient_key_root(&db), 1);
+        <dyn Database>::keep_variants(&db);
+        State::get(&db).set_bits(&mut db).to(0);
+        let _layer = <dyn Database>::end_memo_layer(&mut db);
+        assert_eq!(transient_key_root(&db), 0);
+        if restart {
+            // Native identity guards must never be written into disk variants.
+            db = native_roundtrip(&mut db, 1);
+        } else {
+            for n in 10..30 {
+                State::get(&db).set_bits(&mut db).to(n);
+                transient_key(&db, State::get(&db), n);
+            }
+            assert_ne!(transient_key(&db, State::get(&db), 7).as_id(), original);
+        }
+        State::get(&db).set_bits(&mut db).to(1);
+        db.executed.lock().unwrap().clear();
+        assert_eq!(transient_key_root(&db), 1);
+        #[cfg(feature = "accumulator")]
+        assert_eq!(
+            transient_key_root::accumulated::<Diagnostic>(&db)
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [8]
+        );
+        assert_executed(&db, &["transient_key_root", "transient_key_producer"]);
+    }
+}
+
+#[salsa::tracked(returns(clone))]
+fn native_output_only(db: &dyn TestDb) -> NativeValue {
+    db.record("native_output_only");
+    let bits = *State::get(db).bits(db);
+    SavedScratch::new(db, bits % 2);
+    #[cfg(feature = "accumulator")]
+    Diagnostic(60 + bits).accumulate(db);
+    NativeValue(0)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn native_output_only_root(db: &dyn TestDb) -> u32 {
+    db.record("native_output_only_root");
+    *State::get(db).bits(db) + native_output_only(db).0
+}
+
+fn read_output_only(db: &Db, bits: u32) {
+    assert_eq!(native_output_only_root(db), bits);
+    #[cfg(feature = "accumulator")]
+    assert_eq!(
+        native_output_only_root::accumulated::<Diagnostic>(db)
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        [60 + bits]
+    );
+}
+
+#[test]
+fn native_output_variants_reuse_equal_fields_with_new_revision_stamps() {
+    let mut db = Db::default();
+    State::new(&db, 0);
+    assert!(<dyn Database>::keep_fields_over_layers::<
+        SavedScratch<'static>,
+        (u32,),
+    >(&mut db));
+    read_output_only(&db, 0);
+    <dyn Database>::record_memo_layer(&mut db);
+    State::get(&db).set_bits(&mut db).to(1);
+    read_output_only(&db, 1);
+    <dyn Database>::keep_variants(&db);
+    State::get(&db).set_bits(&mut db).to(0);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    read_output_only(&db, 0);
+    for bits in [2, 3] {
+        State::get(&db).set_bits(&mut db).to(bits);
+        read_output_only(&db, bits);
+    }
+    State::get(&db).set_bits(&mut db).to(1);
+    db.executed.lock().unwrap().clear();
+    read_output_only(&db, 1);
+    assert_executed(&db, &[]);
+}
+
+#[cfg(feature = "accumulator")]
+#[salsa::tracked(returns(clone))]
+fn native_output_with_reader(db: &dyn TestDb) -> NativeValue {
+    db.record("native_output_with_reader");
+    let bits = *State::get(db).bits(db);
+    let scratch = SavedScratch::new(db, bits % 2);
+    output_leaf(db, scratch);
+    Diagnostic(80 + bits).accumulate(db);
+    NativeValue(0)
+}
+
+#[cfg(feature = "accumulator")]
+#[salsa::tracked(persist, returns(copy))]
+fn native_output_with_reader_root(db: &dyn TestDb) -> u32 {
+    db.record("native_output_with_reader_root");
+    *State::get(db).bits(db) + native_output_with_reader(db).0
+}
+
+#[cfg(feature = "accumulator")]
+#[test]
+fn tracing_rejected_output_variants_does_not_refresh_stale_fields() {
+    fn run() -> Vec<&'static str> {
+        let mut db = Db::default();
+        State::new(&db, 0);
+        assert!(<dyn Database>::keep_fields_over_layers::<
+            SavedScratch<'static>,
+            (u32,),
+        >(&mut db));
+        assert_eq!(native_output_with_reader_root(&db), 0);
+        <dyn Database>::record_memo_layer(&mut db);
+        State::get(&db).set_bits(&mut db).to(1);
+        assert_eq!(native_output_with_reader_root(&db), 1);
+        <dyn Database>::keep_variants(&db);
+        State::get(&db).set_bits(&mut db).to(0);
+        let _layer = <dyn Database>::end_memo_layer(&mut db);
+        assert_eq!(native_output_with_reader_root(&db), 0);
+        State::get(&db).set_bits(&mut db).to(2);
+        assert_eq!(native_output_with_reader_root(&db), 2);
+        State::get(&db).set_bits(&mut db).to(1);
+        db.executed.lock().unwrap().clear();
+        assert_eq!(native_output_with_reader_root(&db), 1);
+        assert_eq!(
+            native_output_with_reader_root::accumulated::<Diagnostic>(&db)
+                .iter()
+                .map(|d| d.0)
+                .collect::<Vec<_>>(),
+            [81, 11]
+        );
+        db.executed.lock().unwrap().clone()
+    }
+
+    let expected = run();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(std::io::sink)
+        .finish();
+    let traced = tracing::subscriber::with_default(subscriber, run);
+    assert_eq!(traced, expected, "debug tracing must preserve execution");
 }

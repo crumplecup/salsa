@@ -1795,8 +1795,10 @@ fn variants_keep_native_producer_identity_order_and_payloads_without_codecs() {
             db.executed.lock().unwrap().clear();
             assert!(native_variant(&db));
             let executed = db.executed.lock().unwrap().clone();
-            assert!(!executed.contains(&"native_variant"), "{executed:?}");
-            assert!(executed.contains(&"native_producer_0"), "{executed:?}");
+            assert!(
+                executed.is_empty(),
+                "reuse retained native headers: {executed:?}"
+            );
             assert_eq!(
                 native_variant::accumulated::<Diagnostic>(&db)
                     .iter()
@@ -2866,7 +2868,7 @@ fn reused_native_variants_validate_argument_tuples_in_later_revisions() {
 }
 
 #[test]
-fn native_variants_recreate_evicted_producers_without_reexecuting_the_parent() {
+fn native_variants_reuse_evicted_producer_headers_without_reexecution() {
     let mut db = new_db(3);
     capture_native_variant(&mut db);
     for _ in 0..2 {
@@ -2876,9 +2878,10 @@ fn native_variants_recreate_evicted_producers_without_reexecuting_the_parent() {
         db.executed.lock().unwrap().clear();
         assert!(native_variant(&db));
         let executed = db.executed.lock().unwrap().clone();
-        assert!(!executed.contains(&"native_variant"), "{executed:?}");
-        assert!(executed.contains(&"native_producer_0"), "{executed:?}");
-        assert!(executed.contains(&"native_producer_1"), "{executed:?}");
+        assert!(
+            executed.is_empty(),
+            "reuse evicted native headers: {executed:?}"
+        );
         assert_eq!(
             native_variant::accumulated::<Diagnostic>(&db)
                 .iter()
@@ -2987,8 +2990,12 @@ fn native_variant_reuse_reattaches_ownership_after_retirement() {
                 .collect::<Vec<_>>(),
             [61, 60]
         );
-        // The reused parent needs fresh reverse links just like its recreated
-        // children. A second retirement must find all three current payloads.
+        // Header reuse reconstructs no native return values, so only the
+        // parent's scalar payload has a RAM ownership membership. Fetching
+        // the native values must recreate and attach both payloads normally.
+        assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
+        native_producer(&db, Key::new(&db, 0), 0);
+        native_producer(&db, Key::new(&db, 1), 0);
         assert_eq!(salsa::owner_index_stats(&mut db).memberships, 3);
         let report = salsa::retire_owned_values(&mut db, &owners);
         assert_eq!(report.released, if spill { 3 } else { 2 });

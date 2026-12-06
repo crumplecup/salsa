@@ -77,7 +77,8 @@ pub use error::AccumulatorReadError;
 /// Save reports count the omitted variants as `native_only_variants`.
 /// A retained query that itself creates tracked structs can also be reused
 /// while its current memo owns exactly the same live structs with unchanged
-/// field versions. Changed or replaced outputs, specified query results, and
+/// field values, or unchanged field revisions when no codec is available.
+/// Changed or replaced outputs, specified query results, and
 /// outputs needed after restart are reconstructed by executing their creator.
 pub trait Accumulator: Send + Sync + Any + Sized + UnwindSafe {
     const DEBUG_NAME: &'static str;

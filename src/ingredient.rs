@@ -224,6 +224,18 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         None
     }
 
+    /// Fingerprint a creator's fields without taking a revision read lock.
+    ///
+    /// # Safety
+    /// The caller must establish that `id` is live and prevent its creator
+    /// from writing until the fingerprint is complete, by holding that
+    /// creator's query claim.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    unsafe fn tracked_output_fingerprint(&self, _zalsa: &Zalsa, _id: Id) -> Option<u64> {
+        None
+    }
+
     /// Returns the function-specific interface for this ingredient, if any.
     #[doc(hidden)]
     fn as_function(&self) -> Option<FunctionIngredientRef<'_>> {

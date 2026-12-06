@@ -1443,6 +1443,14 @@ where
         }
     }
 
+    #[cfg(feature = "persistence")]
+    unsafe fn tracked_output_fingerprint(&self, zalsa: &Zalsa, id: Id) -> Option<u64> {
+        // SAFETY: The caller prevents writes by the creator. No reference to
+        // the fields escapes the fingerprint calculation. In particular, a
+        // mismatch must not read-lock fields that fallback execution updates.
+        Self::fingerprint_of(zalsa, id)
+    }
+
     unsafe fn maybe_changed_after(
         &self,
         _zalsa: &Zalsa,

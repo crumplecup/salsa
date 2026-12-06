@@ -13,6 +13,10 @@ use crate::sync::Arc;
 #[derive(Default, PartialEq, Eq)]
 pub struct Read {
     values: Vec<(DatabaseKeyIndex, u64)>,
+    /// Immutable interned dependencies without a value codec. Their slot and
+    /// generation are sufficient within this database, but cannot be saved.
+    #[cfg(feature = "persistence")]
+    pub(crate) native_keys: Vec<DatabaseKeyIndex>,
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     pub(crate) contributors: Option<crate::function::accumulator_graph::ContributorLinks>,
     #[cfg(feature = "persistence")]
@@ -20,21 +24,24 @@ pub struct Read {
 }
 
 /// A retained creator can reuse its structs only while the current memo owns
-/// precisely the same live outputs with precisely the same field versions.
+/// precisely the same live outputs with the same field versions or values.
 /// These process-local guards cannot restore fields and are never serialized.
 #[cfg(feature = "persistence")]
 #[derive(PartialEq, Eq)]
 pub(crate) struct TrackedOutputs {
+    creator: DatabaseKeyIndex,
     identities: Box<[(crate::tracked_struct::Identity, crate::Id)]>,
     stamps: Box<[Box<[crate::Revision]>]>,
+    fingerprints: Box<[Option<u64>]>,
 }
 
 #[cfg(feature = "persistence")]
 impl TrackedOutputs {
     pub(crate) fn capture(
-        zalsa: &crate::zalsa::Zalsa,
+        claim: &crate::function::ClaimGuard<'_>,
         identities: &[(crate::tracked_struct::Identity, crate::Id)],
     ) -> Option<Self> {
+        let zalsa = claim.zalsa();
         let stamps = identities
             .iter()
             .map(|(identity, id)| {
@@ -43,31 +50,56 @@ impl TrackedOutputs {
                     .tracked_output_stamps(zalsa, *id)
             })
             .collect::<Option<Box<[_]>>>()?;
+        let fingerprints = identities
+            .iter()
+            .map(|(identity, id)| {
+                // SAFETY: Capture holds the verified creator's query claim.
+                // Its outputs were checked live above.
+                unsafe {
+                    zalsa
+                        .lookup_ingredient(identity.ingredient_index())
+                        .tracked_output_fingerprint(zalsa, *id)
+                }
+            })
+            .collect();
         Some(Self {
+            creator: claim.database_key_index(),
             identities: identities.into(),
             stamps,
+            fingerprints,
         })
     }
 
     pub(crate) fn matches(
         &self,
-        zalsa: &crate::zalsa::Zalsa,
+        claim: &crate::function::ClaimGuard<'_>,
         current: Option<&[(crate::tracked_struct::Identity, crate::Id)]>,
     ) -> bool {
+        let zalsa = claim.zalsa();
         let Some(current) = current else {
             return false;
         };
-        current == self.identities.as_ref()
+        claim.database_key_index() == self.creator
+            && current == self.identities.as_ref()
             && self
                 .identities
                 .iter()
                 .zip(self.stamps.iter())
-                .all(|((identity, id), stamps)| {
-                    zalsa
-                        .lookup_ingredient(identity.ingredient_index())
-                        .tracked_output_stamps(zalsa, *id)
-                        .as_ref()
-                        == Some(stamps)
+                .zip(self.fingerprints.iter())
+                .all(|(((identity, id), stamps), fingerprint)| {
+                    let ingredient = zalsa.lookup_ingredient(identity.ingredient_index());
+                    let Some(current_stamps) = ingredient.tracked_output_stamps(zalsa, *id) else {
+                        return false;
+                    };
+                    current_stamps.as_ref() == stamps.as_ref()
+                        || fingerprint.is_some_and(|held| {
+                            // SAFETY: Matching holds the creator's query claim
+                            // and its current memo owns these same live IDs.
+                            // Compare without locking: a mismatch must still
+                            // permit that creator's fallback field updates.
+                            (unsafe { ingredient.tracked_output_fingerprint(zalsa, *id) })
+                                == Some(held)
+                        })
                 })
     }
 }
@@ -81,6 +113,14 @@ impl Read {
     #[cfg(feature = "persistence")]
     pub(crate) fn push(&mut self, value: (DatabaseKeyIndex, u64)) {
         self.values.push(value);
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn keys(&self) -> impl Iterator<Item = DatabaseKeyIndex> + '_ {
+        self.native_keys
+            .iter()
+            .copied()
+            .chain(self.values.iter().map(|&(key, _)| key))
     }
 
     #[cfg(feature = "persistence")]
@@ -99,6 +139,7 @@ impl Read {
     ) -> Option<Box<[crate::zalsa_local::QueryEdge]>> {
         use crate::zalsa_local::QueryEdge;
         let mut edges = crate::hash::FxIndexSet::default();
+        edges.extend(self.native_keys.iter().copied().map(QueryEdge::input));
         edges.extend(self.contributors.as_ref()?.edges().iter().copied());
         edges.extend(self.values.iter().filter_map(|&(key, _)| {
             let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
@@ -110,7 +151,7 @@ impl Read {
     /// Native payloads, producer links and output guards have no disk representation.
     #[cfg(feature = "persistence")]
     pub(crate) fn is_persistable(&self) -> bool {
-        if self.outputs.is_some() {
+        if self.outputs.is_some() || !self.native_keys.is_empty() {
             return false;
         }
         #[cfg(feature = "accumulator")]
@@ -126,6 +167,7 @@ impl FromIterator<(DatabaseKeyIndex, u64)> for Read {
     fn from_iter<T: IntoIterator<Item = (DatabaseKeyIndex, u64)>>(iter: T) -> Self {
         Self {
             values: iter.into_iter().collect(),
+            native_keys: Vec::new(),
             #[cfg(feature = "accumulator")]
             contributors: None,
             outputs: None,

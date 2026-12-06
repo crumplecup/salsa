@@ -40,7 +40,7 @@ where
             return;
         }
         let zalsa_local = crate::plumbing::ZalsaDatabase::zalsa_local(db);
-        let crate::function::sync::ClaimResult::Claimed(_claim) = self.sync_table.try_claim(
+        let crate::function::sync::ClaimResult::Claimed(claim) = self.sync_table.try_claim(
             zalsa,
             zalsa_local,
             id,
@@ -52,7 +52,7 @@ where
             .get_memo_from_table_for(zalsa, id, memo_ingredient_index)
             .is_none()
         {
-            self.matching_variant::<true>(db, zalsa, id, None);
+            self.matching_variant::<true>(db, &claim, None);
         }
     }
 
@@ -62,10 +62,11 @@ where
     pub(super) fn matching_variant<'db, const NEEDS_VALUE: bool>(
         &'db self,
         db: &'db C::DbView,
-        zalsa: &'db crate::zalsa::Zalsa,
-        id: crate::Id,
+        claim: &ClaimGuard<'db>,
         opt_old_memo: Option<&'db Memo<C>>,
     ) -> Option<&'db Memo<C>> {
+        let zalsa = claim.zalsa();
+        let id = claim.database_key_index().key_index();
         if !self.has_variants.load(std::sync::atomic::Ordering::Acquire) {
             return None;
         }
@@ -84,6 +85,23 @@ where
         #[cfg(feature = "accumulator")]
         let mut accumulated_inputs =
             crate::accumulator::accumulated_map::InputAccumulatedValues::Empty;
+        let value_matches = |&(key, held): &(DatabaseKeyIndex, u64)| {
+            let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+            let current = ingredient.fingerprint(zalsa, raw, key.key_index());
+            if current != Some(held) {
+                ::tracing::debug!(
+                    target: "salsa::variants",
+                    query = C::DEBUG_NAME,
+                    key = id.as_bits(),
+                    differs = ingredient.debug_name(),
+                    differs_key = key.key_index().as_bits(),
+                    told = current.is_some(),
+                    "a kept result's dependency does not hold what it held"
+                );
+                return false;
+            }
+            true
+        };
         let found = kept.iter().position(|result| {
             result.held.as_ref().is_some_and(|(read, memo)| {
                 // SAFETY: The kept entry owns this memo while it is examined.
@@ -108,9 +126,9 @@ where
                     let current = opt_old_memo
                         .filter(|old| old.header.origin().outputs().next().is_none())
                         .map(|old| old.header.revisions.tracked_struct_ids());
-                    let matched = outputs.matches(zalsa, current);
+                    let matched = outputs.matches(claim, current);
                     if !matched {
-                        ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, "a kept creator requires replay: its output ownership or field versions changed");
+                        ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, "a kept creator requires replay: its output guards no longer match");
                     }
                     matched
                 });
@@ -119,17 +137,22 @@ where
                 if !outputs_match() {
                     return false;
                 }
+                // Native interned dependencies have no value codec. Validate
+                // their generations before any query can access their slots.
+                if !read.native_keys.iter().all(|key| {
+                    zalsa.lookup_ingredient(key.ingredient_index()).key_is_there(
+                        zalsa, raw, key.key_index(),
+                    )
+                }) {
+                    return false;
+                }
                 // Reject changed external inputs before refreshing creators or
                 // letting a query fingerprint lock any of their old fields.
                 if !read.iter().filter(|(key, _)| {
                     let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
                     ingredient.as_function().is_none()
                         && !zalsa.lookup_ingredient(zalsa.ingredient_index(key.key_index())).is_tracked_struct()
-                }).all(|(key, held)| {
-                    zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(
-                        zalsa, raw, key.key_index(),
-                    ) == Some(*held)
-                }) {
+                }).all(&value_matches) {
                     return false;
                 }
                 #[cfg(feature = "accumulator")]
@@ -156,13 +179,7 @@ where
                         unsafe { ingredient.accumulated(raw, key.key_index()); }
                     }
                 }
-                if !read.iter().all(|(key, held)| {
-                    zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(
-                        zalsa,
-                        raw,
-                        key.key_index(),
-                    ) == Some(*held)
-                }) {
+                if !read.iter().all(&value_matches) {
                     return false;
                 }
                 // Fingerprinting refreshes the values of child queries. Their
@@ -204,35 +221,22 @@ where
                     accumulated_inputs = inputs;
                 }
                 // Child refreshes can affect outputs, so check the creator's
-                // ownership and exact field versions last. Layer restoration
+                // ownership and field guards last. Layer restoration
                 // can rewind revisions: an older stamp is not an equal stamp.
                 outputs_match()
             })
         });
-        // Work that was done and is about to be done again: said with the first thing each kept result read that is not what it was.
-        if found.is_none()
-            && ::tracing::enabled!(target: "salsa::variants", ::tracing::Level::DEBUG)
-        {
-            for (read, _) in kept.iter().filter_map(|result| result.held.as_ref()) {
-                let differs = read.iter().find(|(key, held)| {
-                    zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(
-                        zalsa,
-                        raw,
-                        key.key_index(),
-                    ) != Some(*held)
-                });
-                ::tracing::debug!(
-                    target: "salsa::variants",
-                    query = C::DEBUG_NAME,
-                    key = id.as_bits(),
-                    variants = kept.len() as u64,
-                    differs = differs.map_or("nothing", |(key, _)| zalsa.lookup_ingredient(key.ingredient_index()).debug_name()),
-                    differs_key = differs.map_or(0, |(key, _)| key.key_index().as_bits()),
-                    // Whether there is a value to compare at all, which a mismatch of values and a value that cannot be told are not the same.
-                    told = differs.is_some_and(|(key, _)| zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(zalsa, raw, key.key_index()).is_some()),
-                    "a kept result is not given back: what it read is not what it was"
-                );
-            }
+        if found.is_none() {
+            // Validation logs mismatches as it encounters them. Probing
+            // rejected variants again for debugging could execute a child on
+            // stale output fields and lock them before the creator updates them.
+            ::tracing::debug!(
+                target: "salsa::variants",
+                query = C::DEBUG_NAME,
+                key = id.as_bits(),
+                variants = kept.len() as u64,
+                "no kept result is reusable"
+            );
         }
         let taken = found.map(|found| kept.swap_remove(found));
         if !kept.is_empty() {
@@ -266,12 +270,11 @@ where
                     // memos that may describe another branch by now.
                     if read.is_persistable() {
                         let reads: Vec<_> = read
-                            .iter()
-                            .filter_map(|&(key, _)| {
-                                (!zalsa
+                            .keys()
+                            .filter(|key| {
+                                !zalsa
                                     .lookup_ingredient(key.ingredient_index())
-                                    .is_tracked_struct())
-                                .then_some(key)
+                                    .is_tracked_struct()
                             })
                             .collect();
                         memo.header
@@ -321,13 +324,12 @@ where
             // Without accumulator graphs, depend on the compared keys: unsaved
             // queries in the original graph may no longer have memos.
             let reads: Vec<_> = read
-                .iter()
-                .filter(|(key, _)| {
+                .keys()
+                .filter(|key| {
                     !zalsa
                         .lookup_ingredient(key.ingredient_index())
                         .is_tracked_struct()
                 })
-                .map(|&(key, _)| key)
                 .collect();
             memo.header.revisions.set_reads(reads.into_iter());
         }
@@ -385,9 +387,7 @@ where
 
         // A kept result whose dependencies all hold what they held is the answer, and is not computed again.
         #[cfg(feature = "persistence")]
-        if let Some(memo) =
-            self.matching_variant::<true>(db, zalsa, database_key_index.key_index(), opt_old_memo)
-        {
+        if let Some(memo) = self.matching_variant::<true>(db, &claim_guard, opt_old_memo) {
             return Some(memo);
         }
 

@@ -204,7 +204,7 @@ where
 
         #[cfg(all(feature = "persistence", feature = "accumulator"))]
         if !NEEDS_VALUE
-            && let Some(memo) = self.matching_variant::<false>(db, zalsa, id, opt_old_memo)
+            && let Some(memo) = self.matching_variant::<false>(db, &claim_guard, opt_old_memo)
         {
             return Some(memo);
         }

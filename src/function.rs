@@ -1350,15 +1350,25 @@ where
         for id in keys {
             // The key first: one that is an interned value an earlier flip of this layer asked for, and nothing has since, is validated for this revision before
             // anything reads it, and one whose slot another value has is no key of anything.
-            if !zalsa
-                .lookup_ingredient(zalsa.ingredient_index(id))
-                .key_is_there(zalsa, db, id)
-            {
+            let key_ingredient = zalsa.lookup_ingredient(zalsa.ingredient_index(id));
+            if !key_ingredient.key_is_there(zalsa, db, id) {
                 continue;
             }
             // Verified, running nothing: a memo is kept as the answer to the values in force, and one computed before they were written, and not asked for since,
             // is the answer to the values before them.
             self.maybe_changed_after(view, id, zalsa.current_revision());
+            // A metadata-only native memo can be current while a scalar
+            // reader still needs to reconstruct its value. Hold the creator's
+            // claim while capturing fields, rather than assuming verification
+            // alone prevents a concurrent reconstruction from writing them.
+            let ClaimResult::Claimed(capture_claim) = self.sync_table.try_claim(
+                zalsa,
+                crate::zalsa::ZalsaDatabase::zalsa_local(view),
+                id,
+                Reentrancy::Deny,
+            ) else {
+                continue;
+            };
             let Some(memo) =
                 self.get_memo_from_table_for(zalsa, id, self.memo_ingredient_index(zalsa, id))
             else {
@@ -1367,20 +1377,47 @@ where
             if !memo.header.is_verified_at(zalsa.current_revision()) {
                 continue;
             }
+            // A live contribution header owns its payloads and argument
+            // identity already. Disk codec eligibility must not prevent it
+            // from participating in a process-local variant.
             #[cfg(feature = "accumulator")]
-            if !C::PERSIST && !self.should_serialize_contributions(zalsa, id, memo) {
+            if !C::PERSIST
+                && (memo.header.was_cycle_participant()
+                    || memo
+                        .header
+                        .revisions
+                        .out_of_date(std::sync::atomic::Ordering::Acquire)
+                    || (memo.header.revisions.accumulated().is_none()
+                        && zalsa.cutoff_of(self.index).is_none()
+                        && memo.header.tracked_output_ids().next().is_none()))
+            {
                 continue;
             }
             let replay = memo.accumulator_replay_reason(zalsa);
             #[cfg(feature = "accumulator")]
             let (replay, contributors) = {
-                let contributors = (replay.is_some()
+                let contributors = (!C::PERSIST
+                    || replay.is_some()
                     || (zalsa.has_accumulators()
                         && memo.header.tracked_output_ids().next().is_some()))
                 .then(|| {
                     accumulator_graph::AccumulatorGraph::capture_current(zalsa, db, &memo.header)
                 })
                 .flatten();
+                let contributors = contributors.map(|mut capture| {
+                    if !C::PERSIST
+                        && !accumulator_graph::AccumulatorGraph::can_save_producer(
+                            zalsa,
+                            DatabaseKeyIndex::new(self.index, id),
+                            &memo.header,
+                        )
+                    {
+                        capture.links = accumulator_graph::ContributorLinks::Native(
+                            std::sync::Arc::from(capture.links.edges()),
+                        );
+                    }
+                    capture
+                });
                 (
                     if contributors.is_some() { None } else { replay },
                     contributors,
@@ -1407,7 +1444,7 @@ where
             };
             let outputs = if memo.header.tracked_output_ids().next().is_some() {
                 let Some(outputs) = crate::variants::TrackedOutputs::capture(
-                    zalsa,
+                    &capture_claim,
                     memo.header.revisions.tracked_struct_ids(),
                 ) else {
                     continue;
@@ -1430,6 +1467,13 @@ where
             let mut seen = rustc_hash::FxHashSet::default();
             let mut values = crate::variants::Read::new();
             values.outputs = outputs;
+            if key_ingredient.answers_without_a_revision() && !key_ingredient.is_persistable() {
+                // Even a query that never reads its argument must not save a
+                // variant keyed by an identity that will not survive restart.
+                values
+                    .native_keys
+                    .push(DatabaseKeyIndex::new(key_ingredient.ingredient_index(), id));
+            }
             #[cfg(feature = "accumulator")]
             let values = {
                 let mut values = values;
@@ -1471,7 +1515,21 @@ where
                     continue;
                 }
                 let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-                if let Some(below) = ingredient.unsaved_reads(zalsa, key.key_index()) {
+                if edge.kind() == crate::zalsa_local::QueryEdgeKind::Input
+                    && ingredient.answers_without_a_revision()
+                    && !ingredient.is_persistable()
+                {
+                    // Interned fields cannot change without a new generation.
+                    // Keep the native identity guard instead of requiring a
+                    // codec for an immutable argument's value.
+                    if !ingredient.key_is_there(zalsa, db, key.key_index()) {
+                        read = None;
+                        break;
+                    }
+                    if let Some(read) = &mut read {
+                        read.native_keys.push(key);
+                    }
+                } else if let Some(below) = ingredient.unsaved_reads(zalsa, key.key_index()) {
                     let below = below.into_iter().rev();
                     #[cfg(feature = "accumulator")]
                     let below = below.filter(|edge| {
