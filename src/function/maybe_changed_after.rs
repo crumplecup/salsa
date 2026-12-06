@@ -711,7 +711,7 @@ fn deep_verify_edges(
     // This value is only read once the memo is verified. It's therefore safe
     // to write a non-final value here.
     #[cfg(feature = "accumulator")]
-    old_revisions.accumulated_inputs.store(inputs);
+    old_revisions.update_accumulated_inputs(zalsa, database_key_index, inputs);
 
     result
 }

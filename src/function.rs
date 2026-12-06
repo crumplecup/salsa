@@ -212,7 +212,9 @@ impl CertifyView<'_> {
         // Publish the accumulator summary before marking the memo verified, just
         // as ordinary deep verification does.
         #[cfg(feature = "accumulator")]
-        header.revisions.accumulated_inputs.store(inputs);
+        header
+            .revisions
+            .update_accumulated_inputs(zalsa, key, inputs);
         header.mark_as_verified(zalsa, key);
         header.mark_outputs_as_verified(zalsa, key);
     }
@@ -230,6 +232,11 @@ pub struct FunctionIngredientRef<'db> {
 impl<'db> FunctionIngredientRef<'db> {
     fn new(ingredient: &'db dyn FunctionIngredient) -> Self {
         Self { ingredient }
+    }
+
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    pub(crate) fn accumulator_summary_changed(&self) {
+        self.ingredient.accumulator_summary_changed();
     }
 
     pub(crate) fn memo(&self, zalsa: &'db Zalsa, input: Id) -> Option<ErasedMemo<'db>> {
@@ -364,6 +371,9 @@ impl<'db> FunctionIngredientRef<'db> {
 }
 
 pub(crate) trait FunctionIngredient: Send + Sync {
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    fn accumulator_summary_changed(&self);
+
     fn memo<'db>(&'db self, zalsa: &'db Zalsa, input: Id) -> Option<ErasedMemo<'db>>;
 
     /// # Safety
@@ -854,6 +864,11 @@ impl<C> FunctionIngredient for IngredientImpl<C>
 where
     C: Configuration,
 {
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    fn accumulator_summary_changed(&self) {
+        self.touched.touch();
+    }
+
     fn memo<'db>(&'db self, zalsa: &'db Zalsa, input: Id) -> Option<ErasedMemo<'db>> {
         // SAFETY: `self` is borrowed for `'db`, so `deleted_entries` retains every allocation
         // observed in this slot for that lifetime.

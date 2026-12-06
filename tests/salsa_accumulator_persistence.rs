@@ -1070,3 +1070,189 @@ fn atomic_segmented_restores_preserve_native_diagnostics_without_replay() {
     assert_eq!(diagnostics(&target), [99, 0, 10, 1, 11]);
     assert!(target.executed.lock().unwrap().is_empty());
 }
+
+struct SegmentSnapshot {
+    header: String,
+    parts: Vec<(salsa::Segment, String)>,
+}
+
+impl SegmentSnapshot {
+    fn save(db: &mut Db) -> Self {
+        <dyn Database>::verify_persisted_memos(db);
+        let mut header = String::new();
+        let mut parts = Vec::new();
+        <dyn Database>::try_save_segments::<serde_json::Error>(
+            db,
+            |value| {
+                header = serde_json::to_string(value)?;
+                Ok(())
+            },
+            |segment, value| {
+                parts.push((segment, serde_json::to_string(value)?));
+                Ok(())
+            },
+        )
+        .unwrap();
+        Self { header, parts }
+    }
+
+    fn restore(&self) -> Db {
+        let mut db = Db::default();
+        register_views(&db);
+        let mut txn =
+            <dyn Database>::begin_restore(&mut db, serde_json::from_str(&self.header).unwrap())
+                .unwrap();
+        for (segment, text) in &self.parts {
+            txn.restore_segment(segment.index, &mut serde_json::Deserializer::from_str(text))
+                .unwrap();
+        }
+        txn.commit().unwrap();
+        db
+    }
+
+    fn part(&self, name: &str) -> &(salsa::Segment, String) {
+        self.parts.iter().find(|(s, _)| s.name == name).unwrap()
+    }
+}
+
+// Preserve ingredient entry order: its universe and set table precede its memos.
+struct OrderedEntries(Vec<(String, serde_json::Value)>);
+
+impl<'de> serde::Deserialize<'de> for OrderedEntries {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        struct Entries;
+        impl<'de> serde::de::Visitor<'de> for Entries {
+            type Value = OrderedEntries;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("ordered ingredient entries")
+            }
+            fn visit_map<M: serde::de::MapAccess<'de>>(
+                self,
+                mut map: M,
+            ) -> Result<Self::Value, M::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    entries.push(entry);
+                }
+                Ok(OrderedEntries(entries))
+            }
+        }
+        de.deserialize_map(Entries)
+    }
+}
+
+impl serde::Serialize for OrderedEntries {
+    fn serialize<S: serde::Serializer>(&self, ser: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = ser.serialize_map(Some(self.0.len()))?;
+        for (key, value) in &self.0 {
+            map.serialize_entry(key, value)?;
+        }
+        map.end()
+    }
+}
+
+fn change_diagnostics_without_changing_parent_values(db: &mut Db, bits: u32, certify: bool) {
+    State::get(db).set_bits(db).to(bits);
+    leaf(db, Key::new(db, 0));
+    leaf(db, Key::new(db, 1));
+    db.executed.lock().unwrap().clear();
+    if certify {
+        assert!(db.certify_unchanged_memos().certified > 0);
+    } else {
+        <dyn Database>::verify_persisted_memos(db);
+    }
+    assert!(db.executed.lock().unwrap().is_empty());
+}
+
+#[test]
+fn diagnostic_summary_changes_invalidate_unchanged_segment_claims() {
+    for certify in [false, true] {
+        for (before, after) in [(0, 3), (3, 0)] {
+            let mut db = new_db(before);
+            branch(&db);
+            let saved = SegmentSnapshot::save(&mut db);
+            let mut db = saved.restore();
+            change_diagnostics_without_changing_parent_values(&mut db, after, certify);
+            let changed = SegmentSnapshot::save(&mut db);
+            let (segment, bytes) = changed.part("branch");
+            assert_ne!(bytes, &saved.part("branch").1);
+            assert!(
+                !segment.unchanged,
+                "a changed accumulator summary must be saved"
+            );
+            let db = changed.restore();
+            let expected = if after == 0 {
+                vec![]
+            } else {
+                vec![0, 10, 1, 11]
+            };
+            assert_eq!(
+                branch::accumulated::<Diagnostic>(&db)
+                    .iter()
+                    .map(|d| d.0)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert!(db.executed.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn chunk_reuse_does_not_restore_an_old_accumulator_summary() {
+    for certify in [false, true] {
+        for (before, after) in [(0, 3), (3, 0), (3, 1)] {
+            let mut db = new_db(before);
+            branch(&db);
+            let saved = SegmentSnapshot::save(&mut db);
+            let (segment, text) = saved.part("branch");
+            let entries: OrderedEntries = serde_json::from_str(text).unwrap();
+            assert_eq!(entries.0.len(), 3, "tables and the parent memo");
+            let plan = vec![salsa::PlannedChunk {
+                first_key: entries.0[0].0.clone(),
+                entries: entries.0.len() as u64,
+                keys: salsa::key_digest(entries.0.iter().map(|(key, _)| key.as_str())),
+            }];
+            let mut db = saved.restore();
+            change_diagnostics_without_changing_parent_values(&mut db, after, certify);
+            <dyn Database>::set_chunk_plan(&mut db, vec![(segment.index, plan)]);
+            let mut changed = SegmentSnapshot::save(&mut db);
+            let (_, text) = changed
+                .parts
+                .iter_mut()
+                .find(|(s, _)| s.name == "branch")
+                .unwrap();
+            let mut next: OrderedEntries = serde_json::from_str(text).unwrap();
+            let reused = next
+                .0
+                .iter()
+                .any(|(key, _)| key.starts_with(salsa::REUSED_PREFIX));
+            if before == 0 || after == 0 {
+                assert!(
+                    !reused,
+                    "the parent summary changed, despite an equal return value"
+                );
+            } else {
+                assert!(reused, "unchanged summaries should still allow chunk reuse");
+                // The snapshot consumer substitutes the previous chunk's entries.
+                next.0 = entries.0;
+                *text = serde_json::to_string(&next).unwrap();
+            }
+            let db = changed.restore();
+            let expected = match after {
+                0 => vec![],
+                1 => vec![0, 10],
+                _ => vec![0, 10, 1, 11],
+            };
+            assert_eq!(
+                branch::accumulated::<Diagnostic>(&db)
+                    .iter()
+                    .map(|d| d.0)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert!(db.executed.lock().unwrap().is_empty());
+        }
+    }
+}

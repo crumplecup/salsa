@@ -527,12 +527,42 @@ pub(crate) struct QueryRevisions {
     pub(super) accumulated_inputs: AtomicInputAccumulatedValues,
 
     /// Bit 0: cycle heads are verified final. Bit 1: a layer swap made this
-    /// memo out of date regardless of its inputs. Sharing one byte preserves
+    /// memo out of date regardless of its inputs. Bit 2: its accumulator input
+    /// summary changed since restoration. Sharing one byte preserves
     /// the compact layout of every memo's revisions.
     pub(super) flags: crate::sync::atomic::AtomicU8,
 }
 
 impl QueryRevisions {
+    /// Verification can change side-output summaries without replacing a memo
+    /// or changing its return value. Such a change invalidates both ingredient
+    /// reuse and reuse of this memo's original encoded bytes.
+    #[cfg(feature = "accumulator")]
+    pub(crate) fn update_accumulated_inputs(
+        &self,
+        zalsa: &Zalsa,
+        key: DatabaseKeyIndex,
+        inputs: crate::accumulator::accumulated_map::InputAccumulatedValues,
+    ) {
+        #[cfg(feature = "persistence")]
+        if self.accumulated_inputs.load() != inputs {
+            self.flags.fetch_or(4, Ordering::Release);
+            zalsa
+                .lookup_ingredient(key.ingredient_index())
+                .as_function()
+                .expect("accumulator summaries belong to function memos")
+                .accumulator_summary_changed();
+        }
+        #[cfg(not(feature = "persistence"))]
+        let _ = (zalsa, key);
+        self.accumulated_inputs.store(inputs);
+    }
+
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    pub(crate) fn accumulator_summary_changed(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & 4 != 0
+    }
+
     pub(crate) fn verified_final(&self, order: Ordering) -> bool {
         self.flags.load(order) & 1 != 0
     }

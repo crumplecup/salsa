@@ -455,6 +455,10 @@ impl<C: Configuration> Memo<C> {
 
     /// Whether this is the memo a restored state held, as it was restored (see [`Spilled::from_state`]).
     pub(super) fn bytes_hold_at(&self, current: Revision) -> bool {
+        #[cfg(feature = "accumulator")]
+        if self.header.revisions.accumulator_summary_changed() {
+            return false;
+        }
         self.is_from_state()
             // A memo flagged since it was restored says so in what is written now, and not in the bytes it was restored as.
             && !self.header.revisions.out_of_date(std::sync::atomic::Ordering::Acquire)
