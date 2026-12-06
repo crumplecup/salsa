@@ -455,7 +455,7 @@ impl<C: Configuration> Memo<C> {
 
     /// Whether this is the memo a restored state held, as it was restored (see [`Spilled::from_state`]).
     pub(super) fn bytes_hold_at(&self, current: Revision) -> bool {
-        #[cfg(feature = "accumulator")]
+        #[cfg(all(feature = "accumulator", feature = "persistence"))]
         if self.header.revisions.accumulator_summary_changed() {
             return false;
         }

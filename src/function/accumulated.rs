@@ -32,6 +32,7 @@ where
         A: accumulator::Accumulator,
     {
         let (zalsa, zalsa_local) = db.zalsas();
+        zalsa.unwind_if_revision_cancelled(zalsa_local);
 
         // NOTE: We don't have a precise way to track accumulated values at present,
         // so we report any read of them as an untracked read.
@@ -51,8 +52,12 @@ where
         };
         let mut output = vec![];
 
-        // First ensure the result is up to date
-        self.fetch(db, zalsa, zalsa_local, key);
+        // Refresh the contributor graph without materializing the return value.
+        // Diagnostics remain available even when an unrelated spilled value
+        // cannot be read or decoded. Keep the native query edge as well as the
+        // untracked read above: enclosing queries inherit this contributor graph.
+        let memo = self.refresh_memo(db, zalsa, zalsa_local, key);
+        self.record_memo_read(zalsa_local, key, memo);
 
         let db_key = self.database_key_index(key);
         let mut visited: FxHashSet<DatabaseKeyIndex> = FxHashSet::default();

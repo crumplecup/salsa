@@ -38,11 +38,20 @@ where
             ownership.attach(&zalsa.owner_index, database_key_index);
         }
 
+        self.record_memo_read(zalsa_local, id, memo);
+
+        memo_value
+    }
+
+    /// Record the native query edge even when the caller only reads side outputs.
+    /// This must not require decoding the memo's return value.
+    #[inline]
+    pub(super) fn record_memo_read(&self, zalsa_local: &ZalsaLocal, id: Id, memo: &Memo<C>) {
         self.eviction.record_use(id);
 
         let revisions = &memo.header.revisions;
         zalsa_local.report_tracked_read(
-            database_key_index,
+            self.database_key_index(id),
             revisions.durability,
             revisions.changed_at,
             memo.header.cycle_heads(),
@@ -51,8 +60,6 @@ where
             #[cfg(feature = "accumulator")]
             &revisions.accumulated_inputs,
         );
-
-        memo_value
     }
 
     #[inline(always)]

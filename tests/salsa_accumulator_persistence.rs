@@ -7,9 +7,11 @@
 //! Persist native contributions without replacing their query graph or weakening
 //! backdating, execution order, or DAG deduplication.
 
+use salsa::plumbing::AsId;
 use salsa::{Accumulator, Database, Setter, Storage};
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[salsa::input(persist, singleton)]
@@ -107,6 +109,33 @@ fn branch(db: &dyn TestDb) -> u32 {
 }
 
 #[salsa::tracked(persist, returns(copy))]
+fn keyed_leaf<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
+    let n = *key.n(db);
+    db.record(if n == 0 {
+        "keyed_leaf_0"
+    } else {
+        "keyed_leaf_1"
+    });
+    let (bits, durability) = salsa::keyed::unrecorded(db, || State::get(db).bits(db));
+    let scope = if n == 0 {
+        State::get(db).as_id()
+    } else {
+        Order::get(db).as_id()
+    };
+    salsa::keyed::read(db, scope, key.as_id(), durability);
+    if bits & (1 << n) != 0 {
+        Diagnostic(n + 20).accumulate(db);
+    }
+    0
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn keyed_branch(db: &dyn TestDb) -> u32 {
+    db.record("keyed_branch");
+    keyed_leaf(db, Key::new(db, 0)) + keyed_leaf(db, Key::new(db, 1))
+}
+
+#[salsa::tracked(persist, returns(copy))]
 fn root(db: &dyn TestDb) -> u32 {
     db.record("root");
     Diagnostic(99).accumulate(db);
@@ -115,6 +144,12 @@ fn root(db: &dyn TestDb) -> u32 {
     } else {
         branch(db) + leaf(db, Key::new(db, 1))
     }
+}
+
+#[salsa::tracked(returns(copy))]
+fn inspect_diagnostics(db: &dyn TestDb) -> usize {
+    db.record("inspect_diagnostics");
+    root::try_accumulated::<Diagnostic>(db).unwrap().len()
 }
 
 #[salsa::tracked(returns(copy))]
@@ -793,6 +828,73 @@ impl salsa::SpillStore for Store {
     }
 }
 
+#[derive(Default)]
+struct UnavailableStore {
+    data: Store,
+    unavailable: AtomicBool,
+    reads: AtomicUsize,
+}
+
+impl salsa::SpillStore for UnavailableStore {
+    fn put(&self, key: salsa::SpillKey, bytes: &[u8]) {
+        self.data.put(key, bytes);
+    }
+
+    fn get(&self, key: salsa::SpillKey) -> Option<Vec<u8>> {
+        self.data.get(key)
+    }
+
+    fn try_get(
+        &self,
+        key: salsa::SpillKey,
+    ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error + Send + Sync>> {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        if self.unavailable.load(Ordering::SeqCst) {
+            Err(Box::new(std::io::Error::from_raw_os_error(13)))
+        } else {
+            Ok(self.get(key))
+        }
+    }
+}
+
+#[test]
+fn diagnostic_reads_do_not_restore_spilled_return_values() {
+    let _guard = STORE_FIXTURE.lock().unwrap();
+    let _reset = ResetStore;
+    let store = Arc::new(UnavailableStore::default());
+    salsa::set_spill_store(Some(store.clone()));
+    let mut db = new_db(3);
+    assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
+    assert!(db.spill_persisted().written > 0);
+    db.executed.lock().unwrap().clear();
+    store.unavailable.store(true, Ordering::SeqCst);
+
+    assert_eq!(
+        root::try_accumulated::<Diagnostic>(&db)
+            .unwrap()
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        [99, 0, 10, 1, 11]
+    );
+    assert_eq!(store.reads.load(Ordering::SeqCst), 0);
+    let error = salsa::SpillError::catch(|| root(&db)).unwrap_err();
+    assert!(matches!(error.kind(), salsa::SpillErrorKind::Read));
+    assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
+    assert_eq!(inspect_diagnostics(&db), 5);
+    assert_eq!(
+        inspect_diagnostics::accumulated::<Diagnostic>(&db)
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        [99, 0, 10, 1, 11],
+        "a diagnostic read inside a query must retain its native contributor edge"
+    );
+    store.unavailable.store(false, Ordering::SeqCst);
+    assert_eq!(root(&db), 0);
+    assert_eq!(*db.executed.lock().unwrap(), ["inspect_diagnostics"]);
+}
+
 // The store is process-wide; only these lifecycle tests install one.
 static STORE_FIXTURE: Mutex<()> = Mutex::new(());
 
@@ -1253,6 +1355,108 @@ fn chunk_reuse_does_not_restore_an_old_accumulator_summary() {
                 expected
             );
             assert!(db.executed.lock().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn keyed_invalidations_refresh_diagnostics_without_executing_equal_valued_parents() {
+    for touch_scope in [false, true] {
+        for certify in [false, true] {
+            let mut db = new_db(0);
+            keyed_branch(&db);
+            let mut db = SegmentSnapshot::save(&mut db).restore();
+            for (bits, n, expected) in [
+                (1, 0, vec![20]),
+                (3, 1, vec![20, 21]),
+                (2, 0, vec![21]),
+                (0, 1, vec![]),
+            ] {
+                db.executed.lock().unwrap().clear();
+                State::get(&db).set_bits(&mut db).to(bits);
+                if touch_scope {
+                    let scope = if n == 0 {
+                        State::get(&db).as_id()
+                    } else {
+                        Order::get(&db).as_id()
+                    };
+                    salsa::keyed::touch_all(&db, scope);
+                } else {
+                    salsa::keyed::touch(&db, Key::new(&db, n).as_id());
+                }
+                // Refresh only the changed contributor before certification.
+                // Its return value backdates, but the diagnostic summary must not.
+                keyed_leaf(&db, Key::new(&db, n));
+                if certify {
+                    assert!(db.certify_unchanged_memos().certified > 0);
+                }
+                assert_eq!(
+                    keyed_branch::accumulated::<Diagnostic>(&db)
+                        .iter()
+                        .map(|d| d.0)
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                assert_eq!(
+                    *db.executed.lock().unwrap(),
+                    [if n == 0 {
+                        "keyed_leaf_0"
+                    } else {
+                        "keyed_leaf_1"
+                    }],
+                    "neither the other scope nor the backdated parent should execute"
+                );
+                db = SegmentSnapshot::save(&mut db).restore();
+                assert_eq!(
+                    keyed_branch::accumulated::<Diagnostic>(&db)
+                        .iter()
+                        .map(|d| d.0)
+                        .collect::<Vec<_>>(),
+                    expected
+                );
+                assert!(db.executed.lock().unwrap().is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn memo_layer_swaps_keep_diagnostics_with_their_contributors() {
+    for restart in [false, true] {
+        let mut db = new_db(1);
+        assert_eq!(diagnostics(&db), [99, 0, 10]);
+        if restart {
+            db = SegmentSnapshot::save(&mut db).restore();
+        }
+        <dyn Database>::record_memo_layer(&mut db);
+        State::get(&db).set_bits(&mut db).to(2);
+        assert_eq!(diagnostics(&db), [99, 1, 11]);
+        State::get(&db).set_bits(&mut db).to(1);
+        let mut layer = <dyn Database>::end_memo_layer(&mut db);
+        assert!(!layer.is_empty());
+        assert_eq!(diagnostics(&db), [99, 0, 10]);
+
+        for bits in [2, 1, 2, 1] {
+            State::get(&db).set_bits(&mut db).to(bits);
+            layer = <dyn Database>::swap_memo_layer(&mut db, layer);
+            db.executed.lock().unwrap().clear();
+            let expected = if bits == 1 {
+                vec![99, 0, 10]
+            } else {
+                vec![99, 1, 11]
+            };
+            assert_eq!(diagnostics(&db), expected);
+            assert!(
+                db.executed
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .all(|query| *query == "leaf")
+            );
+            let saved = SegmentSnapshot::save(&mut db);
+            let restored = saved.restore();
+            assert_eq!(diagnostics(&restored), expected);
+            assert!(restored.executed.lock().unwrap().is_empty());
         }
     }
 }
