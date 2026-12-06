@@ -1568,23 +1568,10 @@ fn native_variants_observe_producers_starting_and_stopping_accumulation() {
 }
 
 #[test]
-fn variants_do_not_bypass_unsaved_side_outputs_untracked_reads_or_cutoffs() {
+fn variants_do_not_bypass_unsaved_side_outputs_or_untracked_reads() {
     for restart in [false, true] {
-        for (n, query) in [
-            (1, "untracked_forwarding"),
-            (2, "forwarding_with_outputs"),
-            (3, "cutoff_producer"),
-        ] {
-            // An empty cutoff producer is still unsafe to bypass: a value
-            // fingerprint can hide inputs that would start accumulating later.
-            let mut db = new_db(if n == 3 { 0 } else { 3 });
-            if n == 3 {
-                assert!(<dyn Database>::register_cutoff(
-                    &db,
-                    "cutoff_producer",
-                    "producer_fingerprint",
-                ));
-            }
+        for (n, query) in [(1, "untracked_forwarding"), (2, "forwarding_with_outputs")] {
+            let mut db = new_db(3);
             assert!(!guarded_variant(&db, Key::new(&db, n)));
             <dyn Database>::record_memo_layer(&mut db);
             Order::get(&db).set_reversed(&mut db).to(true);
@@ -1599,11 +1586,182 @@ fn variants_do_not_bypass_unsaved_side_outputs_untracked_reads_or_cutoffs() {
             db.executed.lock().unwrap().clear();
             assert!(guarded_variant(&db, Key::new(&db, n)));
             let actual = guarded_variant::accumulated::<Diagnostic>(&db, Key::new(&db, n));
-            assert_eq!(actual.len(), if n == 3 { 0 } else { 4 });
+            assert_eq!(actual.len(), 4);
             assert!(
                 db.executed.lock().unwrap().contains(&"guarded_variant"),
                 "{query} must keep the parent replay requirement (restart={restart})"
             );
+        }
+    }
+}
+
+#[test]
+fn cutoff_variants_retain_empty_and_nonempty_native_producers() {
+    for native_own in [false, true] {
+        for bits in [0, 3] {
+            for segmented in [false, true] {
+                let mut db = new_db(bits);
+                assert!(<dyn Database>::register_cutoff(
+                    &db,
+                    "cutoff_producer",
+                    "producer_fingerprint",
+                ));
+                let query = |db: &Db| {
+                    if native_own {
+                        native_guarded_variant(db, Key::new(db, 3))
+                    } else {
+                        guarded_variant(db, Key::new(db, 3))
+                    }
+                };
+                assert!(!query(&db));
+                producer_fingerprint(&db, State::get(&db));
+                <dyn Database>::record_memo_layer(&mut db);
+                Order::get(&db).set_reversed(&mut db).to(true);
+                assert!(query(&db));
+                let executed = db.executed.lock().unwrap().clone();
+                <dyn Database>::keep_variants(&db);
+                assert_eq!(
+                    *db.executed.lock().unwrap(),
+                    executed,
+                    "capture runs nothing"
+                );
+                Order::get(&db).set_reversed(&mut db).to(false);
+                let _layer = <dyn Database>::end_memo_layer(&mut db);
+                assert!(!query(&db));
+
+                for _ in 0..2 {
+                    // Even an initially empty cutoff producer needs a native
+                    // identity: its fingerprint cannot carry future diagnostics.
+                    if segmented {
+                        let _snapshot = SegmentSnapshot::save(&mut db);
+                    } else {
+                        let _snapshot = save(&mut db);
+                    }
+                    <dyn Database>::record_memo_layer(&mut db);
+                    Order::get(&db).set_reversed(&mut db).to(true);
+                    db.executed.lock().unwrap().clear();
+                    assert!(query(&db));
+                    let actual = if native_own {
+                        native_guarded_variant::accumulated::<Diagnostic>(&db, Key::new(&db, 3))
+                    } else {
+                        guarded_variant::accumulated::<Diagnostic>(&db, Key::new(&db, 3))
+                    };
+                    assert_eq!(
+                        actual.iter().map(|d| d.0).collect::<Vec<_>>(),
+                        if bits == 0 {
+                            vec![]
+                        } else {
+                            vec![50, 0, 10, 1, 11]
+                        }
+                    );
+                    if native_own {
+                        assert_eq!(
+                            native_guarded_variant::accumulated::<TransientDiagnostic>(
+                                &db,
+                                Key::new(&db, 3)
+                            )
+                            .iter()
+                            .map(|d| d.0)
+                            .collect::<Vec<_>>(),
+                            [80]
+                        );
+                    }
+                    let executed = db.executed.lock().unwrap().clone();
+                    assert!(!executed.contains(&"guarded_variant"), "{executed:?}");
+                    assert!(
+                        !executed.contains(&"native_guarded_variant"),
+                        "{executed:?}"
+                    );
+                    <dyn Database>::keep_variants(&db);
+                    Order::get(&db).set_reversed(&mut db).to(false);
+                    let _layer = <dyn Database>::end_memo_layer(&mut db);
+                    assert!(!query(&db));
+                }
+
+                // Exact native reads, rather than the equal value fingerprint,
+                // must invalidate a candidate when accumulation starts or stops.
+                State::get(&db)
+                    .set_bits(&mut db)
+                    .to(if bits == 0 { 3 } else { 0 });
+                Order::get(&db).set_reversed(&mut db).to(true);
+                db.executed.lock().unwrap().clear();
+                assert!(query(&db));
+                let actual = if native_own {
+                    native_guarded_variant::accumulated::<Diagnostic>(&db, Key::new(&db, 3))
+                } else {
+                    guarded_variant::accumulated::<Diagnostic>(&db, Key::new(&db, 3))
+                };
+                assert_eq!(
+                    actual.iter().map(|d| d.0).collect::<Vec<_>>(),
+                    if bits == 0 {
+                        vec![50, 0, 10, 1, 11]
+                    } else {
+                        vec![]
+                    }
+                );
+                let executed = db.executed.lock().unwrap().clone();
+                assert!(
+                    executed.contains(&if native_own {
+                        "native_guarded_variant"
+                    } else {
+                        "guarded_variant"
+                    }),
+                    "{executed:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn cutoff_variants_replay_after_restart_in_all_snapshot_formats() {
+    for format in ["json", "binary", "segments"] {
+        for bits in [0, 3] {
+            let mut db = new_db(bits);
+            assert!(<dyn Database>::register_cutoff(
+                &db,
+                "cutoff_producer",
+                "producer_fingerprint",
+            ));
+            assert!(!guarded_variant(&db, Key::new(&db, 3)));
+            producer_fingerprint(&db, State::get(&db));
+            <dyn Database>::record_memo_layer(&mut db);
+            Order::get(&db).set_reversed(&mut db).to(true);
+            assert!(guarded_variant(&db, Key::new(&db, 3)));
+            <dyn Database>::keep_variants(&db);
+            Order::get(&db).set_reversed(&mut db).to(false);
+            let _layer = <dyn Database>::end_memo_layer(&mut db);
+            let mut db = match format {
+                "json" => restore(&save(&mut db)),
+                "binary" => {
+                    <dyn Database>::verify_persisted_memos(&mut db);
+                    let bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
+                    let mut restored = Db::default();
+                    <dyn Database>::deserialize(
+                        &mut restored,
+                        &mut rmp_serde::Deserializer::new(bytes.as_slice()),
+                    )
+                    .unwrap();
+                    register_views(&restored);
+                    restored
+                }
+                _ => SegmentSnapshot::save(&mut db).restore(),
+            };
+            Order::get(&db).set_reversed(&mut db).to(true);
+            db.executed.lock().unwrap().clear();
+            assert!(guarded_variant(&db, Key::new(&db, 3)));
+            assert_eq!(
+                guarded_variant::accumulated::<Diagnostic>(&db, Key::new(&db, 3))
+                    .iter()
+                    .map(|d| d.0)
+                    .collect::<Vec<_>>(),
+                if bits == 0 {
+                    vec![]
+                } else {
+                    vec![50, 0, 10, 1, 11]
+                }
+            );
+            assert!(db.executed.lock().unwrap().contains(&"guarded_variant"));
         }
     }
 }

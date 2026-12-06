@@ -50,6 +50,8 @@ pub use error::AccumulatorReadError;
 /// In-memory retained variants can also reuse native producers with their own
 /// contributions, without codecs on those producers' keys or return values.
 /// The retained query's own contributions also need no codec for live reuse.
+/// Cutoff producers remain native links, including when currently empty; live
+/// reuse compares their exact inputs rather than their saved value fingerprints.
 /// Their links are refreshed natively and keep each producer's identity for
 /// ordered, deduplicated reads. These variants are omitted from disk snapshots;
 /// after restart, the queries run again to recreate the unsaved producers.

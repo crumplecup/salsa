@@ -245,10 +245,12 @@ impl AccumulatorGraph {
         }
         // An unfinished node is conservatively unsupported if a cycle reaches it.
         self.links.insert(key, None);
-        // A value fingerprint can hide changes to this query's own inputs while
-        // its return value stays equal. Those changes could make an initially
-        // empty query start accumulating, so its bypass would lose diagnostics.
-        if zalsa.cutoff_of(key.ingredient_index()).is_some() {
+        // A saved cutoff fingerprint can hide changes that start or stop
+        // accumulation. Live variants compare the exact native value reads and
+        // can retain the producer, even when it currently has no own payloads.
+        // Snapshots cannot retain that identity and still require replay.
+        let has_cutoff = zalsa.cutoff_of(key.ingredient_index()).is_some();
+        if has_cutoff && !self.retain_native {
             return None;
         }
         let header = lookup(key)?;
@@ -266,7 +268,7 @@ impl AccumulatorGraph {
             return None;
         }
         let inputs = self.inputs(zalsa, header.origin(), lookup)?;
-        let inputs = if has_own_values {
+        let inputs = if has_own_values || has_cutoff {
             // Preserve this producer's identity, payloads and native subtree.
             // In particular, do not merge its payloads into a caller: the same
             // producer may also be reached through another branch of the DAG.
