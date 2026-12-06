@@ -379,6 +379,33 @@ fn specified_output<'db>(_db: &'db dyn TestDb, _scratch: Scratch<'db>) -> u32 {
     0
 }
 
+#[salsa::tracked(returns(copy))]
+fn side_output_producer<'db>(db: &'db dyn TestDb, key: Key<'db>, offset: u32) -> Scratch<'db> {
+    db.record("side_output_producer");
+    let n = *key.n(db) + offset;
+    let base = if Order::get(db).reversed(db) { 60 } else { 70 };
+    let bits = State::get(db).bits(db);
+    let scratch = Scratch::new(db, base + n);
+    specified_output::specify(db, scratch, bits + n);
+    if bits & (1 << n) != 0 {
+        Diagnostic(base + n).accumulate(db);
+        TransientDiagnostic(base + n).accumulate(db);
+    }
+    transient(db);
+    scratch
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn side_output_variant(db: &dyn TestDb) -> bool {
+    db.record("side_output_variant");
+    Diagnostic(90).accumulate(db);
+    let reversed = Order::get(db).reversed(db);
+    for n in if reversed { [1, 0] } else { [0, 1] } {
+        side_output_producer(db, Key::new(db, n), 0);
+    }
+    reversed
+}
+
 #[salsa::tracked(persist, returns(copy))]
 fn outputs_parent(db: &dyn TestDb) -> u32 {
     db.record("outputs_parent");
@@ -1632,7 +1659,7 @@ fn native_variants_observe_producers_starting_and_stopping_accumulation() {
 }
 
 #[test]
-fn variants_do_not_bypass_unsaved_side_outputs_or_untracked_reads() {
+fn variants_keep_untracked_reads_conservative_and_output_owners_native() {
     for restart in [false, true] {
         for (n, query) in [(1, "untracked_forwarding"), (2, "forwarding_with_outputs")] {
             let mut db = new_db(3);
@@ -1651,10 +1678,128 @@ fn variants_do_not_bypass_unsaved_side_outputs_or_untracked_reads() {
             assert!(guarded_variant(&db, Key::new(&db, n)));
             let actual = guarded_variant::accumulated::<Diagnostic>(&db, Key::new(&db, n));
             assert_eq!(actual.len(), 4);
-            assert!(
+            assert_eq!(
                 db.executed.lock().unwrap().contains(&"guarded_variant"),
-                "{query} must keep the parent replay requirement (restart={restart})"
+                n == 1 || restart,
+                "{query}: untracked reads require replay; native outputs allow live reuse (restart={restart})"
             );
+        }
+    }
+}
+
+#[test]
+fn variants_refresh_native_tracked_and_specified_outputs_without_reexecuting_the_parent() {
+    for bits in [0, 3] {
+        let mut db = new_db(bits);
+        capture_side_output_variant(&mut db);
+
+        for evict in [false, true] {
+            if evict {
+                db.values_in_memory(true, false, &["side_output_producer"], &mut |_, _| {});
+            }
+            <dyn Database>::record_memo_layer(&mut db);
+            Order::get(&db).set_reversed(&mut db).to(true);
+            db.executed.lock().unwrap().clear();
+            assert!(side_output_variant(&db));
+            assert!(
+                !db.executed.lock().unwrap().contains(&"side_output_variant"),
+                "reuse the parent while refreshing native output owners"
+            );
+            check_side_output_variant(&db, bits);
+            <dyn Database>::keep_variants(&db);
+            Order::get(&db).set_reversed(&mut db).to(false);
+            let _layer = <dyn Database>::end_memo_layer(&mut db);
+            assert!(!side_output_variant(&db));
+        }
+
+        Order::get(&db).set_reversed(&mut db).to(true);
+        db.executed.lock().unwrap().clear();
+        check_side_output_variant(&db, bits);
+        assert!(!db.executed.lock().unwrap().contains(&"side_output_variant"));
+        // Reused parents must preserve the producer's output-validation path
+        // when ordinary verification visits its native tuple in later revisions.
+        for bits in [3 - bits, bits, 3 - bits] {
+            State::get(&db).set_bits(&mut db).to(bits);
+            check_side_output_variant(&db, bits);
+        }
+    }
+}
+
+fn capture_side_output_variant(db: &mut Db) {
+    assert!(!side_output_variant(db));
+    <dyn Database>::record_memo_layer(db);
+    Order::get(db).set_reversed(db).to(true);
+    assert!(side_output_variant(db));
+    let executed = db.executed.lock().unwrap().clone();
+    <dyn Database>::keep_variants(db);
+    assert_eq!(
+        *db.executed.lock().unwrap(),
+        executed,
+        "capture runs nothing"
+    );
+    Order::get(db).set_reversed(db).to(false);
+    let _layer = <dyn Database>::end_memo_layer(db);
+    assert!(!side_output_variant(db));
+}
+
+fn check_side_output_variant(db: &Db, bits: u32) {
+    assert!(side_output_variant(db));
+    assert_eq!(
+        side_output_variant::accumulated::<Diagnostic>(db)
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        if bits == 0 {
+            vec![90]
+        } else {
+            vec![90, 61, 0, 10, 1, 11, 60]
+        }
+    );
+    assert_eq!(
+        side_output_variant::accumulated::<TransientDiagnostic>(db)
+            .iter()
+            .map(|d| d.0)
+            .collect::<Vec<_>>(),
+        if bits == 0 { vec![] } else { vec![61, 60] }
+    );
+    for n in 0..2 {
+        let scratch = side_output_producer(db, Key::new(db, n), 0);
+        assert_eq!(*scratch.n(db), 60 + n);
+        assert_eq!(specified_output(db, scratch), bits + n);
+    }
+}
+
+#[test]
+fn restored_variants_replay_native_output_owners_and_their_diagnostics() {
+    for format in ["json", "binary", "segments"] {
+        for bits in [0, 3] {
+            let mut db = new_db(bits);
+            capture_side_output_variant(&mut db);
+            let mut db = match format {
+                "json" => restore(&save(&mut db)),
+                "binary" => {
+                    <dyn Database>::verify_persisted_memos(&mut db);
+                    let bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
+                    let mut restored = Db::default();
+                    <dyn Database>::deserialize(
+                        &mut restored,
+                        &mut rmp_serde::Deserializer::new(bytes.as_slice()),
+                    )
+                    .unwrap();
+                    register_views(&restored);
+                    restored
+                }
+                _ => SegmentSnapshot::save(&mut db).restore(),
+            };
+            Order::get(&db).set_reversed(&mut db).to(true);
+            db.executed.lock().unwrap().clear();
+            check_side_output_variant(&db, bits);
+            assert!(
+                db.executed.lock().unwrap().contains(&"side_output_variant"),
+                "{format}: native output owners must be recreated after restart"
+            );
+            State::get(&db).set_bits(&mut db).to(3 - bits);
+            check_side_output_variant(&db, 3 - bits);
         }
     }
 }
@@ -1933,7 +2078,7 @@ fn native_own_payload_variants_refresh_forwarded_children() {
 }
 
 #[test]
-fn native_own_payloads_do_not_mask_unsupported_variant_graphs() {
+fn native_own_payloads_do_not_bypass_variant_graph_validation() {
     for restart in [false, true] {
         for n in 0..4 {
             let mut db = new_db(if n == 3 { 0 } else { 3 });
@@ -1977,11 +2122,12 @@ fn native_own_payloads_do_not_mask_unsupported_variant_graphs() {
                     .collect::<Vec<_>>(),
                 [80]
             );
-            assert!(
+            assert_eq!(
                 db.executed
                     .lock()
                     .unwrap()
                     .contains(&"native_guarded_variant"),
+                n != 2 || restart,
                 "native payloads must not bypass graph validation (n={n}, restart={restart})"
             );
         }
@@ -2346,6 +2492,46 @@ fn native_variants_recreate_evicted_producers_without_reexecuting_the_parent() {
 fn leaf_owner(db: &dyn TestDb, _key: salsa::Id) -> salsa::QueryOwnership {
     use salsa::plumbing::AsId;
     salsa::QueryOwnership::owned([State::get(db).as_id()])
+}
+
+#[test]
+fn native_output_owners_reenter_after_variant_retirement() {
+    let _guard = STORE_FIXTURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _reset = ResetStore;
+    for spill in [false, true] {
+        salsa::set_spill_store(
+            spill.then(|| Arc::new(Store::default()) as Arc<dyn salsa::SpillStore>),
+        );
+        let mut db = new_db(3);
+        salsa::register_query_ownership::<side_output_variant, dyn TestDb>(&mut db, leaf_owner);
+        salsa::register_query_ownership::<side_output_producer, dyn TestDb>(&mut db, leaf_owner);
+        let owners = [State::get(&db).as_id()];
+        salsa::activate_owner_roots(&mut db, &owners);
+        capture_side_output_variant(&mut db);
+
+        let report = salsa::retire_owned_values(&mut db, &owners);
+        assert_eq!(report.released, if spill { 3 } else { 2 });
+        assert_eq!(report.retained, if spill { 0 } else { 1 });
+        salsa::activate_owner_roots(&mut db, &owners);
+        Order::get(&db).set_reversed(&mut db).to(true);
+        db.executed.lock().unwrap().clear();
+        check_side_output_variant(&db, 3);
+        assert!(
+            !db.executed.lock().unwrap().contains(&"side_output_variant"),
+            "reuse the parent while recreating retired output owners (spill={spill})"
+        );
+        // All recreated native owners and the reused parent must participate in
+        // another retirement, even though the parent itself did not execute.
+        assert_eq!(salsa::owner_index_stats(&mut db).memberships, 3);
+        let report = salsa::retire_owned_values(&mut db, &owners);
+        assert_eq!(report.released, if spill { 3 } else { 2 });
+        assert_eq!(report.retained, if spill { 0 } else { 1 });
+        salsa::activate_owner_roots(&mut db, &owners);
+        State::get(&db).set_bits(&mut db).to(0);
+        check_side_output_variant(&db, 0);
+    }
 }
 
 #[test]

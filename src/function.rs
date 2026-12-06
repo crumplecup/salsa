@@ -1044,14 +1044,14 @@ where
                         .revisions
                         .tracked_struct_ids()
                         .to_vec();
-                    if let Some(now) = self.get_memo_from_table_for(
-                        zalsa,
-                        id,
-                        self.memo_ingredient_index(zalsa, id),
-                    ) {
+                    // The caller restored its inputs before ending the layer,
+                    // so a native argument tuple may be idle in this revision.
+                    // Exclusive storage access keeps its slot alive while we
+                    // inspect the maker, without validating or executing it.
+                    if let Some(now) = FunctionIngredient::memo_unchecked(self, zalsa, id) {
                         self.hold(
                             id,
-                            now.header
+                            now.header()
                                 .revisions
                                 .tracked_struct_ids()
                                 .iter()
@@ -1437,7 +1437,17 @@ where
                 }
                 let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
                 if let Some(below) = ingredient.unsaved_reads(zalsa, key.key_index()) {
-                    pending.extend(below.into_iter().rev());
+                    let below = below.into_iter().rev();
+                    #[cfg(feature = "accumulator")]
+                    let below = below.filter(|edge| {
+                        // Captured graphs retain native output owners. Their
+                        // outputs are refreshed through that producer, rather
+                        // than compared or republished as the caller's reads.
+                        contributors.is_none()
+                            || edge.is_summary()
+                            || edge.kind() == crate::zalsa_local::QueryEdgeKind::Input
+                    });
+                    pending.extend(below);
                 } else if let (Some(read), Some(held)) = (
                     read.as_mut(),
                     ingredient.fingerprint(zalsa, db, key.key_index()),

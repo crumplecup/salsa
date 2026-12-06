@@ -52,6 +52,8 @@ pub use error::AccumulatorReadError;
 /// The retained query's own contributions also need no codec for live reuse.
 /// Cutoff producers remain native links, including when currently empty; live
 /// reuse compares their exact inputs rather than their saved value fingerprints.
+/// Native producers that create tracked structs or specify query results also
+/// retain their own output validation and ownership when a caller is reused.
 /// Their links are refreshed natively and keep each producer's identity for
 /// ordered, deduplicated reads. These variants are omitted from disk snapshots;
 /// after restart, the queries run again to recreate the unsaved producers.

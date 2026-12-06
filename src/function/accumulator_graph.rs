@@ -137,9 +137,6 @@ impl AccumulatorGraph {
                 });
             }
             let header = function.memo(zalsa, key.key_index())?.header();
-            if header.tracked_output_ids().next().is_some() {
-                return None;
-            }
             header
                 .is_verified_at(zalsa.current_revision())
                 .then_some(header)
@@ -254,12 +251,14 @@ impl AccumulatorGraph {
             return None;
         }
         let header = lookup(key)?;
+        let has_outputs = header.tracked_output_ids().next().is_some()
+            || header.origin().outputs().next().is_some();
         if header.was_cycle_participant()
             || header
                 .revisions
                 .out_of_date(std::sync::atomic::Ordering::Acquire)
             || !matches!(header.origin(), QueryOriginRef::Derived(_))
-            || header.origin().outputs().next().is_some()
+            || (has_outputs && !self.retain_native)
         {
             return None;
         }
@@ -268,10 +267,12 @@ impl AccumulatorGraph {
             return None;
         }
         let inputs = self.inputs(zalsa, header.origin(), lookup)?;
-        let inputs = if has_own_values || has_cutoff {
+        let inputs = if has_own_values || has_cutoff || has_outputs {
             // Preserve this producer's identity, payloads and native subtree.
             // In particular, do not merge its payloads into a caller: the same
             // producer may also be reached through another branch of the DAG.
+            // Its tracked and specified outputs remain validated and owned by
+            // the producer's original memo, never by the reused caller.
             self.has_native = true;
             let mut links = Vec::with_capacity(2);
             let key_ingredient = zalsa.ingredient_index(key.key_index());
