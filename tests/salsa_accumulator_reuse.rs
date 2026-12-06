@@ -1,7 +1,7 @@
 #![cfg(all(feature = "persistence", feature = "inventory"))]
 
 //! Run this graph both with and without `accumulator`: observing a persisted
-//! computation must preserve the execution counts of its uninstrumented build.
+//! computation must not increase scalar query execution over its uninstrumented build.
 
 #[cfg(feature = "accumulator")]
 use salsa::Accumulator;

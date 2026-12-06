@@ -141,7 +141,11 @@ where
                     return false;
                 }
                 #[cfg(feature = "accumulator")]
-                if let Some(snapshot) = read.contribution_snapshot.as_ref().filter(|snapshot| snapshot.matches(zalsa, raw)) {
+                if let Some(snapshot) = read
+                    .contribution_snapshot
+                    .as_ref()
+                    .filter(|snapshot| snapshot.matches(zalsa, raw))
+                {
                     matched_snapshot = Some(snapshot.clone());
                     return true;
                 }

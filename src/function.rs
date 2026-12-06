@@ -3217,10 +3217,14 @@ mod persistence {
                             .collect();
                         #[cfg(feature = "accumulator")]
                         {
-                            read.contribution_snapshot = memo.header.revisions.contribution_snapshot().cloned();
-                            read.contributors = memo.header.revisions.contributors().map(|edges| {
-                                crate::function::accumulator_graph::ContributorLinks::Persisted(std::sync::Arc::from(edges))
-                            });
+                            read.contribution_snapshot =
+                                memo.header.revisions.contribution_snapshot().cloned();
+                            read.contributors =
+                                memo.header.revisions.contributors().map(|edges| {
+                                    crate::function::accumulator_graph::ContributorLinks::Persisted(
+                                        std::sync::Arc::from(edges),
+                                    )
+                                });
                         }
                         if let Some(fingerprints) = output_fingerprints {
                             let Some(outputs) = crate::variants::TrackedOutputs::from_saved(

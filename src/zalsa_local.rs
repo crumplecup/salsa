@@ -2558,6 +2558,8 @@ pub(crate) mod persistence {
                         self.contributors()
                             .map(std::sync::Arc::from)
                             .unwrap_or_else(|| {
+                                // Preserve the live contributor walk for when
+                                // the historical snapshot no longer matches.
                                 self.accumulator_origin()
                                     .inputs()
                                     .map(QueryEdge::input)
