@@ -1195,11 +1195,11 @@ pub fn set_verifications() -> (u64, u64, u64) {
 /// is, with no query run and no query walked. A leaf that is a persisted query is not known so
 /// here: that is for walking what it reads.
 pub(crate) fn edge_unchanged(
-    db: crate::database::RawDatabase<'_>,
-    zalsa: &Zalsa,
+    db: &dyn crate::Database,
     edge: QueryEdge,
     since: crate::Revision,
 ) -> bool {
+    let zalsa = db.zalsa();
     if edge.is_watermark() {
         return zalsa.last_changed_revision(WATERMARK_DURABILITY) <= since;
     }
@@ -1214,7 +1214,7 @@ pub(crate) fn edge_unchanged(
         return false;
     }
     matches!(
-        edge.key().maybe_changed_after(db, zalsa, since),
+        edge.key().maybe_changed_after(db, since),
         crate::function::VerifyResult::Unchanged { .. }
     )
 }
@@ -1225,11 +1225,11 @@ pub(crate) fn edge_unchanged(
 /// answer is worked out once for all of them and kept until the database changes. Nothing is
 /// kept across a change: the answer is a fact about the inputs as they are in one revision.
 pub(crate) fn set_changed_after(
-    db: crate::database::RawDatabase<'_>,
-    zalsa: &Zalsa,
+    db: &dyn crate::Database,
     id: RestoredSetId,
     since: crate::Revision,
 ) -> Option<QueryEdge> {
+    let zalsa = db.zalsa();
     let number = id.number();
     SET_CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let revision = zalsa.current_revision();
@@ -1328,7 +1328,7 @@ pub(crate) fn set_changed_after(
             }
             if edge.kind() == crate::zalsa_local::QueryEdgeKind::Input
                 && matches!(
-                    edge.key().maybe_changed_after(db, zalsa, since),
+                    edge.key().maybe_changed_after(db, since),
                     crate::function::VerifyResult::Changed
                 )
             {

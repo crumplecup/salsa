@@ -562,14 +562,8 @@ impl MemoHeader {
                     edges.len(),
                 );
 
-                let result = deep_verify_edges(
-                    db.into(),
-                    zalsa,
-                    &self.revisions,
-                    verified_at,
-                    edges,
-                    database_key_index,
-                );
+                let result =
+                    deep_verify_edges(db, &self.revisions, verified_at, edges, database_key_index);
 
                 crate::flatten::note_deep_outcome(
                     database_key_index.ingredient_index(),
@@ -634,13 +628,13 @@ fn maybe_changed_after_cold_cycle(
 }
 
 fn deep_verify_edges(
-    db: crate::database::RawDatabase,
-    zalsa: &Zalsa,
+    db: &dyn crate::Database,
     #[allow(unused)] old_revisions: &QueryRevisions,
     old_verified_at: Revision,
     edges: QueryEdges<'_>,
     database_key_index: DatabaseKeyIndex,
 ) -> VerifyResult {
+    let zalsa = db.zalsa();
     #[cfg(feature = "accumulator")]
     let mut inputs = InputAccumulatedValues::Empty;
 
@@ -664,8 +658,7 @@ fn deep_verify_edges(
         // A restored memo's dependencies that other memos share are one edge, checked once for all
         // of them: it is out of date if any edge of the set has changed since the memo was verified.
         if let Some(id) = edge.restored_set() {
-            if let Some(changed) = crate::flatten::set_changed_after(db, zalsa, id, old_verified_at)
-            {
+            if let Some(changed) = crate::flatten::set_changed_after(db, id, old_verified_at) {
                 crate::flatten::stale_event(zalsa, changed, database_key_index);
                 return VerifyResult::changed();
             }
@@ -675,7 +668,7 @@ fn deep_verify_edges(
         match edge.kind() {
             QueryEdgeKind::Input => {
                 let dependency_index = edge.key();
-                let input_result = dependency_index.maybe_changed_after(db, zalsa, old_verified_at);
+                let input_result = dependency_index.maybe_changed_after(db, old_verified_at);
 
                 match input_result {
                     VerifyResult::Changed => {

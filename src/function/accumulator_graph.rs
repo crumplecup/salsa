@@ -94,20 +94,7 @@ impl AccumulatorGraph {
             return false;
         };
         let ingredient = zalsa.lookup_ingredient(input);
-        if ingredient.answers_without_a_revision() {
-            // SAFETY: `db` and this ingredient belong to `zalsa`.
-            unsafe {
-                ingredient.maybe_changed_after(
-                    zalsa,
-                    db.into(),
-                    key.key_index(),
-                    zalsa.current_revision(),
-                )
-            }
-            .is_unchanged()
-        } else {
-            ingredient.key_is_there(zalsa, key.key_index())
-        }
+        ingredient.key_is_there(zalsa, key.key_index())
     }
 
     /// Borrow a current contribution header after validating its argument identity.
@@ -126,16 +113,7 @@ impl AccumulatorGraph {
             .is_verified_at(zalsa.current_revision())
         {
             crate::function::maybe_changed_after::running_nothing(|| {
-                // SAFETY: Both the ingredient and erased database come from this
-                // borrow. The registered slot and its identity were validated above.
-                unsafe {
-                    ingredient.maybe_changed_after(
-                        zalsa,
-                        db.into(),
-                        key.key_index(),
-                        zalsa.current_revision(),
-                    );
-                }
+                key.maybe_changed_after(db, zalsa.current_revision());
             });
         }
         let header = function.memo(zalsa, key.key_index())?.header();

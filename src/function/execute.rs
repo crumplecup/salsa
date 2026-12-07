@@ -117,6 +117,7 @@ where
             return None;
         };
         self.decode_kept(id, &mut kept.entries);
+        #[cfg(feature = "accumulator")]
         let raw = crate::database::RawDatabase::from(db);
         #[cfg(feature = "accumulator")]
         let mut accumulated_inputs =

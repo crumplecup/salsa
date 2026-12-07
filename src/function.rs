@@ -2862,7 +2862,6 @@ mod persistence {
         }
         let reader = crate::zalsa::MemoReader::current(database);
         let zalsa = reader.storage();
-        let db = crate::database::RawDatabase::from(database);
         let started = std::time::Instant::now();
         let current = zalsa.current_revision();
         let mut flattener = EdgeFlattener::default();
@@ -2896,7 +2895,7 @@ mod persistence {
             }
             if !own
                 .iter()
-                .all(|edge| crate::flatten::edge_unchanged(db, zalsa, *edge, verified_at))
+                .all(|edge| crate::flatten::edge_unchanged(database, *edge, verified_at))
             {
                 continue;
             }
@@ -2904,9 +2903,9 @@ mod persistence {
                 *unchanged
                     .entry((Arc::as_ptr(set), verified_at))
                     .or_insert_with(|| {
-                        flattener.edges_of(set).all(|edge| {
-                            crate::flatten::edge_unchanged(db, zalsa, edge, verified_at)
-                        })
+                        flattener
+                            .edges_of(set)
+                            .all(|edge| crate::flatten::edge_unchanged(database, edge, verified_at))
                     })
             });
             if sets_unchanged {
