@@ -270,6 +270,31 @@ fn key_number(db: &dyn Database, key: ReusableKey<'_>) -> u32 {
     key.number(db).0
 }
 
+#[salsa::tracked(returns(copy))]
+fn read_reusable_number(db: &dyn Database) -> u32 {
+    key_number(db, reusable_key(db))
+}
+
+#[test]
+fn certification_retains_interned_dependencies_like_ordinary_verification() {
+    for certify in [false, true] {
+        let mut db = Db::default();
+        Setting::new(&db, 0);
+        assert_eq!(read_reusable_number(&db), 0);
+        let first_id = reusable_key(&db).as_id();
+        db.synthetic_write(salsa::Durability::LOW);
+        if certify {
+            let report = db.certify_unchanged_memos();
+            assert!(report.certified > 0);
+        } else {
+            assert_eq!(read_reusable_number(&db), 0);
+        }
+        let next = ReusableKey::new(&db, ReusableNumber(1));
+        assert_ne!(next.as_id(), first_id.next_generation().unwrap());
+        assert_eq!(read_reusable_number(&db), 0);
+    }
+}
+
 #[test]
 fn passive_inspection_preserves_slot_reuse_while_field_enumeration_keeps_slots_alive() {
     use salsa::plumbing::SalsaStructInDb;

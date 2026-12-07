@@ -55,6 +55,14 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         false
     }
 
+    /// Validate and retain an interned dependency during exclusive certification.
+    /// Unlike passive inspection, successful validation keeps the identity live this revision.
+    /// Other ingredient kinds conservatively decline validation.
+    #[doc(hidden)]
+    fn validate_interned(&self, _inspection: &crate::zalsa::MemoInspection<'_>, _id: Id) -> bool {
+        false
+    }
+
     /// Whether this ingredient stores native accumulator values.
     #[cfg(feature = "accumulator")]
     fn is_accumulator(&self) -> bool {

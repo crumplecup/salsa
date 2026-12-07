@@ -190,7 +190,34 @@ pub(crate) struct CertifyView<'db> {
     memo: ErasedMemo<'db>,
 }
 
-impl CertifyView<'_> {
+impl<'db> CertifyView<'db> {
+    pub(crate) fn new(memo: ErasedMemo<'db>, zalsa: &Zalsa) -> Self {
+        let header = memo.header();
+        // A memo that is provisional, or was part of a cycle, is not shown unchanged by what it read.
+        let settled = !header.may_be_provisional() && header.revisions.cycle_heads().is_empty();
+        let out_of_date = header.revisions.out_of_date(Ordering::Acquire);
+        let (edges, unshown) = match header.origin() {
+            _ if out_of_date => (None, Some(crate::certify::Unshown::OutOfDate)),
+            crate::zalsa_local::QueryOriginRef::Derived(edges) if settled => (Some(edges), None),
+            _ if !settled => (None, Some(crate::certify::Unshown::Provisional)),
+            crate::zalsa_local::QueryOriginRef::Assigned(_) => {
+                (None, Some(crate::certify::Unshown::Specified))
+            }
+            _ => (None, Some(crate::certify::Unshown::Untracked)),
+        };
+        let verified_at = header.verified_at.load();
+        Self {
+            verified_at,
+            changed_at: header.revisions.changed_at,
+            edges,
+            unshown,
+            valid_by_durability: settled
+                && !out_of_date
+                && zalsa.last_changed_revision(header.revisions.durability) <= verified_at,
+            memo,
+        }
+    }
+
     #[cfg(feature = "accumulator")]
     pub(crate) fn accumulated(
         &self,
@@ -311,20 +338,6 @@ impl<'db> FunctionIngredientRef<'db> {
         unsafe { self.ingredient.swap_in_memos(zalsa, entries) }
     }
 
-    /// What the memo of `input` says of itself for bulk certification.
-    ///
-    /// # Safety
-    ///
-    /// The caller has exclusive access to the storage: no query runs and nothing is replaced for `'db`.
-    pub(crate) unsafe fn certify_view(
-        &self,
-        zalsa: &'db Zalsa,
-        input: Id,
-    ) -> Option<CertifyView<'db>> {
-        // SAFETY: The caller has exclusive access.
-        unsafe { self.ingredient.certify_view(zalsa, input) }
-    }
-
     /// Returns the cached memo for `input`, relying on the caller to prevent its storage from
     /// being reused or freed (unlike [`Self::memo`], which asserts that an interned key was
     /// interned in the latest revision, and so fails for the memos of keys that have been idle).
@@ -429,17 +442,6 @@ pub(crate) trait FunctionIngredient: Send + Sync {
         zalsa: &Zalsa,
         entries: Vec<(Id, Box<dyn std::any::Any + Send>)>,
     ) -> Vec<(Id, Option<Box<dyn std::any::Any + Send>>)>;
-
-    /// What the memo of `input` says of itself for bulk certification, or `None` if there is no memo.
-    ///
-    /// # Safety
-    ///
-    /// The caller has exclusive access to the storage: no query runs and nothing is replaced for `'db`.
-    unsafe fn certify_view<'db>(
-        &'db self,
-        zalsa: &'db Zalsa,
-        input: Id,
-    ) -> Option<CertifyView<'db>>;
 
     /// Returns information about the current provisional status of `input`.
     ///
@@ -1101,39 +1103,6 @@ where
             displaced.push((id, old));
         }
         displaced
-    }
-
-    unsafe fn certify_view<'db>(
-        &'db self,
-        zalsa: &'db Zalsa,
-        input: Id,
-    ) -> Option<CertifyView<'db>> {
-        // SAFETY: The caller has exclusive access to the storage.
-        let memo = unsafe { FunctionIngredient::memo_unchecked(self, zalsa, input) }?;
-        let header = memo.header();
-        // A memo that is provisional, or was part of a cycle, is not shown unchanged by what it read.
-        let settled = !header.may_be_provisional() && header.revisions.cycle_heads().is_empty();
-        let out_of_date = header.revisions.out_of_date(Ordering::Acquire);
-        let (edges, unshown) = match header.origin() {
-            _ if out_of_date => (None, Some(crate::certify::Unshown::OutOfDate)),
-            crate::zalsa_local::QueryOriginRef::Derived(edges) if settled => (Some(edges), None),
-            _ if !settled => (None, Some(crate::certify::Unshown::Provisional)),
-            crate::zalsa_local::QueryOriginRef::Assigned(_) => {
-                (None, Some(crate::certify::Unshown::Specified))
-            }
-            _ => (None, Some(crate::certify::Unshown::Untracked)),
-        };
-        let verified_at = header.verified_at.load();
-        Some(CertifyView {
-            verified_at,
-            changed_at: header.revisions.changed_at,
-            edges,
-            unshown,
-            valid_by_durability: settled
-                && !out_of_date
-                && zalsa.last_changed_revision(header.revisions.durability) <= verified_at,
-            memo,
-        })
     }
 
     /// Returns `final` if the memo has the `verified_final` flag set.

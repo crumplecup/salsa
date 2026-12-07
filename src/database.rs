@@ -168,10 +168,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// **WARNING:** Cancels other database handles if any exist, like a write.
     #[doc(hidden)]
     fn certify_unchanged_memos(&mut self) -> crate::CertifyReport {
-        self.zalsa_mut_for_inspection();
-        let db = crate::database::RawDatabase::from(&*self);
-        // SAFETY: `&mut self` was taken for exclusive access: no query runs and nothing is written meanwhile.
-        unsafe { crate::certify::certify(self.zalsa(), db) }
+        crate::certify::certify(self.zalsa_mut_for_inspection())
     }
 
     /// How many slots each named struct (interned or tracked) holds, for saying what grows. Reads nothing.

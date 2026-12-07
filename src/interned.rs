@@ -375,6 +375,43 @@ where
             _marker: PhantomData,
         }
     }
+    /// Validate an interned identity and retain it for this revision under its shard lock.
+    fn validate_interned_key(&self, zalsa: &Zalsa, input: Id) -> VerifyResult {
+        // Record the current revision as active.
+        let current_revision = zalsa.current_revision();
+        if C::REVISIONS != IMMORTAL {
+            self.revision_queue.record(current_revision);
+        }
+
+        let value = zalsa.table().get::<Value<C>>(input);
+
+        // SAFETY: `value.shard` is guaranteed to be in-bounds for `self.shards`.
+        let _shard = unsafe { self.shards.get_unchecked(value.shard as usize) }.lock();
+
+        // SAFETY: We hold the lock for the shard containing the value.
+        let id = unsafe { *value.lru.id.get() };
+
+        // The slot was reused.
+        if id.generation() > input.generation() {
+            return VerifyResult::changed();
+        }
+
+        // Validate the value for the current revision to avoid reuse.
+        value.lru.last_interned_at.store(current_revision);
+
+        zalsa.event(&|| {
+            let index = self.database_key_index(input);
+
+            Event::new(EventKind::DidValidateInternedValue {
+                key: index,
+                revision: current_revision,
+            })
+        });
+
+        // Any change to an interned value results in a new ID generation.
+        VerifyResult::unchanged()
+    }
+
     /// Returns the shard for a given hash.
     ///
     /// Note that this value is guaranteed to be in-bounds for `self.shards`.
@@ -1104,6 +1141,11 @@ where
         unsafe { *value.lru.id.get() == id }
     }
 
+    fn validate_interned(&self, inspection: &crate::zalsa::MemoInspection<'_>, id: Id) -> bool {
+        self.validate_interned_key(inspection.storage(), id)
+            .is_unchanged()
+    }
+
     /// Validate the immutable identity independently of any value codec.
     #[cfg(feature = "persistence")]
     fn key_is_there(&self, zalsa: &Zalsa, db: crate::database::RawDatabase<'_>, input: Id) -> bool {
@@ -1163,39 +1205,7 @@ where
         input: Id,
         _revision: Revision,
     ) -> VerifyResult {
-        // Record the current revision as active.
-        let current_revision = zalsa.current_revision();
-        if C::REVISIONS != IMMORTAL {
-            self.revision_queue.record(current_revision);
-        }
-
-        let value = zalsa.table().get::<Value<C>>(input);
-
-        // SAFETY: `value.shard` is guaranteed to be in-bounds for `self.shards`.
-        let _shard = unsafe { self.shards.get_unchecked(value.shard as usize) }.lock();
-
-        // SAFETY: We hold the lock for the shard containing the value.
-        let id = unsafe { *value.lru.id.get() };
-
-        // The slot was reused.
-        if id.generation() > input.generation() {
-            return VerifyResult::changed();
-        }
-
-        // Validate the value for the current revision to avoid reuse.
-        value.lru.last_interned_at.store(current_revision);
-
-        zalsa.event(&|| {
-            let index = self.database_key_index(input);
-
-            Event::new(EventKind::DidValidateInternedValue {
-                key: index,
-                revision: current_revision,
-            })
-        });
-
-        // Any change to an interned value results in a new ID generation.
-        VerifyResult::unchanged()
+        self.validate_interned_key(zalsa, input)
     }
 
     unsafe fn collect_minimum_serialized_edges(

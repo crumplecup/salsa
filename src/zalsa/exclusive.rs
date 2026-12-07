@@ -33,16 +33,61 @@ pub struct MemoInspection<'storage> {
 }
 
 impl<'storage> MemoInspection<'storage> {
-    /// Bridge for certification's existing shared database access.
-    ///
-    /// # Safety
-    /// The caller must exclude queries and storage writes for the entire returned lifetime.
-    pub(crate) unsafe fn for_certification(zalsa: &'storage Zalsa) -> Self {
-        Self { zalsa }
+    pub(crate) fn storage(&self) -> &'storage Zalsa {
+        self.zalsa
     }
 
-    pub(crate) fn storage(&self) -> &Zalsa {
+    pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<ErasedMemo<'storage>> {
+        self.slot_index(key)?;
+        let function = self
+            .zalsa
+            .lookup_ingredient(key.ingredient_index())
+            .as_function()?;
+        // SAFETY: Construction borrows the exclusive guard. Neither queries nor storage
+        // mutation can overlap this inspection, and the checked slot belongs to the query.
+        unsafe { function.memo_unchecked(self.zalsa, key.key_index()) }
+    }
+
+    fn slot_index(&self, key: DatabaseKeyIndex) -> Option<MemoIngredientIndex> {
+        let function = self
+            .zalsa
+            .lookup_ingredient(key.ingredient_index())
+            .as_function()?;
+        let input = self.zalsa.ingredient_index(key.key_index()).as_u32() as usize;
+        if !self
+            .zalsa
+            .memo_ingredient_indices
+            .get(input)?
+            .contains(&key.ingredient_index())
+        {
+            return None;
+        }
+        if !self
+            .zalsa
+            .lookup_ingredient(IngredientIndex::new(input as u32))
+            .inspect_slot_matches(self, key.key_index())
+        {
+            return None;
+        }
+        Some(function.memo_index_for(self.zalsa, key.key_index()))
+    }
+
+    /// Validate an interned dependency as ordinary verification does, including keeping
+    /// its live generation for this revision. Passive key enumeration does not do this.
+    pub(crate) fn validate_interned(&self, key: DatabaseKeyIndex) -> bool {
         self.zalsa
+            .lookup_ingredient(key.ingredient_index())
+            .validate_interned(self, key.key_index())
+    }
+
+    pub(crate) fn certify_view(
+        &self,
+        key: DatabaseKeyIndex,
+    ) -> Option<crate::function::CertifyView<'storage>> {
+        Some(crate::function::CertifyView::new(
+            self.get(key)?,
+            self.zalsa,
+        ))
     }
 
     /// Enumerate the registered input types, including each leaf of a supertype query.
@@ -92,6 +137,10 @@ impl<'storage> ExclusiveMemos<'storage> {
         Self { zalsa }
     }
 
+    pub(crate) fn inspection(&self) -> MemoInspection<'_> {
+        MemoInspection { zalsa: self.zalsa }
+    }
+
     /// Inspect a memo without locking its key for a revision, decoding its value, or running a query.
     /// Non-query ingredients, stale generations, and query/input type mismatches have no memo.
     /// IDs must originate in this database, as for all Salsa handles.
@@ -117,14 +166,8 @@ impl<'storage> ExclusiveMemos<'storage> {
     /// }
     /// ```
     pub fn get(&self, key: DatabaseKeyIndex) -> Option<ExclusiveMemo<'_>> {
-        self.slot_index(key)?;
-        let function = self
-            .zalsa
-            .lookup_ingredient(key.ingredient_index())
-            .as_function()?;
-        // SAFETY: The guard holds the unique storage borrow. Its shared borrow bounds this
-        // reference, preventing mutation through the guard until the reference is released.
-        let memo = unsafe { function.memo_unchecked(self.zalsa, key.key_index()) }?;
+        let inspection = self.inspection();
+        let memo = inspection.get(key)?;
         Some(ExclusiveMemo { memo })
     }
 
@@ -157,28 +200,7 @@ impl<'storage> ExclusiveMemos<'storage> {
     }
 
     pub(super) fn slot_index(&self, key: DatabaseKeyIndex) -> Option<MemoIngredientIndex> {
-        let function = self
-            .zalsa
-            .lookup_ingredient(key.ingredient_index())
-            .as_function()?;
-        let input = self.zalsa.ingredient_index(key.key_index()).as_u32() as usize;
-        if !self
-            .zalsa
-            .memo_ingredient_indices
-            .get(input)?
-            .contains(&key.ingredient_index())
-        {
-            return None;
-        }
-        let inspection = MemoInspection { zalsa: self.zalsa };
-        if !self
-            .zalsa
-            .lookup_ingredient(IngredientIndex::new(input as u32))
-            .inspect_slot_matches(&inspection, key.key_index())
-        {
-            return None;
-        }
-        Some(function.memo_index_for(self.zalsa, key.key_index()))
+        self.inspection().slot_index(key)
     }
 
     pub(super) fn keys(&self, index: IngredientIndex) -> Vec<Id> {

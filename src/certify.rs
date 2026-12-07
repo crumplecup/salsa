@@ -22,10 +22,9 @@
 //! backdates), and what read that query is shown unchanged in turn.
 
 use crate::Revision;
-use crate::database::RawDatabase;
 use crate::hash::FxHashMap;
 use crate::key::DatabaseKeyIndex;
-use crate::zalsa::Zalsa;
+use crate::zalsa::{MemoInspection, Zalsa};
 use crate::zalsa_local::{QueryEdge, QueryEdgeKind};
 use std::time::Instant;
 
@@ -134,7 +133,7 @@ enum Blocker {
 
 struct Pass<'z> {
     zalsa: &'z Zalsa,
-    db: RawDatabase<'z>,
+    inspection: &'z MemoInspection<'z>,
     now: Revision,
     kinds: Vec<Option<Kind>>,
     standing: FxHashMap<DatabaseKeyIndex, Standing>,
@@ -152,14 +151,11 @@ struct Pass<'z> {
 }
 
 /// Show every memo that can be shown valid without running anything, and mark it verified in the current revision.
-///
-/// # Safety
-///
-/// The caller has exclusive access to the database: no query runs, and nothing is written, while this does.
-pub(crate) unsafe fn certify(zalsa: &Zalsa, db: RawDatabase<'_>) -> CertifyReport {
+pub(crate) fn certify(zalsa: &mut Zalsa) -> CertifyReport {
     let started = Instant::now();
-    // SAFETY: Certification's caller excludes queries and storage writes for this pass.
-    let inspection = unsafe { crate::zalsa::MemoInspection::for_certification(zalsa) };
+    let guard = zalsa.exclusive_memos();
+    let inspection = guard.inspection();
+    let zalsa = inspection.storage();
     let functions: Vec<_> = zalsa
         .ingredients()
         .filter(|ingredient| ingredient.as_function().is_some())
@@ -167,7 +163,7 @@ pub(crate) unsafe fn certify(zalsa: &Zalsa, db: RawDatabase<'_>) -> CertifyRepor
         .collect();
     let mut pass = Pass {
         zalsa,
-        db,
+        inspection: &inspection,
         now: zalsa.current_revision(),
         kinds: vec![None; zalsa.ingredients().count()],
         standing: FxHashMap::default(),
@@ -214,11 +210,7 @@ impl Pass<'_> {
             Some(Standing::Left | Standing::Reading) => return None,
             None => {}
         }
-        let ingredient = self.zalsa.lookup_ingredient(key.ingredient_index());
-        let function = ingredient.as_function()?;
-        // SAFETY: The caller of `certify` has exclusive access to the database.
-        // A key of the struct that has no memo of this query is not a memo: nothing is kept of it.
-        let view = unsafe { function.certify_view(self.zalsa, key.key_index()) }?;
+        let view = self.inspection.certify_view(key)?;
         if view.unshown == Some(Unshown::OutOfDate) {
             return self.leave(key, Some(Blocker::Itself(Unshown::OutOfDate)));
         }
@@ -406,18 +398,10 @@ impl Pass<'_> {
                 if let Some(answer) = self.answers.get(&target) {
                     return Some(Valid::value(*answer));
                 }
-                let ingredient = self.zalsa.lookup_ingredient(target.ingredient_index());
-                // SAFETY: The caller of `certify` has exclusive access, and `db` is the database of `ingredient`.
-                let answer = match unsafe {
-                    ingredient.maybe_changed_after(
-                        self.zalsa,
-                        self.db,
-                        target.key_index(),
-                        Revision::start(),
-                    )
-                } {
-                    crate::function::VerifyResult::Changed => Revision::max(),
-                    crate::function::VerifyResult::Unchanged { .. } => Revision::start(),
+                let answer = if self.inspection.validate_interned(target) {
+                    Revision::start()
+                } else {
+                    Revision::max()
                 };
                 self.answers.insert(target, answer);
                 Some(Valid::value(answer))
