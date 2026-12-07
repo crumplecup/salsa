@@ -873,8 +873,11 @@ impl Zalsa {
             return;
         }
         self.layer_started = self.current_revision();
-        for ingredient in self.ingredients() {
-            ingredient.record_kept_fields();
+        for layered in self
+            .ingredients()
+            .filter_map(|ingredient| ingredient.as_layered())
+        {
+            layered.record_kept_fields();
         }
         let mut memos = self.exclusive_memos();
         for (index, _) in memos.functions() {
@@ -937,12 +940,8 @@ impl Zalsa {
         // there (one that read nothing that changed, or had no memo before), in which case it is taken out here: whoever asks with the values it read is given it.
         let pending: Vec<(IngredientIndex, Vec<(Id, crate::variants::Read)>)> = self
             .ingredients()
-            .map(|ingredient| {
-                (
-                    ingredient.ingredient_index(),
-                    ingredient.take_pending_variants(),
-                )
-            })
+            .filter_map(|ingredient| ingredient.as_layered())
+            .map(|layered| (layered.ingredient_index(), layered.take_pending_variants()))
             .filter(|(_, pending)| !pending.is_empty())
             .collect();
         for (index, entries) in planned {
@@ -967,8 +966,10 @@ impl Zalsa {
                     .into_iter()
                     .filter_map(|(id, memo)| Some((id, reads.remove(&id)?, memo?))),
             );
-            for (id, read, memo) in taken {
-                self.lookup_ingredient(index).keep_taken(id, read, memo);
+            if let Some(layered) = self.lookup_ingredient(index).as_layered() {
+                for (id, read, memo) in taken {
+                    layered.keep_taken(id, read, memo);
+                }
             }
         }
         // And what the flip wrote in the structs whose fields are put back, after what was found out of date by them is.
@@ -977,7 +978,7 @@ impl Zalsa {
             .filter_map(|ingredient| {
                 Some((
                     ingredient.ingredient_index(),
-                    ingredient.take_kept_fields()?,
+                    ingredient.as_layered()?.take_kept_fields()?,
                 ))
             })
             .collect();

@@ -473,7 +473,8 @@ mod persistence {
             let now = zalsa.current_revision().as_usize() as u64;
             let marked = zalsa
                 .ingredients()
-                .map(|ingredient| ingredient.age_kept(now))
+                .filter_map(|ingredient| ingredient.as_layered())
+                .map(|layered| layered.age_kept(now))
                 .sum();
             crate::variants::MARKED.fetch_add(marked, std::sync::atomic::Ordering::Relaxed);
             ::tracing::info!(target: "salsa::variants", marked, now, "kept results the pass had no use for are marked idle");
@@ -483,8 +484,12 @@ mod persistence {
         /// Since which revision each kept result has been idle, `None` for one in use.
         pub fn kept_idle_since(&self) -> Vec<Option<u64>> {
             let mut found = Vec::new();
-            for ingredient in self.zalsa().ingredients() {
-                ingredient.kept_idle_since(&mut found);
+            for layered in self
+                .zalsa()
+                .ingredients()
+                .filter_map(|ingredient| ingredient.as_layered())
+            {
+                layered.kept_idle_since(&mut found);
             }
             found
         }
@@ -498,8 +503,11 @@ mod persistence {
             let zalsa = self.zalsa();
             let (mut kept, mut not_kept) = (0_u64, 0_u64);
             crate::function::maybe_changed_after::running_nothing(|| {
-                for ingredient in zalsa.ingredients() {
-                    let (said, not) = ingredient.keep_variants(self);
+                for layered in zalsa
+                    .ingredients()
+                    .filter_map(|ingredient| ingredient.as_layered())
+                {
+                    let (said, not) = layered.keep_variants(self);
                     kept += said;
                     not_kept += not;
                 }
@@ -522,7 +530,10 @@ mod persistence {
             indices.into_iter().all(|index| {
                 zalsa
                     .lookup_ingredient(index)
-                    .keep_fields_with(Box::new(<F as Clone>::clone as fn(&F) -> F))
+                    .as_layered()
+                    .is_some_and(|layered| {
+                        layered.keep_fields_with(Box::new(<F as Clone>::clone as fn(&F) -> F))
+                    })
             })
         }
 

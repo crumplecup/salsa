@@ -957,7 +957,12 @@ where
         access.assert_ingredient(self);
         let inspection = access.inspection();
         let zalsa = inspection.storage();
-        let restorable = |index| zalsa.lookup_ingredient(index).keeps_fields();
+        let restorable = |index| {
+            zalsa
+                .lookup_ingredient(index)
+                .as_layered()
+                .is_some_and(|layered| layered.keeps_fields())
+        };
         let log = std::mem::take(
             &mut *self
                 .recorded_stale
@@ -1159,6 +1164,361 @@ where
         crate::variants::of_serialized(|serializer| C::serialize(value, serializer))
     }
 
+    fn location(&self) -> &'static crate::ingredient::Location {
+        &C::LOCATION
+    }
+
+    fn ingredient_index(&self) -> IngredientIndex {
+        self.index
+    }
+
+    unsafe fn maybe_changed_after(
+        &self,
+        zalsa: &Zalsa,
+        db: RawDatabase<'_>,
+        input: Id,
+        revision: Revision,
+    ) -> VerifyResult {
+        // SAFETY: The `db` belongs to the ingredient as per caller invariant
+        let db = unsafe { self.view_caster_in(zalsa).downcast_unchecked(db) };
+        self.maybe_changed_after(db, input, revision)
+    }
+
+    fn collect_minimum_serialized_edges(
+        &self,
+        reader: &crate::zalsa::MemoReader<'_>,
+        edge: QueryEdge,
+        serialized_edges: &mut FxIndexSet<QueryEdge>,
+        flattener: &mut EdgeFlattener,
+    ) {
+        if let Some((set, closure)) = crate::flatten::leaves_of(reader, edge, flattener) {
+            serialized_edges.extend(flattener.edges_of(&set));
+            flattener.carried.merge(closure);
+        }
+    }
+
+    fn as_function(&self) -> Option<FunctionIngredientRef<'_>> {
+        Some(FunctionIngredientRef::new(self))
+    }
+
+    fn flatten_cycle_head_dependencies(
+        &self,
+        zalsa: &Zalsa,
+        id: Id,
+        flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
+        seen: &mut FxHashSet<DatabaseKeyIndex>,
+    ) {
+        flatten_cycle_head_dependencies(
+            self,
+            zalsa,
+            self.database_key_index(id),
+            C::CYCLE_STRATEGY,
+            flattened_input_outputs,
+            seen,
+        );
+    }
+
+    fn mark_validated_output(
+        &self,
+        zalsa: &Zalsa,
+        executor: DatabaseKeyIndex,
+        output_key: crate::Id,
+    ) {
+        let memo_ingredient_index = self.memo_ingredient_index(zalsa, output_key);
+        let database_key_index = self.database_key_index(output_key);
+        let memo_slot = self.memo_slot(zalsa, output_key, memo_ingredient_index);
+        specify::validate_specified_value(zalsa, executor, database_key_index, memo_slot);
+    }
+
+    fn remove_stale_output(
+        &self,
+        _zalsa: &Zalsa,
+        _executor: DatabaseKeyIndex,
+        _stale_output_key: crate::Id,
+    ) {
+        // This function is invoked when a query Q specifies the value for `stale_output_key` in rev 1,
+        // but not in rev 2. We don't do anything in this case, we just leave the (now stale) memo.
+        // Since its `verified_at` field has not changed, it will be considered dirty if it is invoked.
+    }
+
+    fn requires_reset_for_new_revision(&self) -> bool {
+        true
+    }
+
+    fn invalidate_memo(&self, access: crate::zalsa::MemoMutation<'_>) {
+        access.with_memo(self, |memo, _, _| {
+            memo.header.invalidate();
+            self.touched.touch();
+        });
+    }
+
+    fn reset_for_new_revision(&mut self, table: &mut Table) {
+        #[cfg(all(feature = "accumulator", feature = "persistence"))]
+        self.contribution_reads.clear();
+        let (mut nominated, mut dropped, mut no_value, mut refused) = (0_u64, 0_u64, 0_u64, 0_u64);
+        self.eviction.for_each_evicted(|evict| {
+            let (ingredient_index, memos) = table.ingredient_and_memos_mut(evict);
+            nominated += 1;
+            match Self::evict_value_from_memo_for(
+                memos,
+                self.memo_ingredient_indices.get(ingredient_index),
+            ) {
+                memo::Eviction::Dropped => dropped += 1,
+                memo::Eviction::NoValue => no_value += 1,
+                memo::Eviction::Refused => refused += 1,
+            }
+        });
+        if dropped > 0 {
+            self.touched.touch();
+        }
+        if nominated > 0 {
+            ::tracing::debug!(
+                target: "salsa::eviction",
+                ingredient = crate::eviction_label(C::DEBUG_NAME),
+                nominated,
+                dropped,
+                no_value,
+                refused,
+                "values evicted"
+            );
+        }
+
+        self.deleted_entries.clear();
+    }
+
+    fn debug_name(&self) -> &'static str {
+        C::DEBUG_NAME
+    }
+
+    fn jar_kind(&self) -> JarKind {
+        JarKind::TrackedFn
+    }
+
+    fn memo_table_types(&self) -> &Arc<MemoTableTypes> {
+        unreachable!("function does not allocate pages")
+    }
+
+    fn memo_table_types_mut(&mut self) -> &mut Arc<MemoTableTypes> {
+        unreachable!("function does not allocate pages")
+    }
+
+    #[cfg(feature = "accumulator")]
+    fn accumulated_in<'db>(
+        &'db self,
+        db: &'db dyn Database,
+        key_index: Id,
+    ) -> (
+        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
+        crate::accumulator::accumulated_map::InputAccumulatedValues,
+    ) {
+        let zalsa = db.zalsa();
+        zalsa.assert_ingredient(self);
+        let view = self
+            .view_caster_in(zalsa)
+            .try_downcast(db)
+            .expect("registered query view must match its owning database");
+        self.accumulated_map(view, key_index)
+    }
+
+    #[cfg(feature = "accumulator")]
+    unsafe fn accumulated<'db>(
+        &'db self,
+        db: RawDatabase<'db>,
+        key_index: Id,
+    ) -> (
+        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
+        crate::accumulator::accumulated_map::InputAccumulatedValues,
+    ) {
+        // SAFETY: The `db` belongs to the ingredient as per caller invariant
+        let db = unsafe { self.view_caster().downcast_unchecked(db) };
+        self.accumulated_map(db, key_index)
+    }
+
+    fn is_persistable(&self) -> bool {
+        C::PERSIST
+    }
+
+    #[cfg(feature = "persistence")]
+    fn init_view_caster(&self, zalsa: &Zalsa) {
+        if self.view_caster.get().is_none()
+            && zalsa.views().try_downcaster_for::<C::DbView>().is_some()
+        {
+            self.init_view_caster_from(zalsa);
+        }
+    }
+
+    fn values_in_memory(
+        &self,
+        inspection: &crate::zalsa::MemoInspection<'_>,
+        inputs: Option<&FxHashSet<Id>>,
+    ) -> u64 {
+        inspection.assert_ingredient(self);
+        let mut held = 0;
+        for id in inspection.keys_matching(self.ingredient_index(), inputs) {
+            if let Some(memo) = inspection.get(self.database_key_index(id)) {
+                held += u64::from(memo.downcast::<C>().in_memory());
+            }
+        }
+        held
+    }
+
+    fn drop_value_in_memory(
+        &self,
+        access: crate::zalsa::MemoMutation<'_>,
+        include_persisted: bool,
+    ) -> bool {
+        if C::PERSIST && !include_persisted {
+            return false;
+        }
+        access
+            .with_memo(self, |memo, _, _| {
+                let held = memo.in_memory();
+                if held {
+                    memo.drop_in_memory_value();
+                }
+                held
+            })
+            .unwrap_or(false)
+    }
+
+    fn drain_deferred_memos(&mut self) -> usize {
+        self.deleted_entries.clear()
+    }
+
+    fn retire_owned_value(
+        &self,
+        access: crate::zalsa::MemoMutation<'_>,
+        #[cfg(feature = "persistence")] batch: Option<&mut crate::spill::SpillBatch<'_>>,
+        report: &mut crate::OwnerRetirementReport,
+    ) -> Result<(), crate::ownership::RetireError> {
+        self.touched.touch();
+        #[cfg(feature = "persistence")]
+        let key = access.key();
+        access
+            .with_memo(self, |memo, owner_index, storage| {
+                let Some(ownership) = memo.header.revisions.ownership() else {
+                    return Ok(());
+                };
+                if !ownership.eligible(owner_index, report) {
+                    report.protected += 1;
+                    return Ok(());
+                }
+                if !memo.has_ram_payload() {
+                    ownership.detach();
+                    return Ok(());
+                }
+                if !memo.header.can_evict_value() || memo.header.may_be_provisional() {
+                    report.retained += 1;
+                    report.refused += 1;
+                    return Ok(());
+                }
+                // Persisted payloads stay resident until the transaction flushes.
+                #[cfg(feature = "persistence")]
+                if C::PERSIST {
+                    report.retained += 1;
+                    let Some(batch) = batch else {
+                        report.spill_unavailable += 1;
+                        return Ok(());
+                    };
+                    match memo.prepare_spill(key, storage, batch) {
+                        Ok(true) => {}
+                        Ok(false) => report.spill_failed += 1,
+                        Err(error) => {
+                            report.spill_failed += 1;
+                            return Err(error);
+                        }
+                    }
+                    return Ok(());
+                }
+                #[cfg(not(feature = "persistence"))]
+                let _ = storage;
+                memo.drop_in_memory_value();
+                report.released += 1;
+                Ok(())
+            })
+            .unwrap_or(Ok(()))
+    }
+
+    fn should_serialize(&self, zalsa: &Zalsa) -> bool {
+        if !C::PERSIST {
+            #[cfg(all(feature = "persistence", feature = "accumulator"))]
+            if zalsa.has_accumulators() {
+                if self.has_variants.load(std::sync::atomic::Ordering::Acquire) {
+                    return true;
+                }
+                return <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa).any(|entry| {
+                    let memo_index = self.memo_ingredient_indices.get(entry.ingredient_index());
+                    self.get_memo_from_table_for(zalsa, entry.key_index(), memo_index)
+                        .is_some_and(|memo| {
+                            self.should_serialize_contributions(zalsa, entry.key_index(), memo)
+                        })
+                });
+            }
+            return false;
+        }
+        if self.has_variants.load(std::sync::atomic::Ordering::Acquire)
+            || self.has_held.load(std::sync::atomic::Ordering::Acquire)
+        {
+            return true;
+        }
+
+        // We only serialize the query if there are any memos associated with it.
+        for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
+            let memo_ingredient_index = self.memo_ingredient_indices.get(entry.ingredient_index());
+
+            let memo =
+                self.get_memo_from_table_for(zalsa, entry.key_index(), memo_ingredient_index);
+
+            if memo.is_some_and(|memo| memo.should_serialize()) {
+                return true;
+            }
+        }
+
+        false
+    }
+
+    #[cfg(feature = "persistence")]
+    fn serialize<'db>(
+        &'db self,
+        inspection: &'db crate::zalsa::MemoInspection<'db>,
+        f: &mut dyn FnMut(&dyn erased_serde::Serialize),
+    ) {
+        inspection.assert_ingredient(self);
+        f(&persistence::SerializeIngredient {
+            inspection,
+            ingredient: self,
+            errors: None,
+        })
+    }
+
+    #[cfg(feature = "persistence")]
+    fn deserialize(
+        &mut self,
+        zalsa: &mut Zalsa,
+        deserializer: &mut dyn erased_serde::Deserializer,
+    ) -> Result<(), erased_serde::Error> {
+        let deserialize = persistence::DeserializeIngredient {
+            zalsa,
+            ingredient: self,
+        };
+
+        serde::de::DeserializeSeed::deserialize(deserialize, deserializer)
+    }
+
+    #[cfg(feature = "persistence")]
+    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
+        self
+    }
+
+    fn as_layered(&self) -> Option<&dyn crate::ingredient::LayeredIngredient> {
+        Some(self)
+    }
+}
+
+impl<C> crate::ingredient::LayeredIngredient for IngredientImpl<C>
+where
+    C: Configuration,
+{
     fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read)> {
         std::mem::take(
             &mut *self
@@ -1551,352 +1911,6 @@ where
             ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, variants_kept = kept, variants_not_kept = not, "the results of a flip of one query that said what they read");
         }
         (kept, not)
-    }
-
-    fn location(&self) -> &'static crate::ingredient::Location {
-        &C::LOCATION
-    }
-
-    fn ingredient_index(&self) -> IngredientIndex {
-        self.index
-    }
-
-    unsafe fn maybe_changed_after(
-        &self,
-        zalsa: &Zalsa,
-        db: RawDatabase<'_>,
-        input: Id,
-        revision: Revision,
-    ) -> VerifyResult {
-        // SAFETY: The `db` belongs to the ingredient as per caller invariant
-        let db = unsafe { self.view_caster_in(zalsa).downcast_unchecked(db) };
-        self.maybe_changed_after(db, input, revision)
-    }
-
-    fn collect_minimum_serialized_edges(
-        &self,
-        reader: &crate::zalsa::MemoReader<'_>,
-        edge: QueryEdge,
-        serialized_edges: &mut FxIndexSet<QueryEdge>,
-        flattener: &mut EdgeFlattener,
-    ) {
-        if let Some((set, closure)) = crate::flatten::leaves_of(reader, edge, flattener) {
-            serialized_edges.extend(flattener.edges_of(&set));
-            flattener.carried.merge(closure);
-        }
-    }
-
-    fn as_function(&self) -> Option<FunctionIngredientRef<'_>> {
-        Some(FunctionIngredientRef::new(self))
-    }
-
-    fn flatten_cycle_head_dependencies(
-        &self,
-        zalsa: &Zalsa,
-        id: Id,
-        flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
-        seen: &mut FxHashSet<DatabaseKeyIndex>,
-    ) {
-        flatten_cycle_head_dependencies(
-            self,
-            zalsa,
-            self.database_key_index(id),
-            C::CYCLE_STRATEGY,
-            flattened_input_outputs,
-            seen,
-        );
-    }
-
-    fn mark_validated_output(
-        &self,
-        zalsa: &Zalsa,
-        executor: DatabaseKeyIndex,
-        output_key: crate::Id,
-    ) {
-        let memo_ingredient_index = self.memo_ingredient_index(zalsa, output_key);
-        let database_key_index = self.database_key_index(output_key);
-        let memo_slot = self.memo_slot(zalsa, output_key, memo_ingredient_index);
-        specify::validate_specified_value(zalsa, executor, database_key_index, memo_slot);
-    }
-
-    fn remove_stale_output(
-        &self,
-        _zalsa: &Zalsa,
-        _executor: DatabaseKeyIndex,
-        _stale_output_key: crate::Id,
-    ) {
-        // This function is invoked when a query Q specifies the value for `stale_output_key` in rev 1,
-        // but not in rev 2. We don't do anything in this case, we just leave the (now stale) memo.
-        // Since its `verified_at` field has not changed, it will be considered dirty if it is invoked.
-    }
-
-    fn requires_reset_for_new_revision(&self) -> bool {
-        true
-    }
-
-    fn invalidate_memo(&self, access: crate::zalsa::MemoMutation<'_>) {
-        access.with_memo(self, |memo, _, _| {
-            memo.header.invalidate();
-            self.touched.touch();
-        });
-    }
-
-    fn reset_for_new_revision(&mut self, table: &mut Table) {
-        #[cfg(all(feature = "accumulator", feature = "persistence"))]
-        self.contribution_reads.clear();
-        let (mut nominated, mut dropped, mut no_value, mut refused) = (0_u64, 0_u64, 0_u64, 0_u64);
-        self.eviction.for_each_evicted(|evict| {
-            let (ingredient_index, memos) = table.ingredient_and_memos_mut(evict);
-            nominated += 1;
-            match Self::evict_value_from_memo_for(
-                memos,
-                self.memo_ingredient_indices.get(ingredient_index),
-            ) {
-                memo::Eviction::Dropped => dropped += 1,
-                memo::Eviction::NoValue => no_value += 1,
-                memo::Eviction::Refused => refused += 1,
-            }
-        });
-        if dropped > 0 {
-            self.touched.touch();
-        }
-        if nominated > 0 {
-            ::tracing::debug!(
-                target: "salsa::eviction",
-                ingredient = crate::eviction_label(C::DEBUG_NAME),
-                nominated,
-                dropped,
-                no_value,
-                refused,
-                "values evicted"
-            );
-        }
-
-        self.deleted_entries.clear();
-    }
-
-    fn debug_name(&self) -> &'static str {
-        C::DEBUG_NAME
-    }
-
-    fn jar_kind(&self) -> JarKind {
-        JarKind::TrackedFn
-    }
-
-    fn memo_table_types(&self) -> &Arc<MemoTableTypes> {
-        unreachable!("function does not allocate pages")
-    }
-
-    fn memo_table_types_mut(&mut self) -> &mut Arc<MemoTableTypes> {
-        unreachable!("function does not allocate pages")
-    }
-
-    #[cfg(feature = "accumulator")]
-    fn accumulated_in<'db>(
-        &'db self,
-        db: &'db dyn Database,
-        key_index: Id,
-    ) -> (
-        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
-        crate::accumulator::accumulated_map::InputAccumulatedValues,
-    ) {
-        let zalsa = db.zalsa();
-        zalsa.assert_ingredient(self);
-        let view = self
-            .view_caster_in(zalsa)
-            .try_downcast(db)
-            .expect("registered query view must match its owning database");
-        self.accumulated_map(view, key_index)
-    }
-
-    #[cfg(feature = "accumulator")]
-    unsafe fn accumulated<'db>(
-        &'db self,
-        db: RawDatabase<'db>,
-        key_index: Id,
-    ) -> (
-        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
-        crate::accumulator::accumulated_map::InputAccumulatedValues,
-    ) {
-        // SAFETY: The `db` belongs to the ingredient as per caller invariant
-        let db = unsafe { self.view_caster().downcast_unchecked(db) };
-        self.accumulated_map(db, key_index)
-    }
-
-    fn is_persistable(&self) -> bool {
-        C::PERSIST
-    }
-
-    #[cfg(feature = "persistence")]
-    fn init_view_caster(&self, zalsa: &Zalsa) {
-        if self.view_caster.get().is_none()
-            && zalsa.views().try_downcaster_for::<C::DbView>().is_some()
-        {
-            self.init_view_caster_from(zalsa);
-        }
-    }
-
-    fn values_in_memory(
-        &self,
-        inspection: &crate::zalsa::MemoInspection<'_>,
-        inputs: Option<&FxHashSet<Id>>,
-    ) -> u64 {
-        inspection.assert_ingredient(self);
-        let mut held = 0;
-        for id in inspection.keys_matching(self.ingredient_index(), inputs) {
-            if let Some(memo) = inspection.get(self.database_key_index(id)) {
-                held += u64::from(memo.downcast::<C>().in_memory());
-            }
-        }
-        held
-    }
-
-    fn drop_value_in_memory(
-        &self,
-        access: crate::zalsa::MemoMutation<'_>,
-        include_persisted: bool,
-    ) -> bool {
-        if C::PERSIST && !include_persisted {
-            return false;
-        }
-        access
-            .with_memo(self, |memo, _, _| {
-                let held = memo.in_memory();
-                if held {
-                    memo.drop_in_memory_value();
-                }
-                held
-            })
-            .unwrap_or(false)
-    }
-
-    fn drain_deferred_memos(&mut self) -> usize {
-        self.deleted_entries.clear()
-    }
-
-    fn retire_owned_value(
-        &self,
-        access: crate::zalsa::MemoMutation<'_>,
-        #[cfg(feature = "persistence")] batch: Option<&mut crate::spill::SpillBatch<'_>>,
-        report: &mut crate::OwnerRetirementReport,
-    ) -> Result<(), crate::ownership::RetireError> {
-        self.touched.touch();
-        #[cfg(feature = "persistence")]
-        let key = access.key();
-        access
-            .with_memo(self, |memo, owner_index, storage| {
-                let Some(ownership) = memo.header.revisions.ownership() else {
-                    return Ok(());
-                };
-                if !ownership.eligible(owner_index, report) {
-                    report.protected += 1;
-                    return Ok(());
-                }
-                if !memo.has_ram_payload() {
-                    ownership.detach();
-                    return Ok(());
-                }
-                if !memo.header.can_evict_value() || memo.header.may_be_provisional() {
-                    report.retained += 1;
-                    report.refused += 1;
-                    return Ok(());
-                }
-                // Persisted payloads stay resident until the transaction flushes.
-                #[cfg(feature = "persistence")]
-                if C::PERSIST {
-                    report.retained += 1;
-                    let Some(batch) = batch else {
-                        report.spill_unavailable += 1;
-                        return Ok(());
-                    };
-                    match memo.prepare_spill(key, storage, batch) {
-                        Ok(true) => {}
-                        Ok(false) => report.spill_failed += 1,
-                        Err(error) => {
-                            report.spill_failed += 1;
-                            return Err(error);
-                        }
-                    }
-                    return Ok(());
-                }
-                #[cfg(not(feature = "persistence"))]
-                let _ = storage;
-                memo.drop_in_memory_value();
-                report.released += 1;
-                Ok(())
-            })
-            .unwrap_or(Ok(()))
-    }
-
-    fn should_serialize(&self, zalsa: &Zalsa) -> bool {
-        if !C::PERSIST {
-            #[cfg(all(feature = "persistence", feature = "accumulator"))]
-            if zalsa.has_accumulators() {
-                if self.has_variants.load(std::sync::atomic::Ordering::Acquire) {
-                    return true;
-                }
-                return <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa).any(|entry| {
-                    let memo_index = self.memo_ingredient_indices.get(entry.ingredient_index());
-                    self.get_memo_from_table_for(zalsa, entry.key_index(), memo_index)
-                        .is_some_and(|memo| {
-                            self.should_serialize_contributions(zalsa, entry.key_index(), memo)
-                        })
-                });
-            }
-            return false;
-        }
-        if self.has_variants.load(std::sync::atomic::Ordering::Acquire)
-            || self.has_held.load(std::sync::atomic::Ordering::Acquire)
-        {
-            return true;
-        }
-
-        // We only serialize the query if there are any memos associated with it.
-        for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
-            let memo_ingredient_index = self.memo_ingredient_indices.get(entry.ingredient_index());
-
-            let memo =
-                self.get_memo_from_table_for(zalsa, entry.key_index(), memo_ingredient_index);
-
-            if memo.is_some_and(|memo| memo.should_serialize()) {
-                return true;
-            }
-        }
-
-        false
-    }
-
-    #[cfg(feature = "persistence")]
-    fn serialize<'db>(
-        &'db self,
-        inspection: &'db crate::zalsa::MemoInspection<'db>,
-        f: &mut dyn FnMut(&dyn erased_serde::Serialize),
-    ) {
-        inspection.assert_ingredient(self);
-        f(&persistence::SerializeIngredient {
-            inspection,
-            ingredient: self,
-            errors: None,
-        })
-    }
-
-    #[cfg(feature = "persistence")]
-    fn deserialize(
-        &mut self,
-        zalsa: &mut Zalsa,
-        deserializer: &mut dyn erased_serde::Deserializer,
-    ) -> Result<(), erased_serde::Error> {
-        let deserialize = persistence::DeserializeIngredient {
-            zalsa,
-            ingredient: self,
-        };
-
-        serde::de::DeserializeSeed::deserialize(deserialize, deserializer)
-    }
-
-    #[cfg(feature = "persistence")]
-    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
-        self
     }
 }
 

@@ -1105,55 +1105,6 @@ where
         self.ingredient_index
     }
 
-    fn keep_fields_with(&self, cloner: Box<dyn std::any::Any>) -> bool {
-        cloner
-            .downcast::<FieldCloner<C>>()
-            .is_ok_and(|cloner| self.cloner.set(*cloner).is_ok() || self.cloner.get().is_some())
-    }
-
-    fn keeps_fields(&self) -> bool {
-        self.cloner.get().is_some()
-    }
-
-    fn record_kept_fields(&self) {
-        self.kept
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-        self.keeping.store(
-            self.cloner.get().is_some(),
-            std::sync::atomic::Ordering::Release,
-        );
-    }
-
-    fn take_kept_fields(&self) -> Option<Box<dyn std::any::Any + Send>> {
-        self.keeping
-            .store(false, std::sync::atomic::Ordering::Release);
-        let kept: Vec<(Id, KeptFields<C>)> = std::mem::take(
-            &mut *self
-                .kept
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
-        .into_iter()
-        .collect();
-        if kept.is_empty() {
-            None
-        } else {
-            Some(Box::new(kept))
-        }
-    }
-
-    fn exchange_kept_fields(
-        &self,
-        access: crate::zalsa::TrackedFieldMutation<'_>,
-        entries: &mut Box<dyn std::any::Any + Send>,
-    ) {
-        if let Some(entries) = entries.downcast_mut::<Vec<(Id, KeptFields<C>)>>() {
-            self.exchange(access, entries);
-        }
-    }
-
     fn is_tracked_struct(&self) -> bool {
         true
     }
@@ -1370,6 +1321,64 @@ where
     #[cfg(feature = "persistence")]
     fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
         self
+    }
+
+    fn as_layered(&self) -> Option<&dyn crate::ingredient::LayeredIngredient> {
+        Some(self)
+    }
+}
+
+impl<C> crate::ingredient::LayeredIngredient for IngredientImpl<C>
+where
+    C: Configuration,
+{
+    fn keep_fields_with(&self, cloner: Box<dyn std::any::Any>) -> bool {
+        cloner
+            .downcast::<FieldCloner<C>>()
+            .is_ok_and(|cloner| self.cloner.set(*cloner).is_ok() || self.cloner.get().is_some())
+    }
+
+    fn keeps_fields(&self) -> bool {
+        self.cloner.get().is_some()
+    }
+
+    fn record_kept_fields(&self) {
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.keeping.store(
+            self.cloner.get().is_some(),
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+
+    fn take_kept_fields(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        self.keeping
+            .store(false, std::sync::atomic::Ordering::Release);
+        let kept: Vec<(Id, KeptFields<C>)> = std::mem::take(
+            &mut *self
+                .kept
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+        .into_iter()
+        .collect();
+        if kept.is_empty() {
+            None
+        } else {
+            Some(Box::new(kept))
+        }
+    }
+
+    fn exchange_kept_fields(
+        &self,
+        access: crate::zalsa::TrackedFieldMutation<'_>,
+        entries: &mut Box<dyn std::any::Any + Send>,
+    ) {
+        if let Some(entries) = entries.downcast_mut::<Vec<(Id, KeptFields<C>)>>() {
+            self.exchange(access, entries);
+        }
     }
 }
 

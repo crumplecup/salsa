@@ -442,7 +442,9 @@ impl<'storage> ExclusiveMemos<'storage> {
             table: self.zalsa.runtime.table_mut(),
             ingredient,
         };
-        ingredient.exchange_kept_fields(access, entries);
+        if let Some(layered) = ingredient.as_layered() {
+            layered.exchange_kept_fields(access, entries);
+        }
     }
 
     pub(super) fn new(zalsa: &'storage mut Zalsa) -> Self {

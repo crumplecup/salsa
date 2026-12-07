@@ -92,75 +92,11 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         flattener: &mut crate::flatten::EdgeFlattener,
     );
 
-    /// Say how the fields of the struct are copied, so that a layer puts them back: for the ingredient of a tracked struct whose fields are of the type the function copies.
-    #[doc(hidden)]
-    fn keep_fields_with(&self, _cloner: Box<dyn std::any::Any>) -> bool {
-        false
-    }
-
-    /// Whether a layer puts back the fields of the struct.
-    #[doc(hidden)]
-    fn keeps_fields(&self) -> bool {
-        false
-    }
-
-    /// A layer begins: keep what each struct holds before it is first written.
-    #[doc(hidden)]
-    fn record_kept_fields(&self) {}
-
-    /// What was kept since the layer began, which stops being kept.
-    #[doc(hidden)]
-    fn take_kept_fields(&self) -> Option<Box<dyn std::any::Any + Send>> {
-        None
-    }
-
-    /// Exchange what the structs hold with what was kept of them.
-    #[doc(hidden)]
-    fn exchange_kept_fields(
-        &self,
-        _access: crate::zalsa::TrackedFieldMutation<'_>,
-        _entries: &mut Box<dyn std::any::Any + Send>,
-    ) {
-    }
-
     /// A number standing for what a dependency on `input` holds now, brought up to date first: the same for the same value in any process of one saved state, in which
     /// interned ids are never reused. `None` for what cannot be told so, and a result that depends on it is not given back by it (see [`crate::variants`]).
     #[doc(hidden)]
     fn fingerprint(&self, _db: &dyn Database, _input: Id) -> Option<u64> {
         None
-    }
-
-    /// Mark each kept result that has not been of use since the last time as idle since `now`: how many were marked.
-    #[doc(hidden)]
-    fn age_kept(&self, _now: u64) -> u64 {
-        0
-    }
-
-    /// Since when each kept result has been idle, if it is.
-    #[doc(hidden)]
-    fn kept_idle_since(&self, _into: &mut Vec<Option<u64>>) {}
-
-    /// Keep what the memos the layer recorded hold now depend on, while the values they read are in force (see [`crate::variants`]): how many were, and how many could not
-    /// be for what they read.
-    #[doc(hidden)]
-    fn keep_variants(&self, _db: &dyn Database) -> (u64, u64) {
-        (0, 0)
-    }
-
-    /// The keys of the memos that said what they read in a flip and are still in their slots, which stop being pending.
-    #[doc(hidden)]
-    fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read)> {
-        Vec::new()
-    }
-
-    /// Keep `memo`, taken out of the slot of `id`, as a result that read `read`.
-    #[doc(hidden)]
-    fn keep_taken(
-        &self,
-        _id: Id,
-        _read: crate::variants::Read,
-        _memo: Box<dyn std::any::Any + Send>,
-    ) {
     }
 
     /// Whether this is the ingredient of a tracked struct, whose slots are another struct's once its own is gone: a handle to one is only good while it is that struct.
@@ -474,6 +410,83 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// and `None` for what is not one. Read from the field's record: nothing runs and nothing is read as a query.
     fn field_changed_at(&self, _zalsa: &Zalsa, _id: Id) -> Option<Revision> {
         None
+    }
+
+    /// This ingredient's part in memo layers, if it takes one.
+    #[doc(hidden)]
+    fn as_layered(&self) -> Option<&dyn LayeredIngredient> {
+        None
+    }
+}
+
+/// What an ingredient does to take part in memo layers: keeping the fields of tracked structs
+/// across a layer, and keeping the results of a flip by what they read (see [`crate::variants`]).
+/// Reached from an [`Ingredient`] through [`Ingredient::as_layered`]; the ingredients that hold
+/// nothing a layer keeps do not implement it.
+#[doc(hidden)]
+pub trait LayeredIngredient: Ingredient {
+    /// Say how the fields of the struct are copied, so that a layer puts them back: for the ingredient of a tracked struct whose fields are of the type the function copies.
+    #[doc(hidden)]
+    fn keep_fields_with(&self, _cloner: Box<dyn std::any::Any>) -> bool {
+        false
+    }
+
+    /// Whether a layer puts back the fields of the struct.
+    #[doc(hidden)]
+    fn keeps_fields(&self) -> bool {
+        false
+    }
+
+    /// A layer begins: keep what each struct holds before it is first written.
+    #[doc(hidden)]
+    fn record_kept_fields(&self) {}
+
+    /// What was kept since the layer began, which stops being kept.
+    #[doc(hidden)]
+    fn take_kept_fields(&self) -> Option<Box<dyn std::any::Any + Send>> {
+        None
+    }
+
+    /// Exchange what the structs hold with what was kept of them.
+    #[doc(hidden)]
+    fn exchange_kept_fields(
+        &self,
+        _access: crate::zalsa::TrackedFieldMutation<'_>,
+        _entries: &mut Box<dyn std::any::Any + Send>,
+    ) {
+    }
+
+    /// Mark each kept result that has not been of use since the last time as idle since `now`: how many were marked.
+    #[doc(hidden)]
+    fn age_kept(&self, _now: u64) -> u64 {
+        0
+    }
+
+    /// Since when each kept result has been idle, if it is.
+    #[doc(hidden)]
+    fn kept_idle_since(&self, _into: &mut Vec<Option<u64>>) {}
+
+    /// Keep what the memos the layer recorded hold now depend on, while the values they read are in force (see [`crate::variants`]): how many were, and how many could not
+    /// be for what they read.
+    #[doc(hidden)]
+    fn keep_variants(&self, _db: &dyn Database) -> (u64, u64) {
+        (0, 0)
+    }
+
+    /// The keys of the memos that said what they read in a flip and are still in their slots, which stop being pending.
+    #[doc(hidden)]
+    fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read)> {
+        Vec::new()
+    }
+
+    /// Keep `memo`, taken out of the slot of `id`, as a result that read `read`.
+    #[doc(hidden)]
+    fn keep_taken(
+        &self,
+        _id: Id,
+        _read: crate::variants::Read,
+        _memo: Box<dyn std::any::Any + Send>,
+    ) {
     }
 }
 
