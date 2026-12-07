@@ -163,6 +163,13 @@ impl<'a, T> RetireOnDrop<'a, T> {
         }
     }
 
+    pub(super) fn as_ref(&self) -> &T {
+        self.memo
+            .as_ref()
+            .expect("memo ownership is transferred once")
+            .as_ref()
+    }
+
     pub(super) fn into_inner(mut self) -> SharedBox<T> {
         self.memo
             .take()

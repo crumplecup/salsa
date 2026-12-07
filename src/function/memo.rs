@@ -16,33 +16,50 @@ use crate::zalsa_local::{QueryOriginRef, QueryRevisions};
 use crate::{Cancelled, Event, EventKind, Id, Revision};
 
 impl<C: Configuration> IngredientImpl<C> {
-    /// Inserts the memo for the given key; (atomically) overwrites and returns any previously existing memo
-    pub(super) fn insert_memo_into_table_for(
-        &self,
-        zalsa: &Zalsa,
+    /// Publish an owned allocation and retain a displaced memo on every unwind path.
+    /// The returned guard can transfer ownership to another retention path; simply
+    /// dropping it keeps the old allocation alive until exclusive cleanup.
+    pub(super) fn insert_memo_into_table_for<'db>(
+        &'db self,
+        zalsa: &'db Zalsa,
         id: Id,
-        memo: NonNull<Memo<C>>,
+        memo: Box<Memo<C>>,
         memo_ingredient_index: MemoIngredientIndex,
-    ) -> Option<NonNull<Memo<C>>> {
+    ) -> (
+        &'db Memo<C>,
+        Option<super::delete::RetireOnDrop<'db, Memo<C>>>,
+    ) {
+        zalsa.assert_ingredient(self);
         self.touched.touch();
-        // SAFETY: The caller owns the allocation being published. Claims serialize
-        // publication for this exact function/key, including provisional replacements.
-        let new = unsafe { memo.as_ref() };
-        let old = zalsa
-            .memo_table_for::<C::SalsaStruct<'_>>(id)
-            .insert(memo_ingredient_index, memo);
-        if let Some(old) = old {
-            // SAFETY: Replaced memos stay alive in DeletedEntries until exclusive access.
-            if let Some(ownership) = unsafe { old.as_ref() }.header.revisions.ownership() {
+        // Stop using Box before publication creates shared aliases to its allocation.
+        let memo = NonNull::from(Box::leak(memo));
+        // SAFETY: The box transfers its allocation to the table. Replacements
+        // immediately acquire retirement guards, preserving published readers.
+        let old = unsafe {
+            zalsa
+                .memo_table_for::<C::SalsaStruct<'_>>(id)
+                .insert(memo_ingredient_index, memo)
+        }
+        .map(|old| {
+            // SAFETY: Replacement transfers sole allocation ownership here.
+            // The guard immediately defers destruction, including on unwinding.
+            let old = unsafe { super::delete::SharedBox::from_raw(old, zalsa) };
+            super::delete::RetireOnDrop::new(&self.deleted_entries, old)
+        });
+        if let Some(old) = &old {
+            if let Some(ownership) = old.as_ref().header.revisions.ownership() {
                 ownership.supersede();
             }
         }
+        // SAFETY: The table now owns this allocation. All replacements retain it
+        // until exclusive cleanup, which the returned database/ingredient borrow excludes.
+        let new = unsafe { memo.as_ref() };
         if new.has_ram_payload() {
             if let Some(ownership) = new.header.revisions.ownership() {
                 ownership.attach(&zalsa.owner_index, self.database_key_index(id));
             }
         }
-        old
+        (new, old)
     }
 
     /// Put a memo in the slot of its key with exclusive access to the storage: the slot is not checked to have been interned in the latest revision, as a query asking for the key does,
@@ -55,18 +72,29 @@ impl<C: Configuration> IngredientImpl<C> {
         &self,
         zalsa: &Zalsa,
         id: Id,
-        memo: NonNull<Memo<C>>,
+        memo: Box<Memo<C>>,
         memo_ingredient_index: MemoIngredientIndex,
-    ) -> Option<NonNull<Memo<C>>> {
+    ) -> Option<Box<Memo<C>>> {
+        zalsa.assert_ingredient(self);
         self.touched.touch();
-        // SAFETY: The caller owns the allocation being published.
+        let memo = NonNull::from(Box::leak(memo));
+        // SAFETY: This allocation is owned here until it is transferred to the table below.
         let new = unsafe { memo.as_ref() };
-        // SAFETY: Exclusive access to the storage: the slot is not reused or destroyed while the table is used.
-        let old =
-            unsafe { zalsa.table().dyn_memos_unchecked(id) }.insert(memo_ingredient_index, memo);
-        if let Some(old) = old {
-            // SAFETY: The replaced memo is owned by the caller from now on.
-            if let Some(ownership) = unsafe { old.as_ref() }.header.revisions.ownership() {
+        // SAFETY: Exclusive storage access prevents slot reuse and published
+        // readers. The incoming allocation transfers from its box to the table.
+        let old = unsafe {
+            zalsa
+                .table()
+                .dyn_memos_unchecked(id)
+                .insert(memo_ingredient_index, memo)
+        }
+        .map(|old| {
+            // SAFETY: Exclusive access excludes all published references, and
+            // replacement transfers sole ownership of the old allocation here.
+            unsafe { Box::from_raw(old.as_ptr()) }
+        });
+        if let Some(old) = &old {
+            if let Some(ownership) = old.header.revisions.ownership() {
                 ownership.supersede();
             }
         }
@@ -1207,6 +1235,84 @@ impl Iterator for TryClaimCycleHeadsIter<'_> {
             }
             ClaimResult::Claimed(()) => Some(TryClaimHeadsResult::Available),
         }
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "macros",
+    feature = "inventory",
+    not(feature = "shuttle")
+))]
+mod publication_tests {
+    use super::*;
+    use crate::id::AsId;
+    use crate::zalsa::ZalsaDatabase;
+
+    #[salsa::input]
+    struct Key {}
+
+    #[salsa::tracked(returns(ref))]
+    fn payload(_db: &dyn crate::Database, _key: Key) -> String {
+        "original".to_owned()
+    }
+
+    #[test]
+    fn publication_retires_displaced_allocations_on_unwinding_and_normal_drop() {
+        let db = crate::DatabaseImpl::default();
+        let key = Key::new(&db);
+        let original = payload(&db, key);
+        let zalsa = db.zalsa();
+        let ingredient = payload::fn_ingredient_(&db, zalsa);
+        let index = ingredient.memo_ingredient_index(zalsa, key.as_id());
+        let memo = Box::new(Memo::new(
+            Some("replacement".to_owned()),
+            zalsa.current_revision(),
+            QueryRevisions::empty(),
+        ));
+        let (replacement, retired) =
+            ingredient.insert_memo_into_table_for(zalsa, key.as_id(), memo, index);
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _retired = retired;
+            panic!("interrupted before choosing a retention path");
+        }));
+        assert!(failure.is_err());
+        assert_eq!(original, "original");
+        assert_eq!(replacement.value().unwrap(), "replacement");
+        let memo = Box::new(Memo::new(
+            Some("latest".to_owned()),
+            zalsa.current_revision(),
+            QueryRevisions::empty(),
+        ));
+        let (latest, retired) =
+            ingredient.insert_memo_into_table_for(zalsa, key.as_id(), memo, index);
+        drop(retired);
+        assert_eq!(original, "original");
+        assert_eq!(replacement.value().unwrap(), "replacement");
+        assert_eq!(latest.value().unwrap(), "latest");
+    }
+
+    #[test]
+    fn publication_rejects_a_foreign_ingredient_before_replacing_any_memo() {
+        let owner = crate::DatabaseImpl::default();
+        let key = Key::new(&owner);
+        let original = payload(&owner, key);
+        let ingredient = payload::fn_ingredient_(&owner, owner.zalsa());
+        let other = crate::DatabaseImpl::default();
+        let other_key = Key::new(&other);
+        let other_original = payload(&other, other_key);
+        let index = ingredient.memo_ingredient_index(owner.zalsa(), key.as_id());
+        let memo = Box::new(Memo::new(
+            Some("foreign".to_owned()),
+            other.zalsa().current_revision(),
+            QueryRevisions::empty(),
+        ));
+        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ingredient.insert_memo_into_table_for(other.zalsa(), other_key.as_id(), memo, index)
+        }));
+        assert!(rejected.is_err());
+        assert_eq!(original, "original");
+        assert_eq!(other_original, "original");
     }
 }
 

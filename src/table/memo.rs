@@ -239,7 +239,14 @@ impl<'a> MemoSlot<'a> {
 }
 
 impl<'a> MemoTableWithTypes<'a> {
-    pub(crate) fn insert<M: Memo>(
+    /// Transfer an initialized allocation into the table, returning the displaced owner.
+    ///
+    /// # Safety
+    /// `memo` must be the sole allocation owner, transferred to this table. It
+    /// must remain valid for published readers, including after replacement.
+    /// The caller must likewise retain a displaced allocation until all its
+    /// published readers have expired before freeing or moving out of it.
+    pub(crate) unsafe fn insert<M: Memo>(
         self,
         memo_ingredient_index: MemoIngredientIndex,
         memo: NonNull<M>,
@@ -353,7 +360,9 @@ impl MemoTableWithTypesMut<'_> {
         if table.types.types[memo_ingredient_index.as_usize()].type_id != TypeId::of::<M>() {
             type_assert_failed(memo_ingredient_index);
         }
-        let old = table.insert(memo_ingredient_index, NonNull::from(Box::leak(memo)))?;
+        // SAFETY: The box transfers its allocation to the table. This exclusive
+        // borrow excludes published readers of the displaced allocation.
+        let old = unsafe { table.insert(memo_ingredient_index, NonNull::from(Box::leak(memo))) }?;
         // SAFETY: Insertion checks the registered type. Exclusive table access excludes
         // borrowers, and replacing the pointer transferred its sole ownership to this call.
         Some(unsafe { Box::from_raw(old.as_ptr()) })

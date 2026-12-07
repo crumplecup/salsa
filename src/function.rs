@@ -4,7 +4,6 @@ pub(crate) use sync::{ClaimGuard, ClaimResult, Reentrancy, SyncGuard, SyncOwner,
 
 use std::any::Any;
 use std::fmt;
-use std::ptr::NonNull;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
@@ -747,12 +746,8 @@ where
             tracked_struct_ids.shrink_to_fit();
         }
 
-        // We convert to a `NonNull` here as soon as possible because we are going to alias
-        // into the `Box`, which is a `noalias` type.
-        // FIXME: Use `Box::into_non_null` once stable
-        let memo = NonNull::from(Box::leak(Box::new(memo)));
-
-        let replaced = self.insert_memo_into_table_for(zalsa, id, memo, memo_ingredient_index);
+        let (memo, replaced) =
+            self.insert_memo_into_table_for(zalsa, id, Box::new(memo), memo_ingredient_index);
         if replaced.is_none() && self.recording.load(std::sync::atomic::Ordering::Acquire) {
             self.recorded_created
                 .lock()
@@ -760,9 +755,6 @@ where
                 .push(id);
         }
         if let Some(old_value) = replaced {
-            // SAFETY: Removing this allocation from the slot transfers its sole
-            // ownership here. Every branch retains it until exclusive access.
-            let old_value = unsafe { delete::SharedBox::from_raw(old_value, zalsa) };
             let recording = self.recording.load(std::sync::atomic::Ordering::Acquire);
             let makes_structs = recording
                 && old_value
@@ -779,7 +771,7 @@ where
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&id);
             if let Some(read) = pending {
-                self.keep_variant(id, read, old_value);
+                self.keep_variant(id, read, old_value.into_inner());
             } else if recording {
                 let mut recorded = self
                     .recorded
@@ -790,20 +782,18 @@ where
                         self.recorded_stale
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .push((id, old_value));
+                            .push((id, old_value.into_inner()));
                     } else {
-                        log.push((id, old_value));
+                        log.push((id, old_value.into_inner()));
                     }
                 } else {
-                    self.deleted_entries.push_owned(old_value);
+                    self.deleted_entries.push_owned(old_value.into_inner());
                 }
             } else {
-                self.deleted_entries.push_owned(old_value);
+                self.deleted_entries.push_owned(old_value.into_inner());
             }
         }
-        // SAFETY: The table owns the memo until it is replaced. Clearing the displaced
-        // memos in `self.deleted_entries` requires exclusive access to the ingredient.
-        unsafe { memo.as_ref() }
+        memo
     }
 
     #[inline]
@@ -1041,12 +1031,11 @@ where
                 continue;
             };
             let memo_ingredient_index = self.memo_ingredient_index(zalsa, id);
-            let incoming = NonNull::from(Box::leak(boxed));
             // SAFETY: Exclusive access: nothing borrows the memo that was in the slot, and it is owned here from now on.
             let old = unsafe {
-                self.insert_memo_with_exclusive_access(zalsa, id, incoming, memo_ingredient_index)
+                self.insert_memo_with_exclusive_access(zalsa, id, boxed, memo_ingredient_index)
             }
-            .map(|old| unsafe { Box::from_raw(old.as_ptr()) } as Box<dyn std::any::Any + Send>);
+            .map(|old| old as Box<dyn std::any::Any + Send>);
             displaced.push((id, old));
         }
         displaced
