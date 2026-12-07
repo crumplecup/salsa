@@ -872,13 +872,7 @@ mod persistence {
             zalsa.replace_ingredient(index, ingredient);
             #[cfg(feature = "accumulator")]
             if result.is_ok() {
-                // SAFETY: Restoration still holds exclusive database access,
-                // and the ingredient is back at its original index.
-                unsafe {
-                    zalsa
-                        .lookup_ingredient(index)
-                        .finish_restoring_accumulators(zalsa)
-                };
+                zalsa.exclusive_memos().finish_restoring_accumulators(index);
             }
             result
         }
@@ -1125,13 +1119,9 @@ mod persistence {
             staged.replace_ingredient(index, ingredient);
             errors.finish(result)?;
             #[cfg(feature = "accumulator")]
-            // SAFETY: Only this transaction can access the staged database,
-            // and the ingredient is back at its original index.
-            unsafe {
-                staged
-                    .lookup_ingredient(index)
-                    .finish_restoring_accumulators(&staged)
-            };
+            staged
+                .exclusive_memos()
+                .finish_restoring_accumulators(index);
             self.next += 1;
             self.staged = Some(staged);
             Ok(())
@@ -1443,13 +1433,7 @@ mod persistence {
                 zalsa.replace_ingredient(index, ingredient);
                 result?;
                 #[cfg(feature = "accumulator")]
-                // SAFETY: Restoration holds exclusive database access, and the
-                // ingredient is back at its original index.
-                unsafe {
-                    zalsa
-                        .lookup_ingredient(index)
-                        .finish_restoring_accumulators(zalsa)
-                };
+                zalsa.exclusive_memos().finish_restoring_accumulators(index);
             }
 
             Ok(())

@@ -320,14 +320,6 @@ impl<'db> FunctionIngredientRef<'db> {
 
     /// # Safety
     ///
-    /// The caller has exclusive access to the storage.
-    pub(crate) unsafe fn make_memos_out_of_date(&self, zalsa: &Zalsa, ids: &[Id]) {
-        // SAFETY: The caller has exclusive access.
-        unsafe { self.ingredient.make_memos_out_of_date(zalsa, ids) }
-    }
-
-    /// # Safety
-    ///
     /// The caller has exclusive access to the storage: no query runs and nothing borrows a memo.
     pub(crate) unsafe fn swap_in_memos(
         &self,
@@ -424,13 +416,6 @@ pub(crate) trait FunctionIngredient: Send + Sync {
 
     /// The keys that got a memo for the first time while recording.
     fn take_created_memo_keys(&self) -> Vec<Id>;
-
-    /// Make the memos of these keys out of date, so that what reads them runs them again.
-    ///
-    /// # Safety
-    ///
-    /// The caller has exclusive access to the storage.
-    unsafe fn make_memos_out_of_date(&self, zalsa: &Zalsa, ids: &[Id]);
 
     /// Put these memos in the slots of their keys, and give back the ones that were there.
     ///
@@ -1040,16 +1025,6 @@ where
             .unwrap_or_default()
     }
 
-    unsafe fn make_memos_out_of_date(&self, zalsa: &Zalsa, ids: &[Id]) {
-        for &id in ids {
-            // SAFETY: The caller has exclusive access to the storage.
-            if let Some(memo) = unsafe { FunctionIngredient::memo_unchecked(self, zalsa, id) } {
-                memo.header().invalidate();
-                self.touched.touch();
-            }
-        }
-    }
-
     fn take_created_memo_keys(&self) -> Vec<Id> {
         let mut ids = std::mem::take(
             &mut *self
@@ -1649,33 +1624,40 @@ where
     }
 
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
-    unsafe fn finish_restoring_accumulators(&self, zalsa: &Zalsa) {
+    fn restored_accumulator_replays(
+        &self,
+        inspection: &crate::zalsa::MemoInspection<'_>,
+    ) -> Vec<Id> {
+        inspection.assert_ingredient(self);
+        let zalsa = inspection.storage();
         if !zalsa.has_accumulators() || self.restored_sets.is_none_or(|sets| sets.count() == 0) {
-            return;
+            return Vec::new();
         }
-        let mut replays = 0_u64;
+        let mut replays = Vec::new();
         let mut graph = accumulator_graph::AccumulatorGraph::default();
-        for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
-            // SAFETY: Restoration excludes readers and execution; idle keys need
-            // not have been validated in this revision to inspect their memos.
-            let Some(memo) =
-                (unsafe { FunctionIngredient::memo_unchecked(self, zalsa, entry.key_index()) })
-            else {
+        for id in inspection.keys(self.ingredient_index()) {
+            let Some(memo) = inspection.get(self.database_key_index(id)) else {
                 continue;
             };
             if memo.header().revisions.contributors().is_none()
                 && !graph.restored_order_is_complete(zalsa, memo.header().origin())
             {
-                memo.header().invalidate();
-                replays += 1;
+                replays.push(id);
             }
         }
-        if replays != 0 {
-            self.touched.touch();
+        if !replays.is_empty() {
             ::tracing::debug!(target: "salsa::persistence", ingredient = C::DEBUG_NAME,
-                accumulator_graph_replays = replays,
+                accumulator_graph_replays = replays.len(),
                 "restored memos require replay to recover contributor order");
         }
+        replays
+    }
+
+    fn invalidate_memo(&self, access: crate::zalsa::MemoMutation<'_>) {
+        access.with_memo(self, |memo, _, _| {
+            memo.header.invalidate();
+            self.touched.touch();
+        });
     }
 
     fn reset_for_new_revision(&mut self, table: &mut Table) {
@@ -3184,13 +3166,18 @@ mod persistence {
                     continue;
                 }
                 if let Some(id) = key.strip_prefix(HELD) {
-                    let id = Id::from_bits(id.parse::<u64>().map_err(de::Error::custom)?);
+                    let id = Id::try_from_bits(id.parse::<u64>().map_err(de::Error::custom)?)
+                        .ok_or_else(|| de::Error::custom("invalid held memo ID"))?;
                     let of_key: Vec<(crate::tracked_struct::Identity, u64)> =
                         access.next_value()?;
                     let of_key = of_key
                         .into_iter()
-                        .map(|(identity, made)| (identity, Id::from_bits(made)))
-                        .collect();
+                        .map(|(identity, made)| {
+                            Id::try_from_bits(made)
+                                .map(|made| (identity, made))
+                                .ok_or_else(|| de::Error::custom("invalid held output ID"))
+                        })
+                        .collect::<Result<_, M::Error>>()?;
                     ingredient
                         .held
                         .get_mut()
@@ -3203,7 +3190,8 @@ mod persistence {
                 }
                 if let Some(id) = key.strip_prefix(KEPT) {
                     // Left as it is saved: decoded when its key is looked at.
-                    let id = Id::from_bits(id.parse::<u64>().map_err(de::Error::custom)?);
+                    let id = Id::try_from_bits(id.parse::<u64>().map_err(de::Error::custom)?)
+                        .ok_or_else(|| de::Error::custom("invalid kept memo ID"))?;
                     let results: Vec<(Option<u64>, FromBytes)> = access.next_value()?;
                     let of_key = results
                         .into_iter()
@@ -3247,11 +3235,11 @@ mod persistence {
                     .split_once(':')
                     .ok_or_else(|| de::Error::custom("invalid database key"))?;
 
-                let ingredient_index = IngredientIndex::new(
-                    ingredient_index.parse::<u32>().map_err(de::Error::custom)?,
-                );
+                let ingredient_index =
+                    ingredient_index.parse::<u32>().map_err(de::Error::custom)?;
 
-                let id = Id::from_bits(id.parse::<u64>().map_err(de::Error::custom)?);
+                let id = Id::try_from_bits(id.parse::<u64>().map_err(de::Error::custom)?)
+                    .ok_or_else(|| de::Error::custom("invalid memo ID"))?;
 
                 #[cfg(feature = "accumulator")]
                 if let Some(snapshot) = memo.header.revisions.contribution_snapshot() {
@@ -3260,28 +3248,10 @@ mod persistence {
                         .map_err(crate::restore::dependency_error)?;
                 }
 
-                let memo_ingredient_index =
-                    ingredient.memo_ingredient_indices.get(ingredient_index);
-
-                // SAFETY: Deserialization holds exclusive database access. The slot was restored
-                // before its memos, but its saved revision may differ from the current runtime.
-                let memo_table = unsafe { zalsa.table().dyn_memos_unchecked(id) };
-
-                if memo.has_ram_payload() {
-                    if let Some(ownership) = memo.header.revisions.ownership() {
-                        ownership.attach(&zalsa.owner_index, ingredient.database_key_index(id));
-                    }
-                }
-                if let Some(old) = memo_table.insert(
-                    memo_ingredient_index,
-                    // FIXME: Use `Box::into_non_null` once stable.
-                    NonNull::from(Box::leak(Box::new(memo))),
-                ) {
-                    // SAFETY: Restoration owns the storage exclusively, including old memos.
-                    unsafe {
-                        drop(Box::from_raw(old.as_ptr()));
-                    }
-                }
+                zalsa
+                    .exclusive_memos()
+                    .restore_memo(ingredient, ingredient_index, id, memo)
+                    .map_err(crate::restore::state_error)?;
             }
 
             ingredient.restored_sets = restored_sets;

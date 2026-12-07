@@ -519,6 +519,19 @@ impl<C: Configuration> Memo<C> {
                 .is_some_and(|spilled| matches!(spilled.at, SpilledAt::Held(_)))
     }
 
+    #[cfg(feature = "persistence")]
+    pub(crate) fn attach_restored_ownership(
+        &self,
+        owners: &std::sync::Arc<crate::ownership::OwnerIndex>,
+        key: DatabaseKeyIndex,
+    ) {
+        if self.has_ram_payload() {
+            if let Some(ownership) = self.header.revisions.ownership() {
+                ownership.attach(owners, key);
+            }
+        }
+    }
+
     /// Whether a value is in memory as a value, as computed or decoded.
     pub(super) fn in_memory(&self) -> bool {
         self.value.is_some()

@@ -552,14 +552,18 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// Say that what the ingredient holds is what a state it was restored from holds.
     fn mark_restored(&self) {}
 
-    /// Require native replay where restored value sets lack ordered contributor links.
-    ///
-    /// # Safety
-    ///
-    /// The caller holds exclusive database access and has replaced this ingredient
-    /// in `zalsa` after successfully restoring it. No query may execute meanwhile.
+    /// Find restored memos that require native replay to recover ordered contributor links.
+    /// Inspection cannot execute queries or lock idle keys for the current revision.
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
-    unsafe fn finish_restoring_accumulators(&self, _zalsa: &Zalsa) {}
+    fn restored_accumulator_replays(
+        &self,
+        _inspection: &crate::zalsa::MemoInspection<'_>,
+    ) -> Vec<Id> {
+        Vec::new()
+    }
+
+    /// Require replay while retaining the memo's payload and output identities.
+    fn invalidate_memo(&self, _access: crate::zalsa::MemoMutation<'_>) {}
 
     /// Whether a write has changed the durability of something in this ingredient since the restore.
     fn changed_durability(&self) -> bool {

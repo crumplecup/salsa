@@ -93,6 +93,12 @@ pub enum RestoreStateError {
     DuplicateIngredient { index: u32 },
     /// Struct data must precede tracked-function memos.
     IngredientOrder { index: u32 },
+    /// A memo's serialized input type or ID does not identify a live slot registered for its query.
+    InvalidMemoKey {
+        query: u32,
+        input: u32,
+        key: crate::Id,
+    },
     /// Atomic segmented restoration requires the manifest written by `save_segments`.
     MissingManifest,
     /// Segments must follow their manifest's order (structs before their memos).
@@ -118,6 +124,10 @@ impl fmt::Display for RestoreStateError {
             Self::IngredientOrder { index } => write!(
                 f,
                 "struct ingredient {index} follows tracked-function memos"
+            ),
+            Self::InvalidMemoKey { query, input, key } => write!(
+                f,
+                "memo for query {query}, input ingredient {input}, key {key:?} has no matching live input slot"
             ),
             Self::MissingManifest => {
                 f.write_str("atomic segmented restoration requires an ingredient manifest")

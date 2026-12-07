@@ -421,6 +421,67 @@ impl<'storage> ExclusiveMemos<'storage> {
         })
     }
 
+    /// Install a decoded memo while its ingredient is temporarily outside storage.
+    /// Validate both the serialized input mapping and the slot generation before publication.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn restore_memo<C: crate::function::Configuration>(
+        &mut self,
+        ingredient: &crate::function::IngredientImpl<C>,
+        input: u32,
+        id: Id,
+        memo: crate::function::Memo<C>,
+    ) -> Result<(), crate::RestoreStateError> {
+        use crate::ingredient::Ingredient;
+
+        let query = ingredient.ingredient_index();
+        let invalid_key = || crate::RestoreStateError::InvalidMemoKey {
+            query: query.as_u32(),
+            input,
+            key: id,
+        };
+        if input > IngredientIndex::MAX_INDEX {
+            return Err(invalid_key());
+        }
+        let input = IngredientIndex::new(input);
+        let inspection = self.inspection();
+        // `take_ingredient` removes the query from the vector during decoding;
+        // entries after it move left until `replace_ingredient` puts it back.
+        let position = input.as_u32() as usize - usize::from(input.as_u32() > query.as_u32());
+        let input_ingredient = self
+            .zalsa
+            .ingredients_vec
+            .get(position)
+            .filter(|ingredient| ingredient.ingredient_index() == input);
+        if self.zalsa.table().initialized_ingredient_index(id) != Some(input)
+            || !self
+                .zalsa
+                .memo_ingredient_indices
+                .get(input.as_u32() as usize)
+                .is_some_and(|queries| queries.contains(&query))
+            || !input_ingredient
+                .is_some_and(|ingredient| ingredient.inspect_slot_matches(&inspection, id))
+        {
+            return Err(invalid_key());
+        }
+        let index = ingredient
+            .as_function()
+            .unwrap()
+            .memo_index_for(self.zalsa, id);
+        memo.attach_restored_ownership(&self.zalsa.owner_index, DatabaseKeyIndex::new(query, id));
+        let (_, table) = self.zalsa.runtime.table_mut().ingredient_and_memos_mut(id);
+        drop(table.replace(index, Box::new(memo)));
+        Ok(())
+    }
+
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    pub(crate) fn finish_restoring_accumulators(&mut self, query: IngredientIndex) {
+        let ids = self
+            .zalsa
+            .lookup_ingredient(query)
+            .restored_accumulator_replays(&self.inspection());
+        self.invalidate(query, &ids);
+    }
+
     pub(crate) fn spills<'guard, 'store>(
         &'guard mut self,
         store: Option<&'store dyn crate::SpillStore>,
@@ -568,15 +629,10 @@ impl<'storage> ExclusiveMemos<'storage> {
     /// accumulated contributions and tracked identities to seed that replay. Invalidation does
     /// not remove outputs or advance a revision: the layer caller has already restored inputs.
     pub(super) fn invalidate(&mut self, index: IngredientIndex, ids: &[Id]) {
-        let ids: Vec<_> = ids
-            .iter()
-            .copied()
-            .filter(|&id| self.slot_index(DatabaseKeyIndex::new(index, id)).is_some())
-            .collect();
-        if let Some(function) = self.zalsa.lookup_ingredient(index).as_function() {
-            // SAFETY: The mutable guard borrow excludes all memo references and query execution.
-            // The keys have been checked against the query's input ingredients.
-            unsafe { function.make_memos_out_of_date(self.zalsa, &ids) };
+        for &id in ids {
+            if let Some(access) = self.mutation(DatabaseKeyIndex::new(index, id)) {
+                access.ingredient.invalidate_memo(access);
+            }
         }
     }
 

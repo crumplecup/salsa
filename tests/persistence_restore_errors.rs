@@ -147,6 +147,77 @@ impl Snapshot {
 }
 
 #[test]
+fn malformed_memo_keys_fail_before_publication_with_typed_details() {
+    for case in 0..5 {
+        let mut snapshot = Snapshot::new();
+        let query = snapshot.query;
+        let (key, _) = snapshot
+            .query()
+            .0
+            .iter_mut()
+            .find(|(key, _)| key.contains(':'))
+            .unwrap();
+        let (input, bits) = key.split_once(':').unwrap();
+        let mut input: u32 = input.parse().unwrap();
+        let mut bits: u64 = bits.parse().unwrap();
+        match case {
+            0 => input = u32::MAX,
+            1 => input = query,
+            2 => bits = u64::MAX,
+            3 => bits += 1, // This page exists, but this slot has never been initialized.
+            4 => bits += 1_u64 << 32, // Same slot, stale generation.
+            _ => unreachable!(),
+        }
+        *key = format!("{input}:{bits}");
+        let expected = salsa::RestoreStateError::InvalidMemoKey {
+            query,
+            input,
+            key: salsa::Id::from_bits(bits),
+        };
+        let mut db = populated(7);
+        let line = line!() + 1;
+        let error = snapshot.restore(&mut db).unwrap_err();
+        assert_eq!(error.kind(), RestoreErrorKind::State(expected));
+        assert_eq!(
+            error
+                .source()
+                .unwrap()
+                .downcast_ref::<salsa::RestoreStateError>(),
+            Some(&expected)
+        );
+        assert_eq!(error.location().file(), file!());
+        assert_eq!(error.location().line(), line);
+        assert_eq!(read(&db), 8, "a rejected memo must not replace live state");
+        Snapshot::new().restore(&mut db).unwrap();
+        assert_eq!(read(&db), 42);
+    }
+}
+
+#[test]
+fn zero_memo_ids_return_decode_errors_without_disturbing_live_state() {
+    for prefix in [None, Some("held:"), Some("kept:")] {
+        let mut snapshot = Snapshot::new();
+        if let Some(prefix) = prefix {
+            snapshot.query().0.push((format!("{prefix}0"), json!([])));
+        } else {
+            let (key, _) = snapshot
+                .query()
+                .0
+                .iter_mut()
+                .find(|(key, _)| key.contains(':'))
+                .unwrap();
+            let input = key.split_once(':').unwrap().0;
+            *key = format!("{input}:0");
+        }
+        let mut db = populated(7);
+        let error = snapshot.restore(&mut db).unwrap_err();
+        assert_eq!(error.kind(), RestoreErrorKind::Deserialize);
+        assert!(error.source().unwrap().is::<serde_json::Error>());
+        assert_eq!(read(&db), 8);
+    }
+}
+
+#[test]
 fn malformed_ranges_fail_during_restore_and_keep_typed_details() {
     for (start, length) in [(0, 2), (2, 0), (u32::MAX, 1)] {
         let mut snapshot = Snapshot::new();

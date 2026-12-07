@@ -422,6 +422,87 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn owned_replacement_transfers_each_allocation_once() {
+        let first = MemoIngredientIndex::from_usize(0);
+        let second = MemoIngredientIndex::from_usize(1);
+        let mut types = MemoTableTypes::default();
+        types.set(first, MemoEntryType::of::<CountedMemo<true>>());
+        types.set(second, MemoEntryType::of::<CountedMemo<false>>());
+
+        for promoted in [false, true] {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let mut table = MemoTable::default();
+            // SAFETY: This fixture exclusively owns the table and consistently uses
+            // the registered types. No memo pointers or references escape it.
+            unsafe {
+                assert!(
+                    types
+                        .attach_memos_mut(&mut table)
+                        .replace(first, Box::new(CountedMemo::<true>(drops.clone())))
+                        .is_none()
+                );
+                if promoted {
+                    assert!(
+                        types
+                            .attach_memos_mut(&mut table)
+                            .replace(second, Box::new(CountedMemo::<false>(drops.clone())))
+                            .is_none()
+                    );
+                }
+                let displaced = types
+                    .attach_memos_mut(&mut table)
+                    .replace(first, Box::new(CountedMemo::<true>(drops.clone())))
+                    .unwrap();
+                assert_eq!(drops.load(Ordering::Relaxed), 0);
+                drop(displaced);
+                assert_eq!(drops.load(Ordering::Relaxed), 1);
+                assert_eq!(
+                    types
+                        .attach_memos(&table)
+                        .get::<CountedMemo<false>>(second)
+                        .is_some(),
+                    promoted
+                );
+                types.attach_memos_mut(&mut table).drop();
+                assert_eq!(drops.load(Ordering::Relaxed), if promoted { 3 } else { 2 });
+            }
+        }
+    }
+
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn rejected_owned_replacement_preserves_the_slot_and_drops_the_incoming_box() {
+        let index = MemoIngredientIndex::from_usize(0);
+        let mut types = MemoTableTypes::default();
+        types.set(index, MemoEntryType::of::<CountedMemo<true>>());
+        let mut table = MemoTable::default();
+        let drops = Arc::new(AtomicUsize::new(0));
+        // SAFETY: This fixture owns the table exclusively, retains no references
+        // to its memos, and uses the same type registry for every access.
+        unsafe {
+            types
+                .attach_memos_mut(&mut table)
+                .replace(index, Box::new(CountedMemo::<true>(drops.clone())));
+            let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                types
+                    .attach_memos_mut(&mut table)
+                    .replace(index, Box::new(CountedMemo::<false>(drops.clone())));
+            }));
+            assert!(failure.is_err());
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
+            assert!(
+                types
+                    .attach_memos(&table)
+                    .get::<CountedMemo<true>>(index)
+                    .is_some()
+            );
+            types.attach_memos_mut(&mut table).drop();
+            assert_eq!(drops.load(Ordering::Relaxed), 2);
+        }
+    }
+
     #[test]
     fn detach_one_memo_preserves_other_slots_and_drops_each_value_once() {
         let first = MemoIngredientIndex::from_usize(0);

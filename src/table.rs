@@ -186,6 +186,18 @@ impl Table {
         self.pages[page_idx.0].ingredient
     }
 
+    /// Find an initialized slot's ingredient without trusting a serialized ID.
+    /// Generation validation remains the ingredient's responsibility.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn initialized_ingredient_index(&self, id: Id) -> Option<IngredientIndex> {
+        if id.index() as usize / PAGE_LEN >= MAX_PAGES {
+            return None;
+        }
+        let (page, slot) = split_id(id);
+        let page = self.pages.get(page.0)?;
+        (slot.0 < page.allocated.load(Ordering::Acquire)).then_some(page.ingredient)
+    }
+
     /// Get a reference to the data for `id`, which must have been allocated from this table with type `T`.
     ///
     /// # Panics

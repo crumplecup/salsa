@@ -337,6 +337,28 @@ pub(crate) struct MemoTableWithTypesMut<'a> {
 }
 
 impl MemoTableWithTypesMut<'_> {
+    /// Publish an owned memo and transfer the displaced allocation back to the caller.
+    /// The exclusive table borrow excludes references to either allocation.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn replace<M: Memo>(
+        self,
+        memo_ingredient_index: MemoIngredientIndex,
+        memo: Box<M>,
+    ) -> Option<Box<M>> {
+        let table = MemoTableWithTypes {
+            types: self.types,
+            memos: self.memos,
+        };
+        // Check before giving up ownership, so a type mismatch cannot leak the incoming box.
+        if table.types.types[memo_ingredient_index.as_usize()].type_id != TypeId::of::<M>() {
+            type_assert_failed(memo_ingredient_index);
+        }
+        let old = table.insert(memo_ingredient_index, NonNull::from(Box::leak(memo)))?;
+        // SAFETY: Insertion checks the registered type. Exclusive table access excludes
+        // borrowers, and replacing the pointer transferred its sole ownership to this call.
+        Some(unsafe { Box::from_raw(old.as_ptr()) })
+    }
+
     /// Calls `f` on the memo at `memo_ingredient_index`.
     ///
     /// Returns the callback's result, or `None` without calling it if the memo is absent.
