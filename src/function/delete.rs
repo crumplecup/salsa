@@ -62,7 +62,6 @@ impl<T> DeletedEntries<T> {
 pub(super) struct SharedBox<T> {
     value: NonNull<T>,
     /// A shared publication can have aliases throughout its retirement revision.
-    #[cfg(feature = "persistence")]
     publication: Option<(
         crate::nonce::Nonce<crate::zalsa::StorageNonce>,
         crate::Revision,
@@ -73,7 +72,6 @@ impl<T> SharedBox<T> {
     pub(super) fn from_box(value: Box<T>) -> Self {
         Self {
             value: NonNull::from(Box::leak(value)),
-            #[cfg(feature = "persistence")]
             publication: None,
         }
     }
@@ -87,11 +85,8 @@ impl<T> SharedBox<T> {
     /// survive its next exclusive revision change. Use the deletion queue to
     /// defer dropping this owner while those aliases may remain live.
     pub(super) unsafe fn from_raw(value: NonNull<T>, zalsa: &crate::zalsa::Zalsa) -> Self {
-        #[cfg(not(feature = "persistence"))]
-        let _ = zalsa;
         Self {
             value,
-            #[cfg(feature = "persistence")]
             publication: Some((zalsa.nonce(), zalsa.current_revision())),
         }
     }
@@ -99,6 +94,24 @@ impl<T> SharedBox<T> {
     pub(super) fn as_ref(&self) -> &T {
         // SAFETY: This owner keeps the allocation alive and exposes shared access only.
         unsafe { self.value.as_ref() }
+    }
+
+    /// Reclaim through a mutable borrow of the owning storage's exclusive guard,
+    /// including allocations retired in its current revision.
+    /// A foreign capability returns the owner unchanged, preserving live readers.
+    pub(super) fn try_reclaim_exclusive(
+        self,
+        access: &crate::zalsa::MemoReclamation<'_>,
+    ) -> Result<Box<T>, Self> {
+        if self
+            .publication
+            .is_some_and(|(storage, _)| storage != access.storage().nonce())
+        {
+            return Err(self);
+        }
+        // SAFETY: The capability excludes all publication aliases in this storage,
+        // including references borrowed from its exclusive memo guard.
+        Ok(unsafe { self.into_box() })
     }
 
     /// Transfer ownership without asserting exclusive access to the allocation.
@@ -197,6 +210,38 @@ mod tests {
         fn drop(&mut self) {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    #[test]
+    fn exclusive_reclamation_checks_storage_and_accepts_current_revision() {
+        let mut zalsa = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
+        let mut foreign = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
+        let drops = Arc::new(AtomicUsize::new(0));
+        let pointer = NonNull::from(Box::leak(Box::new(CountDrop(drops.clone()))));
+        // SAFETY: The reader expires before borrowing the owning storage exclusively.
+        let reader = unsafe { pointer.as_ref() };
+        // SAFETY: The sole owner is retained on rejection, then reclaimed after the reader expires.
+        let owner = unsafe { SharedBox::from_raw(pointer, &zalsa) };
+        let owner = {
+            let mut memos = foreign.exclusive_memos();
+            owner
+                .try_reclaim_exclusive(&memos.reclamation())
+                .err()
+                .expect("foreign storage cannot reclaim this allocation")
+        };
+        assert_eq!(reader.0.load(Ordering::SeqCst), 0);
+        let revision = zalsa.current_revision();
+        {
+            let mut memos = zalsa.exclusive_memos();
+            let boxed = owner
+                .try_reclaim_exclusive(&memos.reclamation())
+                .ok()
+                .expect("exclusive access excludes current-revision readers");
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            drop(boxed);
+        }
+        assert_eq!(zalsa.current_revision(), revision);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 
     #[test]

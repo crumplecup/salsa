@@ -1,4 +1,5 @@
 mod exclusive;
+pub(crate) use exclusive::MemoReclamation;
 
 pub use exclusive::{
     ExclusiveMemo, ExclusiveMemos, MemoInspection, MemoMutation, MemoReader, TrackedFieldMutation,

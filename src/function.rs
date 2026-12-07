@@ -286,35 +286,29 @@ impl<'db> FunctionIngredientRef<'db> {
         self.ingredient.memo_index_for(zalsa, input)
     }
 
-    /// # Safety
-    ///
-    /// The caller must hold exclusive storage access, with no outstanding memo references.
-    pub(crate) unsafe fn record_replaced_memos(&self, on: bool) {
-        unsafe { self.ingredient.record_replaced_memos(on) };
+    pub(crate) fn record_replaced_memos(
+        &self,
+        access: &crate::zalsa::MemoReclamation<'_>,
+        on: bool,
+    ) {
+        self.ingredient.record_replaced_memos(access, on);
     }
 
-    /// # Safety
-    ///
-    /// The caller must hold exclusive storage access, with no outstanding memo references.
-    pub(crate) unsafe fn take_replaced_memos(&self) -> Vec<(Id, Box<dyn std::any::Any + Send>)> {
-        unsafe { self.ingredient.take_replaced_memos() }
+    pub(crate) fn take_replaced_memos(
+        &self,
+        access: &crate::zalsa::MemoReclamation<'_>,
+    ) -> Vec<(Id, Box<dyn std::any::Any + Send>)> {
+        self.ingredient.take_replaced_memos(access)
     }
 
     /// The memos that made tracked structs and were replaced while recording, as [`Self::take_replaced_memos`] gives those that made none: those that can be put back, and the
     /// keys of those that cannot.
     ///
-    /// # Safety
-    ///
-    /// The caller has exclusive access to the storage.
-    pub(crate) unsafe fn take_replaced_struct_makers(
+    pub(crate) fn take_replaced_struct_makers(
         &self,
-        zalsa: &Zalsa,
-        restorable: &dyn Fn(IngredientIndex) -> bool,
+        access: &crate::zalsa::MemoReclamation<'_>,
     ) -> (Vec<(Id, Box<dyn std::any::Any + Send>)>, Vec<Id>) {
-        unsafe {
-            self.ingredient
-                .take_replaced_struct_makers(zalsa, restorable)
-        }
+        self.ingredient.take_replaced_struct_makers(access)
     }
 
     pub(crate) fn take_created_memo_keys(&self) -> Vec<Id> {
@@ -383,35 +377,21 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     fn memo_index_for(&self, zalsa: &Zalsa, input: Id) -> MemoIngredientIndex;
 
     /// Start or stop keeping the memos that running a query again replaces (see `Zalsa::record_memo_layer`).
-    /// # Safety
-    ///
-    /// The caller must hold exclusive storage access, with no outstanding memo references.
-    unsafe fn record_replaced_memos(&self, on: bool);
+    fn record_replaced_memos(&self, access: &crate::zalsa::MemoReclamation<'_>, on: bool);
 
     /// The memos replaced while recording, as they were, the first of each key; recording stops.
-    /// # Safety
-    ///
-    /// The caller must hold exclusive storage access, with no outstanding memo references.
-    unsafe fn take_replaced_memos(&self) -> Vec<(Id, Box<dyn std::any::Any + Send>)>;
+    fn take_replaced_memos(
+        &self,
+        access: &crate::zalsa::MemoReclamation<'_>,
+    ) -> Vec<(Id, Box<dyn std::any::Any + Send>)>;
 
     /// The memos that made tracked structs and were replaced while recording. One whose run since made the same structs, of kinds whose fields are put back, is given back to
     /// be put back with them; the key of any other is given to be made out of date at each swap.
     ///
-    /// # Safety
-    ///
-    /// The caller has exclusive access to the storage.
-    unsafe fn take_replaced_struct_makers(
+    fn take_replaced_struct_makers(
         &self,
-        zalsa: &Zalsa,
-        restorable: &dyn Fn(IngredientIndex) -> bool,
+        access: &crate::zalsa::MemoReclamation<'_>,
     ) -> (Vec<(Id, Box<dyn std::any::Any + Send>)>, Vec<Id>);
-
-    /// The structs the memo of a key made.
-    ///
-    /// # Safety
-    ///
-    /// The caller has exclusive access to the storage.
-    unsafe fn made_structs(&self, zalsa: &Zalsa, id: Id) -> Vec<(IngredientIndex, Id)>;
 
     /// The keys that got a memo for the first time while recording.
     fn take_created_memo_keys(&self) -> Vec<Id>;
@@ -847,7 +827,8 @@ where
         self.memo_ingredient_index(zalsa, input)
     }
 
-    unsafe fn record_replaced_memos(&self, on: bool) {
+    fn record_replaced_memos(&self, access: &crate::zalsa::MemoReclamation<'_>, on: bool) {
+        access.assert_ingredient(self);
         let mut recorded = self
             .recorded
             .lock()
@@ -862,7 +843,11 @@ where
             .store(on, std::sync::atomic::Ordering::Release);
     }
 
-    unsafe fn take_replaced_memos(&self) -> Vec<(Id, Box<dyn std::any::Any + Send>)> {
+    fn take_replaced_memos(
+        &self,
+        access: &crate::zalsa::MemoReclamation<'_>,
+    ) -> Vec<(Id, Box<dyn std::any::Any + Send>)> {
+        access.assert_ingredient(self);
         self.recording
             .store(false, std::sync::atomic::Ordering::Release);
         let log = self
@@ -875,9 +860,13 @@ where
         log.into_iter()
             .filter_map(|(id, kept)| {
                 // The first memo replaced for a key is the one that was there before: the later ones are the flipped state's own steps.
-                // SAFETY: The exclusive memo guard excludes all outstanding
-                // borrows, and the log transfers this allocation exactly once.
-                let boxed = unsafe { kept.into_box() };
+                let boxed = kept.try_reclaim_exclusive(access).unwrap_or_else(|owner| {
+                    // Ingredient identity was validated before taking the log. A
+                    // foreign owner means an internal ownership invariant failed;
+                    // retain its allocation rather than invalidate foreign readers.
+                    std::mem::forget(owner);
+                    panic!("recorded memo belongs to another storage");
+                });
                 if seen.insert(id) {
                     Some((id, boxed as Box<dyn std::any::Any + Send>))
                 } else {
@@ -887,11 +876,14 @@ where
             .collect()
     }
 
-    unsafe fn take_replaced_struct_makers(
+    fn take_replaced_struct_makers(
         &self,
-        zalsa: &Zalsa,
-        restorable: &dyn Fn(IngredientIndex) -> bool,
+        access: &crate::zalsa::MemoReclamation<'_>,
     ) -> (Vec<(Id, Box<dyn std::any::Any + Send>)>, Vec<Id>) {
+        access.assert_ingredient(self);
+        let inspection = access.inspection();
+        let zalsa = inspection.storage();
+        let restorable = |index| zalsa.lookup_ingredient(index).keeps_fields();
         let log = std::mem::take(
             &mut *self
                 .recorded_stale
@@ -916,10 +908,12 @@ where
             if !seen.insert(id) {
                 continue;
             }
-            // SAFETY: The kept memo is alive until it is freed here or given to the layer; the one in the slot is read with the storage exclusive.
-            let same = unsafe {
+            let same = {
                 let before = made(kept.as_ref());
-                let mut now = FunctionIngredient::made_structs(self, zalsa, id);
+                let mut now: Vec<_> = inspection
+                    .get(self.database_key_index(id))
+                    .map(|memo| memo.header().tracked_outputs().collect())
+                    .unwrap_or_default();
                 now.sort_unstable_by_key(|(index, id)| (index.as_u32(), id.as_bits()));
                 // Said, so that why a maker is not put back, and runs again at every swap, is read: by what it made that it did not make before, or by the kind of struct.
                 if now != before {
@@ -954,30 +948,30 @@ where
                 now == before && before.iter().all(|(index, _)| restorable(*index))
             };
             if same {
-                // SAFETY: The exclusive memo guard excludes all outstanding
-                // borrows, and the log transfers this allocation exactly once.
-                let boxed = unsafe { kept.into_box() };
+                let boxed = kept.try_reclaim_exclusive(access).unwrap_or_else(|owner| {
+                    // Ingredient identity was validated before taking the log. A
+                    // foreign owner means an internal ownership invariant failed;
+                    // retain its allocation rather than invalidate foreign readers.
+                    std::mem::forget(owner);
+                    panic!("recorded memo belongs to another storage");
+                });
                 put_back.push((id, boxed as Box<dyn std::any::Any + Send>));
             } else {
                 // What only the flip's memo made is held: the run that makes the state's own again is seeded from that memo, and does not make it.
-                // SAFETY: The kept memo is alive until it is freed below; the one in the slot is read with the storage exclusive.
-                unsafe {
-                    let before = kept.as_ref().header.revisions.tracked_struct_ids().to_vec();
-                    // The caller restored its inputs before ending the layer,
-                    // so a native argument tuple may be idle in this revision.
-                    // Exclusive storage access keeps its slot alive while we
-                    // inspect the maker, without validating or executing it.
-                    if let Some(now) = FunctionIngredient::memo_unchecked(self, zalsa, id) {
-                        self.hold(
-                            id,
-                            now.header()
-                                .revisions
-                                .tracked_struct_ids()
-                                .iter()
-                                .copied()
-                                .filter(|made| !before.contains(made)),
-                        );
-                    }
+                let before = kept.as_ref().header.revisions.tracked_struct_ids().to_vec();
+                // Inputs were restored before ending the layer, so native
+                // arguments can be idle. Inspection keeps the slot alive
+                // without validating or executing its maker.
+                if let Some(now) = inspection.get(self.database_key_index(id)) {
+                    self.hold(
+                        id,
+                        now.header()
+                            .revisions
+                            .tracked_struct_ids()
+                            .iter()
+                            .copied()
+                            .filter(|made| !before.contains(made)),
+                    );
                 }
                 // Freed with the next revision, as a replaced memo is: a reference to it may be out.
                 self.deleted_entries.push_owned(kept);
@@ -985,20 +979,6 @@ where
             }
         }
         (put_back, stale)
-    }
-
-    unsafe fn made_structs(&self, zalsa: &Zalsa, id: Id) -> Vec<(IngredientIndex, Id)> {
-        // SAFETY: The caller has exclusive access to the storage.
-        unsafe { FunctionIngredient::memo_unchecked(self, zalsa, id) }
-            .map(|memo| {
-                memo.header()
-                    .revisions
-                    .tracked_struct_ids()
-                    .iter()
-                    .map(|&(identity, struct_id)| (identity.ingredient_index(), struct_id))
-                    .collect()
-            })
-            .unwrap_or_default()
     }
 
     fn take_created_memo_keys(&self) -> Vec<Id> {

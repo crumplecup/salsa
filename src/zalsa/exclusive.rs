@@ -32,6 +32,27 @@ pub struct MemoInspection<'storage> {
     zalsa: &'storage Zalsa,
 }
 
+/// A mutable borrow of the exclusive guard, permitting reclamation of allocations
+/// whose published references cannot remain live. Unlike inspection, constructing
+/// this proof excludes every memo reference borrowed from the guard itself.
+pub(crate) struct MemoReclamation<'guard> {
+    zalsa: &'guard Zalsa,
+}
+
+impl MemoReclamation<'_> {
+    pub(crate) fn storage(&self) -> &Zalsa {
+        self.zalsa
+    }
+
+    pub(crate) fn inspection(&self) -> MemoInspection<'_> {
+        MemoInspection { zalsa: self.zalsa }
+    }
+
+    pub(crate) fn assert_ingredient(&self, ingredient: &dyn crate::ingredient::Ingredient) {
+        self.zalsa.assert_ingredient(ingredient);
+    }
+}
+
 /// Read access for dependency traversal. Snapshots borrow an exclusive inspection;
 /// verification validates keys and uses ordinary revision-protected memo access.
 #[doc(hidden)]
@@ -397,6 +418,10 @@ impl ExclusiveMemo<'_> {
 }
 
 impl<'storage> ExclusiveMemos<'storage> {
+    pub(crate) fn reclamation(&mut self) -> MemoReclamation<'_> {
+        MemoReclamation { zalsa: self.zalsa }
+    }
+
     pub(crate) fn exchange_fields(&mut self, index: IngredientIndex, entries: &mut OwnedMemo) {
         let ingredient = &*self.zalsa.ingredients_vec[index.as_u32() as usize];
         let access = TrackedFieldMutation {
@@ -623,19 +648,18 @@ impl<'storage> ExclusiveMemos<'storage> {
     }
 
     pub(super) fn record_replaced(&mut self, index: IngredientIndex, on: bool) {
-        if let Some(function) = self.zalsa.lookup_ingredient(index).as_function() {
-            // SAFETY: Any allocations discarded by stopping recording have no outstanding
-            // references: the guard exclusively borrows the whole storage.
-            unsafe { function.record_replaced_memos(on) };
+        let access = self.reclamation();
+        if let Some(function) = access.storage().lookup_ingredient(index).as_function() {
+            function.record_replaced_memos(&access, on);
         }
     }
 
     pub(super) fn take_replaced(&mut self, index: IngredientIndex) -> Vec<(Id, OwnedMemo)> {
-        let Some(function) = self.zalsa.lookup_ingredient(index).as_function() else {
+        let access = self.reclamation();
+        let Some(function) = access.storage().lookup_ingredient(index).as_function() else {
             return Vec::new();
         };
-        // SAFETY: Neither database borrows nor memo references borrowed from this guard remain.
-        unsafe { function.take_replaced_memos() }
+        function.take_replaced_memos(&access)
     }
 
     pub(super) fn take_created(&mut self, index: IngredientIndex) -> Vec<Id> {
@@ -650,15 +674,11 @@ impl<'storage> ExclusiveMemos<'storage> {
         &mut self,
         index: IngredientIndex,
     ) -> (Vec<(Id, OwnedMemo)>, Vec<Id>) {
-        let Some(function) = self.zalsa.lookup_ingredient(index).as_function() else {
+        let access = self.reclamation();
+        let Some(function) = access.storage().lookup_ingredient(index).as_function() else {
             return (Vec::new(), Vec::new());
         };
-        // SAFETY: The mutable guard borrow excludes all memo references and query execution.
-        unsafe {
-            function.take_replaced_struct_makers(self.zalsa, &|index| {
-                self.zalsa.lookup_ingredient(index).keeps_fields()
-            })
-        }
+        function.take_replaced_struct_makers(&access)
     }
 
     pub(super) fn made_structs_changed_after(
@@ -944,6 +964,32 @@ mod field_inspection_tests {
         }
         assert_eq!(payload(&db, setting), "10");
         assert_eq!(payload(&owner, owner_setting), "30");
+    }
+
+    #[test]
+    fn reclamation_rejects_foreign_ingredients() {
+        use crate::function::FunctionIngredient;
+        let owner = crate::DatabaseImpl::default();
+        let setting = Setting::new(&owner, 30);
+        payload(&owner, setting);
+        let foreign = payload::fn_ingredient_(&owner, owner.zalsa());
+        let mut other = crate::DatabaseImpl::default();
+        let mut memos = other.zalsa_mut_for_inspection().exclusive_memos();
+        let access = memos.reclamation();
+        for operation in 0..3 {
+            let rejected =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match operation {
+                    0 => foreign.record_replaced_memos(&access, true),
+                    1 => {
+                        foreign.take_replaced_memos(&access);
+                    }
+                    _ => {
+                        foreign.take_replaced_struct_makers(&access);
+                    }
+                }));
+            assert!(rejected.is_err());
+        }
+        assert_eq!(payload(&owner, setting), "30");
     }
 
     #[test]
