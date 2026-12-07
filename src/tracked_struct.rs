@@ -30,7 +30,7 @@ use crate::{Durability, Event, EventKind, Id, Revision};
 
 mod slot;
 pub mod tracked_field;
-use slot::{ReadSlot, SlotMetadata};
+use slot::{ReadSlot, SlotMetadata, WriteSlot, WriteSlotError};
 
 // ANCHOR: Configuration
 /// Trait that defines the key properties of a tracked struct.
@@ -607,8 +607,7 @@ where
                 id = self.database_key_index(id)
             );
 
-            // SAFETY: The `id` was present in the interned map, so the value must be initialized.
-            let update_result = unsafe { self.update(zalsa, id, &current_deps, fields) };
+            let update_result = self.update(zalsa, id, &current_deps, fields);
             ::tracing::trace!(
                 target: "salsa::create",
                 struct_kind = C::DEBUG_NAME,
@@ -736,141 +735,55 @@ where
         id
     }
 
-    /// Get mutable access to the data for `id` -- this holds a write lock for the duration
-    /// of the returned value.
-    ///
-    /// # Panics
-    ///
-    /// * If the value is not present in the map.
-    /// * If the value is already updated in this revision.
-    ///
-    /// # Safety
-    ///
-    /// The value at the given `id` must be initialized.
-    unsafe fn update<'db>(
+    /// Update an earlier incarnation through a generation-checked write guard.
+    /// A slot already read in this revision keeps its old fields: validation of
+    /// a later dependency may have caused the creator to execute again after
+    /// another query borrowed those fields (see the preverify/leaked-data tests).
+    fn update<'db>(
         &'db self,
         zalsa: &'db Zalsa,
-        mut id: Id,
+        id: Id,
         current_deps: &Stamp,
         fields: C::Fields<'db>,
     ) -> Result<Id, C::Fields<'db>> {
         self.touched.touch();
-        let data_raw = Self::data_raw(zalsa.table(), id);
-
-        // An id of an earlier generation of the slot (one a memo lists, or the saved state gave this identity) names a
-        // struct that is gone, and the slot holds another one now: what is made is a new struct, and the one in the slot is
-        // not touched. Without this, making again what a restored memo lists took over a live struct of another query.
-        // SAFETY: `generation` is atomic.
-        let slot_generation = unsafe {
-            (*data_raw)
-                .generation
-                .load(std::sync::atomic::Ordering::Acquire)
-        };
-        if slot_generation != id.generation() {
-            ::tracing::debug!(
-                target: "salsa::create",
-                struct_kind = C::DEBUG_NAME,
-                id = id.as_bits(),
-                slot_generation,
-                "a tracked struct a memo lists is of an earlier generation of its slot, and is made again as a new one"
-            );
-            return Err(fields);
-        }
-        // Made: it is there again.
-        // SAFETY: `dormant` and `changed` are atomic.
-        unsafe {
-            if (*data_raw)
-                .dormant
-                .swap(false, std::sync::atomic::Ordering::AcqRel)
-            {
-                (*data_raw)
-                    .changed
-                    .store(true, std::sync::atomic::Ordering::Release);
+        let mut slot = match WriteSlot::new(self, zalsa, id) {
+            Ok(slot) => slot,
+            Err(WriteSlotError::ReadLocked) => {
+                // The current-revision read lock also prevents generation changes.
+                let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
+                if metadata
+                    .dormant
+                    .swap(false, std::sync::atomic::Ordering::AcqRel)
+                {
+                    metadata
+                        .changed
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+                return Ok(id);
             }
-        }
-
-        // The protocol is:
-        //
-        // * When we begin updating, we store `None` in the `updated_at` field
-        // * When completed, we store `Some(current_revision)` in `updated_at`
-        //
-        // No matter what mischief users get up to, it should be impossible for us to
-        // observe `None` in `updated_at`. The `id` should only be associated with one
-        // query and that query can only be running in one thread at a time.
-        //
-        // We *can* observe `Some(current_revision)` however, which means that this
-        // tracked struct is already updated for this revision in two ways.
-        // In that case we should not modify or touch it because there may be
-        // `&`-references to its contents floating around.
-        //
-        // Observing `Some(current_revision)` can happen in two scenarios:
-        // - leaks, see tests\preverify-struct-with-leaked-data.rs and tests\preverify-struct-with-leaked-data-2.rs
-        // - or the following scenario (FIXME verify this? There is no test that covers this behavior):
-        //
-        // * Revision 1:
-        //   * Tracked function F creates tracked struct S
-        //   * F reads input I
-        // * Revision 2: I is changed, F is re-executed
-        //
-        // When F is re-executed in rev 2, we first try to validate F's inputs/outputs,
-        // which is the list [output: S, input: I]. As no inputs have changed by the time
-        // we reach S, we mark it as verified. But then input I is seen to have changed,
-        // and so we re-execute F. Note that we *know* that S will have the same value
-        // (barring program bugs).
-        //
-        // Further complicating things: it is possible that F calls F2
-        // and gives it (e.g.) S as one of its arguments. Validating F2 may cause F2 to
-        // re-execute which means that it may indeed have read from S's fields
-        // during the current revision and thus obtained an `&` reference to those fields
-        // that is still live.
-
-        {
-            // SAFETY: `updated_at` is never exclusively borrowed, so borrowing it is sound
-            let last_updated_at = unsafe { (*data_raw).updated_at.load() };
-            // A struct that was deleted (by the creating query not making it again, or by its owner deleting it) is not
-            // updated: the memo of the query that made it, saved or not, still lists its id, and making it again is
-            // making a new one, which takes the slot with the next generation.
-            if last_updated_at.is_none() {
+            Err(reason) => {
                 ::tracing::debug!(
                     target: "salsa::create",
                     struct_kind = C::DEBUG_NAME,
                     id = id.as_bits(),
-                    "a tracked struct a memo lists was deleted, and is made again as a new one"
+                    ?reason,
+                    "a tracked struct cannot be updated in its previous slot"
                 );
                 return Err(fields);
             }
-
-            // The value is already read-locked, but we can reuse it safely as per above.
-            if last_updated_at == Some(zalsa.current_revision()) {
-                return Ok(id);
-            }
-
-            // Updating the fields may make it necessary to increment the generation of the ID. In
-            // the unlikely case that the ID is already at its maximum generation, we are forced to leak
-            // the previous slot and allocate a new value.
-            if id.generation() == u32::MAX {
-                crate::tracing::info!(
-                    "leaking tracked struct {:?} due to generation overflow",
-                    self.database_key_index(id)
-                );
-
-                return Err(fields);
-            }
-
-            // Acquire the write-lock. This can only fail if there is a parallel thread
-            // reading from this same `id`, which can only happen if the user has leaked it.
-            // Tsk tsk.
-            // SAFETY: `updated_at` is never exclusively borrowed, so borrowing it is sound
-            let swapped = unsafe { (*data_raw).updated_at.swap(None) };
-            if last_updated_at != swapped {
-                panic!(
-                    "failed to acquire write lock, id `{id:?}` \
-                    must have been leaked across threads"
-                );
-            }
+        };
+        if id.generation() == u32::MAX {
+            crate::tracing::info!(
+                "leaking tracked struct {:?} due to generation overflow",
+                self.database_key_index(id)
+            );
+            slot.publish();
+            return Err(fields);
         }
+        slot.revive();
 
-        // What the struct held before the first write of a recorded layer, to be put back as it was.
+        // Capture a layer's original fields while the guard excludes readers.
         if self.keeping.load(std::sync::atomic::Ordering::Acquire)
             && let Some(cloner) = self.cloner.get()
         {
@@ -879,100 +792,53 @@ where
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .entry(id)
                 .or_insert_with(|| {
-                    // SAFETY: The write lock is held: nothing else reads or writes the fields.
-                    let (fields, revisions, durability) = unsafe {
-                        (
-                            cloner(&(*data_raw).fields),
-                            &(*data_raw).revisions,
-                            (*data_raw).durability,
-                        )
-                    };
+                    let fields = slot.clone_fields(*cloner);
+                    let data = slot.data();
                     KeptFields {
                         generation: id.generation(),
                         fields,
                         revisions: (0..C::TRACKED_FIELD_INDICES.len())
-                            .map(|index| revisions[index].load())
+                            .map(|index| data.revisions[index].load())
                             .collect(),
-                        durability,
+                        durability: *data.durability,
                     }
                 });
         }
 
-        // SAFETY: We have claimed mutable access by swapping `None` into
-        // `updated_at`, so the retained fields are exclusively borrowed.
-        // `Configuration` guarantees that restoring the database lifetime is valid.
-        let old_fields = unsafe {
-            std::mem::transmute::<&mut C::Fields<'static>, &mut C::Fields<'_>>(
-                &mut (*data_raw).fields,
+        let (identity_fields_changed, durability_changed, revisions_changed) = {
+            let data = slot.data();
+            let revisions_before: Vec<_> = (0..C::TRACKED_FIELD_INDICES.len())
+                .map(|i| data.revisions[i].load())
+                .collect();
+            let identity_fields_changed =
+                C::update_fields(current_deps.changed_at, data.revisions, data.fields, fields);
+            if current_deps.durability < *data.durability {
+                let new_revisions = C::new_revisions(current_deps.changed_at);
+                for i in 0..C::TRACKED_FIELD_INDICES.len() {
+                    data.revisions[i].store(new_revisions[i].load());
+                }
+            }
+            let durability_changed = *data.durability != current_deps.durability;
+            *data.durability = current_deps.durability;
+            let revisions_changed = (0..revisions_before.len())
+                .any(|i| data.revisions[i].load() != revisions_before[i]);
+            (
+                identity_fields_changed,
+                durability_changed,
+                revisions_changed,
             )
         };
-
-        // SAFETY: `revisions` contains `AtomicRevision` values which can be safely accessed
-        // concurrently with `tracked_field::maybe_changed_after`.
-        let revisions = unsafe { &(*data_raw).revisions };
-        let revisions_before: Vec<_> = (0..C::TRACKED_FIELD_INDICES.len())
-            .map(|i| revisions[i].load())
-            .collect();
-
-        let identity_fields_changed =
-            C::update_fields(current_deps.changed_at, revisions, old_fields, fields);
-
         if identity_fields_changed {
-            // Consider this a new tracked struct when any identity field changed.
-            // This should be rare and only ever happen if there's a hash collision.
-            //
-            // Note that we hold the lock and have exclusive access to the tracked struct data,
-            // so there should be no live instances of IDs from the previous generation. We clear
-            // the memos and return a new ID here as if we have allocated a new slot.
-            // SAFETY: We have acquired the write lock by swapping `None` into `updated_at`
-            let memo_table = unsafe { &mut (*data_raw).memos };
-
-            // SAFETY: We hold the slot's write lock. Its memos were inserted
-            // using this ingredient's type list.
-            unsafe { self.clear_memos(zalsa, memo_table, id) };
-
-            id = id
-                .next_generation()
-                .expect("already verified that generation is not maximum");
-            // SAFETY: We hold the write lock, and `generation` is atomic.
-            unsafe {
-                (*data_raw)
-                    .generation
-                    .store(id.generation(), std::sync::atomic::Ordering::Release)
-            };
+            // A hash collision changed identity: clear the old incarnation's
+            // memos before publishing the new generation of this slot.
+            slot.clear_memos();
+            slot.advance_generation()
+                .expect("generation maximum was checked before updating");
         }
-
-        let durability = unsafe { &mut (*data_raw).durability };
-        if current_deps.durability < *durability {
-            let new_revisions = C::new_revisions(current_deps.changed_at);
-            for i in 0..C::TRACKED_FIELD_INDICES.len() {
-                revisions[i].store(new_revisions[i].load());
-            }
+        if identity_fields_changed || durability_changed || revisions_changed {
+            slot.mark_changed();
         }
-        let durability_changed = *durability != current_deps.durability;
-        *durability = current_deps.durability;
-        // A field whose value is not the one it had has a revision that moved; what is saved of a slot that is only
-        // verified again is as it was.
-        if identity_fields_changed
-            || durability_changed
-            || (0..revisions_before.len()).any(|i| revisions[i].load() != revisions_before[i])
-        {
-            // SAFETY: `changed` is atomic.
-            unsafe {
-                (*data_raw)
-                    .changed
-                    .store(true, std::sync::atomic::Ordering::Release)
-            };
-        }
-        // SAFETY: `updated_at` is never exclusively borrowed, so borrowing it is sound
-        // release the lock
-        let swapped_out = unsafe { (*data_raw).updated_at.swap(Some(zalsa.current_revision())) };
-        assert!(
-            swapped_out.is_none(),
-            "two concurrent writers to {id:?}, should not be possible"
-        );
-
-        Ok(id)
+        Ok(slot.publish())
     }
 
     /// Exchange what each struct holds with what `entries` holds of it, which is then what the struct held: the same whichever way it goes.
@@ -1092,70 +958,32 @@ where
         });
 
         self.touched.touch();
-        let data = Self::data_raw(zalsa.table(), id);
-
-        // An id of an earlier generation of the slot names a struct that is already gone, and the slot holds another one: it
-        // is not what is deleted.
-        // SAFETY: `generation` is atomic.
-        let slot_generation = unsafe {
-            (*data)
-                .generation
-                .load(std::sync::atomic::Ordering::Acquire)
-        };
-        if slot_generation != id.generation() {
-            ::tracing::debug!(
-                target: "salsa::discard",
-                struct_kind = C::DEBUG_NAME,
-                id = id.as_bits(),
-                slot_generation,
-                "a tracked struct of an earlier generation of its slot is not deleted: the slot is another struct's"
-            );
-            return;
-        }
-
-        // We want to set `updated_at` to `None`, signalling that other field values
-        // cannot be read. The current value should be `Some(R0)` for some older revision.
-        match unsafe { (*data).updated_at.swap(None) } {
-            None => {
-                panic!("cannot delete write-locked id `{id:?}`; value leaked across threads");
-            }
-            Some(r) if r == zalsa.current_revision() => {
-                // Read in this revision, so something may still hold what it read of it: it is deleted in a later one,
-                // when nothing can. Until then it is what it was, a struct no query makes any longer. Two maps that
-                // read each other's modules (crates that depend on each other, by a dev-dependency or a proc macro)
-                // read what the other is about to delete, whichever is made second.
-                // SAFETY: the read stamp it had is put back, as if it had not been taken.
-                unsafe { (*data).updated_at.swap(Some(r)) };
+        match WriteSlot::new(self, zalsa, id) {
+            Ok(slot) => slot.retire(),
+            Err(WriteSlotError::ReadLocked) => {
+                let revision = zalsa.current_revision();
+                // Current-revision borrowers keep their fields alive. Defer
+                // deletion without ever removing their read lock.
                 if let Ok(mut deferred) = self.deferred_deletions.lock() {
-                    deferred.push((id, r));
+                    deferred.push((id, revision));
                 }
                 ::tracing::info!(
                     target: "salsa::deferred",
-                    id = ?id,
-                    revision = ?r,
+                    ?id,
+                    ?revision,
                     "the deletion of a tracked struct that was read in this revision is left for a later one"
                 );
-                return;
             }
-            Some(_) => (),
+            Err(reason) => {
+                ::tracing::debug!(
+                    target: "salsa::discard",
+                    struct_kind = C::DEBUG_NAME,
+                    id = id.as_bits(),
+                    ?reason,
+                    "a tracked struct that is already gone or locked is not deleted"
+                );
+            }
         }
-
-        // SAFETY: We have acquired the write lock by swapping `None` into `updated_at`
-        let memo_table = unsafe { &mut (*data).memos };
-
-        // SAFETY: We hold the slot's write lock. Its memos were inserted
-        // using this ingredient's type list.
-        unsafe { self.clear_memos(zalsa, memo_table, id) };
-
-        // SAFETY: `changed` is atomic.
-        unsafe {
-            (*data)
-                .changed
-                .store(true, std::sync::atomic::Ordering::Release)
-        };
-
-        // now that all cleanup has occurred, make available for re-use
-        self.free_list.push(id);
     }
 
     /// Clears the given memo table.
@@ -1167,7 +995,7 @@ where
     /// `self.memo_table_types` must be the same immutable list used to populate
     /// `memo_table`. Its entries determine how to drop each memo, and its length
     /// determines the size of the allocation to free.
-    pub(crate) unsafe fn clear_memos(&self, zalsa: &Zalsa, memo_table: &mut MemoTable, id: Id) {
+    unsafe fn clear_memos(&self, zalsa: &Zalsa, memo_table: &mut MemoTable, id: Id) {
         // SAFETY: The caller guarantees these are the types used for insertion.
         let mut table = unsafe { self.memo_table_types.attach_memos_mut(memo_table) };
 
@@ -1928,6 +1756,130 @@ mod slot_lifecycle_tests {
     #[salsa::tracked]
     fn replacement(db: &dyn Database) -> Output<'_> {
         Output::new(db, "replacement".into(), "second".into())
+    }
+
+    #[test]
+    fn write_guard_excludes_readers_other_writers_and_deletion_until_publication() {
+        let mut db = crate::DatabaseImpl::default();
+        let source = Source::new(&db, true);
+        let id = original(&db, source).unwrap().as_id();
+        source.set_present(&mut db).to(false);
+        let ingredient = Output::ingredient(&db);
+        let mut slot = WriteSlot::new(ingredient, db.zalsa(), id).unwrap();
+        slot.data().fields.1 = "updated through the guard".into();
+        assert!(ReadSlot::<Output<'static>>::new(db.zalsa(), id).is_none());
+        assert_eq!(
+            WriteSlot::new(ingredient, db.zalsa(), id).err(),
+            Some(WriteSlotError::DeletedOrLocked)
+        );
+        ingredient.delete_entity(db.zalsa(), id);
+        assert!(ingredient.free_list.is_empty());
+        assert_eq!(slot.publish(), id);
+        let fields = ReadSlot::<Output<'static>>::new(db.zalsa(), id)
+            .unwrap()
+            .fields;
+        assert_eq!(fields.1, "updated through the guard");
+        assert_eq!(
+            WriteSlot::new(ingredient, db.zalsa(), id).err(),
+            Some(WriteSlotError::ReadLocked)
+        );
+        ingredient.delete_entity(db.zalsa(), id);
+        assert!(ingredient.free_list.is_empty());
+        assert_eq!(fields.1, "updated through the guard");
+    }
+
+    #[test]
+    fn concurrent_field_read_and_write_acquisition_preserve_the_winning_lock() {
+        let mut db = crate::DatabaseImpl::default();
+        let source = Source::new(&db, true);
+        let id = original(&db, source).unwrap().as_id();
+        source.set_present(&mut db).to(false);
+        let ingredient = Output::ingredient(&db);
+        let barrier = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let reader_db = db.clone();
+            let barrier = &barrier;
+            let reader = scope.spawn(move || {
+                barrier.wait();
+                let read = ReadSlot::<Output<'static>>::new(reader_db.zalsa(), id);
+                barrier.wait();
+                if let Some(read) = &read {
+                    assert_eq!(read.fields.1, "first");
+                }
+                read.is_some()
+            });
+            barrier.wait();
+            let acquired = match WriteSlot::new(ingredient, db.zalsa(), id) {
+                Ok(mut slot) => {
+                    slot.data().fields.1 = "writer won".into();
+                    barrier.wait();
+                    assert!(!reader.join().unwrap());
+                    slot.publish();
+                    true
+                }
+                Err(WriteSlotError::ReadLocked) => {
+                    barrier.wait();
+                    assert!(reader.join().unwrap());
+                    false
+                }
+                Err(error) => panic!("unexpected write rejection: {error:?}"),
+            };
+            assert_eq!(
+                ReadSlot::<Output<'static>>::new(db.zalsa(), id)
+                    .unwrap()
+                    .fields
+                    .1,
+                if acquired { "writer won" } else { "first" },
+            );
+        });
+    }
+
+    #[test]
+    fn unwinding_does_not_publish_or_recycle_partially_updated_fields() {
+        let mut db = crate::DatabaseImpl::default();
+        let source = Source::new(&db, true);
+        let id = original(&db, source).unwrap().as_id();
+        source.set_present(&mut db).to(false);
+        let ingredient = Output::ingredient(&db);
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut slot = WriteSlot::new(ingredient, db.zalsa(), id).unwrap();
+            slot.data().fields.1 = "partially updated".into();
+            panic!("a field comparison or layer cloner panicked");
+        }));
+        assert!(failed.is_err());
+        assert!(ReadSlot::<Output<'static>>::new(db.zalsa(), id).is_none());
+        ingredient.delete_entity(db.zalsa(), id);
+        assert!(ingredient.free_list.is_empty());
+        assert_ne!(replacement(&db).as_id().index(), id.index());
+    }
+
+    #[test]
+    fn write_guard_rejects_missing_wrongly_typed_and_replaced_slots() {
+        let mut db = crate::DatabaseImpl::default();
+        let source = Source::new(&db, true);
+        let id = original(&db, source).unwrap().as_id();
+        source.set_present(&mut db).to(false);
+        assert!(original(&db, source).is_none());
+        let new = replacement(&db).as_id();
+        assert_eq!(new.index(), id.index());
+        let ingredient = Output::ingredient(&db);
+        assert_eq!(
+            WriteSlot::new(ingredient, db.zalsa(), id).err(),
+            Some(WriteSlotError::Replaced)
+        );
+        for invalid in [source.as_id(), Id::from_bits(u64::from(u32::MAX))] {
+            assert_eq!(
+                WriteSlot::new(ingredient, db.zalsa(), invalid).err(),
+                Some(WriteSlotError::Missing)
+            );
+        }
+        assert_eq!(
+            ReadSlot::<Output<'static>>::new(db.zalsa(), new)
+                .unwrap()
+                .fields
+                .1,
+            "second"
+        );
     }
 
     #[test]

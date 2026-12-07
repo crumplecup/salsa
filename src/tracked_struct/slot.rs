@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use super::{Configuration, Value};
+use super::{Configuration, IngredientImpl, Value};
 use crate::revision::OptionalAtomicRevision;
 use crate::table::Table;
 use crate::zalsa::Zalsa;
@@ -106,5 +106,153 @@ impl<'db, C: Configuration> ReadSlot<'db, C> {
                 durability: (*data).durability,
             }
         })
+    }
+}
+
+/// A failed write acquisition never changes the slot's lock or fields.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum WriteSlotError {
+    Missing,
+    Replaced,
+    DeletedOrLocked,
+    ReadLocked,
+}
+
+/// Owns the transition from an older revision to a write-locked slot. Mutable
+/// projections borrow this guard, so publishing or retiring it excludes them.
+/// Dropping it without completing leaves the slot locked: a panicking field
+/// update must not publish partially updated data to readers.
+pub(super) struct WriteSlot<'db, C: Configuration> {
+    ingredient: &'db IngredientImpl<C>,
+    zalsa: &'db Zalsa,
+    id: Id,
+    metadata: SlotMetadata<'db, C>,
+    data: *mut Value<C>,
+}
+
+pub(super) struct WriteSlotData<'guard, 'db, C: Configuration> {
+    pub fields: &'guard mut C::Fields<'db>,
+    pub durability: &'guard mut Durability,
+    pub revisions: &'db C::Revisions,
+}
+
+impl<'db, C: Configuration> WriteSlot<'db, C> {
+    pub fn new(
+        ingredient: &'db IngredientImpl<C>,
+        zalsa: &'db Zalsa,
+        id: Id,
+    ) -> Result<Self, WriteSlotError> {
+        zalsa.assert_ingredient(ingredient);
+        if zalsa.table().initialized_ingredient_index(id) != Some(ingredient.ingredient_index) {
+            return Err(WriteSlotError::Missing);
+        }
+        let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
+        loop {
+            if !metadata.matches(id) {
+                return Err(WriteSlotError::Replaced);
+            }
+            let last_updated = metadata
+                .updated_at
+                .load()
+                .ok_or(WriteSlotError::DeletedOrLocked)?;
+            if last_updated == zalsa.current_revision() {
+                return Err(if metadata.matches(id) {
+                    WriteSlotError::ReadLocked
+                } else {
+                    WriteSlotError::Replaced
+                });
+            }
+            // A reader winning the race keeps its revision read lock. Never
+            // overwrite that lock with an unconditional swap before checking it.
+            if metadata
+                .updated_at
+                .compare_exchange(Some(last_updated), None)
+                .is_err()
+            {
+                continue;
+            }
+            if !metadata.matches(id) {
+                metadata
+                    .updated_at
+                    .compare_exchange(None, Some(last_updated))
+                    .unwrap();
+                return Err(WriteSlotError::Replaced);
+            }
+            return Ok(Self {
+                ingredient,
+                zalsa,
+                id,
+                metadata,
+                data: zalsa.table().get_raw::<Value<C>>(id),
+            });
+        }
+    }
+
+    pub fn data(&mut self) -> WriteSlotData<'_, 'db, C> {
+        // SAFETY: Construction claimed the slot for this ingredient and checked
+        // its generation after acquiring the write lock. No fields or memos can
+        // be read until this guard publishes. Atomic metadata stays in place.
+        // Configuration guarantees that restoring the fields' lifetime is valid.
+        unsafe {
+            WriteSlotData {
+                fields: std::mem::transmute::<&mut C::Fields<'static>, &mut C::Fields<'db>>(
+                    &mut (*self.data).fields,
+                ),
+                durability: &mut (*self.data).durability,
+                revisions: self.metadata.revisions,
+            }
+        }
+    }
+
+    pub fn clone_fields(
+        &self,
+        cloner: fn(&C::Fields<'static>) -> C::Fields<'static>,
+    ) -> C::Fields<'static> {
+        // SAFETY: The write lock excludes other field access, and this shared
+        // guard borrow excludes mutable projections obtained through `data`.
+        cloner(unsafe { &(*self.data).fields })
+    }
+
+    pub fn revive(&mut self) {
+        if self.metadata.dormant.swap(false, Ordering::AcqRel) {
+            self.mark_changed();
+        }
+    }
+
+    pub fn mark_changed(&self) {
+        self.metadata.changed.store(true, Ordering::Release);
+    }
+
+    pub fn advance_generation(&mut self) -> Option<Id> {
+        self.id = self.id.next_generation()?;
+        self.metadata
+            .generation
+            .store(self.id.generation(), Ordering::Release);
+        Some(self.id)
+    }
+
+    pub fn clear_memos(&mut self) {
+        // SAFETY: This guard holds the slot's write lock, and its ingredient
+        // supplies the same type list used to populate this slot's memo table.
+        unsafe {
+            self.ingredient
+                .clear_memos(self.zalsa, &mut (*self.data).memos, self.id);
+        }
+    }
+
+    pub fn publish(self) -> Id {
+        self.metadata
+            .updated_at
+            .compare_exchange(None, Some(self.zalsa.current_revision()))
+            .expect("the write guard owns this slot's lock");
+        self.id
+    }
+
+    pub fn retire(mut self) {
+        self.clear_memos();
+        self.mark_changed();
+        // Cleanup is complete and the revision stamp remains None. Publishing
+        // the free-list entry transfers the sole right to reuse this slot.
+        self.ingredient.free_list.push(self.id);
     }
 }
