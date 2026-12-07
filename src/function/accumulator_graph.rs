@@ -102,22 +102,17 @@ impl AccumulatorGraph {
         }
     }
 
-    /// # Safety
-    ///
-    /// The caller must prevent database writes, including query execution,
-    /// throughout the traversal and subsequent use of this save's cached graph.
-    pub(crate) unsafe fn snapshot_inputs(
+    /// Snapshot ordered inputs through the save's protected memo reader.
+    pub(crate) fn snapshot_inputs(
         &mut self,
-        zalsa: &Zalsa,
+        reader: &crate::zalsa::MemoReader<'_>,
         header: &MemoHeader,
     ) -> Option<Arc<[QueryEdge]>> {
-        self.inputs(zalsa, header.revisions.accumulator_origin(), &mut |key| {
-            let function = zalsa
-                .lookup_ingredient(key.ingredient_index())
-                .as_function()?;
-            // SAFETY: The caller prevents database writes throughout this save.
-            Some(unsafe { function.memo_unchecked(zalsa, key.key_index()) }?.header())
-        })
+        self.inputs(
+            reader.storage(),
+            header.revisions.accumulator_origin(),
+            &mut |key| Some(reader.get(key)?.header()),
+        )
     }
 
     /// Capture a variant's contributor links while its dependencies are current.
@@ -281,25 +276,16 @@ impl AccumulatorGraph {
         Some(())
     }
 
-    /// # Safety
-    ///
-    /// As for [`Self::snapshot_inputs`]. Idle interned keys need not have been
-    /// validated in this revision, so reading their memos requires exclusive
-    /// save access rather than an ordinary checked memo lookup.
-    pub(crate) unsafe fn transparent_inputs(
+    /// Resolve transparent forwarding queries through the traversal's protected reader.
+    pub(crate) fn transparent_inputs(
         &mut self,
-        zalsa: &Zalsa,
+        reader: &crate::zalsa::MemoReader<'_>,
         key: DatabaseKeyIndex,
     ) -> Option<Arc<[QueryEdge]>> {
-        let inputs = self.transparent_inputs_with(zalsa, key, &mut |key| {
-            let function = zalsa
-                .lookup_ingredient(key.ingredient_index())
-                .as_function()?;
-            // SAFETY: The caller prevents writes that could reuse slots or memos.
-            Some(unsafe { function.memo_unchecked(zalsa, key.key_index()) }?.header())
-        })?;
-        // Native headers have no return value. They belong only to the side
-        // output lane, never the scalar validation edges.
+        let zalsa = reader.storage();
+        let inputs =
+            self.transparent_inputs_with(zalsa, key, &mut |key| Some(reader.get(key)?.header()))?;
+        // Native headers belong only to the side output lane.
         inputs
             .iter()
             .all(|edge| {

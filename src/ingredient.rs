@@ -45,6 +45,14 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         Vec::new()
     }
 
+    /// Enumerate keys whose slots support shared memo traversal. Other keys are
+    /// left to ordinary verification, which validates their creating queries.
+    #[doc(hidden)]
+    #[cfg(feature = "persistence")]
+    fn shared_memo_ids(&self, _zalsa: &Zalsa) -> Vec<Id> {
+        Vec::new()
+    }
+
     /// Whether `id` still names this slot's generation, without validating or reviving its key.
     #[doc(hidden)]
     fn inspect_slot_matches(
@@ -90,13 +98,10 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     ///
     /// Note that any ingredients returned by this function must be persistable.
     ///
-    /// # Safety
-    ///
-    /// The caller must prevent database writes throughout the traversal, including query
-    /// execution that can reuse slots or modify memos. Concurrent read-only access is allowed.
-    unsafe fn collect_minimum_serialized_edges(
+    /// The reader supplies either exclusive snapshot access or checked revision access.
+    fn collect_minimum_serialized_edges(
         &self,
-        zalsa: &Zalsa,
+        reader: &crate::zalsa::MemoReader<'_>,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
         flattener: &mut crate::flatten::EdgeFlattener,
@@ -224,6 +229,15 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         _input: Id,
     ) -> bool {
         true
+    }
+
+    /// Prepare a key for shared, non-executing memo traversal. Returning false leaves
+    /// verification to the ordinary query walk. In particular, an old tracked output
+    /// must not be read-locked before its creator has updated its fields.
+    #[doc(hidden)]
+    #[cfg(feature = "persistence")]
+    fn prepare_memo_key(&self, zalsa: &Zalsa, db: RawDatabase<'_>, input: Id) -> bool {
+        self.key_is_there(zalsa, db, input)
     }
 
     /// Mark the struct of `id` as not made by the current run of its maker (see the tracked struct's `dormant`).
@@ -514,8 +528,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     ///
     /// # Safety
     ///
-    /// The database must be the one the ingredient was created with, and nothing may write to it
-    /// or run a query that could replace a memo while this runs.
+    /// The database must be the one the ingredient was created with.
     #[cfg(feature = "persistence")]
     unsafe fn verify_persisted_by_closure(&self, _zalsa: &Zalsa, _db: RawDatabase<'_>) {}
 
@@ -580,16 +593,13 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     ///
     /// This function should invoke the provided callback with a reference to an object implementing [`erased_serde::Serialize`].
     ///
-    /// # Safety
-    ///
-    /// While this method takes an immutable reference to the database, the serializer must hold
-    /// exclusive access to its storage until the callback returns.
+    /// The inspection retains exclusive storage access until the callback returns.
     // See <https://github.com/dtolnay/erased-serde/issues/113> for why this callback signature is necessary, instead
     // of providing an `erased_serde::Serializer` directly.
     #[cfg(feature = "persistence")]
-    unsafe fn serialize<'db>(
+    fn serialize<'db>(
         &'db self,
-        _zalsa: &'db Zalsa,
+        _inspection: &'db crate::zalsa::MemoInspection<'db>,
         _f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
         unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
@@ -597,18 +607,15 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
 
     /// Serialize with an explicit context retaining inner codec errors.
     ///
-    /// # Safety
-    ///
-    /// The caller must hold exclusive storage access, as for [`Self::serialize`].
+    /// The inspection retains exclusive storage access throughout the callback.
     #[cfg(feature = "persistence")]
-    unsafe fn serialize_with_errors<'db>(
+    fn serialize_with_errors<'db>(
         &'db self,
-        zalsa: &'db Zalsa,
+        inspection: &'db crate::zalsa::MemoInspection<'db>,
         _errors: &'db crate::save::SaveContext,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
-        // SAFETY: The caller provides the same exclusive access as `serialize`.
-        unsafe { self.serialize(zalsa, f) };
+        self.serialize(inspection, f);
     }
 
     /// Copy host configuration into a fresh ingredient with the same type and index.

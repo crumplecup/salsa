@@ -351,9 +351,9 @@ impl Ingredient for KeyedIngredient {
         VerifyResult::changed_if(self.changed_at(input) > revision)
     }
 
-    unsafe fn collect_minimum_serialized_edges(
+    fn collect_minimum_serialized_edges(
         &self,
-        _zalsa: &Zalsa,
+        _reader: &crate::zalsa::MemoReader<'_>,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
         _flattener: &mut crate::flatten::EdgeFlattener,
@@ -401,9 +401,9 @@ impl Ingredient for KeyedIngredient {
     }
 
     #[cfg(feature = "persistence")]
-    unsafe fn serialize<'db>(
+    fn serialize<'db>(
         &'db self,
-        _zalsa: &'db Zalsa,
+        _inspection: &'db crate::zalsa::MemoInspection<'db>,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
         // A map, as every ingredient is, sorted by its keys so that a state saved again is the same whatever order the

@@ -1600,15 +1600,14 @@ where
         self.maybe_changed_after(db, input, revision)
     }
 
-    unsafe fn collect_minimum_serialized_edges(
+    fn collect_minimum_serialized_edges(
         &self,
-        zalsa: &Zalsa,
+        reader: &crate::zalsa::MemoReader<'_>,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
         flattener: &mut EdgeFlattener,
     ) {
-        // SAFETY: The caller prevents database writes throughout the traversal.
-        if let Some((set, closure)) = unsafe { crate::flatten::leaves_of(zalsa, edge, flattener) } {
+        if let Some((set, closure)) = crate::flatten::leaves_of(reader, edge, flattener) {
             serialized_edges.extend(flattener.edges_of(&set));
             flattener.carried.merge(closure);
         }
@@ -1954,8 +1953,13 @@ where
             });
             return;
         }
-        // SAFETY: The caller keeps queries from running, and `db` is this ingredient's database.
-        unsafe { persistence::verify_by_closure(self, zalsa, db) };
+        Ingredient::init_view_caster(self, zalsa);
+        let Some(caster) = self.view_caster.get() else {
+            return;
+        };
+        // SAFETY: The caller supplies this ingredient's database.
+        let db = unsafe { caster.downcast_unchecked(db) };
+        persistence::verify_by_closure(self, crate::database::AsDynDatabase::as_dyn_database(db));
     }
 
     #[cfg(feature = "persistence")]
@@ -2124,27 +2128,29 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    unsafe fn serialize<'db>(
+    fn serialize<'db>(
         &'db self,
-        zalsa: &'db Zalsa,
+        inspection: &'db crate::zalsa::MemoInspection<'db>,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
+        inspection.assert_ingredient(self);
         f(&persistence::SerializeIngredient {
-            zalsa,
+            inspection,
             ingredient: self,
             errors: None,
         })
     }
 
     #[cfg(feature = "persistence")]
-    unsafe fn serialize_with_errors<'db>(
+    fn serialize_with_errors<'db>(
         &'db self,
-        zalsa: &'db Zalsa,
+        inspection: &'db crate::zalsa::MemoInspection<'db>,
         errors: &'db crate::save::SaveContext,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
+        inspection.assert_ingredient(self);
         f(&persistence::SerializeIngredient {
-            zalsa,
+            inspection,
             ingredient: self,
             errors: Some(errors),
         })
@@ -2312,11 +2318,11 @@ mod persistence {
 
     use std::ptr::NonNull;
 
-    pub struct SerializeIngredient<'db, C>
+    pub(super) struct SerializeIngredient<'db, C>
     where
         C: Configuration,
     {
-        pub zalsa: &'db Zalsa,
+        pub inspection: &'db crate::zalsa::MemoInspection<'db>,
         pub ingredient: &'db IngredientImpl<C>,
         pub errors: Option<&'db crate::save::SaveContext>,
     }
@@ -2339,9 +2345,11 @@ mod persistence {
         {
             let Self {
                 ingredient,
-                zalsa,
+                inspection,
                 errors,
             } = self;
+            let reader = crate::zalsa::MemoReader::snapshot(inspection);
+            let zalsa = reader.storage();
 
             // What a query reaches does not depend on which ingredient asks, except for a fingerprint,
             // whose walk goes through the query it fingerprints: every other ingredient of the save shares
@@ -2386,13 +2394,11 @@ mod persistence {
             let flat_of = |memo: &Memo<C>, flattener: &mut EdgeFlattener| match memo.header.origin()
             {
                 QueryOriginRef::Derived(edges) => {
-                    // SAFETY: Serialization's exclusive storage access prevents database writes.
-                    let (sets, own, _) = unsafe { flatten_memo(zalsa, edges, flattener, true) };
+                    let (sets, own, _) = flatten_memo(&reader, edges, flattener, true);
                     Flat::Derived(sets, own)
                 }
                 QueryOriginRef::DerivedUntracked(edges) => {
-                    // SAFETY: Serialization's exclusive storage access prevents database writes.
-                    let (sets, own, _) = unsafe { flatten_memo(zalsa, edges, flattener, true) };
+                    let (sets, own, _) = flatten_memo(&reader, edges, flattener, true);
                     Flat::DerivedUntracked(sets, own)
                 }
                 QueryOriginRef::Assigned(key) => {
@@ -2445,8 +2451,7 @@ mod persistence {
                 };
                 count += 1;
                 // A memo as the state held it keeps its bytes whatever else changed: not flattened.
-                // SAFETY: Serialization has exclusive storage access throughout this save.
-                let replay = unsafe { memo.accumulator_replay_for_save(zalsa, &mut flattener) };
+                let replay = memo.accumulator_replay_for_save(&reader, &mut flattener);
                 if let Some(reason) = replay {
                     match reason {
                         crate::function::memo::persistence::AccumulatorReplay::Payloads => {
@@ -2518,14 +2523,11 @@ mod persistence {
                         .flat_map(|set| flattener.edges_of(set))
                         .chain(own.iter().copied())
                         .any(|edge| crate::flatten::is_low_crate_data(zalsa, edge));
-                    // SAFETY: Serialization's exclusive storage access prevents database writes.
                     if reaches
-                        && let Some(path) = unsafe {
-                            crate::flatten::explain_low_crate_data(
-                                zalsa,
-                                memo.header.origin().edges(),
-                            )
-                        }
+                        && let Some(path) = crate::flatten::explain_low_crate_data(
+                            &reader,
+                            memo.header.origin().edges(),
+                        )
                     {
                         ::tracing::debug!(
                             target: "salsa::explain",
@@ -2615,26 +2617,22 @@ mod persistence {
                         )
                     }
                 };
-                // SAFETY: Serialization has exclusive storage access throughout this save.
-                let replay = unsafe { memo.accumulator_replay_for_save(zalsa, &mut flattener) };
+                let replay = memo.accumulator_replay_for_save(&reader, &mut flattener);
                 let mapped =
                     memo.with_origin(origin, zalsa.current_revision(), replay.is_some(), *errors);
                 #[cfg(feature = "accumulator")]
                 let mapped = {
-                    // SAFETY: Serialization has exclusive storage access throughout this save.
-                    let contributors = unsafe {
-                        flattener
-                            .accumulator_graph
-                            .snapshot_inputs(zalsa, &memo.header)
-                    }
-                    .filter(|edges| {
-                        !C::PERSIST
-                            || edges.iter().any(|edge| {
-                                !zalsa
-                                    .lookup_ingredient(edge.key().ingredient_index())
-                                    .is_persistable()
-                            })
-                    });
+                    let contributors = flattener
+                        .accumulator_graph
+                        .snapshot_inputs(&reader, &memo.header)
+                        .filter(|edges| {
+                            !C::PERSIST
+                                || edges.iter().any(|edge| {
+                                    !zalsa
+                                        .lookup_ingredient(edge.key().ingredient_index())
+                                        .is_persistable()
+                                })
+                        });
                     mapped.with_contributors(contributors)
                 };
                 map.serialize_entry(key, &mapped)
@@ -2875,16 +2873,14 @@ mod persistence {
     /// Flatten the dependency edges of one memo: the sets its non-persisted dependencies
     /// reach, and the edges of its own.
     ///
-    /// # Safety
-    ///
-    /// The caller must prevent database writes throughout the traversal, including query
-    /// execution that can reuse slots or modify memos. Concurrent read-only access is allowed.
-    unsafe fn flatten_memo(
-        zalsa: &Zalsa,
+    /// The reader supplies protected memo access throughout the traversal.
+    fn flatten_memo(
+        reader: &crate::zalsa::MemoReader<'_>,
         edges: crate::zalsa_local::QueryEdges<'_>,
         flattener: &mut EdgeFlattener,
         _preserve_contributors: bool,
     ) -> (Vec<LeafSet>, Box<[QueryEdge]>, crate::flatten::Closure) {
+        let zalsa = reader.storage();
         let mut sets: Vec<LeafSet> = Vec::new();
         let mut own = FxIndexSet::default();
         let mut closure = crate::flatten::Closure::nothing();
@@ -2917,10 +2913,7 @@ mod persistence {
                     edge
                 });
             } else if dependency.as_function().is_some() {
-                // SAFETY: The caller prevents database writes throughout the traversal.
-                if let Some((set, below)) =
-                    unsafe { crate::flatten::leaves_of(zalsa, edge, flattener) }
-                {
+                if let Some((set, below)) = crate::flatten::leaves_of(reader, edge, flattener) {
                     closure.merge(below);
                     if !sets.iter().any(|known| Arc::ptr_eq(known, &set)) {
                         sets.push(set);
@@ -2933,21 +2926,15 @@ mod persistence {
                 if _preserve_contributors
                     && zalsa.has_accumulators()
                     && edge.kind() == crate::zalsa_local::QueryEdgeKind::Input
-                    // SAFETY: The caller prevents writes throughout this traversal.
-                    && let Some(inputs) = unsafe {
-                        flattener
-                            .accumulator_graph
-                            .transparent_inputs(zalsa, edge.key())
-                    }
+                    && let Some(inputs) = flattener
+                        .accumulator_graph
+                        .transparent_inputs(reader, edge.key())
                 {
                     own.extend(inputs.iter().copied());
                 }
             } else {
                 // Otherwise, serialize the minimum edges necessary to cover the dependency.
-                // SAFETY: The caller prevents database writes throughout the traversal.
-                unsafe {
-                    dependency.collect_minimum_serialized_edges(zalsa, edge, &mut own, flattener);
-                }
+                dependency.collect_minimum_serialized_edges(reader, edge, &mut own, flattener);
             }
         }
 
@@ -2965,18 +2952,16 @@ mod persistence {
     /// verify: none of the inputs in their sets, and none of the queries between, changed after
     /// they were verified, and what they read could all be seen. It is the walk the save does to
     /// flatten, once, in place of a walk through everything each memo reads for every memo.
-    ///
-    /// # Safety
-    ///
-    /// `db` is the database of `ingredient`, and nothing writes to it or runs a query meanwhile.
-    pub(super) unsafe fn verify_by_closure<C: Configuration>(
+    pub(super) fn verify_by_closure<C: Configuration>(
         ingredient: &IngredientImpl<C>,
-        zalsa: &Zalsa,
-        db: crate::database::RawDatabase<'_>,
+        database: &dyn crate::Database,
     ) {
         if !C::PERSIST {
             return;
         }
+        let reader = crate::zalsa::MemoReader::current(database);
+        let zalsa = reader.storage();
+        let db = crate::database::RawDatabase::from(database);
         let started = std::time::Instant::now();
         let current = zalsa.current_revision();
         let mut flattener = EdgeFlattener::default();
@@ -2985,15 +2970,11 @@ mod persistence {
         // the memos that share the set.
         let mut unchanged: FxHashMap<(*const Runs, crate::Revision), bool> = FxHashMap::default();
         let (mut memos, mut by_closure) = (0u64, 0u64);
-        for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
-            let memo_ingredient_index = ingredient
-                .memo_ingredient_indices
-                .get(entry.ingredient_index());
-            let Some(memo) =
-                ingredient.get_memo_from_table_for(zalsa, entry.key_index(), memo_ingredient_index)
-            else {
+        for key in reader.keys(ingredient.index) {
+            let Some(memo) = reader.get(ingredient.database_key_index(key)) else {
                 continue;
             };
+            let memo = memo.downcast::<C>();
             let verified_at = memo.header.verified_at.load();
             if !memo.should_serialize()
                 || verified_at == current
@@ -3008,8 +2989,7 @@ mod persistence {
             let QueryOriginRef::Derived(edges) = memo.header.origin() else {
                 continue;
             };
-            // SAFETY: The caller prevents database writes and queries running.
-            let (sets, own, closure) = unsafe { flatten_memo(zalsa, edges, &mut flattener, false) };
+            let (sets, own, closure) = flatten_memo(&reader, edges, &mut flattener, false);
             if !closure.trusted || closure.changed > verified_at {
                 continue;
             }

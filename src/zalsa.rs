@@ -1,6 +1,6 @@
 mod exclusive;
 
-pub use exclusive::{ExclusiveMemo, ExclusiveMemos, MemoInspection};
+pub use exclusive::{ExclusiveMemo, ExclusiveMemos, MemoInspection, MemoReader};
 
 use std::any::{Any, TypeId};
 use std::hash::BuildHasherDefault;

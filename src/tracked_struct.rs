@@ -1390,6 +1390,19 @@ where
         Ingredient::fingerprint(self, zalsa, db, input).is_some()
     }
 
+    #[cfg(feature = "persistence")]
+    fn prepare_memo_key(
+        &self,
+        _zalsa: &Zalsa,
+        _db: crate::database::RawDatabase<'_>,
+        _input: Id,
+    ) -> bool {
+        // An old tracked key cannot be locked before its creator updates its fields.
+        // Even checking its metadata can race with wholesale slot reuse. Ordinary
+        // query execution reaches this key after validating its creator.
+        false
+    }
+
     fn set_dormant(&self, zalsa: &Zalsa, id: Id) {
         let data = Self::data_raw(zalsa.table(), id);
         // SAFETY: The id is of a slot of this ingredient; the marks are atomics.
@@ -1474,9 +1487,9 @@ where
         panic!("nothing should ever depend on a tracked struct directly")
     }
 
-    unsafe fn collect_minimum_serialized_edges(
+    fn collect_minimum_serialized_edges(
         &self,
-        _zalsa: &Zalsa,
+        _reader: &crate::zalsa::MemoReader<'_>,
         _edge: QueryEdge,
         _serialized_edges: &mut FxIndexSet<QueryEdge>,
         _flattener: &mut crate::flatten::EdgeFlattener,
@@ -1609,13 +1622,14 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    unsafe fn serialize<'db>(
+    fn serialize<'db>(
         &'db self,
-        zalsa: &'db Zalsa,
+        inspection: &'db crate::zalsa::MemoInspection<'db>,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
+        inspection.assert_ingredient(self);
         f(&persistence::SerializeIngredient {
-            zalsa,
+            inspection,
             ingredient: self,
         })
     }
@@ -1864,11 +1878,11 @@ mod persistence {
     use crate::zalsa::Zalsa;
     use crate::{Durability, Id};
 
-    pub struct SerializeIngredient<'db, C>
+    pub(super) struct SerializeIngredient<'db, C>
     where
         C: Configuration,
     {
-        pub zalsa: &'db Zalsa,
+        pub inspection: &'db crate::zalsa::MemoInspection<'db>,
         pub ingredient: &'db IngredientImpl<C>,
     }
 
@@ -1880,7 +1894,11 @@ mod persistence {
         where
             S: serde::Serializer,
         {
-            let Self { zalsa, ingredient } = self;
+            let Self {
+                inspection,
+                ingredient,
+            } = self;
+            let zalsa = inspection.storage();
 
             // Deleted values remain allocated for reuse with `updated_at == None`, and a live value may sit in a slot
             // after them, or in one that was reused (its id has a generation): every slot is written, so that

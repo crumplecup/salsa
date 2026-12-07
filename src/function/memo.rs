@@ -805,24 +805,18 @@ pub(crate) mod persistence {
         /// persisted contributors beside the flattened value dependency sets.
         /// Variants capture those links separately while their inputs are current.
         ///
-        /// # Safety
-        ///
-        /// The caller must prevent database writes, including query execution,
-        /// throughout this save's use of the flattener.
-        pub(crate) unsafe fn accumulator_replay_for_save(
+        pub(crate) fn accumulator_replay_for_save(
             &self,
-            zalsa: &crate::zalsa::Zalsa,
+            reader: &crate::zalsa::MemoReader<'_>,
             _flattener: &mut crate::flatten::EdgeFlattener,
         ) -> Option<AccumulatorReplay> {
-            let replay = self.accumulator_replay_reason(zalsa);
+            let replay = self.accumulator_replay_reason(reader.storage());
             #[cfg(feature = "accumulator")]
             if matches!(replay, Some(AccumulatorReplay::ContributorGraph))
-                // SAFETY: The caller prevents database writes throughout this save.
-                && unsafe {
-                    _flattener
-                        .accumulator_graph
-                        .snapshot_inputs(zalsa, &self.header).is_some()
-                }
+                && _flattener
+                    .accumulator_graph
+                    .snapshot_inputs(reader, &self.header)
+                    .is_some()
             {
                 return None;
             }

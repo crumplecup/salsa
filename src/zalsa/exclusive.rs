@@ -32,9 +32,106 @@ pub struct MemoInspection<'storage> {
     zalsa: &'storage Zalsa,
 }
 
+/// Read access for dependency traversal. Snapshots borrow an exclusive inspection;
+/// verification validates keys and uses ordinary revision-protected memo access.
+#[doc(hidden)]
+pub struct MemoReader<'db> {
+    mode: MemoReadMode<'db>,
+}
+
+#[cfg_attr(not(feature = "persistence"), allow(dead_code))]
+enum MemoReadMode<'db> {
+    Snapshot(&'db MemoInspection<'db>),
+    #[cfg(feature = "persistence")]
+    Current(&'db dyn crate::Database),
+}
+
+impl<'db> MemoReader<'db> {
+    #[cfg(feature = "persistence")]
+    pub(crate) fn snapshot(inspection: &'db MemoInspection<'db>) -> Self {
+        Self {
+            mode: MemoReadMode::Snapshot(inspection),
+        }
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn current(db: &'db dyn crate::Database) -> Self {
+        Self {
+            mode: MemoReadMode::Current(db),
+        }
+    }
+
+    pub(crate) fn storage(&self) -> &'db Zalsa {
+        match self.mode {
+            MemoReadMode::Snapshot(inspection) => inspection.storage(),
+            #[cfg(feature = "persistence")]
+            MemoReadMode::Current(db) => db.zalsa(),
+        }
+    }
+
+    pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<ErasedMemo<'db>> {
+        match self.mode {
+            MemoReadMode::Snapshot(inspection) => inspection.get(key),
+            #[cfg(feature = "persistence")]
+            MemoReadMode::Current(db) => {
+                let zalsa = db.zalsa();
+                let function = zalsa
+                    .lookup_ingredient(key.ingredient_index())
+                    .as_function()?;
+                let input = zalsa.ingredient_index(key.key_index());
+                if !zalsa
+                    .memo_ingredient_indices
+                    .get(input.as_u32() as usize)?
+                    .contains(&key.ingredient_index())
+                    || !zalsa.lookup_ingredient(input).prepare_memo_key(
+                        zalsa,
+                        db.into(),
+                        key.key_index(),
+                    )
+                {
+                    return None;
+                }
+                // Ordinary access retains replaced allocations and locks the slot for this
+                // revision. It is safe even when another reader computes a replacement.
+                function.memo(zalsa, key.key_index())
+            }
+        }
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn keys(&self, query: IngredientIndex) -> Vec<Id> {
+        match self.mode {
+            MemoReadMode::Snapshot(inspection) => inspection.keys(query),
+            MemoReadMode::Current(db) => db
+                .zalsa()
+                .memo_ingredient_indices
+                .iter()
+                .enumerate()
+                .filter(|(_, queries)| queries.contains(&query))
+                .flat_map(|(input, _)| {
+                    db.zalsa()
+                        .lookup_ingredient(IngredientIndex::new(input as u32))
+                        .shared_memo_ids(db.zalsa())
+                })
+                .collect(),
+        }
+    }
+}
+
 impl<'storage> MemoInspection<'storage> {
     pub(crate) fn storage(&self) -> &'storage Zalsa {
         self.zalsa
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn assert_ingredient(&self, ingredient: &dyn crate::ingredient::Ingredient) {
+        assert!(
+            std::ptr::addr_eq(
+                self.zalsa.lookup_ingredient(ingredient.ingredient_index()),
+                ingredient,
+            ),
+            "ingredient belongs to a different database"
+        );
     }
 
     pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<ErasedMemo<'storage>> {
@@ -138,6 +235,11 @@ impl<'storage> ExclusiveMemos<'storage> {
     }
 
     pub(crate) fn inspection(&self) -> MemoInspection<'_> {
+        MemoInspection { zalsa: self.zalsa }
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn into_inspection(self) -> MemoInspection<'storage> {
         MemoInspection { zalsa: self.zalsa }
     }
 

@@ -329,3 +329,111 @@ fn passive_inspection_preserves_slot_reuse_while_field_enumeration_keeps_slots_a
     assert_ne!(third.as_id(), second_id.next_generation().unwrap());
     assert_eq!(key_number(&db, third), 2);
 }
+
+#[salsa::tracked(persist, returns(copy))]
+fn persisted_reusable_number(db: &dyn Database) -> u32 {
+    read_reusable_number(db)
+}
+
+#[test]
+fn closure_verification_retains_idle_dependency_keys_like_ordinary_verification() {
+    for by_closure in [false, true] {
+        let mut db = Db::default();
+        Setting::new(&db, 0);
+        assert_eq!(persisted_reusable_number(&db), 0);
+        let first_id = reusable_key(&db).as_id();
+        db.synthetic_write(salsa::Durability::LOW);
+        if by_closure {
+            <dyn Database>::verify_persisted_memos_by_closure_part(&db, 0, 1);
+        } else {
+            assert_eq!(persisted_reusable_number(&db), 0);
+        }
+        let next = ReusableKey::new(&db, ReusableNumber(1));
+        assert_ne!(next.as_id(), first_id.next_generation().unwrap());
+        assert_eq!(persisted_reusable_number(&db), 0);
+    }
+}
+
+#[salsa::tracked(returns(copy))]
+fn native_double(db: &dyn Database) -> u32 {
+    Setting::get(db).value(db) * 2
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn persisted_double(db: &dyn Database) -> u32 {
+    native_double(db) + 1
+}
+
+#[test]
+fn closure_verification_can_overlap_query_replacement() {
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 0);
+    assert_eq!(persisted_double(&db), 1);
+    for value in 1..=4 {
+        setting.set_value(&mut db).to(value);
+        let verifier = db.clone();
+        let reader = db.clone();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            let start = &start;
+            scope.spawn(move || {
+                start.wait();
+                <dyn Database>::verify_persisted_memos_by_closure_part(&verifier, 0, 1);
+            });
+            scope.spawn(move || {
+                start.wait();
+                assert_eq!(persisted_double(&reader), value * 2 + 1);
+            });
+        });
+        assert_eq!(persisted_double(&db), value * 2 + 1);
+    }
+}
+
+#[salsa::tracked(returns(copy))]
+fn native_cell_value<'db>(db: &'db dyn Database, cell: Cell<'db>) -> u32 {
+    *cell.value(db)
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn persisted_cell_value(db: &dyn Database) -> u32 {
+    native_cell_value(db, maker(db))
+}
+
+#[test]
+fn closure_verification_does_not_freeze_unverified_tracked_fields() {
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    assert_eq!(persisted_cell_value(&db), 0);
+    setting.set_value(&mut db).to(20);
+    <dyn Database>::verify_persisted_memos_by_closure_part(&db, 0, 1);
+    assert_eq!(persisted_cell_value(&db), 2);
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn persisted_tracked_value<'db>(db: &'db dyn Database, cell: Cell<'db>) -> u32 {
+    *cell.value(db)
+}
+
+#[test]
+fn closure_verification_leaves_tracked_keys_to_their_creators_and_preserves_reuse() {
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    assert_eq!(persisted_tracked_value(&db, maker(&db)), 0);
+    let executions = db.execution_count();
+    setting.set_value(&mut db).to(2);
+    <dyn Database>::verify_persisted_memos_by_closure_part(&db, 0, 1);
+    assert_eq!(
+        db.execution_count(),
+        executions,
+        "the bulk walk runs nothing"
+    );
+    assert_eq!(persisted_tracked_value(&db, maker(&db)), 0);
+    assert_eq!(
+        db.execution_count(),
+        executions + 1,
+        "only the creator reruns"
+    );
+    setting.set_value(&mut db).to(20);
+    <dyn Database>::verify_persisted_memos_by_closure_part(&db, 0, 1);
+    assert_eq!(persisted_tracked_value(&db, maker(&db)), 2);
+}

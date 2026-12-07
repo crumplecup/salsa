@@ -80,13 +80,14 @@ where
         VerifyResult::changed_if(value.revisions[self.field_index] > revision)
     }
 
-    unsafe fn collect_minimum_serialized_edges(
+    fn collect_minimum_serialized_edges(
         &self,
-        zalsa: &Zalsa,
+        reader: &crate::zalsa::MemoReader<'_>,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
         _flattener: &mut crate::flatten::EdgeFlattener,
     ) {
+        let zalsa = reader.storage();
         assert!(
             C::PERSIST,
             "the inputs of a persistable tracked function must be persistable: `{}` is not persistable",

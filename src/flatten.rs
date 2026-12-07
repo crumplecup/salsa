@@ -23,7 +23,7 @@ use std::collections::HashSet;
 use crate::durability::Durability;
 use crate::hash::{FxHashMap, FxIndexSet};
 use crate::sync::Arc;
-use crate::zalsa::Zalsa;
+use crate::zalsa::{MemoReader, Zalsa};
 use crate::zalsa_local::QueryEdge;
 
 /// Inputs of this durability or higher are summarized by one edge in a persisted memo (see
@@ -707,22 +707,21 @@ impl EdgeFlattener {
 /// fingerprint has not been asked for this argument (it has no memo), or the memo being flattened
 /// is the fingerprint itself, which has to go through the query it fingerprints.
 pub(crate) fn cutoff_edge(
-    zalsa: &Zalsa,
+    reader: &MemoReader<'_>,
     owner: Option<crate::IngredientIndex>,
     edge: QueryEdge,
 ) -> Option<QueryEdge> {
+    let zalsa = reader.storage();
     let fingerprint = zalsa.cutoff_of(edge.key().ingredient_index())?;
     if owner == Some(fingerprint) {
         return None;
     }
-    // SAFETY: Callers prevent database writes throughout the traversal.
-    let present = unsafe {
-        zalsa
-            .lookup_ingredient(fingerprint)
-            .as_function()?
-            .memo_unchecked(zalsa, edge.key().key_index())
-    }
-    .is_some();
+    let present = reader
+        .get(crate::DatabaseKeyIndex::new(
+            fingerprint,
+            edge.key().key_index(),
+        ))
+        .is_some();
     present.then(|| {
         QueryEdge::input(crate::key::DatabaseKeyIndex::new(
             fingerprint,
@@ -733,16 +732,12 @@ pub(crate) fn cutoff_edge(
 
 /// The persisted edges the function memo at `edge` reaches, or `None` if there is no memo
 /// (or it is being walked: see the module's note on groups).
-///
-/// # Safety
-///
-/// The caller must prevent database writes throughout the traversal, including query
-/// execution that can reuse slots or modify memos. Concurrent read-only access is allowed.
-pub(crate) unsafe fn leaves_of(
-    zalsa: &Zalsa,
+pub(crate) fn leaves_of(
+    reader: &MemoReader<'_>,
     edge: QueryEdge,
     flattener: &mut EdgeFlattener,
 ) -> Option<(LeafSet, Closure)> {
+    let zalsa = reader.storage();
     // What this query reaches does not depend on who asks: it is worked out once.
     if let Some((result, closure)) = flattener.done.get(&edge) {
         flattener.stats.reused += 1;
@@ -751,7 +746,7 @@ pub(crate) unsafe fn leaves_of(
 
     // A query whose value has a saved fingerprint is reached as that fingerprint, however it is
     // reached: read by a memo, or through a tracked struct it made.
-    if let Some(fingerprint) = cutoff_edge(zalsa, flattener.owner, edge) {
+    if let Some(fingerprint) = cutoff_edge(reader, flattener.owner, edge) {
         let mut found = RunBuilder::default();
         found.set(flattener.number(fingerprint));
         let result = flattener.intern(found);
@@ -767,13 +762,7 @@ pub(crate) unsafe fn leaves_of(
     }
 
     let ingredient = zalsa.lookup_ingredient(edge.key().ingredient_index());
-    // SAFETY: The caller prevents database writes throughout the traversal. The checked
-    // accessor would refuse the memos of interned keys that have not been used lately.
-    let memo = unsafe {
-        ingredient
-            .as_function()?
-            .memo_unchecked(zalsa, edge.key().key_index())
-    };
+    let memo = reader.get(edge.key());
     let Some(memo) = memo else {
         // A query read that has no memo now: the slot was reused, or the value dropped. What it
         // read cannot be seen, so a memo that reached it is not verified from what is seen.
@@ -820,9 +809,7 @@ pub(crate) unsafe fn leaves_of(
                 found.set(number);
                 direct += 1;
                 direct_leaves.push(dependency_edge);
-            } else if let Some((set, below)) =
-                unsafe { leaves_of(zalsa, dependency_edge, flattener) }
-            {
+            } else if let Some((set, below)) = leaves_of(reader, dependency_edge, flattener) {
                 found.or(&set);
                 closure.merge(below);
             }
@@ -830,15 +817,7 @@ pub(crate) unsafe fn leaves_of(
         }
 
         let mut added = std::mem::take(&mut flattener.scratch);
-        // SAFETY: The caller prevents database writes throughout recursive traversal.
-        unsafe {
-            dependency.collect_minimum_serialized_edges(
-                zalsa,
-                dependency_edge,
-                &mut added,
-                flattener,
-            );
-        }
+        dependency.collect_minimum_serialized_edges(reader, dependency_edge, &mut added, flattener);
         for leaf in added.drain(..) {
             let number = flattener.number(leaf);
             found.set(number);
@@ -926,14 +905,7 @@ pub(crate) unsafe fn leaves_of(
             flattener.stack[from..].to_vec()
         };
         for member in members.iter().filter(|member| **member != edge) {
-            let ingredient = zalsa.lookup_ingredient(member.key().ingredient_index());
-            // SAFETY: The caller prevents database writes throughout the traversal.
-            let own = ingredient
-                .as_function()
-                .and_then(|function| unsafe {
-                    function.memo_unchecked(zalsa, member.key().key_index())
-                })
-                .map(|memo| memo.header().closure());
+            let own = reader.get(member.key()).map(|memo| memo.header().closure());
             match own {
                 Some(own) => closure.merge(own),
                 None => closure.trusted = false,
@@ -1391,20 +1363,17 @@ pub(crate) fn is_low_crate_data(zalsa: &Zalsa, edge: QueryEdge) -> bool {
 
 /// The chain of queries from the memo whose edges are `edges` down to the first crate `data`
 /// input of the lowest durability it depends on, as text for an event.
-///
-/// # Safety
-///
-/// The caller must prevent database writes throughout the traversal.
-pub(crate) unsafe fn explain_low_crate_data(
-    zalsa: &Zalsa,
+pub(crate) fn explain_low_crate_data(
+    reader: &MemoReader<'_>,
     edges: crate::zalsa_local::QueryEdges<'_>,
 ) -> Option<String> {
     fn walk(
-        zalsa: &Zalsa,
+        reader: &MemoReader<'_>,
         edges: crate::zalsa_local::QueryEdges<'_>,
         seen: &mut std::collections::HashSet<QueryEdge>,
         path: &mut Vec<String>,
     ) -> bool {
+        let zalsa = reader.storage();
         for edge in edges {
             if edge.is_summary() || !seen.insert(edge) {
                 continue;
@@ -1415,15 +1384,11 @@ pub(crate) unsafe fn explain_low_crate_data(
                 path.push(format!("{}(#{})", ingredient.debug_name(), id.as_bits()));
                 return true;
             }
-            let Some(function) = ingredient.as_function() else {
-                continue;
-            };
-            // SAFETY: The caller prevents database writes.
-            let Some(memo) = (unsafe { function.memo_unchecked(zalsa, id) }) else {
+            let Some(memo) = reader.get(edge.key()) else {
                 continue;
             };
             path.push(format!("{}(#{})", ingredient.debug_name(), id.as_bits()));
-            if walk(zalsa, memo.header().origin().edges(), seen, path) {
+            if walk(reader, memo.header().origin().edges(), seen, path) {
                 return true;
             }
             path.pop();
@@ -1432,7 +1397,7 @@ pub(crate) unsafe fn explain_low_crate_data(
     }
     let mut path = Vec::new();
     walk(
-        zalsa,
+        reader,
         edges,
         &mut std::collections::HashSet::new(),
         &mut path,

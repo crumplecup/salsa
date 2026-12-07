@@ -533,6 +533,8 @@ mod persistence {
         /// If the database registers native accumulators, this uses ordinary
         /// verification without executing queries instead of flattening. This
         /// preserves diagnostic changes that are independent of return values.
+        /// Queries keyed by tracked structs are left to the ordinary query walk,
+        /// which reaches these keys after their creators have been validated.
         pub fn verify_persisted_memos_by_closure_part(&self, part: usize, parts: usize) {
             let zalsa = self.zalsa();
             for (index, ingredient) in zalsa
@@ -543,8 +545,7 @@ mod persistence {
                 if index % parts.max(1) != part {
                     continue;
                 }
-                // SAFETY: `self` is the database the ingredient was created with, and the caller
-                // runs no query while the parts run.
+                // SAFETY: The ingredient was looked up in this database's storage.
                 unsafe {
                     ingredient.verify_persisted_by_closure(
                         zalsa,
@@ -663,6 +664,17 @@ mod persistence {
         ///
         /// Cancels other workers and waits for their database handles to be dropped.
         /// Use `try_serialize` to retain inner codec errors and their sources.
+        ///
+        /// The snapshot retains exclusive access until serialization finishes:
+        ///
+        /// ```compile_fail,E0502
+        /// use salsa::Database;
+        /// fn overlap(db: &mut dyn Database) {
+        ///     let saved = <dyn Database>::as_serialize(db);
+        ///     let revision = db.zalsa().current_revision();
+        ///     serde_json::to_vec(&saved).unwrap();
+        /// }
+        /// ```
         pub fn as_serialize(&mut self) -> impl serde::Serialize + '_ {
             SerializeDatabase::new(self)
         }
@@ -698,13 +710,14 @@ mod persistence {
             encoded_size: &dyn Fn(&dyn erased_serde::Serialize) -> usize,
         ) -> Vec<(&'static str, usize)> {
             let zalsa = self.zalsa_mut();
-            let zalsa: &Zalsa = zalsa;
+            let inspection = zalsa.exclusive_memos().into_inspection();
+            let zalsa = inspection.storage();
             zalsa.begin_save();
             zalsa
                 .ingredients()
                 .filter(|ingredient| ingredient.should_serialize(zalsa))
                 .map(|ingredient| {
-                    let saved = SerializeIngredient(ingredient, zalsa, None);
+                    let saved = SerializeIngredient(ingredient, &inspection, None);
                     (ingredient.debug_name(), encoded_size(&saved))
                 })
                 .collect()
@@ -757,7 +770,8 @@ mod persistence {
             mut segment: impl FnMut(Segment, &dyn erased_serde::Serialize) -> Result<(), E>,
         ) -> Result<(), E> {
             let zalsa = self.zalsa_mut();
-            let zalsa: &Zalsa = zalsa;
+            let inspection = zalsa.exclusive_memos().into_inspection();
+            let zalsa = inspection.storage();
             zalsa.begin_save();
             // Every state can be reused by a later save: what dependencies are compared with is written as it is, so a memo that is
             // not verified is found out of date by the process after as by this one (see `stamps`). Said, for what did not verify.
@@ -806,7 +820,7 @@ mod persistence {
                         && (durabilities_held || ingredient.as_function().is_none()),
                     canonical,
                 };
-                segment(named, &SerializeIngredient(ingredient, zalsa, errors))?;
+                segment(named, &SerializeIngredient(ingredient, &inspection, errors))?;
             }
             Ok(())
         }
@@ -1174,22 +1188,29 @@ mod persistence {
         fn with_errors(db: &'db mut dyn Database, errors: Option<&'db SaveContext>) -> Self {
             let zalsa = db.zalsa_mut();
             zalsa.begin_save();
+            let inspection = zalsa.exclusive_memos().into_inspection();
+            let zalsa = inspection.storage();
             Self {
                 format: FormatVersion::Canonical,
                 runtime: zalsa.runtime(),
-                ingredients: SerializeIngredients(zalsa, true, errors),
+                ingredients: SerializeIngredients(inspection, true, errors),
             }
         }
     }
 
-    struct SerializeIngredients<'db>(&'db Zalsa, bool, Option<&'db SaveContext>);
+    struct SerializeIngredients<'db>(
+        crate::zalsa::MemoInspection<'db>,
+        bool,
+        Option<&'db SaveContext>,
+    );
 
     impl serde::Serialize for SerializeIngredients<'_> {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
         where
             S: serde::Serializer,
         {
-            let SerializeIngredients(zalsa, canonical, errors) = self;
+            let SerializeIngredients(inspection, canonical, errors) = self;
+            let zalsa = inspection.storage();
             // The runtime is written before this and keeps its revisions exact; the ingredients
             // are written with their stamps canonical when the state is.
             let _canonical = crate::stamps::Canonical::enter(*canonical);
@@ -1207,7 +1228,7 @@ mod persistence {
             for ingredient in ingredients {
                 map.serialize_entry(
                     &ingredient.ingredient_index().as_u32(),
-                    &SerializeIngredient(ingredient, zalsa, *errors),
+                    &SerializeIngredient(ingredient, inspection, *errors),
                 )?;
             }
 
@@ -1215,7 +1236,11 @@ mod persistence {
         }
     }
 
-    struct SerializeIngredient<'db>(&'db dyn Ingredient, &'db Zalsa, Option<&'db SaveContext>);
+    struct SerializeIngredient<'db>(
+        &'db dyn Ingredient,
+        &'db crate::zalsa::MemoInspection<'db>,
+        Option<&'db SaveContext>,
+    );
 
     impl serde::Serialize for SerializeIngredient<'_> {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -1232,14 +1257,10 @@ mod persistence {
                 result = Some(erased_serde::serialize(serialize, serializer))
             };
 
-            // SAFETY: The save APIs obtain exclusive storage access through `zalsa_mut`
-            // and retain that borrow throughout serialization.
-            unsafe {
-                if let Some(errors) = self.2 {
-                    self.0.serialize_with_errors(self.1, errors, &mut callback);
-                } else {
-                    self.0.serialize(self.1, &mut callback);
-                }
+            if let Some(errors) = self.2 {
+                self.0.serialize_with_errors(self.1, errors, &mut callback);
+            } else {
+                self.0.serialize(self.1, &mut callback);
             }
 
             result.expect("`Ingredient::serialize` must invoke the serialization callback")

@@ -175,9 +175,9 @@ impl<A: Accumulator> Ingredient for IngredientImpl<A> {
         panic!("nothing should ever depend on an accumulator directly")
     }
 
-    unsafe fn collect_minimum_serialized_edges(
+    fn collect_minimum_serialized_edges(
         &self,
-        _zalsa: &Zalsa,
+        _reader: &crate::zalsa::MemoReader<'_>,
         _edge: QueryEdge,
         _serialized_edges: &mut FxIndexSet<QueryEdge>,
         _flattener: &mut crate::flatten::EdgeFlattener,

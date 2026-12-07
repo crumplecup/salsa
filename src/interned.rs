@@ -1122,6 +1122,13 @@ impl<C> Ingredient for IngredientImpl<C>
 where
     C: Configuration,
 {
+    #[cfg(feature = "persistence")]
+    fn shared_memo_ids(&self, zalsa: &Zalsa) -> Vec<Id> {
+        self.entries(zalsa)
+            .map(|entry| entry.key.key_index())
+            .collect()
+    }
+
     fn inspect_ids(&self, inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
         inspection
             .storage()
@@ -1208,9 +1215,9 @@ where
         self.validate_interned_key(zalsa, input)
     }
 
-    unsafe fn collect_minimum_serialized_edges(
+    fn collect_minimum_serialized_edges(
         &self,
-        _zalsa: &Zalsa,
+        _reader: &crate::zalsa::MemoReader<'_>,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
         _flattener: &mut crate::flatten::EdgeFlattener,
@@ -1292,13 +1299,14 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    unsafe fn serialize<'db>(
+    fn serialize<'db>(
         &'db self,
-        zalsa: &'db Zalsa,
+        inspection: &'db crate::zalsa::MemoInspection<'db>,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
+        inspection.assert_ingredient(self);
         f(&persistence::SerializeIngredient {
-            zalsa,
+            inspection,
             ingredient: self,
         })
     }
@@ -1749,11 +1757,11 @@ mod persistence {
     use crate::zalsa::Zalsa;
     use crate::{Durability, Id, Revision};
 
-    pub struct SerializeIngredient<'db, C>
+    pub(super) struct SerializeIngredient<'db, C>
     where
         C: Configuration,
     {
-        pub zalsa: &'db Zalsa,
+        pub inspection: &'db crate::zalsa::MemoInspection<'db>,
         pub ingredient: &'db IngredientImpl<C>,
     }
 
@@ -1765,11 +1773,15 @@ mod persistence {
         where
             S: serde::Serializer,
         {
-            let Self { zalsa, ingredient } = *self;
+            let Self {
+                inspection,
+                ingredient,
+            } = *self;
+            let zalsa = inspection.storage();
 
             // Every slot is written, in the order they were allocated, so that restoring gives each the id it had. The key is text, as a memo's is, so that the tool
             // that cuts the entries into chunks can say which are which.
-            // SAFETY: The safety invariant of `Ingredient::serialize` ensures we have exclusive access to the database.
+            // SAFETY: The inspection retains exclusive storage access while these IDs are read.
             let slots: Vec<(String, &Value<C>)> = zalsa
                 .table()
                 .slots_of::<Value<C>>()

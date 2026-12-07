@@ -90,9 +90,9 @@ where
         VerifyResult::changed_if(dormant || field_changed_at > revision)
     }
 
-    unsafe fn collect_minimum_serialized_edges(
+    fn collect_minimum_serialized_edges(
         &self,
-        _zalsa: &Zalsa,
+        _reader: &crate::zalsa::MemoReader<'_>,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
         _flattener: &mut crate::flatten::EdgeFlattener,

@@ -375,6 +375,13 @@ where
 }
 
 impl<C: Configuration> Ingredient for IngredientImpl<C> {
+    #[cfg(feature = "persistence")]
+    fn shared_memo_ids(&self, zalsa: &Zalsa) -> Vec<Id> {
+        self.entries(zalsa)
+            .map(|entry| entry.key.key_index())
+            .collect()
+    }
+
     fn inspect_ids(&self, inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
         self.entries(inspection.storage())
             .map(|entry| entry.key.key_index())
@@ -406,9 +413,9 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
         panic!("nothing should ever depend on an input struct directly")
     }
 
-    unsafe fn collect_minimum_serialized_edges(
+    fn collect_minimum_serialized_edges(
         &self,
-        _zalsa: &Zalsa,
+        _reader: &crate::zalsa::MemoReader<'_>,
         _edge: QueryEdge,
         _serialized_edges: &mut FxIndexSet<QueryEdge>,
         _flattener: &mut crate::flatten::EdgeFlattener,
@@ -480,13 +487,14 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
     }
 
     #[cfg(feature = "persistence")]
-    unsafe fn serialize<'db>(
+    fn serialize<'db>(
         &'db self,
-        zalsa: &'db Zalsa,
+        inspection: &'db crate::zalsa::MemoInspection<'db>,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
+        inspection.assert_ingredient(self);
         f(&persistence::SerializeIngredient {
-            zalsa,
+            inspection,
             _ingredient: self,
         })
     }
@@ -619,11 +627,11 @@ mod persistence {
     use crate::table::memo::MemoTable;
     use crate::zalsa::Zalsa;
 
-    pub struct SerializeIngredient<'db, C>
+    pub(super) struct SerializeIngredient<'db, C>
     where
         C: Configuration,
     {
-        pub zalsa: &'db Zalsa,
+        pub inspection: &'db crate::zalsa::MemoInspection<'db>,
         pub _ingredient: &'db IngredientImpl<C>,
     }
 
@@ -635,7 +643,7 @@ mod persistence {
         where
             S: serde::Serializer,
         {
-            let Self { zalsa, .. } = self;
+            let zalsa = self.inspection.storage();
 
             let count = zalsa.table().slots_of::<Value<C>>().count();
             let mut map = serializer.serialize_map(Some(count))?;
