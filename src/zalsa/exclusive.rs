@@ -1048,4 +1048,40 @@ mod field_inspection_tests {
         }));
         assert!(rejected.is_err());
     }
+
+    #[test]
+    fn ingredient_provenance_survives_temporary_restoration_removal() {
+        let mut db = crate::DatabaseImpl::default();
+        let setting = Setting::new(&db, 10);
+        make(&db, setting);
+        let index = db.zalsa().ingredient_index(setting.as_id());
+        let other = crate::DatabaseImpl::default();
+        let other_setting = Setting::new(&other, 20);
+        make(&other, other_setting);
+        let foreign = Output::ingredient(&other);
+
+        let storage = db.zalsa_mut_for_inspection();
+        let removed = storage.take_ingredient(index);
+        assert!(
+            storage
+                .ingredients_vec
+                .iter()
+                .any(|ingredient| { ingredient.ingredient_index().as_u32() > index.as_u32() })
+        );
+        for ingredient in &storage.ingredients_vec {
+            storage.assert_ingredient(&**ingredient);
+        }
+        for rejected in [&*removed, foreign as &dyn crate::ingredient::Ingredient] {
+            assert!(
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    storage.assert_ingredient(rejected);
+                }))
+                .is_err()
+            );
+        }
+        storage.replace_ingredient(index, removed);
+        for ingredient in &storage.ingredients_vec {
+            storage.assert_ingredient(&**ingredient);
+        }
+    }
 }

@@ -439,11 +439,14 @@ impl Zalsa {
     }
 
     pub(crate) fn assert_ingredient(&self, ingredient: &dyn Ingredient) {
+        let index = ingredient.ingredient_index().as_u32() as usize;
+        let is_same = |owned: &Box<dyn Ingredient>| std::ptr::addr_eq(&**owned, ingredient);
         assert!(
-            std::ptr::addr_eq(
-                self.lookup_ingredient(ingredient.ingredient_index()),
-                ingredient
-            ),
+            self.ingredients_vec.get(index).is_some_and(is_same)
+                // Restoration temporarily removes the ingredient being decoded.
+                // Remaining ingredients still belong to this storage, but those
+                // after the removed entry are shifted left until it is returned.
+                || self.ingredients_vec.iter().any(is_same),
             "ingredient belongs to a different database"
         );
     }

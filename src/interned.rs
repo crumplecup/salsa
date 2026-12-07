@@ -27,6 +27,9 @@ use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{DatabaseKeyIndex, Event, EventKind, Id, Revision};
 
+mod slot;
+use slot::ValidatedSlot;
+
 #[cfg(not(test))]
 const DEFAULT_REVISIONS: usize = 3;
 
@@ -377,39 +380,7 @@ where
     }
     /// Validate an interned identity and retain it for this revision under its shard lock.
     fn validate_interned_key(&self, zalsa: &Zalsa, input: Id) -> VerifyResult {
-        // Record the current revision as active.
-        let current_revision = zalsa.current_revision();
-        if C::REVISIONS != IMMORTAL {
-            self.revision_queue.record(current_revision);
-        }
-
-        let value = zalsa.table().get::<Value<C>>(input);
-
-        // SAFETY: `value.shard` is guaranteed to be in-bounds for `self.shards`.
-        let _shard = unsafe { self.shards.get_unchecked(value.shard as usize) }.lock();
-
-        // SAFETY: We hold the lock for the shard containing the value.
-        let id = unsafe { *value.lru.id.get() };
-
-        // The slot was reused.
-        if id.generation() > input.generation() {
-            return VerifyResult::changed();
-        }
-
-        // Validate the value for the current revision to avoid reuse.
-        value.lru.last_interned_at.store(current_revision);
-
-        zalsa.event(&|| {
-            let index = self.database_key_index(input);
-
-            Event::new(EventKind::DidValidateInternedValue {
-                key: index,
-                revision: current_revision,
-            })
-        });
-
-        // Any change to an interned value results in a new ID generation.
-        VerifyResult::unchanged()
+        VerifyResult::changed_if(ValidatedSlot::new(self, zalsa, input).is_none())
     }
 
     /// Returns the shard for a given hash.
@@ -1130,6 +1101,7 @@ where
     }
 
     fn inspect_ids(&self, inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
+        inspection.assert_ingredient(self);
         inspection
             .storage()
             .table()
@@ -1143,6 +1115,15 @@ where
     }
 
     fn inspect_slot_matches(&self, inspection: &crate::zalsa::MemoInspection<'_>, id: Id) -> bool {
+        inspection.assert_ingredient(self);
+        if inspection
+            .storage()
+            .table()
+            .initialized_ingredient_index(id)
+            != Some(self.ingredient_index)
+        {
+            return false;
+        }
         let value = inspection.storage().table().get::<Value<C>>(id);
         // SAFETY: The capability excludes slot reuse until this comparison completes.
         unsafe { *value.lru.id.get() == id }
@@ -1155,10 +1136,13 @@ where
 
     /// Validate the immutable identity independently of any value codec.
     #[cfg(feature = "persistence")]
-    fn key_is_there(&self, zalsa: &Zalsa, db: crate::database::RawDatabase<'_>, input: Id) -> bool {
-        // SAFETY: The caller supplies a key of this ingredient in this database.
-        unsafe { Ingredient::maybe_changed_after(self, zalsa, db, input, zalsa.current_revision()) }
-            .is_unchanged()
+    fn key_is_there(
+        &self,
+        zalsa: &Zalsa,
+        _db: crate::database::RawDatabase<'_>,
+        input: Id,
+    ) -> bool {
+        self.validate_interned_key(zalsa, input).is_unchanged()
     }
 
     /// An interned value that is never reused is what it was for as long as the state is; the slot of one that may be reused is told by what it holds, which is what
@@ -1167,30 +1151,17 @@ where
     fn fingerprint(
         &self,
         zalsa: &Zalsa,
-        db: crate::database::RawDatabase<'_>,
+        _db: crate::database::RawDatabase<'_>,
         input: Id,
     ) -> Option<u64> {
         if !C::PERSIST {
             return None;
         }
+        let slot = ValidatedSlot::new(self, zalsa, input)?;
         if C::REVISIONS == IMMORTAL {
             return Some(0);
         }
-        // Validated for this revision, as verification validates it: a slot that was reused since is not what was read.
-        // SAFETY: `db` is the database of this ingredient.
-        if !unsafe {
-            Ingredient::maybe_changed_after(self, zalsa, db, input, zalsa.current_revision())
-        }
-        .is_unchanged()
-        {
-            return None;
-        }
-        let value = zalsa.table().get::<Value<C>>(input);
-        // SAFETY: The fields of a slot are written when it is made or reused, which needs the revision's exclusive access.
-        let fields = unsafe { &*value.fields.get() };
-        crate::variants::of_serialized(|serializer| {
-            C::serialize(Self::from_internal_data(fields), serializer)
-        })
+        crate::variants::of_serialized(|serializer| C::serialize(slot.fields(), serializer))
     }
 
     fn location(&self) -> &'static crate::ingredient::Location {
