@@ -7,6 +7,35 @@ use salsa::{Database, Durability, Setter};
 
 use expect_test::expect;
 
+/// These queries have no accumulated values. Keep their common wire-state
+/// fixtures usable with either feature set, while checking the explicit summary
+/// emitted when accumulator support is enabled.
+fn assert_serialized(expected: expect_test::Expect, serialized: &str) {
+    let mut state: serde_json::Value = serde_json::from_str(expected.data()).unwrap();
+    for ingredient in state["ingredients"].as_object_mut().unwrap().values_mut() {
+        for memo in ingredient.as_object_mut().unwrap().values_mut() {
+            let Some(revisions) = memo
+                .get_mut("revisions")
+                .and_then(serde_json::Value::as_object_mut)
+            else {
+                continue;
+            };
+            if cfg!(feature = "accumulator") {
+                revisions
+                    .entry("accumulated_inputs")
+                    .or_insert(serde_json::Value::Bool(false));
+            } else if revisions.get("accumulated_inputs") == Some(&serde_json::Value::Bool(false)) {
+                // A fixture blessed with accumulators also works without them.
+                revisions.remove("accumulated_inputs");
+            }
+        }
+    }
+    if state != serde_json::from_str::<serde_json::Value>(serialized).unwrap() {
+        // Preserve expect-test's diff and blessing support for actual changes.
+        expected.assert_eq(serialized);
+    }
+}
+
 #[salsa::input(persist)]
 struct MyInput {
     #[returns(copy)]
@@ -92,7 +121,7 @@ fn everything() {
           }
         }"#]];
 
-    expected.assert_eq(&serialized);
+    assert_serialized(expected, &serialized);
 
     let input1 = MyInput::new(&db, 1);
     let input2 = MyInput::new(&db, 2);
@@ -320,7 +349,7 @@ fn everything() {
           }
         }"#]];
 
-    expected.assert_eq(&serialized);
+    assert_serialized(expected, &serialized);
 
     let mut db = common::EventLoggerDatabase::default();
     <dyn salsa::Database>::deserialize(
@@ -431,7 +460,7 @@ fn partial_query() {
             }
           }
         }"#]];
-    expected.assert_eq(&serialized);
+    assert_serialized(expected, &serialized);
 
     let mut db = common::EventLoggerDatabase::default();
     <dyn salsa::Database>::deserialize(
@@ -584,7 +613,7 @@ fn partial_query_interned() {
             }
           }
         }"#]];
-    expected.assert_eq(&serialized);
+    assert_serialized(expected, &serialized);
 
     let mut db = common::EventLoggerDatabase::default();
     <dyn salsa::Database>::deserialize(
@@ -688,5 +717,5 @@ fn serialize_nothing() {
           "ingredients": {}
         }"#]];
 
-    expected.assert_eq(&serialized);
+    assert_serialized(expected, &serialized);
 }
