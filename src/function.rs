@@ -1043,7 +1043,10 @@ where
     C: Configuration,
 {
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, zalsa: &Zalsa, db: RawDatabase<'_>, input: Id) -> Option<u64> {
+    fn fingerprint(&self, db: &dyn Database, input: Id) -> Option<u64> {
+        let zalsa = db.zalsa();
+        zalsa.assert_ingredient(self);
+        zalsa.memo_key_input(self.database_key_index(input))?;
         if !C::PERSIST {
             return None;
         }
@@ -1052,15 +1055,14 @@ where
         // Validate here so both capture and later variant matching are safe.
         if !zalsa
             .lookup_ingredient(zalsa.ingredient_index(input))
-            .key_is_there(zalsa, db, input)
+            .key_is_there(zalsa, input)
         {
             return None;
         }
         // What is compared with may never have been asked for in this process, which is what sets a query up: set up here, if its view is registered, and told nothing of
         // if not.
         Ingredient::init_view_caster(self, zalsa);
-        // SAFETY: `db` is the database of this ingredient.
-        let view = unsafe { self.view_caster.get()?.downcast_unchecked(db) };
+        let view = self.view_caster.get()?.try_downcast(db)?;
         // An empty slot (a flip's result that the swap took out) is filled from what was kept for it, if that matches: what a result read is the same whether or not
         // something else has asked for it first.
         self.give_back_into_empty_slot(view, zalsa, input);
@@ -1148,7 +1150,6 @@ where
     fn keep_variants(&self, database: &dyn Database) -> (u64, u64) {
         let zalsa = database.zalsa();
         zalsa.assert_ingredient(self);
-        let db = RawDatabase::from(database);
         if !self.recording.load(std::sync::atomic::Ordering::Acquire) {
             return (0, 0);
         }
@@ -1196,7 +1197,7 @@ where
             // The key first: one that is an interned value an earlier flip of this layer asked for, and nothing has since, is validated for this revision before
             // anything reads it, and one whose slot another value has is no key of anything.
             let key_ingredient = zalsa.lookup_ingredient(zalsa.ingredient_index(id));
-            if !key_ingredient.key_is_there(zalsa, db, id) {
+            if !key_ingredient.key_is_there(zalsa, id) {
                 continue;
             }
             // Verified, running nothing: a memo is kept as the answer to the values in force, and one computed before they were written, and not asked for since,
@@ -1410,7 +1411,7 @@ where
                     // Interned fields cannot change without a new generation.
                     // Keep the native identity guard instead of requiring a
                     // codec for an immutable argument's value.
-                    if !ingredient.key_is_there(zalsa, db, key.key_index()) {
+                    if !ingredient.key_is_there(zalsa, key.key_index()) {
                         read = None;
                         break;
                     }
@@ -1431,7 +1432,7 @@ where
                     pending.extend(below);
                 } else if let (Some(read), Some(held)) = (
                     read.as_mut(),
-                    ingredient.fingerprint(zalsa, db, key.key_index()),
+                    ingredient.fingerprint(database, key.key_index()),
                 ) {
                     read.push((key, held));
                 } else {
@@ -1467,7 +1468,7 @@ where
                     if ingredient.is_tracked_struct() {
                         read.push((
                             crate::key::DatabaseKeyIndex::new(index, held),
-                            ingredient.fingerprint(zalsa, db, held)?,
+                            ingredient.fingerprint(database, held)?,
                         ));
                     }
                 }
@@ -1943,7 +1944,7 @@ where
         };
         if !zalsa
             .lookup_ingredient(input_ingredient)
-            .prepare_memo_key(zalsa, db.into(), input)
+            .prepare_memo_key(zalsa, input)
         {
             return;
         }

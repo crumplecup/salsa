@@ -142,12 +142,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// A number standing for what a dependency on `input` holds now, brought up to date first: the same for the same value in any process of one saved state, in which
     /// interned ids are never reused. `None` for what cannot be told so, and a result that depends on it is not given back by it (see [`crate::variants`]).
     #[doc(hidden)]
-    fn fingerprint(
-        &self,
-        _zalsa: &Zalsa,
-        _db: crate::database::RawDatabase<'_>,
-        _input: Id,
-    ) -> Option<u64> {
+    fn fingerprint(&self, _db: &dyn Database, _input: Id) -> Option<u64> {
         None
     }
 
@@ -215,12 +210,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// be gone: an input is there.
     #[doc(hidden)]
     #[cfg(feature = "persistence")]
-    fn key_is_there(
-        &self,
-        _zalsa: &Zalsa,
-        _db: crate::database::RawDatabase<'_>,
-        _input: Id,
-    ) -> bool {
+    fn key_is_there(&self, _zalsa: &Zalsa, _input: Id) -> bool {
         true
     }
 
@@ -229,8 +219,8 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// must not be read-locked before its creator has updated its fields.
     #[doc(hidden)]
     #[cfg(feature = "persistence")]
-    fn prepare_memo_key(&self, zalsa: &Zalsa, db: RawDatabase<'_>, input: Id) -> bool {
-        self.key_is_there(zalsa, db, input)
+    fn prepare_memo_key(&self, zalsa: &Zalsa, input: Id) -> bool {
+        self.key_is_there(zalsa, input)
     }
 
     /// Mark the struct of `id` as not made by the current run of its maker (see the tracked struct's `dormant`).

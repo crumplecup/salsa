@@ -1185,29 +1185,22 @@ where
 
     /// Whether the slot of `input` holds the struct the id is of: its generation, if it does and the struct is there.
     #[cfg(feature = "persistence")]
-    fn fingerprint(
-        &self,
-        zalsa: &Zalsa,
-        _db: crate::database::RawDatabase<'_>,
-        input: Id,
-    ) -> Option<u64> {
+    fn fingerprint(&self, db: &dyn crate::Database, input: Id) -> Option<u64> {
+        let zalsa = db.zalsa();
+        zalsa.assert_ingredient(self);
         SlotMetadata::<C>::new(zalsa.table(), input)
             .is_present(input)
             .then_some(u64::from(input.generation()))
     }
 
     #[cfg(feature = "persistence")]
-    fn key_is_there(&self, zalsa: &Zalsa, db: crate::database::RawDatabase<'_>, input: Id) -> bool {
-        Ingredient::fingerprint(self, zalsa, db, input).is_some()
+    fn key_is_there(&self, zalsa: &Zalsa, input: Id) -> bool {
+        zalsa.assert_ingredient(self);
+        SlotMetadata::<C>::new(zalsa.table(), input).is_present(input)
     }
 
     #[cfg(feature = "persistence")]
-    fn prepare_memo_key(
-        &self,
-        _zalsa: &Zalsa,
-        _db: crate::database::RawDatabase<'_>,
-        _input: Id,
-    ) -> bool {
+    fn prepare_memo_key(&self, _zalsa: &Zalsa, _input: Id) -> bool {
         // An old tracked key cannot be locked before its creator updates its fields.
         // Ordinary query execution reaches this key after validating its creator.
         false

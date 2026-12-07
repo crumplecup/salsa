@@ -125,7 +125,10 @@ where
         let mut matched_snapshot = None;
         let value_matches = |&(key, held): &(DatabaseKeyIndex, u64)| {
             let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-            let current = ingredient.fingerprint(zalsa, raw, key.key_index());
+            let current = ingredient.fingerprint(
+                crate::database::AsDynDatabase::as_dyn_database(db),
+                key.key_index(),
+            );
             if current != Some(held) {
                 ::tracing::debug!(
                     target: "salsa::variants",
@@ -190,7 +193,7 @@ where
                 // their generations before any query can access their slots.
                 if !read.native_keys.iter().all(|key| {
                     zalsa.lookup_ingredient(key.ingredient_index()).key_is_there(
-                        zalsa, raw, key.key_index(),
+                        zalsa, key.key_index(),
                     )
                 }) {
                     return false;

@@ -13,9 +13,7 @@ use crate::{Database, database::RawDatabase};
 /// borrow, so callers cannot pair a downcaster with a different database type.
 pub fn try_view<View: ?Sized + Any>(db: &dyn Database) -> Option<&View> {
     let caster = db.zalsa().views().try_downcaster_for::<View>()?;
-    // SAFETY: ZalsaDatabase guarantees that the storage belongs to this concrete
-    // database type. Registration guarantees the caster preserves the borrow.
-    Some(unsafe { caster.downcast_unchecked(db.into()) })
+    caster.try_downcast(db)
 }
 
 /// A `Views` struct is associated with some specific database type
@@ -45,6 +43,9 @@ impl Clone for Views {
 
 #[derive(Copy, Clone)]
 struct ViewCaster {
+    /// The concrete database type accepted by the erased function.
+    source_type_id: TypeId,
+
     /// The id of the target type `dyn DbView` that we can cast to.
     target_type_id: TypeId,
 
@@ -56,8 +57,12 @@ struct ViewCaster {
 }
 
 impl ViewCaster {
-    fn new<DbView: ?Sized + Any>(func: DatabaseDownCasterSig<DbView>) -> ViewCaster {
+    fn new<DbView: ?Sized + Any>(
+        source_type_id: TypeId,
+        func: DatabaseDownCasterSig<DbView>,
+    ) -> ViewCaster {
         ViewCaster {
+            source_type_id,
             target_type_id: TypeId::of::<DbView>(),
             type_name: std::any::type_name::<DbView>(),
             // SAFETY: We are type erasing for storage, taking care of unerasing before we call
@@ -83,6 +88,27 @@ impl<DbView: ?Sized> Clone for DatabaseDownCaster<DbView> {
 }
 
 impl<DbView: ?Sized + Any> DatabaseDownCaster<DbView> {
+    /// Borrow this view if `db` has the concrete type registered for this caster.
+    /// The returned view cannot outlive the supplied database borrow.
+    ///
+    /// ```compile_fail
+    /// use salsa::{Database, plumbing::DatabaseDownCaster};
+    /// fn escape(caster: &DatabaseDownCaster<dyn Database>, db: &dyn Database)
+    ///     -> &'static dyn Database
+    /// {
+    ///     caster.try_downcast(db).unwrap()
+    /// }
+    /// ```
+    #[inline]
+    pub fn try_downcast<'db>(&self, db: &'db dyn Database) -> Option<&'db DbView> {
+        if db.type_id() != self.0.source_type_id {
+            return None;
+        }
+        // SAFETY: The concrete source type was checked before erasing the borrow.
+        // Registration guarantees that the view preserves its lifetime and provenance.
+        Some(unsafe { self.downcast_unchecked(db.into()) })
+    }
+
     /// Downcast `db` to `DbView`.
     ///
     /// # Safety
@@ -110,7 +136,9 @@ impl Views {
     pub(crate) fn new<Db: Database>() -> Self {
         let source_type_id = TypeId::of::<Db>();
         let view_casters = boxcar::Vec::new();
-        view_casters.push(ViewCaster::new::<dyn Database>(|db| db.ptr.cast::<Db>()));
+        view_casters.push(ViewCaster::new::<dyn Database>(source_type_id, |db| {
+            db.ptr.cast::<Db>()
+        }));
         Self {
             source_type_id,
             view_casters,
@@ -156,7 +184,7 @@ impl Views {
                 func,
             )
         };
-        let caster = ViewCaster::new::<DbView>(caster);
+        let caster = ViewCaster::new::<DbView>(self.source_type_id, caster);
         let idx = self.view_casters.push(caster);
         // SAFETY: The type-erased function pointer is guaranteed to be valid for `DbView`
         unsafe { &*(&raw const self.view_casters[idx]).cast::<DatabaseDownCaster<DbView>>() }

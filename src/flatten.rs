@@ -1321,7 +1321,7 @@ pub(crate) fn set_changed_after(
             if is_query
                 && !zalsa
                     .lookup_ingredient(zalsa.ingredient_index(edge.key().key_index()))
-                    .key_is_there(zalsa, db, edge.key().key_index())
+                    .key_is_there(zalsa, edge.key().key_index())
             {
                 changed = Some(edge);
                 break 'passes;

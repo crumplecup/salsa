@@ -452,21 +452,11 @@ mod persistence {
             kind: u32,
             describe: fn(&View, crate::Id, crate::Id) -> Option<u64>,
         ) {
-            let describer: std::sync::Arc<crate::keyed::Describer> = std::sync::Arc::new(
-                move |zalsa: &crate::zalsa::Zalsa,
-                      db: crate::database::RawDatabase<'_>,
-                      scope,
-                      key| {
-                    // SAFETY: `db` is the database the describer was registered with, which has the view.
-                    let view = unsafe {
-                        zalsa
-                            .views()
-                            .downcaster_for::<View>()
-                            .downcast_unchecked(db)
-                    };
+            let describer: std::sync::Arc<crate::keyed::Describer> =
+                std::sync::Arc::new(move |db: &dyn Database, scope, key| {
+                    let view = crate::views::try_view::<View>(db)?;
                     describe(view, scope, key)
-                },
-            );
+                });
             crate::keyed::KeyedIngredient::describe(self.zalsa(), kind, describer);
         }
 

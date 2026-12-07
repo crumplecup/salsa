@@ -1239,7 +1239,7 @@ fn a_query_fingerprint_validates_an_idle_interned_key_first() {
     // Ask for its fingerprint without interning the key in this revision.
     let zalsa = db.zalsa();
     let query = zalsa.lookup_ingredient(zalsa.lookup_jar_by_type::<of_the_asked>());
-    assert!(query.fingerprint(zalsa, (&db).into(), id).is_some());
+    assert!(query.fingerprint(&db, id).is_some());
 }
 
 /// Interns its key only under the first context's setting.

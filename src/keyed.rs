@@ -143,8 +143,7 @@ pub(crate) fn said_if_describing(query: &'static str) {
 }
 
 /// A number for what a key, read under a scope, holds now: for a key that nothing holds too.
-pub(crate) type Describer =
-    dyn Fn(&Zalsa, crate::database::RawDatabase<'_>, Id, Id) -> Option<u64> + Send + Sync;
+pub(crate) type Describer = dyn Fn(&dyn Database, Id, Id) -> Option<u64> + Send + Sync;
 
 /// One entry of what is saved.
 #[cfg(feature = "persistence")]
@@ -178,7 +177,7 @@ impl KeyedIngredient {
     }
 
     /// A number for what `key` holds now, as the owner of its kind says it: `None` when no owner does.
-    fn holds(&self, zalsa: &Zalsa, db: crate::database::RawDatabase<'_>, key: Id) -> Option<u64> {
+    fn holds(&self, db: &dyn Database, key: Id) -> Option<u64> {
         let (scope, kind) = {
             let table = self.table();
             (*table.scope_of.get(&key)?, *table.kind_of.get(&key)?)
@@ -190,7 +189,7 @@ impl KeyedIngredient {
             .get(&kind)
             .cloned()?;
         let _describing = Describing::enter();
-        describer(zalsa, db, scope, key)
+        describer(db, scope, key)
     }
 
     fn of(zalsa: &Zalsa) -> &Self {
@@ -315,13 +314,9 @@ pub fn changed_at(db: &dyn Database, key: Id) -> Revision {
 
 impl Ingredient for KeyedIngredient {
     #[cfg(feature = "persistence")]
-    fn fingerprint(
-        &self,
-        zalsa: &Zalsa,
-        db: crate::database::RawDatabase<'_>,
-        input: Id,
-    ) -> Option<u64> {
-        self.holds(zalsa, db, input)
+    fn fingerprint(&self, db: &dyn Database, input: Id) -> Option<u64> {
+        db.zalsa().assert_ingredient(self);
+        self.holds(db, input)
     }
 
     fn location(&self) -> &'static Location {

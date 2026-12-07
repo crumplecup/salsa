@@ -100,11 +100,10 @@ impl<'db> MemoReader<'db> {
                     .lookup_ingredient(key.ingredient_index())
                     .as_function()?;
                 let input = zalsa.memo_key_input(key)?;
-                if !zalsa.lookup_ingredient(input).prepare_memo_key(
-                    zalsa,
-                    db.into(),
-                    key.key_index(),
-                ) {
+                if !zalsa
+                    .lookup_ingredient(input)
+                    .prepare_memo_key(zalsa, key.key_index())
+                {
                     return None;
                 }
                 // Ordinary access retains replaced allocations and locks the slot for this

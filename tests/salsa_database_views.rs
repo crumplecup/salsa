@@ -100,6 +100,61 @@ fn registered_views_follow_each_concrete_database_and_clone() {
 }
 
 #[test]
+fn copied_downcasters_check_the_concrete_database_before_casting() {
+    let small = small();
+    let wide = wide();
+    View::zalsa_register_downcaster(&small);
+    View::zalsa_register_downcaster(&wide);
+    let caster = *salsa::plumbing::views(&small).downcaster_for::<dyn View>();
+    assert_eq!(caster.try_downcast(&small).unwrap().marker(), 7);
+    assert!(caster.try_downcast(&wide).is_none());
+
+    // A caster describes a concrete type, rather than one storage instance.
+    // Its own borrow need not stay live while a resulting view is used.
+    let mut second = small.clone();
+    second.marker = 42;
+    let view = {
+        let local_caster = caster;
+        local_caster.try_downcast(&second).unwrap()
+    };
+    assert_eq!(view.marker(), 42);
+    assert_eq!(
+        salsa::plumbing::views(&wide)
+            .downcaster_for::<dyn View>()
+            .try_downcast(&wide)
+            .unwrap()
+            .marker(),
+        9001
+    );
+}
+
+#[test]
+fn fingerprints_reject_foreign_storage_and_unallocated_query_keys() {
+    let db = small();
+    let root = Root::new(&db, 0);
+    let source = Source::new(&db, root, 10);
+    assert_eq!(viewed(&db, source), 17);
+    let query = db
+        .zalsa()
+        .lookup_ingredient(db.zalsa().lookup_jar_by_type::<viewed>());
+    assert!(query.fingerprint(&db, source.as_id()).is_some());
+    for key in [Id::from_bits(u64::MAX), root.as_id()] {
+        assert!(query.fingerprint(&db, key).is_none());
+    }
+
+    let other = wide();
+    let other_root = Root::new(&other, 0);
+    let other_source = Source::new(&other, other_root, 20);
+    assert_eq!(viewed(&other, other_source), 9021);
+    let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        query.fingerprint(&other, other_source.as_id())
+    }));
+    assert!(rejected.is_err());
+    assert_eq!(viewed(&db, source), 17);
+    assert_eq!(viewed(&other, other_source), 9021);
+}
+
+#[test]
 fn verification_and_ownership_use_their_database_view() {
     fn check(mut db: impl View) {
         salsa::register_query_ownership::<viewed, dyn View>(&mut db, classify);

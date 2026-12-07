@@ -48,12 +48,9 @@ where
     C: Configuration,
 {
     #[cfg(feature = "persistence")]
-    fn fingerprint(
-        &self,
-        zalsa: &Zalsa,
-        _db: crate::database::RawDatabase<'_>,
-        input: Id,
-    ) -> Option<u64> {
+    fn fingerprint(&self, db: &dyn crate::Database, input: Id) -> Option<u64> {
+        let zalsa = db.zalsa();
+        zalsa.assert_ingredient(self);
         <super::IngredientImpl<C>>::fingerprint_of(zalsa, input)
     }
 

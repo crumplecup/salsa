@@ -106,7 +106,7 @@ impl AccumulatorGraph {
             }
             .is_unchanged()
         } else {
-            ingredient.key_is_there(zalsa, db.into(), key.key_index())
+            ingredient.key_is_there(zalsa, key.key_index())
         }
     }
 

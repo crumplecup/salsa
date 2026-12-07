@@ -203,10 +203,7 @@ impl ContributionSnapshot {
             if ingredient.answers_without_a_revision() && !ingredient.is_persistable() {
                 native_keys.insert(key);
             } else {
-                reads.push((
-                    key,
-                    ingredient.fingerprint(zalsa, db.into(), key.key_index())?,
-                ));
+                reads.push((key, ingredient.fingerprint(db, key.key_index())?));
             }
         }
         persistable &= native_keys.is_empty();
@@ -249,11 +246,10 @@ impl ContributionSnapshot {
             .iter()
             .all(|&key| AccumulatorGraph::validate_key(db, key))
             && self.reads.iter().all(|&(key, held)| {
-                zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(
-                    zalsa,
-                    db.into(),
-                    key.key_index(),
-                ) == Some(held)
+                zalsa
+                    .lookup_ingredient(key.ingredient_index())
+                    .fingerprint(db, key.key_index())
+                    == Some(held)
             })
     }
 

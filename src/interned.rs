@@ -1136,24 +1136,16 @@ where
 
     /// Validate the immutable identity independently of any value codec.
     #[cfg(feature = "persistence")]
-    fn key_is_there(
-        &self,
-        zalsa: &Zalsa,
-        _db: crate::database::RawDatabase<'_>,
-        input: Id,
-    ) -> bool {
+    fn key_is_there(&self, zalsa: &Zalsa, input: Id) -> bool {
         self.validate_interned_key(zalsa, input).is_unchanged()
     }
 
     /// An interned value that is never reused is what it was for as long as the state is; the slot of one that may be reused is told by what it holds, which is what
     /// it was read for (the arguments of a query among them).
     #[cfg(feature = "persistence")]
-    fn fingerprint(
-        &self,
-        zalsa: &Zalsa,
-        _db: crate::database::RawDatabase<'_>,
-        input: Id,
-    ) -> Option<u64> {
+    fn fingerprint(&self, db: &dyn crate::Database, input: Id) -> Option<u64> {
+        let zalsa = db.zalsa();
+        zalsa.assert_ingredient(self);
         if !C::PERSIST {
             return None;
         }
