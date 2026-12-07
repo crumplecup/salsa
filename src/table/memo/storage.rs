@@ -200,11 +200,7 @@ impl Entries<'_> {
 
 impl MemoTableWithTypesMut<'_> {
     /// Detach one memo while retaining the other entries and their storage.
-    ///
-    /// # Safety
-    ///
-    /// There must be no outstanding references to the memo.
-    pub(crate) unsafe fn take_memo(
+    pub(crate) fn take_memo(
         self,
         memo_ingredient_index: MemoIngredientIndex,
     ) -> Option<Box<dyn Memo>> {
@@ -220,27 +216,21 @@ impl MemoTableWithTypesMut<'_> {
             *storage_ptr = ptr::null_mut();
             let type_ = &self.types.types[index];
             let memo = NonNull::new(inline.memo_ptr()).unwrap();
-            // SAFETY: Insertion checked the type, we detached the box, and the caller
-            // guarantees no remaining borrows of this memo.
+            // SAFETY: Insertion checked the type and we detached the box. Construction
+            // of this view excludes remaining borrows of this memo.
             return Some(unsafe { Box::from_raw((type_.to_dyn_fn)(memo).as_ptr()) });
         }
         // SAFETY: This is the initialized array allocated by `promote`, and
         // exclusive table access permits taking one entry.
         let entries = unsafe { std::slice::from_raw_parts_mut(*storage_ptr, self.types.len()) };
         let entry = entries.get_mut(index)?;
-        // SAFETY: The type list belongs to this table, and no memo borrows remain.
+        // SAFETY: The type list belongs to this table, and construction of this view
+        // excludes memo borrows.
         unsafe { entry.take(&self.types.types[index]) }
     }
 
     /// Drain the table in memo index order. If `f` panics, drop the remaining memos.
-    ///
-    /// # Safety
-    ///
-    /// There must be no outstanding references to the memos.
-    pub(crate) unsafe fn take_memos(
-        &mut self,
-        mut f: impl FnMut(MemoIngredientIndex, Box<dyn Memo>),
-    ) {
+    pub(crate) fn take_memos(&mut self, mut f: impl FnMut(MemoIngredientIndex, Box<dyn Memo>)) {
         let storage_ptr = mem::replace(self.memos.entries.storage_ptr.get_mut(), ptr::null_mut());
         if storage_ptr.is_null() {
             return;
@@ -250,8 +240,8 @@ impl MemoTableWithTypesMut<'_> {
             let index = inline.index();
             let type_ = &self.types.types[index];
             let memo = NonNull::new(inline.memo_ptr()).unwrap();
-            // SAFETY: We detached the original box. Insertion checked its type
-            // and the caller guarantees that no reader still borrows it.
+            // SAFETY: We detached the original box. Insertion checked its type and
+            // construction of this view excludes readers that still borrow it.
             let memo = unsafe { Box::from_raw((type_.to_dyn_fn)(memo).as_ptr()) };
             f(MemoIngredientIndex::from_usize(index), memo);
             return;
@@ -266,7 +256,8 @@ impl MemoTableWithTypesMut<'_> {
             .zip(&self.types.types)
             .enumerate()
             .filter_map(|(index, (entry, type_))| {
-                // SAFETY: The registered type matches and no readers remain.
+                // SAFETY: The registered type matches, and construction of this view
+                // excludes remaining readers.
                 let memo = unsafe { entry.take(type_) }?;
                 Some((MemoIngredientIndex::from_usize(index), memo))
             });

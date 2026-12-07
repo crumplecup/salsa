@@ -26,7 +26,7 @@ use crate::table::memo::{MemoTable, MemoTableTypes};
 use crate::table::{Slot, Table};
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
-use crate::{Durability, Event, EventKind, Id, Revision};
+use crate::{Durability, Event, Id, Revision};
 
 mod slot;
 pub mod tracked_field;
@@ -929,35 +929,6 @@ where
                 );
             }
         }
-    }
-
-    /// Clears the given memo table.
-    ///
-    /// # Safety
-    ///
-    /// The caller must hold the write lock on the slot at `id`, which owns `memo_table`.
-    ///
-    /// `self.memo_table_types` must be the same immutable list used to populate
-    /// `memo_table`. Its entries determine how to drop each memo, and its length
-    /// determines the size of the allocation to free.
-    unsafe fn clear_memos(&self, zalsa: &Zalsa, memo_table: &mut MemoTable, id: Id) {
-        // SAFETY: The caller guarantees these are the types used for insertion.
-        let mut table = unsafe { self.memo_table_types.attach_memos_mut(memo_table) };
-
-        // SAFETY: We have `&mut MemoTable`, so no more references to these memos exist and we are good
-        // to drop them.
-        unsafe {
-            table.take_memos(|memo_ingredient_index, memo| {
-                let ingredient_index =
-                    zalsa.ingredient_index_for_memo(self.ingredient_index, memo_ingredient_index);
-
-                let executor = DatabaseKeyIndex::new(ingredient_index, id);
-
-                zalsa.event(&|| Event::new(EventKind::DidDiscard { key: executor }));
-
-                memo.remove_outputs(zalsa, executor);
-            })
-        };
     }
 
     /// Says, as an event, that the fields of a struct that is gone are about to be read, which is a panic: with the

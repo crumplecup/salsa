@@ -231,13 +231,26 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
         Some(self.id)
     }
 
+    /// Discard this incarnation's memos and the outputs they created.
     pub fn clear_memos(&mut self) {
-        // SAFETY: This guard holds the slot's write lock, and its ingredient
-        // supplies the same type list used to populate this slot's memo table.
-        unsafe {
-            self.ingredient
-                .clear_memos(self.zalsa, &mut (*self.data).memos, self.id);
-        }
+        let ingredient = self.ingredient;
+        let zalsa = self.zalsa;
+        let id = self.id;
+        // SAFETY: This guard holds the slot's write lock, which excludes every
+        // reference to its memos, and its ingredient supplies the same type list
+        // used to populate this slot's memo table. Project only the memo table.
+        let mut table = unsafe {
+            ingredient
+                .memo_table_types
+                .attach_memos_mut(&mut (*self.data).memos)
+        };
+        table.take_memos(|memo_ingredient_index, memo| {
+            let ingredient_index =
+                zalsa.ingredient_index_for_memo(ingredient.ingredient_index, memo_ingredient_index);
+            let executor = crate::DatabaseKeyIndex::new(ingredient_index, id);
+            zalsa.event(&|| crate::Event::new(crate::EventKind::DidDiscard { key: executor }));
+            memo.remove_outputs(zalsa, executor);
+        });
     }
 
     pub fn publish(self) -> Id {

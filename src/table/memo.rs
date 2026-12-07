@@ -178,7 +178,11 @@ impl MemoTableTypes {
     /// # Safety
     ///
     /// The same requirements as for [`Self::attach_memos`] apply, including
-    /// when freeing the entries.
+    /// when freeing the entries. In addition, no reference to a memo stored in
+    /// `memos` may be live, or be created other than through the returned view,
+    /// for `'a`: the view can replace, detach and free those memos safely.
+    /// A `&mut MemoTable` alone does not ensure this, because memos are separate
+    /// allocations that readers borrow through the storage rather than the table.
     #[inline]
     pub(crate) unsafe fn attach_memos_mut<'a>(
         &'a self,
@@ -345,7 +349,7 @@ pub(crate) struct MemoTableWithTypesMut<'a> {
 
 impl MemoTableWithTypesMut<'_> {
     /// Publish an owned memo and transfer the displaced allocation back to the caller.
-    /// The exclusive table borrow excludes references to either allocation.
+    /// Construction of this view excludes references to either allocation.
     pub(crate) fn replace<M: Memo>(
         &mut self,
         memo_ingredient_index: MemoIngredientIndex,
@@ -380,21 +384,16 @@ impl MemoTableWithTypesMut<'_> {
             memos: self.memos,
         };
         let mut memo = table.get::<M>(memo_ingredient_index)?;
-        // SAFETY: We hold exclusive access to the table and its memos.
+        // SAFETY: Construction of this view excludes other references to its memos.
         Some(f(unsafe { memo.as_mut() }))
     }
 
     /// To drop an entry, we need its type, so we don't implement `Drop`, and instead have this method.
     ///
     /// Note that calling this multiple times is safe, dropping an uninitialized entry is a no-op.
-    ///
-    /// # Safety
-    ///
-    /// No references to the memos in this table may remain.
     #[inline]
-    pub unsafe fn drop(&mut self) {
-        // SAFETY: The caller guarantees that no memo is still borrowed.
-        unsafe { self.take_memos(|_, memo| drop(memo)) };
+    pub fn drop(&mut self) {
+        self.take_memos(|_, memo| drop(memo));
     }
 }
 

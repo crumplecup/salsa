@@ -863,7 +863,7 @@ where
     /// # Safety
     ///
     /// The caller must have exclusive access to `memo_table`, which belongs to
-    /// this ingredient's slot at `id`.
+    /// this ingredient's slot at `id`, and no references to its memos may remain.
     ///
     /// `self.memo_table_types` must be the same immutable list used to populate
     /// `memo_table`. Its entries determine how to drop each memo, and its length
@@ -874,7 +874,8 @@ where
         /// # Safety
         ///
         /// The caller must have exclusive access to `memo_table` for `id` in
-        /// `ingredient_index` and pass the same `memo_table_types` used for insertion.
+        /// `ingredient_index`, with no references to its memos remaining, and pass
+        /// the same `memo_table_types` used for insertion.
         unsafe fn inner(
             zalsa: &Zalsa,
             ingredient_index: IngredientIndex,
@@ -882,23 +883,20 @@ where
             memo_table: &mut MemoTable,
             id: Id,
         ) {
-            // SAFETY: The caller guarantees these are the types used for insertion.
+            // SAFETY: The caller guarantees these are the types used for insertion, and that
+            // no references to these memos remain, so the view may drop them.
             let mut table = unsafe { memo_table_types.attach_memos_mut(memo_table) };
 
-            // SAFETY: We have `&mut MemoTable`, so no more references to these memos exist and we are good
-            // to drop them.
-            unsafe {
-                table.take_memos(|memo_ingredient_index, memo| {
-                    let ingredient_index =
-                        zalsa.ingredient_index_for_memo(ingredient_index, memo_ingredient_index);
+            table.take_memos(|memo_ingredient_index, memo| {
+                let ingredient_index =
+                    zalsa.ingredient_index_for_memo(ingredient_index, memo_ingredient_index);
 
-                    let executor = DatabaseKeyIndex::new(ingredient_index, id);
+                let executor = DatabaseKeyIndex::new(ingredient_index, id);
 
-                    zalsa.event(&|| Event::new(EventKind::DidDiscard { key: executor }));
+                zalsa.event(&|| Event::new(EventKind::DidDiscard { key: executor }));
 
-                    memo.remove_outputs(zalsa, executor);
-                })
-            };
+                memo.remove_outputs(zalsa, executor);
+            });
         }
 
         // SAFETY: The caller guarantees exclusive access to this slot's memos

@@ -91,6 +91,7 @@ impl SlotVTable {
                     for i in 0..initialized {
                         let item = data[i].get().cast::<T>();
                         // SAFETY: The caller is required to provide a valid initialized length.
+                        // Destroying the page excludes readers of its memos.
                         unsafe {
                             memo_types.attach_memos_mut((*item).memos_mut()).drop();
                             ptr::drop_in_place(item);
@@ -407,11 +408,13 @@ impl Table {
             .get_mut(page_index)
             .unwrap_or_else(|| panic!("index `{page_index}` is uninitialized"));
         let ingredient = page.ingredient;
-        // SAFETY: The slot is initialized and exclusive table access excludes memo borrowers.
+        // SAFETY: The slot is initialized. Memo readers borrow the storage that owns this
+        // table, so exclusive table access excludes them for the returned view's lifetime.
         // Project only its memo storage, preserving pointers the ingredient retains to other
         // fields (e.g. the interner's hash map and LRU). A whole-slot `&mut` would invalidate them.
         let memos = unsafe { &mut *(page.slot_vtable.memos_unchecked)(page.get(slot)).cast_mut() };
-        // SAFETY: The `Page` keeps the correct memo types.
+        // SAFETY: The `Page` keeps the correct memo types, and the exclusive table borrow
+        // excludes memo readers as described above.
         (ingredient, unsafe {
             page.memo_types.attach_memos_mut(memos)
         })

@@ -710,16 +710,13 @@ impl<'storage> ExclusiveMemos<'storage> {
     /// the caller chooses the lifecycle policy (a layer swap or forgetting in a new revision).
     pub(super) fn take(&mut self, key: DatabaseKeyIndex) -> Option<Box<dyn Memo>> {
         let index = self.slot_index(key)?;
-        // SAFETY: The mutable guard borrow excludes outstanding memo references. The checked
-        // function/input mapping supplies the index for this table, which detaches the box once.
-        unsafe {
-            self.zalsa
-                .runtime
-                .table_mut()
-                .ingredient_and_memos_mut(key.key_index())
-                .1
-                .take_memo(index)
-        }
+        // The checked function/input mapping supplies the index for this table.
+        self.zalsa
+            .runtime
+            .table_mut()
+            .ingredient_and_memos_mut(key.key_index())
+            .1
+            .take_memo(index)
     }
 
     pub(super) fn swap(
