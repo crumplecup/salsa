@@ -346,9 +346,8 @@ pub(crate) struct MemoTableWithTypesMut<'a> {
 impl MemoTableWithTypesMut<'_> {
     /// Publish an owned memo and transfer the displaced allocation back to the caller.
     /// The exclusive table borrow excludes references to either allocation.
-    #[cfg(feature = "persistence")]
     pub(crate) fn replace<M: Memo>(
-        self,
+        &mut self,
         memo_ingredient_index: MemoIngredientIndex,
         memo: Box<M>,
     ) -> Option<Box<M>> {

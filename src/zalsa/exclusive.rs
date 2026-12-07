@@ -217,7 +217,7 @@ pub struct ExclusiveMemo<'guard> {
 pub struct MemoMutation<'guard> {
     table: crate::table::memo::MemoTableWithTypesMut<'guard>,
     ingredient: &'guard dyn crate::ingredient::Ingredient,
-    owner_index: &'guard crate::ownership::OwnerIndex,
+    owner_index: &'guard std::sync::Arc<crate::ownership::OwnerIndex>,
     storage: u32,
     key: DatabaseKeyIndex,
     index: MemoIngredientIndex,
@@ -247,6 +247,39 @@ impl TrackedFieldMutation<'_> {
 impl MemoMutation<'_> {
     pub(crate) fn key(&self) -> DatabaseKeyIndex {
         self.key
+    }
+
+    /// Install a checked owned memo without exposing the storage or a raw pointer.
+    /// The mutable guard borrow excludes readers of both allocations.
+    pub(crate) fn replace_owned<C: crate::function::Configuration>(
+        self,
+        ingredient: &crate::function::IngredientImpl<C>,
+        memo: Box<crate::function::Memo<C>>,
+        published: impl FnOnce(
+            &mut crate::function::Memo<C>,
+            Option<&crate::function::Memo<C>>,
+            &std::sync::Arc<crate::ownership::OwnerIndex>,
+            DatabaseKeyIndex,
+        ),
+    ) -> Option<Box<crate::function::Memo<C>>> {
+        use crate::ingredient::Ingredient;
+        assert!(
+            std::ptr::addr_eq(self.ingredient, ingredient),
+            "ingredient belongs to a different memo mutation"
+        );
+        assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
+        let Self {
+            mut table,
+            owner_index,
+            key,
+            index,
+            ..
+        } = self;
+        let old = table.replace(index, memo);
+        table.map_memo::<crate::function::Memo<C>, _>(index, |memo| {
+            published(memo, old.as_deref(), owner_index, key);
+        });
+        old
     }
 
     pub(crate) fn with_memo<C: crate::function::Configuration, R>(
@@ -487,7 +520,7 @@ impl<'storage> ExclusiveMemos<'storage> {
             .unwrap()
             .memo_index_for(self.zalsa, id);
         memo.attach_restored_ownership(&self.zalsa.owner_index, DatabaseKeyIndex::new(query, id));
-        let (_, table) = self.zalsa.runtime.table_mut().ingredient_and_memos_mut(id);
+        let (_, mut table) = self.zalsa.runtime.table_mut().ingredient_and_memos_mut(id);
         drop(table.replace(index, Box::new(memo)));
         Ok(())
     }
@@ -693,12 +726,15 @@ impl<'storage> ExclusiveMemos<'storage> {
                 )),
             }
         }
-        if !installs.is_empty()
-            && let Some(function) = self.zalsa.lookup_ingredient(index).as_function()
-        {
-            // SAFETY: Exclusive storage and mutable guard access exclude every memo borrower.
-            // All input keys were checked against this function before installing anything.
-            displaced.extend(unsafe { function.swap_in_memos(self.zalsa, installs) });
+        for (id, memo) in installs {
+            let Some(access) = self.mutation(DatabaseKeyIndex::new(index, id)) else {
+                continue;
+            };
+            if let Some(function) = access.ingredient.as_function()
+                && let Ok(old) = function.replace_owned_memo(access, memo)
+            {
+                displaced.push((id, old));
+            }
         }
         displaced
     }
@@ -844,6 +880,70 @@ mod field_inspection_tests {
     #[salsa::tracked]
     fn make(db: &dyn Database, setting: Setting) -> Output<'_> {
         Output::new(db, *setting.value(db))
+    }
+
+    #[salsa::tracked(returns(ref))]
+    fn payload(db: &dyn Database, setting: Setting) -> String {
+        setting.value(db).to_string()
+    }
+
+    #[test]
+    fn exclusive_installation_transfers_ownership_and_preserves_slots_on_type_rejection() {
+        let mut db = crate::DatabaseImpl::default();
+        let setting = Setting::new(&db, 10);
+        assert_eq!(payload(&db, setting), "10");
+        let key = payload::fn_ingredient_(&db, db.zalsa()).database_key_index(setting.as_id());
+        {
+            let mut memos = db.zalsa_mut_for_inspection().exclusive_memos();
+            let owned = memos.take(key).expect("resident memo") as super::OwnedMemo;
+            let access = memos.mutation(key).expect("valid key, empty slot");
+            let function = access.ingredient.as_function().unwrap();
+            assert!(
+                function
+                    .replace_owned_memo(access, owned)
+                    .ok()
+                    .unwrap()
+                    .is_none()
+            );
+            let access = memos.mutation(key).unwrap();
+            let function = access.ingredient.as_function().unwrap();
+            let rejected = function
+                .replace_owned_memo(access, Box::new(String::from("wrong type")))
+                .err()
+                .expect("preserve rejected ownership");
+            assert_eq!(*rejected.downcast::<String>().unwrap(), "wrong type");
+            assert!(memos.get(key).is_some());
+        }
+        assert_eq!(payload(&db, setting), "10");
+    }
+
+    #[test]
+    fn exclusive_installation_rejects_a_foreign_ingredient_before_replacement() {
+        let owner = crate::DatabaseImpl::default();
+        let owner_setting = Setting::new(&owner, 30);
+        assert_eq!(payload(&owner, owner_setting), "30");
+        let foreign = payload::fn_ingredient_(&owner, owner.zalsa());
+        let mut db = crate::DatabaseImpl::default();
+        let setting = Setting::new(&db, 10);
+        let other = Setting::new(&db, 20);
+        assert_eq!(payload(&db, setting), "10");
+        assert_eq!(payload(&db, other), "20");
+        let ingredient = payload::fn_ingredient_(&db, db.zalsa());
+        let key = ingredient.database_key_index(setting.as_id());
+        let other_key = ingredient.database_key_index(other.as_id());
+        {
+            let mut memos = db.zalsa_mut_for_inspection().exclusive_memos();
+            let owned = memos.take(other_key).unwrap() as super::OwnedMemo;
+            let access = memos.mutation(key).unwrap();
+            let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                use crate::function::FunctionIngredient;
+                foreign.replace_owned_memo(access, owned)
+            }));
+            assert!(rejected.is_err());
+            assert!(memos.get(key).is_some());
+        }
+        assert_eq!(payload(&db, setting), "10");
+        assert_eq!(payload(&owner, owner_setting), "30");
     }
 
     #[test]

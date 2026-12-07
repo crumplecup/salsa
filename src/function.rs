@@ -321,16 +321,12 @@ impl<'db> FunctionIngredientRef<'db> {
         self.ingredient.take_created_memo_keys()
     }
 
-    /// # Safety
-    ///
-    /// The caller has exclusive access to the storage: no query runs and nothing borrows a memo.
-    pub(crate) unsafe fn swap_in_memos(
+    pub(crate) fn replace_owned_memo(
         &self,
-        zalsa: &Zalsa,
-        entries: Vec<(Id, Box<dyn std::any::Any + Send>)>,
-    ) -> Vec<(Id, Option<Box<dyn std::any::Any + Send>>)> {
-        // SAFETY: The caller has exclusive access.
-        unsafe { self.ingredient.swap_in_memos(zalsa, entries) }
+        access: crate::zalsa::MemoMutation<'_>,
+        memo: Box<dyn std::any::Any + Send>,
+    ) -> Result<Option<Box<dyn std::any::Any + Send>>, Box<dyn std::any::Any + Send>> {
+        self.ingredient.replace_owned_memo(access, memo)
     }
 
     /// Returns the cached memo for `input`, relying on the caller to prevent its storage from
@@ -420,16 +416,13 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     /// The keys that got a memo for the first time while recording.
     fn take_created_memo_keys(&self) -> Vec<Id>;
 
-    /// Put these memos in the slots of their keys, and give back the ones that were there.
-    ///
-    /// # Safety
-    ///
-    /// The caller has exclusive access to the storage: no query runs and nothing borrows a memo.
-    unsafe fn swap_in_memos(
+    /// Install an owned memo through its exclusive mutation capability. A type
+    /// mismatch returns the incoming allocation without changing the slot.
+    fn replace_owned_memo(
         &self,
-        zalsa: &Zalsa,
-        entries: Vec<(Id, Box<dyn std::any::Any + Send>)>,
-    ) -> Vec<(Id, Option<Box<dyn std::any::Any + Send>>)>;
+        access: crate::zalsa::MemoMutation<'_>,
+        memo: Box<dyn std::any::Any + Send>,
+    ) -> Result<Option<Box<dyn std::any::Any + Send>>, Box<dyn std::any::Any + Send>>;
 
     /// Returns information about the current provisional status of `input`.
     ///
@@ -1020,25 +1013,25 @@ where
         ids
     }
 
-    unsafe fn swap_in_memos(
+    fn replace_owned_memo(
         &self,
-        zalsa: &Zalsa,
-        entries: Vec<(Id, Box<dyn std::any::Any + Send>)>,
-    ) -> Vec<(Id, Option<Box<dyn std::any::Any + Send>>)> {
-        let mut displaced = Vec::new();
-        for (id, entry) in entries {
-            let Ok(boxed) = entry.downcast::<memo::Memo<C>>() else {
-                continue;
-            };
-            let memo_ingredient_index = self.memo_ingredient_index(zalsa, id);
-            // SAFETY: Exclusive access: nothing borrows the memo that was in the slot, and it is owned here from now on.
-            let old = unsafe {
-                self.insert_memo_with_exclusive_access(zalsa, id, boxed, memo_ingredient_index)
-            }
-            .map(|old| old as Box<dyn std::any::Any + Send>);
-            displaced.push((id, old));
-        }
-        displaced
+        access: crate::zalsa::MemoMutation<'_>,
+        memo: Box<dyn std::any::Any + Send>,
+    ) -> Result<Option<Box<dyn std::any::Any + Send>>, Box<dyn std::any::Any + Send>> {
+        let memo = memo.downcast::<memo::Memo<C>>()?;
+        Ok(access
+            .replace_owned(self, memo, |new, old, owner_index, key| {
+                self.touched.touch();
+                if let Some(ownership) = old.and_then(|memo| memo.header.revisions.ownership()) {
+                    ownership.supersede();
+                }
+                if new.has_ram_payload()
+                    && let Some(ownership) = new.header.revisions.ownership()
+                {
+                    ownership.attach(owner_index, key);
+                }
+            })
+            .map(|old| old as Box<dyn std::any::Any + Send>))
     }
 
     /// Returns `final` if the memo has the `verified_final` flag set.
