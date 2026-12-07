@@ -203,9 +203,9 @@ impl Table {
     ///
     /// If `id` is out of bounds or the does not have the type `T`.
     pub(crate) fn get<T: Slot>(&self, id: Id) -> &T {
-        let (page, slot) = split_id(id);
-        let page_ref = self.page::<T>(page);
-        &page_ref.data()[slot.0]
+        // SAFETY: `get_raw` checks both the page's type and the slot's initialized
+        // range. Borrow only this slot; other slots may be updated concurrently.
+        unsafe { &*self.get_raw::<T>(id) }
     }
 
     /// Get a raw pointer to the data for `id`, which must have been allocated from this table.
@@ -351,9 +351,11 @@ impl Table {
     ) -> MemoTableWithTypes<'_> {
         let (page, slot) = split_id(id);
         let page = self.pages[page.0].assert_type::<T>();
-        let slot = &page.data()[slot.0];
+        let slot = page.0.get(slot).cast::<T>();
 
-        // SAFETY: The caller is required to pass the `current_revision`.
+        // SAFETY: The page type and initialized slot were checked, and the caller
+        // supplies this database's current revision. Pass a raw slot pointer so
+        // tracked structs can acquire their read lock before any whole-slot borrow.
         let memos = unsafe { &*T::memos(slot, current_revision) };
 
         // SAFETY: The `Page` keeps the correct memo types.
@@ -506,13 +508,6 @@ impl<'db, T: Slot> PageView<'db, T> {
         let len = self.0.allocated.load(Ordering::Acquire);
         // SAFETY: `len` is the initialized length of the page
         unsafe { slice::from_raw_parts(self.0.data.cast::<PageDataEntry<T>>().as_ptr(), len) }
-    }
-
-    #[inline]
-    fn data(&self) -> &'db [T] {
-        let len = self.0.allocated.load(Ordering::Acquire);
-        // SAFETY: `len` is the initialized length of the page
-        unsafe { slice::from_raw_parts(self.0.data.cast::<T>().as_ptr(), len) }
     }
 
     /// Allocate a value in this page.
