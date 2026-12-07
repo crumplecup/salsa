@@ -223,6 +223,27 @@ pub struct MemoMutation<'guard> {
     index: MemoIngredientIndex,
 }
 
+/// Exclusive field access tied to the ingredient that owns the retained fields.
+/// Construction splits one storage borrow; neither part can come from another database.
+#[doc(hidden)]
+pub struct TrackedFieldMutation<'guard> {
+    table: &'guard mut crate::table::Table,
+    ingredient: &'guard dyn crate::ingredient::Ingredient,
+}
+
+impl TrackedFieldMutation<'_> {
+    pub(crate) fn table_for(
+        &mut self,
+        ingredient: &dyn crate::ingredient::Ingredient,
+    ) -> &mut crate::table::Table {
+        assert!(
+            std::ptr::addr_eq(self.ingredient, ingredient),
+            "ingredient belongs to a different field mutation"
+        );
+        self.table
+    }
+}
+
 impl MemoMutation<'_> {
     pub(crate) fn key(&self) -> DatabaseKeyIndex {
         self.key
@@ -343,6 +364,15 @@ impl ExclusiveMemo<'_> {
 }
 
 impl<'storage> ExclusiveMemos<'storage> {
+    pub(crate) fn exchange_fields(&mut self, index: IngredientIndex, entries: &mut OwnedMemo) {
+        let ingredient = &*self.zalsa.ingredients_vec[index.as_u32() as usize];
+        let access = TrackedFieldMutation {
+            table: self.zalsa.runtime.table_mut(),
+            ingredient,
+        };
+        ingredient.exchange_kept_fields(access, entries);
+    }
+
     pub(super) fn new(zalsa: &'storage mut Zalsa) -> Self {
         Self { zalsa }
     }

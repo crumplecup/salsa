@@ -950,10 +950,20 @@ where
     }
 
     /// Exchange what each struct holds with what `entries` holds of it, which is then what the struct held: the same whichever way it goes.
-    fn exchange(&self, zalsa: &mut Zalsa, entries: &mut Vec<(Id, KeptFields<C>)>) {
+    fn exchange(
+        &self,
+        mut access: crate::zalsa::TrackedFieldMutation<'_>,
+        entries: &mut Vec<(Id, KeptFields<C>)>,
+    ) {
+        let table = access.table_for(self);
         for (id, kept) in entries.iter_mut() {
-            let data = Self::data_raw(zalsa.table(), *id);
-            // SAFETY: `&mut Zalsa` is exclusive access to the storage: no query runs and nothing borrows a field.
+            if table.initialized_ingredient_index(*id) != Some(self.ingredient_index) {
+                continue;
+            }
+            let data = Self::data_raw(table, *id);
+            // SAFETY: The capability binds this ingredient to its own exclusively borrowed
+            // table. The slot is initialized with this type; generation is checked before
+            // fields are accessed. Project individual fields to preserve memo/LRU pointers.
             unsafe {
                 if (*data)
                     .generation
@@ -1353,9 +1363,13 @@ where
         }
     }
 
-    fn exchange_kept_fields(&self, zalsa: &mut Zalsa, entries: &mut Box<dyn std::any::Any + Send>) {
+    fn exchange_kept_fields(
+        &self,
+        access: crate::zalsa::TrackedFieldMutation<'_>,
+        entries: &mut Box<dyn std::any::Any + Send>,
+    ) {
         if let Some(entries) = entries.downcast_mut::<Vec<(Id, KeptFields<C>)>>() {
-            self.exchange(zalsa, entries);
+            self.exchange(access, entries);
         }
     }
 

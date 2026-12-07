@@ -24,16 +24,47 @@ impl<T> NonceGenerator<T> {
     }
 
     pub(crate) fn nonce(&self) -> Nonce<T> {
-        let value = self.value.fetch_add(1, Ordering::Relaxed);
-
-        assert!(value != 0, "nonce rolled over");
+        // Leave an exhausted generator exhausted even if the panic is caught. Wrapping
+        // would let a subsequent call duplicate a still-live storage's identity.
+        let mut value = self.value.load(Ordering::Relaxed);
+        loop {
+            let next = value.checked_add(1).expect("storage nonce exhausted");
+            match self.value.compare_exchange_weak(
+                value,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => value = actual,
+            }
+        }
 
         Nonce(NonZeroU32::new(value).unwrap(), self.phantom)
     }
 }
 
 impl<T> Nonce<T> {
+    #[cfg(not(feature = "inventory"))]
     pub(crate) fn into_u32(self) -> NonZeroU32 {
         self.0
+    }
+}
+
+#[cfg(all(test, not(feature = "shuttle")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exhaustion_does_not_reuse_storage_identities_after_a_caught_panic() {
+        let generator = NonceGenerator::<()> {
+            value: AtomicU32::new(u32::MAX - 1),
+            phantom: PhantomData,
+        };
+        assert_eq!(generator.nonce().0.get(), u32::MAX - 1);
+        for _ in 0..2 {
+            assert!(std::panic::catch_unwind(|| generator.nonce()).is_err());
+            assert_eq!(generator.value.load(Ordering::Relaxed), u32::MAX);
+        }
     }
 }

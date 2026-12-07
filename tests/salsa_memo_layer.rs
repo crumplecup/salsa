@@ -14,6 +14,12 @@ struct Setting {
     value: usize,
 }
 
+#[salsa::input(persist)]
+struct PersistedMarker {
+    #[returns(copy)]
+    value: u32,
+}
+
 /// An interned value that is not kept for good: it expires when a revision passes it by, and a reader has to keep it alive.
 #[salsa::interned]
 struct Key<'db> {
@@ -131,4 +137,135 @@ fn a_maker_whose_struct_the_flip_changed_a_field_of_is_run_again_by_the_swap() {
         said.contains("made_out_of_date: 1"),
         "the struct has the flip's field: {said}"
     );
+}
+
+fn recorded_fields(db: &mut Db) -> (Setting, salsa::MemoLayer) {
+    let setting = Setting::new(db, 1);
+    assert!(<dyn Database>::keep_fields_over_layers::<
+        Cell<'static>,
+        (usize, usize),
+    >(db));
+    assert_eq!(tens(db), 0);
+    assert_eq!(outer(db), 6);
+    db.record_memo_layer();
+    setting.set_value(db).to(20);
+    assert_eq!(tens(db), 2);
+    assert_eq!(outer(db), 25);
+    setting.set_value(db).to(1);
+    let layer = db.end_memo_layer();
+    assert_eq!(tens(db), 0);
+    assert_eq!(outer(db), 6);
+    (setting, layer)
+}
+
+#[track_caller]
+fn try_swap_through_helper(
+    db: &mut dyn Database,
+    layer: salsa::MemoLayer,
+) -> Result<salsa::MemoLayer, salsa::MemoLayerSwapError> {
+    db.try_swap_memo_layer(layer)
+}
+
+#[test]
+fn foreign_layers_are_rejected_before_mutation_and_can_return_to_their_owner() {
+    let mut owner = Db::default();
+    let (setting, layer) = recorded_fields(&mut owner);
+    let mut foreign = Db::default();
+    Setting::new(&foreign, 77);
+    assert_eq!(tens(&foreign), 7);
+    assert_eq!(outer(&foreign), 82);
+    let caller = line!() + 1;
+    let error = try_swap_through_helper(&mut foreign, layer).unwrap_err();
+    assert_eq!(error.location().file(), file!());
+    assert_eq!(error.location().line(), caller);
+    assert!(error.to_string().contains("different database storage"));
+    assert!(std::error::Error::source(&error).is_none());
+    assert_eq!(tens(&foreign), 7);
+    assert_eq!(outer(&foreign), 82);
+
+    setting.set_value(&mut owner).to(20);
+    let layer = owner.try_swap_memo_layer(error.into_layer()).unwrap();
+    assert_eq!(tens(&owner), 2);
+    assert_eq!(outer(&owner), 25);
+    setting.set_value(&mut owner).to(1);
+    owner.try_swap_memo_layer(layer).unwrap();
+    assert_eq!(tens(&owner), 0);
+    assert_eq!(outer(&owner), 6);
+}
+
+#[test]
+fn infallible_layer_swap_preserves_the_typed_error_and_call_site() {
+    let mut owner = Db::default();
+    let (_, layer) = recorded_fields(&mut owner);
+    let mut foreign = Db::default();
+    let mut caller = 0;
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        caller = line!() + 1;
+        foreign.swap_memo_layer(layer);
+    }))
+    .unwrap_err();
+    let error = panic.downcast::<salsa::MemoLayerSwapError>().unwrap();
+    assert_eq!(error.location().file(), file!());
+    assert_eq!(error.location().line(), caller);
+    owner.try_swap_memo_layer(error.into_layer()).unwrap();
+}
+
+#[test]
+fn default_layers_bind_to_storage_and_shared_handles_keep_the_same_owner() {
+    let mut owner = Db::default();
+    let empty = owner
+        .try_swap_memo_layer(salsa::MemoLayer::default())
+        .unwrap();
+    assert!(empty.is_empty());
+    let mut clone = owner.clone();
+    drop(owner);
+    let empty = clone.try_swap_memo_layer(empty).unwrap();
+    let mut foreign = Db::default();
+    assert!(foreign.try_swap_memo_layer(empty).is_err());
+}
+
+#[test]
+fn restored_storage_rejects_layers_from_its_previous_allocations() {
+    for atomic in [true, false] {
+        let mut owner = Db::default();
+        let layer = if atomic {
+            recorded_fields(&mut owner).1
+        } else {
+            owner
+                .try_swap_memo_layer(salsa::MemoLayer::default())
+                .unwrap()
+        };
+        // The legacy decoder requires persisted slots to be empty. Its empty snapshot
+        // still invalidates layers because it offers no atomic rollback guarantee.
+        let marker = atomic.then(|| PersistedMarker::new(&owner, 41));
+        let bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut owner)).unwrap();
+        let mut deserializer = rmp_serde::Deserializer::new(&bytes[..]);
+        if atomic {
+            <dyn Database>::try_deserialize(&mut owner, &mut deserializer).unwrap();
+        } else {
+            <dyn Database>::deserialize(&mut owner, &mut deserializer).unwrap();
+        }
+        if let Some(marker) = marker {
+            assert_eq!(marker.value(&owner), 41);
+        }
+        assert!(owner.try_swap_memo_layer(layer).is_err());
+        if let Some(marker) = marker {
+            assert_eq!(marker.value(&owner), 41);
+        }
+    }
+}
+
+#[test]
+fn failed_atomic_restore_preserves_layer_ownership() {
+    let mut owner = Db::default();
+    let (setting, layer) = recorded_fields(&mut owner);
+    assert!(<dyn Database>::try_deserialize(
+        &mut owner,
+        &mut rmp_serde::Deserializer::new(&[0xc1][..]),
+    )
+    .is_err());
+    setting.set_value(&mut owner).to(20);
+    owner.try_swap_memo_layer(layer).unwrap();
+    assert_eq!(tens(&owner), 2);
+    assert_eq!(outer(&owner), 25);
 }

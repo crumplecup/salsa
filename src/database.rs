@@ -132,11 +132,25 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     }
 
     /// Swap a layer's memos with the ones in their slots.
+    /// Panics with [`crate::MemoLayerSwapError`] if the layer belongs to another storage.
     ///
     /// **WARNING:** Cancels other database handles if any exist, like a write.
     #[doc(hidden)]
+    #[track_caller]
     fn swap_memo_layer(&mut self, layer: crate::zalsa::MemoLayer) -> crate::zalsa::MemoLayer {
         self.zalsa_mut().swap_memo_layer(layer)
+    }
+
+    /// Swap a layer owned by this storage, returning a foreign layer in a typed error.
+    ///
+    /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[doc(hidden)]
+    #[track_caller]
+    fn try_swap_memo_layer(
+        &mut self,
+        layer: crate::MemoLayer,
+    ) -> Result<crate::MemoLayer, crate::MemoLayerSwapError> {
+        self.zalsa_mut().try_swap_memo_layer(layer)
     }
 
     /// Forget every query result whose value changed after `revision`: what a cfg that was flipped and flipped
@@ -841,6 +855,7 @@ mod persistence {
             );
             let zalsa = self.zalsa_mut();
             let index = restore_ingredient_index(zalsa, index)?;
+            zalsa.invalidate_memo_layers();
             let mut ingredient = zalsa.take_ingredient(index);
             let started = std::time::Instant::now();
             let result = DeserializeIngredient(&mut *ingredient, zalsa).deserialize(deserializer);
@@ -1376,6 +1391,8 @@ mod persistence {
             M: serde::de::MapAccess<'de>,
         {
             let DeserializeIngredients(zalsa) = self;
+
+            zalsa.invalidate_memo_layers();
 
             let mut seen = crate::hash::FxHashSet::default();
             let mut previous_kind = crate::zalsa::JarKind::Struct;

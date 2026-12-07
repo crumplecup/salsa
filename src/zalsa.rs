@@ -1,6 +1,8 @@
 mod exclusive;
 
-pub use exclusive::{ExclusiveMemo, ExclusiveMemos, MemoInspection, MemoMutation, MemoReader};
+pub use exclusive::{
+    ExclusiveMemo, ExclusiveMemos, MemoInspection, MemoMutation, MemoReader, TrackedFieldMutation,
+};
 
 use std::any::{Any, TypeId};
 use std::hash::BuildHasherDefault;
@@ -73,13 +75,11 @@ pub fn views<Db: ?Sized + Database>(db: &Db) -> &Views {
 }
 /// Nonce type representing the underlying database storage.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg(not(feature = "inventory"))]
 pub struct StorageNonce;
 
 static SPILL_STORAGES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 // Generator for storage nonces.
-#[cfg(not(feature = "inventory"))]
 static NONCE: crate::nonce::NonceGenerator<StorageNonce> = crate::nonce::NonceGenerator::new();
 
 /// An ingredient index identifies a particular [`Ingredient`] in the database.
@@ -171,7 +171,6 @@ pub struct Zalsa {
     /// Tells this database's spilled values from those of the others in the process.
     spill_storage: u32,
 
-    #[cfg(not(feature = "inventory"))]
     nonce: crate::nonce::Nonce<StorageNonce>,
 
     /// Values that belong to this storage and are not a query's result, by their type: made when first asked for.
@@ -302,7 +301,6 @@ impl Zalsa {
             cutoffs: std::sync::RwLock::new(Vec::new()),
             save_flattener: std::sync::Mutex::new(None),
             chunk_plan: std::sync::Mutex::new(Default::default()),
-            #[cfg(not(feature = "inventory"))]
             nonce: NONCE.nonce(),
             extensions: std::sync::Mutex::new(FxHashMap::default()),
         };
@@ -340,6 +338,7 @@ impl Zalsa {
         std::mem::swap(&mut self.ingredients_vec, &mut staged.ingredients_vec);
         std::mem::swap(&mut self.owner_index, &mut staged.owner_index);
         std::mem::swap(&mut self.spill_storage, &mut staged.spill_storage);
+        std::mem::swap(&mut self.nonce, &mut staged.nonce);
         std::mem::swap(
             &mut self.restored_dependency_sets,
             &mut staged.restored_dependency_sets,
@@ -379,9 +378,15 @@ impl Zalsa {
             .unwrap_or_else(|_| unreachable!("an extension is stored under its own type"))
     }
 
-    #[cfg(not(feature = "inventory"))]
     pub(crate) fn nonce(&self) -> crate::nonce::Nonce<StorageNonce> {
         self.nonce
+    }
+
+    /// In-place restoration can replace slots even when decoding later fails.
+    /// Retained layers must never reinstall allocations from before that replacement.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn invalidate_memo_layers(&mut self) {
+        self.nonce = NONCE.nonce();
     }
 
     pub(crate) fn spill_storage(&self) -> u32 {
@@ -705,13 +710,17 @@ impl Zalsa {
 
     /// **NOT SEMVER STABLE**
     #[doc(hidden)]
-    pub fn take_ingredient(&mut self, index: IngredientIndex) -> Box<dyn Ingredient> {
+    pub(crate) fn take_ingredient(&mut self, index: IngredientIndex) -> Box<dyn Ingredient> {
         self.ingredients_vec.remove(index.as_u32() as usize)
     }
 
     /// **NOT SEMVER STABLE**
     #[doc(hidden)]
-    pub fn replace_ingredient(&mut self, index: IngredientIndex, ingredient: Box<dyn Ingredient>) {
+    pub(crate) fn replace_ingredient(
+        &mut self,
+        index: IngredientIndex,
+        ingredient: Box<dyn Ingredient>,
+    ) {
         self.ingredients_vec
             .insert(index.as_u32() as usize, ingredient);
     }
@@ -862,7 +871,10 @@ impl Zalsa {
             IngredientIndex,
             Vec<(Id, Option<Box<dyn std::any::Any + Send>>)>,
         )> = Vec::new();
-        let mut layer = MemoLayer::default();
+        let mut layer = MemoLayer {
+            storage: Some(self.nonce()),
+            ..MemoLayer::default()
+        };
         let mut memos = self.exclusive_memos();
         for (index, _) in memos.functions() {
             let created: FxHashSet<Id> = memos.take_created(index).into_iter().collect();
@@ -959,10 +971,9 @@ impl Zalsa {
 
     /// Exchange what the structs hold with what a layer holds of them.
     fn exchange_fields(&mut self, fields: &mut [(IngredientIndex, Box<dyn std::any::Any + Send>)]) {
+        let mut access = self.exclusive_memos();
         for (index, entries) in fields {
-            let ingredient = self.take_ingredient(*index);
-            ingredient.exchange_kept_fields(self, entries);
-            self.replace_ingredient(*index, ingredient);
+            access.exchange_fields(*index, entries);
         }
     }
 
@@ -985,9 +996,30 @@ impl Zalsa {
     }
 
     /// Put a layer's memos in their slots and give back what was there: the same swap whichever way it goes.
+    /// Panics with [`MemoLayerSwapError`] if the layer belongs to another storage.
     #[doc(hidden)]
+    #[track_caller]
     pub fn swap_memo_layer(&mut self, layer: MemoLayer) -> MemoLayer {
+        self.try_swap_memo_layer(layer)
+            .unwrap_or_else(|error| std::panic::panic_any(error))
+    }
+
+    /// Swap a layer after checking that its allocations belong to this storage.
+    /// Rejection returns the layer without changing any fields or memos.
+    #[doc(hidden)]
+    #[track_caller]
+    pub fn try_swap_memo_layer(
+        &mut self,
+        layer: MemoLayer,
+    ) -> Result<MemoLayer, MemoLayerSwapError> {
+        if layer.storage.is_some_and(|storage| storage != self.nonce()) {
+            return Err(MemoLayerSwapError {
+                layer,
+                location: std::panic::Location::caller(),
+            });
+        }
         let mut swapped = MemoLayer {
+            storage: Some(self.nonce()),
             stale: layer.stale.clone(),
             fields: layer.fields,
             ..MemoLayer::default()
@@ -998,7 +1030,7 @@ impl Zalsa {
             swapped.entries.push((index, displaced));
         }
         self.make_layer_stale(&swapped);
-        swapped
+        Ok(swapped)
     }
 
     /// Remove every memo keyed directly by these ids (see `Database::forget_memos_for_inputs`).
@@ -1364,6 +1396,8 @@ pub(crate) unsafe fn transmute_data_mut_ptr<T: ?Sized, U>(t: &mut T) -> &mut U {
 #[doc(hidden)]
 #[derive(Default)]
 pub struct MemoLayer {
+    /// Absent only for an empty, default-constructed layer.
+    storage: Option<crate::nonce::Nonce<StorageNonce>>,
     entries: Vec<(
         IngredientIndex,
         Vec<(Id, Option<Box<dyn std::any::Any + Send>>)>,
@@ -1373,6 +1407,38 @@ pub struct MemoLayer {
     /// What the other state's structs hold, for the structs whose fields are swapped.
     fields: Vec<(IngredientIndex, Box<dyn std::any::Any + Send>)>,
 }
+
+/// A memo layer cannot be restored into a different database storage.
+/// The rejected layer remains available for restoration into its original storage.
+#[derive(Debug)]
+pub struct MemoLayerSwapError {
+    layer: MemoLayer,
+    location: &'static std::panic::Location<'static>,
+}
+
+impl MemoLayerSwapError {
+    /// The caller that attempted the swap, including through `#[track_caller]` helpers.
+    pub fn location(&self) -> &'static std::panic::Location<'static> {
+        self.location
+    }
+
+    /// Recover the layer without losing its retained allocations.
+    pub fn into_layer(self) -> MemoLayer {
+        self.layer
+    }
+}
+
+impl std::fmt::Display for MemoLayerSwapError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "memo layer belongs to a different database storage at {}",
+            self.location
+        )
+    }
+}
+
+impl std::error::Error for MemoLayerSwapError {}
 
 impl std::fmt::Debug for MemoLayer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

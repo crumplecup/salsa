@@ -134,7 +134,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     #[doc(hidden)]
     fn exchange_kept_fields(
         &self,
-        _zalsa: &mut Zalsa,
+        _access: crate::zalsa::TrackedFieldMutation<'_>,
         _entries: &mut Box<dyn std::any::Any + Send>,
     ) {
     }

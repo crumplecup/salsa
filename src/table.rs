@@ -188,7 +188,6 @@ impl Table {
 
     /// Find an initialized slot's ingredient without trusting a serialized ID.
     /// Generation validation remains the ingredient's responsibility.
-    #[cfg(feature = "persistence")]
     pub(crate) fn initialized_ingredient_index(&self, id: Id) -> Option<IngredientIndex> {
         if id.index() as usize / PAGE_LEN >= MAX_PAGES {
             return None;

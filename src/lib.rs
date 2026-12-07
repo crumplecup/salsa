@@ -309,7 +309,6 @@ mod views;
 mod zalsa;
 mod zalsa_local;
 
-#[cfg(not(feature = "inventory"))]
 mod nonce;
 
 #[cfg(feature = "macros")]
@@ -388,7 +387,7 @@ pub use self::salsa_value::SalsaValue;
 pub use self::save::{SaveError, SaveErrorKind};
 pub use self::storage::{Storage, StorageHandle};
 pub use self::variants::{KeptResults, kept_results};
-pub use self::zalsa::{IngredientIndex, MemoLayer};
+pub use self::zalsa::{IngredientIndex, MemoLayer, MemoLayerSwapError};
 pub use self::zalsa_local::CancellationToken;
 pub use crate::attach::{attach, attach_allow_change, with_attached_database};
 pub use crate::interned::{HashEqLike, Lookup};
