@@ -1,0 +1,63 @@
+#![cfg(all(feature = "persistence", feature = "inventory"))]
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use salsa::{Database, Setter};
+use serde::{Deserialize, Serialize, Serializer};
+
+static PANIC_IN_CODEC: AtomicBool = AtomicBool::new(false);
+static RUNS: AtomicUsize = AtomicUsize::new(0);
+
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+struct Value(u32);
+
+impl Serialize for Value {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        assert!(
+            !PANIC_IN_CODEC.load(Ordering::SeqCst),
+            "a dependency codec panicked during variant validation"
+        );
+        self.0.serialize(serializer)
+    }
+}
+
+#[salsa::input(persist, singleton)]
+struct Setting {
+    value: Value,
+}
+
+#[salsa::tracked(persist, returns(ref))]
+fn answer(db: &dyn Database) -> String {
+    RUNS.fetch_add(1, Ordering::SeqCst);
+    Setting::get(db).value(db).0.to_string()
+}
+
+#[test]
+fn a_codec_panic_preserves_retained_variants_for_the_next_attempt() {
+    let mut db = salsa::DatabaseImpl::new();
+    let setting = Setting::new(&db, Value(1));
+    assert_eq!(answer(&db), "1");
+    <dyn Database>::record_memo_layer(&mut db);
+    setting.set_value(&mut db).to(Value(2));
+    assert_eq!(answer(&db), "2");
+    <dyn Database>::keep_variants(&db);
+    setting.set_value(&mut db).to(Value(1));
+    drop(<dyn Database>::end_memo_layer(&mut db));
+    assert_eq!(answer(&db), "1");
+    setting.set_value(&mut db).to(Value(2));
+
+    PANIC_IN_CODEC.store(true, Ordering::SeqCst);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| answer(&db)));
+    PANIC_IN_CODEC.store(false, Ordering::SeqCst);
+    assert!(result.is_err());
+    let runs = RUNS.load(Ordering::SeqCst);
+    let value = answer(&db);
+    assert_eq!(value, "2");
+    assert_eq!(
+        RUNS.load(Ordering::SeqCst),
+        runs,
+        "reuse survived unwinding"
+    );
+    assert_eq!(value, "2", "the published value remains borrowed");
+}

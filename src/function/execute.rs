@@ -14,6 +14,47 @@ use crate::zalsa_local::{ActiveQueryGuard, QueryEdge, QueryEdgeKind, QueryRevisi
 use crate::{Cancelled, Cycle, tracing};
 use crate::{DatabaseKeyIndex, Event, EventKind, Id};
 
+/// Restore retained entries even if dependency validation or a user codec
+/// unwinds. Dropping them here could free still-borrowed published memos.
+#[cfg(feature = "persistence")]
+struct VariantSearch<'a, M> {
+    variants: &'a std::sync::Mutex<crate::hash::FxHashMap<Id, Vec<crate::variants::Kept<M>>>>,
+    id: Id,
+    entries: Vec<crate::variants::Kept<M>>,
+}
+
+#[cfg(feature = "persistence")]
+impl<'a, M> VariantSearch<'a, M> {
+    fn new(
+        variants: &'a std::sync::Mutex<crate::hash::FxHashMap<Id, Vec<crate::variants::Kept<M>>>>,
+        id: Id,
+    ) -> Option<Self> {
+        let entries = variants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id)?;
+        Some(Self {
+            variants,
+            id,
+            entries,
+        })
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<M> Drop for VariantSearch<'_, M> {
+    fn drop(&mut self) {
+        if !self.entries.is_empty() {
+            self.variants
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(self.id)
+                .or_default()
+                .append(&mut self.entries);
+        }
+    }
+}
+
 impl<C> IngredientImpl<C>
 where
     C: Configuration,
@@ -71,16 +112,11 @@ where
             return None;
         }
         // Taken out while it is looked at: fetching what it read runs queries, which look at their own.
-        let Some(mut kept) = self
-            .variants
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&id)
-        else {
+        let Some(mut kept) = VariantSearch::new(&self.variants, id) else {
             ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "nothing is kept for this key, which is computed");
             return None;
         };
-        self.decode_kept(id, &mut kept);
+        self.decode_kept(id, &mut kept.entries);
         let raw = crate::database::RawDatabase::from(db);
         #[cfg(feature = "accumulator")]
         let mut accumulated_inputs =
@@ -104,10 +140,14 @@ where
             }
             true
         };
-        let found = kept.iter().position(|result| {
+        let found = kept.entries.iter().position(|result| {
             result.held.as_ref().is_some_and(|(read, memo)| {
-                // SAFETY: The kept entry owns this memo while it is examined.
-                let memo = unsafe { memo.0.as_ref() };
+                // A displaced memo can still have readers in this revision.
+                // Do not move its payload or header until those borrows expire.
+                if !memo.can_reclaim(zalsa) {
+                    return false;
+                }
+                let memo = memo.as_ref();
                 // Native variants retain contribution headers without guarding
                 // arbitrary return values. Only metadata readers may use them.
                 if NEEDS_VALUE && (!C::PERSIST || !memo.holds_value()) {
@@ -243,28 +283,26 @@ where
                 target: "salsa::variants",
                 query = C::DEBUG_NAME,
                 key = id.as_bits(),
-                variants = kept.len() as u64,
+                variants = kept.entries.len() as u64,
                 "no kept result is reusable"
             );
         }
-        let taken = found.map(|found| kept.swap_remove(found));
-        if !kept.is_empty() {
-            self.variants
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .entry(id)
-                .or_default()
-                .extend(kept);
-        }
-        let taken = taken?;
-        let (read, boxed) = taken.held?;
+        let mut taken = kept.entries.swap_remove(found?);
+        let (read, boxed) = taken.held.take()?;
+        let boxed = match boxed.try_into_box(zalsa) {
+            Ok(boxed) => boxed,
+            Err(boxed) => {
+                taken.held = Some((read, boxed));
+                kept.entries.push(taken);
+                return None;
+            }
+        };
+        drop(kept);
         let saved = taken.saved;
         #[cfg(feature = "accumulator")]
         let mut saved = saved;
         self.touched.touch();
-        let boxed = std::mem::ManuallyDrop::new(boxed);
-        // SAFETY: The allocation is the entry's, which is not dropped.
-        let mut memo = unsafe { *Box::from_raw(boxed.0.as_ptr()) };
+        let mut memo = *boxed;
         if !C::PERSIST {
             // This value was never fingerprinted for held tracked IDs. Do not
             // let a subsequent scalar fetch observe it through the hot path.
@@ -1492,5 +1530,44 @@ fn flatten_cycle_dependencies(
                 flattened.insert(edge);
             }
         }
+    }
+}
+
+#[cfg(all(test, feature = "persistence", not(feature = "shuttle")))]
+mod variant_search_tests {
+    use super::VariantSearch;
+    use crate::function::delete::SharedBox;
+    use std::ptr::NonNull;
+
+    #[test]
+    fn validation_unwinding_returns_published_memos_without_freeing_them() {
+        let zalsa = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
+        let pointer = NonNull::from(Box::leak(Box::new(String::from("published value"))));
+        // SAFETY: The retained map keeps this allocation alive until after the last read below.
+        let reader = unsafe { pointer.as_ref() };
+        // SAFETY: The map is the sole owner; its allocation outlives the published reader.
+        let owner = unsafe { SharedBox::from_raw(pointer, &zalsa) };
+        // SAFETY: Zero is a representable ID; the map does not access database slots.
+        let id = unsafe { crate::Id::from_index(0) };
+        let variants = std::sync::Mutex::new(crate::hash::FxHashMap::default());
+        variants.lock().unwrap().insert(
+            id,
+            vec![crate::variants::Kept {
+                held: Some((crate::variants::Read::default(), owner)),
+                saved: None,
+                idle_since: None,
+                used: true,
+            }],
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let search = VariantSearch::new(&variants, id).unwrap();
+            assert_eq!(search.entries.len(), 1);
+            assert!(!variants.lock().unwrap().contains_key(&id));
+            panic!("dependency validation panicked");
+        }));
+        assert!(result.is_err());
+        assert_eq!(reader, "published value");
+        assert_eq!(variants.lock().unwrap()[&id].len(), 1);
+        drop(variants);
     }
 }

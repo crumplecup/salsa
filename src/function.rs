@@ -496,7 +496,7 @@ pub struct IngredientImpl<C: Configuration> {
     /// current revision: you would be right, but we are being defensive, because
     /// we don't know that we can trust the database to give us the same runtime
     /// everytime and so forth.
-    deleted_entries: DeletedEntries<C>,
+    deleted_entries: DeletedEntries<memo::Memo<C>>,
 
     /// Set when a memo is inserted, replaced, dropped or spilled (see `generation`).
     touched: crate::generation::Touched,
@@ -643,6 +643,7 @@ where
         read: crate::variants::Read,
         memo: delete::SharedBox<memo::Memo<C>>,
     ) {
+        let memo = delete::RetireOnDrop::new(&self.deleted_entries, memo);
         let mut variants = self
             .variants
             .lock()
@@ -660,9 +661,9 @@ where
             .is_some_and(|(held, _)| *held == read)
             .then(|| given.remove(&id).map(|(_, saved)| saved))
             .flatten();
-        of_key.retain(|kept| kept.held.as_ref().is_none_or(|(held, _)| *held != read));
+        self.deleted_entries.retire_matching_variants(of_key, &read);
         of_key.push(crate::variants::Kept {
-            held: Some((read, memo)),
+            held: Some((read, memo.into_inner())),
             saved,
             idle_since: None,
             used: true,
@@ -759,49 +760,45 @@ where
                 .push(id);
         }
         if let Some(old_value) = replaced {
-            // While a layer is recorded, the memo that is replaced is kept as it was, and not freed with the revision: a memo that made tracked structs is not (what it
-            // made is deleted when it is replaced, and cannot be put back by putting it back).
-            // SAFETY: The replaced memo is alive until it is freed here or by the recording.
+            // SAFETY: Removing this allocation from the slot transfers its sole
+            // ownership here. Every branch retains it until exclusive access.
+            let old_value = unsafe { delete::SharedBox::from_raw(old_value, zalsa) };
             let recording = self.recording.load(std::sync::atomic::Ordering::Acquire);
             let makes_structs = recording
-                && unsafe { old_value.as_ref() }
+                && old_value
+                    .as_ref()
                     .header
                     .tracked_output_ids()
                     .next()
                     .is_some();
-            let mut kept = false;
-            // A flip's result that said what it read is kept by that when another replaces it, and not freed: the next context of the layer, or the next run of this one.
-            if let Some(read) = self
+            // Each branch consumes the owner once; no copied pointer and flag
+            // can accidentally give the allocation to two retention paths.
+            let pending = self
                 .pending_variants
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&id)
-            {
-                self.keep_variant(id, read, delete::SharedBox(old_value));
-                kept = true;
+                .remove(&id);
+            if let Some(read) = pending {
+                self.keep_variant(id, read, old_value);
             } else if recording {
                 let mut recorded = self
                     .recorded
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let (Some(log), false) = (recorded.as_mut(), makes_structs) {
-                    log.push((id, delete::SharedBox(old_value)));
-                    kept = true;
-                } else if recorded.is_some() && makes_structs {
-                    self.recorded_stale
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push((id, delete::SharedBox(old_value)));
-                    kept = true;
+                if let Some(log) = recorded.as_mut() {
+                    if makes_structs {
+                        self.recorded_stale
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push((id, old_value));
+                    } else {
+                        log.push((id, old_value));
+                    }
+                } else {
+                    self.deleted_entries.push_owned(old_value);
                 }
-            }
-            if !kept {
-                // In case there is a reference to the old memo out there, we have to store it
-                // in the deleted entries. This will get cleared when a new revision starts.
-                //
-                // SAFETY: Once the revision starts, there will be no outstanding borrows to the
-                // memo contents, and so it will be safe to free.
-                unsafe { self.deleted_entries.push(old_value) };
+            } else {
+                self.deleted_entries.push_owned(old_value);
             }
         }
         // SAFETY: The table owns the memo until it is replaced. Clearing the displaced
@@ -895,9 +892,9 @@ where
         log.into_iter()
             .filter_map(|(id, kept)| {
                 // The first memo replaced for a key is the one that was there before: the later ones are the flipped state's own steps.
-                let memo = std::mem::ManuallyDrop::new(kept);
-                // SAFETY: The allocation is owned by the log entry, which is not dropped; the box is made from it once.
-                let boxed = unsafe { Box::from_raw(memo.0.as_ptr()) };
+                // SAFETY: The exclusive memo guard excludes all outstanding
+                // borrows, and the log transfers this allocation exactly once.
+                let boxed = unsafe { kept.into_box() };
                 if seen.insert(id) {
                     Some((id, boxed as Box<dyn std::any::Any + Send>))
                 } else {
@@ -938,7 +935,7 @@ where
             }
             // SAFETY: The kept memo is alive until it is freed here or given to the layer; the one in the slot is read with the storage exclusive.
             let same = unsafe {
-                let before = made(kept.0.as_ref());
+                let before = made(kept.as_ref());
                 let mut now = FunctionIngredient::made_structs(self, zalsa, id);
                 now.sort_unstable_by_key(|(index, id)| (index.as_u32(), id.as_bits()));
                 // Said, so that why a maker is not put back, and runs again at every swap, is read: by what it made that it did not make before, or by the kind of struct.
@@ -974,21 +971,15 @@ where
                 now == before && before.iter().all(|(index, _)| restorable(*index))
             };
             if same {
-                let memo = std::mem::ManuallyDrop::new(kept);
-                // SAFETY: The allocation is owned by the log entry, which is not dropped; the box is made from it once.
-                let boxed = unsafe { Box::from_raw(memo.0.as_ptr()) };
+                // SAFETY: The exclusive memo guard excludes all outstanding
+                // borrows, and the log transfers this allocation exactly once.
+                let boxed = unsafe { kept.into_box() };
                 put_back.push((id, boxed as Box<dyn std::any::Any + Send>));
             } else {
                 // What only the flip's memo made is held: the run that makes the state's own again is seeded from that memo, and does not make it.
                 // SAFETY: The kept memo is alive until it is freed below; the one in the slot is read with the storage exclusive.
                 unsafe {
-                    let before = kept
-                        .0
-                        .as_ref()
-                        .header
-                        .revisions
-                        .tracked_struct_ids()
-                        .to_vec();
+                    let before = kept.as_ref().header.revisions.tracked_struct_ids().to_vec();
                     // The caller restored its inputs before ending the layer,
                     // so a native argument tuple may be idle in this revision.
                     // Exclusive storage access keeps its slot alive while we
@@ -1006,9 +997,7 @@ where
                     }
                 }
                 // Freed with the next revision, as a replaced memo is: a reference to it may be out.
-                let memo = std::mem::ManuallyDrop::new(kept);
-                // SAFETY: Owned by the log entry, which is not dropped; pushed once.
-                unsafe { self.deleted_entries.push(memo.0) };
+                self.deleted_entries.push_owned(kept);
                 stale.push(id);
             }
         }
@@ -1143,7 +1132,7 @@ where
 
     fn keep_taken(&self, id: Id, read: crate::variants::Read, memo: Box<dyn std::any::Any + Send>) {
         if let Ok(memo) = memo.downcast::<memo::Memo<C>>() {
-            self.keep_variant(id, read, delete::SharedBox(NonNull::from(Box::leak(memo))));
+            self.keep_variant(id, read, delete::SharedBox::from_box(memo));
         }
     }
 
@@ -2268,8 +2257,6 @@ mod persistence {
     use serde::de;
     use serde::ser::SerializeMap;
 
-    use std::ptr::NonNull;
-
     pub(super) struct SerializeIngredient<'db, C>
     where
         C: Configuration,
@@ -2665,8 +2652,7 @@ mod persistence {
                             )
                         })
                         .collect();
-                    // SAFETY: The entry owns the allocation, which is alive while the map is locked.
-                    let memo = unsafe { memo.0.as_ref() };
+                    let memo = memo.as_ref();
                     // Keep ordered contribution links beside the compared
                     // scalar reads. A native header has no old return value;
                     // putting it in scalar validation would force reexecution.
@@ -3093,9 +3079,7 @@ mod persistence {
                         crate::variants::DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         result.held = Some((
                             read,
-                            crate::function::delete::SharedBox(NonNull::from(Box::leak(Box::new(
-                                memo,
-                            )))),
+                            crate::function::delete::SharedBox::from_box(Box::new(memo)),
                         ));
                         true
                     }

@@ -23,7 +23,8 @@ miri:
 # Exercise memo access, snapshots, replay, spilling, swapping, and removal under Miri.
 miri-memos:
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test salsa_exclusive_memos --test salsa_memo_layer --test salsa_forget --test salsa_deferred_deletion --test salsa_eviction -- --test-threads=1
-    MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --lib -- detach_one_memo_preserves_other_slots_and_drops_each_value_once owned_replacement validity_tests restoration_tests --test-threads=1
+    MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --lib -- detach_one_memo_preserves_other_slots_and_drops_each_value_once owned_replacement validity_tests restoration_tests function::delete::tests variant_search_tests --test-threads=1
+    MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test salsa_variant_lifetimes -- --test-threads=1
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test persistence_restore_errors -- malformed_memo_keys zero_memo_ids --test-threads=1
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test salsa_database_views -- --test-threads=1
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test salsa_accumulator_persistence -- binary_snapshots_preserve_payloads_and_summaries transparent_contributor_links_restore_without_replay unordered_restored_sets_cannot_stand_in_for_ordered_contributor_links --test-threads=1
