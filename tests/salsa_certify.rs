@@ -436,8 +436,13 @@ fn run_case(name: &str, program: &Program, ops: &[Op], saved: &mut Saved) -> Res
     Ok(())
 }
 
+// These tests compare deltas of process-wide verification counters. Keep their
+// database operations from contributing to another test's measurements.
+static VERIFICATION_COUNTER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn certification_changes_no_answer_no_query_that_runs_and_verifies_no_more() {
+    let _measurement = VERIFICATION_COUNTER_LOCK.lock().unwrap();
     let mut saved = Saved::default();
     for seed in 1..=600 {
         if let Err(failure) = differ(seed, 14, 60, false, &mut saved) {
@@ -458,6 +463,7 @@ fn certification_changes_no_answer_no_query_that_runs_and_verifies_no_more() {
 /// of date though nothing else it read changed. Certification asks the interned value, as verification does, and leaves such a memo.
 #[test]
 fn a_memo_that_read_an_interned_value_whose_slot_was_reused_is_not_certified() {
+    let _measurement = VERIFICATION_COUNTER_LOCK.lock().unwrap();
     let program = Program(vec![
         (false, vec![Read::Cell(0), Read::Interned(1)]),
         (false, vec![Read::InternedByCell(1)]),
@@ -479,6 +485,7 @@ fn a_memo_that_read_an_interned_value_whose_slot_was_reused_is_not_certified() {
 /// what a restored run of cordial verifies, and what certification is for.
 #[test]
 fn certification_over_restored_memos_changes_no_answer_and_no_query_that_runs() {
+    let _measurement = VERIFICATION_COUNTER_LOCK.lock().unwrap();
     let mut saved = Saved::default();
     for seed in 1..=600 {
         if let Err(failure) = differ(seed, 14, 70, true, &mut saved) {
@@ -529,6 +536,7 @@ fn pass_over(nodes: usize) -> salsa::CertifyReport {
 
 #[test]
 fn a_pass_over_many_memos_costs_about_the_same_for_each_whatever_their_number() {
+    let _measurement = VERIFICATION_COUNTER_LOCK.lock().unwrap();
     let (few, many) = (5_000, 20_000);
     // Best of three at each size, so that a moment of a busy machine does not decide it.
     let cost = |nodes: usize| {
