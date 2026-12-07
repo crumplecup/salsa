@@ -404,9 +404,9 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     fn retire_owned_value(
         &self,
         _access: crate::zalsa::MemoMutation<'_>,
-        _batch: Option<&mut crate::spill::SpillBatch<'_>>,
+        #[cfg(feature = "persistence")] _batch: Option<&mut crate::spill::SpillBatch<'_>>,
         _report: &mut crate::OwnerRetirementReport,
-    ) -> Result<(), crate::SpillWriteError> {
+    ) -> Result<(), crate::ownership::RetireError> {
         Ok(())
     }
 

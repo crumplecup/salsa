@@ -272,6 +272,7 @@ impl TrackedFieldMutation<'_> {
 }
 
 impl MemoMutation<'_> {
+    #[cfg(feature = "persistence")]
     pub(crate) fn key(&self) -> DatabaseKeyIndex {
         self.key
     }
@@ -326,6 +327,7 @@ impl MemoMutation<'_> {
     }
 }
 
+#[cfg(feature = "persistence")]
 /// Holds the exclusive guard through preparation, flushing, and payload release.
 /// Prepared batches and flush tokens never escape this transaction, so neither
 /// another storage nor a later memo allocation can consume them.
@@ -335,48 +337,13 @@ pub(crate) struct SpillTransaction<'guard, 'storage, 'store> {
     failure: Option<crate::SpillWriteError>,
 }
 
+#[cfg(feature = "persistence")]
 pub(crate) struct SpillCommit {
     pub(crate) released: usize,
     pub(crate) report: crate::SpillReport,
 }
 
-/// Stage one ingredient's persisted payloads. Without persistence nothing is persisted, so
-/// nothing is staged.
-fn stage_spill(
-    ingredient: &dyn crate::ingredient::Ingredient,
-    inspection: &MemoInspection<'_>,
-    batch: &mut crate::spill::SpillBatch<'_>,
-    inputs: Option<&crate::hash::FxHashSet<Id>>,
-) -> Result<(), crate::SpillWriteError> {
-    #[cfg(feature = "persistence")]
-    return ingredient
-        .as_persist()
-        .spill_persisted(inspection, batch, inputs);
-    #[cfg(not(feature = "persistence"))]
-    {
-        let _ = (ingredient, inspection, batch, inputs);
-        Ok(())
-    }
-}
-
-/// Release one memo a flushed batch wrote. Without persistence nothing was staged.
-fn commit_spill(
-    access: MemoMutation<'_>,
-    flushed: &mut crate::spill::FlushedSpills,
-    counters: &crate::spill::SpillCounters,
-) -> bool {
-    #[cfg(feature = "persistence")]
-    return access
-        .ingredient
-        .as_persist()
-        .commit_spill(access, flushed, counters);
-    #[cfg(not(feature = "persistence"))]
-    {
-        let _ = (access, flushed, counters);
-        false
-    }
-}
-
+#[cfg(feature = "persistence")]
 impl SpillTransaction<'_, '_, '_> {
     pub(crate) fn prepare_all(&mut self, inputs: Option<&crate::hash::FxHashSet<Id>>) {
         let Some(batch) = self.batch.as_mut() else {
@@ -384,7 +351,10 @@ impl SpillTransaction<'_, '_, '_> {
         };
         let inspection = self.memos.inspection();
         for ingredient in inspection.storage().ingredients() {
-            if let Err(error) = stage_spill(ingredient, &inspection, batch, inputs) {
+            if let Err(error) = ingredient
+                .as_persist()
+                .spill_persisted(&inspection, batch, inputs)
+            {
                 self.failure.get_or_insert(error);
                 break;
             }
@@ -425,7 +395,11 @@ impl SpillTransaction<'_, '_, '_> {
                 let Some(access) = self.memos.mutation(key) else {
                     continue;
                 };
-                if commit_spill(access, &mut flushed, &counters) {
+                if access
+                    .ingredient
+                    .as_persist()
+                    .commit_spill(access, &mut flushed, &counters)
+                {
                     released += 1;
                 }
             }
@@ -600,6 +574,20 @@ impl<'storage> ExclusiveMemos<'storage> {
         self.invalidate(query, &ids);
     }
 
+    /// Retire one owned value: without persistence, nothing is spilled, so nothing is staged
+    /// and nothing can fail.
+    #[cfg(not(feature = "persistence"))]
+    pub(crate) fn retire(
+        &mut self,
+        key: DatabaseKeyIndex,
+        report: &mut crate::OwnerRetirementReport,
+    ) {
+        if let Some(access) = self.mutation(key) {
+            let Ok(()) = access.ingredient.retire_owned_value(access, report);
+        }
+    }
+
+    #[cfg(feature = "persistence")]
     pub(crate) fn spills<'guard, 'store>(
         &'guard mut self,
         store: Option<&'store dyn crate::SpillStore>,

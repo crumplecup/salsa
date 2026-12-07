@@ -260,6 +260,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     ///
     /// **WARNING:** Just like an ordinary write, this method triggers cancellation.
     #[track_caller]
+    #[cfg(feature = "persistence")]
     fn spill_persisted(&mut self) -> crate::SpillReport {
         let zalsa_mut = self.zalsa_mut();
         zalsa_mut.spill_persisted()
@@ -272,6 +273,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     ///
     /// **WARNING:** Just like an ordinary write, this method triggers cancellation.
     #[track_caller]
+    #[cfg(feature = "persistence")]
     fn spill_persisted_for_inputs(&mut self, inputs: &[crate::Id]) -> crate::SpillReport {
         self.zalsa_mut().spill_persisted_for_inputs(inputs)
     }
@@ -286,6 +288,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     ///
     /// **WARNING:** Just like an ordinary write, this method triggers cancellation.
     #[track_caller]
+    #[cfg(feature = "persistence")]
     fn try_spill_persisted(&mut self) -> Result<crate::SpillReport, crate::SpillWriteError> {
         self.zalsa_mut().try_spill_persisted()
     }
@@ -295,6 +298,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     ///
     /// **WARNING:** Just like an ordinary write, this method triggers cancellation.
     #[track_caller]
+    #[cfg(feature = "persistence")]
     fn try_spill_persisted_for_inputs(
         &mut self,
         inputs: &[crate::Id],

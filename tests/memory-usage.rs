@@ -252,6 +252,8 @@ fn test() {
     let mut queries_info = memory_usage.queries.into_iter().collect::<Vec<_>>();
     queries_info.sort();
 
+    // A memo also holds where its value was spilled when persistence is on.
+    #[cfg(feature = "persistence")]
     let expected = expect![[r#"
         [
             (
@@ -306,6 +308,67 @@ fn test() {
                     debug_name: "(memory_usage::MyTracked<'_>, memory_usage::MyTracked<'_>)",
                     count: 1,
                     size_of_metadata: 160,
+                    size_of_fields: 16,
+                    heap_size_of_fields: None,
+                    page_info: None,
+                },
+            ),
+        ]"#]];
+    #[cfg(not(feature = "persistence"))]
+    let expected = expect![[r#"
+        [
+            (
+                "input_to_interned",
+                IngredientInfo {
+                    debug_name: "memory_usage::MyInterned<'_>",
+                    count: 3,
+                    size_of_metadata: 144,
+                    size_of_fields: 24,
+                    heap_size_of_fields: None,
+                    page_info: None,
+                },
+            ),
+            (
+                "input_to_string",
+                IngredientInfo {
+                    debug_name: "alloc::string::String",
+                    count: 1,
+                    size_of_metadata: 32,
+                    size_of_fields: 24,
+                    heap_size_of_fields: None,
+                    page_info: None,
+                },
+            ),
+            (
+                "input_to_string_get_size",
+                IngredientInfo {
+                    debug_name: "alloc::string::String",
+                    count: 1,
+                    size_of_metadata: 32,
+                    size_of_fields: 24,
+                    heap_size_of_fields: Some(
+                        1000,
+                    ),
+                    page_info: None,
+                },
+            ),
+            (
+                "input_to_tracked",
+                IngredientInfo {
+                    debug_name: "memory_usage::MyTracked<'_>",
+                    count: 2,
+                    size_of_metadata: 256,
+                    size_of_fields: 16,
+                    heap_size_of_fields: None,
+                    page_info: None,
+                },
+            ),
+            (
+                "input_to_tracked_tuple",
+                IngredientInfo {
+                    debug_name: "(memory_usage::MyTracked<'_>, memory_usage::MyTracked<'_>)",
+                    count: 1,
+                    size_of_metadata: 152,
                     size_of_fields: 16,
                     heap_size_of_fields: None,
                     page_info: None,

@@ -1777,10 +1777,11 @@ where
     fn retire_owned_value(
         &self,
         access: crate::zalsa::MemoMutation<'_>,
-        batch: Option<&mut crate::spill::SpillBatch<'_>>,
+        #[cfg(feature = "persistence")] batch: Option<&mut crate::spill::SpillBatch<'_>>,
         report: &mut crate::OwnerRetirementReport,
-    ) -> Result<(), crate::SpillWriteError> {
+    ) -> Result<(), crate::ownership::RetireError> {
         self.touched.touch();
+        #[cfg(feature = "persistence")]
         let key = access.key();
         access
             .with_memo(self, |memo, owner_index, storage| {
@@ -1800,14 +1801,14 @@ where
                     report.refused += 1;
                     return Ok(());
                 }
+                // Persisted payloads stay resident until the transaction flushes.
+                #[cfg(feature = "persistence")]
                 if C::PERSIST {
-                    // Persisted payloads stay resident until the transaction flushes.
                     report.retained += 1;
                     let Some(batch) = batch else {
                         report.spill_unavailable += 1;
                         return Ok(());
                     };
-                    #[cfg(feature = "persistence")]
                     match memo.prepare_spill(key, storage, batch) {
                         Ok(true) => {}
                         Ok(false) => report.spill_failed += 1,
@@ -1816,15 +1817,12 @@ where
                             return Err(error);
                         }
                     }
-                    #[cfg(not(feature = "persistence"))]
-                    {
-                        let _ = (key, storage, batch);
-                        report.spill_failed += 1;
-                    }
-                } else {
-                    memo.drop_in_memory_value();
-                    report.released += 1;
+                    return Ok(());
                 }
+                #[cfg(not(feature = "persistence"))]
+                let _ = storage;
+                memo.drop_in_memory_value();
+                report.released += 1;
                 Ok(())
             })
             .unwrap_or(Ok(()))

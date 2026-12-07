@@ -92,7 +92,7 @@ impl<C: Configuration> IngredientImpl<C> {
         let map = |memo: &mut Memo<C>| {
             if memo.header.can_evict_value() && !memo.header.may_be_provisional() {
                 // Set the memo value to `None`.
-                let spilled = memo.spilled.take().is_some();
+                let spilled = memo.take_spilled();
                 outcome = if memo.value.take().is_some() || spilled {
                     Eviction::Dropped
                 } else {
@@ -139,26 +139,20 @@ pub struct Memo<C: Configuration> {
 
     /// Where the value is kept, when it was spilled to the store (see [`crate::spill`]): the memo
     /// then has no `value` but is valid as it was, and its value is read back when asked for.
+    #[cfg(feature = "persistence")]
     pub(super) spilled: Option<Box<Spilled<C>>>,
 }
 
 /// A value that is not in memory as a value: it is encoded, in the store or held here, and the copy
 /// of it that was decoded, if any.
 #[derive(Debug)]
+#[cfg(feature = "persistence")]
 pub(super) struct Spilled<C: Configuration> {
     /// Whether this is the memo a restored state held, as it was restored: the value as the bytes it was
     /// saved as. A memo that is replaced is another, and one whose value is dropped or spilled has another
     /// `Spilled` or none (see [`crate::chunks`]).
-    #[cfg_attr(
-        not(feature = "persistence"),
-        expect(dead_code, reason = "read only when saving or verifying a restore")
-    )]
     pub(super) from_state: bool,
     /// Whether the state this was restored from wrote the memo as current: its bytes say so, and are not kept once it has stopped being.
-    #[cfg_attr(
-        not(feature = "persistence"),
-        expect(dead_code, reason = "read only when saving or spilling")
-    )]
     pub(super) saved_as_current: bool,
     pub(super) at: SpilledAt,
     pub(super) restored: std::sync::OnceLock<C::Output<'static>>,
@@ -166,10 +160,7 @@ pub(super) struct Spilled<C: Configuration> {
 
 /// Where an encoded value is.
 #[derive(Debug)]
-#[cfg_attr(
-    not(feature = "persistence"),
-    expect(dead_code, reason = "values are encoded only when persisting")
-)]
+#[cfg(feature = "persistence")]
 pub(super) enum SpilledAt {
     /// In the spill store, under this key.
     Stored(crate::spill::SpillKey),
@@ -454,6 +445,7 @@ impl<C: Configuration> Memo<C> {
                 unsafe { std::mem::transmute::<C::Output<'_>, C::Output<'static>>(value) }
             }),
             header: MemoHeader::new(revision_now, revisions),
+            #[cfg(feature = "persistence")]
             spilled: None,
         }
     }
@@ -483,17 +475,7 @@ impl<C: Configuration> Memo<C> {
     pub(super) fn value(&self) -> Option<&C::Output<'_>> {
         let value = match self.value.as_ref() {
             Some(value) => value,
-            None => {
-                let spilled = self.spilled.as_ref()?;
-                // A failed initializer leaves OnceLock empty, so repairing a
-                // transient store failure allows the same memo to be retried.
-                spilled
-                    .restored
-                    .get_or_init(|| match restore::<C>(&spilled.at) {
-                        Ok(value) => value,
-                        Err(error) => error.throw(),
-                    })
-            }
+            None => self.decoded()?,
         };
         // SAFETY: Guaranteed by `Configuration`; the restored lifetime is
         // bounded by the borrow of this memo.
@@ -501,11 +483,70 @@ impl<C: Configuration> Memo<C> {
     }
 
     pub(super) fn has_ram_payload(&self) -> bool {
-        self.in_memory()
-            || self
-                .spilled
-                .as_ref()
-                .is_some_and(|spilled| matches!(spilled.at, SpilledAt::Held(_)))
+        self.in_memory() || self.holds_bytes()
+    }
+
+    /// The value decoded from its bytes, which are read back from the store if it was spilled.
+    #[cfg(feature = "persistence")]
+    fn decoded(&self) -> Option<&C::Output<'static>> {
+        let spilled = self.spilled.as_ref()?;
+        // A failed initializer leaves OnceLock empty, so repairing a
+        // transient store failure allows the same memo to be retried.
+        Some(
+            spilled
+                .restored
+                .get_or_init(|| match restore::<C>(&spilled.at) {
+                    Ok(value) => value,
+                    Err(error) => error.throw(),
+                }),
+        )
+    }
+
+    /// Without persistence a value is only ever held as computed.
+    #[cfg(not(feature = "persistence"))]
+    #[inline(always)]
+    fn decoded(&self) -> Option<&C::Output<'static>> {
+        None
+    }
+
+    /// Whether the value is held in memory as the bytes a restored state had it as.
+    #[cfg(feature = "persistence")]
+    fn holds_bytes(&self) -> bool {
+        self.spilled
+            .as_ref()
+            .is_some_and(|spilled| matches!(spilled.at, SpilledAt::Held(_)))
+    }
+
+    #[cfg(not(feature = "persistence"))]
+    #[inline(always)]
+    fn holds_bytes(&self) -> bool {
+        false
+    }
+
+    /// Whether the value is decoded from its bytes and held in memory.
+    #[cfg(feature = "persistence")]
+    fn holds_decoded(&self) -> bool {
+        self.spilled
+            .as_ref()
+            .is_some_and(|spilled| spilled.restored.get().is_some())
+    }
+
+    #[cfg(not(feature = "persistence"))]
+    #[inline(always)]
+    fn holds_decoded(&self) -> bool {
+        false
+    }
+
+    /// Forget where the value's bytes are, returning whether it had any.
+    #[cfg(feature = "persistence")]
+    fn take_spilled(&mut self) -> bool {
+        self.spilled.take().is_some()
+    }
+
+    #[cfg(not(feature = "persistence"))]
+    #[inline(always)]
+    fn take_spilled(&mut self) -> bool {
+        false
     }
 
     #[cfg(feature = "persistence")]
@@ -523,20 +564,20 @@ impl<C: Configuration> Memo<C> {
 
     /// Whether a value is in memory as a value, as computed or decoded.
     pub(super) fn in_memory(&self) -> bool {
-        self.value.is_some()
-            || self
-                .spilled
-                .as_ref()
-                .is_some_and(|spilled| spilled.restored.get().is_some())
+        self.value.is_some() || self.holds_decoded()
     }
 
     /// Drop the value in memory. A memo that has the value as bytes can decode it again; one that
     /// does not is computed again when something reads it. Needs exclusive access to the memo, and
     /// does nothing to one whose value cannot be computed again.
     pub(super) fn drop_in_memory_value(&mut self) {
+        #[cfg(feature = "persistence")]
         if let Some(spilled) = self.spilled.as_mut() {
             spilled.restored.take();
-        } else if self.header.can_evict_value() && !self.header.may_be_provisional() {
+            self.detach_if_no_ram_payload();
+            return;
+        }
+        if self.header.can_evict_value() && !self.header.may_be_provisional() {
             self.value = None;
         }
         self.detach_if_no_ram_payload();
@@ -552,7 +593,11 @@ impl<C: Configuration> Memo<C> {
 
     /// Whether the memo has a value, in memory or in the store.
     pub(super) fn holds_value(&self) -> bool {
-        self.value.is_some() || self.spilled.is_some()
+        #[cfg(feature = "persistence")]
+        if self.spilled.is_some() {
+            return true;
+        }
+        self.value.is_some()
     }
 
     /// Returns `true` if this memo should be serialized.
@@ -665,40 +710,28 @@ impl<C: Configuration> Memo<C> {
 }
 
 /// Decode a value that was spilled or restored without being decoded.
+#[cfg(feature = "persistence")]
 #[track_caller]
 fn restore<C: Configuration>(at: &SpilledAt) -> Result<C::Output<'static>, crate::SpillError> {
-    #[cfg(feature = "persistence")]
-    {
-        let fetched;
-        let bytes: &[u8] = match at {
-            SpilledAt::Held(bytes) => bytes,
-            SpilledAt::Stored(key) => {
-                fetched = crate::spill::read(C::DEBUG_NAME, *key)?;
-                &fetched
-            }
-        };
-        match C::deserialize(&mut rmp_serde::Deserializer::new(bytes)) {
-            Ok(value) => Ok(value),
-            Err(source) => Err(crate::SpillError::new(
-                crate::SpillErrorKind::Decode,
-                C::DEBUG_NAME,
-                match at {
-                    SpilledAt::Stored(key) => Some(*key),
-                    SpilledAt::Held(_) => None,
-                },
-                Some(Box::new(source)),
-            )),
+    let fetched;
+    let bytes: &[u8] = match at {
+        SpilledAt::Held(bytes) => bytes,
+        SpilledAt::Stored(key) => {
+            fetched = crate::spill::read(C::DEBUG_NAME, *key)?;
+            &fetched
         }
-    }
-    #[cfg(not(feature = "persistence"))]
-    {
-        let _ = at;
-        Err(crate::SpillError::new(
-            crate::SpillErrorKind::PersistenceUnavailable,
+    };
+    match C::deserialize(&mut rmp_serde::Deserializer::new(bytes)) {
+        Ok(value) => Ok(value),
+        Err(source) => Err(crate::SpillError::new(
+            crate::SpillErrorKind::Decode,
             C::DEBUG_NAME,
-            None,
-            None,
-        ))
+            match at {
+                SpilledAt::Stored(key) => Some(*key),
+                SpilledAt::Held(_) => None,
+            },
+            Some(Box::new(source)),
+        )),
     }
 }
 
@@ -1299,9 +1332,13 @@ mod _memory_usage {
     // Memos are stored a lot, make sure their size doesn't randomly increase.
     const _: [(); std::mem::size_of::<super::MemoHeader>()] =
         [(); std::mem::size_of::<[usize; 4]>()];
-    // A word more than it was: the spilled value's place (a null pointer when there is none).
+    // With persistence, a word more: where a value held as bytes is (a null pointer when none is).
+    #[cfg(feature = "persistence")]
     const _: [(); std::mem::size_of::<super::Memo<DummyConfiguration>>()] =
         [(); std::mem::size_of::<[usize; 6]>()];
+    #[cfg(not(feature = "persistence"))]
+    const _: [(); std::mem::size_of::<super::Memo<DummyConfiguration>>()] =
+        [(); std::mem::size_of::<[usize; 5]>()];
     const _: [(); std::mem::size_of::<super::ErasedMemo<'static>>()] =
         [(); std::mem::size_of::<[usize; 4]>()];
 

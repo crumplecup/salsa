@@ -1211,6 +1211,7 @@ impl Zalsa {
     /// Storage errors panic with a [`crate::SpillWriteError`] payload.
     #[doc(hidden)]
     #[track_caller]
+    #[cfg(feature = "persistence")]
     pub fn spill_persisted(&mut self) -> crate::spill::SpillReport {
         self.spill_persisted_matching(None, true)
             .unwrap_or_else(|error| std::panic::panic_any(error))
@@ -1219,6 +1220,7 @@ impl Zalsa {
     /// Like [`Self::spill_persisted`], restricted to directly keyed memos.
     #[doc(hidden)]
     #[track_caller]
+    #[cfg(feature = "persistence")]
     pub fn spill_persisted_for_inputs(&mut self, inputs: &[Id]) -> crate::spill::SpillReport {
         if inputs.is_empty() {
             return crate::spill::SpillReport::default();
@@ -1242,6 +1244,7 @@ impl Zalsa {
     /// ```
     #[doc(hidden)]
     #[track_caller]
+    #[cfg(feature = "persistence")]
     pub fn try_spill_persisted(&mut self) -> Result<crate::SpillReport, crate::SpillWriteError> {
         self.spill_persisted_matching(None, false)
     }
@@ -1249,6 +1252,7 @@ impl Zalsa {
     /// Fallible spill restricted to directly keyed memos.
     #[doc(hidden)]
     #[track_caller]
+    #[cfg(feature = "persistence")]
     pub fn try_spill_persisted_for_inputs(
         &mut self,
         inputs: &[Id],
@@ -1261,6 +1265,7 @@ impl Zalsa {
     }
 
     #[track_caller]
+    #[cfg(feature = "persistence")]
     fn spill_persisted_matching(
         &mut self,
         inputs: Option<&FxHashSet<Id>>,

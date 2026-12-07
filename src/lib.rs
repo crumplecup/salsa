@@ -303,6 +303,7 @@ mod revision;
 mod runtime;
 mod salsa_struct;
 mod salsa_value;
+#[cfg(feature = "persistence")]
 mod spill;
 mod storage;
 mod sync;
@@ -321,6 +322,7 @@ pub use salsa_macros::{SalsaValue, Supertype, accumulator, db, input, interned, 
 #[cfg(feature = "salsa_unstable")]
 pub use self::database::{IngredientInfo, PageInfo};
 
+#[cfg(feature = "persistence")]
 pub use self::spill::{
     SpillError, SpillErrorKind, SpillKey, SpillReport, SpillStore, SpillWriteError,
     SpillWriteErrorKind, SpilledQuery, set_spill_store,

@@ -361,16 +361,26 @@ pub struct OwnerRetirementReport {
     /// Eligible memos whose origin or provisional state forbids release.
     pub refused: usize,
     /// Persisted payloads retained because no spill store is configured.
+    #[cfg(feature = "persistence")]
     pub spill_unavailable: usize,
     /// Persisted payloads retained after an encoding, write, or flush failure.
+    #[cfg(feature = "persistence")]
     pub spill_failed: usize,
     /// All current opted-in payloads protected by an incomplete classifier.
     pub unclassified: usize,
     /// Superseded memo allocations destroyed before current-memo selection.
     pub deferred_released: usize,
     /// Spill activity attributable to these exact memos.
+    #[cfg(feature = "persistence")]
     pub spill: crate::SpillReport,
 }
+
+/// Why retiring a value failed: only spilling a persisted one can.
+#[cfg(feature = "persistence")]
+pub(crate) type RetireError = crate::SpillWriteError;
+/// Why retiring a value failed: without persistence, nothing is spilled and nothing fails.
+#[cfg(not(feature = "persistence"))]
+pub(crate) type RetireError = std::convert::Infallible;
 
 /// A retirement boundary that retained persisted payloads after a spill failure.
 ///
@@ -380,7 +390,7 @@ pub struct OwnerRetirementReport {
 #[derive(Debug)]
 pub struct OwnerRetirementError {
     report: Box<OwnerRetirementReport>,
-    source: crate::SpillWriteError,
+    source: RetireError,
 }
 
 impl OwnerRetirementError {
@@ -390,13 +400,17 @@ impl OwnerRetirementError {
     }
 
     /// The first spill failure encountered.
+    #[cfg(feature = "persistence")]
     pub fn spill_error(&self) -> &crate::SpillWriteError {
         &self.source
     }
 
     /// The requesting retirement call, forwarded through tracked helpers.
     pub fn location(&self) -> &'static std::panic::Location<'static> {
-        self.source.location()
+        #[cfg(feature = "persistence")]
+        return self.source.location();
+        #[cfg(not(feature = "persistence"))]
+        match self.source {}
     }
 }
 
@@ -473,20 +487,32 @@ fn retire_owned_values_impl(
         keys
     };
     report.selected = keys.len();
-    let store = crate::spill::spill_store();
-    let mut memos = zalsa.exclusive_memos();
-    let mut spills = memos.spills(store.as_deref(), ignore_encode_errors);
-    for key in keys {
-        spills.retire(key, &mut report);
+    #[cfg(feature = "persistence")]
+    let (staged, result) = {
+        let store = crate::spill::spill_store();
+        let mut memos = zalsa.exclusive_memos();
+        let mut spills = memos.spills(store.as_deref(), ignore_encode_errors);
+        for key in keys {
+            spills.retire(key, &mut report);
+        }
+        (spills.len(), spills.finish())
+    };
+    #[cfg(not(feature = "persistence"))]
+    {
+        // Nothing is persisted, so nothing is encoded and nothing can fail.
+        let _ = (ignore_encode_errors, location);
+        let mut memos = zalsa.exclusive_memos();
+        for key in keys {
+            memos.retire(key, &mut report);
+        }
     }
-    let staged = spills.len();
-    let result = spills.finish();
     report.unclassified = zalsa
         .owner_index
         .0
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .unclassified;
+    #[cfg(feature = "persistence")]
     match result {
         Err(error) => {
             report.spill_failed += staged;
