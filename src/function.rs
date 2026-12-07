@@ -802,7 +802,38 @@ where
     fn view_caster(&self) -> &DatabaseDownCaster<C::DbView> {
         self.view_caster
             .get()
-            .expect("tracked function ingredients cannot be accessed before calling `init`")
+            .unwrap_or_else(|| Self::view_unregistered())
+    }
+
+    /// The view caster, taken from `zalsa`'s registered views if nothing has called this query
+    /// yet: a restored memo can be verified, or its contributions walked, before then.
+    #[inline]
+    fn view_caster_in(&self, zalsa: &Zalsa) -> &DatabaseDownCaster<C::DbView> {
+        match self.view_caster.get() {
+            Some(caster) => caster,
+            None => self.init_view_caster_from(zalsa),
+        }
+    }
+
+    #[cold]
+    fn init_view_caster_from(&self, zalsa: &Zalsa) -> &DatabaseDownCaster<C::DbView> {
+        zalsa.assert_ingredient(self);
+        match zalsa.views().try_downcaster_for::<C::DbView>() {
+            Some(caster) => self.view_caster.get_or_init(|| *caster),
+            None => Self::view_unregistered(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn view_unregistered() -> ! {
+        panic!(
+            "tracked function `{}` was reached before its database view `{}` was registered: \
+             call a query that takes that view first, or register it with \
+             `zalsa_register_downcaster` and call `init_view_casters` after restoring",
+            C::DEBUG_NAME,
+            std::any::type_name::<C::DbView>(),
+        )
     }
 }
 
@@ -1531,13 +1562,13 @@ where
 
     unsafe fn maybe_changed_after(
         &self,
-        _zalsa: &Zalsa,
+        zalsa: &Zalsa,
         db: RawDatabase<'_>,
         input: Id,
         revision: Revision,
     ) -> VerifyResult {
         // SAFETY: The `db` belongs to the ingredient as per caller invariant
-        let db = unsafe { self.view_caster().downcast_unchecked(db) };
+        let db = unsafe { self.view_caster_in(zalsa).downcast_unchecked(db) };
         self.maybe_changed_after(db, input, revision)
     }
 
@@ -1706,9 +1737,10 @@ where
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
-        db.zalsa().assert_ingredient(self);
+        let zalsa = db.zalsa();
+        zalsa.assert_ingredient(self);
         let view = self
-            .view_caster()
+            .view_caster_in(zalsa)
             .try_downcast(db)
             .expect("registered query view must match its owning database");
         self.accumulated_map(view, key_index)
@@ -1734,8 +1766,10 @@ where
 
     #[cfg(feature = "persistence")]
     fn init_view_caster(&self, zalsa: &Zalsa) {
-        if let Some(caster) = zalsa.views().try_downcaster_for::<C::DbView>() {
-            self.view_caster.get_or_init(|| *caster);
+        if self.view_caster.get().is_none()
+            && zalsa.views().try_downcaster_for::<C::DbView>().is_some()
+        {
+            self.init_view_caster_from(zalsa);
         }
     }
 

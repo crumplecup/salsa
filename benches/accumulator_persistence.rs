@@ -158,7 +158,5 @@ fn restore_whole(saved: &[u8]) -> salsa::DatabaseImpl {
     let mut db = salsa::DatabaseImpl::default();
     <dyn Database>::try_deserialize(&mut db, &mut rmp_serde::Deserializer::new(saved))
         .expect("the snapshot restores");
-    // As a host does: walking contributions reaches functions nothing has called yet.
-    <dyn Database>::init_view_casters(&db);
     db
 }

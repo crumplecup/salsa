@@ -601,10 +601,11 @@ mod persistence {
         }
 
         /// Set up every tracked function whose database view has been registered, without calling
-        /// any. A tracked function is otherwise set up the first time it is called, and a restored
-        /// memo that depends on one is verified before anything has called it: call this after
-        /// the views are registered (`zalsa_register_downcaster` of each trait) and a state is
-        /// restored.
+        /// any. A tracked function otherwise sets itself up the first time it is called, or when a
+        /// restored memo or accumulated value that depends on it is first reached, from the views
+        /// registered by then, so calling this is optional. A view that no query taking it has
+        /// registered yet must still be registered, with `zalsa_register_downcaster` of its
+        /// trait, before a restored memo reaches a function that takes it.
         pub fn init_view_casters(&self) {
             let zalsa = self.zalsa();
             for ingredient in zalsa.ingredients() {

@@ -1524,7 +1524,7 @@ fn sized_after_a_restore_with(setup: Setup) -> Option<usize> {
 }
 
 #[test]
-fn a_restored_memo_that_depends_on_a_query_nothing_has_called_is_verified_once_it_is_set_up() {
+fn a_restored_memo_that_depends_on_a_query_nothing_has_called_is_verified_without_setup() {
     assert_eq!(
         sized_after_a_restore_with(Setup::InitViewCasters),
         Some(0),
@@ -1532,8 +1532,7 @@ fn a_restored_memo_that_depends_on_a_query_nothing_has_called_is_verified_once_i
     );
     assert_eq!(
         sized_after_a_restore_with(Setup::Nothing),
-        None,
-        "a tracked function that nothing has called cannot be verified through, which is what \
-         setting them up is for"
+        Some(0),
+        "a tracked function that nothing has called sets itself up when verification first reaches it"
     );
 }
