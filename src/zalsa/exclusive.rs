@@ -11,7 +11,14 @@ use rustc_hash::FxHashMap;
 
 use super::{MemoIngredientIndex, Zalsa};
 
-type OwnedMemo = Box<dyn std::any::Any + Send>;
+/// A memo taken out of its slot, erased so that layers can hold the memos of every query.
+pub(crate) type OwnedMemo = Box<dyn std::any::Any + Send>;
+
+/// The memos a query replaced while a layer was recorded, by key.
+pub(crate) type ReplacedMemos = Vec<(Id, OwnedMemo)>;
+
+/// One query's slots in a layer, by key: `None` where that state has no memo.
+pub(crate) type LayerSlots = Vec<(Id, Option<OwnedMemo>)>;
 
 /// A borrow of the database's memo storage that excludes query execution and storage mutation.
 ///
@@ -651,7 +658,7 @@ impl<'storage> ExclusiveMemos<'storage> {
         }
     }
 
-    pub(super) fn take_replaced(&mut self, index: IngredientIndex) -> Vec<(Id, OwnedMemo)> {
+    pub(super) fn take_replaced(&mut self, index: IngredientIndex) -> ReplacedMemos {
         let access = self.reclamation();
         let Some(function) = access.storage().lookup_ingredient(index).as_function() else {
             return Vec::new();
@@ -670,7 +677,7 @@ impl<'storage> ExclusiveMemos<'storage> {
     pub(super) fn take_replaced_struct_makers(
         &mut self,
         index: IngredientIndex,
-    ) -> (Vec<(Id, OwnedMemo)>, Vec<Id>) {
+    ) -> (ReplacedMemos, Vec<Id>) {
         let access = self.reclamation();
         let Some(function) = access.storage().lookup_ingredient(index).as_function() else {
             return (Vec::new(), Vec::new());
@@ -722,7 +729,7 @@ impl<'storage> ExclusiveMemos<'storage> {
     pub(super) fn swap(
         &mut self,
         index: IngredientIndex,
-        entries: Vec<(Id, Option<OwnedMemo>)>,
+        entries: LayerSlots,
     ) -> Vec<(Id, Option<OwnedMemo>)> {
         let mut displaced = Vec::new();
         let mut installs = Vec::new();
@@ -859,10 +866,10 @@ impl<'storage> ExclusiveMemos<'storage> {
             }
             let read = frame.reads[frame.next];
             frame.next += 1;
-            if let Some(found) = enter(read, &mut stack, known) {
-                if let Some(parent) = stack.last_mut() {
-                    parent.found |= found;
-                }
+            if let Some(found) = enter(read, &mut stack, known)
+                && let Some(parent) = stack.last_mut()
+            {
+                parent.found |= found;
             }
         }
     }
@@ -923,8 +930,7 @@ mod field_inspection_tests {
             let function = access.ingredient.as_function().unwrap();
             let rejected = function
                 .replace_owned_memo(access, Box::new(String::from("wrong type")))
-                .err()
-                .expect("preserve rejected ownership");
+                .expect_err("preserve rejected ownership");
             assert_eq!(*rejected.downcast::<String>().unwrap(), "wrong type");
             assert!(memos.get(key).is_some());
         }
@@ -1044,6 +1050,7 @@ mod field_inspection_tests {
     }
 
     #[test]
+    #[cfg(feature = "persistence")]
     fn ingredient_provenance_survives_temporary_restoration_removal() {
         let mut db = crate::DatabaseImpl::default();
         let setting = Setting::new(&db, 10);

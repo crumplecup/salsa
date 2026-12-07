@@ -262,6 +262,7 @@ mod active_query;
 mod attach;
 mod cancelled;
 mod certify;
+#[cfg(feature = "persistence")]
 mod chunks;
 mod cycle;
 mod database;

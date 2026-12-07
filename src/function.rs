@@ -297,7 +297,7 @@ impl<'db> FunctionIngredientRef<'db> {
     pub(crate) fn take_replaced_memos(
         &self,
         access: &crate::zalsa::MemoReclamation<'_>,
-    ) -> Vec<(Id, Box<dyn std::any::Any + Send>)> {
+    ) -> crate::zalsa::ReplacedMemos {
         self.ingredient.take_replaced_memos(access)
     }
 
@@ -307,7 +307,7 @@ impl<'db> FunctionIngredientRef<'db> {
     pub(crate) fn take_replaced_struct_makers(
         &self,
         access: &crate::zalsa::MemoReclamation<'_>,
-    ) -> (Vec<(Id, Box<dyn std::any::Any + Send>)>, Vec<Id>) {
+    ) -> (crate::zalsa::ReplacedMemos, Vec<Id>) {
         self.ingredient.take_replaced_struct_makers(access)
     }
 
@@ -375,7 +375,7 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     fn take_replaced_memos(
         &self,
         access: &crate::zalsa::MemoReclamation<'_>,
-    ) -> Vec<(Id, Box<dyn std::any::Any + Send>)>;
+    ) -> crate::zalsa::ReplacedMemos;
 
     /// The memos that made tracked structs and were replaced while recording. One whose run since made the same structs, of kinds whose fields are put back, is given back to
     /// be put back with them; the key of any other is given to be made out of date at each swap.
@@ -383,7 +383,7 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     fn take_replaced_struct_makers(
         &self,
         access: &crate::zalsa::MemoReclamation<'_>,
-    ) -> (Vec<(Id, Box<dyn std::any::Any + Send>)>, Vec<Id>);
+    ) -> (crate::zalsa::ReplacedMemos, Vec<Id>);
 
     /// The keys that got a memo for the first time while recording.
     fn take_created_memo_keys(&self) -> Vec<Id>;
@@ -408,6 +408,19 @@ pub(crate) trait FunctionIngredient: Send + Sync {
         input: Id,
     ) -> Option<ProvisionalStatus<'db>>;
 }
+
+/// A replaced memo, kept by key while a layer is recorded.
+type RecordedMemos<C> = Vec<(Id, delete::SharedBox<memo::Memo<C>>)>;
+
+/// The kept results of each key.
+type KeptVariants<C> =
+    crate::hash::FxHashMap<Id, Vec<crate::variants::Kept<delete::SharedBox<memo::Memo<C>>>>>;
+
+/// The tracked structs held for each key, with the identity each was made with.
+type HeldStructs = crate::hash::FxHashMap<Id, Vec<(crate::tracked_struct::Identity, Id)>>;
+
+/// What a state holds of each key's kept result that was given back: what it read, and its bytes.
+type GivenBack = crate::hash::FxHashMap<Id, (crate::variants::Read, Arc<[u8]>)>;
 
 /// Function ingredients are the "workhorse" of salsa.
 ///
@@ -472,11 +485,11 @@ pub struct IngredientImpl<C: Configuration> {
 
     /// While a layer is being recorded: the memos that a query running again replaced, as they were, in the order they were replaced. They are kept and not freed, so that
     /// the state before the flip can be put back (see `Zalsa::end_memo_layer`).
-    recorded: std::sync::Mutex<Option<Vec<(Id, delete::SharedBox<memo::Memo<C>>)>>>,
+    recorded: std::sync::Mutex<Option<RecordedMemos<C>>>,
 
     /// While a layer is being recorded: the keys of the memos that made tracked structs and were replaced. What they made cannot be put back by putting them back, so they are
     /// not kept: they are made out of date at each swap, and run again against the state that is swapped in.
-    recorded_stale: std::sync::Mutex<Vec<(Id, delete::SharedBox<memo::Memo<C>>)>>,
+    recorded_stale: std::sync::Mutex<RecordedMemos<C>>,
 
     /// Whether a layer is being recorded: looked at before the log is, so that a query that runs again when nothing is recorded takes no lock.
     recording: std::sync::atomic::AtomicBool,
@@ -488,18 +501,16 @@ pub struct IngredientImpl<C: Configuration> {
     pending_variants: std::sync::Mutex<crate::hash::FxHashMap<Id, crate::variants::Read>>,
 
     /// The kept results of each key, with what each read.
-    variants: std::sync::Mutex<
-        crate::hash::FxHashMap<Id, Vec<crate::variants::Kept<delete::SharedBox<memo::Memo<C>>>>>,
-    >,
+    variants: std::sync::Mutex<KeptVariants<C>>,
 
     /// The tracked structs each key's memos have made that a flip is why they stopped, or started, making them: kept allocated and given back to the next run
     /// that makes them, so that a struct a context declares is the same struct each time the context is flipped in, in this process or a later one.
-    held: std::sync::Mutex<crate::hash::FxHashMap<Id, Vec<(crate::tracked_struct::Identity, Id)>>>,
+    held: std::sync::Mutex<HeldStructs>,
     /// Whether there is a held struct: looked at before the map is.
     has_held: std::sync::atomic::AtomicBool,
 
     /// What a state holds of a kept result that was given back, for it to be kept again as it is: one that reads the same is the same result.
-    given_back: std::sync::Mutex<crate::hash::FxHashMap<Id, (crate::variants::Read, Arc<[u8]>)>>,
+    given_back: std::sync::Mutex<GivenBack>,
 
     /// Whether there is a kept result: looked at before the map is, so that a query that runs when none is takes no lock.
     has_variants: std::sync::atomic::AtomicBool,
@@ -799,6 +810,8 @@ where
         self.memo_ingredient_indices.get_zalsa_id(zalsa, id)
     }
 
+    /// The view caster, for paths that cannot reach the storage to initialize it.
+    #[cfg(feature = "accumulator")]
     fn view_caster(&self) -> &DatabaseDownCaster<C::DbView> {
         self.view_caster
             .get()
@@ -907,7 +920,7 @@ where
     fn take_replaced_memos(
         &self,
         access: &crate::zalsa::MemoReclamation<'_>,
-    ) -> Vec<(Id, Box<dyn std::any::Any + Send>)> {
+    ) -> crate::zalsa::ReplacedMemos {
         access.assert_ingredient(self);
         self.recording
             .store(false, std::sync::atomic::Ordering::Release);
@@ -940,7 +953,7 @@ where
     fn take_replaced_struct_makers(
         &self,
         access: &crate::zalsa::MemoReclamation<'_>,
-    ) -> (Vec<(Id, Box<dyn std::any::Any + Send>)>, Vec<Id>) {
+    ) -> (crate::zalsa::ReplacedMemos, Vec<Id>) {
         access.assert_ingredient(self);
         let inspection = access.inspection();
         let zalsa = inspection.storage();

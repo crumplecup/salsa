@@ -91,6 +91,7 @@ pub(crate) fn runs_nothing() -> bool {
 }
 
 /// Do `walk` with verification on this thread running no query: what could only be told by running one is changed.
+#[cfg(feature = "persistence")]
 pub(crate) fn running_nothing<R>(walk: impl FnOnce() -> R) -> R {
     struct Restore(bool);
     impl Drop for Restore {

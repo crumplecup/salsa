@@ -801,7 +801,7 @@ impl QueryRevisionsExtra {
             Some(QueryRevisionsExtraInner {
                 ownership: None,
                 #[cfg(feature = "accumulator")]
-                accumulated: std::mem::take(accumulated).into(),
+                accumulated: memo_accumulated(std::mem::take(accumulated)),
                 #[cfg(all(feature = "persistence", feature = "accumulator"))]
                 contributors: None,
                 #[cfg(all(feature = "persistence", feature = "accumulator"))]
@@ -823,6 +823,15 @@ impl QueryRevisionsExtra {
 type MemoAccumulatedMap = std::sync::Arc<AccumulatedMap>;
 #[cfg(all(feature = "accumulator", not(feature = "persistence")))]
 type MemoAccumulatedMap = AccumulatedMap;
+
+/// A query's accumulated values, held as its memo holds them.
+#[cfg(feature = "accumulator")]
+fn memo_accumulated(map: AccumulatedMap) -> MemoAccumulatedMap {
+    #[cfg(feature = "persistence")]
+    return std::sync::Arc::new(map);
+    #[cfg(not(feature = "persistence"))]
+    map
+}
 
 #[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 struct QueryRevisionsExtraInner {
@@ -2705,6 +2714,26 @@ pub(crate) mod persistence {
     }
 }
 
+impl ZalsaLocal {
+    pub(crate) fn copy_query_ownership(
+        &self,
+        key: DatabaseKeyIndex,
+    ) -> Option<Box<crate::ownership::MemoOwnership>> {
+        self.with_query_stack(|stack| {
+            stack
+                .iter()
+                .rev()
+                .find(|frame| frame.database_key_index == key)
+                .and_then(|frame| {
+                    frame
+                        .ownership
+                        .as_ref()
+                        .map(|ownership| ownership.copy_declaration())
+                })
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::mem::size_of;
@@ -3035,27 +3064,5 @@ mod tests {
         let id = unsafe { Id::from_index(index) }.with_generation(generation);
 
         DatabaseKeyIndex::new(IngredientIndex::new(ingredient), id)
-    }
-}
-
-impl ZalsaLocal {
-    pub(crate) fn copy_query_ownership(
-        &self,
-        key: DatabaseKeyIndex,
-    ) -> Option<Box<crate::ownership::MemoOwnership>> {
-        {
-            self.with_query_stack(|stack| {
-                stack
-                    .iter()
-                    .rev()
-                    .find(|frame| frame.database_key_index == key)
-                    .and_then(|frame| {
-                        frame
-                            .ownership
-                            .as_ref()
-                            .map(|ownership| ownership.copy_declaration())
-                    })
-            })
-        }
     }
 }

@@ -102,6 +102,7 @@ pub struct KeyedIngredient {
     /// if it was not restored): what a save of it would hold is then not what that state holds.
     changed_since_restore: std::sync::atomic::AtomicBool,
     /// For each kind of key, what says a number for what a key holds now (see `Database::describe_keys`).
+    #[cfg(feature = "persistence")]
     describers: std::sync::RwLock<FxHashMap<u32, std::sync::Arc<Describer>>>,
 }
 
@@ -114,13 +115,16 @@ thread_local! {
 /// asks for can be the query being computed (a cycle), or ask for it.
 static DESCRIBER_EXECUTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// See [`DESCRIBER_EXECUTIONS`].
+/// How many queries this process has run while a describer was saying what a key holds, which
+/// none may. Nonzero means some describer runs queries.
 pub fn describer_executions() -> u64 {
     DESCRIBER_EXECUTIONS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+#[cfg(feature = "persistence")]
 struct Describing;
 
+#[cfg(feature = "persistence")]
 impl Describing {
     fn enter() -> Self {
         DESCRIBING.with(|depth| depth.set(depth.get() + 1));
@@ -128,6 +132,7 @@ impl Describing {
     }
 }
 
+#[cfg(feature = "persistence")]
 impl Drop for Describing {
     fn drop(&mut self) {
         DESCRIBING.with(|depth| depth.set(depth.get() - 1));
@@ -143,6 +148,7 @@ pub(crate) fn said_if_describing(query: &'static str) {
 }
 
 /// A number for what a key, read under a scope, holds now: for a key that nothing holds too.
+#[cfg(feature = "persistence")]
 pub(crate) type Describer = dyn Fn(&dyn Database, Id, Id) -> Option<u64> + Send + Sync;
 
 /// One entry of what is saved.
@@ -164,10 +170,12 @@ impl KeyedIngredient {
             index,
             table: std::sync::RwLock::new(Table::default()),
             changed_since_restore: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "persistence")]
             describers: Default::default(),
         }
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn describe(zalsa: &Zalsa, kind: u32, describer: std::sync::Arc<Describer>) {
         Self::of(zalsa)
             .describers
@@ -177,6 +185,7 @@ impl KeyedIngredient {
     }
 
     /// A number for what `key` holds now, as the owner of its kind says it: `None` when no owner does.
+    #[cfg(feature = "persistence")]
     fn holds(&self, db: &dyn Database, key: Id) -> Option<u64> {
         let (scope, kind) = {
             let table = self.table();

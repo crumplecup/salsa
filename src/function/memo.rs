@@ -39,15 +39,15 @@ impl<C: Configuration> IngredientImpl<C> {
             let old = super::delete::SharedBox::displaced(old, zalsa);
             super::delete::RetireOnDrop::new(&self.deleted_entries, old)
         });
-        if let Some(old) = &old {
-            if let Some(ownership) = old.as_ref().header.revisions.ownership() {
-                ownership.supersede();
-            }
+        if let Some(old) = &old
+            && let Some(ownership) = old.as_ref().header.revisions.ownership()
+        {
+            ownership.supersede();
         }
-        if new.has_ram_payload() {
-            if let Some(ownership) = new.header.revisions.ownership() {
-                ownership.attach(&zalsa.owner_index, self.database_key_index(id));
-            }
+        if new.has_ram_payload()
+            && let Some(ownership) = new.header.revisions.ownership()
+        {
+            ownership.attach(&zalsa.owner_index, self.database_key_index(id));
         }
         (new, old)
     }
@@ -151,6 +151,10 @@ pub(super) struct Spilled<C: Configuration> {
     /// `Spilled` or none (see [`crate::chunks`]).
     pub(super) from_state: bool,
     /// Whether the state this was restored from wrote the memo as current: its bytes say so, and are not kept once it has stopped being.
+    #[cfg_attr(
+        not(feature = "persistence"),
+        expect(dead_code, reason = "read only when saving or spilling")
+    )]
     pub(super) saved_as_current: bool,
     pub(super) at: SpilledAt,
     pub(super) restored: std::sync::OnceLock<C::Output<'static>>,
@@ -158,6 +162,10 @@ pub(super) struct Spilled<C: Configuration> {
 
 /// Where an encoded value is.
 #[derive(Debug)]
+#[cfg_attr(
+    not(feature = "persistence"),
+    expect(dead_code, reason = "values are encoded only when persisting")
+)]
 pub(super) enum SpilledAt {
     /// In the spill store, under this key.
     Stored(crate::spill::SpillKey),
@@ -322,6 +330,7 @@ impl MemoHeader {
 
     /// Say the memo is valid at the current revision, which something other than walking what it
     /// reads has shown (see [`crate::flatten::Closure`]).
+    #[cfg(feature = "persistence")]
     pub(crate) fn mark_verified_now(&self, zalsa: &Zalsa) {
         self.verified_at.store(zalsa.current_revision());
     }
@@ -446,6 +455,7 @@ impl<C: Configuration> Memo<C> {
     }
 
     /// Whether this is the memo a restored state held, as it was restored (see [`Spilled::from_state`]).
+    #[cfg(feature = "persistence")]
     pub(super) fn bytes_hold_at(&self, current: Revision) -> bool {
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
         if self.header.revisions.accumulator_summary_changed() {
@@ -499,10 +509,10 @@ impl<C: Configuration> Memo<C> {
         owners: &std::sync::Arc<crate::ownership::OwnerIndex>,
         key: DatabaseKeyIndex,
     ) {
-        if self.has_ram_payload() {
-            if let Some(ownership) = self.header.revisions.ownership() {
-                ownership.attach(owners, key);
-            }
+        if self.has_ram_payload()
+            && let Some(ownership) = self.header.revisions.ownership()
+        {
+            ownership.attach(owners, key);
         }
     }
 
@@ -528,10 +538,10 @@ impl<C: Configuration> Memo<C> {
     }
 
     pub(super) fn detach_if_no_ram_payload(&self) {
-        if !self.has_ram_payload() {
-            if let Some(ownership) = self.header.revisions.ownership() {
-                ownership.detach();
-            }
+        if !self.has_ram_payload()
+            && let Some(ownership) = self.header.revisions.ownership()
+        {
+            ownership.detach();
         }
     }
 

@@ -1,5 +1,5 @@
 mod exclusive;
-pub(crate) use exclusive::MemoReclamation;
+pub(crate) use exclusive::{LayerSlots, MemoReclamation, ReplacedMemos};
 
 pub use exclusive::{
     ExclusiveMemo, ExclusiveMemos, MemoInspection, MemoMutation, MemoReader, TrackedFieldMutation,
@@ -230,10 +230,12 @@ pub struct Zalsa {
 
     /// What a save has worked out of the dependencies of the memos so far, kept from one ingredient
     /// to the next while the save lasts (see `flatten`), and dropped when the next save begins.
+    #[cfg(feature = "persistence")]
     save_flattener: std::sync::Mutex<Option<crate::flatten::EdgeFlattener>>,
 
     /// How the state this database was restored from cut each ingredient into chunks, by ingredient
     /// index, for the save that follows (see `chunks`).
+    #[cfg(feature = "persistence")]
     chunk_plan: std::sync::Mutex<
         crate::hash::FxHashMap<u32, std::sync::Arc<Vec<crate::chunks::PlannedChunk>>>,
     >,
@@ -300,7 +302,9 @@ impl Zalsa {
             owner_index: Default::default(),
             ownership_resolvers: Default::default(),
             cutoffs: std::sync::RwLock::new(Vec::new()),
+            #[cfg(feature = "persistence")]
             save_flattener: std::sync::Mutex::new(None),
+            #[cfg(feature = "persistence")]
             chunk_plan: std::sync::Mutex::new(Default::default()),
             nonce: NONCE.nonce(),
             extensions: std::sync::Mutex::new(FxHashMap::default()),
@@ -394,6 +398,7 @@ impl Zalsa {
         self.spill_storage
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn has_accumulators(&self) -> bool {
         #[cfg(feature = "accumulator")]
         {
@@ -440,13 +445,15 @@ impl Zalsa {
 
     pub(crate) fn assert_ingredient<I: Ingredient + ?Sized>(&self, ingredient: &I) {
         let index = ingredient.ingredient_index().as_u32() as usize;
-        let is_same = |owned: &Box<dyn Ingredient>| std::ptr::addr_eq(&**owned, ingredient);
+        let is_same = |owned: &dyn Ingredient| std::ptr::addr_eq(owned, ingredient);
         assert!(
-            self.ingredients_vec.get(index).is_some_and(is_same)
+            self.ingredients_vec
+                .get(index)
+                .is_some_and(|owned| is_same(&**owned))
                 // Restoration temporarily removes the ingredient being decoded.
                 // Remaining ingredients still belong to this storage, but those
                 // after the removed entry are shifted left until it is returned.
-                || self.ingredients_vec.iter().any(is_same),
+                || self.ingredients_vec.iter().any(|owned| is_same(&**owned)),
             "ingredient belongs to a different database"
         );
     }
@@ -495,6 +502,7 @@ impl Zalsa {
 
     /// Whether some query's value is saved as the value of `ingredient`: its own walk goes through the
     /// query it fingerprints, so what it reaches is not what every other ingredient's does.
+    #[cfg(feature = "persistence")]
     pub(crate) fn is_fingerprint(&self, ingredient: IngredientIndex) -> bool {
         self.cutoffs
             .read()
@@ -504,6 +512,7 @@ impl Zalsa {
     }
 
     /// Say how the state this database was restored from cut the ingredients into chunks.
+    #[cfg(feature = "persistence")]
     pub(crate) fn set_chunk_plan(&self, plan: Vec<(u32, Vec<crate::chunks::PlannedChunk>)>) {
         *self
             .chunk_plan
@@ -515,6 +524,7 @@ impl Zalsa {
     }
 
     /// How the last state cut the ingredient `index`, if it is said.
+    #[cfg(feature = "persistence")]
     pub(crate) fn chunk_plan_of(
         &self,
         index: IngredientIndex,
@@ -527,6 +537,7 @@ impl Zalsa {
     }
 
     /// Begin a save: what an earlier one worked out is dropped.
+    #[cfg(feature = "persistence")]
     pub(crate) fn begin_save(&self) {
         *self
             .save_flattener
@@ -537,6 +548,7 @@ impl Zalsa {
     /// The flattener the save in progress shares among the ingredients whose walk does not depend on
     /// which of them it is for, taken (so it is not shared with itself) and to be given back with
     /// [`Self::return_save_flattener`].
+    #[cfg(feature = "persistence")]
     pub(crate) fn take_save_flattener(&self) -> crate::flatten::EdgeFlattener {
         self.save_flattener
             .lock()
@@ -545,6 +557,7 @@ impl Zalsa {
             .unwrap_or_default()
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn return_save_flattener(&self, flattener: crate::flatten::EdgeFlattener) {
         *self
             .save_flattener
@@ -553,6 +566,7 @@ impl Zalsa {
     }
 
     /// Say that the value of `fingerprint` stands for the value of `query`.
+    #[cfg(feature = "persistence")]
     pub(crate) fn register_cutoff(&self, query: IngredientIndex, fingerprint: IngredientIndex) {
         let mut cutoffs = self
             .cutoffs
@@ -714,12 +728,14 @@ impl Zalsa {
 
     /// **NOT SEMVER STABLE**
     #[doc(hidden)]
+    #[cfg(feature = "persistence")]
     pub(crate) fn take_ingredient(&mut self, index: IngredientIndex) -> Box<dyn Ingredient> {
         self.ingredients_vec.remove(index.as_u32() as usize)
     }
 
     /// **NOT SEMVER STABLE**
     #[doc(hidden)]
+    #[cfg(feature = "persistence")]
     pub(crate) fn replace_ingredient(
         &mut self,
         index: IngredientIndex,
@@ -871,10 +887,7 @@ impl Zalsa {
         let started = self.layer_started;
         self.layer_recording = false;
         let mut tainted = FxHashMap::default();
-        let mut planned: Vec<(
-            IngredientIndex,
-            Vec<(Id, Option<Box<dyn std::any::Any + Send>>)>,
-        )> = Vec::new();
+        let mut planned: Vec<(IngredientIndex, LayerSlots)> = Vec::new();
         let mut layer = MemoLayer {
             storage: Some(self.nonce()),
             ..MemoLayer::default()
@@ -918,7 +931,6 @@ impl Zalsa {
                 planned.push((index, entries));
             }
         }
-        drop(memos);
         // What the flip's memos read was said while it was in force: each is kept by that and not with the layer, whether the swap takes it out of its slot or leaves it
         // there (one that read nothing that changed, or had no memo before), in which case it is taken out here: whoever asks with the values it read is given it.
         let pending: Vec<(IngredientIndex, Vec<(Id, crate::variants::Read)>)> = self
@@ -1091,7 +1103,6 @@ impl Zalsa {
                 }
             }
         }
-        drop(memos);
         self.forget_planned(planned)
     }
 
@@ -1117,7 +1128,6 @@ impl Zalsa {
                 taken.push((executor, memo));
             }
         }
-        drop(memos);
         // What a memo made goes with it, as when the query runs again without making it.
         for (executor, memo) in &taken {
             memo.remove_outputs(self, *executor);
@@ -1402,10 +1412,7 @@ pub(crate) unsafe fn transmute_data_mut_ptr<T: ?Sized, U>(t: &mut T) -> &mut U {
 pub struct MemoLayer {
     /// Absent only for an empty, default-constructed layer.
     storage: Option<crate::nonce::Nonce<StorageNonce>>,
-    entries: Vec<(
-        IngredientIndex,
-        Vec<(Id, Option<Box<dyn std::any::Any + Send>>)>,
-    )>,
+    entries: Vec<(IngredientIndex, LayerSlots)>,
     /// The memos that made tracked structs and that the flip ran again: made out of date at each swap, and not swapped.
     stale: Vec<(IngredientIndex, Vec<Id>)>,
     /// What the other state's structs hold, for the structs whose fields are swapped.

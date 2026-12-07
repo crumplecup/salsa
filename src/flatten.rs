@@ -454,6 +454,7 @@ pub struct EdgeFlattener {
     /// Edges a hook adds, taken to be put in a set.
     scratch: FxIndexSet<QueryEdge>,
     /// The set of each restored set a memo refers to, made once.
+    #[cfg(feature = "persistence")]
     restored: FxHashMap<u32, LeafSet>,
     stats: FlattenStats,
 }
@@ -508,6 +509,7 @@ impl Default for EdgeFlattener {
             next: 0,
             lowlink: usize::MAX,
             scratch: FxIndexSet::default(),
+            #[cfg(feature = "persistence")]
             restored: FxHashMap::default(),
             stats: FlattenStats::default(),
         }
@@ -539,6 +541,7 @@ impl EdgeFlattener {
 
     /// The set of the edges of the restored set `number`: the set a memo that refers to it is saved
     /// as referring to, so a state saved again shares what the state restored shared.
+    #[cfg(feature = "persistence")]
     pub(crate) fn restored_set(&mut self, id: RestoredSetId) -> LeafSet {
         let number = id.number();
         if let Some(set) = self.restored.get(&number) {
@@ -561,6 +564,7 @@ impl EdgeFlattener {
     /// edges themselves (their ingredient, then their key) and not of the order they were first reached,
     /// which is the order other ingredients' walks happened to leave: an ingredient whose sets have not
     /// changed saves the same bytes however the others were walked.
+    #[cfg(feature = "persistence")]
     pub(crate) fn localize(&self, sets: &[LeafSet]) -> (Vec<QueryEdge>, Vec<Vec<(u32, u32)>>) {
         let mut used = RunBuilder::default();
         for set in sets {
@@ -618,6 +622,7 @@ impl EdgeFlattener {
     /// The kinds of query that read the most leaf edges themselves, most first, as `name=walked
     /// x average (most)`: a kind that reads many itself goes through every file, however few the
     /// kinds below it read.
+    #[cfg(feature = "persistence")]
     pub(crate) fn direct(&self, count: usize) -> String {
         let mut all: Vec<_> = self.direct.iter().collect();
         all.sort_by_key(|(name, (_, total, most))| {
@@ -651,6 +656,7 @@ impl EdgeFlattener {
     /// The kinds of query with the widest single query, widest first, as `name=walked x average
     /// (most) [what the widest reached]`: the widest are what everything reading them depends on a
     /// great deal through, and what they reached says whether it is every file's text.
+    #[cfg(feature = "persistence")]
     pub(crate) fn breadth(&self, count: usize) -> String {
         let mut all: Vec<_> = self.breadth.iter().collect();
         all.sort_by_key(|(name, (_, _, most))| (std::cmp::Reverse(*most), **name));
@@ -691,11 +697,13 @@ impl EdgeFlattener {
     }
 
     /// What this has done so far.
+    #[cfg(feature = "persistence")]
     pub(crate) fn stats(&self) -> FlattenStats {
         self.stats
     }
 
     /// How many queries have a result kept.
+    #[cfg(feature = "persistence")]
     pub(crate) fn kept(&self) -> u64 {
         self.done.len() as u64
     }
@@ -1168,6 +1176,7 @@ pub fn flatten_breadth(ingredient: &str) -> Option<String> {
         .map(|(_, breadth)| breadth.clone())
 }
 
+#[cfg(feature = "persistence")]
 pub(crate) fn note_breadth(ingredient: &'static str, breadth: String) {
     if let Ok(mut all) = LAST_BREADTH.lock() {
         all.retain(|(name, _)| *name != ingredient);
@@ -1194,6 +1203,7 @@ pub fn set_verifications() -> (u64, u64, u64) {
 /// Whether the leaf `edge` of a set is known not to have changed after `since`, from the input it
 /// is, with no query run and no query walked. A leaf that is a persisted query is not known so
 /// here: that is for walking what it reads.
+#[cfg(feature = "persistence")]
 pub(crate) fn edge_unchanged(
     db: &dyn crate::Database,
     edge: QueryEdge,
@@ -1352,6 +1362,7 @@ pub(crate) fn set_changed_after(
 /// Whether `edge` is a crate's `data` of the lowest durability. Crates the loader made are written
 /// at a higher one (and, whether or not that is under the watermark, are edges of their own or
 /// summarized), so these are the ones a tool added.
+#[cfg(feature = "persistence")]
 pub(crate) fn is_low_crate_data(zalsa: &Zalsa, edge: QueryEdge) -> bool {
     if edge.is_summary() {
         return false;
@@ -1363,6 +1374,7 @@ pub(crate) fn is_low_crate_data(zalsa: &Zalsa, edge: QueryEdge) -> bool {
 
 /// The chain of queries from the memo whose edges are `edges` down to the first crate `data`
 /// input of the lowest durability it depends on, as text for an event.
+#[cfg(feature = "persistence")]
 pub(crate) fn explain_low_crate_data(
     reader: &MemoReader<'_>,
     edges: crate::zalsa_local::QueryEdges<'_>,

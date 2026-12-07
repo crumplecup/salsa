@@ -446,7 +446,7 @@ mod persistence {
     impl dyn Database {
         /// Say how to tell what a key of a kind holds now (see `salsa::keyed::read_of`): `describe` gives a number for what the key, read under a scope, holds in the
         /// values in force, the same for the same, and a number for a key nothing holds too; `None` for what it cannot tell. A result that read keys no one describes
-        /// is not kept (see [`Self::keep_variants`]). It reads what it reads without being depended on.
+        /// is not kept (see [`Self::keep_variants`](crate::Database#method.keep_variants)). It reads what it reads without being depended on.
         pub fn describe_keys<View: ?Sized + std::any::Any>(
             &mut self,
             kind: u32,
@@ -522,7 +522,7 @@ mod persistence {
         }
 
         /// Verify every persisted memo at the current revision, running again the queries whose
-        /// dependencies changed. Call it before [`Self::as_serialize`]: a memo is saved with the
+        /// dependencies changed. Call it before [`Self::as_serialize`](crate::Database#method.as_serialize): a memo is saved with the
         /// dependencies of the queries it reads as they are now, and so must be valid as of now.
         pub fn verify_persisted_memos(&self) {
             self.verify_persisted_memos_part(0, 1);
@@ -531,7 +531,7 @@ mod persistence {
         /// Verify the persisted memos that flattening what they read is enough to verify, for the
         /// ingredients of one part of `parts`: part `part` takes every `parts`th ingredient. It runs
         /// no query, so the parts may run at once; call it for every part before
-        /// [`Self::verify_persisted_memos_part`], which verifies the rest.
+        /// [`Self::verify_persisted_memos_part`](crate::Database#method.verify_persisted_memos_part), which verifies the rest.
         ///
         /// If the database registers native accumulators, this uses ordinary
         /// verification without executing queries instead of flattening. This
@@ -554,7 +554,7 @@ mod persistence {
 
         /// The memos of one part of `parts` of every persisted ingredient: part `part` takes the memos whose
         /// key, as a number, is `part` modulo `parts`: a part does not depend on which memos exist when it looks. Calling it for each part, each from a handle of its own on its own
-        /// thread, verifies every memo as [`Self::verify_persisted_memos`] does, with the walks
+        /// thread, verifies every memo as [`Self::verify_persisted_memos`](crate::Database#method.verify_persisted_memos) does, with the walks
         /// through what the memos read shared between the threads as queries are.
         pub fn verify_persisted_memos_part(&self, part: usize, parts: usize) {
             let zalsa = self.zalsa();
@@ -566,7 +566,7 @@ mod persistence {
             }
         }
 
-        /// [`Self::verify_persisted_memos_part`] running no query: what each memo read is walked and compared by revision, and a memo that could only be shown
+        /// [`Self::verify_persisted_memos_part`](crate::Database#method.verify_persisted_memos_part) running no query: what each memo read is walked and compared by revision, and a memo that could only be shown
         /// current by running something is left as it is, unverified. A save stores what the run has and calculates nothing.
         pub fn verify_persisted_memos_without_running_part(&self, part: usize, parts: usize) {
             crate::function::maybe_changed_after::running_nothing(|| {
@@ -588,7 +588,7 @@ mod persistence {
             found
         }
 
-        /// [`Self::verify_persisted_memos_without_running_part`] for the memos given, which any share of [`Self::unverified_persisted_memos`] is.
+        /// [`Self::verify_persisted_memos_without_running_part`](crate::Database#method.verify_persisted_memos_without_running_part) for the memos given, which any share of [`Self::unverified_persisted_memos`](crate::Database#method.unverified_persisted_memos) is.
         pub fn verify_memos_without_running(&self, memos: &[crate::DatabaseKeyIndex]) {
             let zalsa = self.zalsa();
             crate::function::maybe_changed_after::running_nothing(|| {
@@ -711,7 +711,7 @@ mod persistence {
 
         /// Say how the state this database was restored from cut each ingredient into chunks (by
         /// ingredient index), so that a save can leave to it the entries nothing has changed (see
-        /// [`PlannedChunk`](crate::PlannedChunk)). It is used by the next [`Self::save_segments`] that writes
+        /// [`PlannedChunk`](crate::PlannedChunk)). It is used by the next [`Self::save_segments`](crate::Database#method.save_segments) that writes
         /// canonical stamps, as the state it describes was.
         pub fn set_chunk_plan(&mut self, plan: Vec<(u32, Vec<crate::chunks::PlannedChunk>)>) {
             self.zalsa_mut().set_chunk_plan(plan);
@@ -829,8 +829,8 @@ mod persistence {
                 .collect()
         }
 
-        /// Restore one ingredient that [`Self::save_segments`] wrote, from `deserializer`. Segments
-        /// are restored in the order they were written, and [`Self::finish_segments`] follows the last.
+        /// Restore one ingredient that [`Self::save_segments`](crate::Database#method.save_segments) wrote, from `deserializer`. Segments
+        /// are restored in the order they were written, and [`Self::finish_segments`](crate::Database#method.finish_segments) follows the last.
         pub fn restore_segment<'db, D>(
             &mut self,
             header: &SegmentHeader,
@@ -869,7 +869,7 @@ mod persistence {
         /// survive ingredient type erasure.
         ///
         /// This compatibility API modifies the database in place. Use
-        /// [`Self::begin_restore`] for atomic restoration across all segments.
+        /// [`Self::begin_restore`](crate::Database#method.begin_restore) for atomic restoration across all segments.
         #[track_caller]
         pub fn try_restore_segment<'de, D>(
             &mut self,
@@ -1014,7 +1014,7 @@ mod persistence {
         }
     }
 
-    /// Names an ingredient written by [`Database::save_segments`]: its index in the database, which
+    /// Names an ingredient written by [`Database::save_segments`](crate::Database#method.save_segments): its index in the database, which
     /// a restore needs, and its name, which says what it is.
     #[derive(Clone, Copy, Debug)]
     pub struct Segment {
@@ -1033,7 +1033,7 @@ mod persistence {
     }
 
     /// What a segmented state says before its ingredients: how its stamps are written and the
-    /// runtime's state. It is serialized by [`Database::save_segments`] and read back by the
+    /// runtime's state. It is serialized by [`Database::save_segments`](crate::Database#method.save_segments) and read back by the
     /// restore.
     #[derive(serde::Deserialize)]
     pub struct SegmentHeader {

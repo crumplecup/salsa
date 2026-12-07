@@ -74,10 +74,13 @@ fn transient(db: &dyn TestDb) -> u32 {
 #[salsa::tracked(persist, returns(copy))]
 fn root(db: &dyn TestDb) -> u32 {
     db.record("root");
+    // Call order decides contribution order.
     if State::get(db).reversed(db) {
-        leaf(db, 1) + transient(db)
+        let leaf = leaf(db, 1);
+        leaf + transient(db)
     } else {
-        transient(db) + leaf(db, 1)
+        let transient = transient(db);
+        transient + leaf(db, 1)
     }
 }
 

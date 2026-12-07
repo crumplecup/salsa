@@ -291,10 +291,10 @@ impl MemoOwnership {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take();
-        if let Some(membership) = membership {
-            if let Some(index) = membership.index.upgrade() {
-                index.remove(&membership, &self.declaration);
-            }
+        if let Some(membership) = membership
+            && let Some(index) = membership.index.upgrade()
+        {
+            index.remove(&membership, &self.declaration);
         }
     }
 }
@@ -452,8 +452,10 @@ fn retire_owned_values_impl(
     // Capture before closures used below to construct errors.
     let location = std::panic::Location::caller();
     let zalsa = db.zalsa_mut();
-    let mut report = OwnerRetirementReport::default();
-    report.deferred_released = zalsa.drain_deferred_memos();
+    let mut report = OwnerRetirementReport {
+        deferred_released: zalsa.drain_deferred_memos(),
+        ..OwnerRetirementReport::default()
+    };
     let keys = {
         let mut state = zalsa
             .owner_index

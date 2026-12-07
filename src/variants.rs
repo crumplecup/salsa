@@ -151,23 +151,21 @@ impl Read {
     /// Native identities, payloads and fields without codecs remain local.
     #[cfg(feature = "persistence")]
     pub(crate) fn is_persistable(&self) -> bool {
-        if !self.native_keys.is_empty()
+        let local = !self.native_keys.is_empty()
             || self
                 .outputs
                 .as_ref()
-                .is_some_and(|outputs| outputs.fingerprints.iter().any(Option::is_none))
-        {
-            return false;
-        }
+                .is_some_and(|outputs| outputs.fingerprints.iter().any(Option::is_none));
         #[cfg(feature = "accumulator")]
-        if let Some(snapshot) = &self.contribution_snapshot {
-            return snapshot.is_persistable();
+        if !local {
+            if let Some(snapshot) = &self.contribution_snapshot {
+                return snapshot.is_persistable();
+            }
+            if let Some(links) = &self.contributors {
+                return links.is_persistable();
+            }
         }
-        #[cfg(feature = "accumulator")]
-        if let Some(links) = &self.contributors {
-            return links.is_persistable();
-        }
-        true
+        !local
     }
 }
 
@@ -192,11 +190,19 @@ pub(crate) struct Kept<M> {
     /// What it read and its memo, once looked at or computed.
     pub(crate) held: Option<(Read, M)>,
     /// What a state holds of it, while it is what that was made from.
+    #[cfg_attr(
+        not(feature = "persistence"),
+        expect(dead_code, reason = "read only when saving")
+    )]
     pub(crate) saved: Option<Arc<[u8]>>,
     /// The revision since which no pass has had a use for it, said once (see `Database::age_kept_results`): beside the bytes, so that saying it encodes nothing, and
     /// changed only when it stops or starts being of use, so that a pass that changes nothing writes nothing.
     pub(crate) idle_since: Option<u64>,
     /// Computed or given back and kept again since the last time results were aged.
+    #[cfg_attr(
+        not(feature = "persistence"),
+        expect(dead_code, reason = "read only when aging kept results")
+    )]
     pub(crate) used: bool,
 }
 

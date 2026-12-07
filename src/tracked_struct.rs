@@ -187,6 +187,10 @@ pub trait TrackedStructInDb: SalsaStructInDb {
     fn database_key_index(zalsa: &Zalsa, id: Id) -> DatabaseKeyIndex;
 }
 
+/// How the values of a struct's fields are copied, for a struct whose fields a layer puts back.
+type FieldCloner<C> =
+    fn(&<C as Configuration>::Fields<'static>) -> <C as Configuration>::Fields<'static>;
+
 /// Created for each tracked struct.
 ///
 /// This ingredient only stores the "id" fields. It is a kind of "dressed up" interner;
@@ -238,7 +242,7 @@ where
     memo_table_types: Arc<MemoTableTypes>,
 
     /// How the values of the fields are copied, for a struct whose fields a layer puts back (see `Database::keep_fields_over_layers`).
-    cloner: std::sync::OnceLock<fn(&C::Fields<'static>) -> C::Fields<'static>>,
+    cloner: std::sync::OnceLock<FieldCloner<C>>,
 
     /// While a layer is recorded: what each struct that was written held before the first write of it.
     kept: std::sync::Mutex<crate::hash::FxHashMap<Id, KeptFields<C>>>,
@@ -807,7 +811,7 @@ where
     fn exchange(
         &self,
         mut access: crate::zalsa::TrackedFieldMutation<'_>,
-        entries: &mut Vec<(Id, KeptFields<C>)>,
+        entries: &mut [(Id, KeptFields<C>)],
     ) {
         let table = access.table_for(self);
         for (id, kept) in entries.iter_mut() {
@@ -1103,7 +1107,7 @@ where
 
     fn keep_fields_with(&self, cloner: Box<dyn std::any::Any>) -> bool {
         cloner
-            .downcast::<fn(&C::Fields<'static>) -> C::Fields<'static>>()
+            .downcast::<FieldCloner<C>>()
             .is_ok_and(|cloner| self.cloner.set(*cloner).is_ok() || self.cloner.get().is_some())
     }
 

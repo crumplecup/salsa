@@ -1305,6 +1305,8 @@ fn complete_cycle_participant(
 /// Returns `Ok` if the cycle head has converged or if it is part of an outer cycle.
 /// Returns `Err` if the cycle head needs to keep iterating.
 #[allow(clippy::too_many_arguments)]
+// Shuttle's instrumented sync types enlarge `CompletedQuery`; the error is the same value as `Ok`.
+#[cfg_attr(feature = "shuttle", expect(clippy::result_large_err))]
 fn try_complete_cycle_head(
     active_query: ActiveQueryGuard,
     claim_guard: &mut ClaimGuard,

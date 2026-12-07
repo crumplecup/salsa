@@ -5,7 +5,8 @@
 macro_rules! unexpected_cycle_recovery {
     ($db:ident, $cycle:ident, $last_provisional_value:ident, $new_value:ident, $($other_inputs:ident),*) => {{
         let (_db, _cycle, _last_provisional_value) = ($db, $cycle, $last_provisional_value);
-        std::mem::drop(($($other_inputs,)*));
+        // Bind rather than `drop`: inputs without destructors would trigger `clippy::drop_non_drop`.
+        let _ = ($($other_inputs,)*);
         $new_value
     }};
 }
@@ -14,7 +15,8 @@ macro_rules! unexpected_cycle_recovery {
 macro_rules! unexpected_cycle_initial {
     ($db:ident, $id:ident, $last_provisional_value:ident, $($other_inputs:ident),*) => {{
         let (_db, _id, _last_provisional_value) = ($db, $id, $last_provisional_value);
-        std::mem::drop(($($other_inputs,)*));
+        // Bind rather than `drop`: inputs without destructors would trigger `clippy::drop_non_drop`.
+        let _ = ($($other_inputs,)*);
         panic!("no cycle initial value")
     }};
 }

@@ -129,11 +129,14 @@ fn forwarding<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
             specified::specify(db, scratch, outputs);
         }
     }
-    if *Order::get(db).reversed(db) {
-        leaf(db, Key::new(db, 1)) + leaf(db, Key::new(db, 0))
+    // Call order decides contribution order.
+    let (first, second) = if *Order::get(db).reversed(db) {
+        (1, 0)
     } else {
-        leaf(db, Key::new(db, 0)) + leaf(db, Key::new(db, 1))
-    }
+        (0, 1)
+    };
+    let first = leaf(db, Key::new(db, first));
+    first + leaf(db, Key::new(db, second))
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -292,10 +295,13 @@ fn native_right(db: &dyn TestDb) -> u32 {
 #[salsa::tracked(persist, returns(copy))]
 fn native_root(db: &dyn TestDb) -> u32 {
     db.record("native_root");
+    // Call order decides contribution order.
     if *Order::get(db).reversed(db) {
-        native_right(db) + native_left(db)
+        let right = native_right(db);
+        right + native_left(db)
     } else {
-        native_left(db) + native_right(db)
+        let left = native_left(db);
+        left + native_right(db)
     }
 }
 

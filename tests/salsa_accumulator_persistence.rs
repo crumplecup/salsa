@@ -139,10 +139,13 @@ fn keyed_branch(db: &dyn TestDb) -> u32 {
 fn root(db: &dyn TestDb) -> u32 {
     db.record("root");
     Diagnostic(99).accumulate(db);
+    // Call order decides contribution order.
     if Order::get(db).reversed(db) {
-        leaf(db, Key::new(db, 1)) + branch(db)
+        let leaf = leaf(db, Key::new(db, 1));
+        leaf + branch(db)
     } else {
-        branch(db) + leaf(db, Key::new(db, 1))
+        let branch = branch(db);
+        branch + leaf(db, Key::new(db, 1))
     }
 }
 
@@ -167,10 +170,13 @@ fn flattened(db: &dyn TestDb) -> u32 {
 #[salsa::tracked(returns(copy))]
 fn forwarding(db: &dyn TestDb) -> u32 {
     db.record("forwarding");
+    // Call order decides contribution order.
     if Order::get(db).reversed(db) {
-        leaf(db, Key::new(db, 1)) + transient(db)
+        let leaf = leaf(db, Key::new(db, 1));
+        leaf + transient(db)
     } else {
-        transient(db) + leaf(db, Key::new(db, 1))
+        let transient = transient(db);
+        transient + leaf(db, Key::new(db, 1))
     }
 }
 
@@ -1844,7 +1850,7 @@ fn native_producer_variants_fall_back_to_replay_after_restart() {
         let mut db = match format {
             "json" => restore(&save(&mut db)),
             "binary" => {
-                <dyn Database>::verify_persisted_memos(&mut db);
+                <dyn Database>::verify_persisted_memos(&db);
                 let bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
                 let mut restored = Db::default();
                 <dyn Database>::deserialize(
@@ -2121,7 +2127,7 @@ fn restored_output_owner_variants_reuse_persisted_field_guards() {
             let mut db = match format {
                 "json" => restore(&save(&mut db)),
                 "binary" => {
-                    <dyn Database>::verify_persisted_memos(&mut db);
+                    <dyn Database>::verify_persisted_memos(&db);
                     let bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
                     let mut restored = Db::default();
                     <dyn Database>::deserialize(
@@ -2240,7 +2246,7 @@ fn restored_variants_replay_native_output_owners_and_their_diagnostics() {
             let mut db = match format {
                 "json" => restore(&save(&mut db)),
                 "binary" => {
-                    <dyn Database>::verify_persisted_memos(&mut db);
+                    <dyn Database>::verify_persisted_memos(&db);
                     let bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
                     let mut restored = Db::default();
                     <dyn Database>::deserialize(
@@ -2405,7 +2411,7 @@ fn cutoff_variants_reuse_after_restart_in_all_snapshot_formats() {
             let mut db = match format {
                 "json" => restore(&save(&mut db)),
                 "binary" => {
-                    <dyn Database>::verify_persisted_memos(&mut db);
+                    <dyn Database>::verify_persisted_memos(&db);
                     let bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
                     let mut restored = Db::default();
                     <dyn Database>::deserialize(

@@ -254,6 +254,7 @@ pub struct SpillCounters {
 
 impl SpillCounters {
     /// Count a value of `query` written, `bytes` long.
+    #[cfg(feature = "persistence")]
     pub(crate) fn wrote(&self, query: &'static str, bytes: u64) {
         self.written.fetch_add(1, Ordering::Relaxed);
         self.bytes.fetch_add(bytes, Ordering::Relaxed);

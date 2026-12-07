@@ -110,7 +110,7 @@ impl<T> SharedBox<T> {
     ///
     /// `value` must come from `Box::into_raw` (or an equivalent leak) and have no
     /// other owner. Aliases must not outlive `zalsa`'s next exclusive revision change.
-    #[cfg(test)]
+    #[cfg(all(test, not(feature = "shuttle")))]
     pub(super) unsafe fn from_raw(value: NonNull<T>, zalsa: &crate::zalsa::Zalsa) -> Self {
         Self {
             value,
@@ -379,10 +379,10 @@ mod tests {
         let reader = unsafe { pointer.as_ref() };
         // SAFETY: The only published reader expires before reclamation below.
         let owner = unsafe { SharedBox::from_raw(pointer, &zalsa) };
-        let owner = owner.try_into_box(&zalsa).err().expect("same revision");
+        let owner = owner.try_into_box(&zalsa).expect_err("same revision");
         assert_eq!(reader, "still borrowed");
         foreign.new_revision();
-        let owner = owner.try_into_box(&foreign).err().expect("foreign storage");
+        let owner = owner.try_into_box(&foreign).expect_err("foreign storage");
         zalsa.new_revision();
         let value = owner.try_into_box(&zalsa).ok().expect("readers expired");
         assert_eq!(*value, "still borrowed");
