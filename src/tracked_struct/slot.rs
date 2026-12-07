@@ -253,6 +253,132 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
         self.mark_changed();
         // Cleanup is complete and the revision stamp remains None. Publishing
         // the free-list entry transfers the sole right to reuse this slot.
-        self.ingredient.free_list.push(self.id);
+        self.ingredient.free_list.push(FreeSlot {
+            id: self.id,
+            storage: self.zalsa.nonce(),
+            configuration: std::marker::PhantomData,
+        });
+    }
+}
+
+/// The sole right to reuse a deleted slot. Only completed retirement or fresh
+/// restoration can create it; consuming it prevents duplicate reuse.
+pub(super) struct FreeSlot<C: Configuration> {
+    id: Id,
+    storage: crate::nonce::Nonce<crate::zalsa::StorageNonce>,
+    configuration: std::marker::PhantomData<fn() -> C>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ReuseSlotError {
+    ForeignStorage,
+    InvalidSlot,
+    InvalidReplacement,
+}
+
+#[cfg(feature = "persistence")]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum RestoreSlotError {
+    PageFull,
+    OutOfOrder(Id),
+}
+
+impl<C: Configuration> FreeSlot<C> {
+    pub fn retired_id(&self) -> Id {
+        self.id
+    }
+
+    pub fn next_id(&self) -> Option<Id> {
+        self.id.next_generation()
+    }
+
+    pub fn reuse(
+        self,
+        ingredient: &IngredientImpl<C>,
+        zalsa: &Zalsa,
+        replacement: Value<C>,
+    ) -> Result<Id, ReuseSlotError> {
+        if self.storage != zalsa.nonce() {
+            return Err(ReuseSlotError::ForeignStorage);
+        }
+        zalsa.assert_ingredient(ingredient);
+        if zalsa.table().initialized_ingredient_index(self.id) != Some(ingredient.ingredient_index)
+        {
+            return Err(ReuseSlotError::InvalidSlot);
+        }
+        let metadata = SlotMetadata::<C>::new(zalsa.table(), self.id);
+        if !metadata.matches(self.id) || metadata.updated_at.load().is_some() {
+            return Err(ReuseSlotError::InvalidSlot);
+        }
+        let id = self.next_id().ok_or(ReuseSlotError::InvalidReplacement)?;
+        if replacement.generation.load(Ordering::Acquire) != id.generation()
+            || replacement.updated_at.load() != Some(zalsa.current_revision())
+        {
+            return Err(ReuseSlotError::InvalidReplacement);
+        }
+        let data = zalsa.table().get_raw::<Value<C>>(self.id);
+        // SAFETY: This unique capability came from completed retirement or
+        // exclusive initialization. It binds this deleted incarnation to its
+        // storage, excluding field/memo borrowers and competing reuse. Project
+        // individual fields so shared atomic metadata remains borrowed in place.
+        unsafe {
+            (*data).identity = replacement.identity;
+            (*data).durability = replacement.durability;
+            (*data).fields = replacement.fields;
+            (*data).memos = replacement.memos;
+        }
+        for index in 0..C::TRACKED_FIELD_INDICES.len() {
+            metadata.revisions[index].store(replacement.revisions[index].load());
+        }
+        metadata
+            .generation
+            .store(id.generation(), Ordering::Release);
+        metadata.changed.store(true, Ordering::Release);
+        metadata.dormant.store(false, Ordering::Release);
+        // Publish only after every protected field has been initialized.
+        metadata
+            .updated_at
+            .compare_exchange(None, Some(zalsa.current_revision()))
+            .expect("the free-slot owner excludes writers");
+        Ok(id)
+    }
+
+    /// Initialize a fresh restored slot before minting any reuse capability.
+    /// Accepting the value by ownership and allocating it here prevents callers
+    /// from constructing multiple capabilities for an existing deleted ID.
+    #[cfg(feature = "persistence")]
+    pub fn restore(
+        ingredient: &mut IngredientImpl<C>,
+        zalsa: &mut Zalsa,
+        id: Id,
+        value: Value<C>,
+    ) -> Result<(), RestoreSlotError> {
+        let deleted = value.updated_at.load().is_none();
+        let (page, _) = crate::table::split_id(id);
+        zalsa.table_mut().force_page::<Value<C>>(
+            page,
+            ingredient.ingredient_index,
+            &ingredient.memo_table_types,
+        );
+        // SAFETY: The exclusive storage borrow excludes concurrent allocation
+        // to this page. The allocation creates a fresh initialized slot.
+        let (allocated, _) = unsafe {
+            zalsa
+                .table()
+                .page::<Value<C>>(page)
+                .allocate(page, |_| value)
+                .map_err(|_| RestoreSlotError::PageFull)?
+        };
+        if allocated.index() != id.index() {
+            return Err(RestoreSlotError::OutOfOrder(allocated));
+        }
+        if deleted {
+            ingredient.free_list.push(Self {
+                id,
+                storage: zalsa.nonce(),
+                configuration: std::marker::PhantomData,
+            });
+        }
+        Ok(())
     }
 }

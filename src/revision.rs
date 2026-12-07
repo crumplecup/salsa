@@ -199,13 +199,6 @@ impl OptionalAtomicRevision {
         Revision::from_opt(self.data.load(Ordering::Acquire))
     }
 
-    pub(crate) fn swap(&self, val: Option<Revision>) -> Option<Revision> {
-        Revision::from_opt(
-            self.data
-                .swap(val.map_or(0, |r| r.as_usize()), Ordering::AcqRel),
-        )
-    }
-
     pub(crate) fn compare_exchange(
         &self,
         current: Option<Revision>,
@@ -237,9 +230,15 @@ mod tests {
     fn optional_atomic_revision() {
         let val = OptionalAtomicRevision::new(Some(Revision::start()));
         assert_eq!(val.load(), Some(Revision::start()));
-        assert_eq!(val.swap(None), Some(Revision::start()));
+        assert_eq!(
+            val.compare_exchange(Some(Revision::start()), None),
+            Ok(Some(Revision::start()))
+        );
         assert_eq!(val.load(), None);
-        assert_eq!(val.swap(Some(Revision::start())), None);
+        assert_eq!(
+            val.compare_exchange(None, Some(Revision::start())),
+            Ok(None)
+        );
         assert_eq!(val.load(), Some(Revision::start()));
         assert_eq!(
             val.compare_exchange(Some(Revision::start()), None),
