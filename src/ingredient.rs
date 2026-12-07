@@ -346,8 +346,44 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         seen: &mut FxHashSet<DatabaseKeyIndex>,
     );
 
+    /// Refresh and borrow accumulated values through their owning database.
+    /// The database borrow protects returned payloads, and ownership is checked
+    /// before an erased database pointer can be used.
+    ///
+    /// The database must remain borrowed while its accumulated values are used:
+    ///
+    /// ```compile_fail,E0505
+    /// use salsa::{Database, Id};
+    /// use salsa::plumbing::Ingredient;
+    ///
+    /// fn release_while_borrowed(ingredient: &dyn Ingredient, db: Box<dyn Database>, key: Id) {
+    ///     let payloads = ingredient.accumulated_in(db.as_ref(), key);
+    ///     drop(db);
+    ///     std::hint::black_box(payloads);
+    /// }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if this ingredient belongs to another database.
+    #[cfg(feature = "accumulator")]
+    fn accumulated_in<'db>(
+        &'db self,
+        db: &'db dyn Database,
+        key_index: Id,
+    ) -> (
+        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
+        crate::accumulator::accumulated_map::InputAccumulatedValues,
+    ) {
+        db.zalsa().assert_ingredient(self);
+        // SAFETY: The ownership check establishes the erased API's database
+        // invariant. Keep this fallback for ingredients implementing that API.
+        unsafe { self.accumulated(db.into(), key_index) }
+    }
+
     /// What values were accumulated during the creation of the value at `key_index`
     /// (if any).
+    /// Prefer [`Self::accumulated_in`] when a database borrow is available.
     ///
     /// # Safety
     ///

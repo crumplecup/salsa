@@ -7,7 +7,7 @@ use std::fmt;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
-#[cfg(feature = "persistence")]
+#[cfg(any(feature = "persistence", feature = "accumulator"))]
 use crate::Database;
 use crate::cycle::{CycleRecoveryStrategy, IterationStamp, ProvisionalStatus};
 use crate::database::RawDatabase;
@@ -1664,6 +1664,23 @@ where
 
     fn memo_table_types_mut(&mut self) -> &mut Arc<MemoTableTypes> {
         unreachable!("function does not allocate pages")
+    }
+
+    #[cfg(feature = "accumulator")]
+    fn accumulated_in<'db>(
+        &'db self,
+        db: &'db dyn Database,
+        key_index: Id,
+    ) -> (
+        Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
+        crate::accumulator::accumulated_map::InputAccumulatedValues,
+    ) {
+        db.zalsa().assert_ingredient(self);
+        let view = self
+            .view_caster()
+            .try_downcast(db)
+            .expect("registered query view must match its owning database");
+        self.accumulated_map(view, key_index)
     }
 
     #[cfg(feature = "accumulator")]

@@ -61,6 +61,20 @@ fn viewed(db: &dyn View, source: Source) -> u32 {
     source.value(db) + db.marker()
 }
 
+#[cfg(feature = "accumulator")]
+#[salsa::accumulator]
+#[derive(Debug)]
+struct Diagnostic(u32);
+
+#[cfg(feature = "accumulator")]
+#[salsa::tracked(returns(copy))]
+fn diagnosed(db: &dyn View, source: Source) -> u32 {
+    use salsa::Accumulator;
+    let value = viewed(db, source);
+    Diagnostic(value).accumulate(db);
+    value
+}
+
 fn classify(db: &dyn View, id: Id) -> QueryOwnership {
     assert!(matches!(db.marker(), 7 | 9001));
     QueryOwnership::owned([Source::from_id(id).root(db).as_id()])
@@ -152,6 +166,52 @@ fn fingerprints_reject_foreign_storage_and_unallocated_query_keys() {
     assert!(rejected.is_err());
     assert_eq!(viewed(&db, source), 17);
     assert_eq!(viewed(&other, other_source), 9021);
+}
+
+#[cfg(feature = "accumulator")]
+#[test]
+fn checked_accumulator_access_rejects_foreign_storage_before_casting() {
+    let db = small();
+    let root = Root::new(&db, 0);
+    let source = Source::new(&db, root, 10);
+    assert_eq!(diagnosed(&db, source), 17);
+    let query = db
+        .zalsa()
+        .lookup_ingredient(db.zalsa().lookup_jar_by_type::<diagnosed>());
+    let payloads = query.accumulated_in(&db, source.as_id()).0.unwrap();
+
+    let other = wide();
+    let other_root = Root::new(&other, 0);
+    let other_source = Source::new(&other, other_root, 20);
+    assert_eq!(diagnosed(&other, other_source), 9021);
+    let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        query.accumulated_in(&other, other_source.as_id())
+    }));
+    assert!(rejected.is_err());
+
+    // The rejected cast leaves both the retained header and the other database's
+    // diagnostics usable, despite the concrete databases having different layouts.
+    assert!(std::ptr::eq(
+        payloads,
+        query.accumulated_in(&db, source.as_id()).0.unwrap()
+    ));
+    assert_eq!(diagnosed::accumulated::<Diagnostic>(&db, source)[0].0, 17);
+    assert_eq!(
+        diagnosed::accumulated::<Diagnostic>(&other, other_source)[0].0,
+        9021
+    );
+
+    // Non-function ingredients use the checked fallback to the erased API.
+    let input = db
+        .zalsa()
+        .lookup_ingredient(db.zalsa().ingredient_index(source.as_id()));
+    assert!(input.accumulated_in(&db, source.as_id()).0.is_none());
+    assert!(
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            input.accumulated_in(&other, other_source.as_id())
+        }))
+        .is_err()
+    );
 }
 
 #[test]

@@ -118,8 +118,6 @@ where
         };
         self.decode_kept(id, &mut kept.entries);
         #[cfg(feature = "accumulator")]
-        let raw = crate::database::RawDatabase::from(db);
-        #[cfg(feature = "accumulator")]
         let mut accumulated_inputs =
             crate::accumulator::accumulated_map::InputAccumulatedValues::Empty;
         #[cfg(feature = "accumulator")]
@@ -228,8 +226,10 @@ where
                         // Refresh native output owners before any scalar child
                         // can read-lock their fields. Header variants may supply
                         // contributions without reconstructing return values.
-                        // SAFETY: The key was validated for this database.
-                        unsafe { ingredient.accumulated(raw, key.key_index()); }
+                        ingredient.accumulated_in(
+                            crate::database::AsDynDatabase::as_dyn_database(db),
+                            key.key_index(),
+                        );
                     }
                 }
                 if !read.iter().all(&value_matches) {

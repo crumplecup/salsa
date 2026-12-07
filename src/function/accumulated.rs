@@ -100,9 +100,10 @@ where
             }
 
             // Refresh first: verification itself may adopt a retained graph.
-            // SAFETY: `db` owns the `ingredient`.
-            let (accumulated_map, input) =
-                unsafe { ingredient.accumulated(db.into(), k.key_index()) };
+            let (accumulated_map, input) = ingredient.accumulated_in(
+                crate::database::AsDynDatabase::as_dyn_database(db),
+                k.key_index(),
+            );
             #[cfg(feature = "persistence")]
             if let Some(snapshot) = function
                 .memo(zalsa, k.key_index())

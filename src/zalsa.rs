@@ -438,7 +438,7 @@ impl Zalsa {
         self.ingredients_vec[index.as_u32() as usize].as_ref()
     }
 
-    pub(crate) fn assert_ingredient(&self, ingredient: &dyn Ingredient) {
+    pub(crate) fn assert_ingredient<I: Ingredient + ?Sized>(&self, ingredient: &I) {
         let index = ingredient.ingredient_index().as_u32() as usize;
         let is_same = |owned: &Box<dyn Ingredient>| std::ptr::addr_eq(&**owned, ingredient);
         assert!(
