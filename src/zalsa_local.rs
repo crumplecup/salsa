@@ -1927,7 +1927,7 @@ impl QueryEdge {
         QueryEdge {
             index: 0,
             generation: 0,
-            ingredient: unsafe { IngredientIndex::new_unchecked(IngredientIndex::MAX_INDEX) },
+            ingredient: const { IngredientIndex::new(IngredientIndex::MAX_INDEX) },
         }
     }
 
@@ -1945,7 +1945,7 @@ impl QueryEdge {
         QueryEdge {
             index: number.number(),
             generation: 0,
-            ingredient: unsafe { IngredientIndex::new_unchecked(IngredientIndex::MAX_INDEX - 1) },
+            ingredient: const { IngredientIndex::new(IngredientIndex::MAX_INDEX - 1) },
         }
     }
 
