@@ -510,6 +510,39 @@ pub struct IngredientImpl<C: Configuration> {
     contribution_reads: boxcar::Vec<std::sync::Arc<contribution_snapshot::ContributionSnapshot>>,
 }
 
+impl<C: Configuration> Drop for IngredientImpl<C> {
+    /// Retained memos may be published allocations, which free only through retirement.
+    /// Dropping the ingredient excludes their readers, so hand them to the deletion queue,
+    /// whose own drop frees them.
+    fn drop(&mut self) {
+        use std::sync::PoisonError;
+        let variants = std::mem::take(
+            self.variants
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for kept in variants.into_values().flatten() {
+            if let Some((_, memo)) = kept.held {
+                self.deleted_entries.push_owned(memo);
+            }
+        }
+        let recorded = self
+            .recorded
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .unwrap_or_default();
+        let stale = std::mem::take(
+            self.recorded_stale
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for (_, memo) in recorded.into_iter().chain(stale) {
+            self.deleted_entries.push_owned(memo);
+        }
+    }
+}
+
 impl<C> IngredientImpl<C>
 where
     C: Configuration,
@@ -832,7 +865,9 @@ where
             recorded.get_or_insert_with(Vec::new);
         } else {
             // What was kept is freed now.
-            *recorded = None;
+            for (_, memo) in recorded.take().into_iter().flatten() {
+                memo.release_exclusive(access);
+            }
         }
         self.recording
             .store(on, std::sync::atomic::Ordering::Release);
@@ -901,6 +936,7 @@ where
         for (id, kept) in log {
             // The first memo replaced for a key is the one that was there before.
             if !seen.insert(id) {
+                kept.release_exclusive(access);
                 continue;
             }
             let same = {

@@ -1572,6 +1572,13 @@ mod variant_search_tests {
         assert!(result.is_err());
         assert_eq!(reader, "published value");
         assert_eq!(variants.lock().unwrap()[&id].len(), 1);
-        drop(variants);
+        // Published memos free only through retirement, as an ingredient's drop retires them.
+        let mut queue = crate::function::delete::DeletedEntries::default();
+        for kept in variants.into_inner().unwrap().into_values().flatten() {
+            if let Some((_, memo)) = kept.held {
+                queue.push_owned(memo);
+            }
+        }
+        assert_eq!(queue.clear(), 1);
     }
 }

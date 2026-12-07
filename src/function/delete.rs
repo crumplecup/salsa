@@ -27,9 +27,17 @@ impl<T> DeletedEntries<T> {
     }
 
     /// Free all deleted memos, keeping the list available for reuse.
+    ///
+    /// The queue belongs to an ingredient of the storage that published its allocations, so
+    /// a mutable borrow excludes their readers, which borrow that storage.
     pub(super) fn clear(&mut self) -> usize {
-        let count = self.memos.count();
-        self.memos.clear();
+        let memos = std::mem::take(&mut self.memos);
+        let count = memos.count();
+        for memo in memos {
+            // SAFETY: The owner transfers the allocation exactly once, and this exclusive borrow
+            // of the publishing storage's queue excludes the readers of every queued allocation.
+            drop(unsafe { Box::from_raw(memo.into_raw().as_ptr()) });
+        }
         count
     }
 
@@ -55,10 +63,18 @@ impl<T> DeletedEntries<T> {
     }
 }
 
+impl<T> Drop for DeletedEntries<T> {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
 /// Owns an allocation while allowing aliases created by memo publication.
 ///
 /// Unlike `Box`, moving this owner does not assert exclusive access to the
-/// allocation. Published aliases must expire before it is freed or moved out.
+/// allocation. A published allocation is freed only with proof that its aliases
+/// have expired: an exclusive capability, a revision boundary, or exclusive access
+/// to its storage's deletion queue. Dropping the owner without such proof leaks it.
 pub(super) struct SharedBox<T> {
     value: NonNull<T>,
     /// A shared publication can have aliases throughout its retirement revision.
@@ -76,14 +92,25 @@ impl<T> SharedBox<T> {
         }
     }
 
-    /// Take ownership of a previously published allocation.
+    /// Take ownership of an allocation displaced from one of `zalsa`'s memo slots. Its
+    /// published aliases borrow `zalsa` and cannot survive its next exclusive revision change.
+    pub(super) fn displaced(
+        value: crate::table::memo::Displaced<T>,
+        zalsa: &crate::zalsa::Zalsa,
+    ) -> Self {
+        Self {
+            value: value.into_raw(),
+            publication: Some((zalsa.nonce(), zalsa.current_revision())),
+        }
+    }
+
+    /// Adopt an allocation as if published in `zalsa`, so tests can hold aliases to it.
     ///
     /// # Safety
     ///
     /// `value` must come from `Box::into_raw` (or an equivalent leak) and have no
-    /// other owner. Published aliases must be bound to `zalsa` and unable to
-    /// survive its next exclusive revision change. Use the deletion queue to
-    /// defer dropping this owner while those aliases may remain live.
+    /// other owner. Aliases must not outlive `zalsa`'s next exclusive revision change.
+    #[cfg(test)]
     pub(super) unsafe fn from_raw(value: NonNull<T>, zalsa: &crate::zalsa::Zalsa) -> Self {
         Self {
             value,
@@ -113,6 +140,12 @@ impl<T> SharedBox<T> {
         // publication aliases in this storage, including references borrowed from its exclusive
         // memo guard, so creating a unique box does not invalidate live aliases.
         Ok(unsafe { Box::from_raw(self.into_raw().as_ptr()) })
+    }
+
+    /// Free now through the owning storage's exclusive capability. A foreign owner is leaked
+    /// rather than freed, preserving that storage's readers.
+    pub(super) fn release_exclusive(self, access: &crate::zalsa::MemoReclamation<'_>) {
+        drop(self.try_reclaim_exclusive(access));
     }
 
     /// Transfer ownership without asserting exclusive access to the allocation.
@@ -145,11 +178,24 @@ impl<T> SharedBox<T> {
 
 impl<T> Drop for SharedBox<T> {
     fn drop(&mut self) {
-        // SAFETY: The construction/retirement contract ensures published aliases
-        // have expired before the owner is dropped.
+        if self.publication.is_some() {
+            // Without proof that its aliases expired, freeing could invalidate a live reader.
+            LEAKED_PUBLICATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            ::tracing::warn!(
+                target: "salsa::leak",
+                "a published memo was dropped outside retirement and is leaked"
+            );
+            return;
+        }
+        // SAFETY: An allocation that was never published has no aliases, and this owner
+        // transfers it exactly once.
         unsafe { drop(Box::from_raw(self.value.as_ptr())) };
     }
 }
+
+/// Published allocations dropped without proof that their readers expired, which are leaked.
+pub(crate) static LEAKED_PUBLICATIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 /// Keep an incoming published allocation alive if validation or a codec unwinds
 /// before another retention path accepts ownership.
@@ -289,6 +335,37 @@ mod tests {
         assert!(variants.is_empty());
         assert_eq!(reader.0.load(Ordering::SeqCst), 0);
         assert_eq!(queue.clear(), 1);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn dropping_a_published_owner_outside_retirement_leaks_instead_of_freeing() {
+        let zalsa = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
+        let drops = Arc::new(AtomicUsize::new(0));
+        let pointer = NonNull::from(Box::leak(Box::new(CountDrop(drops.clone()))));
+        // SAFETY: The leaked allocation stays valid, so this reader outlives its owner.
+        let reader = unsafe { pointer.as_ref() };
+        // SAFETY: This is the sole owner, and the test frees the allocation only once below.
+        let owner = unsafe { SharedBox::from_raw(pointer, &zalsa) };
+        let leaked = LEAKED_PUBLICATIONS.load(Ordering::Relaxed);
+        drop(owner);
+        assert!(LEAKED_PUBLICATIONS.load(Ordering::Relaxed) > leaked);
+        assert_eq!(reader.0.load(Ordering::SeqCst), 0);
+        // SAFETY: The owner leaked its allocation and the reader's last use is above.
+        drop(unsafe { Box::from_raw(pointer.as_ptr()) });
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn dropping_a_queue_frees_its_retired_allocations() {
+        let zalsa = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
+        let drops = Arc::new(AtomicUsize::new(0));
+        let pointer = NonNull::from(Box::leak(Box::new(CountDrop(drops.clone()))));
+        // SAFETY: This is the sole owner, and no reader is created.
+        let owner = unsafe { SharedBox::from_raw(pointer, &zalsa) };
+        let queue = DeletedEntries::default();
+        queue.push_owned(owner);
+        drop(queue);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 

@@ -166,7 +166,9 @@ impl MemoTableTypes {
     /// # Safety
     ///
     /// Every access to `memos` must use the same immutable list of memo types,
-    /// as described in [`MemoTable`].
+    /// as described in [`MemoTable`]. If `memos` belongs to a storage's slot,
+    /// `'a` must not outlive that storage's borrow: memos displaced through the
+    /// view are retired against that storage's revisions.
     #[inline]
     pub(crate) unsafe fn attach_memos<'a>(
         &'a self,
@@ -245,15 +247,13 @@ impl<'a> MemoSlot<'a> {
 impl<'a> MemoTableWithTypes<'a> {
     /// Publish an owned memo, returning it and the allocation it displaced, if any.
     ///
-    /// # Safety
-    ///
-    /// The displaced allocation may still have published readers. The caller must retain it
-    /// until all of them have expired before freeing or moving out of it.
-    pub(crate) unsafe fn insert<M: Memo>(
+    /// The displaced allocation may still have published readers, so the returned owner never
+    /// frees it: dropping it leaks the allocation, and only retirement can reclaim it.
+    pub(crate) fn insert<M: Memo>(
         self,
         memo_ingredient_index: MemoIngredientIndex,
         memo: Box<M>,
-    ) -> (&'a M, Option<NonNull<M>>) {
+    ) -> (&'a M, Option<Displaced<M>>) {
         let index = memo_ingredient_index.as_usize();
         let type_ = &self.types.types[index];
 
@@ -267,13 +267,14 @@ impl<'a> MemoTableWithTypes<'a> {
         let memo = NonNull::from(Box::leak(memo));
         let old_memo = self.store(index, MemoEntryType::to_dummy(memo));
 
-        // SAFETY: The table now owns this allocation. Every caller of `insert` retains a displaced
-        // allocation until its readers expire, and a memo can be freed in place only through a
+        // SAFETY: The table now owns this allocation. A displaced allocation is freed only after
+        // its storage's next exclusive access, and a memo can be freed in place only through a
         // mutable view, whose construction excludes references such as this one for `'a`.
         let new = unsafe { memo.as_ref() };
-        // SAFETY: We asserted that the type is correct above.
-        let old =
-            NonNull::new(old_memo).map(|old_memo| unsafe { MemoEntryType::from_dummy(old_memo) });
+        let old = NonNull::new(old_memo).map(|old_memo| Displaced {
+            // SAFETY: We asserted that the type is correct above.
+            memo: unsafe { MemoEntryType::from_dummy(old_memo) },
+        });
         (new, old)
     }
 
@@ -350,6 +351,22 @@ impl<'a> MemoTableWithTypes<'a> {
     }
 }
 
+/// An allocation displaced from a memo slot, which published readers may still borrow.
+///
+/// Dropping it leaks the allocation. Ownership moves to a retirement path that frees it
+/// only once its readers cannot remain live.
+#[must_use = "dropping a displaced memo leaks it"]
+pub(crate) struct Displaced<M> {
+    memo: NonNull<M>,
+}
+
+impl<M> Displaced<M> {
+    /// Give up the allocation without freeing it.
+    pub(crate) fn into_raw(self) -> NonNull<M> {
+        self.memo
+    }
+}
+
 pub(crate) struct MemoTableWithTypesMut<'a> {
     types: &'a MemoTableTypes,
     memos: &'a mut MemoTable,
@@ -367,12 +384,10 @@ impl MemoTableWithTypesMut<'_> {
             types: self.types,
             memos: self.memos,
         };
-        // SAFETY: Construction of this view excludes published readers of the displaced allocation.
-        let (_, old) = unsafe { table.insert(memo_ingredient_index, memo) };
-        let old = old?;
+        let old = table.insert(memo_ingredient_index, memo).1?;
         // SAFETY: Insertion checks the registered type. Construction of this view excludes
         // borrowers, and replacing the pointer transferred its sole ownership to this call.
-        Some(unsafe { Box::from_raw(old.as_ptr()) })
+        Some(unsafe { Box::from_raw(old.into_raw().as_ptr()) })
     }
 
     /// Calls `f` on the memo at `memo_ingredient_index`.

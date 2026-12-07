@@ -31,16 +31,12 @@ impl<C: Configuration> IngredientImpl<C> {
     ) {
         zalsa.assert_ingredient(self);
         self.touched.touch();
-        // SAFETY: Replacements immediately acquire retirement guards, preserving published readers.
-        let (new, old) = unsafe {
-            zalsa
-                .memo_table_for::<C::SalsaStruct<'_>>(id)
-                .insert(memo_ingredient_index, memo)
-        };
+        let (new, old) = zalsa
+            .memo_table_for::<C::SalsaStruct<'_>>(id)
+            .insert(memo_ingredient_index, memo);
+        // The guard immediately queues the displaced allocation, including on unwinding.
         let old = old.map(|old| {
-            // SAFETY: Replacement transfers sole allocation ownership here.
-            // The guard immediately defers destruction, including on unwinding.
-            let old = unsafe { super::delete::SharedBox::from_raw(old, zalsa) };
+            let old = super::delete::SharedBox::displaced(old, zalsa);
             super::delete::RetireOnDrop::new(&self.deleted_entries, old)
         });
         if let Some(old) = &old {
