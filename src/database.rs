@@ -545,13 +545,7 @@ mod persistence {
                 if index % parts.max(1) != part {
                     continue;
                 }
-                // SAFETY: The ingredient was looked up in this database's storage.
-                unsafe {
-                    ingredient.verify_persisted_by_closure(
-                        zalsa,
-                        crate::database::RawDatabase::from(self),
-                    )
-                };
+                ingredient.verify_persisted_by_closure(self);
             }
         }
 
@@ -565,15 +559,7 @@ mod persistence {
                 .ingredients()
                 .filter(|ingredient| ingredient.is_persistable())
             {
-                // SAFETY: `self` is the database the ingredient was created with.
-                unsafe {
-                    ingredient.verify_persisted(
-                        zalsa,
-                        crate::database::RawDatabase::from(self),
-                        part,
-                        parts,
-                    )
-                };
+                ingredient.verify_persisted(self, part, parts);
             }
         }
 
@@ -602,15 +588,11 @@ mod persistence {
         /// [`Self::verify_persisted_memos_without_running_part`] for the memos given, which any share of [`Self::unverified_persisted_memos`] is.
         pub fn verify_memos_without_running(&self, memos: &[crate::DatabaseKeyIndex]) {
             let zalsa = self.zalsa();
-            let db = crate::database::RawDatabase::from(self);
             crate::function::maybe_changed_after::running_nothing(|| {
                 for memo in memos {
-                    // SAFETY: `self` is the database the ingredient was created with.
-                    unsafe {
-                        zalsa
-                            .lookup_ingredient(memo.ingredient_index())
-                            .verify_persisted_key(zalsa, db, memo.key_index())
-                    };
+                    zalsa
+                        .lookup_ingredient(memo.ingredient_index())
+                        .verify_persisted_key(self, memo.key_index());
                 }
             });
         }

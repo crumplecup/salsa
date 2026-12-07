@@ -432,6 +432,25 @@ impl Zalsa {
         self.ingredients_vec[index.as_u32() as usize].as_ref()
     }
 
+    pub(crate) fn assert_ingredient(&self, ingredient: &dyn Ingredient) {
+        assert!(
+            std::ptr::addr_eq(
+                self.lookup_ingredient(ingredient.ingredient_index()),
+                ingredient
+            ),
+            "ingredient belongs to a different database"
+        );
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn memo_key_input(&self, key: DatabaseKeyIndex) -> Option<IngredientIndex> {
+        let input = self.table().initialized_ingredient_index(key.key_index())?;
+        self.memo_ingredient_indices
+            .get(input.as_u32() as usize)?
+            .contains(&key.ingredient_index())
+            .then_some(input)
+    }
+
     /// Returns the ingredient at the given index.
     ///
     /// # Safety

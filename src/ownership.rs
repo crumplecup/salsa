@@ -7,10 +7,8 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use crate::database::RawDatabase;
 use crate::hash::FxHashMap;
 use crate::ingredient::Jar;
-use crate::zalsa::Zalsa;
 use crate::{Database, DatabaseKeyIndex, Id, IngredientIndex};
 
 /// Semantic lifetimes represented by the arguments of an opted-in query.
@@ -46,7 +44,7 @@ impl QueryOwnership {
     }
 }
 
-type Resolver = Box<dyn Fn(RawDatabase<'_>, &Zalsa, Id) -> QueryOwnership + Send + Sync>;
+type Resolver = Box<dyn Fn(&dyn Database, Id) -> QueryOwnership + Send + Sync>;
 
 /// Register an argument resolver against a generated tracked-function jar type.
 ///
@@ -70,10 +68,10 @@ pub fn register_query_ownership<Query: Jar, View: Database + ?Sized>(
     );
     zalsa.ownership_resolvers.insert(
         ingredient,
-        Box::new(move |raw, zalsa, id| {
-            let caster = zalsa.views().downcaster_for::<View>();
-            // SAFETY: The raw database and downcaster belong to this same Zalsa storage.
-            resolver(unsafe { caster.downcast_unchecked(raw) }, id)
+        Box::new(move |db, id| {
+            let view = crate::views::try_view::<View>(db)
+                .expect("ownership resolver requires a registered database view");
+            resolver(view, id)
         }),
     );
 }
@@ -307,26 +305,24 @@ impl Drop for MemoOwnership {
     }
 }
 
-impl Zalsa {
-    pub(crate) fn resolve_ownership(
-        &self,
-        db: RawDatabase<'_>,
-        key: DatabaseKeyIndex,
-    ) -> Option<Box<MemoOwnership>> {
-        let resolver = self.ownership_resolvers.get(&key.ingredient_index())?;
-        let declaration = resolver(db, self, key.key_index());
-        let declaration = if declaration
-            .roots()
-            .iter()
-            .all(|root| self.owner_index.contains(*root))
-        {
-            declaration
-        } else {
-            // An undeclared lifetime must never be silently treated as shared or complete.
-            QueryOwnership::Unclassified
-        };
-        Some(MemoOwnership::new(declaration))
-    }
+pub(crate) fn resolve_ownership(
+    db: &dyn Database,
+    key: DatabaseKeyIndex,
+) -> Option<Box<MemoOwnership>> {
+    let zalsa = db.zalsa();
+    let resolver = zalsa.ownership_resolvers.get(&key.ingredient_index())?;
+    let declaration = resolver(db, key.key_index());
+    let declaration = if declaration
+        .roots()
+        .iter()
+        .all(|root| zalsa.owner_index.contains(*root))
+    {
+        declaration
+    } else {
+        // An undeclared lifetime must never be silently treated as shared or complete.
+        QueryOwnership::Unclassified
+    };
+    Some(MemoOwnership::new(declaration))
 }
 
 /// Register or reactivate roots before any of their queries execute.

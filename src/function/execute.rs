@@ -767,7 +767,10 @@ where
             old_header.seed_active_query(zalsa, &active_query);
         }
 
-        let ownership = zalsa.resolve_ownership(db.into(), active_query.database_key_index);
+        let ownership = crate::ownership::resolve_ownership(
+            crate::database::AsDynDatabase::as_dyn_database(db),
+            active_query.database_key_index,
+        );
         active_query.set_ownership(ownership);
 
         // Query was not previously executed, or value is potentially

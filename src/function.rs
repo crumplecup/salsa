@@ -8,6 +8,8 @@ use std::ptr::NonNull;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
+#[cfg(feature = "persistence")]
+use crate::Database;
 use crate::cycle::{CycleRecoveryStrategy, IterationStamp, ProvisionalStatus};
 use crate::database::RawDatabase;
 use crate::flatten::EdgeFlattener;
@@ -1879,38 +1881,37 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    unsafe fn verify_persisted_by_closure(&self, zalsa: &Zalsa, db: RawDatabase<'_>) {
+    fn verify_persisted_by_closure(&self, db: &dyn Database) {
+        let zalsa = db.zalsa();
+        zalsa.assert_ingredient(self);
         // Flattened value dependencies cannot update accumulator summaries. Use
         // native verification without running queries when accumulators are enabled.
         #[cfg(feature = "accumulator")]
         if zalsa.has_accumulators() {
             ::tracing::debug!(target: "salsa::persistence", ingredient = C::DEBUG_NAME, strategy = "native_accumulators", "verification preserves the accumulator contributor graph");
             crate::function::maybe_changed_after::running_nothing(|| {
-                // SAFETY: The caller supplies this ingredient's database.
-                unsafe { Ingredient::verify_persisted(self, zalsa, db, 0, 1) };
+                Ingredient::verify_persisted(self, db, 0, 1);
             });
             return;
         }
         Ingredient::init_view_caster(self, zalsa);
-        let Some(caster) = self.view_caster.get() else {
+        let Some(db) = crate::views::try_view::<C::DbView>(db) else {
             return;
         };
-        // SAFETY: The caller supplies this ingredient's database.
-        let db = unsafe { caster.downcast_unchecked(db) };
         persistence::verify_by_closure(self, crate::database::AsDynDatabase::as_dyn_database(db));
     }
 
     #[cfg(feature = "persistence")]
-    unsafe fn verify_persisted(
-        &self,
-        zalsa: &Zalsa,
-        db: RawDatabase<'_>,
-        part: usize,
-        parts: usize,
-    ) {
+    fn verify_persisted(&self, db: &dyn Database, part: usize, parts: usize) {
+        let zalsa = db.zalsa();
+        zalsa.assert_ingredient(self);
         if !C::PERSIST {
             return;
         }
+        Ingredient::init_view_caster(self, zalsa);
+        let Some(db) = crate::views::try_view::<C::DbView>(db) else {
+            return;
+        };
         let started = std::time::Instant::now();
         let (mut memos, mut current, mut unchanged, mut changed) = (0u64, 0u64, 0u64, 0u64);
         for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
@@ -1940,8 +1941,6 @@ where
                 current += 1;
                 continue;
             }
-            // SAFETY: The caller guarantees `db` is this ingredient's database.
-            let db = unsafe { self.view_caster().downcast_unchecked(db) };
             // Verifying marks the memo verified now if nothing it depends on changed; if
             // something did, the query runs again and its memo is replaced.
             match self.maybe_changed_after(db, entry.key_index(), verified_at) {
@@ -1982,7 +1981,19 @@ where
         }
     }
 
-    unsafe fn verify_persisted_key(&self, zalsa: &Zalsa, db: RawDatabase<'_>, input: Id) {
+    #[cfg(feature = "persistence")]
+    fn verify_persisted_key(&self, db: &dyn Database, input: Id) {
+        let zalsa = db.zalsa();
+        zalsa.assert_ingredient(self);
+        let Some(input_ingredient) = zalsa.memo_key_input(self.database_key_index(input)) else {
+            return;
+        };
+        if !zalsa
+            .lookup_ingredient(input_ingredient)
+            .prepare_memo_key(zalsa, db.into(), input)
+        {
+            return;
+        }
         let memo_ingredient_index = self.memo_ingredient_index(zalsa, input);
         let Some(memo) = self.get_memo_from_table_for(zalsa, input, memo_ingredient_index) else {
             return;
@@ -1992,8 +2003,9 @@ where
         if !memo.should_serialize() || memo.header.is_verified_at(zalsa.current_revision()) {
             return;
         }
-        // SAFETY: The caller guarantees `db` is this ingredient's database.
-        let db = unsafe { self.view_caster().downcast_unchecked(db) };
+        let Some(db) = crate::views::try_view::<C::DbView>(db) else {
+            return;
+        };
         self.maybe_changed_after(db, input, verified_at);
     }
 

@@ -23,7 +23,10 @@ where
         let (zalsa, zalsa_local) = db.zalsas();
 
         // Classification reads belong to the assigning frame's normal dependencies.
-        let ownership = zalsa.resolve_ownership(db.into(), self.database_key_index(key));
+        let ownership = crate::ownership::resolve_ownership(
+            crate::database::AsDynDatabase::as_dyn_database(db),
+            self.database_key_index(key),
+        );
 
         // `specify` only works if the key is a tracked struct created in the current query.
         //

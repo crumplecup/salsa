@@ -7,6 +7,17 @@ use std::{
 
 use crate::{Database, database::RawDatabase};
 
+/// Borrow a registered view of this database, or return `None` if it is unregistered.
+///
+/// The view registry and the erased pointer are obtained from the same database
+/// borrow, so callers cannot pair a downcaster with a different database type.
+pub fn try_view<View: ?Sized + Any>(db: &dyn Database) -> Option<&View> {
+    let caster = db.zalsa().views().try_downcaster_for::<View>()?;
+    // SAFETY: ZalsaDatabase guarantees that the storage belongs to this concrete
+    // database type. Registration guarantees the caster preserves the borrow.
+    Some(unsafe { caster.downcast_unchecked(db.into()) })
+}
+
 /// A `Views` struct is associated with some specific database type
 /// (a `DatabaseImpl<U>` for some existential `U`). It contains functions
 /// to downcast to `dyn DbView` for various traits `DbView` via this specific
@@ -107,7 +118,19 @@ impl Views {
     }
 
     /// Add a new downcaster to `dyn DbView`.
-    pub fn add<Concrete: 'static, DbView: ?Sized + Any>(
+    ///
+    /// # Safety
+    ///
+    /// For every live pointer to `Concrete`, `func` must return a valid pointer to
+    /// its `DbView` view, preserving the source borrow's lifetime and provenance.
+    /// The generated database implementations register ordinary trait coercions.
+    ///
+    /// ```compile_fail,E0133
+    /// fn register(db: &dyn salsa::Database) {
+    ///     salsa::plumbing::views(db).add::<u32, u32>(|pointer| pointer);
+    /// }
+    /// ```
+    pub unsafe fn add<Concrete: 'static, DbView: ?Sized + Any>(
         &self,
         func: fn(NonNull<Concrete>) -> NonNull<DbView>,
     ) -> &DatabaseDownCaster<DbView> {

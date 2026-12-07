@@ -78,17 +78,12 @@ impl<'db> MemoReader<'db> {
                 let function = zalsa
                     .lookup_ingredient(key.ingredient_index())
                     .as_function()?;
-                let input = zalsa.ingredient_index(key.key_index());
-                if !zalsa
-                    .memo_ingredient_indices
-                    .get(input.as_u32() as usize)?
-                    .contains(&key.ingredient_index())
-                    || !zalsa.lookup_ingredient(input).prepare_memo_key(
-                        zalsa,
-                        db.into(),
-                        key.key_index(),
-                    )
-                {
+                let input = zalsa.memo_key_input(key)?;
+                if !zalsa.lookup_ingredient(input).prepare_memo_key(
+                    zalsa,
+                    db.into(),
+                    key.key_index(),
+                ) {
                     return None;
                 }
                 // Ordinary access retains replaced allocations and locks the slot for this
@@ -124,13 +119,7 @@ impl<'storage> MemoInspection<'storage> {
     }
 
     pub(crate) fn assert_ingredient(&self, ingredient: &dyn crate::ingredient::Ingredient) {
-        assert!(
-            std::ptr::addr_eq(
-                self.zalsa.lookup_ingredient(ingredient.ingredient_index()),
-                ingredient,
-            ),
-            "ingredient belongs to a different database"
-        );
+        self.zalsa.assert_ingredient(ingredient);
     }
 
     pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<ErasedMemo<'storage>> {

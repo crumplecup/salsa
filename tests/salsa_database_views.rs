@@ -1,0 +1,192 @@
+#![cfg(all(feature = "persistence", feature = "inventory"))]
+
+use salsa::plumbing::{AsId, FromId, ZalsaDatabase, current_revision, try_view};
+use salsa::{Database, Id, QueryOwnership, Setter, Storage};
+
+#[salsa::db]
+trait View: Database {
+    fn marker(&self) -> u32;
+}
+
+#[salsa::db]
+#[derive(Clone, Default)]
+struct SmallDb {
+    storage: Storage<Self>,
+    marker: u32,
+}
+
+#[salsa::db]
+impl Database for SmallDb {}
+
+#[salsa::db]
+impl View for SmallDb {
+    fn marker(&self) -> u32 {
+        self.marker
+    }
+}
+
+#[salsa::db]
+#[derive(Clone, Default)]
+struct WideDb {
+    padding: [usize; 17],
+    storage: Storage<Self>,
+    marker: u64,
+}
+
+#[salsa::db]
+impl Database for WideDb {}
+
+#[salsa::db]
+impl View for WideDb {
+    fn marker(&self) -> u32 {
+        assert_eq!(self.padding, [0; 17]);
+        self.marker as u32
+    }
+}
+
+#[salsa::input(persist)]
+struct Root {
+    value: u32,
+}
+
+#[salsa::input(persist)]
+struct Source {
+    root: Root,
+    #[returns(copy)]
+    value: u32,
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn viewed(db: &dyn View, source: Source) -> u32 {
+    source.value(db) + db.marker()
+}
+
+fn classify(db: &dyn View, id: Id) -> QueryOwnership {
+    assert!(matches!(db.marker(), 7 | 9001));
+    QueryOwnership::owned([Source::from_id(id).root(db).as_id()])
+}
+
+fn small() -> SmallDb {
+    SmallDb {
+        marker: 7,
+        ..Default::default()
+    }
+}
+
+fn wide() -> WideDb {
+    WideDb {
+        marker: 9001,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn registered_views_follow_each_concrete_database_and_clone() {
+    fn check(db: &impl View, expected: u32) {
+        assert!(try_view::<dyn View>(db).is_none());
+        View::zalsa_register_downcaster(db);
+        assert_eq!(try_view::<dyn View>(db).unwrap().marker(), expected);
+        assert!(std::ptr::addr_eq(
+            try_view::<dyn Database>(db).unwrap(),
+            db as &dyn Database
+        ));
+    }
+    let small = small();
+    let wide = wide();
+    check(&small, 7);
+    check(&wide, 9001);
+    assert_eq!(try_view::<dyn View>(&small.clone()).unwrap().marker(), 7);
+    assert_eq!(try_view::<dyn View>(&wide.clone()).unwrap().marker(), 9001);
+}
+
+#[test]
+fn verification_and_ownership_use_their_database_view() {
+    fn check(mut db: impl View) {
+        salsa::register_query_ownership::<viewed, dyn View>(&mut db, classify);
+        let root = Root::new(&db, 0);
+        salsa::activate_owner_roots(&mut db, &[root.as_id()]);
+        let source = Source::new(&db, root, 10);
+        assert_eq!(viewed(&db, source), 10 + db.marker());
+        source.set_value(&mut db).to(20);
+        let keys = <dyn Database>::unverified_persisted_memos(&db);
+        assert_eq!(keys.len(), 1);
+        let key = keys[0];
+        <dyn Database>::verify_persisted_memos_part(&db, 0, 1);
+        let revision = current_revision(&db);
+        assert!(
+            db.zalsa_mut_for_inspection()
+                .exclusive_memos()
+                .get(key)
+                .unwrap()
+                .is_verified_at(revision)
+        );
+        assert_eq!(viewed(&db, source), 20 + db.marker());
+
+        // Only unrelated state changes: both non-executing paths must mark the
+        // memo current, preserving the resolver's native dependencies.
+        root.set_value(&mut db).to(1);
+        <dyn Database>::verify_persisted_memos_by_closure_part(&db, 0, 1);
+        let revision = current_revision(&db);
+        assert!(
+            db.zalsa_mut_for_inspection()
+                .exclusive_memos()
+                .get(key)
+                .unwrap()
+                .is_verified_at(revision)
+        );
+        root.set_value(&mut db).to(2);
+        <dyn Database>::verify_memos_without_running(&db, &[key]);
+        let revision = current_revision(&db);
+        assert!(
+            db.zalsa_mut_for_inspection()
+                .exclusive_memos()
+                .get(key)
+                .unwrap()
+                .is_verified_at(revision)
+        );
+        assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
+    }
+    check(small());
+    check(wide());
+}
+
+#[test]
+fn verification_rejects_foreign_ingredients_before_accessing_storage() {
+    let db = small();
+    let other = wide();
+    let index = db.zalsa().lookup_jar_by_type::<viewed>();
+    let _ = other.zalsa().lookup_jar_by_type::<viewed>();
+    let ingredient = db.zalsa().lookup_ingredient(index);
+    for action in 0..3 {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match action {
+            0 => ingredient.verify_persisted(&other, 0, 1),
+            1 => ingredient.verify_persisted_by_closure(&other),
+            _ => ingredient.verify_persisted_key(&other, Id::from_bits(1)),
+        }));
+        let panic = result.unwrap_err();
+        assert_eq!(
+            panic.downcast_ref::<&str>(),
+            Some(&"ingredient belongs to a different database")
+        );
+    }
+}
+
+#[test]
+fn targeted_verification_ignores_unallocated_and_unrelated_keys() {
+    let mut db = small();
+    let root = Root::new(&db, 0);
+    let source = Source::new(&db, root, 10);
+    viewed(&db, source);
+    let query = db.zalsa().lookup_jar_by_type::<viewed>();
+    let keys = [
+        Id::from_bits(u64::MAX),
+        Id::from_bits(source.as_id().as_bits() + 1),
+        root.as_id(),
+    ];
+    root.set_value(&mut db).to(1);
+    let ingredient = db.zalsa().lookup_ingredient(query);
+    for key in keys {
+        ingredient.verify_persisted_key(&db, key);
+    }
+    assert_eq!(viewed(&db, source), 17);
+}

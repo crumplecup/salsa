@@ -1,6 +1,8 @@
 use std::any::{Any, TypeId};
 use std::fmt;
 
+#[cfg(feature = "persistence")]
+use crate::Database;
 use crate::database::RawDatabase;
 use crate::function::{FunctionIngredientRef, VerifyResult};
 use crate::hash::{FxHashSet, FxIndexSet};
@@ -165,18 +167,10 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     fn unverified_persisted(&self, _zalsa: &Zalsa, _into: &mut Vec<crate::DatabaseKeyIndex>) {}
 
     /// Verify the memo of `input`, if it is persisted and not current.
-    ///
-    /// # Safety
-    ///
-    /// `db` is the database of this ingredient.
+    /// Keys requiring their creator's validation are left to the ordinary query walk.
     #[doc(hidden)]
-    unsafe fn verify_persisted_key(
-        &self,
-        _zalsa: &Zalsa,
-        _db: crate::database::RawDatabase<'_>,
-        _input: Id,
-    ) {
-    }
+    #[cfg(feature = "persistence")]
+    fn verify_persisted_key(&self, _db: &dyn Database, _input: Id) {}
 
     /// Mark each kept result that has not been of use since the last time as idle since `now`: how many were marked.
     #[doc(hidden)]
@@ -500,29 +494,14 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// goes with the revision they are valid at. A query a memo reads may have run again since the
     /// memo was verified, onto inputs that did not exist then: the memo is still valid, but
     /// saved with those inputs and its old revision it would be found out of date.
-    ///
-    /// # Safety
-    ///
-    /// The database must be the one the ingredient was created with.
     #[cfg(feature = "persistence")]
-    unsafe fn verify_persisted(
-        &self,
-        _zalsa: &Zalsa,
-        _db: RawDatabase<'_>,
-        _part: usize,
-        _parts: usize,
-    ) {
-    }
+    fn verify_persisted(&self, _db: &dyn Database, _part: usize, _parts: usize) {}
 
     /// Verify the persisted memos that what flattening them sees is enough to verify (see
     /// `flatten::Closure`), at the current revision. It runs no query, so ingredients can do it
     /// on several threads at once; the rest are verified by `verify_persisted`.
-    ///
-    /// # Safety
-    ///
-    /// The database must be the one the ingredient was created with.
     #[cfg(feature = "persistence")]
-    unsafe fn verify_persisted_by_closure(&self, _zalsa: &Zalsa, _db: RawDatabase<'_>) {}
+    fn verify_persisted_by_closure(&self, _db: &dyn Database) {}
 
     /// Set up a tracked function from the views the database has registered, so that a memo that
     /// depends on it can be verified before anything has called it. Does nothing for the others,
