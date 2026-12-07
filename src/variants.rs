@@ -41,36 +41,23 @@ pub(crate) struct TrackedOutputs {
 
 #[cfg(feature = "persistence")]
 impl TrackedOutputs {
-    pub(crate) fn capture(
-        claim: &crate::function::ClaimGuard<'_>,
-        identities: &[(crate::tracked_struct::Identity, crate::Id)],
-    ) -> Option<Self> {
-        let zalsa = claim.zalsa();
-        let stamps = identities
-            .iter()
-            .map(|(identity, id)| {
-                zalsa
-                    .lookup_ingredient(identity.ingredient_index())
-                    .tracked_output_stamps(zalsa, *id)
-            })
-            .collect::<Option<Box<[_]>>>()?;
-        let fingerprints = identities
-            .iter()
-            .map(|(identity, id)| {
-                // SAFETY: Capture holds the verified creator's query claim.
-                // Its outputs were checked live above.
-                unsafe {
-                    zalsa
-                        .lookup_ingredient(identity.ingredient_index())
-                        .tracked_output_fingerprint(zalsa, *id)
-                }
-            })
-            .collect();
+    pub(crate) fn capture(claim: &crate::function::ClaimGuard<'_>) -> Option<Self> {
+        let outputs = crate::function::outputs::ClaimedOutputs::new(claim)?;
+        if !outputs.is_current() {
+            return None;
+        }
+        let mut stamps = Vec::with_capacity(outputs.identities().len());
+        let mut fingerprints = Vec::with_capacity(outputs.identities().len());
+        for index in 0..outputs.identities().len() {
+            let output = outputs.get(index)?;
+            fingerprints.push(output.fingerprint());
+            stamps.push(output.into_stamps());
+        }
         Some(Self {
             creator: claim.database_key_index(),
-            identities: identities.into(),
-            stamps: Some(stamps),
-            fingerprints,
+            identities: outputs.identities().into(),
+            stamps: Some(stamps.into()),
+            fingerprints: fingerprints.into(),
         })
     }
 
@@ -93,38 +80,26 @@ impl TrackedOutputs {
         })
     }
 
-    pub(crate) fn matches(
-        &self,
-        claim: &crate::function::ClaimGuard<'_>,
-        current: Option<&[(crate::tracked_struct::Identity, crate::Id)]>,
-    ) -> bool {
-        let zalsa = claim.zalsa();
-        let Some(current) = current else {
+    pub(crate) fn matches(&self, claim: &crate::function::ClaimGuard<'_>) -> bool {
+        let Some(outputs) = crate::function::outputs::ClaimedOutputs::new(claim) else {
             return false;
         };
         claim.database_key_index() == self.creator
-            && current == self.identities.as_ref()
+            && !outputs.has_specified_outputs()
+            && outputs.identities() == self.identities.as_ref()
             && self
                 .identities
                 .iter()
                 .enumerate()
                 .zip(self.fingerprints.iter())
-                .all(|((index, (identity, id)), fingerprint)| {
-                    let ingredient = zalsa.lookup_ingredient(identity.ingredient_index());
-                    let Some(current_stamps) = ingredient.tracked_output_stamps(zalsa, *id) else {
+                .all(|((index, _), fingerprint)| {
+                    let Some(output) = outputs.get(index) else {
                         return false;
                     };
                     self.stamps
                         .as_ref()
-                        .is_some_and(|stamps| current_stamps.as_ref() == stamps[index].as_ref())
-                        || fingerprint.is_some_and(|held| {
-                            // SAFETY: Matching holds the creator's query claim
-                            // and its current memo owns these same live IDs.
-                            // Compare without locking: a mismatch must still
-                            // permit that creator's fallback field updates.
-                            (unsafe { ingredient.tracked_output_fingerprint(zalsa, *id) })
-                                == Some(held)
-                        })
+                        .is_some_and(|stamps| output.stamps() == stamps[index].as_ref())
+                        || fingerprint.is_some_and(|held| output.fingerprint() == Some(held))
                 })
     }
 }

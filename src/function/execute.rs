@@ -126,10 +126,7 @@ where
                     return false;
                 }
                 let outputs_match = || read.outputs.as_ref().is_none_or(|outputs| {
-                    let current = opt_old_memo
-                        .filter(|old| old.header.origin().outputs().next().is_none())
-                        .map(|old| old.header.revisions.tracked_struct_ids());
-                    let matched = outputs.matches(claim, current);
+                    let matched = outputs.matches(claim);
                     if !matched {
                         ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, "a kept creator requires replay: its output guards no longer match");
                     }

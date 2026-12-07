@@ -2058,6 +2058,57 @@ fn live_output_owner_variants_require_unchanged_fields_and_ownership() {
 }
 
 #[test]
+fn output_guards_keep_identical_identities_separate_between_creators() {
+    let mut db = new_db(0);
+    assert!(<dyn Database>::keep_fields_over_layers::<
+        OwnedOutput<'static>,
+        (u32, u32),
+    >(&mut db));
+    let read = |db: &Db, mode| {
+        let (_, output) = output_owner(db, Key::new(db, mode));
+        (output.as_id(), output.value(db))
+    };
+    let stable = read(&db, 0);
+    let changing = read(&db, 1);
+    assert_ne!(stable.0, changing.0);
+    assert_eq!(stable.1, changing.1);
+
+    <dyn Database>::record_memo_layer(&mut db);
+    Order::get(&db).set_reversed(&mut db).to(true);
+    assert_eq!(read(&db, 0).1, 7);
+    assert_eq!(read(&db, 1).1, 8);
+    <dyn Database>::keep_variants(&db);
+    Order::get(&db).set_reversed(&mut db).to(false);
+    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    assert_eq!(read(&db, 0), stable);
+    assert_eq!(read(&db, 1), changing);
+
+    Order::get(&db).set_reversed(&mut db).to(true);
+    db.executed.lock().unwrap().clear();
+    let stable_db = db.clone();
+    let changing_db = db.clone();
+    // Both creators use the same struct identity and ingredient. A read of the
+    // unchanged output must neither admit the other creator's stale fields nor
+    // lock those fields against its necessary fallback execution.
+    std::thread::scope(|scope| {
+        let unchanged = scope.spawn(move || read(&stable_db, 0));
+        let changed = scope.spawn(move || read(&changing_db, 1));
+        assert_eq!(unchanged.join().unwrap(), stable);
+        assert_eq!(changed.join().unwrap(), (changing.0, 8));
+    });
+    assert_eq!(
+        db.executed
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|&&query| query == "output_owner")
+            .count(),
+        1,
+        "only the creator whose fields changed must execute"
+    );
+}
+
+#[test]
 fn restored_output_owner_variants_reuse_persisted_field_guards() {
     for format in ["json", "binary", "segments"] {
         for mode in [0, 4] {

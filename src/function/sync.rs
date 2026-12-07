@@ -358,6 +358,11 @@ pub(crate) struct ClaimGuard<'me> {
 }
 
 impl<'me> ClaimGuard<'me> {
+    #[cfg(feature = "persistence")]
+    pub(super) fn belongs_to(&self, table: &SyncTable) -> bool {
+        std::ptr::eq(self.shard, table.shard_for(self.hash()))
+    }
+
     pub(crate) const fn zalsa(&self) -> &'me Zalsa {
         self.zalsa
     }

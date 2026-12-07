@@ -1443,7 +1443,7 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn tracked_output_stamps(&self, zalsa: &Zalsa, id: Id) -> Option<Box<[Revision]>> {
+    unsafe fn tracked_output_stamps(&self, zalsa: &Zalsa, id: Id) -> Option<Box<[Revision]>> {
         let data = Self::data_raw(zalsa.table(), id);
         // SAFETY: This only reads atomic metadata in a slot owned by this
         // ingredient. Callers capture a verified creator or hold its query

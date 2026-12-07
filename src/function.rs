@@ -41,6 +41,8 @@ mod execute;
 mod fetch;
 pub(crate) mod maybe_changed_after;
 mod memo;
+#[cfg(feature = "persistence")]
+pub(crate) mod outputs;
 mod specify;
 mod sync;
 
@@ -1335,10 +1337,7 @@ where
                 continue;
             };
             let outputs = if memo.header.tracked_output_ids().next().is_some() {
-                let Some(outputs) = crate::variants::TrackedOutputs::capture(
-                    &capture_claim,
-                    memo.header.revisions.tracked_struct_ids(),
-                ) else {
+                let Some(outputs) = crate::variants::TrackedOutputs::capture(&capture_claim) else {
                     continue;
                 };
                 Some(outputs)
