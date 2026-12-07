@@ -859,23 +859,6 @@ where
         crate::variants::of_serialized(|serializer| C::serialize(slot.fields, serializer))
     }
 
-    /// Fingerprint a creator's output without freezing fallback execution.
-    ///
-    /// # Safety
-    /// The caller must prevent the creator from writing or deleting this output
-    /// for the duration of serialization, including calls into its codec.
-    #[cfg(feature = "persistence")]
-    unsafe fn fingerprint_unlocked(zalsa: &Zalsa, id: Id) -> Option<u64> {
-        if !C::PERSIST || !SlotMetadata::<C>::new(zalsa.table(), id).is_present(id) {
-            return None;
-        }
-        let data = Self::data_raw(zalsa.table(), id);
-        // SAFETY: The caller's creator claim excludes writes and deletion while
-        // the fields are borrowed. Generation and presence were checked above.
-        let fields = unsafe { &(*data).fields };
-        crate::variants::of_serialized(|serializer| C::serialize(fields, serializer))
-    }
-
     /// Fetch the data for a given id created by this ingredient from the table,
     /// -giving it the appropriate type.
     fn data_raw(table: &Table, id: Id) -> *mut Value<C> {
@@ -1273,36 +1256,40 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    unsafe fn tracked_output_stamps(&self, zalsa: &Zalsa, id: Id) -> Option<Box<[Revision]>> {
-        let data = Self::data_raw(zalsa.table(), id);
-        // SAFETY: This only reads atomic metadata in a slot owned by this
-        // ingredient. Callers capture a verified creator or hold its query
-        // claim while matching; only that creator can update these fields.
-        // Do not lock the fields: a rejected variant must let its creator update them.
-        unsafe {
-            if (*data)
-                .generation
-                .load(std::sync::atomic::Ordering::Acquire)
-                != id.generation()
-                || (*data).updated_at.load().is_none()
-                || (*data).dormant.load(std::sync::atomic::Ordering::Acquire)
-            {
-                return None;
-            }
-            Some(
-                (0..C::TRACKED_FIELD_INDICES.len())
-                    .map(|index| (&(*data).revisions)[index].load())
-                    .collect(),
-            )
+    fn tracked_output_stamps(&self, zalsa: &Zalsa, id: Id) -> Option<Box<[Revision]>> {
+        zalsa.assert_ingredient(self);
+        if zalsa.table().initialized_ingredient_index(id) != Some(self.ingredient_index) {
+            return None;
         }
+        let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
+        if !metadata.is_present(id) {
+            return None;
+        }
+        Some(
+            (0..C::TRACKED_FIELD_INDICES.len())
+                .map(|index| metadata.revisions[index].load())
+                .collect(),
+        )
     }
 
     #[cfg(feature = "persistence")]
-    unsafe fn tracked_output_fingerprint(&self, zalsa: &Zalsa, id: Id) -> Option<u64> {
-        // SAFETY: The caller prevents writes by the creator. No reference to
-        // the fields escapes the fingerprint calculation. In particular, a
-        // mismatch must not read-lock fields that fallback execution updates.
-        unsafe { Self::fingerprint_unlocked(zalsa, id) }
+    fn tracked_output_fingerprint(
+        &self,
+        output: &crate::function::outputs::ClaimedOutput<'_>,
+    ) -> Option<u64> {
+        let zalsa = output.storage(self);
+        let id = output.id();
+        if !C::PERSIST || !SlotMetadata::<C>::new(zalsa.table(), id).is_present(id) {
+            return None;
+        }
+        let data = Self::data_raw(zalsa.table(), id);
+        // SAFETY: The private capability constructor checked membership in the
+        // claimed creator's current memo, ingredient and storage. Its borrowed
+        // creator claim prevents field writes and deletion, including during
+        // serialization. Only the owned fingerprint escapes this borrow.
+        // Avoid a revision read lock: a mismatch must permit fallback updates.
+        let fields = unsafe { &(*data).fields };
+        crate::variants::of_serialized(|serializer| C::serialize(fields, serializer))
     }
 
     unsafe fn maybe_changed_after(

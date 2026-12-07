@@ -54,10 +54,7 @@ impl<'claim> ClaimedOutputs<'claim> {
         if !ingredient.is_tracked_struct() {
             return None;
         }
-        // SAFETY: The initialized slot belongs to this ingredient, and its ID
-        // comes from this claim's current memo. The borrowed creator claim
-        // prevents updates, deletion and slot reuse during this read.
-        let stamps = unsafe { ingredient.tracked_output_stamps(zalsa, id) }?;
+        let stamps = ingredient.tracked_output_stamps(zalsa, id)?;
         Some(ClaimedOutput {
             claim: self.claim,
             ingredient,
@@ -69,7 +66,8 @@ impl<'claim> ClaimedOutputs<'claim> {
 
 /// A live output slot belonging to the claimed query's current memo.
 /// Its constructor is private to the membership check above.
-pub(crate) struct ClaimedOutput<'claim> {
+#[doc(hidden)]
+pub struct ClaimedOutput<'claim> {
     claim: &'claim ClaimGuard<'claim>,
     ingredient: &'claim dyn Ingredient,
     id: Id,
@@ -77,6 +75,20 @@ pub(crate) struct ClaimedOutput<'claim> {
 }
 
 impl ClaimedOutput<'_> {
+    /// Validate the erased ingredient before granting access to the claimed slot.
+    /// Callers cannot substitute an output or a database from a different claim.
+    pub(crate) fn storage(&self, ingredient: &dyn Ingredient) -> &crate::zalsa::Zalsa {
+        assert!(
+            std::ptr::addr_eq(self.ingredient, ingredient),
+            "output capability belongs to a different ingredient"
+        );
+        self.claim.zalsa()
+    }
+
+    pub(crate) fn id(&self) -> Id {
+        self.id
+    }
+
     pub(crate) fn stamps(&self) -> &[Revision] {
         &self.stamps
     }
@@ -86,12 +98,125 @@ impl ClaimedOutput<'_> {
     }
 
     pub(crate) fn fingerprint(&self) -> Option<u64> {
-        // SAFETY: Membership and storage provenance were checked at construction;
-        // the live stamp check remains true while this creator claim is held.
-        // Serialization returns owned data, never a reference into these fields.
-        unsafe {
-            self.ingredient
-                .tracked_output_fingerprint(self.claim.zalsa(), self.id)
+        self.ingredient.tracked_output_fingerprint(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate as salsa;
+    use crate::function::{ClaimResult, Reentrancy};
+    use crate::plumbing::{AsId, ZalsaDatabase};
+    use crate::{Database, Setter};
+
+    #[salsa::input(persist)]
+    struct Source {
+        value: String,
+    }
+
+    #[salsa::tracked(persist)]
+    struct Output<'db> {
+        name: String,
+        #[tracked]
+        value: String,
+    }
+
+    #[salsa::tracked]
+    fn make(db: &dyn Database, source: Source) -> Output<'_> {
+        Output::new(db, "output".into(), source.value(db).clone())
+    }
+
+    fn claim(db: &crate::DatabaseImpl, source: Source) -> ClaimGuard<'_> {
+        let function = make::fn_ingredient_(db, db.zalsa());
+        let ClaimResult::Claimed(claim) = function.sync_table.try_claim(
+            db.zalsa(),
+            db.zalsa_local(),
+            source.as_id(),
+            Reentrancy::Deny,
+        ) else {
+            panic!("the fixture query is idle");
+        };
+        claim
+    }
+
+    #[test]
+    fn output_capability_rejects_foreign_ingredients() {
+        let db = crate::DatabaseImpl::default();
+        let source = Source::new(&db, "first".into());
+        make(&db, source);
+        let other = crate::DatabaseImpl::default();
+        let other_source = Source::new(&other, "other".into());
+        let other_output = make(&other, other_source);
+        let borrowed = other_output.value(&other);
+
+        let claim = claim(&db, source);
+        let outputs = ClaimedOutputs::new(&claim).unwrap();
+        assert!(outputs.get(1).is_none());
+        let output = outputs.get(0).unwrap();
+        let fingerprint = output.fingerprint().unwrap();
+        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Output::ingredient(&other).tracked_output_fingerprint(&output)
+        }));
+        assert!(rejected.is_err());
+        assert_eq!(output.fingerprint(), Some(fingerprint));
+        assert_eq!(borrowed, "other");
+    }
+
+    #[test]
+    fn output_fingerprints_leave_fallback_fields_writable() {
+        let mut db = crate::DatabaseImpl::default();
+        let source = Source::new(&db, "first".into());
+        let old = make(&db, source).as_id();
+        source.set_value(&mut db).to("second".into());
+        {
+            let claim = claim(&db, source);
+            let outputs = ClaimedOutputs::new(&claim).unwrap();
+            assert!(!outputs.is_current());
+            assert!(outputs.get(0).unwrap().fingerprint().is_some());
+        }
+        let updated = make(&db, source);
+        assert_eq!(updated.as_id(), old);
+        assert_eq!(updated.value(&db), "second");
+    }
+
+    #[test]
+    fn output_membership_rejects_a_claim_from_foreign_synchronization() {
+        let db = crate::DatabaseImpl::default();
+        let source = Source::new(&db, "first".into());
+        make(&db, source);
+        let other = crate::DatabaseImpl::default();
+        let other_source = Source::new(&other, "other".into());
+        make(&other, other_source);
+        let foreign = make::fn_ingredient_(&other, other.zalsa());
+        let ClaimResult::Claimed(claim) = foreign.sync_table.try_claim(
+            db.zalsa(),
+            db.zalsa_local(),
+            source.as_id(),
+            Reentrancy::Deny,
+        ) else {
+            panic!("the fixture query is idle");
+        };
+        assert!(ClaimedOutputs::new(&claim).is_none());
+    }
+
+    #[test]
+    fn atomic_stamps_reject_missing_wrongly_typed_and_stale_slots() {
+        let db = crate::DatabaseImpl::default();
+        let source = Source::new(&db, "first".into());
+        let id = make(&db, source).as_id();
+        let ingredient = Output::ingredient(&db);
+        assert!(ingredient.tracked_output_stamps(db.zalsa(), id).is_some());
+        for invalid in [
+            source.as_id(),
+            id.next_generation().unwrap(),
+            Id::from_bits(u64::from(u32::MAX)),
+        ] {
+            assert!(
+                ingredient
+                    .tracked_output_stamps(db.zalsa(), invalid)
+                    .is_none()
+            );
         }
     }
 }

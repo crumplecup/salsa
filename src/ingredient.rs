@@ -255,28 +255,22 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         false
     }
 
-    /// Exact field revision stamps of a live tracked output, without locking its fields.
-    ///
-    /// # Safety
-    /// `id` must name an initialized slot belonging to this ingredient in
-    /// `zalsa`. The caller must hold the claim of the creator whose current
-    /// memo owns that output, preventing concurrent writes and slot reuse.
+    /// Exact atomic field revision stamps of a live tracked output, without
+    /// locking its fields. A missing slot or generation returns `None`.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    unsafe fn tracked_output_stamps(&self, _zalsa: &Zalsa, _id: Id) -> Option<Box<[Revision]>> {
+    fn tracked_output_stamps(&self, _zalsa: &Zalsa, _id: Id) -> Option<Box<[Revision]>> {
         None
     }
 
     /// Fingerprint a creator's fields without taking a revision read lock.
-    ///
-    /// # Safety
-    /// `id` must name an initialized slot belonging to this ingredient in
-    /// `zalsa`. The caller must establish that `id` is live and prevent its creator
-    /// from writing until the fingerprint is complete, by holding that
-    /// creator's query claim.
+    /// The capability binds a live output to its owning creator claim and storage.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    unsafe fn tracked_output_fingerprint(&self, _zalsa: &Zalsa, _id: Id) -> Option<u64> {
+    fn tracked_output_fingerprint(
+        &self,
+        _output: &crate::function::outputs::ClaimedOutput<'_>,
+    ) -> Option<u64> {
         None
     }
 
