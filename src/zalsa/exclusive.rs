@@ -634,12 +634,13 @@ impl<'storage> ExclusiveMemos<'storage> {
         id: Id,
         revision: Revision,
     ) -> bool {
+        let inspection = self.inspection();
         self.get(DatabaseKeyIndex::new(index, id))
             .is_some_and(|memo| {
                 memo.header().tracked_outputs().any(|(index, id)| {
                     self.zalsa
                         .lookup_ingredient(index)
-                        .struct_fields_changed_after(self.zalsa, id, revision)
+                        .struct_fields_changed_after(&inspection, id, revision)
                 })
             })
     }
@@ -814,5 +815,91 @@ impl<'storage> ExclusiveMemos<'storage> {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "macros",
+    feature = "inventory",
+    not(feature = "shuttle")
+))]
+mod field_inspection_tests {
+    use crate as salsa;
+    use crate::id::AsId;
+    use crate::zalsa::ZalsaDatabase;
+    use crate::{Database, Setter};
+
+    #[salsa::input]
+    struct Setting {
+        value: u32,
+    }
+
+    #[salsa::tracked]
+    struct Output<'db> {
+        #[tracked]
+        value: u32,
+    }
+
+    #[salsa::tracked]
+    fn make(db: &dyn Database, setting: Setting) -> Output<'_> {
+        Output::new(db, *setting.value(db))
+    }
+
+    #[test]
+    fn field_inspection_checks_changes_and_rejects_invalid_slot_identities() {
+        let mut db = crate::DatabaseImpl::default();
+        let setting = Setting::new(&db, 10);
+        let id = make(&db, setting).as_id();
+        let index = db.zalsa().ingredient_index(id);
+        let before = db.zalsa().current_revision();
+        {
+            let memos = db.zalsa_mut_for_inspection().exclusive_memos();
+            let inspection = memos.inspection();
+            let ingredient = inspection.storage().lookup_ingredient(index);
+            assert!(!ingredient.struct_fields_changed_after(&inspection, id, before));
+            assert!(ingredient.struct_fields_changed_after(
+                &inspection,
+                id.next_generation().unwrap(),
+                before,
+            ));
+            assert!(ingredient.struct_fields_changed_after(&inspection, setting.as_id(), before));
+            let missing = crate::Id::from_bits(u64::from(u32::MAX));
+            assert!(ingredient.struct_fields_changed_after(&inspection, missing, before));
+        }
+        setting.set_value(&mut db).to(20);
+        assert_eq!(make(&db, setting).as_id(), id);
+        let memos = db.zalsa_mut_for_inspection().exclusive_memos();
+        let inspection = memos.inspection();
+        let ingredient = inspection.storage().lookup_ingredient(index);
+        assert!(ingredient.struct_fields_changed_after(&inspection, id, before));
+        assert!(!ingredient.struct_fields_changed_after(
+            &inspection,
+            id,
+            inspection.storage().current_revision(),
+        ));
+    }
+
+    #[test]
+    fn field_inspection_rejects_an_ingredient_from_another_storage() {
+        let owner = crate::DatabaseImpl::default();
+        let setting = Setting::new(&owner, 10);
+        let id = make(&owner, setting).as_id();
+        let ingredient = owner
+            .zalsa()
+            .lookup_ingredient(owner.zalsa().ingredient_index(id));
+        let mut other = crate::DatabaseImpl::default();
+        let other_setting = Setting::new(&other, 10);
+        make(&other, other_setting);
+        let memos = other.zalsa_mut_for_inspection().exclusive_memos();
+        let inspection = memos.inspection();
+        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            ingredient.struct_fields_changed_after(
+                &inspection,
+                id,
+                owner.zalsa().current_revision(),
+            )
+        }));
+        assert!(rejected.is_err());
     }
 }

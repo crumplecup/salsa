@@ -243,9 +243,15 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         false
     }
 
-    /// Whether a tracked field of the struct changed after `revision`: for the ingredient of a tracked struct, and nothing else.
+    /// Whether a tracked field changed after `revision`, with query execution and
+    /// slot reuse excluded by the inspection. A missing generation requires replay.
     #[doc(hidden)]
-    fn struct_fields_changed_after(&self, _zalsa: &Zalsa, _id: Id, _revision: Revision) -> bool {
+    fn struct_fields_changed_after(
+        &self,
+        _inspection: &crate::zalsa::MemoInspection<'_>,
+        _id: Id,
+        _revision: Revision,
+    ) -> bool {
         false
     }
 

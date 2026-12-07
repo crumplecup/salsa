@@ -1449,11 +1449,27 @@ where
         }
     }
 
-    fn struct_fields_changed_after(&self, zalsa: &Zalsa, id: Id, revision: Revision) -> bool {
-        let data = Self::data_raw(zalsa.table(), id);
-        // SAFETY: The struct is one the memo of a key made, which is alive.
-        (0..C::TRACKED_FIELD_INDICES.len())
-            .any(|index| unsafe { (&(*data).revisions)[index].load() } > revision)
+    fn struct_fields_changed_after(
+        &self,
+        inspection: &crate::zalsa::MemoInspection<'_>,
+        id: Id,
+        revision: Revision,
+    ) -> bool {
+        inspection.assert_ingredient(self);
+        let table = inspection.storage().table();
+        if table.initialized_ingredient_index(id) != Some(self.ingredient_index) {
+            return true;
+        }
+        // Inspection excludes query execution and wholesale slot reuse. A checked,
+        // shared slot borrow is sufficient; no raw field projection is needed.
+        let data = table.get::<Value<C>>(id);
+        if data.generation.load(std::sync::atomic::Ordering::Acquire) != id.generation()
+            || data.updated_at.load().is_none()
+            || data.dormant.load(std::sync::atomic::Ordering::Acquire)
+        {
+            return true;
+        }
+        (0..C::TRACKED_FIELD_INDICES.len()).any(|index| data.revisions[index].load() > revision)
     }
 
     #[cfg(feature = "persistence")]
