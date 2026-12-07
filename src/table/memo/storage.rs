@@ -515,13 +515,8 @@ mod tests {
                         .take_memo(first)
                         .is_none()
                 );
-                let memo = Box::leak(Box::new(CountedMemo::<true>(drops.clone())));
-                assert!(
-                    types
-                        .attach_memos(&table)
-                        .insert(first, NonNull::from(memo))
-                        .is_none()
-                );
+                let memo = Box::new(CountedMemo::<true>(drops.clone()));
+                assert!(types.attach_memos(&table).insert(first, memo).1.is_none());
                 assert!(
                     types
                         .attach_memos_mut(&mut table)
@@ -530,13 +525,8 @@ mod tests {
                 );
 
                 if promoted {
-                    let memo = Box::leak(Box::new(CountedMemo::<false>(drops.clone())));
-                    assert!(
-                        types
-                            .attach_memos(&table)
-                            .insert(second, NonNull::from(memo))
-                            .is_none()
-                    );
+                    let memo = Box::new(CountedMemo::<false>(drops.clone()));
+                    assert!(types.attach_memos(&table).insert(second, memo).1.is_none());
                     assert!(matches!(
                         types.attach_memos(&table).entries(),
                         Entries::Array(_)

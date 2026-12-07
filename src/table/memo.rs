@@ -243,30 +243,38 @@ impl<'a> MemoSlot<'a> {
 }
 
 impl<'a> MemoTableWithTypes<'a> {
-    /// Transfer an initialized allocation into the table, returning the displaced owner.
+    /// Publish an owned memo, returning it and the allocation it displaced, if any.
     ///
     /// # Safety
-    /// `memo` must be the sole allocation owner, transferred to this table. It
-    /// must remain valid for published readers, including after replacement.
-    /// The caller must likewise retain a displaced allocation until all its
-    /// published readers have expired before freeing or moving out of it.
+    ///
+    /// The displaced allocation may still have published readers. The caller must retain it
+    /// until all of them have expired before freeing or moving out of it.
     pub(crate) unsafe fn insert<M: Memo>(
         self,
         memo_ingredient_index: MemoIngredientIndex,
-        memo: NonNull<M>,
-    ) -> Option<NonNull<M>> {
+        memo: Box<M>,
+    ) -> (&'a M, Option<NonNull<M>>) {
         let index = memo_ingredient_index.as_usize();
         let type_ = &self.types.types[index];
 
-        // Verify that we are casting to the correct type.
+        // Verify that we are casting to the correct type, before giving up ownership so that a
+        // type mismatch cannot leak the incoming box.
         if type_.type_id != TypeId::of::<M>() {
             type_assert_failed(memo_ingredient_index);
         }
 
+        // Stop using the box before publication creates shared aliases to its allocation.
+        let memo = NonNull::from(Box::leak(memo));
         let old_memo = self.store(index, MemoEntryType::to_dummy(memo));
 
+        // SAFETY: The table now owns this allocation. Every caller of `insert` retains a displaced
+        // allocation until its readers expire, and a memo can be freed in place only through a
+        // mutable view, whose construction excludes references such as this one for `'a`.
+        let new = unsafe { memo.as_ref() };
         // SAFETY: We asserted that the type is correct above.
-        NonNull::new(old_memo).map(|old_memo| unsafe { MemoEntryType::from_dummy(old_memo) })
+        let old =
+            NonNull::new(old_memo).map(|old_memo| unsafe { MemoEntryType::from_dummy(old_memo) });
+        (new, old)
     }
 
     /// Returns a pointer to the memo at the given index, if one has been inserted.
@@ -359,14 +367,10 @@ impl MemoTableWithTypesMut<'_> {
             types: self.types,
             memos: self.memos,
         };
-        // Check before giving up ownership, so a type mismatch cannot leak the incoming box.
-        if table.types.types[memo_ingredient_index.as_usize()].type_id != TypeId::of::<M>() {
-            type_assert_failed(memo_ingredient_index);
-        }
-        // SAFETY: The box transfers its allocation to the table. This exclusive
-        // borrow excludes published readers of the displaced allocation.
-        let old = unsafe { table.insert(memo_ingredient_index, NonNull::from(Box::leak(memo))) }?;
-        // SAFETY: Insertion checks the registered type. Exclusive table access excludes
+        // SAFETY: Construction of this view excludes published readers of the displaced allocation.
+        let (_, old) = unsafe { table.insert(memo_ingredient_index, memo) };
+        let old = old?;
+        // SAFETY: Insertion checks the registered type. Construction of this view excludes
         // borrowers, and replacing the pointer transferred its sole ownership to this call.
         Some(unsafe { Box::from_raw(old.as_ptr()) })
     }

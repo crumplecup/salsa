@@ -31,16 +31,13 @@ impl<C: Configuration> IngredientImpl<C> {
     ) {
         zalsa.assert_ingredient(self);
         self.touched.touch();
-        // Stop using Box before publication creates shared aliases to its allocation.
-        let memo = NonNull::from(Box::leak(memo));
-        // SAFETY: The box transfers its allocation to the table. Replacements
-        // immediately acquire retirement guards, preserving published readers.
-        let old = unsafe {
+        // SAFETY: Replacements immediately acquire retirement guards, preserving published readers.
+        let (new, old) = unsafe {
             zalsa
                 .memo_table_for::<C::SalsaStruct<'_>>(id)
                 .insert(memo_ingredient_index, memo)
-        }
-        .map(|old| {
+        };
+        let old = old.map(|old| {
             // SAFETY: Replacement transfers sole allocation ownership here.
             // The guard immediately defers destruction, including on unwinding.
             let old = unsafe { super::delete::SharedBox::from_raw(old, zalsa) };
@@ -51,9 +48,6 @@ impl<C: Configuration> IngredientImpl<C> {
                 ownership.supersede();
             }
         }
-        // SAFETY: The table now owns this allocation. All replacements retain it
-        // until exclusive cleanup, which the returned database/ingredient borrow excludes.
-        let new = unsafe { memo.as_ref() };
         if new.has_ram_payload() {
             if let Some(ownership) = new.header.revisions.ownership() {
                 ownership.attach(&zalsa.owner_index, self.database_key_index(id));

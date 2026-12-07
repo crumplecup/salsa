@@ -109,28 +109,17 @@ impl<T> SharedBox<T> {
         {
             return Err(self);
         }
-        // SAFETY: The capability excludes all publication aliases in this storage,
-        // including references borrowed from its exclusive memo guard.
-        Ok(unsafe { self.into_box() })
+        // SAFETY: The owner transfers the allocation exactly once. The capability excludes all
+        // publication aliases in this storage, including references borrowed from its exclusive
+        // memo guard, so creating a unique box does not invalidate live aliases.
+        Ok(unsafe { Box::from_raw(self.into_raw().as_ptr()) })
     }
 
     /// Transfer ownership without asserting exclusive access to the allocation.
-    pub(super) fn into_raw(self) -> NonNull<T> {
+    fn into_raw(self) -> NonNull<T> {
         let value = self.value;
         std::mem::forget(self);
         value
-    }
-
-    /// Recover exclusive ownership of the allocation.
-    ///
-    /// # Safety
-    ///
-    /// No aliases created by publication may remain live. In particular, merely
-    /// removing a memo from its slot or a retained-variant map is insufficient.
-    pub(super) unsafe fn into_box(self) -> Box<T> {
-        // SAFETY: The owner transfers the allocation exactly once, and the caller
-        // guarantees that creating a unique box does not invalidate live aliases.
-        unsafe { Box::from_raw(self.into_raw().as_ptr()) }
     }
 
     /// A fresh allocation is unique. A published one becomes unique only after
@@ -147,9 +136,10 @@ impl<T> SharedBox<T> {
         if !self.can_reclaim(zalsa) {
             return Err(self);
         }
-        // SAFETY: Publication aliases cannot outlive the checked exclusive
-        // revision boundary. Fresh allocations have never been published.
-        Ok(unsafe { self.into_box() })
+        // SAFETY: The owner transfers the allocation exactly once. Publication aliases cannot
+        // outlive the checked exclusive revision boundary, and fresh allocations have never
+        // been published.
+        Ok(unsafe { Box::from_raw(self.into_raw().as_ptr()) })
     }
 }
 
