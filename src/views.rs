@@ -56,19 +56,29 @@ struct ViewCaster {
     cast: ErasedDatabaseDownCasterSig,
 }
 
+/// A safe view coercion. Its signature ties the view to the borrow of the concrete database,
+/// so registration needs no further proof than the type system's.
+type ViewCoercion<Concrete, DbView> = for<'db> fn(&'db Concrete) -> &'db DbView;
+
 impl ViewCaster {
-    fn new<DbView: ?Sized + Any>(
-        source_type_id: TypeId,
-        func: DatabaseDownCasterSig<DbView>,
+    fn new<Concrete: 'static, DbView: ?Sized + Any>(
+        func: ViewCoercion<Concrete, DbView>,
     ) -> ViewCaster {
+        // SAFETY: Function pointers are ABI-compatible when their arguments and returns are.
+        // `RawDatabase` is a transparent `NonNull<()>`, compatible with `&Concrete` because both
+        // are thin pointers, and `NonNull<DbView>` is compatible with `&DbView`. Callers pass a
+        // pointer to a live `Concrete`, valid for shared access for the returned view's lifetime.
+        let caster = unsafe {
+            mem::transmute::<ViewCoercion<Concrete, DbView>, DatabaseDownCasterSig<DbView>>(func)
+        };
         ViewCaster {
-            source_type_id,
+            source_type_id: TypeId::of::<Concrete>(),
             target_type_id: TypeId::of::<DbView>(),
             type_name: std::any::type_name::<DbView>(),
             // SAFETY: We are type erasing for storage, taking care of unerasing before we call
             // the function pointer.
             cast: unsafe {
-                mem::transmute::<DatabaseDownCasterSig<DbView>, ErasedDatabaseDownCasterSig>(func)
+                mem::transmute::<DatabaseDownCasterSig<DbView>, ErasedDatabaseDownCasterSig>(caster)
             },
         }
     }
@@ -105,7 +115,7 @@ impl<DbView: ?Sized + Any> DatabaseDownCaster<DbView> {
             return None;
         }
         // SAFETY: The concrete source type was checked before erasing the borrow.
-        // Registration guarantees that the view preserves its lifetime and provenance.
+        // Registered coercions preserve its lifetime and provenance by their signature.
         Some(unsafe { self.downcast_unchecked(db.into()) })
     }
 
@@ -136,31 +146,30 @@ impl Views {
     pub(crate) fn new<Db: Database>() -> Self {
         let source_type_id = TypeId::of::<Db>();
         let view_casters = boxcar::Vec::new();
-        view_casters.push(ViewCaster::new::<dyn Database>(source_type_id, |db| {
-            db.ptr.cast::<Db>()
-        }));
+        view_casters.push(ViewCaster::new::<Db, dyn Database>(|db| db));
         Self {
             source_type_id,
             view_casters,
         }
     }
 
-    /// Add a new downcaster to `dyn DbView`.
+    /// Add a new downcaster to `dyn DbView`, usually an ordinary trait coercion such as
+    /// `|db| db`. The coercion borrows the concrete database, so the view cannot outlive it.
     ///
-    /// # Safety
+    /// # Panics
     ///
-    /// For every live pointer to `Concrete`, `func` must return a valid pointer to
-    /// its `DbView` view, preserving the source borrow's lifetime and provenance.
-    /// The generated database implementations register ordinary trait coercions.
+    /// If `Concrete` is not the database type these views were created for.
     ///
-    /// ```compile_fail,E0133
+    /// ```compile_fail
+    /// // A raw-pointer cast cannot be registered: it could fabricate a view.
     /// fn register(db: &dyn salsa::Database) {
-    ///     salsa::plumbing::views(db).add::<u32, u32>(|pointer| pointer);
+    ///     let cast: fn(std::ptr::NonNull<u32>) -> std::ptr::NonNull<u32> = |pointer| pointer;
+    ///     salsa::plumbing::views(db).add::<u32, u32>(cast);
     /// }
     /// ```
-    pub unsafe fn add<Concrete: 'static, DbView: ?Sized + Any>(
+    pub fn add<Concrete: 'static, DbView: ?Sized + Any>(
         &self,
-        func: fn(NonNull<Concrete>) -> NonNull<DbView>,
+        func: for<'db> fn(&'db Concrete) -> &'db DbView,
     ) -> &DatabaseDownCaster<DbView> {
         assert_eq!(
             self.source_type_id,
@@ -177,15 +186,9 @@ impl Views {
             return unsafe { &*(&raw const *caster).cast::<DatabaseDownCaster<DbView>>() };
         }
 
-        // SAFETY: We are type erasing the function pointer for storage, and we will unerase it
-        // before we call it.
-        let caster = unsafe {
-            mem::transmute::<fn(NonNull<Concrete>) -> NonNull<DbView>, DatabaseDownCasterSig<DbView>>(
-                func,
-            )
-        };
-        let caster = ViewCaster::new::<DbView>(self.source_type_id, caster);
-        let idx = self.view_casters.push(caster);
+        let idx = self
+            .view_casters
+            .push(ViewCaster::new::<Concrete, DbView>(func));
         // SAFETY: The type-erased function pointer is guaranteed to be valid for `DbView`
         unsafe { &*(&raw const self.view_casters[idx]).cast::<DatabaseDownCaster<DbView>>() }
     }

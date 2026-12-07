@@ -135,8 +135,7 @@ impl DbMacro {
             #[inline(never)]
             #[doc(hidden)]
             fn zalsa_register_downcaster(&self) -> &salsa::plumbing::DatabaseDownCaster<dyn #TraitPath> {
-                // SAFETY: This trait coercion preserves the source pointer and borrow.
-                unsafe { salsa::plumbing::views(self).add::<Self, dyn #TraitPath>(|db| db) }
+                salsa::plumbing::views(self).add::<Self, dyn #TraitPath>(|db| db)
             }
         });
         input.items.push(parse_quote! {
