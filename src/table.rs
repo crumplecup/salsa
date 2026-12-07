@@ -417,6 +417,16 @@ impl Table {
         })
     }
 
+    /// Enumerate initialized slot IDs without borrowing their mutable contents.
+    pub(crate) fn slot_ids_of<T: Slot>(&self) -> impl Iterator<Item = Id> + '_ {
+        ErasedSlots {
+            pages: self.pages.iter(),
+            current_page: None,
+            slot_type_id: TypeId::of::<T>(),
+        }
+        .map(|(id, _)| id)
+    }
+
     pub(crate) fn slots_of<T: Slot>(&self) -> impl Iterator<Item = (Id, &T)> + '_ {
         ErasedSlots {
             pages: self.pages.iter(),

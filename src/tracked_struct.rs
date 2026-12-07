@@ -1266,23 +1266,33 @@ where
             .fields
     }
 
-    /// Returns all data corresponding to the tracked struct.
+    /// Enumerate live entry handles without locking their fields. Accessing an
+    /// entry's value takes a revision read lock and checks that its ID is current.
     pub fn entries<'db>(&'db self, zalsa: &'db Zalsa) -> impl Iterator<Item = StructEntry<'db, C>> {
         zalsa.assert_ingredient(self);
         zalsa
             .table()
-            .slots_of::<Value<C>>()
-            .filter(|(_, value)| {
+            .slot_ids_of::<Value<C>>()
+            .filter_map(move |id| {
+                let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
                 // Deleted values remain allocated for reuse with `updated_at == None`; a dormant one is allocated and not there.
-                value.updated_at.load().is_some()
-                    && !value.dormant.load(std::sync::atomic::Ordering::Acquire)
-            })
-            .map(|(id, value)| StructEntry {
-                value,
+                if metadata.updated_at.load().is_none()
+                    || metadata.dormant.load(std::sync::atomic::Ordering::Acquire)
+                {
+                    return None;
+                }
                 // The id the table gives is of the slot; the generation is the value's.
-                key: self.database_key_index(
-                    id.with_generation(value.generation.load(std::sync::atomic::Ordering::Acquire)),
-                ),
+                Some(StructEntry {
+                    zalsa,
+                    phantom: PhantomData,
+                    key: self.database_key_index(
+                        id.with_generation(
+                            metadata
+                                .generation
+                                .load(std::sync::atomic::Ordering::Acquire),
+                        ),
+                    ),
+                })
             })
     }
 }
@@ -1293,7 +1303,8 @@ where
     C: Configuration,
 {
     #[cfg_attr(not(feature = "salsa_unstable"), allow(dead_code))]
-    value: &'db Value<C>,
+    zalsa: &'db Zalsa,
+    phantom: PhantomData<fn() -> C>,
     key: DatabaseKeyIndex,
 }
 
@@ -1312,8 +1323,14 @@ where
     }
 
     #[cfg(feature = "salsa_unstable")]
+    /// Read this entry's value, keeping its fields alive for the database borrow.
+    /// Panics if its slot was deleted or reused since enumeration.
     pub fn value(&self) -> &'db Value<C> {
-        self.value
+        // Reading a value deliberately freezes its fields for this revision;
+        // merely enumerating entry keys must leave its creator free to run.
+        ReadSlot::<C>::new(self.zalsa, self.key.key_index())
+            .expect("tracked entry is deleted, replaced, or write-locked");
+        self.zalsa.table().get::<Value<C>>(self.key.key_index())
     }
 }
 
@@ -1586,7 +1603,15 @@ where
             .entries(db.zalsa())
             // SAFETY: Each value's memos were inserted using this ingredient's
             // type list. The caller guarantees exclusive database access.
-            .map(|entry| unsafe { entry.value.memory_usage(&self.memo_table_types) })
+            .map(|entry| unsafe {
+                // Do not read-lock fields just to inspect allocation sizes.
+                // The caller's exclusive access already excludes writers.
+                entry
+                    .zalsa
+                    .table()
+                    .get::<Value<C>>(entry.key.key_index())
+                    .memory_usage(&self.memo_table_types)
+            })
             .collect();
 
         Some(memory_usage)
@@ -1603,7 +1628,7 @@ where
     }
 
     fn slot_count(&self, zalsa: &Zalsa) -> Option<u64> {
-        Some(zalsa.table().slots_of::<Value<C>>().count() as u64)
+        Some(zalsa.table().slot_ids_of::<Value<C>>().count() as u64)
     }
 
     fn is_persistable(&self) -> bool {
@@ -1971,6 +1996,38 @@ mod slot_lifecycle_tests {
             }));
             assert!(result.is_err());
         }
+    }
+
+    #[test]
+    #[cfg(feature = "salsa_unstable")]
+    fn enumerated_keys_allow_reuse_and_reject_replaced_value_access() {
+        let mut db = crate::DatabaseImpl::default();
+        let source = Source::new(&db, true);
+        let old = original(&db, source).unwrap().as_id();
+        source.set_present(&mut db).to(false);
+        let entry = Output::ingredient(&db).entries(db.zalsa()).next().unwrap();
+        assert_eq!(entry.key().key_index(), old);
+        assert!(original(&db, source).is_none());
+        let new = replacement(&db).as_id();
+        assert_eq!(new.index(), old.index());
+        assert_eq!(entry.key().key_index(), old);
+        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| entry.value()));
+        assert!(rejected.is_err());
+    }
+
+    #[test]
+    #[cfg(feature = "salsa_unstable")]
+    fn enumerated_value_access_keeps_borrowed_fields_alive() {
+        let mut db = crate::DatabaseImpl::default();
+        let source = Source::new(&db, true);
+        let old = original(&db, source).unwrap().as_id();
+        source.set_present(&mut db).to(false);
+        let entry = Output::ingredient(&db).entries(db.zalsa()).next().unwrap();
+        let fields = entry.value().fields();
+        assert_eq!(fields.1, "first");
+        assert!(original(&db, source).is_none());
+        assert_ne!(replacement(&db).as_id().index(), old.index());
+        assert_eq!(fields.1, "first");
     }
 }
 
