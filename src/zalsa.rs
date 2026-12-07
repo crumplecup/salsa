@@ -1123,15 +1123,18 @@ impl Zalsa {
         inputs: Option<&FxHashSet<Id>>,
         mut after: impl FnMut(&'static str, u64),
     ) {
-        for ingredient in self.ingredients() {
-            if !only.is_empty() && !only.contains(&ingredient.debug_name()) {
+        let mut memos = self.exclusive_memos();
+        for (query, name) in memos.functions() {
+            if !only.is_empty() && !only.contains(&name) {
                 continue;
             }
-            // SAFETY: `&mut self` is exclusive access to the storage, and the ingredient is its own.
-            let held =
-                unsafe { ingredient.values_in_memory(self, drop, include_persisted, inputs) };
+            let held = if drop {
+                memos.drop_values_in_memory(query, include_persisted, inputs)
+            } else {
+                memos.count_values_in_memory(query, inputs)
+            };
             if held > 0 {
-                after(ingredient.debug_name(), held);
+                after(name, held);
             }
         }
     }

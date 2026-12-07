@@ -22,7 +22,7 @@ miri:
 
 # Exercise memo access, snapshots, replay, spilling, swapping, and removal under Miri.
 miri-memos:
-    MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test salsa_exclusive_memos --test salsa_memo_layer --test salsa_forget --test salsa_deferred_deletion -- --test-threads=1
+    MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test salsa_exclusive_memos --test salsa_memo_layer --test salsa_forget --test salsa_deferred_deletion --test salsa_eviction -- --test-threads=1
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --lib -- detach_one_memo_preserves_other_slots_and_drops_each_value_once validity_tests restoration_tests --test-threads=1
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test salsa_accumulator_persistence -- binary_snapshots_preserve_payloads_and_summaries transparent_contributor_links_restore_without_replay --test-threads=1
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test salsa_spill_write_errors -- --test-threads=1

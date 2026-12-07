@@ -429,26 +429,27 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         crate::Existence::Exists
     }
 
-    /// How many of this ingredient's memos hold a value in memory, and, if `drop`, drop those
-    /// values (a memo whose value cannot be decoded again from bytes is computed again when
-    /// something reads it). Memos whose value cannot be computed again are left alone.
+    /// How many of this ingredient's memos hold a computed or decoded value in memory.
     /// If `inputs` is present, visit only memos keyed directly by those IDs.
-    ///
-    /// # Safety
-    ///
-    /// The database must be the one that owns this ingredient, and the caller must have exclusive
-    /// access to its storage for the duration of the call.
-    ///
-    /// A persisted query's values are dropped only if `include_persisted`: a persisted memo with no
-    /// value is not in the state a run saves.
-    unsafe fn values_in_memory(
+    /// The inspection capability excludes query execution and slot reuse.
+    fn values_in_memory(
         &self,
-        _zalsa: &Zalsa,
-        _drop: bool,
-        _include_persisted: bool,
+        _inspection: &crate::zalsa::MemoInspection<'_>,
         _inputs: Option<&FxHashSet<Id>>,
     ) -> u64 {
         0
+    }
+
+    /// Drop one memo's computed or decoded value if it can be recovered later.
+    /// Returns whether the memo held a value before the attempt, including values
+    /// that cannot be dropped. Persisted queries are excluded unless requested.
+    /// The mutation capability checks ingredient identity and excludes memo borrowers.
+    fn drop_value_in_memory(
+        &self,
+        _access: crate::zalsa::MemoMutation<'_>,
+        _include_persisted: bool,
+    ) -> bool {
+        false
     }
 
     /// Free superseded allocations at an exclusive boundary without a revision or LRU pass.

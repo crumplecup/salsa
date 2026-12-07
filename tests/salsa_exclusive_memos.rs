@@ -330,6 +330,176 @@ fn passive_inspection_preserves_slot_reuse_while_field_enumeration_keeps_slots_a
     assert_eq!(key_number(&db, third), 2);
 }
 
+#[test]
+fn bulk_payload_access_preserves_idle_slot_reuse_and_rejects_stale_generations() {
+    for drop in [false, true] {
+        let mut db = Db::default();
+        let setting = Setting::new(&db, 0);
+        let first = reusable_key(&db);
+        let first_id = first.as_id();
+        assert_eq!(key_number(&db, first), 0);
+        setting.set_value(&mut db).to(1);
+        let revision = current_revision(&db);
+        let executions = db.execution_count();
+        let mut found = Vec::new();
+        db.values_in_memory(drop, true, &["key_number"], &mut |query, count| {
+            found.push((query, count));
+        });
+        assert_eq!(found, [("key_number", 1)]);
+        assert_eq!(current_revision(&db), revision);
+        assert_eq!(db.execution_count(), executions);
+
+        // Neither counting nor dropping may keep the idle slot alive. Reusing
+        // it also exercises pointers retained by the interner under Miri.
+        let second = reusable_key(&db);
+        let second_id = second.as_id();
+        assert_eq!(second_id, first_id.next_generation().unwrap());
+        assert_eq!(key_number(&db, second), 1);
+        let executions = db.execution_count();
+        db.values_in_memory_for_inputs(
+            &[first_id, first_id],
+            true,
+            true,
+            &["key_number"],
+            &mut |_, _| panic!("the stale ID must not select the replacement"),
+        );
+        let mut held = 0;
+        db.values_in_memory_for_inputs(
+            &[second_id, second_id],
+            false,
+            false,
+            &["key_number"],
+            &mut |_, count| held += count,
+        );
+        assert_eq!(held, 1, "duplicate IDs count the resident value once");
+        let mut dropped = 0;
+        db.values_in_memory_for_inputs(
+            &[second_id, second_id],
+            true,
+            true,
+            &["key_number"],
+            &mut |_, count| dropped += count,
+        );
+        assert_eq!(dropped, 1);
+        assert_eq!(db.execution_count(), executions);
+        assert_eq!(key_number(&db, reusable_key(&db)), 1);
+        assert_eq!(db.execution_count(), executions + 1);
+    }
+}
+
+#[salsa::tracked(returns(copy))]
+fn paired_value(db: &dyn Database, setting: Setting, key: Key<'_>) -> u32 {
+    setting.value(db) + key.n(db)
+}
+
+#[test]
+fn bulk_payload_access_covers_supertype_leaves_and_generated_argument_keys() {
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 10);
+    let key = Key::new(&db, 7);
+    let cell = maker(&db);
+    let inputs = [setting.as_id(), key.as_id(), cell.as_id(), setting.as_id()];
+    assert_eq!(mixed_value(&db, MixedKey::Setting(setting)), 10);
+    assert_eq!(mixed_value(&db, MixedKey::Key(key)), 7);
+    assert_eq!(mixed_value(&db, MixedKey::Cell(cell)), 1);
+    assert_eq!(paired_value(&db, setting, key), 17);
+    let executions = db.execution_count();
+    let queries = &["mixed_value", "paired_value"];
+    let mut found = Vec::new();
+    db.values_in_memory(false, false, queries, &mut |query, count| {
+        found.push((query, count));
+    });
+    found.sort_unstable();
+    assert_eq!(found, [("mixed_value", 3), ("paired_value", 1)]);
+    db.values_in_memory_for_inputs(&[], true, true, queries, &mut |_, _| {
+        panic!("an empty selection must not drop anything")
+    });
+    let mut selected = Vec::new();
+    db.values_in_memory_for_inputs(&inputs, true, true, queries, &mut |query, count| {
+        selected.push((query, count));
+    });
+    assert_eq!(selected, [("mixed_value", 3)]);
+    found.clear();
+    db.values_in_memory(false, true, queries, &mut |query, count| {
+        found.push((query, count));
+    });
+    assert_eq!(
+        found,
+        [("paired_value", 1)],
+        "composite keys are not direct inputs"
+    );
+    assert_eq!(db.execution_count(), executions);
+    let mut dropped = Vec::new();
+    db.values_in_memory(true, true, queries, &mut |query, count| {
+        dropped.push((query, count));
+    });
+    assert_eq!(dropped, [("paired_value", 1)]);
+    assert_eq!(paired_value(&db, setting, Key::new(&db, 7)), 17);
+    assert_eq!(db.execution_count(), executions + 1);
+}
+
+#[test]
+fn bulk_payload_access_does_not_freeze_unverified_tracked_fields() {
+    let mut db = Db::default();
+    let setting = Setting::new(&db, 1);
+    let cell = maker(&db);
+    let id = cell.as_id();
+    assert_eq!(persisted_tracked_value(&db, cell), 0);
+    setting.set_value(&mut db).to(20);
+    let executions = db.execution_count();
+    for drop in [false, true] {
+        let mut held = 0;
+        db.values_in_memory(drop, true, &["persisted_tracked_value"], &mut |_, count| {
+            held += count;
+        });
+        assert_eq!(held, 1);
+    }
+    assert_eq!(db.execution_count(), executions);
+    let cell = maker(&db);
+    assert_eq!(cell.as_id(), id);
+    assert_eq!(persisted_tracked_value(&db, cell), 2);
+    assert_eq!(db.execution_count(), executions + 2);
+}
+
+#[salsa::tracked(returns(copy))]
+fn untracked_value(db: &dyn Database) -> u32 {
+    db.report_untracked_read();
+    Setting::get(db).value(db)
+}
+
+#[salsa::tracked(specify, returns(copy))]
+fn assigned_value(_db: &dyn Database, _cell: Cell<'_>) -> u32 {
+    panic!("a specified value must remain resident")
+}
+
+#[salsa::tracked(returns(copy))]
+fn assigned_cell(db: &dyn Database) -> Cell<'_> {
+    let cell = Cell::new(db, 1, 0);
+    assigned_value::specify(db, cell, 17);
+    cell
+}
+
+#[test]
+fn bulk_payload_drop_retains_values_that_cannot_be_recomputed() {
+    let mut db = Db::default();
+    Setting::new(&db, 3);
+    assert_eq!(untracked_value(&db), 3);
+    assert_eq!(assigned_value(&db, assigned_cell(&db)), 17);
+    let executions = db.execution_count();
+    let queries = &["untracked_value", "assigned_value"];
+    for drop in [false, true, false] {
+        let mut found = Vec::new();
+        db.values_in_memory(drop, true, queries, &mut |query, count| {
+            found.push((query, count));
+        });
+        found.sort_unstable();
+        assert_eq!(found, [("assigned_value", 1), ("untracked_value", 1)]);
+    }
+    assert_eq!(untracked_value(&db), 3);
+    assert_eq!(assigned_value(&db, assigned_cell(&db)), 17);
+    assert_eq!(db.execution_count(), executions);
+}
+
 #[salsa::tracked(persist, returns(copy))]
 fn persisted_reusable_number(db: &dyn Database) -> u32 {
     read_reusable_number(db)

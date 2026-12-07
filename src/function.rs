@@ -825,27 +825,6 @@ where
         self.memo_ingredient_indices.get_zalsa_id(zalsa, id)
     }
 
-    /// Select keys without walking every allocated slot when retiring a few inputs.
-    fn selected_entries<'a>(
-        zalsa: &'a Zalsa,
-        inputs: Option<&'a FxHashSet<Id>>,
-    ) -> impl Iterator<Item = DatabaseKeyIndex> + 'a {
-        let indices = inputs.map(|_| C::SalsaStruct::lookup_ingredient_index(zalsa));
-        let selected = inputs.into_iter().flatten().filter_map(move |&id| {
-            let ingredient = zalsa.ingredient_index(id);
-            indices
-                .as_ref()?
-                .iter()
-                .any(|index| index == ingredient)
-                .then(|| DatabaseKeyIndex::new(ingredient, id))
-        });
-        selected.chain(C::SalsaStruct::entries(zalsa).take(if inputs.is_none() {
-            usize::MAX
-        } else {
-            0
-        }))
-    }
-
     fn view_caster(&self) -> &DatabaseDownCaster<C::DbView> {
         self.view_caster
             .get()
@@ -1774,37 +1753,38 @@ where
         }
     }
 
-    unsafe fn values_in_memory(
+    fn values_in_memory(
         &self,
-        zalsa: &Zalsa,
-        drop: bool,
-        include_persisted: bool,
+        inspection: &crate::zalsa::MemoInspection<'_>,
         inputs: Option<&FxHashSet<Id>>,
     ) -> u64 {
-        if drop && C::PERSIST && !include_persisted {
-            // Not dropped, and not reported as if it were.
-            return 0;
-        }
+        inspection.assert_ingredient(self);
         let mut held = 0;
-        for entry in Self::selected_entries(zalsa, inputs) {
-            let memo_ingredient_index = self.memo_ingredient_indices.get(entry.ingredient_index());
-            let Some(mut memo) = zalsa
-                .memo_table_for::<C::SalsaStruct<'_>>(entry.key_index())
-                .get::<Memo<C>>(memo_ingredient_index)
-            else {
-                continue;
-            };
-            // SAFETY: The caller has exclusive access to the storage, so nothing else reaches this
-            // memo.
-            let memo = unsafe { memo.as_mut() };
-            if memo.in_memory() {
-                held += 1;
-                if drop {
-                    memo.drop_in_memory_value();
-                }
+        for id in inspection.keys_matching(self.ingredient_index(), inputs) {
+            if let Some(memo) = inspection.get(self.database_key_index(id)) {
+                held += u64::from(memo.downcast::<C>().in_memory());
             }
         }
         held
+    }
+
+    fn drop_value_in_memory(
+        &self,
+        access: crate::zalsa::MemoMutation<'_>,
+        include_persisted: bool,
+    ) -> bool {
+        if C::PERSIST && !include_persisted {
+            return false;
+        }
+        access
+            .with_memo(self, |memo, _, _| {
+                let held = memo.in_memory();
+                if held {
+                    memo.drop_in_memory_value();
+                }
+                held
+            })
+            .unwrap_or(false)
     }
 
     fn drain_deferred_memos(&mut self) -> usize {
@@ -1881,11 +1861,7 @@ where
                 return Ok(());
             }
             let storage = inspection.storage().spill_storage();
-            let keys = match inputs {
-                Some(inputs) => inputs.iter().copied().collect(),
-                None => inspection.keys(self.ingredient_index()),
-            };
-            for id in keys {
+            for id in inspection.keys_matching(self.ingredient_index(), inputs) {
                 let key = self.database_key_index(id);
                 if let Some(memo) = inspection.get(key) {
                     memo.downcast::<C>().prepare_spill(key, storage, batch)?;

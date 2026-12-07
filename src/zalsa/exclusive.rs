@@ -123,7 +123,6 @@ impl<'storage> MemoInspection<'storage> {
         self.zalsa
     }
 
-    #[cfg(feature = "persistence")]
     pub(crate) fn assert_ingredient(&self, ingredient: &dyn crate::ingredient::Ingredient) {
         assert!(
             std::ptr::addr_eq(
@@ -200,6 +199,19 @@ impl<'storage> MemoInspection<'storage> {
             }
         }
         keys
+    }
+
+    /// Select direct input IDs without enumerating slots when a filter is supplied.
+    /// Consumers must check each selected key with `get` or a mutation capability.
+    pub(crate) fn keys_matching(
+        &self,
+        query: IngredientIndex,
+        inputs: Option<&crate::hash::FxHashSet<Id>>,
+    ) -> Vec<Id> {
+        match inputs {
+            Some(inputs) => inputs.iter().copied().collect(),
+            None => self.keys(query),
+        }
     }
 }
 
@@ -348,6 +360,40 @@ impl<'storage> ExclusiveMemos<'storage> {
 
     pub(crate) fn inspection(&self) -> MemoInspection<'_> {
         MemoInspection { zalsa: self.zalsa }
+    }
+
+    pub(super) fn count_values_in_memory(
+        &self,
+        query: IngredientIndex,
+        inputs: Option<&crate::hash::FxHashSet<Id>>,
+    ) -> u64 {
+        self.zalsa
+            .lookup_ingredient(query)
+            .values_in_memory(&self.inspection(), inputs)
+    }
+
+    pub(super) fn drop_values_in_memory(
+        &mut self,
+        query: IngredientIndex,
+        include_persisted: bool,
+        inputs: Option<&crate::hash::FxHashSet<Id>>,
+    ) -> u64 {
+        if !include_persisted && self.zalsa.lookup_ingredient(query).is_persistable() {
+            return 0;
+        }
+        let keys = self.inspection().keys_matching(query, inputs);
+        let mut held = 0;
+        for id in keys {
+            let Some(access) = self.mutation(DatabaseKeyIndex::new(query, id)) else {
+                continue;
+            };
+            held += u64::from(
+                access
+                    .ingredient
+                    .drop_value_in_memory(access, include_persisted),
+            );
+        }
+        held
     }
 
     fn mutation(&mut self, key: DatabaseKeyIndex) -> Option<MemoMutation<'_>> {
