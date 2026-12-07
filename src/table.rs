@@ -380,16 +380,16 @@ impl Table {
         unsafe { page.memo_types.attach_memos(memos) }
     }
 
-    /// Get the memo table without validating or locking its slot.
-    ///
-    /// # Safety
-    ///
-    /// The slot must remain alive without reuse or destruction of its memo storage for the
-    /// entire lifetime of the returned table and any references obtained from it.
-    pub(crate) unsafe fn dyn_memos_unchecked(&self, id: Id) -> MemoTableWithTypes<'_> {
+    /// Get the memo table of `id` without validating or locking its slot. The inspection keeps
+    /// the slot alive, without reuse or destruction of its memo storage, for its storage borrow.
+    pub(crate) fn inspected_memos<'storage>(
+        inspection: &crate::zalsa::MemoInspection<'storage>,
+        id: Id,
+    ) -> MemoTableWithTypes<'storage> {
         let (page, slot) = split_id(id);
-        let page = &self.pages[page.0];
-        // SAFETY: `Page::get` checks initialization, and the caller prevents reuse and destruction.
+        let page = &inspection.storage().table().pages[page.0];
+        // SAFETY: `Page::get` checks initialization. The inspection borrows the storage's
+        // exclusive guard, which excludes slot reuse and destruction for `'storage`.
         let memos = unsafe { &*(page.slot_vtable.memos_unchecked)(page.get(slot)) };
         // SAFETY: The `Page` keeps the correct memo types.
         unsafe { page.memo_types.attach_memos(memos) }

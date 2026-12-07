@@ -323,21 +323,15 @@ impl<'db> FunctionIngredientRef<'db> {
         self.ingredient.replace_owned_memo(access, memo)
     }
 
-    /// Returns the cached memo for `input`, relying on the caller to prevent its storage from
-    /// being reused or freed (unlike [`Self::memo`], which asserts that an interned key was
-    /// interned in the latest revision, and so fails for the memos of keys that have been idle).
-    ///
-    /// # Safety
-    ///
-    /// The caller must prevent database writes for `'db`, including query execution that can
-    /// reuse slots or modify memos. Concurrent read-only access is allowed.
-    pub(crate) unsafe fn memo_unchecked(
+    /// Returns the cached memo for `input` during exclusive inspection. Unlike [`Self::memo`],
+    /// which asserts that an interned key was interned in the latest revision, this also reads
+    /// the memos of idle keys: the inspection keeps their slots from being reused or freed.
+    pub(crate) fn inspected_memo(
         &self,
-        zalsa: &'db Zalsa,
+        inspection: &crate::zalsa::MemoInspection<'db>,
         input: Id,
     ) -> Option<ErasedMemo<'db>> {
-        // SAFETY: The caller prevents database writes.
-        unsafe { self.ingredient.memo_unchecked(zalsa, input) }
+        self.ingredient.inspected_memo(inspection, input)
     }
 
     /// Returns information about the current provisional status of `input`.
@@ -361,13 +355,11 @@ pub(crate) trait FunctionIngredient: Send + Sync {
 
     fn memo<'db>(&'db self, zalsa: &'db Zalsa, input: Id) -> Option<ErasedMemo<'db>>;
 
-    /// # Safety
-    ///
-    /// The caller must prevent database writes for `'db`, including query execution that can
-    /// reuse slots or modify memos. Concurrent read-only access is allowed.
-    unsafe fn memo_unchecked<'db>(
+    /// The memo for `input` while `inspection` excludes writes to this ingredient's storage.
+    /// Panics if this ingredient belongs to another storage.
+    fn inspected_memo<'db>(
         &'db self,
-        zalsa: &'db Zalsa,
+        inspection: &crate::zalsa::MemoInspection<'db>,
         input: Id,
     ) -> Option<ErasedMemo<'db>>;
 
@@ -803,15 +795,18 @@ where
         memo_slot.get_erased()
     }
 
-    unsafe fn memo_unchecked<'db>(
+    fn inspected_memo<'db>(
         &'db self,
-        zalsa: &'db Zalsa,
+        inspection: &crate::zalsa::MemoInspection<'db>,
         input: Id,
     ) -> Option<ErasedMemo<'db>> {
-        // SAFETY: The caller prevents database writes, keeping the slot and memo alive for `'db`.
+        inspection.assert_ingredient(self);
+        let zalsa = inspection.storage();
+        // SAFETY: The inspection borrows this storage's exclusive guard for `'db`, so no query
+        // can execute, and no slot or memo can be replaced, reused or freed for that lifetime.
         let memo_slot = unsafe {
             MemoSlot::new(
-                zalsa.table().dyn_memos_unchecked(input),
+                Table::inspected_memos(inspection, input),
                 self.memo_ingredient_index(zalsa, input),
             )
         };

@@ -148,9 +148,7 @@ impl<'storage> MemoInspection<'storage> {
             .zalsa
             .lookup_ingredient(key.ingredient_index())
             .as_function()?;
-        // SAFETY: Construction borrows the exclusive guard. Neither queries nor storage
-        // mutation can overlap this inspection, and the checked slot belongs to the query.
-        unsafe { function.memo_unchecked(self.zalsa, key.key_index()) }
+        function.inspected_memo(self, key.key_index())
     }
 
     fn slot_index(&self, key: DatabaseKeyIndex) -> Option<MemoIngredientIndex> {
