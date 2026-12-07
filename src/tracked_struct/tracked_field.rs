@@ -71,9 +71,10 @@ where
     }
 
     fn field_changed_at(&self, zalsa: &crate::zalsa::Zalsa, id: Id) -> Option<crate::Revision> {
-        let data = <super::IngredientImpl<C>>::data_raw(zalsa.table(), id);
-        // SAFETY: the slot is initialized, and the revision is atomic.
-        Some(unsafe { (&(*data).revisions)[self.field_index].load() })
+        let metadata = super::SlotMetadata::<C>::new(zalsa.table(), id);
+        metadata
+            .is_present(id)
+            .then(|| metadata.revisions[self.field_index].load())
     }
 
     unsafe fn maybe_changed_after(
@@ -83,11 +84,10 @@ where
         input: Id,
         revision: crate::Revision,
     ) -> VerifyResult {
-        let data = <super::IngredientImpl<C>>::data_raw(zalsa.table(), input);
-        let field_changed_at = unsafe { (&(*data).revisions)[self.field_index].load() };
-        // SAFETY: The mark is atomic.
-        let dormant = unsafe { (*data).dormant.load(std::sync::atomic::Ordering::Acquire) };
-        VerifyResult::changed_if(dormant || field_changed_at > revision)
+        let metadata = super::SlotMetadata::<C>::new(zalsa.table(), input);
+        VerifyResult::changed_if(
+            !metadata.is_present(input) || metadata.revisions[self.field_index].load() > revision,
+        )
     }
 
     fn collect_minimum_serialized_edges(

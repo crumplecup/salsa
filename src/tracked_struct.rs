@@ -28,7 +28,9 @@ use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{Durability, Event, EventKind, Id, Revision};
 
+mod slot;
 pub mod tracked_field;
+use slot::{ReadSlot, SlotMetadata};
 
 // ANCHOR: Configuration
 /// Trait that defines the key properties of a tracked struct.
@@ -585,6 +587,7 @@ where
         zalsa_local: &'db ZalsaLocal,
         mut fields: C::Fields<'db>,
     ) -> C::Struct<'db> {
+        zalsa.assert_ingredient(self);
         self.touched.touch();
         let identity_hash = IdentityHash {
             ingredient_index: self.ingredient_index,
@@ -663,7 +666,7 @@ where
         fields: C::Fields<'db>,
     ) -> Id {
         let current_revision = zalsa.current_revision();
-        let value = |id: Id| Value {
+        let value = |id: Id| Value::<C> {
             identity,
             updated_at: OptionalAtomicRevision::new(Some(current_revision)),
             generation: std::sync::atomic::AtomicU32::new(id.generation()),
@@ -692,16 +695,39 @@ where
                 continue;
             };
 
-            // SAFETY: `data_raw` is a live-unaliased pointer
-            let data_raw = unsafe { &mut *Self::data_raw(zalsa.table(), id) };
-            debug_assert!(
-                data_raw.updated_at.load().is_none(),
-                "free list entry for `{id:?}` does not have `None` for `updated_at`"
-            );
-
-            // Overwrite the free-list entry. Use `*foo = ` because the entry
-            // has been previously initialized and we want to free the old contents.
-            *data_raw = value(id);
+            let data = Self::data_raw(zalsa.table(), id);
+            let replacement = value(id);
+            // SAFETY: Popping the private free list transfers the sole right to
+            // reuse this deleted slot. Deletion excluded field/memo borrowers
+            // and cleared its memos before publishing the free-list entry.
+            // Atomic metadata may still be read through an earlier ID: never
+            // borrow the entire slot mutably or replace its atomic objects.
+            unsafe {
+                assert!(
+                    (*data).updated_at.load().is_none(),
+                    "free list entry for `{id:?}` does not have `None` for `updated_at`"
+                );
+                (*data).identity = replacement.identity;
+                (*data).durability = replacement.durability;
+                (*data).fields = replacement.fields;
+                (*data).memos = replacement.memos;
+                // Preserve the revision array too: field validation reads its
+                // atomic stamps without acquiring a field read lock.
+                for index in 0..C::TRACKED_FIELD_INDICES.len() {
+                    (&(*data).revisions)[index].store(replacement.revisions[index].load());
+                }
+                (*data)
+                    .generation
+                    .store(id.generation(), std::sync::atomic::Ordering::Release);
+                (*data)
+                    .changed
+                    .store(true, std::sync::atomic::Ordering::Release);
+                (*data)
+                    .dormant
+                    .store(false, std::sync::atomic::Ordering::Release);
+                // Publish only after all non-atomic fields are initialized.
+                (*data).updated_at.swap(Some(current_revision));
+            }
             return id;
         }
 
@@ -997,19 +1023,27 @@ where
         if !C::PERSIST {
             return None;
         }
-        let data = Self::data_raw(zalsa.table(), id);
-        // A slot that has another struct since is not the one that was read, whatever it holds.
-        // SAFETY: The slot is one a dependency names; the generation and the mark are atomics.
-        if unsafe {
-            (*data)
-                .generation
-                .load(std::sync::atomic::Ordering::Acquire)
-                != id.generation()
-                || (*data).dormant.load(std::sync::atomic::Ordering::Acquire)
-        } {
+        let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
+        if !metadata.is_present(id) {
             return None;
         }
-        // SAFETY: The slot holds the struct a dependency names; the fields are read while no revision writes them.
+        let slot = ReadSlot::<C>::new(zalsa, id)?;
+        crate::variants::of_serialized(|serializer| C::serialize(slot.fields, serializer))
+    }
+
+    /// Fingerprint a creator's output without freezing fallback execution.
+    ///
+    /// # Safety
+    /// The caller must prevent the creator from writing or deleting this output
+    /// for the duration of serialization, including calls into its codec.
+    #[cfg(feature = "persistence")]
+    unsafe fn fingerprint_unlocked(zalsa: &Zalsa, id: Id) -> Option<u64> {
+        if !C::PERSIST || !SlotMetadata::<C>::new(zalsa.table(), id).is_present(id) {
+            return None;
+        }
+        let data = Self::data_raw(zalsa.table(), id);
+        // SAFETY: The caller's creator claim excludes writes and deletion while
+        // the fields are borrowed. Generation and presence were checked above.
         let fields = unsafe { &(*data).fields };
         crate::variants::of_serialized(|serializer| C::serialize(fields, serializer))
     }
@@ -1018,21 +1052,6 @@ where
     /// -giving it the appropriate type.
     fn data_raw(table: &Table, id: Id) -> *mut Value<C> {
         table.get_raw(id)
-    }
-
-    /// # Safety
-    ///
-    /// `data` must point to a live `Value<C>` in a database borrowed for `'db`,
-    /// and `current_revision` must be that database's current revision.
-    unsafe fn lock_fields<'db>(
-        data: *const Value<C>,
-        current_revision: Revision,
-    ) -> &'db C::Fields<'db> {
-        // SAFETY: `data` is a valid pointer
-        acquire_read_lock(unsafe { &(*data).updated_at }, current_revision);
-        // SAFETY: `data` is valid, the read lock keeps its fields immutable,
-        // and `Configuration` guarantees lifetime restoration is valid.
-        unsafe { std::mem::transmute::<&C::Fields<'static>, &C::Fields<'_>>(&(*data).fields) }
     }
 
     /// Delete what was left for a later revision, now that one has begun.
@@ -1064,6 +1083,7 @@ where
     /// unspecified results (but not UB). See [`InternedIngredient::delete_index`] for more
     /// discussion and important considerations.
     pub(crate) fn delete_entity(&self, zalsa: &Zalsa, id: Id) {
+        zalsa.assert_ingredient(self);
         self.delete_what_was_deferred(zalsa);
         zalsa.event(&|| {
             Event::new(crate::EventKind::DidDiscard {
@@ -1205,25 +1225,20 @@ where
         s: C::Struct<'db>,
         relative_tracked_index: usize,
     ) -> &'db C::Fields<'db> {
+        zalsa.assert_ingredient(self);
         let id = AsId::as_id(&s);
         Self::say_if_gone(zalsa, id);
         let field_ingredient_index = self.ingredient_index.successor(relative_tracked_index);
-        let data = Self::data_raw(zalsa.table(), id);
-
-        // SAFETY: `data` comes from `zalsa`'s table and `zalsa` is borrowed for `'db`.
-        let fields = unsafe { Self::lock_fields(data, zalsa.current_revision()) };
-
-        // SAFETY: We just acquired the read lock (in `Self::fields`), so accessing `revisions` will not be able to alias
-        let field_changed_at = unsafe { (&(*data).revisions)[relative_tracked_index].load() };
-
-        // SAFETY: We just acquired the read lock (in `Self::fields`), so accessing `durability` will not be able to alias
+        let slot = ReadSlot::<C>::new(zalsa, id)
+            .expect("tracked struct is deleted, replaced, or write-locked");
+        let field_changed_at = slot.revisions[relative_tracked_index].load();
         zalsa_local.report_tracked_read_simple(
             DatabaseKeyIndex::new(field_ingredient_index, id),
-            unsafe { (*data).durability },
+            slot.durability,
             field_changed_at,
         );
 
-        fields
+        slot.fields
     }
 
     /// Access to this untracked field.
@@ -1233,7 +1248,6 @@ where
     pub fn untracked_field<'db>(zalsa: &'db Zalsa, s: C::Struct<'db>) -> &'db C::Fields<'db> {
         let id = AsId::as_id(&s);
         Self::say_if_gone(zalsa, id);
-        let data = Self::data_raw(zalsa.table(), id);
 
         // A read of a tracked struct's fields locks it for the revision, and a struct that was read cannot be deleted
         // in it. Said, so that the read that made a deletion impossible can be found.
@@ -1247,12 +1261,14 @@ where
         // Note that we do not need to add a dependency on the tracked struct
         // as IDs that are reused increment their generation, invalidating any
         // dependent queries directly.
-        // SAFETY: `data` comes from `zalsa`'s table and `zalsa` is borrowed for `'db`.
-        unsafe { Self::lock_fields(data, zalsa.current_revision()) }
+        ReadSlot::<C>::new(zalsa, id)
+            .expect("tracked struct is deleted, replaced, or write-locked")
+            .fields
     }
 
     /// Returns all data corresponding to the tracked struct.
     pub fn entries<'db>(&'db self, zalsa: &'db Zalsa) -> impl Iterator<Item = StructEntry<'db, C>> {
+        zalsa.assert_ingredient(self);
         zalsa
             .table()
             .slots_of::<Value<C>>()
@@ -1385,18 +1401,9 @@ where
         _db: crate::database::RawDatabase<'_>,
         input: Id,
     ) -> Option<u64> {
-        let data = Self::data_raw(zalsa.table(), input);
-        // SAFETY: The id is one a value held, of a slot of this ingredient; the generation and the mark of its last update are atomics.
-        let (generation, there) = unsafe {
-            (
-                (*data)
-                    .generation
-                    .load(std::sync::atomic::Ordering::Acquire),
-                (*data).updated_at.load().is_some()
-                    && !(*data).dormant.load(std::sync::atomic::Ordering::Acquire),
-            )
-        };
-        (generation == input.generation() && there).then_some(u64::from(generation))
+        SlotMetadata::<C>::new(zalsa.table(), input)
+            .is_present(input)
+            .then_some(u64::from(input.generation()))
     }
 
     #[cfg(feature = "persistence")]
@@ -1412,41 +1419,27 @@ where
         _input: Id,
     ) -> bool {
         // An old tracked key cannot be locked before its creator updates its fields.
-        // Even checking its metadata can race with wholesale slot reuse. Ordinary
-        // query execution reaches this key after validating its creator.
+        // Ordinary query execution reaches this key after validating its creator.
         false
     }
 
     fn set_dormant(&self, zalsa: &Zalsa, id: Id) {
-        let data = Self::data_raw(zalsa.table(), id);
-        // SAFETY: The id is of a slot of this ingredient; the marks are atomics.
-        unsafe {
-            if (*data)
-                .generation
-                .load(std::sync::atomic::Ordering::Acquire)
-                == id.generation()
-                && !(*data)
-                    .dormant
-                    .swap(true, std::sync::atomic::Ordering::AcqRel)
-            {
-                (*data)
-                    .changed
-                    .store(true, std::sync::atomic::Ordering::Release);
-                self.touched.touch();
-            }
+        zalsa.assert_ingredient(self);
+        let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
+        if metadata.matches(id)
+            && !metadata
+                .dormant
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            metadata
+                .changed
+                .store(true, std::sync::atomic::Ordering::Release);
+            self.touched.touch();
         }
     }
 
     fn is_dormant(&self, zalsa: &Zalsa, id: Id) -> bool {
-        let data = Self::data_raw(zalsa.table(), id);
-        // SAFETY: As `set_dormant`.
-        unsafe {
-            (*data)
-                .generation
-                .load(std::sync::atomic::Ordering::Acquire)
-                == id.generation()
-                && (*data).dormant.load(std::sync::atomic::Ordering::Acquire)
-        }
+        SlotMetadata::<C>::new(zalsa.table(), id).is_dormant(id)
     }
 
     fn struct_fields_changed_after(
@@ -1502,7 +1495,7 @@ where
         // SAFETY: The caller prevents writes by the creator. No reference to
         // the fields escapes the fingerprint calculation. In particular, a
         // mismatch must not read-lock fields that fallback execution updates.
-        Self::fingerprint_of(zalsa, id)
+        unsafe { Self::fingerprint_unlocked(zalsa, id) }
     }
 
     unsafe fn maybe_changed_after(
@@ -1600,23 +1593,7 @@ where
     }
 
     fn existence(&self, zalsa: &Zalsa, id: Id) -> crate::Existence {
-        let data = Self::data_raw(zalsa.table(), id);
-        // SAFETY: The slot is initialized, and both fields are atomic: nothing of the struct is read.
-        let (updated_at, generation) = unsafe {
-            (
-                (*data).updated_at.load(),
-                (*data)
-                    .generation
-                    .load(std::sync::atomic::Ordering::Acquire),
-            )
-        };
-        if generation != id.generation() {
-            crate::Existence::Replaced
-        } else if updated_at.is_none() {
-            crate::Existence::Deleted
-        } else {
-            crate::Existence::Exists
-        }
+        SlotMetadata::<C>::new(zalsa.table(), id).existence(id)
     }
 
     fn live_struct_ids(&self, zalsa: &Zalsa) -> Vec<Id> {
@@ -1891,6 +1868,109 @@ mod tests {
             assert_eq!(d.reuse(&i7), Some(Id::from_index(6)));
             assert_eq!(d.reuse(&i8), Some(Id::from_index(7)));
         };
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "macros",
+    feature = "inventory",
+    not(feature = "shuttle")
+))]
+mod slot_lifecycle_tests {
+    use super::*;
+    use crate as salsa;
+    use crate::zalsa::ZalsaDatabase;
+    use crate::{Database, Setter};
+
+    #[salsa::input]
+    struct Source {
+        present: bool,
+    }
+
+    #[salsa::tracked]
+    struct Output<'db> {
+        name: String,
+        #[tracked]
+        text: String,
+    }
+
+    #[salsa::tracked]
+    fn original(db: &dyn Database, source: Source) -> Option<Output<'_>> {
+        (*source.present(db)).then(|| Output::new(db, "original".into(), "first".into()))
+    }
+
+    #[salsa::tracked]
+    fn replacement(db: &dyn Database) -> Output<'_> {
+        Output::new(db, "replacement".into(), "second".into())
+    }
+
+    #[test]
+    fn metadata_borrows_survive_deletion_and_slot_reuse() {
+        let mut db = crate::DatabaseImpl::default();
+        let source = Source::new(&db, true);
+        let old = original(&db, source).unwrap().as_id();
+        source.set_present(&mut db).to(false);
+        let ingredient = Output::ingredient(&db);
+        let metadata = SlotMetadata::<Output<'static>>::new(db.zalsa().table(), old);
+        assert!(original(&db, source).is_none());
+        assert_eq!(metadata.existence(old), crate::Existence::Deleted);
+        assert!(ReadSlot::<Output<'static>>::new(db.zalsa(), old).is_none());
+        let barrier = std::sync::Barrier::new(2);
+        let new = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                metadata.existence(old);
+                metadata.is_dormant(old);
+                metadata.changed.load(std::sync::atomic::Ordering::Acquire);
+                metadata.revisions[0].load();
+                barrier.wait();
+            });
+            barrier.wait();
+            let new = replacement(&db);
+            barrier.wait();
+            new
+        });
+        assert_eq!(old.index(), new.as_id().index());
+        assert_ne!(old.generation(), new.as_id().generation());
+        assert_eq!(
+            metadata
+                .generation
+                .load(std::sync::atomic::Ordering::Acquire),
+            new.as_id().generation()
+        );
+        assert_eq!(
+            metadata.updated_at.load(),
+            Some(db.zalsa().current_revision())
+        );
+        assert!(!metadata.dormant.load(std::sync::atomic::Ordering::Acquire));
+        assert!(metadata.changed.load(std::sync::atomic::Ordering::Acquire));
+        assert_eq!(
+            ingredient.existence(db.zalsa(), old),
+            crate::Existence::Replaced
+        );
+        assert!(ReadSlot::<Output<'static>>::new(db.zalsa(), old).is_none());
+        assert_eq!(
+            ReadSlot::<Output<'static>>::new(db.zalsa(), new.as_id())
+                .unwrap()
+                .fields
+                .1,
+            "second"
+        );
+        assert_eq!(new.text(&db), "second");
+    }
+
+    #[test]
+    fn metadata_rejects_uninitialized_and_wrongly_typed_slots() {
+        let db = crate::DatabaseImpl::default();
+        let source = Source::new(&db, true);
+        original(&db, source);
+        for invalid in [source.as_id(), Id::from_bits(u64::from(u32::MAX))] {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                SlotMetadata::<Output<'static>>::new(db.zalsa().table(), invalid)
+            }));
+            assert!(result.is_err());
+        }
     }
 }
 
