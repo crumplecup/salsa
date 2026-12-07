@@ -8,44 +8,75 @@ use crate::{Event, EventKind, Id};
 /// it for the storage's current revision. The database borrow prevents that
 /// revision from ending, so the slot cannot be reused while its fields escape.
 pub(super) struct ValidatedSlot<'db, C: Configuration> {
-    #[cfg_attr(not(feature = "persistence"), allow(dead_code))]
+    #[cfg_attr(
+        not(any(feature = "persistence", feature = "salsa_unstable")),
+        allow(dead_code)
+    )]
     value: &'db Value<C>,
+    id: Id,
 }
 
 impl<'db, C: Configuration> ValidatedSlot<'db, C> {
     pub fn new(ingredient: &IngredientImpl<C>, zalsa: &'db Zalsa, id: Id) -> Option<Self> {
+        let slot = Self::retain(ingredient, zalsa, id, Some(id))?;
+        // Retention is established before invoking user-provided event handlers.
+        // No shard lock needs to be held while those handlers run.
+        zalsa.event(&|| {
+            Event::new(EventKind::DidValidateInternedValue {
+                key: ingredient.database_key_index(id),
+                revision: zalsa.current_revision(),
+            })
+        });
+        Some(slot)
+    }
+
+    /// Capture the generation currently occupying an enumerated slot. Selection
+    /// and retention happen under the same lock, so reuse cannot race between them.
+    pub fn current(ingredient: &IngredientImpl<C>, zalsa: &'db Zalsa, index: Id) -> Option<Self> {
+        Self::retain(ingredient, zalsa, index, None)
+    }
+
+    fn retain(
+        ingredient: &IngredientImpl<C>,
+        zalsa: &'db Zalsa,
+        index: Id,
+        expected: Option<Id>,
+    ) -> Option<Self> {
         zalsa.assert_ingredient(ingredient);
-        if zalsa.table().initialized_ingredient_index(id) != Some(ingredient.ingredient_index) {
+        if zalsa.table().initialized_ingredient_index(index) != Some(ingredient.ingredient_index) {
             return None;
         }
         let revision = zalsa.current_revision();
         if C::REVISIONS != IMMORTAL {
             ingredient.revision_queue.record(revision);
         }
-        let value = zalsa.table().get::<Value<C>>(id);
-        {
+        let value = zalsa.table().get::<Value<C>>(index);
+        let id = {
             let _shard = ingredient.shards[value.shard as usize].lock();
             // SAFETY: The slot belongs to this ingredient, and its shard lock
             // excludes all writes to its incarnation's ID.
-            if unsafe { *value.lru.id.get() } != id {
+            let id = unsafe { *value.lru.id.get() };
+            if expected.is_some_and(|expected| id != expected) {
                 return None;
             }
             // Preserve the maximum stamp used by values interned outside queries.
             let retained = value.lru.last_interned_at.load().max(revision);
             value.lru.last_interned_at.store(retained);
-        }
-        // Retention is established before invoking user-provided event handlers.
-        // No shard lock needs to be held while those handlers run.
-        zalsa.event(&|| {
-            Event::new(EventKind::DidValidateInternedValue {
-                key: ingredient.database_key_index(id),
-                revision,
-            })
-        });
-        Some(Self { value })
+            id
+        };
+        Some(Self { value, id })
     }
 
-    #[cfg(feature = "persistence")]
+    pub fn id(&self) -> Id {
+        self.id
+    }
+
+    #[cfg(feature = "salsa_unstable")]
+    pub fn value(&self) -> &'db Value<C> {
+        self.value
+    }
+
+    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
     pub fn fields(&self) -> &'db C::Fields<'db> {
         // SAFETY: Construction retained this exact generation for the current
         // revision. Its shard cannot reuse or mutate its fields until the storage
@@ -163,5 +194,47 @@ mod tests {
             crate::Revision::max()
         );
         assert_eq!(slot.fields().0.0, "outside a query");
+    }
+
+    #[test]
+    #[cfg(feature = "salsa_unstable")]
+    fn entries_retain_the_selected_generation_after_the_entry_is_dropped() {
+        let mut db = crate::DatabaseImpl::default();
+        let source = Source::new(&db, "first".into());
+        let old = intern(&db, source).as_id();
+        source.set_text(&mut db).to("second".into());
+        let current = intern(&db, source).as_id();
+        assert_eq!(current, old.next_generation().unwrap());
+        source.set_text(&mut db).to("third".into());
+        let writer = db.clone();
+
+        let fields = {
+            let entry = Symbol::ingredient(db.zalsa())
+                .entries(db.zalsa())
+                .find(|entry| entry.key().key_index().index() == current.index())
+                .unwrap();
+            assert_eq!(entry.key().key_index(), current);
+            assert_eq!(entry.as_struct().as_id(), current);
+            entry.fields()
+        };
+        let next = std::thread::spawn(move || intern(&writer, source).as_id())
+            .join()
+            .unwrap();
+        assert_ne!(next.index(), current.index());
+        assert_eq!(fields.0.0, "second");
+    }
+
+    #[test]
+    fn entries_reject_foreign_ingredients_before_enumeration() {
+        let db = crate::DatabaseImpl::default();
+        let other = crate::DatabaseImpl::default();
+        let symbol = Symbol::new(&other, SameShard("other".into()));
+        let fields = symbol.text(&other);
+        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Construction must reject the pairing even if the iterator is never advanced.
+            Symbol::ingredient(db.zalsa()).entries(other.zalsa())
+        }));
+        assert!(rejected.is_err());
+        assert_eq!(fields.0, "other");
     }
 }

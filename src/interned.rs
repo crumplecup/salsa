@@ -299,9 +299,8 @@ where
     /// Fields of this interned struct.
     #[cfg(feature = "salsa_unstable")]
     pub fn fields<'db>(&'db self) -> &'db C::Fields<'db> {
-        // SAFETY: The fact that this function is safe is technically unsound. However, interned
-        // values are only exposed if they have been validated in the current revision, which
-        // ensures that they are not reused while being accessed.
+        // SAFETY: The public entry API only exposes this value through a
+        // ValidatedSlot, which retains its generation for the database borrow.
         // SAFETY: Guaranteed by `Configuration`; the restored lifetime is
         // bounded by the borrow of this interned value.
         unsafe { std::mem::transmute::<&C::Fields<'static>, &C::Fields<'db>>(&*self.fields.get()) }
@@ -990,28 +989,17 @@ where
 
     /// Returns all data corresponding to the interned struct.
     pub fn entries<'db>(&'db self, zalsa: &'db Zalsa) -> impl Iterator<Item = StructEntry<'db, C>> {
-        zalsa.table().slots_of::<Value<C>>().map(move |(_, value)| {
-            let _shard =
-                // SAFETY: `value.shard` is guaranteed to be in-bounds for `self.shards`.
-                unsafe { self.shards.get_unchecked(value.shard as usize) }.lock();
-
-            // Entries expose borrowed fields, so keep the slot alive for this revision.
-            // Preserve the maximum revision used by values interned outside queries.
-            // TODO: Ideally, enumeration would keep entries alive without marking them as
-            // interned in this revision, which can hide missing dependency validation.
-            let last_interned_at = value.lru.last_interned_at.load();
-            value
-                .lru
-                .last_interned_at
-                .store(last_interned_at.max(zalsa.current_revision()));
-            // SAFETY: We hold the lock for the shard containing the value.
-            let id = unsafe { *value.lru.id.get() };
-
-            StructEntry {
-                value,
-                key: self.database_key_index(id),
-            }
-        })
+        zalsa.assert_ingredient(self);
+        zalsa
+            .table()
+            .slot_ids_of::<Value<C>>()
+            .filter_map(move |index| {
+                let slot = ValidatedSlot::current(self, zalsa, index)?;
+                Some(StructEntry {
+                    key: self.database_key_index(slot.id()),
+                    slot,
+                })
+            })
     }
 }
 
@@ -1064,8 +1052,8 @@ pub struct StructEntry<'db, C>
 where
     C: Configuration,
 {
-    #[allow(dead_code)]
-    value: &'db Value<C>,
+    #[cfg_attr(not(feature = "salsa_unstable"), allow(dead_code))]
+    slot: ValidatedSlot<'db, C>,
     key: DatabaseKeyIndex,
 }
 
@@ -1085,7 +1073,13 @@ where
 
     #[cfg(feature = "salsa_unstable")]
     pub fn value(&self) -> &'db Value<C> {
-        self.value
+        self.slot.value()
+    }
+
+    /// Borrow the fields of this entry's retained generation.
+    #[cfg(feature = "salsa_unstable")]
+    pub fn fields(&self) -> &'db C::Fields<'db> {
+        self.slot.fields()
     }
 }
 
