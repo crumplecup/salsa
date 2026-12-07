@@ -125,9 +125,10 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     ///
     /// **WARNING:** Cancels other database handles if any exist, like a write.
     #[doc(hidden)]
+    #[cfg(feature = "persistence")]
     fn mark_saved(&mut self) {
         for ingredient in self.zalsa_mut().ingredients() {
-            ingredient.mark_restored();
+            ingredient.as_persist().mark_restored();
         }
     }
 
@@ -548,7 +549,7 @@ mod persistence {
                 if index % parts.max(1) != part {
                     continue;
                 }
-                ingredient.verify_persisted_by_closure(self);
+                ingredient.as_persist().verify_persisted_by_closure(self);
             }
         }
 
@@ -562,7 +563,7 @@ mod persistence {
                 .ingredients()
                 .filter(|ingredient| ingredient.is_persistable())
             {
-                ingredient.verify_persisted(self, part, parts);
+                ingredient.as_persist().verify_persisted(self, part, parts);
             }
         }
 
@@ -583,7 +584,9 @@ mod persistence {
                 .ingredients()
                 .filter(|ingredient| ingredient.is_persistable())
             {
-                ingredient.unverified_persisted(zalsa, &mut found);
+                ingredient
+                    .as_persist()
+                    .unverified_persisted(zalsa, &mut found);
             }
             found
         }
@@ -595,6 +598,7 @@ mod persistence {
                 for memo in memos {
                     zalsa
                         .lookup_ingredient(memo.ingredient_index())
+                        .as_persist()
                         .verify_persisted_key(self, memo.key_index());
                 }
             });
@@ -764,7 +768,7 @@ mod persistence {
             let not_verified: Vec<&'static str> = zalsa
                 .ingredients()
                 .filter(|ingredient| ingredient.should_serialize(zalsa))
-                .filter(|ingredient| !ingredient.all_verified_now(zalsa))
+                .filter(|ingredient| !ingredient.as_persist().all_verified_now(zalsa))
                 .map(|ingredient| ingredient.debug_name())
                 .collect();
             let canonical = true;
@@ -794,15 +798,15 @@ mod persistence {
             // one makes the memos of every function suspect.
             let durabilities_held = zalsa
                 .ingredients()
-                .all(|ingredient| !ingredient.changed_durability());
+                .all(|ingredient| !ingredient.as_persist().changed_durability());
             for ingredient in ingredients {
                 let named = Segment {
                     index: ingredient.ingredient_index().as_u32(),
                     name: ingredient.debug_name(),
                     file: ingredient.location().file,
                     // An ingredient whose memos have not all stayed current is encoded again: what the last state wrote says they were.
-                    unchanged: ingredient.unchanged_since_restore()
-                        && ingredient.all_verified_now(zalsa)
+                    unchanged: ingredient.as_persist().unchanged_since_restore()
+                        && ingredient.as_persist().all_verified_now(zalsa)
                         && (durabilities_held || ingredient.as_function().is_none()),
                     canonical,
                 };
@@ -940,7 +944,7 @@ mod persistence {
             zalsa.runtime_mut().deserialize_from(&mut header.runtime);
             // What the ingredients hold now is what the state holds.
             for ingredient in zalsa.ingredients() {
-                ingredient.mark_restored();
+                ingredient.as_persist().mark_restored();
             }
         }
 
@@ -1235,7 +1239,9 @@ mod persistence {
             };
 
             if let Some(errors) = self.2 {
-                self.0.serialize_with_errors(self.1, errors, &mut callback);
+                self.0
+                    .as_persist()
+                    .serialize_with_errors(self.1, errors, &mut callback);
             } else {
                 self.0.serialize(self.1, &mut callback);
             }

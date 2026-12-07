@@ -375,13 +375,6 @@ where
 }
 
 impl<C: Configuration> Ingredient for IngredientImpl<C> {
-    #[cfg(feature = "persistence")]
-    fn shared_memo_ids(&self, zalsa: &Zalsa) -> Vec<Id> {
-        self.entries(zalsa)
-            .map(|entry| entry.key.key_index())
-            .collect()
-    }
-
     fn inspect_ids(&self, inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
         self.entries(inspection.storage())
             .map(|entry| entry.key.key_index())
@@ -469,19 +462,6 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
         C::PERSIST
     }
 
-    fn unchanged_since_restore(&self) -> bool {
-        !self.touched.is_touched()
-    }
-
-    fn mark_restored(&self) {
-        self.touched.clear();
-        self.durability_changed.clear();
-    }
-
-    fn changed_durability(&self) -> bool {
-        self.durability_changed.is_touched()
-    }
-
     fn should_serialize(&self, zalsa: &Zalsa) -> bool {
         C::PERSIST && self.entries(zalsa).next().is_some()
     }
@@ -511,6 +491,30 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
         };
 
         serde::de::DeserializeSeed::deserialize(deserialize, deserializer)
+    }
+
+    #[cfg(feature = "persistence")]
+    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
+        self
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<C: Configuration> crate::ingredient::PersistIngredient for IngredientImpl<C> {
+    fn shared_memo_ids(&self, zalsa: &Zalsa) -> Vec<Id> {
+        self.entries(zalsa)
+            .map(|entry| entry.key.key_index())
+            .collect()
+    }
+    fn unchanged_since_restore(&self) -> bool {
+        !self.touched.is_touched()
+    }
+    fn mark_restored(&self) {
+        self.touched.clear();
+        self.durability_changed.clear();
+    }
+    fn changed_durability(&self) -> bool {
+        self.durability_changed.is_touched()
     }
 }
 

@@ -274,9 +274,11 @@ fn verification_rejects_foreign_ingredients_before_accessing_storage() {
     let ingredient = db.zalsa().lookup_ingredient(index);
     for action in 0..3 {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match action {
-            0 => ingredient.verify_persisted(&other, 0, 1),
-            1 => ingredient.verify_persisted_by_closure(&other),
-            _ => ingredient.verify_persisted_key(&other, Id::from_bits(1)),
+            0 => ingredient.as_persist().verify_persisted(&other, 0, 1),
+            1 => ingredient.as_persist().verify_persisted_by_closure(&other),
+            _ => ingredient
+                .as_persist()
+                .verify_persisted_key(&other, Id::from_bits(1)),
         }));
         let panic = result.unwrap_err();
         assert_eq!(
@@ -301,7 +303,7 @@ fn targeted_verification_ignores_unallocated_and_unrelated_keys() {
     root.set_value(&mut db).to(1);
     let ingredient = db.zalsa().lookup_ingredient(query);
     for key in keys {
-        ingredient.verify_persisted_key(&db, key);
+        ingredient.as_persist().verify_persisted_key(&db, key);
     }
     assert_eq!(viewed(&db, source), 17);
 }

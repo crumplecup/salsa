@@ -109,6 +109,7 @@ impl<'db> MemoReader<'db> {
                 let input = zalsa.memo_key_input(key)?;
                 if !zalsa
                     .lookup_ingredient(input)
+                    .as_persist()
                     .prepare_memo_key(zalsa, key.key_index())
                 {
                     return None;
@@ -133,6 +134,7 @@ impl<'db> MemoReader<'db> {
                 .flat_map(|(input, _)| {
                     db.zalsa()
                         .lookup_ingredient(IngredientIndex::new(input as u32))
+                        .as_persist()
                         .shared_memo_ids(db.zalsa())
                 })
                 .collect(),
@@ -338,6 +340,43 @@ pub(crate) struct SpillCommit {
     pub(crate) report: crate::SpillReport,
 }
 
+/// Stage one ingredient's persisted payloads. Without persistence nothing is persisted, so
+/// nothing is staged.
+fn stage_spill(
+    ingredient: &dyn crate::ingredient::Ingredient,
+    inspection: &MemoInspection<'_>,
+    batch: &mut crate::spill::SpillBatch<'_>,
+    inputs: Option<&crate::hash::FxHashSet<Id>>,
+) -> Result<(), crate::SpillWriteError> {
+    #[cfg(feature = "persistence")]
+    return ingredient
+        .as_persist()
+        .spill_persisted(inspection, batch, inputs);
+    #[cfg(not(feature = "persistence"))]
+    {
+        let _ = (ingredient, inspection, batch, inputs);
+        Ok(())
+    }
+}
+
+/// Release one memo a flushed batch wrote. Without persistence nothing was staged.
+fn commit_spill(
+    access: MemoMutation<'_>,
+    flushed: &mut crate::spill::FlushedSpills,
+    counters: &crate::spill::SpillCounters,
+) -> bool {
+    #[cfg(feature = "persistence")]
+    return access
+        .ingredient
+        .as_persist()
+        .commit_spill(access, flushed, counters);
+    #[cfg(not(feature = "persistence"))]
+    {
+        let _ = (access, flushed, counters);
+        false
+    }
+}
+
 impl SpillTransaction<'_, '_, '_> {
     pub(crate) fn prepare_all(&mut self, inputs: Option<&crate::hash::FxHashSet<Id>>) {
         let Some(batch) = self.batch.as_mut() else {
@@ -345,7 +384,7 @@ impl SpillTransaction<'_, '_, '_> {
         };
         let inspection = self.memos.inspection();
         for ingredient in inspection.storage().ingredients() {
-            if let Err(error) = ingredient.spill_persisted(&inspection, batch, inputs) {
+            if let Err(error) = stage_spill(ingredient, &inspection, batch, inputs) {
                 self.failure.get_or_insert(error);
                 break;
             }
@@ -386,10 +425,7 @@ impl SpillTransaction<'_, '_, '_> {
                 let Some(access) = self.memos.mutation(key) else {
                     continue;
                 };
-                if access
-                    .ingredient
-                    .commit_spill(access, &mut flushed, &counters)
-                {
+                if commit_spill(access, &mut flushed, &counters) {
                     released += 1;
                 }
             }
@@ -559,6 +595,7 @@ impl<'storage> ExclusiveMemos<'storage> {
         let ids = self
             .zalsa
             .lookup_ingredient(query)
+            .as_persist()
             .restored_accumulator_replays(&self.inspection());
         self.invalidate(query, &ids);
     }

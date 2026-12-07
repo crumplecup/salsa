@@ -46,14 +46,6 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         Vec::new()
     }
 
-    /// Enumerate keys whose slots support shared memo traversal. Other keys are
-    /// left to ordinary verification, which validates their creating queries.
-    #[doc(hidden)]
-    #[cfg(feature = "persistence")]
-    fn shared_memo_ids(&self, _zalsa: &Zalsa) -> Vec<Id> {
-        Vec::new()
-    }
-
     /// Whether `id` still names this slot's generation, without validating or reviving its key.
     #[doc(hidden)]
     fn inspect_slot_matches(
@@ -61,14 +53,6 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         _inspection: &crate::zalsa::MemoInspection<'_>,
         _id: Id,
     ) -> bool {
-        false
-    }
-
-    /// Validate and retain an interned dependency during exclusive certification.
-    /// Unlike passive inspection, successful validation keeps the identity live this revision.
-    /// Other ingredient kinds conservatively decline validation.
-    #[doc(hidden)]
-    fn validate_interned(&self, _inspection: &crate::zalsa::MemoInspection<'_>, _id: Id) -> bool {
         false
     }
 
@@ -146,26 +130,6 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         None
     }
 
-    /// What the memo of `input` read, for a query that is not saved: a dependency on it is a dependency on these. `None` for anything else, which is depended on as it is.
-    #[doc(hidden)]
-    fn unsaved_reads(
-        &self,
-        _zalsa: &Zalsa,
-        _input: Id,
-    ) -> Option<Vec<crate::zalsa_local::QueryEdge>> {
-        None
-    }
-
-    /// The keys of the persisted memos that are not verified in the current revision.
-    #[doc(hidden)]
-    fn unverified_persisted(&self, _zalsa: &Zalsa, _into: &mut Vec<crate::DatabaseKeyIndex>) {}
-
-    /// Verify the memo of `input`, if it is persisted and not current.
-    /// Keys requiring their creator's validation are left to the ordinary query walk.
-    #[doc(hidden)]
-    #[cfg(feature = "persistence")]
-    fn verify_persisted_key(&self, _db: &dyn Database, _input: Id) {}
-
     /// Mark each kept result that has not been of use since the last time as idle since `now`: how many were marked.
     #[doc(hidden)]
     fn age_kept(&self, _now: u64) -> u64 {
@@ -206,23 +170,6 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         false
     }
 
-    /// Whether `input`, a key of a query, is still the value it was, made so that it can be read in this revision. Only what is interned or a tracked struct can
-    /// be gone: an input is there.
-    #[doc(hidden)]
-    #[cfg(feature = "persistence")]
-    fn key_is_there(&self, _zalsa: &Zalsa, _input: Id) -> bool {
-        true
-    }
-
-    /// Prepare a key for shared, non-executing memo traversal. Returning false leaves
-    /// verification to the ordinary query walk. In particular, an old tracked output
-    /// must not be read-locked before its creator has updated its fields.
-    #[doc(hidden)]
-    #[cfg(feature = "persistence")]
-    fn prepare_memo_key(&self, zalsa: &Zalsa, input: Id) -> bool {
-        self.key_is_there(zalsa, input)
-    }
-
     /// Mark the struct of `id` as not made by the current run of its maker (see the tracked struct's `dormant`).
     #[doc(hidden)]
     fn set_dormant(&self, _zalsa: &Zalsa, _id: Id) {}
@@ -243,25 +190,6 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         _revision: Revision,
     ) -> bool {
         false
-    }
-
-    /// Exact atomic field revision stamps of a live tracked output, without
-    /// locking its fields. A missing slot or generation returns `None`.
-    #[cfg(feature = "persistence")]
-    #[doc(hidden)]
-    fn tracked_output_stamps(&self, _zalsa: &Zalsa, _id: Id) -> Option<Box<[Revision]>> {
-        None
-    }
-
-    /// Fingerprint a creator's fields without taking a revision read lock.
-    /// The capability binds a live output to its owning creator claim and storage.
-    #[cfg(feature = "persistence")]
-    #[doc(hidden)]
-    fn tracked_output_fingerprint(
-        &self,
-        _output: &crate::function::outputs::ClaimedOutput<'_>,
-    ) -> Option<u64> {
-        None
     }
 
     /// Returns the function-specific interface for this ingredient, if any.
@@ -425,18 +353,6 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         false
     }
 
-    /// Whether `maybe_changed_after` of a key of this ingredient answers the same whatever revision is asked about: an interned value is
-    /// valid, or its slot was reused. The answer can then be had once for every memo that reads the key.
-    fn answers_without_a_revision(&self) -> bool {
-        false
-    }
-
-    /// The revision the field `id` of this ingredient last changed in, for an input's or a tracked struct's field,
-    /// and `None` for what is not one. Read from the field's record: nothing runs and nothing is read as a query.
-    fn field_changed_at(&self, _zalsa: &Zalsa, _id: Id) -> Option<Revision> {
-        None
-    }
-
     /// How many slots of this ingredient exist (a tracked struct's deleted ones included), or `None` for what is
     /// not a struct. Counted from the table, so nothing is read or marked as read.
     fn slot_count(&self, _zalsa: &Zalsa) -> Option<u64> {
@@ -494,91 +410,13 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         Ok(())
     }
 
-    /// Stage this ingredient's persisted payloads without releasing them.
-    /// If `inputs` is present, visit only memos keyed directly by those IDs.
-    ///
-    /// The inspection capability excludes query execution and slot reuse.
-    fn spill_persisted(
-        &self,
-        _inspection: &crate::zalsa::MemoInspection<'_>,
-        _batch: &mut crate::spill::SpillBatch<'_>,
-        _inputs: Option<&FxHashSet<Id>>,
-    ) -> Result<(), crate::SpillWriteError> {
-        Ok(())
-    }
-
-    /// Release one exact memo authorized by a successfully flushed batch.
-    /// Returns whether that memo's RAM payload was completely released.
-    ///
-    /// The spill transaction retains exclusive access from preparation to commit.
-    fn commit_spill(
-        &self,
-        _access: crate::zalsa::MemoMutation<'_>,
-        _flushed: &mut crate::spill::FlushedSpills,
-        _counters: &crate::spill::SpillCounters,
-    ) -> bool {
-        false
-    }
-
-    /// Verify, at the current revision, every persisted memo of this ingredient that was last
-    /// verified at an earlier one, so that what is saved of it (its dependencies as they are now)
-    /// goes with the revision they are valid at. A query a memo reads may have run again since the
-    /// memo was verified, onto inputs that did not exist then: the memo is still valid, but
-    /// saved with those inputs and its old revision it would be found out of date.
-    #[cfg(feature = "persistence")]
-    fn verify_persisted(&self, _db: &dyn Database, _part: usize, _parts: usize) {}
-
-    /// Verify the persisted memos that what flattening them sees is enough to verify (see
-    /// `flatten::Closure`), at the current revision. It runs no query, so ingredients can do it
-    /// on several threads at once; the rest are verified by `verify_persisted`.
-    #[cfg(feature = "persistence")]
-    fn verify_persisted_by_closure(&self, _db: &dyn Database) {}
-
     /// Set up a tracked function from the views the database has registered, so that a memo that
     /// depends on it can be verified before anything has called it. Does nothing for the others,
     /// and for a function whose view has not been registered.
     fn init_view_caster(&self, _zalsa: &Zalsa) {}
 
-    /// Whether a persisted memo's dependency on `input` is saved as the watermark edge instead:
-    /// the input is of the durability that rarely changes, and the memo is out of date whenever
-    /// any such input has changed, without saying which.
-    fn watermarked(&self, _zalsa: &Zalsa, _input: Id) -> bool {
-        false
-    }
-
-    /// Whether this input is of the lowest durability, the one of what is written while the tool
-    /// runs: what a loader writes is of a higher one.
-    fn is_lowest_durability(&self, _zalsa: &Zalsa, _input: Id) -> bool {
-        false
-    }
-
-    /// Whether what this ingredient would save is what the state it was restored from holds: nothing
-    /// has been inserted, replaced, dropped, made, written or freed in it since. An ingredient that
-    /// does not say is taken to have changed only if it is one that is saved.
-    fn unchanged_since_restore(&self) -> bool {
-        true
-    }
-
-    /// Say that what the ingredient holds is what a state it was restored from holds.
-    fn mark_restored(&self) {}
-
-    /// Find restored memos that require native replay to recover ordered contributor links.
-    /// Inspection cannot execute queries or lock idle keys for the current revision.
-    #[cfg(all(feature = "persistence", feature = "accumulator"))]
-    fn restored_accumulator_replays(
-        &self,
-        _inspection: &crate::zalsa::MemoInspection<'_>,
-    ) -> Vec<Id> {
-        Vec::new()
-    }
-
     /// Require replay while retaining the memo's payload and output identities.
     fn invalidate_memo(&self, _access: crate::zalsa::MemoMutation<'_>) {}
-
-    /// Whether a write has changed the durability of something in this ingredient since the restore.
-    fn changed_durability(&self) -> bool {
-        false
-    }
 
     /// Whether there is data to serialize for this ingredient.
     ///
@@ -586,13 +424,6 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// returns `true`.
     fn should_serialize(&self, _zalsa: &Zalsa) -> bool {
         false
-    }
-
-    /// Whether every memo this ingredient would serialize is verified as of the current revision.
-    /// A state is saved with canonical revision stamps only when every ingredient says so (see
-    /// `stamps`); an ingredient with no memos has nothing that could be out of date.
-    fn all_verified_now(&self, _zalsa: &Zalsa) -> bool {
-        true
     }
 
     /// Serialize the ingredient.
@@ -611,24 +442,6 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
     }
 
-    /// Serialize with an explicit context retaining inner codec errors.
-    ///
-    /// The inspection retains exclusive storage access throughout the callback.
-    #[cfg(feature = "persistence")]
-    fn serialize_with_errors<'db>(
-        &'db self,
-        inspection: &'db crate::zalsa::MemoInspection<'db>,
-        _errors: &'db crate::save::SaveContext,
-        f: &mut dyn FnMut(&dyn erased_serde::Serialize),
-    ) {
-        self.serialize(inspection, f);
-    }
-
-    /// Copy host configuration into a fresh ingredient with the same type and index.
-    /// Cached values, allocation metadata, and query execution state must not be copied.
-    #[cfg(feature = "persistence")]
-    fn copy_restore_configuration(&self, _target: &mut dyn Ingredient) {}
-
     /// Deserialize the ingredient.
     #[cfg(feature = "persistence")]
     fn deserialize(
@@ -640,6 +453,171 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
             "called `deserialize` on ingredient where `should_serialize` returns `false`"
         )
     }
+
+    /// This ingredient's persistence interface. An ingredient that persists nothing implements
+    /// [`PersistIngredient`] with its defaults.
+    #[cfg(feature = "persistence")]
+    fn as_persist(&self) -> &dyn PersistIngredient;
+    /// Validate and retain an interned dependency during exclusive certification.
+    /// Unlike passive inspection, successful validation keeps the identity live this revision.
+    /// Other ingredient kinds conservatively decline validation.
+    #[doc(hidden)]
+    fn validate_interned(&self, _inspection: &crate::zalsa::MemoInspection<'_>, _id: Id) -> bool {
+        false
+    }
+    /// Whether `maybe_changed_after` of a key of this ingredient answers the same whatever revision is asked about: an interned value is
+    /// valid, or its slot was reused. The answer can then be had once for every memo that reads the key.
+    fn answers_without_a_revision(&self) -> bool {
+        false
+    }
+    /// The revision the field `id` of this ingredient last changed in, for an input's or a tracked struct's field,
+    /// and `None` for what is not one. Read from the field's record: nothing runs and nothing is read as a query.
+    fn field_changed_at(&self, _zalsa: &Zalsa, _id: Id) -> Option<Revision> {
+        None
+    }
+}
+
+/// What an ingredient does for persistence: saving and restoring it, verifying what was
+/// restored, and spilling persisted values. Reached from an [`Ingredient`] through
+/// [`Ingredient::as_persist`], so that core code says where it reaches into persistence.
+#[cfg(feature = "persistence")]
+pub trait PersistIngredient: Ingredient {
+    /// Enumerate keys whose slots support shared memo traversal. Other keys are
+    /// left to ordinary verification, which validates their creating queries.
+    #[doc(hidden)]
+    fn shared_memo_ids(&self, _zalsa: &Zalsa) -> Vec<Id> {
+        Vec::new()
+    }
+    /// What the memo of `input` read, for a query that is not saved: a dependency on it is a dependency on these. `None` for anything else, which is depended on as it is.
+    #[doc(hidden)]
+    fn unsaved_reads(
+        &self,
+        _zalsa: &Zalsa,
+        _input: Id,
+    ) -> Option<Vec<crate::zalsa_local::QueryEdge>> {
+        None
+    }
+    /// The keys of the persisted memos that are not verified in the current revision.
+    #[doc(hidden)]
+    fn unverified_persisted(&self, _zalsa: &Zalsa, _into: &mut Vec<crate::DatabaseKeyIndex>) {}
+    /// Verify the memo of `input`, if it is persisted and not current.
+    /// Keys requiring their creator's validation are left to the ordinary query walk.
+    #[doc(hidden)]
+    fn verify_persisted_key(&self, _db: &dyn Database, _input: Id) {}
+    /// Whether `input`, a key of a query, is still the value it was, made so that it can be read in this revision. Only what is interned or a tracked struct can
+    /// be gone: an input is there.
+    #[doc(hidden)]
+    fn key_is_there(&self, _zalsa: &Zalsa, _input: Id) -> bool {
+        true
+    }
+    /// Prepare a key for shared, non-executing memo traversal. Returning false leaves
+    /// verification to the ordinary query walk. In particular, an old tracked output
+    /// must not be read-locked before its creator has updated its fields.
+    #[doc(hidden)]
+    fn prepare_memo_key(&self, zalsa: &Zalsa, input: Id) -> bool {
+        self.key_is_there(zalsa, input)
+    }
+    /// Exact atomic field revision stamps of a live tracked output, without
+    /// locking its fields. A missing slot or generation returns `None`.
+    #[doc(hidden)]
+    fn tracked_output_stamps(&self, _zalsa: &Zalsa, _id: Id) -> Option<Box<[Revision]>> {
+        None
+    }
+    /// Fingerprint a creator's fields without taking a revision read lock.
+    /// The capability binds a live output to its owning creator claim and storage.
+    #[doc(hidden)]
+    fn tracked_output_fingerprint(
+        &self,
+        _output: &crate::function::outputs::ClaimedOutput<'_>,
+    ) -> Option<u64> {
+        None
+    }
+    /// Stage this ingredient's persisted payloads without releasing them.
+    /// If `inputs` is present, visit only memos keyed directly by those IDs.
+    ///
+    /// The inspection capability excludes query execution and slot reuse.
+    fn spill_persisted(
+        &self,
+        _inspection: &crate::zalsa::MemoInspection<'_>,
+        _batch: &mut crate::spill::SpillBatch<'_>,
+        _inputs: Option<&FxHashSet<Id>>,
+    ) -> Result<(), crate::SpillWriteError> {
+        Ok(())
+    }
+    /// Release one exact memo authorized by a successfully flushed batch.
+    /// Returns whether that memo's RAM payload was completely released.
+    ///
+    /// The spill transaction retains exclusive access from preparation to commit.
+    fn commit_spill(
+        &self,
+        _access: crate::zalsa::MemoMutation<'_>,
+        _flushed: &mut crate::spill::FlushedSpills,
+        _counters: &crate::spill::SpillCounters,
+    ) -> bool {
+        false
+    }
+    /// Verify, at the current revision, every persisted memo of this ingredient that was last
+    /// verified at an earlier one, so that what is saved of it (its dependencies as they are now)
+    /// goes with the revision they are valid at. A query a memo reads may have run again since the
+    /// memo was verified, onto inputs that did not exist then: the memo is still valid, but
+    /// saved with those inputs and its old revision it would be found out of date.
+    fn verify_persisted(&self, _db: &dyn Database, _part: usize, _parts: usize) {}
+    /// Verify the persisted memos that what flattening them sees is enough to verify (see
+    /// `flatten::Closure`), at the current revision. It runs no query, so ingredients can do it
+    /// on several threads at once; the rest are verified by `verify_persisted`.
+    fn verify_persisted_by_closure(&self, _db: &dyn Database) {}
+    /// Whether a persisted memo's dependency on `input` is saved as the watermark edge instead:
+    /// the input is of the durability that rarely changes, and the memo is out of date whenever
+    /// any such input has changed, without saying which.
+    fn watermarked(&self, _zalsa: &Zalsa, _input: Id) -> bool {
+        false
+    }
+    /// Whether this input is of the lowest durability, the one of what is written while the tool
+    /// runs: what a loader writes is of a higher one.
+    fn is_lowest_durability(&self, _zalsa: &Zalsa, _input: Id) -> bool {
+        false
+    }
+    /// Whether what this ingredient would save is what the state it was restored from holds: nothing
+    /// has been inserted, replaced, dropped, made, written or freed in it since. An ingredient that
+    /// does not say is taken to have changed only if it is one that is saved.
+    fn unchanged_since_restore(&self) -> bool {
+        true
+    }
+    /// Say that what the ingredient holds is what a state it was restored from holds.
+    fn mark_restored(&self) {}
+    /// Find restored memos that require native replay to recover ordered contributor links.
+    /// Inspection cannot execute queries or lock idle keys for the current revision.
+    #[cfg(feature = "accumulator")]
+    fn restored_accumulator_replays(
+        &self,
+        _inspection: &crate::zalsa::MemoInspection<'_>,
+    ) -> Vec<Id> {
+        Vec::new()
+    }
+    /// Whether a write has changed the durability of something in this ingredient since the restore.
+    fn changed_durability(&self) -> bool {
+        false
+    }
+    /// Whether every memo this ingredient would serialize is verified as of the current revision.
+    /// A state is saved with canonical revision stamps only when every ingredient says so (see
+    /// `stamps`); an ingredient with no memos has nothing that could be out of date.
+    fn all_verified_now(&self, _zalsa: &Zalsa) -> bool {
+        true
+    }
+    /// Serialize with an explicit context retaining inner codec errors.
+    ///
+    /// The inspection retains exclusive storage access throughout the callback.
+    fn serialize_with_errors<'db>(
+        &'db self,
+        inspection: &'db crate::zalsa::MemoInspection<'db>,
+        _errors: &'db crate::save::SaveContext,
+        f: &mut dyn FnMut(&dyn erased_serde::Serialize),
+    ) {
+        self.serialize(inspection, f);
+    }
+    /// Copy host configuration into a fresh ingredient with the same type and index.
+    /// Cached values, allocation metadata, and query execution state must not be copied.
+    fn copy_restore_configuration(&self, _target: &mut dyn Ingredient) {}
 }
 
 impl dyn Ingredient {

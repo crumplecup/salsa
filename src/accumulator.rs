@@ -214,7 +214,15 @@ impl<A: Accumulator> Ingredient for IngredientImpl<A> {
     ) {
         panic!("nothing should ever depend on an accumulator directly")
     }
+
+    #[cfg(feature = "persistence")]
+    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
+        self
+    }
 }
+
+#[cfg(feature = "persistence")]
+impl<A: Accumulator> crate::ingredient::PersistIngredient for IngredientImpl<A> {}
 
 impl<A> std::fmt::Debug for IngredientImpl<A>
 where

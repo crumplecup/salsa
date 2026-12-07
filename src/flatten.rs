@@ -1331,6 +1331,7 @@ pub(crate) fn set_changed_after(
             if is_query
                 && !zalsa
                     .lookup_ingredient(zalsa.ingredient_index(edge.key().key_index()))
+                    .as_persist()
                     .key_is_there(zalsa, edge.key().key_index())
             {
                 changed = Some(edge);
@@ -1369,7 +1370,9 @@ pub(crate) fn is_low_crate_data(zalsa: &Zalsa, edge: QueryEdge) -> bool {
     }
     let ingredient = zalsa.lookup_ingredient(edge.key().ingredient_index());
     ingredient.debug_name() == "data"
-        && ingredient.is_lowest_durability(zalsa, edge.key().key_index())
+        && ingredient
+            .as_persist()
+            .is_lowest_durability(zalsa, edge.key().key_index())
 }
 
 /// The chain of queries from the memo whose edges are `edges` down to the first crate `data`

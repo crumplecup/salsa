@@ -1085,13 +1085,6 @@ impl<C> Ingredient for IngredientImpl<C>
 where
     C: Configuration,
 {
-    #[cfg(feature = "persistence")]
-    fn shared_memo_ids(&self, zalsa: &Zalsa) -> Vec<Id> {
-        self.entries(zalsa)
-            .map(|entry| entry.key.key_index())
-            .collect()
-    }
-
     fn inspect_ids(&self, inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
         inspection.assert_ingredient(self);
         inspection
@@ -1121,17 +1114,6 @@ where
         unsafe { *value.lru.id.get() == id }
     }
 
-    fn validate_interned(&self, inspection: &crate::zalsa::MemoInspection<'_>, id: Id) -> bool {
-        self.validate_interned_key(inspection.storage(), id)
-            .is_unchanged()
-    }
-
-    /// Validate the immutable identity independently of any value codec.
-    #[cfg(feature = "persistence")]
-    fn key_is_there(&self, zalsa: &Zalsa, input: Id) -> bool {
-        self.validate_interned_key(zalsa, input).is_unchanged()
-    }
-
     /// An interned value that is never reused is what it was for as long as the state is; the slot of one that may be reused is told by what it holds, which is what
     /// it was read for (the arguments of a query among them).
     #[cfg(feature = "persistence")]
@@ -1154,10 +1136,6 @@ where
 
     fn ingredient_index(&self) -> IngredientIndex {
         self.ingredient_index
-    }
-
-    fn answers_without_a_revision(&self) -> bool {
-        true
     }
 
     unsafe fn maybe_changed_after(
@@ -1241,14 +1219,6 @@ where
         C::PERSIST
     }
 
-    fn unchanged_since_restore(&self) -> bool {
-        !self.touched.is_touched()
-    }
-
-    fn mark_restored(&self) {
-        self.touched.clear();
-    }
-
     fn should_serialize(&self, zalsa: &Zalsa) -> bool {
         C::PERSIST && zalsa.table().slots_of::<Value<C>>().next().is_some()
     }
@@ -1278,6 +1248,40 @@ where
         };
 
         serde::de::DeserializeSeed::deserialize(deserialize, deserializer)
+    }
+
+    #[cfg(feature = "persistence")]
+    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
+        self
+    }
+    fn validate_interned(&self, inspection: &crate::zalsa::MemoInspection<'_>, id: Id) -> bool {
+        self.validate_interned_key(inspection.storage(), id)
+            .is_unchanged()
+    }
+    fn answers_without_a_revision(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<C> crate::ingredient::PersistIngredient for IngredientImpl<C>
+where
+    C: Configuration,
+{
+    fn shared_memo_ids(&self, zalsa: &Zalsa) -> Vec<Id> {
+        self.entries(zalsa)
+            .map(|entry| entry.key.key_index())
+            .collect()
+    }
+    /// Validate the immutable identity independently of any value codec.
+    fn key_is_there(&self, zalsa: &Zalsa, input: Id) -> bool {
+        self.validate_interned_key(zalsa, input).is_unchanged()
+    }
+    fn unchanged_since_restore(&self) -> bool {
+        !self.touched.is_touched()
+    }
+    fn mark_restored(&self) {
+        self.touched.clear();
     }
 }
 

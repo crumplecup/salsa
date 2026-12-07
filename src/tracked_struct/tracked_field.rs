@@ -67,13 +67,6 @@ where
         self.ingredient_index
     }
 
-    fn field_changed_at(&self, zalsa: &crate::zalsa::Zalsa, id: Id) -> Option<crate::Revision> {
-        let metadata = super::SlotMetadata::<C>::new(zalsa.table(), id);
-        metadata
-            .is_present(id)
-            .then(|| metadata.revisions[self.field_index].load())
-    }
-
     unsafe fn maybe_changed_after(
         &self,
         zalsa: &crate::zalsa::Zalsa,
@@ -146,7 +139,21 @@ where
         // However, they are never serialized directly.
         false
     }
+
+    #[cfg(feature = "persistence")]
+    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
+        self
+    }
+    fn field_changed_at(&self, zalsa: &crate::zalsa::Zalsa, id: Id) -> Option<crate::Revision> {
+        let metadata = super::SlotMetadata::<C>::new(zalsa.table(), id);
+        metadata
+            .is_present(id)
+            .then(|| metadata.revisions[self.field_index].load())
+    }
 }
+
+#[cfg(feature = "persistence")]
+impl<C> crate::ingredient::PersistIngredient for FieldIngredientImpl<C> where C: Configuration {}
 
 impl<C> std::fmt::Debug for FieldIngredientImpl<C>
 where

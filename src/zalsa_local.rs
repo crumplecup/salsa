@@ -1932,6 +1932,7 @@ impl QueryEdge {
     /// durability or higher: it stands for all of them, and is out of date once any input of
     /// that durability has changed since the memo was verified. It belongs to no ingredient
     /// (it uses the one index no ingredient has) and is checked where edges are verified.
+    #[cfg(feature = "persistence")]
     pub(crate) const fn watermark() -> QueryEdge {
         QueryEdge {
             index: 0,

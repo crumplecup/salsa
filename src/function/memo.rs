@@ -149,6 +149,10 @@ pub(super) struct Spilled<C: Configuration> {
     /// Whether this is the memo a restored state held, as it was restored: the value as the bytes it was
     /// saved as. A memo that is replaced is another, and one whose value is dropped or spilled has another
     /// `Spilled` or none (see [`crate::chunks`]).
+    #[cfg_attr(
+        not(feature = "persistence"),
+        expect(dead_code, reason = "read only when saving or verifying a restore")
+    )]
     pub(super) from_state: bool,
     /// Whether the state this was restored from wrote the memo as current: its bytes say so, and are not kept once it has stopped being.
     #[cfg_attr(
@@ -467,6 +471,7 @@ impl<C: Configuration> Memo<C> {
             && (self.header.verified_at.load() == current || self.spilled.as_ref().is_some_and(|spilled| !spilled.saved_as_current))
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn is_from_state(&self) -> bool {
         self.value.is_none()
             && self.spilled.as_ref().is_some_and(|spilled| {

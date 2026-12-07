@@ -341,10 +341,6 @@ impl Ingredient for KeyedIngredient {
         self.index
     }
 
-    fn field_changed_at(&self, _zalsa: &Zalsa, id: Id) -> Option<Revision> {
-        Some(self.changed_at(id))
-    }
-
     unsafe fn maybe_changed_after(
         &self,
         _zalsa: &Zalsa,
@@ -391,17 +387,6 @@ impl Ingredient for KeyedIngredient {
     /// it was saved is found out of date when it is restored. Nothing is saved while no key changed.
     fn should_serialize(&self, _zalsa: &Zalsa) -> bool {
         !self.table().is_empty()
-    }
-
-    fn unchanged_since_restore(&self) -> bool {
-        !self
-            .changed_since_restore
-            .load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    fn mark_restored(&self) {
-        self.changed_since_restore
-            .store(false, std::sync::atomic::Ordering::Release);
     }
 
     #[cfg(feature = "persistence")]
@@ -481,19 +466,6 @@ impl Ingredient for KeyedIngredient {
         Ok(())
     }
 
-    #[cfg(feature = "persistence")]
-    fn copy_restore_configuration(&self, target: &mut dyn Ingredient) {
-        *target
-            .assert_type_mut::<Self>()
-            .describers
-            .get_mut()
-            .unwrap_or_else(|p| p.into_inner()) = self
-            .describers
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-    }
-
     fn jar_kind(&self) -> JarKind {
         JarKind::Struct
     }
@@ -504,6 +476,38 @@ impl Ingredient for KeyedIngredient {
 
     fn memo_table_types_mut(&mut self) -> &mut Arc<MemoTableTypes> {
         unreachable!("the keyed ingredient does not allocate pages")
+    }
+
+    #[cfg(feature = "persistence")]
+    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
+        self
+    }
+    fn field_changed_at(&self, _zalsa: &Zalsa, id: Id) -> Option<Revision> {
+        Some(self.changed_at(id))
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl crate::ingredient::PersistIngredient for KeyedIngredient {
+    fn unchanged_since_restore(&self) -> bool {
+        !self
+            .changed_since_restore
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+    fn mark_restored(&self) {
+        self.changed_since_restore
+            .store(false, std::sync::atomic::Ordering::Release);
+    }
+    fn copy_restore_configuration(&self, target: &mut dyn Ingredient) {
+        *target
+            .assert_type_mut::<Self>()
+            .describers
+            .get_mut()
+            .unwrap_or_else(|p| p.into_inner()) = self
+            .describers
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
     }
 }
 

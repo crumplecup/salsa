@@ -330,7 +330,9 @@ impl Zalsa {
     pub(crate) fn stage_restore(&self) -> Self {
         let mut staged = Self::with_views(self.views_of.clone(), None, self.jars.clone());
         for (source, target) in self.ingredients_vec.iter().zip(&mut staged.ingredients_vec) {
-            source.copy_restore_configuration(&mut **target);
+            source
+                .as_persist()
+                .copy_restore_configuration(&mut **target);
         }
         staged
     }
@@ -360,7 +362,7 @@ impl Zalsa {
             .unwrap_or_else(|p| p.into_inner())
             .clear();
         for ingredient in self.ingredients() {
-            ingredient.mark_restored();
+            ingredient.as_persist().mark_restored();
         }
         staged
     }

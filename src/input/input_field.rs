@@ -62,10 +62,6 @@ where
         self.index
     }
 
-    fn field_changed_at(&self, zalsa: &Zalsa, id: Id) -> Option<Revision> {
-        Some(<IngredientImpl<C>>::data(zalsa, id).revisions[self.field_index])
-    }
-
     unsafe fn maybe_changed_after(
         &self,
         zalsa: &Zalsa,
@@ -84,7 +80,6 @@ where
         serialized_edges: &mut FxIndexSet<QueryEdge>,
         _flattener: &mut crate::flatten::EdgeFlattener,
     ) {
-        let zalsa = reader.storage();
         assert!(
             C::PERSIST,
             "the inputs of a persistable tracked function must be persistable: `{}` is not persistable",
@@ -93,11 +88,18 @@ where
 
         // Input dependencies are the leaves of the minimum dependency tree; the ones that
         // rarely change are covered by one edge.
-        if self.watermarked(zalsa, edge.key().key_index()) {
+        #[cfg(feature = "persistence")]
+        if crate::ingredient::PersistIngredient::watermarked(
+            self,
+            reader.storage(),
+            edge.key().key_index(),
+        ) {
             serialized_edges.insert(QueryEdge::watermark());
-        } else {
-            serialized_edges.insert(edge);
+            return;
         }
+        #[cfg(not(feature = "persistence"))]
+        let _ = reader;
+        serialized_edges.insert(edge);
     }
 
     fn flatten_cycle_head_dependencies(
@@ -118,16 +120,6 @@ where
             field = C::FIELD_DEBUG_NAMES[self.field_index],
             id = index
         )
-    }
-
-    fn watermarked(&self, zalsa: &Zalsa, input: Id) -> bool {
-        let value = <IngredientImpl<C>>::data(zalsa, input);
-        value.durabilities[self.field_index] >= crate::flatten::WATERMARK_DURABILITY
-    }
-
-    fn is_lowest_durability(&self, zalsa: &Zalsa, input: Id) -> bool {
-        let value = <IngredientImpl<C>>::data(zalsa, input);
-        value.durabilities[self.field_index] == crate::Durability::LOW
     }
 
     fn debug_name(&self) -> &'static str {
@@ -154,6 +146,29 @@ where
     fn should_serialize(&self, _zalsa: &Zalsa) -> bool {
         // However, they are never serialized directly.
         false
+    }
+
+    #[cfg(feature = "persistence")]
+    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
+        self
+    }
+    fn field_changed_at(&self, zalsa: &Zalsa, id: Id) -> Option<Revision> {
+        Some(<IngredientImpl<C>>::data(zalsa, id).revisions[self.field_index])
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<C> crate::ingredient::PersistIngredient for FieldIngredientImpl<C>
+where
+    C: Configuration,
+{
+    fn watermarked(&self, zalsa: &Zalsa, input: Id) -> bool {
+        let value = <IngredientImpl<C>>::data(zalsa, input);
+        value.durabilities[self.field_index] >= crate::flatten::WATERMARK_DURABILITY
+    }
+    fn is_lowest_durability(&self, zalsa: &Zalsa, input: Id) -> bool {
+        let value = <IngredientImpl<C>>::data(zalsa, input);
+        value.durabilities[self.field_index] == crate::Durability::LOW
     }
 }
 

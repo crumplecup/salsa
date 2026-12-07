@@ -54,7 +54,7 @@ impl<'claim> ClaimedOutputs<'claim> {
         if !ingredient.is_tracked_struct() {
             return None;
         }
-        let stamps = ingredient.tracked_output_stamps(zalsa, id)?;
+        let stamps = ingredient.as_persist().tracked_output_stamps(zalsa, id)?;
         Some(ClaimedOutput {
             claim: self.claim,
             ingredient,
@@ -98,7 +98,9 @@ impl ClaimedOutput<'_> {
     }
 
     pub(crate) fn fingerprint(&self) -> Option<u64> {
-        self.ingredient.tracked_output_fingerprint(self)
+        self.ingredient
+            .as_persist()
+            .tracked_output_fingerprint(self)
     }
 }
 
@@ -107,6 +109,7 @@ mod tests {
     use super::*;
     use crate as salsa;
     use crate::function::{ClaimResult, Reentrancy};
+    use crate::ingredient::PersistIngredient;
     use crate::plumbing::{AsId, ZalsaDatabase};
     use crate::{Database, Setter};
 

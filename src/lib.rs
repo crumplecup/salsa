@@ -429,6 +429,8 @@ pub mod plumbing {
     pub use crate::database::{Database, current_revision, extension, live_struct_ids};
     pub use crate::durability::Durability;
     pub use crate::id::{AsId, FromId, FromIdWithDb, Id};
+    #[cfg(feature = "persistence")]
+    pub use crate::ingredient::PersistIngredient;
     pub use crate::ingredient::{Ingredient, Jar, Location};
     pub use crate::ingredient_cache::IngredientCache;
     pub use crate::interned::{HashEqLike, Lookup};

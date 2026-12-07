@@ -191,7 +191,7 @@ where
                 // Native interned dependencies have no value codec. Validate
                 // their generations before any query can access their slots.
                 if !read.native_keys.iter().all(|key| {
-                    zalsa.lookup_ingredient(key.ingredient_index()).key_is_there(
+                    zalsa.lookup_ingredient(key.ingredient_index()).as_persist().key_is_there(
                         zalsa, key.key_index(),
                     )
                 }) {

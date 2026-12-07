@@ -1168,19 +1168,6 @@ where
             .then_some(u64::from(input.generation()))
     }
 
-    #[cfg(feature = "persistence")]
-    fn key_is_there(&self, zalsa: &Zalsa, input: Id) -> bool {
-        zalsa.assert_ingredient(self);
-        SlotMetadata::<C>::new(zalsa.table(), input).is_present(input)
-    }
-
-    #[cfg(feature = "persistence")]
-    fn prepare_memo_key(&self, _zalsa: &Zalsa, _input: Id) -> bool {
-        // An old tracked key cannot be locked before its creator updates its fields.
-        // Ordinary query execution reaches this key after validating its creator.
-        false
-    }
-
     fn set_dormant(&self, zalsa: &Zalsa, id: Id) {
         zalsa.assert_ingredient(self);
         let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
@@ -1221,43 +1208,6 @@ where
             return true;
         }
         (0..C::TRACKED_FIELD_INDICES.len()).any(|index| data.revisions[index].load() > revision)
-    }
-
-    #[cfg(feature = "persistence")]
-    fn tracked_output_stamps(&self, zalsa: &Zalsa, id: Id) -> Option<Box<[Revision]>> {
-        zalsa.assert_ingredient(self);
-        if zalsa.table().initialized_ingredient_index(id) != Some(self.ingredient_index) {
-            return None;
-        }
-        let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
-        if !metadata.is_present(id) {
-            return None;
-        }
-        Some(
-            (0..C::TRACKED_FIELD_INDICES.len())
-                .map(|index| metadata.revisions[index].load())
-                .collect(),
-        )
-    }
-
-    #[cfg(feature = "persistence")]
-    fn tracked_output_fingerprint(
-        &self,
-        output: &crate::function::outputs::ClaimedOutput<'_>,
-    ) -> Option<u64> {
-        let zalsa = output.storage(self);
-        let id = output.id();
-        if !C::PERSIST || !SlotMetadata::<C>::new(zalsa.table(), id).is_present(id) {
-            return None;
-        }
-        let data = Self::data_raw(zalsa.table(), id);
-        // SAFETY: The private capability constructor checked membership in the
-        // claimed creator's current memo, ingredient and storage. Its borrowed
-        // creator claim prevents field writes and deletion, including during
-        // serialization. Only the owned fingerprint escapes this borrow.
-        // Avoid a revision read lock: a mismatch must permit fallback updates.
-        let fields = unsafe { &(*data).fields };
-        crate::variants::of_serialized(|serializer| C::serialize(fields, serializer))
     }
 
     unsafe fn maybe_changed_after(
@@ -1380,14 +1330,6 @@ where
         C::PERSIST
     }
 
-    fn unchanged_since_restore(&self) -> bool {
-        !self.touched.is_touched()
-    }
-
-    fn mark_restored(&self) {
-        self.touched.clear();
-    }
-
     fn should_serialize(&self, zalsa: &Zalsa) -> bool {
         C::PERSIST
             && zalsa
@@ -1426,6 +1368,64 @@ where
     }
 
     #[cfg(feature = "persistence")]
+    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
+        self
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<C> crate::ingredient::PersistIngredient for IngredientImpl<C>
+where
+    C: Configuration,
+{
+    fn key_is_there(&self, zalsa: &Zalsa, input: Id) -> bool {
+        zalsa.assert_ingredient(self);
+        SlotMetadata::<C>::new(zalsa.table(), input).is_present(input)
+    }
+    fn prepare_memo_key(&self, _zalsa: &Zalsa, _input: Id) -> bool {
+        // An old tracked key cannot be locked before its creator updates its fields.
+        // Ordinary query execution reaches this key after validating its creator.
+        false
+    }
+    fn tracked_output_stamps(&self, zalsa: &Zalsa, id: Id) -> Option<Box<[Revision]>> {
+        zalsa.assert_ingredient(self);
+        if zalsa.table().initialized_ingredient_index(id) != Some(self.ingredient_index) {
+            return None;
+        }
+        let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
+        if !metadata.is_present(id) {
+            return None;
+        }
+        Some(
+            (0..C::TRACKED_FIELD_INDICES.len())
+                .map(|index| metadata.revisions[index].load())
+                .collect(),
+        )
+    }
+    fn tracked_output_fingerprint(
+        &self,
+        output: &crate::function::outputs::ClaimedOutput<'_>,
+    ) -> Option<u64> {
+        let zalsa = output.storage(self);
+        let id = output.id();
+        if !C::PERSIST || !SlotMetadata::<C>::new(zalsa.table(), id).is_present(id) {
+            return None;
+        }
+        let data = Self::data_raw(zalsa.table(), id);
+        // SAFETY: The private capability constructor checked membership in the
+        // claimed creator's current memo, ingredient and storage. Its borrowed
+        // creator claim prevents field writes and deletion, including during
+        // serialization. Only the owned fingerprint escapes this borrow.
+        // Avoid a revision read lock: a mismatch must permit fallback updates.
+        let fields = unsafe { &(*data).fields };
+        crate::variants::of_serialized(|serializer| C::serialize(fields, serializer))
+    }
+    fn unchanged_since_restore(&self) -> bool {
+        !self.touched.is_touched()
+    }
+    fn mark_restored(&self) {
+        self.touched.clear();
+    }
     fn copy_restore_configuration(&self, target: &mut dyn Ingredient) {
         target.assert_type_mut::<Self>().cloner = self.cloner.clone();
     }

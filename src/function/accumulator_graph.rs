@@ -94,7 +94,7 @@ impl AccumulatorGraph {
             return false;
         };
         let ingredient = zalsa.lookup_ingredient(input);
-        ingredient.key_is_there(zalsa, key.key_index())
+        ingredient.as_persist().key_is_there(zalsa, key.key_index())
     }
 
     /// Borrow a current contribution header after validating its argument identity.
