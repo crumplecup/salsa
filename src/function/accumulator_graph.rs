@@ -7,12 +7,11 @@
 //! can also retain a native producer's contribution header when its argument
 //! identity and accumulated payloads are persistent.
 
-use crate::DatabaseKeyIndex;
-use crate::database::RawDatabase;
 use crate::function::memo::MemoHeader;
 use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::{QueryEdge, QueryEdgeKind, QueryOriginRef};
+use crate::{Database, DatabaseKeyIndex};
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -89,17 +88,60 @@ impl AccumulatorGraph {
     }
 
     /// Validate a native query key without requiring an argument codec.
-    pub(crate) fn validate_key(zalsa: &Zalsa, db: RawDatabase<'_>, key: DatabaseKeyIndex) -> bool {
-        let ingredient = zalsa.lookup_ingredient(zalsa.ingredient_index(key.key_index()));
+    pub(crate) fn validate_key(db: &dyn Database, key: DatabaseKeyIndex) -> bool {
+        let zalsa = db.zalsa();
+        let Some(input) = zalsa.table().initialized_ingredient_index(key.key_index()) else {
+            return false;
+        };
+        let ingredient = zalsa.lookup_ingredient(input);
         if ingredient.answers_without_a_revision() {
             // SAFETY: `db` and this ingredient belong to `zalsa`.
             unsafe {
-                ingredient.maybe_changed_after(zalsa, db, key.key_index(), zalsa.current_revision())
+                ingredient.maybe_changed_after(
+                    zalsa,
+                    db.into(),
+                    key.key_index(),
+                    zalsa.current_revision(),
+                )
             }
             .is_unchanged()
         } else {
-            ingredient.key_is_there(zalsa, db, key.key_index())
+            ingredient.key_is_there(zalsa, db.into(), key.key_index())
         }
+    }
+
+    /// Borrow a current contribution header after validating its argument identity.
+    /// The database supplies the ingredient, registry and revision-protected reader.
+    pub(crate) fn current_header(db: &dyn Database, key: DatabaseKeyIndex) -> Option<&MemoHeader> {
+        let zalsa = db.zalsa();
+        zalsa.memo_key_input(key)?;
+        if !Self::validate_key(db, key) {
+            return None;
+        }
+        let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+        let function = ingredient.as_function()?;
+        if !function
+            .memo(zalsa, key.key_index())?
+            .header()
+            .is_verified_at(zalsa.current_revision())
+        {
+            crate::function::maybe_changed_after::running_nothing(|| {
+                // SAFETY: Both the ingredient and erased database come from this
+                // borrow. The registered slot and its identity were validated above.
+                unsafe {
+                    ingredient.maybe_changed_after(
+                        zalsa,
+                        db.into(),
+                        key.key_index(),
+                        zalsa.current_revision(),
+                    );
+                }
+            });
+        }
+        let header = function.memo(zalsa, key.key_index())?.header();
+        header
+            .is_verified_at(zalsa.current_revision())
+            .then_some(header)
     }
 
     /// Snapshot ordered inputs through the save's protected memo reader.
@@ -119,10 +161,10 @@ impl AccumulatorGraph {
     /// The cache belongs only to this traversal: fingerprinting or later query
     /// execution may replace the live forwarding memos.
     pub(crate) fn capture_current(
-        zalsa: &Zalsa,
-        db: RawDatabase<'_>,
+        db: &dyn Database,
         header: &MemoHeader,
     ) -> Option<CapturedContributors> {
+        let zalsa = db.zalsa();
         let origin = header.origin();
         // A watermark has discarded the exact dependencies needed for value
         // comparisons. Restored sets retain them; `inputs` separately checks
@@ -144,36 +186,7 @@ impl AccumulatorGraph {
             ..Self::default()
         };
         let edges = graph.inputs(zalsa, header.revisions.accumulator_origin(), &mut |key| {
-            if !Self::validate_key(zalsa, db, key) {
-                return None;
-            }
-            let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-            let function = ingredient.as_function()?;
-            if !function
-                .memo(zalsa, key.key_index())?
-                .header()
-                .is_verified_at(zalsa.current_revision())
-            {
-                // A shallowly verified parent need not have visited every
-                // forwarding memo this revision. Verify those without running
-                // queries; changed or unavailable graphs remain unsupported.
-                crate::function::maybe_changed_after::running_nothing(|| {
-                    // SAFETY: `db` and this ingredient belong to `zalsa`, and
-                    // the key was validated above before looking up its memo.
-                    unsafe {
-                        ingredient.maybe_changed_after(
-                            zalsa,
-                            db,
-                            key.key_index(),
-                            zalsa.current_revision(),
-                        )
-                    }
-                });
-            }
-            let header = function.memo(zalsa, key.key_index())?.header();
-            header
-                .is_verified_at(zalsa.current_revision())
-                .then_some(header)
+            Self::current_header(db, key)
         })?;
         let bypassed_keys = graph
             .links

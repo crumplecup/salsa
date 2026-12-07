@@ -144,7 +144,7 @@ where
                 if let Some(snapshot) = read
                     .contribution_snapshot
                     .as_ref()
-                    .filter(|snapshot| snapshot.matches(zalsa, raw))
+                    .filter(|snapshot| snapshot.matches(crate::database::AsDynDatabase::as_dyn_database(db)))
                 {
                     matched_snapshot = Some(snapshot.clone());
                     return true;
@@ -181,7 +181,7 @@ where
                         if ingredient.is_persistable() || ingredient.as_function().is_none() {
                             continue;
                         }
-                        if !crate::function::accumulator_graph::AccumulatorGraph::validate_key(zalsa, raw, key) {
+                        if !crate::function::accumulator_graph::AccumulatorGraph::validate_key(crate::database::AsDynDatabase::as_dyn_database(db), key) {
                             return false;
                         }
                         // Refresh native output owners before any scalar child
@@ -214,7 +214,7 @@ where
                         let Some(function) = ingredient.as_function() else {
                             continue;
                         };
-                        if !crate::function::accumulator_graph::AccumulatorGraph::validate_key(zalsa, raw, key) {
+                        if !crate::function::accumulator_graph::AccumulatorGraph::validate_key(crate::database::AsDynDatabase::as_dyn_database(db), key) {
                             return false;
                         }
                         let Some(child) = function.memo(zalsa, key.key_index()) else {

@@ -192,7 +192,7 @@ where
         if let Some(old_memo) = opt_old_memo
             && (!NEEDS_VALUE || old_memo.holds_value())
             && old_memo.header.verify_memo(
-                db.into(),
+                crate::database::AsDynDatabase::as_dyn_database(db),
                 &claim_guard,
                 C::CYCLE_STRATEGY,
                 #[cfg(feature = "detailed-trace")]

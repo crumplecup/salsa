@@ -1,7 +1,6 @@
 #[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::cycle::{CycleHeads, CycleRecoveryStrategy, ProvisionalStatus};
-use crate::database::RawDatabase;
 use crate::function::memo::{ErasedMemo, MemoHeader, TryClaimCycleHeadsIter, TryClaimHeadsResult};
 use crate::function::sync::{ClaimGuard, ClaimResult};
 use crate::function::{Configuration, IngredientImpl, Reentrancy, SyncTable};
@@ -177,7 +176,7 @@ where
             sync_table: &'db SyncTable,
             zalsa: &'db Zalsa,
             zalsa_local: &'db ZalsaLocal,
-            db: RawDatabase<'db>,
+            db: &'db dyn crate::Database,
             memo_slot: MemoSlot<'db>,
             database_key_index: DatabaseKeyIndex,
             revision: Revision,
@@ -251,7 +250,7 @@ where
             &self.sync_table,
             zalsa,
             zalsa_local,
-            db.into(),
+            crate::database::AsDynDatabase::as_dyn_database(db),
             memo_slot,
             database_key_index,
             revision,
@@ -324,7 +323,7 @@ impl MemoHeader {
     /// Returns whether this memo is still valid in the current revision.
     pub(super) fn verify_memo(
         &self,
-        db: crate::database::RawDatabase<'_>,
+        db: &dyn crate::Database,
         claim_guard: &ClaimGuard<'_>,
         cycle_recovery_strategy: CycleRecoveryStrategy,
         #[cfg(feature = "detailed-trace")] has_value: bool,
@@ -495,7 +494,7 @@ impl MemoHeader {
     /// outputs have changed.
     fn deep_verify_memo(
         &self,
-        db: crate::database::RawDatabase<'_>,
+        db: &dyn crate::Database,
         claim_guard: &ClaimGuard<'_>,
         cycle_recovery_strategy: CycleRecoveryStrategy,
         #[cfg(feature = "detailed-trace")] has_value: bool,
@@ -514,7 +513,7 @@ impl MemoHeader {
         if self
             .revisions
             .contribution_snapshot()
-            .is_some_and(|snapshot| !snapshot.matches(zalsa, db))
+            .is_some_and(|snapshot| !snapshot.matches(db))
         {
             self.revisions
                 .invalidate_contribution_snapshot(zalsa, database_key_index);
@@ -564,7 +563,7 @@ impl MemoHeader {
                 );
 
                 let result = deep_verify_edges(
-                    db,
+                    db.into(),
                     zalsa,
                     &self.revisions,
                     verified_at,

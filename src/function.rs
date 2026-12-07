@@ -1192,7 +1192,10 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn keep_variants(&self, zalsa: &Zalsa, db: RawDatabase<'_>) -> (u64, u64) {
+    fn keep_variants(&self, database: &dyn Database) -> (u64, u64) {
+        let zalsa = database.zalsa();
+        zalsa.assert_ingredient(self);
+        let db = RawDatabase::from(database);
         if !self.recording.load(std::sync::atomic::Ordering::Acquire) {
             return (0, 0);
         }
@@ -1233,8 +1236,9 @@ where
         if keys.is_empty() {
             return (0, 0);
         }
-        // SAFETY: `db` is the database of this ingredient.
-        let view = unsafe { self.view_caster().downcast_unchecked(db) };
+        let Some(view) = crate::views::try_view::<C::DbView>(database) else {
+            return (0, 0);
+        };
         for id in keys {
             // The key first: one that is an interned value an earlier flip of this layer asked for, and nothing has since, is validated for this revision before
             // anything reads it, and one whose slot another value has is no key of anything.
@@ -1289,7 +1293,7 @@ where
                     || (zalsa.has_accumulators()
                         && memo.header.tracked_output_ids().next().is_some()))
                 .then(|| {
-                    accumulator_graph::AccumulatorGraph::capture_current(zalsa, db, &memo.header)
+                    accumulator_graph::AccumulatorGraph::capture_current(database, &memo.header)
                 })
                 .flatten();
                 let contributors = contributors.map(|mut capture| {
@@ -1400,8 +1404,7 @@ where
                 }))
             .then(|| {
                 contribution_snapshot::ContributionSnapshot::capture(
-                    zalsa,
-                    db,
+                    database,
                     self.database_key_index(id),
                     &memo.header,
                 )

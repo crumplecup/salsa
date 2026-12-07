@@ -490,8 +490,7 @@ mod persistence {
             let (mut kept, mut not_kept) = (0_u64, 0_u64);
             crate::function::maybe_changed_after::running_nothing(|| {
                 for ingredient in zalsa.ingredients() {
-                    let (said, not) =
-                        ingredient.keep_variants(zalsa, crate::database::RawDatabase::from(self));
+                    let (said, not) = ingredient.keep_variants(self);
                     kept += said;
                     not_kept += not;
                 }

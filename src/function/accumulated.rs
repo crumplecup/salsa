@@ -173,11 +173,9 @@ where
         db: &'db C::DbView,
         key: Id,
     ) -> Option<&'db super::contribution_snapshot::ContributionSnapshot> {
-        let (zalsa, _) = db.zalsas();
         if !self.has_variants.load(std::sync::atomic::Ordering::Acquire)
             || !super::accumulator_graph::AccumulatorGraph::validate_key(
-                zalsa,
-                db.into(),
+                crate::database::AsDynDatabase::as_dyn_database(db),
                 self.database_key_index(key),
             )
         {
@@ -195,9 +193,9 @@ where
                 .filter_map(|variant| variant.held.as_ref()?.0.contribution_snapshot.clone())
                 .collect()
         };
-        let snapshot = candidates
-            .into_iter()
-            .find(|snapshot| snapshot.matches(zalsa, db.into()))?;
+        let snapshot = candidates.into_iter().find(|snapshot| {
+            snapshot.matches(crate::database::AsDynDatabase::as_dyn_database(db))
+        })?;
         {
             let mut variants = self
                 .variants

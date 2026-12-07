@@ -7,13 +7,11 @@
 use std::sync::Arc;
 
 use crate::accumulator::accumulated_map::AccumulatedMap;
-use crate::database::RawDatabase;
 use crate::function::accumulator_graph::AccumulatorGraph;
 use crate::function::memo::MemoHeader;
 use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
-use crate::zalsa::Zalsa;
 use crate::zalsa_local::{QueryEdge, QueryOriginRef};
-use crate::{DatabaseKeyIndex, Id};
+use crate::{Database, DatabaseKeyIndex, Id};
 
 #[derive(Debug)]
 pub(crate) struct ContributionSnapshot {
@@ -47,15 +45,15 @@ impl Eq for ContributionSnapshot {}
 
 impl ContributionSnapshot {
     pub(crate) fn capture(
-        zalsa: &Zalsa,
-        db: RawDatabase<'_>,
+        db: &dyn Database,
         root: DatabaseKeyIndex,
         header: &MemoHeader,
     ) -> Option<Arc<Self>> {
+        let zalsa = db.zalsa();
         if let Some(snapshot) = header
             .revisions
             .contribution_snapshot()
-            .filter(|snapshot| snapshot.matches(zalsa, db))
+            .filter(|snapshot| snapshot.matches(db))
         {
             return Some(snapshot.clone());
         }
@@ -113,7 +111,7 @@ impl ContributionSnapshot {
             if let Some(snapshot) = header
                 .revisions
                 .contribution_snapshot()
-                .filter(|snapshot| snapshot.matches(zalsa, db))
+                .filter(|snapshot| snapshot.matches(db))
             {
                 // A reused child owns historical descendants whose live memo
                 // slots may now belong to another execution. Import its graph,
@@ -166,36 +164,14 @@ impl ContributionSnapshot {
                 }
                 let child = edge.key();
                 let ingredient = zalsa.lookup_ingredient(child.ingredient_index());
-                if let Some(function) = ingredient.as_function() {
-                    if !AccumulatorGraph::validate_key(zalsa, db, child) {
-                        return None;
-                    }
-                    if !function
-                        .memo(zalsa, child.key_index())?
-                        .header()
-                        .is_verified_at(zalsa.current_revision())
-                    {
-                        crate::function::maybe_changed_after::running_nothing(|| {
-                            // SAFETY: The key was checked in this database above.
-                            unsafe {
-                                ingredient.maybe_changed_after(
-                                    zalsa,
-                                    db,
-                                    child.key_index(),
-                                    zalsa.current_revision(),
-                                );
-                            }
-                        });
-                    }
+                if ingredient.as_function().is_some() {
+                    let child_header = AccumulatorGraph::current_header(db, child)?;
                     let index = match indices.get(&child) {
                         Some(&index) => index,
                         None => {
                             let index = sources.len();
                             indices.insert(child, index);
-                            sources.push(Source::Header(
-                                child,
-                                function.memo(zalsa, child.key_index())?.header(),
-                            ));
+                            sources.push(Source::Header(child, child_header));
                             index
                         }
                     };
@@ -227,7 +203,10 @@ impl ContributionSnapshot {
             if ingredient.answers_without_a_revision() && !ingredient.is_persistable() {
                 native_keys.insert(key);
             } else {
-                reads.push((key, ingredient.fingerprint(zalsa, db, key.key_index())?));
+                reads.push((
+                    key,
+                    ingredient.fingerprint(zalsa, db.into(), key.key_index())?,
+                ));
             }
         }
         persistable &= native_keys.is_empty();
@@ -264,14 +243,15 @@ impl ContributionSnapshot {
         self.persistable
     }
 
-    pub(crate) fn matches(&self, zalsa: &Zalsa, db: RawDatabase<'_>) -> bool {
+    pub(crate) fn matches(&self, db: &dyn Database) -> bool {
+        let zalsa = db.zalsa();
         self.native_keys
             .iter()
-            .all(|&key| AccumulatorGraph::validate_key(zalsa, db, key))
+            .all(|&key| AccumulatorGraph::validate_key(db, key))
             && self.reads.iter().all(|&(key, held)| {
                 zalsa.lookup_ingredient(key.ingredient_index()).fingerprint(
                     zalsa,
-                    db,
+                    db.into(),
                     key.key_index(),
                 ) == Some(held)
             })

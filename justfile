@@ -27,6 +27,7 @@ miri-memos:
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test persistence_restore_errors -- malformed_memo_keys zero_memo_ids --test-threads=1
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test salsa_database_views -- --test-threads=1
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test salsa_accumulator_persistence -- binary_snapshots_preserve_payloads_and_summaries transparent_contributor_links_restore_without_replay unordered_restored_sets_cannot_stand_in_for_ordered_contributor_links --test-threads=1
+    MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test salsa_accumulator_persistence -- historical_snapshot_encoding_preserves_typed_errors_and_call_sites historical_snapshot_decoding_preserves_typed_errors_and_call_sites reused_native_variants_validate_argument_tuples_in_later_revisions native_output_owners_reenter_after_variant_retirement --test-threads=1
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test salsa_spill_write_errors -- --test-threads=1
 
 shuttle:
