@@ -1811,131 +1811,111 @@ where
         self.deleted_entries.clear()
     }
 
-    unsafe fn retire_owned_value(
+    fn retire_owned_value(
         &self,
-        zalsa: &Zalsa,
-        id: Id,
+        access: crate::zalsa::MemoMutation<'_>,
         batch: Option<&mut crate::spill::SpillBatch<'_>>,
         report: &mut crate::OwnerRetirementReport,
     ) -> Result<(), crate::SpillWriteError> {
         self.touched.touch();
-        // SAFETY: The caller grants exclusive storage access. Unlike public interner
-        // iteration, this exact memo-table access cannot refresh a retired key.
-        let table = unsafe { zalsa.table().dyn_memos_unchecked(id) };
-        let memo_index = self.memo_ingredient_index(zalsa, id);
-        let Some(mut memo) = table.get::<Memo<C>>(memo_index) else {
-            return Ok(());
-        };
-        // SAFETY: The exclusive boundary prevents any outstanding memo references.
-        let memo = unsafe { memo.as_mut() };
-        let Some(ownership) = memo.header.revisions.ownership() else {
-            return Ok(());
-        };
-        if !ownership.eligible(&zalsa.owner_index, report) {
-            report.protected += 1;
-            return Ok(());
-        }
-        if !memo.has_ram_payload() {
-            ownership.detach();
-            return Ok(());
-        }
-        if !memo.header.can_evict_value() || memo.header.may_be_provisional() {
-            report.retained += 1;
-            report.refused += 1;
-            return Ok(());
-        }
-        if C::PERSIST {
-            // All persisted payloads remain resident during preparation. Successful
-            // commit moves these counts from retained to released.
-            report.retained += 1;
-            let Some(batch) = batch else {
-                report.spill_unavailable += 1;
-                return Ok(());
-            };
-            #[cfg(feature = "persistence")]
-            match memo.prepare_spill(self.database_key_index(id), zalsa.spill_storage(), batch) {
-                Ok(true) => {}
-                Ok(false) => report.spill_failed += 1,
-                Err(error) => {
-                    report.spill_failed += 1;
-                    return Err(error);
+        let key = access.key();
+        access
+            .with_memo(self, |memo, owner_index, storage| {
+                let Some(ownership) = memo.header.revisions.ownership() else {
+                    return Ok(());
+                };
+                if !ownership.eligible(owner_index, report) {
+                    report.protected += 1;
+                    return Ok(());
                 }
-            }
-            #[cfg(not(feature = "persistence"))]
-            {
-                let _ = batch;
-                report.spill_failed += 1;
-            }
-        } else {
-            memo.drop_in_memory_value();
-            report.released += 1;
-        }
-        Ok(())
+                if !memo.has_ram_payload() {
+                    ownership.detach();
+                    return Ok(());
+                }
+                if !memo.header.can_evict_value() || memo.header.may_be_provisional() {
+                    report.retained += 1;
+                    report.refused += 1;
+                    return Ok(());
+                }
+                if C::PERSIST {
+                    // Persisted payloads stay resident until the transaction flushes.
+                    report.retained += 1;
+                    let Some(batch) = batch else {
+                        report.spill_unavailable += 1;
+                        return Ok(());
+                    };
+                    #[cfg(feature = "persistence")]
+                    match memo.prepare_spill(key, storage, batch) {
+                        Ok(true) => {}
+                        Ok(false) => report.spill_failed += 1,
+                        Err(error) => {
+                            report.spill_failed += 1;
+                            return Err(error);
+                        }
+                    }
+                    #[cfg(not(feature = "persistence"))]
+                    {
+                        let _ = (key, storage, batch);
+                        report.spill_failed += 1;
+                    }
+                } else {
+                    memo.drop_in_memory_value();
+                    report.released += 1;
+                }
+                Ok(())
+            })
+            .unwrap_or(Ok(()))
     }
 
-    unsafe fn spill_persisted(
+    fn spill_persisted(
         &self,
-        zalsa: &Zalsa,
+        inspection: &crate::zalsa::MemoInspection<'_>,
         batch: &mut crate::spill::SpillBatch<'_>,
         inputs: Option<&FxHashSet<Id>>,
     ) -> Result<(), crate::SpillWriteError> {
         self.touched.touch();
         #[cfg(feature = "persistence")]
         {
+            inspection.assert_ingredient(self);
             if !C::PERSIST {
                 return Ok(());
             }
-            let storage = zalsa.spill_storage();
-            for entry in Self::selected_entries(zalsa, inputs) {
-                let memo_ingredient_index =
-                    self.memo_ingredient_indices.get(entry.ingredient_index());
-                let Some(memo) = zalsa
-                    .memo_table_for::<C::SalsaStruct<'_>>(entry.key_index())
-                    .get::<Memo<C>>(memo_ingredient_index)
-                else {
-                    continue;
-                };
-                // SAFETY: The caller holds exclusive access to this storage.
-                unsafe { memo.as_ref() }.prepare_spill(
-                    self.database_key_index(entry.key_index()),
-                    storage,
-                    batch,
-                )?;
+            let storage = inspection.storage().spill_storage();
+            let keys = match inputs {
+                Some(inputs) => inputs.iter().copied().collect(),
+                None => inspection.keys(self.ingredient_index()),
+            };
+            for id in keys {
+                let key = self.database_key_index(id);
+                if let Some(memo) = inspection.get(key) {
+                    memo.downcast::<C>().prepare_spill(key, storage, batch)?;
+                }
             }
         }
         #[cfg(not(feature = "persistence"))]
-        let _ = (zalsa, batch, inputs);
+        let _ = (inspection, batch, inputs);
         Ok(())
     }
 
-    unsafe fn commit_spill(
+    fn commit_spill(
         &self,
-        zalsa: &Zalsa,
-        id: Id,
+        access: crate::zalsa::MemoMutation<'_>,
         flushed: &mut crate::spill::FlushedSpills,
         counters: &crate::spill::SpillCounters,
     ) -> bool {
         #[cfg(feature = "persistence")]
         {
-            // SAFETY: Exclusive access was retained since preparation, so this exact
-            // memo is unchanged and the slot cannot have been reused.
-            let table = unsafe { zalsa.table().dyn_memos_unchecked(id) };
-            let Some(mut memo) = table.get::<Memo<C>>(self.memo_ingredient_index(zalsa, id)) else {
-                return false;
-            };
-            // SAFETY: The caller excludes readers throughout the spill boundary.
-            let memo = unsafe { memo.as_mut() };
-            memo.commit_spill(
-                self.database_key_index(id),
-                zalsa.spill_storage(),
-                flushed,
-                counters,
-            );
-            !memo.has_ram_payload()
+            let key = access.key();
+            access
+                .with_memo(self, |memo, _, storage| {
+                    memo.commit_spill(key, storage, flushed, counters);
+                    !memo.has_ram_payload()
+                })
+                .unwrap_or(false)
         }
         #[cfg(not(feature = "persistence"))]
         {
-            let _ = (zalsa, id, flushed, counters);
+            let _ = (access, flushed, counters);
             false
         }
     }

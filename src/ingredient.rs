@@ -458,12 +458,10 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
 
     /// Retire exactly one indexed function/input pair; never enumerate or refresh inputs.
     ///
-    /// # Safety
-    /// The caller holds exclusive access to this ingredient's storage.
-    unsafe fn retire_owned_value(
+    /// The mutation capability checks ingredient identity and excludes memo borrowers.
+    fn retire_owned_value(
         &self,
-        _zalsa: &Zalsa,
-        _id: Id,
+        _access: crate::zalsa::MemoMutation<'_>,
         _batch: Option<&mut crate::spill::SpillBatch<'_>>,
         _report: &mut crate::OwnerRetirementReport,
     ) -> Result<(), crate::SpillWriteError> {
@@ -473,14 +471,10 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// Stage this ingredient's persisted payloads without releasing them.
     /// If `inputs` is present, visit only memos keyed directly by those IDs.
     ///
-    /// # Safety
-    ///
-    /// The database must be the one that owns this ingredient, and the caller must have exclusive
-    /// access to its storage for the duration of the call: no query may run, and no reference to a
-    /// memo's value may be held.
-    unsafe fn spill_persisted(
+    /// The inspection capability excludes query execution and slot reuse.
+    fn spill_persisted(
         &self,
-        _zalsa: &Zalsa,
+        _inspection: &crate::zalsa::MemoInspection<'_>,
         _batch: &mut crate::spill::SpillBatch<'_>,
         _inputs: Option<&FxHashSet<Id>>,
     ) -> Result<(), crate::SpillWriteError> {
@@ -490,13 +484,10 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// Release one exact memo authorized by a successfully flushed batch.
     /// Returns whether that memo's RAM payload was completely released.
     ///
-    /// # Safety
-    /// The caller keeps exclusive storage access across preparation, flushing and
-    /// commit. The memo must not have changed since it was prepared.
-    unsafe fn commit_spill(
+    /// The spill transaction retains exclusive access from preparation to commit.
+    fn commit_spill(
         &self,
-        _zalsa: &Zalsa,
-        _id: Id,
+        _access: crate::zalsa::MemoMutation<'_>,
         _flushed: &mut crate::spill::FlushedSpills,
         _counters: &crate::spill::SpillCounters,
     ) -> bool {

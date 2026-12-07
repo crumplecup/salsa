@@ -1,6 +1,6 @@
 mod exclusive;
 
-pub use exclusive::{ExclusiveMemo, ExclusiveMemos, MemoInspection, MemoReader};
+pub use exclusive::{ExclusiveMemo, ExclusiveMemos, MemoInspection, MemoMutation, MemoReader};
 
 use std::any::{Any, TypeId};
 use std::hash::BuildHasherDefault;
@@ -1159,6 +1159,17 @@ impl Zalsa {
     }
 
     /// Fallible spill boundary; failed batches retain all selected payloads.
+    /// A borrowed memo prevents spilling through this storage:
+    ///
+    /// ```compile_fail,E0499
+    /// use salsa::plumbing::{DatabaseKeyIndex, Zalsa};
+    /// fn overlap(storage: &mut Zalsa, key: DatabaseKeyIndex) {
+    ///     let guard = storage.exclusive_memos();
+    ///     let memo = guard.get(key).unwrap();
+    ///     storage.try_spill_persisted().unwrap();
+    ///     let _ = memo.tracked_output_ids().count();
+    /// }
+    /// ```
     #[doc(hidden)]
     #[track_caller]
     pub fn try_spill_persisted(&mut self) -> Result<crate::SpillReport, crate::SpillWriteError> {
@@ -1191,26 +1202,10 @@ impl Zalsa {
             let Some(store) = crate::spill::spill_store() else {
                 return Ok(crate::spill::SpillReport::default());
             };
-            let mut batch = crate::spill::SpillBatch::new(&*store, ignore_encode_errors);
-            for ingredient in self.ingredients() {
-                // SAFETY: Exclusive access is held through preparation, flushing and commit.
-                unsafe { ingredient.spill_persisted(self, &mut batch, inputs) }?;
-            }
-            let mut flushed = batch.flush()?;
-            let keys: Vec<_> = flushed.keys().collect();
-            let counters = crate::spill::SpillCounters::default();
-            for key in keys {
-                // SAFETY: These exact memos have not changed since preparation.
-                unsafe {
-                    self.lookup_ingredient(key.ingredient_index()).commit_spill(
-                        self,
-                        key.key_index(),
-                        &mut flushed,
-                        &counters,
-                    );
-                }
-            }
-            Ok(counters.report())
+            let mut memos = self.exclusive_memos();
+            let mut spills = memos.spills(Some(&*store), ignore_encode_errors);
+            spills.prepare_all(inputs);
+            Ok(spills.finish()?.report)
         })()
         .map_err(|error: crate::SpillWriteError| error.at(location))
     }

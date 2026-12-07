@@ -2,7 +2,8 @@
 
 use salsa::plumbing::AsId;
 use salsa::{
-    Database, Id, QueryOwnership, SpillKey, SpillStore, SpillWriteError, SpillWriteErrorKind,
+    Database, Id, QueryOwnership, Setter, SpillKey, SpillStore, SpillWriteError,
+    SpillWriteErrorKind,
 };
 use std::collections::HashMap;
 use std::error::Error;
@@ -59,6 +60,87 @@ fn memo(db: &dyn Database, input: Input) -> Payload {
 #[salsa::tracked(returns(ref))]
 fn transient(db: &dyn Database, input: Input) -> Payload {
     compute(db, input)
+}
+
+#[salsa::interned(persist)]
+struct Alternate<'db> {
+    value: u32,
+}
+
+#[derive(salsa::Supertype, serde::Serialize, serde::Deserialize)]
+enum Either<'db> {
+    Input(Input),
+    Alternate(Alternate<'db>),
+}
+
+#[salsa::tracked(persist, returns(ref))]
+fn either_payload(db: &dyn Database, key: Either<'_>) -> Payload {
+    EXECUTED.fetch_add(1, Ordering::SeqCst);
+    Payload {
+        value: match key {
+            Either::Input(input) => input.value(db),
+            Either::Alternate(key) => *key.value(db),
+        },
+        alive: Arc::new(()),
+    }
+}
+
+#[salsa::tracked(persist, returns(ref))]
+fn paired_payload(db: &dyn Database, first: Input, second: Input) -> Payload {
+    EXECUTED.fetch_add(1, Ordering::SeqCst);
+    Payload {
+        value: first.value(db) + second.value(db),
+        alive: Arc::new(()),
+    }
+}
+
+// Keep all keys in one shard so that reuse is deterministic in a small fixture.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, salsa::SalsaValue)]
+struct ReusableNumber(u32);
+
+impl std::hash::Hash for ReusableNumber {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u8(0);
+    }
+}
+
+#[salsa::interned(persist, revisions = 1)]
+struct Reusable<'db> {
+    number: ReusableNumber,
+}
+
+#[salsa::tracked(returns(copy))]
+fn reusable(db: &dyn Database, input: Input) -> Reusable<'_> {
+    Reusable::new(db, ReusableNumber(input.value(db)))
+}
+
+#[salsa::tracked(persist, returns(ref))]
+fn reusable_payload(db: &dyn Database, key: Reusable<'_>) -> Payload {
+    EXECUTED.fetch_add(1, Ordering::SeqCst);
+    Payload {
+        value: key.number(db).0,
+        alive: Arc::new(()),
+    }
+}
+
+#[salsa::tracked(persist)]
+struct Produced<'db> {
+    #[tracked]
+    value: u32,
+}
+
+#[salsa::tracked(persist, returns(copy))]
+fn produced(db: &dyn Database, input: Input) -> Produced<'_> {
+    Produced::new(db, input.value(db))
+}
+
+#[salsa::tracked(persist, returns(ref))]
+fn produced_payload(db: &dyn Database, key: Produced<'_>) -> Payload {
+    EXECUTED.fetch_add(1, Ordering::SeqCst);
+    Payload {
+        value: *key.value(db),
+        alive: Arc::new(()),
+    }
 }
 
 #[salsa::db]
@@ -353,6 +435,128 @@ fn input_selection_limits_writes_and_release_and_an_empty_selection_does_not_flu
         (0, 1)
     );
     assert_eq!(salsa::owner_index_stats(&mut fixture.db).memberships, 1);
+}
+
+#[test]
+fn spill_traversal_covers_supertype_leaves_and_generated_argument_keys() {
+    let mut fixture = Fixture::new();
+    let [first, second] = fixture.inputs;
+    let alternate = Alternate::new(&fixture.db, 17);
+    let alternate_id = alternate.as_id();
+    let alive = [
+        Arc::downgrade(&either_payload(&fixture.db, Either::Input(first)).alive),
+        Arc::downgrade(&either_payload(&fixture.db, Either::Alternate(alternate)).alive),
+        Arc::downgrade(&paired_payload(&fixture.db, first, second).alive),
+    ];
+    assert_eq!(EXECUTED.load(Ordering::SeqCst), 5);
+    assert_eq!(
+        fixture
+            .db
+            .try_spill_persisted_for_inputs(&[alternate_id])
+            .unwrap()
+            .written,
+        1
+    );
+    assert_eq!(alive.each_ref().map(Weak::strong_count), [1, 0, 1]);
+    assert_eq!(fixture.db.try_spill_persisted().unwrap().written, 4);
+    assert!(
+        alive
+            .iter()
+            .chain(&fixture.alive)
+            .all(|alive| alive.strong_count() == 0)
+    );
+    let alternate = Alternate::new(&fixture.db, 17);
+    assert_eq!(either_payload(&fixture.db, Either::Input(first)).value, 1);
+    assert_eq!(
+        either_payload(&fixture.db, Either::Alternate(alternate)).value,
+        17
+    );
+    assert_eq!(paired_payload(&fixture.db, first, second).value, 3);
+    for input in fixture.inputs {
+        memo(&fixture.db, input);
+    }
+    assert_eq!(EXECUTED.load(Ordering::SeqCst), 5);
+    assert_eq!(fixture.db.try_spill_persisted().unwrap().dropped_again, 5);
+}
+
+#[test]
+fn spill_inspection_does_not_revive_idle_keys_or_release_a_reused_generation() {
+    let mut fixture = Fixture::new();
+    let first = reusable(&fixture.db, fixture.inputs[0]);
+    let first_id = first.as_id();
+    reusable_payload(&fixture.db, first);
+    fixture.inputs[0].set_value(&mut fixture.db).to(2);
+    assert_eq!(fixture.db.try_spill_persisted().unwrap().written, 3);
+    // Re-interning also checks that memo mutation preserved the hash map/LRU
+    // pointers. Taking `&mut` to the whole slot here used to invalidate them.
+    let second = reusable(&fixture.db, fixture.inputs[0]);
+    let second_id = second.as_id();
+    assert_eq!(
+        second_id,
+        first_id.next_generation().unwrap(),
+        "spilling must not retain the idle key"
+    );
+    let alive = Arc::downgrade(&reusable_payload(&fixture.db, second).alive);
+    assert_eq!(
+        fixture
+            .db
+            .try_spill_persisted_for_inputs(&[first_id])
+            .unwrap()
+            .written,
+        0
+    );
+    assert_eq!(
+        alive.strong_count(),
+        1,
+        "the stale key must not select its replacement"
+    );
+    assert_eq!(
+        fixture
+            .db
+            .try_spill_persisted_for_inputs(&[second_id])
+            .unwrap()
+            .written,
+        1
+    );
+    assert_eq!(alive.strong_count(), 0);
+    let second = reusable(&fixture.db, fixture.inputs[0]);
+    assert_eq!(reusable_payload(&fixture.db, second).value, 2);
+    assert_eq!(EXECUTED.load(Ordering::SeqCst), 4);
+}
+
+#[test]
+fn spill_mutation_handles_tracked_keys_without_freezing_their_fields() {
+    let mut fixture = Fixture::new();
+    let input = fixture.inputs[0];
+    let key = produced(&fixture.db, input);
+    let id = key.as_id();
+    let alive = Arc::downgrade(&produced_payload(&fixture.db, key).alive);
+    assert_eq!(
+        fixture
+            .db
+            .try_spill_persisted_for_inputs(&[id])
+            .unwrap()
+            .written,
+        1
+    );
+    assert_eq!(alive.strong_count(), 0);
+    let key = produced(&fixture.db, input);
+    assert_eq!(produced_payload(&fixture.db, key).value, 1);
+    assert_eq!(EXECUTED.load(Ordering::SeqCst), 3);
+    input.set_value(&mut fixture.db).to(20);
+    // Spill the old memo before its creator has updated this tracked key.
+    assert_eq!(
+        fixture
+            .db
+            .try_spill_persisted_for_inputs(&[id])
+            .unwrap()
+            .dropped_again,
+        1
+    );
+    let key = produced(&fixture.db, input);
+    assert_eq!(key.as_id(), id);
+    assert_eq!(produced_payload(&fixture.db, key).value, 20);
+    assert_eq!(EXECUTED.load(Ordering::SeqCst), 4);
 }
 
 #[test]

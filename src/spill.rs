@@ -160,7 +160,7 @@ impl<'a> SpillBatch<'a> {
 }
 
 /// Only a successfully flushed batch can authorize payload release.
-/// The exclusive storage boundary keeps these exact memos unchanged between passes.
+/// Kept inside an exclusive spill transaction, so its exact memos cannot change between passes.
 #[doc(hidden)]
 pub struct FlushedSpills {
     prepared: crate::hash::FxHashMap<crate::DatabaseKeyIndex, PreparedSpill>,

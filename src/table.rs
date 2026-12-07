@@ -48,6 +48,11 @@ pub unsafe trait Slot: Any + Send + Sync {
     ///
     /// `slot` must be initialized and remain alive without reuse or destruction of its memo
     /// storage for the entire lifetime of any references obtained through the returned pointer.
+    ///
+    /// Implementations must project the slot's own memo storage while preserving the input
+    /// pointer's provenance, including permission to mutate it when `slot` comes from exclusive
+    /// table access. Do not form an intermediate mutable reference to the whole slot: ingredients
+    /// may retain pointers to its other fields even while the table is exclusively borrowed.
     unsafe fn memos_unchecked(slot: *const Self) -> *const MemoTable;
 
     /// Mutably access the [`MemoTable`] for this slot.
@@ -62,17 +67,12 @@ type SlotMemosFn<T> = unsafe fn(*const T, current_revision: Revision) -> *const 
 type SlotMemosUncheckedFnErased = unsafe fn(*const ()) -> *const MemoTable;
 /// [Slot::memos_unchecked]
 type SlotMemosUncheckedFn<T> = unsafe fn(*const T) -> *const MemoTable;
-/// [Slot::memos_mut]
-type SlotMemosMutFnErased = unsafe fn(*mut ()) -> *mut MemoTable;
-/// [Slot::memos_mut]
-type SlotMemosMutFn<T> = fn(&mut T) -> &mut MemoTable;
 
 struct SlotVTable {
     layout: Layout,
     /// [`Slot`] methods
     memos: SlotMemosFnErased,
     memos_unchecked: SlotMemosUncheckedFnErased,
-    memos_mut: SlotMemosMutFnErased,
     /// The type name of what is stored as entries in data.
     type_name: fn() -> &'static str,
     /// A drop impl to call when the own page drops
@@ -106,10 +106,6 @@ impl SlotVTable {
                     mem::transmute::<SlotMemosUncheckedFn<T>, SlotMemosUncheckedFnErased>(
                         T::memos_unchecked,
                     )
-                },
-                // SAFETY: The signatures are ABI-compatible.
-                memos_mut: unsafe {
-                    mem::transmute::<SlotMemosMutFn<T>, SlotMemosMutFnErased>(T::memos_mut)
                 },
             }
         }
@@ -398,8 +394,10 @@ impl Table {
             .get_mut(page_index)
             .unwrap_or_else(|| panic!("index `{page_index}` is uninitialized"));
         let ingredient = page.ingredient;
-        // SAFETY: We supply a proper slot pointer and the caller is required to pass the `current_revision`.
-        let memos = unsafe { &mut *(page.slot_vtable.memos_mut)(page.get(slot)) };
+        // SAFETY: The slot is initialized and exclusive table access excludes memo borrowers.
+        // Project only its memo storage, preserving pointers the ingredient retains to other
+        // fields (e.g. the interner's hash map and LRU). A whole-slot `&mut` would invalidate them.
+        let memos = unsafe { &mut *(page.slot_vtable.memos_unchecked)(page.get(slot)).cast_mut() };
         // SAFETY: The `Page` keeps the correct memo types.
         (ingredient, unsafe {
             page.memo_types.attach_memos_mut(memos)

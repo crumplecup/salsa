@@ -209,6 +209,118 @@ pub struct ExclusiveMemo<'guard> {
     memo: ErasedMemo<'guard>,
 }
 
+/// A single mutation authorized by a mutable borrow of the exclusive guard.
+/// No storage reference escapes: the callback receives only the checked memo and
+/// the independent ownership index, so it cannot obtain an alias through storage.
+#[doc(hidden)]
+pub struct MemoMutation<'guard> {
+    table: crate::table::memo::MemoTableWithTypesMut<'guard>,
+    ingredient: &'guard dyn crate::ingredient::Ingredient,
+    owner_index: &'guard crate::ownership::OwnerIndex,
+    storage: u32,
+    key: DatabaseKeyIndex,
+    index: MemoIngredientIndex,
+}
+
+impl MemoMutation<'_> {
+    pub(crate) fn key(&self) -> DatabaseKeyIndex {
+        self.key
+    }
+
+    pub(crate) fn with_memo<C: crate::function::Configuration, R>(
+        self,
+        ingredient: &crate::function::IngredientImpl<C>,
+        action: impl FnOnce(&mut crate::function::Memo<C>, &crate::ownership::OwnerIndex, u32) -> R,
+    ) -> Option<R> {
+        use crate::ingredient::Ingredient;
+        assert!(
+            std::ptr::addr_eq(self.ingredient, ingredient),
+            "ingredient belongs to a different memo mutation"
+        );
+        assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
+        self.table.map_memo(self.index, |memo| {
+            action(memo, self.owner_index, self.storage)
+        })
+    }
+}
+
+/// Holds the exclusive guard through preparation, flushing, and payload release.
+/// Prepared batches and flush tokens never escape this transaction, so neither
+/// another storage nor a later memo allocation can consume them.
+pub(crate) struct SpillTransaction<'guard, 'storage, 'store> {
+    memos: &'guard mut ExclusiveMemos<'storage>,
+    batch: Option<crate::spill::SpillBatch<'store>>,
+    failure: Option<crate::SpillWriteError>,
+}
+
+pub(crate) struct SpillCommit {
+    pub(crate) released: usize,
+    pub(crate) report: crate::SpillReport,
+}
+
+impl SpillTransaction<'_, '_, '_> {
+    pub(crate) fn prepare_all(&mut self, inputs: Option<&crate::hash::FxHashSet<Id>>) {
+        let Some(batch) = self.batch.as_mut() else {
+            return;
+        };
+        let inspection = self.memos.inspection();
+        for ingredient in inspection.storage().ingredients() {
+            if let Err(error) = ingredient.spill_persisted(&inspection, batch, inputs) {
+                self.failure.get_or_insert(error);
+                break;
+            }
+        }
+    }
+
+    pub(crate) fn retire(
+        &mut self,
+        key: DatabaseKeyIndex,
+        report: &mut crate::OwnerRetirementReport,
+    ) {
+        let Some(access) = self.memos.mutation(key) else {
+            return;
+        };
+        if let Err(error) =
+            access
+                .ingredient
+                .retire_owned_value(access, self.batch.as_mut(), report)
+        {
+            self.failure.get_or_insert(error);
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.batch.as_ref().map_or(0, crate::spill::SpillBatch::len)
+    }
+
+    pub(crate) fn finish(self) -> Result<SpillCommit, crate::SpillWriteError> {
+        if let Some(error) = self.failure {
+            return Err(error);
+        }
+        let counters = crate::spill::SpillCounters::default();
+        let mut released = 0;
+        if let Some(batch) = self.batch {
+            let mut flushed = batch.flush()?;
+            let keys: Vec<_> = flushed.keys().collect();
+            for key in keys {
+                let Some(access) = self.memos.mutation(key) else {
+                    continue;
+                };
+                if access
+                    .ingredient
+                    .commit_spill(access, &mut flushed, &counters)
+                {
+                    released += 1;
+                }
+            }
+        }
+        Ok(SpillCommit {
+            released,
+            report: counters.report(),
+        })
+    }
+}
+
 impl ExclusiveMemo<'_> {
     /// Whether this memo has been verified at `revision` and has not been explicitly invalidated.
     pub fn is_verified_at(&self, revision: Revision) -> bool {
@@ -236,6 +348,43 @@ impl<'storage> ExclusiveMemos<'storage> {
 
     pub(crate) fn inspection(&self) -> MemoInspection<'_> {
         MemoInspection { zalsa: self.zalsa }
+    }
+
+    fn mutation(&mut self, key: DatabaseKeyIndex) -> Option<MemoMutation<'_>> {
+        let index = self.slot_index(key)?;
+        let storage = self.zalsa.spill_storage();
+        // Split the storage into independent borrows. The table's safe mutation
+        // API supplies the only mutable memo reference; no raw pointer is needed.
+        let Zalsa {
+            runtime,
+            ingredients_vec,
+            owner_index,
+            ..
+        } = &mut *self.zalsa;
+        let ingredient = &*ingredients_vec[key.ingredient_index().as_u32() as usize];
+        let (_, table) = runtime
+            .table_mut()
+            .ingredient_and_memos_mut(key.key_index());
+        Some(MemoMutation {
+            table,
+            ingredient,
+            owner_index,
+            storage,
+            key,
+            index,
+        })
+    }
+
+    pub(crate) fn spills<'guard, 'store>(
+        &'guard mut self,
+        store: Option<&'store dyn crate::SpillStore>,
+        ignore_encode_errors: bool,
+    ) -> SpillTransaction<'guard, 'storage, 'store> {
+        SpillTransaction {
+            memos: self,
+            batch: store.map(|store| crate::spill::SpillBatch::new(store, ignore_encode_errors)),
+            failure: None,
+        }
     }
 
     #[cfg(feature = "persistence")]

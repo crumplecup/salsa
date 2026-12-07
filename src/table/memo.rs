@@ -339,20 +339,19 @@ pub(crate) struct MemoTableWithTypesMut<'a> {
 impl MemoTableWithTypesMut<'_> {
     /// Calls `f` on the memo at `memo_ingredient_index`.
     ///
-    /// If the memo is not present, `f` is not called.
-    pub(crate) fn map_memo<M: Memo>(
+    /// Returns the callback's result, or `None` without calling it if the memo is absent.
+    pub(crate) fn map_memo<M: Memo, R>(
         self,
         memo_ingredient_index: MemoIngredientIndex,
-        f: impl FnOnce(&mut M),
-    ) {
+        f: impl FnOnce(&mut M) -> R,
+    ) -> Option<R> {
         let table = MemoTableWithTypes {
             types: self.types,
             memos: self.memos,
         };
-        if let Some(mut memo) = table.get::<M>(memo_ingredient_index) {
-            // SAFETY: We hold exclusive access to the table and its memos.
-            f(unsafe { memo.as_mut() });
-        }
+        let mut memo = table.get::<M>(memo_ingredient_index)?;
+        // SAFETY: We hold exclusive access to the table and its memos.
+        Some(f(unsafe { memo.as_mut() }))
     }
 
     /// To drop an entry, we need its type, so we don't implement `Drop`, and instead have this method.

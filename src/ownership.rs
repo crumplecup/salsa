@@ -476,59 +476,31 @@ fn retire_owned_values_impl(
     };
     report.selected = keys.len();
     let store = crate::spill::spill_store();
-    let mut batch = store
-        .as_deref()
-        .map(|store| crate::spill::SpillBatch::new(store, ignore_encode_errors));
-    let mut failure = None;
+    let mut memos = zalsa.exclusive_memos();
+    let mut spills = memos.spills(store.as_deref(), ignore_encode_errors);
     for key in keys {
-        // SAFETY: zalsa_mut cancelled readers and grants exclusive storage access.
-        let result = unsafe {
-            zalsa
-                .lookup_ingredient(key.ingredient_index())
-                .retire_owned_value(zalsa, key.key_index(), batch.as_mut(), &mut report)
-        };
-        if let Err(error) = result {
-            failure.get_or_insert(error);
-        }
+        spills.retire(key, &mut report);
     }
+    let staged = spills.len();
+    let result = spills.finish();
     report.unclassified = zalsa
         .owner_index
         .0
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .unclassified;
-    if let Some(batch) = batch {
-        let staged = batch.len();
-        // A failed preparation aborts the entire persisted batch. Successful writes
-        // may be pending in the store, but no memo has surrendered its RAM payload.
-        let flushed = match failure {
-            Some(error) => Err(error),
-            None => batch.flush(),
-        };
-        match flushed {
-            Err(error) => {
-                report.spill_failed += staged;
-                return Err(OwnerRetirementError {
-                    report: Box::new(report),
-                    source: error.at(location),
-                });
-            }
-            Ok(mut flushed) => {
-                let keys: Vec<_> = flushed.keys().collect();
-                let counters = crate::spill::SpillCounters::default();
-                for key in keys {
-                    // SAFETY: The exclusive boundary has kept this exact memo unchanged.
-                    if unsafe {
-                        zalsa
-                            .lookup_ingredient(key.ingredient_index())
-                            .commit_spill(zalsa, key.key_index(), &mut flushed, &counters)
-                    } {
-                        report.retained -= 1;
-                        report.released += 1;
-                    }
-                }
-                report.spill = counters.report();
-            }
+    match result {
+        Err(error) => {
+            report.spill_failed += staged;
+            return Err(OwnerRetirementError {
+                report: Box::new(report),
+                source: error.at(location),
+            });
+        }
+        Ok(committed) => {
+            report.retained -= committed.released;
+            report.released += committed.released;
+            report.spill = committed.report;
         }
     }
     Ok(report)
