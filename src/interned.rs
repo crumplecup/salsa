@@ -603,11 +603,11 @@ where
             .unwrap_or_else(|_| panic!("interned value in LRU so must be in key_map"))
             .remove();
 
+        self.touched.touch();
         // Replace the fields without dropping the previous value until the slot is consistent.
         //
         // SAFETY: `find_reusable_slot` guarantees that the value is reusable and stale, so no
         // references to its fields remain. We still hold the shard lock.
-        self.touched.touch();
         let old_fields = unsafe { std::mem::replace(&mut *value.fields.get(), new_fields) };
 
         // SAFETY: We hold the shard lock, which protects the ID.
