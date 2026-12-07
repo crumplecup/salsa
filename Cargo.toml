@@ -135,6 +135,26 @@ name = "eviction_walltime"
 harness = false
 required-features = ["rayon"]
 
+[[bench]]
+name = "persistence"
+harness = false
+required-features = ["persistence"]
+
+[[bench]]
+name = "memo_layers"
+harness = false
+required-features = ["persistence"]
+
+[[bench]]
+name = "spill"
+harness = false
+required-features = ["persistence"]
+
+[[bench]]
+name = "accumulator_persistence"
+harness = false
+required-features = ["accumulator", "persistence"]
+
 [[example]]
 name = "lazy-input"
 required-features = ["accumulator"]

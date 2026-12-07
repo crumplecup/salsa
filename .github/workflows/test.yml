@@ -178,6 +178,11 @@ jobs:
             --bench dataflow \
             --bench eviction
           cargo codspeed build -m walltime --bench eviction_walltime
+          cargo codspeed build -m simulation -m memory --features persistence \
+            --bench persistence \
+            --bench memo_layers \
+            --bench spill \
+            --bench accumulator_persistence
 
       - name: "Run benchmarks"
         uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
