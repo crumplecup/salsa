@@ -372,7 +372,8 @@ impl Table {
     ) -> MemoTableWithTypes<'_> {
         let (page, slot) = split_id(id);
         let page = self.pages[page.0].assert_type::<T>();
-        let slot = page.0.get(slot).cast::<T>();
+        // Index the initialized slots, as `get` does: a raw pointer, without a reference to the slot.
+        let slot = page.page_data()[slot.0].get().cast::<T>();
 
         // SAFETY: The page type and initialized slot were checked, and the caller
         // supplies this database's current revision. Pass a raw slot pointer so
