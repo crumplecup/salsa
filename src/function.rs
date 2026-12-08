@@ -624,10 +624,19 @@ where
 
     /// The held structs of `id` that are still there, to start a run's identities from.
     #[cfg(feature = "persistence")]
+    #[inline]
     fn held_of(&self, zalsa: &Zalsa, id: Id) -> Vec<(crate::tracked_struct::Identity, Id)> {
         if !self.has_held.load(std::sync::atomic::Ordering::Acquire) {
             return Vec::new();
         }
+        self.held_of_key(zalsa, id)
+    }
+
+    /// [`Self::held_of`] once a struct is held.
+    #[cfg(feature = "persistence")]
+    #[cold]
+    #[inline(never)]
+    fn held_of_key(&self, zalsa: &Zalsa, id: Id) -> Vec<(crate::tracked_struct::Identity, Id)> {
         let held = self
             .held
             .lock()
@@ -650,15 +659,32 @@ where
 
     /// Of the structs a run of `id` did not make again, those to delete: none while a flip is recorded, which holds them, and not the held ones after.
     #[cfg(feature = "persistence")]
+    #[inline]
     fn delete_of_stale(
         &self,
         zalsa: &Zalsa,
         id: Id,
         stale: &mut Vec<(crate::tracked_struct::Identity, Id)>,
     ) {
-        if stale.is_empty() {
+        if stale.is_empty()
+            || !(self.recording.load(std::sync::atomic::Ordering::Acquire)
+                || self.has_held.load(std::sync::atomic::Ordering::Acquire))
+        {
             return;
         }
+        self.hold_stale(zalsa, id, stale);
+    }
+
+    /// [`Self::delete_of_stale`] while a layer is recorded or a struct is held.
+    #[cfg(feature = "persistence")]
+    #[cold]
+    #[inline(never)]
+    fn hold_stale(
+        &self,
+        zalsa: &Zalsa,
+        id: Id,
+        stale: &mut Vec<(crate::tracked_struct::Identity, Id)>,
+    ) {
         let dormant = |identity: &crate::tracked_struct::Identity, made: Id| {
             zalsa
                 .lookup_ingredient(identity.ingredient_index())
@@ -824,7 +850,30 @@ where
     /// Where a memo that a newer one replaced goes: to the layer being recorded, to the kept results
     /// when the layer that is in force read it, and otherwise to be freed.
     #[cfg(feature = "persistence")]
+    #[inline]
     fn retain_replaced(&self, id: Id, replaced: Option<delete::RetireOnDrop<'_, memo::Memo<C>>>) {
+        if !self.recording.load(std::sync::atomic::Ordering::Acquire)
+            && !self
+                .has_pending_variants
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            if let Some(old_value) = replaced {
+                self.deleted_entries.push_owned(old_value.into_inner());
+            }
+            return;
+        }
+        self.retain_replaced_in_layers(id, replaced);
+    }
+
+    /// [`Self::retain_replaced`] while a layer is recorded or a kept result waits for its memo.
+    #[cfg(feature = "persistence")]
+    #[cold]
+    #[inline(never)]
+    fn retain_replaced_in_layers(
+        &self,
+        id: Id,
+        replaced: Option<delete::RetireOnDrop<'_, memo::Memo<C>>>,
+    ) {
         if replaced.is_none() && self.recording.load(std::sync::atomic::Ordering::Acquire) {
             self.recorded_created
                 .lock()

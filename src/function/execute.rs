@@ -100,7 +100,25 @@ where
     /// The kept result of `id` whose dependencies each hold what they held, put in the slot as current: its value is dated as the one before it when it is equal to it, as a
     /// result that was computed is.
     #[cfg(feature = "persistence")]
+    #[inline]
     pub(super) fn matching_variant<'db, const NEEDS_VALUE: bool>(
+        &'db self,
+        db: &'db C::DbView,
+        claim: &ClaimGuard<'db>,
+        opt_old_memo: Option<&'db Memo<C>>,
+    ) -> Option<&'db Memo<C>> {
+        if !self.has_variants.load(std::sync::atomic::Ordering::Acquire) {
+            return None;
+        }
+        self.find_matching_variant::<NEEDS_VALUE>(db, claim, opt_old_memo)
+    }
+
+    /// [`Self::matching_variant`] once a result is kept: out of line, so that executing a query
+    /// that keeps none carries only the check.
+    #[cfg(feature = "persistence")]
+    #[cold]
+    #[inline(never)]
+    fn find_matching_variant<'db, const NEEDS_VALUE: bool>(
         &'db self,
         db: &'db C::DbView,
         claim: &ClaimGuard<'db>,
@@ -108,9 +126,6 @@ where
     ) -> Option<&'db Memo<C>> {
         let zalsa = claim.zalsa();
         let id = claim.database_key_index().key_index();
-        if !self.has_variants.load(std::sync::atomic::Ordering::Acquire) {
-            return None;
-        }
         // Taken out while it is looked at: fetching what it read runs queries, which look at their own.
         let Some(mut kept) = VariantSearch::new(&self.variants, id) else {
             crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "nothing is kept for this key, which is computed");
@@ -513,8 +528,12 @@ where
                 let active_query = claim_guard.zalsa_local().push_query(database_key_index);
                 // Before the old memo's ids, which stand where both have one.
                 #[cfg(feature = "persistence")]
-                active_query
-                    .seed_tracked_struct_ids(&self.held_of(zalsa, database_key_index.key_index()));
+                {
+                    let held = self.held_of(zalsa, database_key_index.key_index());
+                    if !held.is_empty() {
+                        active_query.seed_tracked_struct_ids(&held);
+                    }
+                }
                 let (new_value, active_query) = Self::execute_query(
                     db,
                     zalsa,
