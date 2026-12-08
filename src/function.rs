@@ -1320,7 +1320,7 @@ where
 
     #[cfg(feature = "persistence")]
     fn invalidate_memo(&self, access: crate::zalsa::MemoMutation<'_>) {
-        access.with_memo(self, |memo, _| {
+        access.with_memo(self, |memo| {
             memo.header.invalidate();
             self.touched.touch();
         });
@@ -1444,7 +1444,7 @@ where
             return false;
         }
         access
-            .with_memo(self, |memo, _| {
+            .with_memo(self, |memo| {
                 let held = memo.in_memory();
                 if held {
                     memo.drop_in_memory_value();
@@ -2082,7 +2082,7 @@ where
         {
             let key = access.key();
             access
-                .with_memo(self, |memo, storage| {
+                .with_spilled_memo(self, |memo, storage| {
                     memo.commit_spill(key, storage, flushed, counters);
                     !memo.has_ram_payload()
                 })

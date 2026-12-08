@@ -254,6 +254,7 @@ pub struct MemoMutation<'guard> {
     ingredient: &'guard dyn crate::ingredient::Ingredient,
     #[cfg(feature = "persistence")]
     owner_index: &'guard std::sync::Arc<crate::ownership::OwnerIndex>,
+    #[cfg(feature = "persistence")]
     storage: u32,
     key: DatabaseKeyIndex,
     index: MemoIngredientIndex,
@@ -326,7 +327,7 @@ impl MemoMutation<'_> {
     pub(crate) fn with_memo<C: crate::function::Configuration, R>(
         self,
         ingredient: &crate::function::IngredientImpl<C>,
-        action: impl FnOnce(&mut crate::function::Memo<C>, u32) -> R,
+        action: impl FnOnce(&mut crate::function::Memo<C>) -> R,
     ) -> Option<R> {
         use crate::ingredient::Ingredient;
         assert!(
@@ -334,8 +335,18 @@ impl MemoMutation<'_> {
             "ingredient belongs to a different memo mutation"
         );
         assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
-        self.table
-            .map_memo(self.index, |memo| action(memo, self.storage))
+        self.table.map_memo(self.index, action)
+    }
+
+    /// [`Self::with_memo`], with the spill storage the memo's value is spilled to.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn with_spilled_memo<C: crate::function::Configuration, R>(
+        self,
+        ingredient: &crate::function::IngredientImpl<C>,
+        action: impl FnOnce(&mut crate::function::Memo<C>, u32) -> R,
+    ) -> Option<R> {
+        let storage = self.storage;
+        self.with_memo(ingredient, |memo| action(memo, storage))
     }
 
     /// [`Self::with_memo`], with the ownership index the memo's links are in.
@@ -523,6 +534,7 @@ impl<'storage> ExclusiveMemos<'storage> {
 
     fn mutation(&mut self, key: DatabaseKeyIndex) -> Option<MemoMutation<'_>> {
         let index = self.slot_index(key)?;
+        #[cfg(feature = "persistence")]
         let storage = self.zalsa.spill_storage();
         // Split the storage into independent borrows. The table's safe mutation
         // API supplies the only mutable memo reference; no raw pointer is needed.
@@ -542,6 +554,7 @@ impl<'storage> ExclusiveMemos<'storage> {
             ingredient,
             #[cfg(feature = "persistence")]
             owner_index,
+            #[cfg(feature = "persistence")]
             storage,
             key,
             index,

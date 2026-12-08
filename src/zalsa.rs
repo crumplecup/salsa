@@ -79,6 +79,7 @@ pub fn views<Db: ?Sized + Database>(db: &Db) -> &Views {
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StorageNonce;
 
+#[cfg(feature = "persistence")]
 static SPILL_STORAGES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 // Generator for storage nonces.
@@ -171,6 +172,7 @@ pub struct Zalsa {
     has_accumulators: bool,
 
     /// Tells this database's spilled values from those of the others in the process.
+    #[cfg(feature = "persistence")]
     spill_storage: u32,
 
     nonce: crate::nonce::Nonce<StorageNonce>,
@@ -232,6 +234,7 @@ pub struct Zalsa {
     /// The queries whose value has a saved fingerprint, with the query that is the fingerprint: a
     /// memo that read the first is saved as depending on the second instead of on everything the
     /// first read (see `flatten::cutoff_edge`).
+    #[cfg(feature = "persistence")]
     cutoffs: std::sync::RwLock<Vec<(IngredientIndex, IngredientIndex)>>,
 
     /// What a save has worked out of the dependencies of the memos so far, kept from one ingredient
@@ -301,6 +304,7 @@ impl Zalsa {
             #[cfg(feature = "persistence")]
             set_answers: Default::default(),
             ingredients_requiring_reset: Vec::new(),
+            #[cfg(feature = "persistence")]
             spill_storage: SPILL_STORAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             runtime: Runtime::default(),
             memo_ingredient_indices: Default::default(),
@@ -313,6 +317,7 @@ impl Zalsa {
             owner_index: Default::default(),
             #[cfg(feature = "persistence")]
             ownership_resolvers: Default::default(),
+            #[cfg(feature = "persistence")]
             cutoffs: std::sync::RwLock::new(Vec::new()),
             #[cfg(feature = "persistence")]
             save_flattener: std::sync::Mutex::new(None),
@@ -408,6 +413,7 @@ impl Zalsa {
         self.nonce = NONCE.nonce();
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn spill_storage(&self) -> u32 {
         self.spill_storage
     }
@@ -506,7 +512,14 @@ impl Zalsa {
     }
 
     /// The query whose value is the saved fingerprint of the value of `query`, if there is one.
+    /// Cutoffs are registered only with `persistence`.
     pub(crate) fn cutoff_of(&self, query: IngredientIndex) -> Option<IngredientIndex> {
+        #[cfg(not(feature = "persistence"))]
+        {
+            let _ = query;
+            None
+        }
+        #[cfg(feature = "persistence")]
         self.cutoffs
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
