@@ -1171,8 +1171,9 @@ impl<'a> QueryOriginRef<'a> {
     #[inline]
     pub(crate) fn inputs(self) -> impl DoubleEndedIterator<Item = DatabaseKeyIndex> + use<'a> {
         self.edges().iter().filter_map(|edge| match edge.kind() {
-            // The watermark and a set stand for inputs, not for a query.
-            QueryEdgeKind::Input if edge.is_summary() => None,
+            // The watermark and a set stand for inputs, not for a query. Only restoring a saved
+            // state writes them.
+            QueryEdgeKind::Input if cfg!(feature = "persistence") && edge.is_summary() => None,
             QueryEdgeKind::Input => Some(edge.key()),
             QueryEdgeKind::Output => None,
         })
