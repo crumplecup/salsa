@@ -49,19 +49,24 @@ pub struct ZalsaLocal {
     cancelled: CancellationToken,
 
     /// How many scopes are reading without recording what they read (see `keyed::unrecorded`).
+    #[cfg(feature = "persistence")]
     unrecorded: std::cell::Cell<u32>,
 
     /// How deep the query stack was when the outermost of them began: what is read in a deeper frame, a query
     /// that ran inside the scope, is recorded as it always is.
+    #[cfg(feature = "persistence")]
     unrecorded_frame: std::cell::Cell<usize>,
 
     /// The lowest durability of what the scopes that do not record have read.
+    #[cfg(feature = "persistence")]
     unrecorded_durability: std::cell::Cell<Durability>,
 }
 
+#[cfg(feature = "persistence")]
 /// While alive, what the thread reads is not recorded as a dependency of the running query.
 pub(crate) struct UnrecordedScope<'a>(&'a std::cell::Cell<u32>);
 
+#[cfg(feature = "persistence")]
 impl Drop for UnrecordedScope<'_> {
     fn drop(&mut self) {
         self.0.set(self.0.get() - 1);
@@ -111,12 +116,16 @@ impl ZalsaLocal {
             query_stack: RefCell::new(QueryStack::default()),
             most_recent_pages: UnsafeCell::new(FxHashMap::default()),
             cancelled: CancellationToken::default(),
+            #[cfg(feature = "persistence")]
             unrecorded: std::cell::Cell::new(0),
+            #[cfg(feature = "persistence")]
             unrecorded_frame: std::cell::Cell::new(0),
+            #[cfg(feature = "persistence")]
             unrecorded_durability: std::cell::Cell::new(Durability::NEVER_CHANGE),
         }
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn unrecorded_scope(&self) -> UnrecordedScope<'_> {
         if self.unrecorded.get() == 0 {
             self.unrecorded_durability.set(Durability::NEVER_CHANGE);
@@ -138,10 +147,19 @@ impl ZalsaLocal {
 
     /// Whether what the running query reads is not to be recorded: a scope is open and it is the frame that
     /// opened it that reads.
+    #[cfg(feature = "persistence")]
     fn not_recording(&self) -> bool {
         self.unrecorded.get() > 0 && self.stack_len() == self.unrecorded_frame.get()
     }
 
+    /// Only a keyed reader opens a scope that does not record.
+    #[cfg(not(feature = "persistence"))]
+    #[inline(always)]
+    fn not_recording(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "persistence")]
     /// The lowest durability of what was read in the scopes that did not record it, since the outermost began.
     pub(crate) fn unrecorded_durability(&self) -> Durability {
         self.unrecorded_durability.get()
@@ -408,6 +426,7 @@ impl ZalsaLocal {
         durability: Durability,
         changed_at: Revision,
     ) {
+        #[cfg(feature = "persistence")]
         if self.not_recording() {
             self.unrecorded_durability
                 .set(self.unrecorded_durability.get().min(durability));

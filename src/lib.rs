@@ -299,6 +299,7 @@ mod ingredient_cache;
 mod input;
 mod interned;
 mod key;
+#[cfg(feature = "persistence")]
 pub mod keyed;
 mod memo_ingredient_indices;
 #[cfg(feature = "persistence")]
@@ -379,6 +380,7 @@ pub use self::existence::Existence;
 pub use self::id::Id;
 pub use self::input::setter::Setter;
 pub use self::key::DatabaseKeyIndex;
+#[cfg(feature = "persistence")]
 pub use self::keyed::describer_executions;
 #[cfg(feature = "persistence")]
 pub use self::ownership::{

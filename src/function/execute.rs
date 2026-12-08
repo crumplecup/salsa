@@ -483,6 +483,7 @@ where
     ) -> Option<&'db Memo<C>> {
         let database_key_index = claim_guard.database_key_index();
         let zalsa = claim_guard.zalsa();
+        #[cfg(feature = "persistence")]
         crate::keyed::said_if_describing(C::DEBUG_NAME);
 
         // A kept result whose dependencies all hold what they held is the answer, and is not computed again.

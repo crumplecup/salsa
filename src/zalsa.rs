@@ -269,6 +269,7 @@ impl Zalsa {
         let mut jars = jars;
 
         // The keyed ingredient belongs to every database.
+        #[cfg(feature = "persistence")]
         jars.push(ErasedJar::erase::<crate::keyed::KeyedHasJar>());
 
         // Ensure structs are initialized before tracked functions.
