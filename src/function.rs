@@ -500,6 +500,10 @@ pub struct IngredientImpl<C: Configuration> {
     /// What the memos of the layer being recorded read, said while it was in force: each moves to `variants` when the layer takes it out of its slot.
     pending_variants: std::sync::Mutex<crate::hash::FxHashMap<Id, crate::variants::Read>>,
 
+    /// Whether `pending_variants` may hold anything, so that replacing a memo takes its lock only
+    /// when it might: set and cleared with the lock held.
+    has_pending_variants: std::sync::atomic::AtomicBool,
+
     /// The kept results of each key, with what each read.
     variants: std::sync::Mutex<KeptVariants<C>>,
 
@@ -702,6 +706,7 @@ where
             recording: std::sync::atomic::AtomicBool::new(false),
             recorded_created: std::sync::Mutex::new(Vec::new()),
             pending_variants: Default::default(),
+            has_pending_variants: Default::default(),
             variants: Default::default(),
             given_back: Default::default(),
             held: Default::default(),
@@ -774,11 +779,23 @@ where
                     .is_some();
             // Each branch consumes the owner once; no copied pointer and flag
             // can accidentally give the allocation to two retention paths.
-            let pending = self
-                .pending_variants
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&id);
+            let pending = if self
+                .has_pending_variants
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                let mut pending = self
+                    .pending_variants
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let read = pending.remove(&id);
+                if pending.is_empty() {
+                    self.has_pending_variants
+                        .store(false, std::sync::atomic::Ordering::Release);
+                }
+                read
+            } else {
+                None
+            };
             if let Some(read) = pending {
                 self.keep_variant(id, read, old_value.into_inner());
             } else if recording {
@@ -1520,14 +1537,13 @@ where
     C: Configuration,
 {
     fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read)> {
-        std::mem::take(
-            &mut *self
-                .pending_variants
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
-        .into_iter()
-        .collect()
+        let mut pending = self
+            .pending_variants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.has_pending_variants
+            .store(false, std::sync::atomic::Ordering::Release);
+        std::mem::take(&mut *pending).into_iter().collect()
     }
 
     fn keep_taken(&self, id: Id, read: crate::variants::Read, memo: Box<dyn std::any::Any + Send>) {
@@ -1898,10 +1914,13 @@ where
                 Some(read)
             });
             if let Some(read) = read {
-                self.pending_variants
+                let mut pending = self
+                    .pending_variants
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(id, read);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                pending.insert(id, read);
+                self.has_pending_variants
+                    .store(true, std::sync::atomic::Ordering::Release);
                 kept += 1;
             } else {
                 not += 1;

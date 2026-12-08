@@ -270,51 +270,7 @@ impl<C: Configuration> IngredientImpl<C> {
         // Said, for the one field a crate's cfg is, so that what depends on all of it and not on the atoms it asked about is
         // told by reading: the queries that were running are what asked.
         if ::tracing::enabled!(target: "salsa::input_read", ::tracing::Level::DEBUG) {
-            let field = zalsa.lookup_ingredient(field_ingredient_index).debug_name();
-            if field == "cfg_options" {
-                let queries = crate::Backtrace::capture()
-                    .map(|stack| {
-                        stack
-                            .to_string()
-                            .lines()
-                            .filter(|line| !line.trim_start().starts_with("at "))
-                            .take(4)
-                            .collect::<Vec<_>>()
-                            .join(" < ")
-                    })
-                    .unwrap_or_default();
-                // The Rust functions that read it, said once for each distinct stack of queries: the queries do not say which
-                // call made the read.
-                static SAID: std::sync::LazyLock<
-                    std::sync::Mutex<std::collections::HashSet<String>>,
-                > = std::sync::LazyLock::new(Default::default);
-                let first = SAID
-                    .lock()
-                    .map(|mut said| said.insert(queries.clone()))
-                    .unwrap_or(false);
-                let rust = if first {
-                    std::backtrace::Backtrace::force_capture()
-                        .to_string()
-                        .lines()
-                        .filter(|line| {
-                            !line.trim_start().starts_with("at ")
-                                && (line.contains("cordial") || line.contains("ra_ap"))
-                        })
-                        .take(14)
-                        .map(|line| line.trim().to_owned())
-                        .collect::<Vec<_>>()
-                        .join(" < ")
-                } else {
-                    String::new()
-                };
-                ::tracing::debug!(
-                    target: "salsa::input_read",
-                    field,
-                    %queries,
-                    rust = %rust,
-                    "a whole input field is read, not an atom of it"
-                );
-            }
+            say_whole_field_read(zalsa, field_ingredient_index);
         }
         zalsa_local.report_tracked_read_simple(
             DatabaseKeyIndex::new(field_ingredient_index, id),
@@ -800,5 +756,56 @@ mod persistence {
                 .map(DeserializeFields)
                 .map_err(de::Error::custom)
         }
+    }
+}
+
+/// Say which queries read the whole of the input field `field_ingredient_index`, when it is the one a
+/// crate's cfg is. Kept out of [`IngredientImpl::field`], which every input read runs.
+#[cold]
+#[inline(never)]
+fn say_whole_field_read(zalsa: &Zalsa, field_ingredient_index: IngredientIndex) {
+    let field = zalsa.lookup_ingredient(field_ingredient_index).debug_name();
+    if field == "cfg_options" {
+        let queries = crate::Backtrace::capture()
+            .map(|stack| {
+                stack
+                    .to_string()
+                    .lines()
+                    .filter(|line| !line.trim_start().starts_with("at "))
+                    .take(4)
+                    .collect::<Vec<_>>()
+                    .join(" < ")
+            })
+            .unwrap_or_default();
+        // The Rust functions that read it, said once for each distinct stack of queries: the queries do not say which
+        // call made the read.
+        static SAID: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+            std::sync::LazyLock::new(Default::default);
+        let first = SAID
+            .lock()
+            .map(|mut said| said.insert(queries.clone()))
+            .unwrap_or(false);
+        let rust = if first {
+            std::backtrace::Backtrace::force_capture()
+                .to_string()
+                .lines()
+                .filter(|line| {
+                    !line.trim_start().starts_with("at ")
+                        && (line.contains("cordial") || line.contains("ra_ap"))
+                })
+                .take(14)
+                .map(|line| line.trim().to_owned())
+                .collect::<Vec<_>>()
+                .join(" < ")
+        } else {
+            String::new()
+        };
+        ::tracing::debug!(
+            target: "salsa::input_read",
+            field,
+            %queries,
+            rust = %rust,
+            "a whole input field is read, not an atom of it"
+        );
     }
 }

@@ -198,6 +198,26 @@ impl Table {
         (slot.0 < page.allocated.load(Ordering::Acquire)).then_some(page.ingredient)
     }
 
+    /// A pointer to the slot `id` if it is an initialized slot of `ingredient`, without trusting a
+    /// serialized ID: one lookup for what [`Self::initialized_ingredient_index`] and
+    /// [`Self::get_raw`] check together. Generation validation remains the ingredient's responsibility.
+    pub(crate) fn get_raw_of<T: Slot>(
+        &self,
+        id: Id,
+        ingredient: IngredientIndex,
+    ) -> Option<*mut T> {
+        if id.index() as usize / PAGE_LEN >= MAX_PAGES {
+            return None;
+        }
+        let (page, slot) = split_id(id);
+        let page = self.pages.get(page.0)?;
+        if page.ingredient != ingredient {
+            return None;
+        }
+        let page = page.assert_type::<T>();
+        Some(page.page_data().get(slot.0)?.get().cast::<T>())
+    }
+
     /// Get a reference to the data for `id`, which must have been allocated from this table with type `T`.
     ///
     /// # Panics

@@ -773,7 +773,7 @@ where
 
         let (identity_fields_changed, durability_changed, revisions_changed) = {
             let data = slot.data();
-            let revisions_before: Vec<_> = (0..C::TRACKED_FIELD_INDICES.len())
+            let revisions_before: smallvec::SmallVec<[_; 8]> = (0..C::TRACKED_FIELD_INDICES.len())
                 .map(|i| data.revisions[i].load())
                 .collect();
             let identity_fields_changed =
@@ -937,6 +937,10 @@ where
 
     /// Says, as an event, that the fields of a struct that is gone are about to be read, which is a panic: with the
     /// struct's kind and id and whether it was deleted or its slot was reused, which the panic does not say.
+    /// Called when a read finds the struct gone (and panics after it) or dormant: the lookups this
+    /// does to say which are kept off the path of every read.
+    #[cold]
+    #[inline(never)]
     fn say_if_gone(zalsa: &Zalsa, id: Id) {
         let ingredient = zalsa.lookup_ingredient(zalsa.table().ingredient_index(id));
         let state = ingredient.existence(zalsa, id);
@@ -975,10 +979,8 @@ where
     ) -> &'db C::Fields<'db> {
         zalsa.assert_ingredient(self);
         let id = AsId::as_id(&s);
-        Self::say_if_gone(zalsa, id);
         let field_ingredient_index = self.ingredient_index.successor(relative_tracked_index);
-        let slot = ReadSlot::<C>::new(zalsa, id)
-            .expect("tracked struct is deleted, replaced, or write-locked");
+        let slot = Self::read_slot(zalsa, id);
         let field_changed_at = slot.revisions[relative_tracked_index].load();
         zalsa_local.report_tracked_read_simple(
             DatabaseKeyIndex::new(field_ingredient_index, id),
@@ -995,7 +997,6 @@ where
     /// The caller is responsible for selecting the appropriate element.
     pub fn untracked_field<'db>(zalsa: &'db Zalsa, s: C::Struct<'db>) -> &'db C::Fields<'db> {
         let id = AsId::as_id(&s);
-        Self::say_if_gone(zalsa, id);
 
         // A read of a tracked struct's fields locks it for the revision, and a struct that was read cannot be deleted
         // in it. Said, so that the read that made a deletion impossible can be found.
@@ -1009,9 +1010,24 @@ where
         // Note that we do not need to add a dependency on the tracked struct
         // as IDs that are reused increment their generation, invalidating any
         // dependent queries directly.
-        ReadSlot::<C>::new(zalsa, id)
-            .expect("tracked struct is deleted, replaced, or write-locked")
-            .fields
+        Self::read_slot(zalsa, id).fields
+    }
+
+    /// Read-lock the fields of `id`, saying so if the struct is gone or dormant.
+    #[inline]
+    fn read_slot(zalsa: &Zalsa, id: Id) -> ReadSlot<'_, C> {
+        match ReadSlot::<C>::new(zalsa, id) {
+            Some(slot) => {
+                if slot.is_dormant() {
+                    Self::say_if_gone(zalsa, id);
+                }
+                slot
+            }
+            None => {
+                Self::say_if_gone(zalsa, id);
+                panic!("tracked struct is deleted, replaced, or write-locked")
+            }
+        }
     }
 
     /// Enumerate live entry handles without locking their fields. Accessing an

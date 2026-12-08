@@ -20,15 +20,17 @@ pub(super) struct SlotMetadata<'db, C: Configuration> {
 
 impl<'db, C: Configuration> SlotMetadata<'db, C> {
     pub fn new(table: &'db Table, id: Id) -> Self {
-        assert!(
-            table.initialized_ingredient_index(id).is_some(),
-            "uninitialized tracked slot {id:?}"
-        );
-        // The table checks the page's concrete type before returning its pointer.
-        let data = table.get_raw::<Value<C>>(id);
-        // SAFETY: The slot is initialized with this type and lives for the table
-        // borrow. These fields are never exclusively borrowed or replaced during
-        // shared database access, including deletion and free-list reuse.
+        // The table checks the page's concrete type and that the slot is
+        // initialized before returning its pointer, and panics otherwise.
+        Self::of(table.get_raw::<Value<C>>(id))
+    }
+
+    /// The metadata of the slot `data` points to.
+    fn of(data: *mut Value<C>) -> Self {
+        // SAFETY: `data` comes from the table, which checked that the slot is
+        // initialized with this type; it lives for the table borrow. These fields
+        // are never exclusively borrowed or replaced during shared database
+        // access, including deletion and free-list reuse.
         unsafe {
             Self {
                 updated_at: &(*data).updated_at,
@@ -70,11 +72,13 @@ pub(super) struct ReadSlot<'db, C: Configuration> {
     pub fields: &'db C::Fields<'db>,
     pub revisions: &'db C::Revisions,
     pub durability: Durability,
+    dormant: &'db AtomicBool,
 }
 
 impl<'db, C: Configuration> ReadSlot<'db, C> {
     pub fn new(zalsa: &'db Zalsa, id: Id) -> Option<Self> {
-        let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
+        let data = zalsa.table().get_raw::<Value<C>>(id);
+        let metadata = SlotMetadata::<C>::of(data);
         if !metadata.matches(id) {
             return None;
         }
@@ -93,7 +97,6 @@ impl<'db, C: Configuration> ReadSlot<'db, C> {
         if !metadata.matches(id) {
             return None;
         }
-        let data = zalsa.table().get_raw::<Value<C>>(id);
         // SAFETY: The revision read lock excludes field writes, deletion and
         // reuse until the database borrow ends. Configuration guarantees lifetime
         // restoration. Project only the protected fields, never the whole slot.
@@ -104,8 +107,15 @@ impl<'db, C: Configuration> ReadSlot<'db, C> {
                 ),
                 revisions: metadata.revisions,
                 durability: (*data).durability,
+                dormant: metadata.dormant,
             }
         })
+    }
+
+    /// Whether the struct was not made again by its query since a layer took it out: a read of it
+    /// is a read of a struct that is gone, which is said but allowed.
+    pub fn is_dormant(&self) -> bool {
+        self.dormant.load(Ordering::Relaxed)
     }
 }
 
@@ -142,11 +152,13 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
         zalsa: &'db Zalsa,
         id: Id,
     ) -> Result<Self, WriteSlotError> {
-        zalsa.assert_ingredient(ingredient);
-        if zalsa.table().initialized_ingredient_index(id) != Some(ingredient.ingredient_index) {
+        let Some(data) = zalsa
+            .table()
+            .get_raw_of::<Value<C>>(id, ingredient.ingredient_index)
+        else {
             return Err(WriteSlotError::Missing);
-        }
-        let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
+        };
+        let metadata = SlotMetadata::<C>::of(data);
         loop {
             if !metadata.matches(id) {
                 return Err(WriteSlotError::Replaced);
@@ -183,7 +195,7 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
                 zalsa,
                 id,
                 metadata,
-                data: zalsa.table().get_raw::<Value<C>>(id),
+                data,
             });
         }
     }
@@ -235,6 +247,8 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
     pub fn clear_memos(&mut self) {
         let ingredient = self.ingredient;
         let zalsa = self.zalsa;
+        // The memo types below must be the ones this storage populated the slot with.
+        zalsa.assert_ingredient(ingredient);
         let id = self.id;
         // SAFETY: This guard holds the slot's write lock, which excludes every
         // reference to its memos, and its ingredient supplies the same type list
