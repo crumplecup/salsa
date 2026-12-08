@@ -900,6 +900,24 @@ where
     }
 
     /// Delete what was left for a later revision, now that one has begun.
+    /// Leave the deletion of `id`, which was read in this revision, for a later one: its readers
+    /// keep its fields alive, and their read lock is never removed.
+    #[cold]
+    #[inline(never)]
+    fn defer_deletion(&self, zalsa: &Zalsa, id: Id) {
+        let revision = zalsa.current_revision();
+        if let Ok(mut deferred) = self.deferred_deletions.lock() {
+            deferred.push((id, revision));
+            self.has_deferred
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        crate::tracing::diag!(INFO, target: "salsa::deferred",
+            ?id,
+            ?revision,
+            "the deletion of a tracked struct that was read in this revision is left for a later one"
+        );
+    }
+
     #[inline]
     fn delete_what_was_deferred(&self, zalsa: &Zalsa) {
         if self.has_deferred.load(std::sync::atomic::Ordering::Acquire) {
@@ -952,21 +970,7 @@ where
         self.touched.touch();
         match WriteSlot::new(self, zalsa, id) {
             Ok(slot) => slot.retire(),
-            Err(WriteSlotError::ReadLocked) => {
-                let revision = zalsa.current_revision();
-                // Current-revision borrowers keep their fields alive. Defer
-                // deletion without ever removing their read lock.
-                if let Ok(mut deferred) = self.deferred_deletions.lock() {
-                    deferred.push((id, revision));
-                    self.has_deferred
-                        .store(true, std::sync::atomic::Ordering::Release);
-                }
-                crate::tracing::diag!(INFO, target: "salsa::deferred",
-                    ?id,
-                    ?revision,
-                    "the deletion of a tracked struct that was read in this revision is left for a later one"
-                );
-            }
+            Err(WriteSlotError::ReadLocked) => self.defer_deletion(zalsa, id),
             Err(reason) => {
                 crate::tracing::diag!(DEBUG, target: "salsa::discard",
                     struct_kind = C::DEBUG_NAME,
