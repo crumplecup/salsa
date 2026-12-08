@@ -199,8 +199,7 @@ impl<T> Drop for SharedBox<T> {
         if published {
             // Without proof that its aliases expired, freeing could invalidate a live reader.
             LEAKED_PUBLICATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            ::tracing::warn!(
-                target: "salsa::leak",
+            crate::tracing::diag!(WARN, target: "salsa::leak",
                 "a published memo was dropped outside retirement and is leaked"
             );
             return;

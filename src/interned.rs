@@ -1792,8 +1792,7 @@ mod persistence {
                 map.serialize_entry(key, *value)?;
                 at += 1;
             }
-            ::tracing::debug!(
-                target: "salsa::persistence",
+            crate::tracing::diag!(DEBUG, target: "salsa::persistence",
                 ingredient = C::DEBUG_NAME,
                 slots = slots.len(),
                 planned_chunks = plan.as_ref().map_or(0, |plan| plan.len()),

@@ -625,8 +625,7 @@ where
             );
 
             let update_result = self.update(zalsa, id, &current_deps, fields);
-            ::tracing::trace!(
-                target: "salsa::create",
+            crate::tracing::diag!(TRACE, target: "salsa::create",
                 struct_kind = C::DEBUG_NAME,
                 id = id.as_bits(),
                 revision = ?zalsa.current_revision(),
@@ -658,8 +657,7 @@ where
         // We failed to perform the update, or this is a new tracked struct, so allocate a new entry
         // in the struct map.
         let id = self.allocate(zalsa, zalsa_local, &current_deps, identity, fields);
-        ::tracing::trace!(
-            target: "salsa::create",
+        crate::tracing::diag!(TRACE, target: "salsa::create",
             struct_kind = C::DEBUG_NAME,
             id = id.as_bits(),
             revision = ?zalsa.current_revision(),
@@ -749,8 +747,7 @@ where
                 return Ok(id);
             }
             Err(reason) => {
-                ::tracing::debug!(
-                    target: "salsa::create",
+                crate::tracing::diag!(DEBUG, target: "salsa::create",
                     struct_kind = C::DEBUG_NAME,
                     id = id.as_bits(),
                     ?reason,
@@ -942,16 +939,14 @@ where
                 if let Ok(mut deferred) = self.deferred_deletions.lock() {
                     deferred.push((id, revision));
                 }
-                ::tracing::info!(
-                    target: "salsa::deferred",
+                crate::tracing::diag!(INFO, target: "salsa::deferred",
                     ?id,
                     ?revision,
                     "the deletion of a tracked struct that was read in this revision is left for a later one"
                 );
             }
             Err(reason) => {
-                ::tracing::debug!(
-                    target: "salsa::discard",
+                crate::tracing::diag!(DEBUG, target: "salsa::discard",
                     struct_kind = C::DEBUG_NAME,
                     id = id.as_bits(),
                     ?reason,
@@ -973,8 +968,7 @@ where
         let dormant = ingredient.is_dormant(zalsa, id);
         if state != crate::Existence::Exists || dormant {
             DEAD_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            ::tracing::error!(
-                target: "salsa::dead_read",
+            crate::tracing::diag!(ERROR, target: "salsa::dead_read",
                 struct_kind = C::DEBUG_NAME,
                 id = id.as_bits(),
                 state = ?state,
@@ -1026,8 +1020,7 @@ where
 
         // A read of a tracked struct's fields locks it for the revision, and a struct that was read cannot be deleted
         // in it. Said, so that the read that made a deletion impossible can be found.
-        ::tracing::trace!(
-            target: "salsa::read",
+        crate::tracing::diag!(TRACE, target: "salsa::read",
             struct_kind = C::DEBUG_NAME,
             id = id.as_bits(),
             revision = ?zalsa.current_revision(),
@@ -1250,8 +1243,7 @@ where
     ) {
         // Said as an event, so that a struct that something else made again, and found deleted, can be
         // traced to the memo that deleted it.
-        ::tracing::debug!(
-            target: "salsa::discard",
+        crate::tracing::diag!(DEBUG, target: "salsa::discard",
             struct_kind = C::DEBUG_NAME,
             id = stale_output_key.as_bits(),
             executor_query = zalsa.lookup_ingredient(executor.ingredient_index()).debug_name(),
@@ -2149,8 +2141,7 @@ mod persistence {
                 map.serialize_entry(key, *value)?;
                 at += 1;
             }
-            ::tracing::debug!(
-                target: "salsa::persistence",
+            crate::tracing::diag!(DEBUG, target: "salsa::persistence",
                 ingredient = C::DEBUG_NAME,
                 slots = count,
                 planned_chunks = plan.as_ref().map_or(0, |plan| plan.len()),

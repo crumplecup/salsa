@@ -143,7 +143,7 @@ impl Drop for Describing {
 pub(crate) fn said_if_describing(query: &'static str) {
     if DESCRIBING.with(std::cell::Cell::get) > 0 {
         DESCRIBER_EXECUTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        ::tracing::error!(target: "salsa::variants", query, "a describer of keys ran a query: a describer reads what owns the keys and runs nothing");
+        crate::tracing::diag!(ERROR, target: "salsa::variants", query, "a describer of keys ran a query: a describer reads what owns the keys and runs nothing");
     }
 }
 

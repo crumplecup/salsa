@@ -481,7 +481,7 @@ mod persistence {
                 .map(|layered| layered.age_kept(now))
                 .sum();
             crate::variants::MARKED.fetch_add(marked, std::sync::atomic::Ordering::Relaxed);
-            ::tracing::info!(target: "salsa::variants", marked, now, "kept results the pass had no use for are marked idle");
+            crate::tracing::diag!(INFO, target: "salsa::variants", marked, now, "kept results the pass had no use for are marked idle");
             marked
         }
 
@@ -516,7 +516,7 @@ mod persistence {
                     not_kept += not;
                 }
             });
-            ::tracing::info!(target: "salsa::variants", variants_kept = kept, variants_not_kept = not_kept, micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX), "the results of a flip are kept by what they read");
+            crate::tracing::diag!(INFO, target: "salsa::variants", variants_kept = kept, variants_not_kept = not_kept, micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX), "the results of a flip are kept by what they read");
         }
 
         /// Have a layer put back the fields of the tracked struct `S`, whose fields are of the types of `F` in order, as it puts back memos: what a recorded layer writes
@@ -791,8 +791,7 @@ mod persistence {
                 .map(|ingredient| ingredient.debug_name())
                 .collect();
             let canonical = true;
-            ::tracing::info!(
-                target: "salsa::persistence",
+            crate::tracing::diag!(INFO, target: "salsa::persistence",
                 ingredients_with_memos_not_verified = not_verified.len() as u64,
                 first_of_them = ?not_verified.iter().take(8).collect::<Vec<_>>(),
                 "persisted memos not verified now are written with the revision they were"

@@ -36,8 +36,7 @@ where
                 Some(_) => "not backdated: the value is different",
             }
         };
-        ::tracing::debug!(
-            target: "salsa::backdate",
+        crate::tracing::diag!(DEBUG, target: "salsa::backdate",
             query = C::DEBUG_NAME,
             key = index.key_index().as_bits(),
             verdict,

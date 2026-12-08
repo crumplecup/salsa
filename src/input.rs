@@ -212,8 +212,7 @@ impl<C: Configuration> IngredientImpl<C> {
         let data = unsafe { &mut *data_raw };
 
         crate::statistics::note_input_write(C::DEBUG_NAME);
-        ::tracing::debug!(
-            target: "salsa::write",
+        crate::tracing::diag!(DEBUG, target: "salsa::write",
             input = C::DEBUG_NAME,
             field = C::FIELD_DEBUG_NAMES[field_index],
             key = id.as_bits(),
@@ -269,7 +268,7 @@ impl<C: Configuration> IngredientImpl<C> {
         let revision = value.revisions[field_index];
         // Said, for the one field a crate's cfg is, so that what depends on all of it and not on the atoms it asked about is
         // told by reading: the queries that were running are what asked.
-        if ::tracing::enabled!(target: "salsa::input_read", ::tracing::Level::DEBUG) {
+        if crate::tracing::diag_enabled!(DEBUG, target: "salsa::input_read") {
             say_whole_field_read(zalsa, field_ingredient_index);
         }
         zalsa_local.report_tracked_read_simple(
@@ -800,8 +799,7 @@ fn say_whole_field_read(zalsa: &Zalsa, field_ingredient_index: IngredientIndex) 
         } else {
             String::new()
         };
-        ::tracing::debug!(
-            target: "salsa::input_read",
+        crate::tracing::diag!(DEBUG, target: "salsa::input_read",
             field,
             %queries,
             rust = %rust,

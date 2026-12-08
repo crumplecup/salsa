@@ -37,8 +37,7 @@ pub(crate) const WATERMARK_DURABILITY: Durability = Durability::HIGH;
 /// those of the structs, to be joined with a table of what they are).
 pub(crate) fn stale_event(zalsa: &Zalsa, edge: QueryEdge, memo: crate::key::DatabaseKeyIndex) {
     crate::statistics::note_stale(zalsa, edge, memo);
-    ::tracing::debug!(
-        target: "salsa::stale",
+    crate::tracing::diag!(DEBUG, target: "salsa::stale",
         memo = zalsa.lookup_ingredient(memo.ingredient_index()).debug_name(),
         memo_key = memo.key_index().as_bits(),
         changed = if edge.is_watermark() {

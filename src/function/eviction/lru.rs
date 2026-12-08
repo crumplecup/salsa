@@ -31,8 +31,7 @@ static LIFTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::ne
 /// and then needs is computed again. Takes effect at the next eviction.
 pub fn lift_capacities(lifted: bool) {
     if LIFTED.swap(lifted, std::sync::atomic::Ordering::Relaxed) != lifted {
-        ::tracing::info!(
-            target: "salsa::eviction",
+        crate::tracing::diag!(INFO, target: "salsa::eviction",
             lifted,
             "the LRU of each query now {}",
             if lifted { "keeps every value" } else { "keeps what it is marked with" }

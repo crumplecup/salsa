@@ -1078,8 +1078,7 @@ where
                             .map(|(index, _)| zalsa.lookup_ingredient(*index).debug_name())
                             .collect()
                     };
-                    ::tracing::info!(
-                        target: "salsa::layers",
+                    crate::tracing::diag!(INFO, target: "salsa::layers",
                         query = C::DEBUG_NAME,
                         only_before = ?of(&before, &now),
                         only_now = ?of(&now, &before),
@@ -1090,8 +1089,7 @@ where
                 if now == before
                     && let Some((index, _)) = before.iter().find(|(index, _)| !restorable(*index))
                 {
-                    ::tracing::info!(
-                        target: "salsa::layers",
+                    crate::tracing::diag!(INFO, target: "salsa::layers",
                         query = C::DEBUG_NAME,
                         made = zalsa.lookup_ingredient(*index).debug_name(),
                         key = id.as_bits(),
@@ -1348,8 +1346,7 @@ where
             self.touched.touch();
         }
         if nominated > 0 {
-            ::tracing::debug!(
-                target: "salsa::eviction",
+            crate::tracing::diag!(DEBUG, target: "salsa::eviction",
                 ingredient = crate::eviction_label(C::DEBUG_NAME),
                 nominated,
                 dropped,
@@ -1771,7 +1768,7 @@ where
             };
             if let Some(reason) = replay {
                 not += 1;
-                ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, reason = reason.reason(), "a result requires native accumulator replay and is not kept");
+                crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, reason = reason.reason(), "a result requires native accumulator replay and is not kept");
                 continue;
             }
             #[cfg(feature = "accumulator")]
@@ -1939,7 +1936,7 @@ where
                 ) {
                     read.push((key, held));
                 } else {
-                    ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, read = ingredient.debug_name(), "a result is not kept: it read what has no number for its value");
+                    crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, read = ingredient.debug_name(), "a result is not kept: it read what has no number for its value");
                     read = None;
                     break;
                 }
@@ -1991,7 +1988,7 @@ where
             }
         }
         if kept + not > 0 {
-            ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, variants_kept = kept, variants_not_kept = not, "the results of a flip of one query that said what they read");
+            crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, variants_kept = kept, variants_not_kept = not, "the results of a flip of one query that said what they read");
         }
         (kept, not)
     }
@@ -2046,7 +2043,7 @@ where
             }
         }
         if !replays.is_empty() {
-            ::tracing::debug!(target: "salsa::persistence", ingredient = C::DEBUG_NAME,
+            crate::tracing::diag!(DEBUG, target: "salsa::persistence", ingredient = C::DEBUG_NAME,
                 accumulator_graph_replays = replays.len(),
                 "restored memos require replay to recover contributor order");
         }
@@ -2104,7 +2101,7 @@ where
         // native verification without running queries when accumulators are enabled.
         #[cfg(feature = "accumulator")]
         if zalsa.has_accumulators() {
-            ::tracing::debug!(target: "salsa::persistence", ingredient = C::DEBUG_NAME, strategy = "native_accumulators", "verification preserves the accumulator contributor graph");
+            crate::tracing::diag!(DEBUG, target: "salsa::persistence", ingredient = C::DEBUG_NAME, strategy = "native_accumulators", "verification preserves the accumulator contributor graph");
             crate::function::maybe_changed_after::running_nothing(|| {
                 crate::ingredient::PersistIngredient::verify_persisted(self, db, 0, 1);
             });
@@ -2163,8 +2160,7 @@ where
             }
         }
         if memos > 0 {
-            ::tracing::debug!(
-                target: "salsa::persistence",
+            crate::tracing::diag!(DEBUG, target: "salsa::persistence",
                 ingredient = C::DEBUG_NAME,
                 part,
                 parts,
@@ -2234,8 +2230,7 @@ where
                 && !memo.header.is_verified_at(current)
             {
                 // Said for the first, so that a save that is not canonical says which memo kept it from being, and how it stands.
-                ::tracing::debug!(
-                    target: "salsa::persistence",
+                crate::tracing::diag!(DEBUG, target: "salsa::persistence",
                     ingredient = C::DEBUG_NAME,
                     key = entry.key_index().as_bits(),
                     verified_at = ?memo.header.verified_at.load(),
@@ -2531,8 +2526,7 @@ mod persistence {
             // Asked for by the `salsa::explain` target: for the first few memos that depend on a
             // crate the tool added, the chain of queries that leads there. The memos of the lowest
             // keys are the ones made first.
-            let mut explain =
-                ::tracing::enabled!(target: "salsa::explain", ::tracing::Level::DEBUG);
+            let mut explain = crate::tracing::diag_enabled!(DEBUG, target: "salsa::explain");
             let mut shown = 0;
             for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
                 let Some(memo) = memo_of(&entry) else {
@@ -2574,7 +2568,7 @@ mod persistence {
                 };
                 own_edges += own.len() as u64;
                 if own.len() > 12
-                    && ::tracing::enabled!(target: "salsa::own_edges", ::tracing::Level::DEBUG)
+                    && crate::tracing::diag_enabled!(DEBUG, target: "salsa::own_edges")
                 {
                     let mut by: std::collections::BTreeMap<&'static str, u64> =
                         std::collections::BTreeMap::new();
@@ -2588,7 +2582,7 @@ mod persistence {
                         };
                         *by.entry(name).or_default() += 1;
                     }
-                    ::tracing::debug!(target: "salsa::own_edges", ingredient = C::DEBUG_NAME, edges = own.len() as u64, by = ?by, "what a saved memo keeps of its own, by ingredient");
+                    crate::tracing::diag!(DEBUG, target: "salsa::own_edges", ingredient = C::DEBUG_NAME, edges = own.len() as u64, by = ?by, "what a saved memo keeps of its own, by ingredient");
                 }
                 for set in sets {
                     numbers.entry(Arc::as_ptr(set)).or_insert_with(|| {
@@ -2618,8 +2612,7 @@ mod persistence {
                             memo.header.origin().edges(),
                         )
                     {
-                        ::tracing::debug!(
-                            target: "salsa::explain",
+                        crate::tracing::diag!(DEBUG, target: "salsa::explain",
                             ingredient = C::DEBUG_NAME,
                             memo = format!("{}:{}", entry.ingredient_index().as_u32(), entry.key_index().as_bits()).as_str(),
                             path = path.as_str(),
@@ -2905,8 +2898,7 @@ mod persistence {
                     .map(|set| set.len() as u64)
                     .sum();
                 crate::statistics::note_breadth(C::DEBUG_NAME, flattener.breadth(12));
-                ::tracing::info!(
-                    target: "salsa::persistence",
+                crate::tracing::diag!(INFO, target: "salsa::persistence",
                     ingredient = C::DEBUG_NAME,
                     memos = count,
                     // These memos must reconstruct native accumulator side outputs
@@ -3106,8 +3098,7 @@ mod persistence {
             }
         }
         if memos > 0 {
-            ::tracing::info!(
-                target: "salsa::persistence",
+            crate::tracing::diag!(INFO, target: "salsa::persistence",
                 ingredient = C::DEBUG_NAME,
                 memos,
                 verified_from_the_flatten = by_closure,
@@ -3193,7 +3184,7 @@ mod persistence {
                         if let Some(snapshot) = memo.header.revisions.contribution_snapshot()
                             && let Err(error) = snapshot.validate_root(self.database_key_index(id))
                         {
-                            ::tracing::warn!(target: "salsa::variants", query = C::DEBUG_NAME, %error, "a kept contribution graph has the wrong root");
+                            crate::tracing::diag!(WARN, target: "salsa::variants", query = C::DEBUG_NAME, %error, "a kept contribution graph has the wrong root");
                             return false;
                         }
                         let mut read: crate::variants::Read = said
@@ -3225,7 +3216,7 @@ mod persistence {
                                 memo.header.revisions.tracked_struct_ids(),
                                 fingerprints,
                             ) else {
-                                ::tracing::warn!(target: "salsa::variants", query = C::DEBUG_NAME, "a kept result has an invalid output guard count");
+                                crate::tracing::diag!(WARN, target: "salsa::variants", query = C::DEBUG_NAME, "a kept result has an invalid output guard count");
                                 return false;
                             };
                             read.outputs = Some(outputs);
@@ -3238,7 +3229,7 @@ mod persistence {
                         true
                     }
                     Err(error) => {
-                        ::tracing::warn!(target: "salsa::variants", query = C::DEBUG_NAME, %error, "a kept result in the state could not be decoded");
+                        crate::tracing::diag!(WARN, target: "salsa::variants", query = C::DEBUG_NAME, %error, "a kept result in the state could not be decoded");
                         false
                     }
                 }

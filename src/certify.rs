@@ -186,8 +186,7 @@ pub(crate) fn certify(zalsa: &mut Zalsa) -> CertifyReport {
         + pass.report.left;
     pass.report.micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     pass.name_what_was_left();
-    ::tracing::info!(
-        target: "salsa::certify",
+    crate::tracing::diag!(INFO, target: "salsa::certify",
         memos = pass.report.memos,
         already_current = pass.report.already_current,
         valid_by_durability = pass.report.valid_by_durability,

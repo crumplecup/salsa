@@ -113,7 +113,7 @@ where
         }
         // Taken out while it is looked at: fetching what it read runs queries, which look at their own.
         let Some(mut kept) = VariantSearch::new(&self.variants, id) else {
-            ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "nothing is kept for this key, which is computed");
+            crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "nothing is kept for this key, which is computed");
             return None;
         };
         self.decode_kept(id, &mut kept.entries);
@@ -129,8 +129,7 @@ where
                 key.key_index(),
             );
             if current != Some(held) {
-                ::tracing::debug!(
-                    target: "salsa::variants",
+                crate::tracing::diag!(DEBUG, target: "salsa::variants",
                     query = C::DEBUG_NAME,
                     key = id.as_bits(),
                     differs = ingredient.debug_name(),
@@ -158,7 +157,7 @@ where
                 if memo.header.revisions.out_of_date(std::sync::atomic::Ordering::Acquire)
                     || memo.accumulator_replay_for_variant(zalsa, read).is_some()
                 {
-                    ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, "a kept result requires reexecution to reconstruct side outputs");
+                    crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, "a kept result requires reexecution to reconstruct side outputs");
                     return false;
                 }
                 if read.outputs.is_none()
@@ -170,7 +169,7 @@ where
                 let outputs_match = || read.outputs.as_ref().is_none_or(|outputs| {
                     let matched = outputs.matches(claim);
                     if !matched {
-                        ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, "a kept creator requires replay: its output guards no longer match");
+                        crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, "a kept creator requires replay: its output guards no longer match");
                     }
                     matched
                 });
@@ -283,8 +282,7 @@ where
             // Validation logs mismatches as it encounters them. Probing
             // rejected variants again for debugging could execute a child on
             // stale output fields and lock them before the creator updates them.
-            ::tracing::debug!(
-                target: "salsa::variants",
+            crate::tracing::diag!(DEBUG, target: "salsa::variants",
                 query = C::DEBUG_NAME,
                 key = id.as_bits(),
                 variants = kept.entries.len() as u64,
@@ -456,7 +454,7 @@ where
         {
             memo.header.revisions.changed_at = old.header.revisions.changed_at;
         }
-        ::tracing::debug!(target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "a kept result is given back: everything it read holds what it held");
+        crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "a kept result is given back: everything it read holds what it held");
         Some(self.insert_memo(zalsa, id, memo, self.memo_ingredient_index(zalsa, id)))
     }
 
@@ -827,7 +825,7 @@ where
         active_query: ActiveQueryGuard<'db>,
         again: bool,
     ) -> (C::Output<'db>, ActiveQueryGuard<'db>) {
-        let timed = ::tracing::enabled!(target: "salsa::execution", ::tracing::Level::INFO);
+        let timed = crate::tracing::diag_enabled!(INFO, target: "salsa::execution");
         if !timed {
             let new_value = C::execute(
                 db,
@@ -857,8 +855,7 @@ where
             })
             .flatten()
             .unwrap_or("none");
-        ::tracing::info!(
-            target: "salsa::execution",
+        crate::tracing::diag!(INFO, target: "salsa::execution",
             asked_by,
             ingredient = C::DEBUG_NAME,
             nanos = total.saturating_sub(children),
