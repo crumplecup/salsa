@@ -74,18 +74,20 @@ impl MemoReclamation<'_> {
 
 /// Read access for dependency traversal. Snapshots borrow an exclusive inspection;
 /// verification validates keys and uses ordinary revision-protected memo access.
+#[cfg(feature = "persistence")]
 #[doc(hidden)]
 pub struct MemoReader<'db> {
     mode: MemoReadMode<'db>,
 }
 
-#[cfg_attr(not(feature = "persistence"), allow(dead_code))]
+#[cfg(feature = "persistence")]
 enum MemoReadMode<'db> {
     Snapshot(&'db MemoInspection<'db>),
     #[cfg(feature = "persistence")]
     Current(&'db dyn crate::Database),
 }
 
+#[cfg(feature = "persistence")]
 impl<'db> MemoReader<'db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn snapshot(inspection: &'db MemoInspection<'db>) -> Self {

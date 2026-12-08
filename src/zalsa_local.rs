@@ -2012,6 +2012,7 @@ impl QueryEdge {
     }
 
     /// The number of the set this edge stands for.
+    #[cfg(feature = "persistence")]
     pub(crate) const fn set_number(self) -> u32 {
         self.index
     }

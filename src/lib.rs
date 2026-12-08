@@ -283,6 +283,7 @@ pub use certify::CertifyReport;
 mod flatten;
 #[cfg(feature = "persistence")]
 mod stamps;
+#[cfg(feature = "persistence")]
 pub use flatten::{RunBuilder, Runs};
 mod statistics;
 #[cfg(feature = "statistics")]
@@ -477,11 +478,13 @@ pub mod plumbing {
     pub use crate::views::try_view;
     #[cfg(feature = "persistence")]
     pub use crate::zalsa::MemoMutation;
+    #[cfg(feature = "persistence")]
+    pub use crate::zalsa::MemoReader;
     pub use crate::zalsa::{
         ErasedJar, HasJar, IngredientIndex, JarKind, Zalsa, ZalsaDatabase, register_jar,
         transmute_data_ptr, views,
     };
-    pub use crate::zalsa::{ExclusiveMemo, ExclusiveMemos, MemoInspection, MemoReader};
+    pub use crate::zalsa::{ExclusiveMemo, ExclusiveMemos, MemoInspection};
     pub use crate::zalsa_local::ZalsaLocal;
 
     #[cfg(feature = "persistence")]

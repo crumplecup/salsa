@@ -1240,6 +1240,7 @@ where
         panic!("nothing should ever depend on a tracked struct directly")
     }
 
+    #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
         &self,
         _reader: &crate::zalsa::MemoReader<'_>,

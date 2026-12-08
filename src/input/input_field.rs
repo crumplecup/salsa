@@ -73,6 +73,7 @@ where
         VerifyResult::changed_if(value.revisions[self.field_index] > revision)
     }
 
+    #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
         &self,
         reader: &crate::zalsa::MemoReader<'_>,

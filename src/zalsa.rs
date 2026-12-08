@@ -5,8 +5,10 @@ pub(crate) use exclusive::{LayerSlots, MemoReclamation, ReplacedMemos};
 #[cfg(feature = "persistence")]
 pub use exclusive::MemoMutation;
 #[cfg(feature = "persistence")]
+pub use exclusive::MemoReader;
+#[cfg(feature = "persistence")]
 pub use exclusive::TrackedFieldMutation;
-pub use exclusive::{ExclusiveMemo, ExclusiveMemos, MemoInspection, MemoReader};
+pub use exclusive::{ExclusiveMemo, ExclusiveMemos, MemoInspection};
 
 use std::any::{Any, TypeId};
 use std::hash::BuildHasherDefault;
@@ -551,6 +553,7 @@ impl Zalsa {
 
     /// The query whose value is the saved fingerprint of the value of `query`, if there is one.
     /// Cutoffs are registered only with `persistence`.
+    #[cfg(feature = "persistence")]
     pub(crate) fn cutoff_of(&self, query: IngredientIndex) -> Option<IngredientIndex> {
         #[cfg(not(feature = "persistence"))]
         {

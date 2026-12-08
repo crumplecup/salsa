@@ -86,6 +86,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// Note that any ingredients returned by this function must be persistable.
     ///
     /// The reader supplies either exclusive snapshot access or checked revision access.
+    #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
         &self,
         reader: &crate::zalsa::MemoReader<'_>,

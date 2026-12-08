@@ -307,6 +307,7 @@ impl MemoHeader {
 
     /// What this memo's own query says about a closure that passes through it: when it last
     /// changed, and whether it is a plain derived one (see [`crate::flatten::Closure`]).
+    #[cfg(feature = "persistence")]
     pub(crate) fn closure(&self) -> crate::flatten::Closure {
         crate::flatten::Closure {
             changed: self.revisions.changed_at,

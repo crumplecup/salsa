@@ -13,6 +13,7 @@ use std::sync::atomic::Ordering;
 use crate::Database;
 use crate::cycle::{CycleRecoveryStrategy, IterationStamp, ProvisionalStatus};
 use crate::database::RawDatabase;
+#[cfg(feature = "persistence")]
 use crate::flatten::EdgeFlattener;
 use crate::function::delete::DeletedEntries;
 use crate::hash::{FxHashSet, FxIndexSet};
@@ -1261,6 +1262,7 @@ where
         self.maybe_changed_after(db, input, revision)
     }
 
+    #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
         &self,
         reader: &crate::zalsa::MemoReader<'_>,

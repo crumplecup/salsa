@@ -175,6 +175,7 @@ impl<A: Accumulator> Ingredient for IngredientImpl<A> {
         panic!("nothing should ever depend on an accumulator directly")
     }
 
+    #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
         &self,
         _reader: &crate::zalsa::MemoReader<'_>,

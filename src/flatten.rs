@@ -18,13 +18,18 @@
 //! the group's first query collects what it reaches. Without that, a group of K queries that
 //! all call each other is walked along every path through it, K! times.
 
+#[cfg(feature = "persistence")]
 use std::collections::HashSet;
 
 #[cfg(feature = "persistence")]
 use crate::durability::Durability;
+#[cfg(feature = "persistence")]
 use crate::hash::{FxHashMap, FxIndexSet};
+#[cfg(feature = "persistence")]
 use crate::sync::Arc;
-use crate::zalsa::{MemoReader, Zalsa};
+#[cfg(feature = "persistence")]
+use crate::zalsa::MemoReader;
+use crate::zalsa::Zalsa;
 use crate::zalsa_local::QueryEdge;
 
 /// Inputs of this durability or higher are summarized by one edge in a persisted memo (see
@@ -57,10 +62,12 @@ pub(crate) fn stale_event(zalsa: &Zalsa, edge: QueryEdge, memo: crate::key::Data
 /// one form and equal sets are equal runs. The edges of a crate's files are numbered one after another
 /// as they are first reached, so a set is a few long runs, and it takes what it holds and not how
 /// wide the universe it is among is: a set of one edge numbered a million is one run.
+#[cfg(feature = "persistence")]
 #[doc(hidden)]
 #[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Runs(Box<[(u32, u32)]>);
 
+#[cfg(feature = "persistence")]
 impl Runs {
     /// The runs, in order.
     pub fn runs(&self) -> &[(u32, u32)] {
@@ -86,6 +93,7 @@ impl Runs {
 }
 
 /// A set shared by every query that reaches exactly these edges.
+#[cfg(feature = "persistence")]
 pub(crate) type LeafSet = Arc<Runs>;
 
 /// What the queries a walk passes through say about the set it found: the latest revision any of
@@ -97,12 +105,14 @@ pub(crate) type LeafSet = Arc<Runs>;
 /// has an input in the set that changed, so it is not missed. A walk that met a query it cannot
 /// read as a plain derived one (an untracked read, a value assigned by another query, no memo at
 /// all where one was read) is not trusted, and the memo is verified by walking what it reads.
+#[cfg(feature = "persistence")]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Closure {
     pub(crate) changed: crate::Revision,
     pub(crate) trusted: bool,
 }
 
+#[cfg(feature = "persistence")]
 impl Closure {
     /// The closure of nothing: it has changed at no revision and has met nothing wrong.
     pub(crate) fn nothing() -> Self {
@@ -121,6 +131,7 @@ impl Closure {
 /// A set being built: the runs of the numbers put in it and of the sets joined to it, in no order and
 /// possibly overlapping, put in order and merged when the set is asked for and now and then while it
 /// grows, so that joining the same large set many times does not hold it many times.
+#[cfg(feature = "persistence")]
 #[doc(hidden)]
 #[derive(Default)]
 pub struct RunBuilder {
@@ -129,6 +140,7 @@ pub struct RunBuilder {
     ordered: usize,
 }
 
+#[cfg(feature = "persistence")]
 impl RunBuilder {
     /// Put `number` in the set.
     pub fn set(&mut self, number: u32) {
@@ -176,6 +188,7 @@ impl RunBuilder {
 /// The persisted edges reached from each query that is not persisted, kept while the memos of one ingredient
 /// are serialized, or of every ingredient but the fingerprints while a save lasts (what a query reaches
 /// does not depend on which ingredient asks).
+#[cfg(feature = "persistence")]
 #[doc(hidden)]
 pub struct EdgeFlattener {
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
@@ -227,6 +240,7 @@ pub struct EdgeFlattener {
 }
 
 /// What an [`EdgeFlattener`] holds, for the log.
+#[cfg(feature = "persistence")]
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Footprint {
     /// The persisted edges numbered: a set is a set of positions among these.
@@ -243,6 +257,7 @@ pub struct Footprint {
 }
 
 /// What a flattening did, for the log.
+#[cfg(feature = "persistence")]
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct FlattenStats {
     /// Queries walked.
@@ -255,6 +270,7 @@ pub(crate) struct FlattenStats {
     pub(crate) sets: u64,
 }
 
+#[cfg(feature = "persistence")]
 impl Default for EdgeFlattener {
     fn default() -> Self {
         Self {
@@ -283,6 +299,7 @@ impl Default for EdgeFlattener {
     }
 }
 
+#[cfg(feature = "persistence")]
 impl EdgeFlattener {
     fn number(&mut self, edge: QueryEdge) -> u32 {
         if let Some(&number) = self.numbers.get(&edge) {
@@ -481,6 +498,7 @@ impl EdgeFlattener {
 /// the same argument. `None` when there is no fingerprint to depend on: the query has none, the
 /// fingerprint has not been asked for this argument (it has no memo), or the memo being flattened
 /// is the fingerprint itself, which has to go through the query it fingerprints.
+#[cfg(feature = "persistence")]
 pub(crate) fn cutoff_edge(
     reader: &MemoReader<'_>,
     owner: Option<crate::IngredientIndex>,
@@ -507,6 +525,7 @@ pub(crate) fn cutoff_edge(
 
 /// The persisted edges the function memo at `edge` reaches, or `None` if there is no memo
 /// (or it is being walked: see the module's note on groups).
+#[cfg(feature = "persistence")]
 pub(crate) fn leaves_of(
     reader: &MemoReader<'_>,
     edge: QueryEdge,
@@ -706,9 +725,11 @@ pub(crate) fn leaves_of(
 }
 
 /// A registry index obtained from a validated local reference or its runtime edge.
+#[cfg(feature = "persistence")]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RestoredSetId(u32);
 
+#[cfg(feature = "persistence")]
 impl RestoredSetId {
     pub(crate) const fn number(self) -> u32 {
         self.0
@@ -718,6 +739,7 @@ impl RestoredSetId {
 impl QueryEdge {
     /// Recover a validated handle from an edge constructed by `QueryEdge::set`.
     /// Deserialization rejects raw set edges, so they cannot bypass validation.
+    #[cfg(feature = "persistence")]
     pub(crate) fn restored_set(self) -> Option<RestoredSetId> {
         self.is_set().then(|| RestoredSetId(self.set_number()))
     }
@@ -725,6 +747,7 @@ impl QueryEdge {
 
 /// A restored set: runs of positions in the list of edges its ingredient saved. It is as long as
 /// the runs are, not as the set is, so the sets of a crate of a thousand files are a few numbers each.
+#[cfg(feature = "persistence")]
 pub(crate) struct RestoredSet {
     universe: Arc<[QueryEdge]>,
     // The first registry entry of this installation. Registry indices are never
@@ -734,6 +757,7 @@ pub(crate) struct RestoredSet {
     runs: Box<[(u32, u32)]>,
 }
 
+#[cfg(feature = "persistence")]
 impl RestoredSet {
     #[cfg(feature = "persistence")]
     /// The edges of the set, each with its position in the list of edges its ingredient saved, which is shared by every set of the
@@ -772,12 +796,14 @@ impl RestoredSet {
 /// restored memo does not copy the set into an edge list of its own: it holds one edge that
 /// refers to the set, so restoring costs a memo what it reads itself, and the set is checked once
 /// for all of them (see [`set_changed_after`]).
+#[cfg(feature = "persistence")]
 // The database owns the tables. Weak registry entries keep their stable numbers
 // without retaining dependency payloads after a database or staged restore is dropped.
 static SHARED_SETS: std::sync::RwLock<Vec<std::sync::Weak<RestoredSet>>> =
     std::sync::RwLock::new(Vec::new());
 
 /// The restored set `number`.
+#[cfg(feature = "persistence")]
 pub(crate) fn shared_set(id: RestoredSetId) -> Arc<RestoredSet> {
     let number = id.number();
     let sets = SHARED_SETS
