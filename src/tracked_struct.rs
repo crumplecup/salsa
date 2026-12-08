@@ -1765,6 +1765,8 @@ mod slot_lifecycle_tests {
         }
     }
 
+    /// Only restoration moves an ingredient's free list between storages.
+    #[cfg(feature = "persistence")]
     #[test]
     fn free_slot_rejects_foreign_storage_without_touching_live_fields() {
         let mut owner = crate::DatabaseImpl::default();

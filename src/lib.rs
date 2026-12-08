@@ -320,6 +320,7 @@ mod views;
 mod zalsa;
 mod zalsa_local;
 
+#[cfg(any(feature = "persistence", not(feature = "inventory")))]
 mod nonce;
 
 #[cfg(feature = "macros")]

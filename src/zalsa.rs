@@ -77,12 +77,14 @@ pub fn views<Db: ?Sized + Database>(db: &Db) -> &Views {
 }
 /// Nonce type representing the underlying database storage.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg(any(feature = "persistence", not(feature = "inventory")))]
 pub struct StorageNonce;
 
 #[cfg(feature = "persistence")]
 static SPILL_STORAGES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 // Generator for storage nonces.
+#[cfg(any(feature = "persistence", not(feature = "inventory")))]
 static NONCE: crate::nonce::NonceGenerator<StorageNonce> = crate::nonce::NonceGenerator::new();
 
 /// An ingredient index identifies a particular [`Ingredient`] in the database.
@@ -175,6 +177,9 @@ pub struct Zalsa {
     #[cfg(feature = "persistence")]
     spill_storage: u32,
 
+    /// Without `inventory`, ingredient caches tell storages apart by it, as upstream; with
+    /// `persistence`, so do the memos and free slots that restoration can move between them.
+    #[cfg(any(feature = "persistence", not(feature = "inventory")))]
     nonce: crate::nonce::Nonce<StorageNonce>,
 
     /// Values that belong to this storage and are not a query's result, by their type: made when first asked for.
@@ -323,6 +328,7 @@ impl Zalsa {
             save_flattener: std::sync::Mutex::new(None),
             #[cfg(feature = "persistence")]
             chunk_plan: std::sync::Mutex::new(Default::default()),
+            #[cfg(any(feature = "persistence", not(feature = "inventory")))]
             nonce: NONCE.nonce(),
             extensions: std::sync::Mutex::new(FxHashMap::default()),
         };
@@ -402,6 +408,7 @@ impl Zalsa {
             .unwrap_or_else(|_| unreachable!("an extension is stored under its own type"))
     }
 
+    #[cfg(any(feature = "persistence", not(feature = "inventory")))]
     pub(crate) fn nonce(&self) -> crate::nonce::Nonce<StorageNonce> {
         self.nonce
     }

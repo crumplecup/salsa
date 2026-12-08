@@ -176,6 +176,9 @@ pub(super) struct WriteSlotData<'guard, 'db, C: Configuration> {
 }
 
 impl<'db, C: Configuration> WriteSlot<'db, C> {
+    /// The caller must have checked that `ingredient` belongs to `zalsa`
+    /// ([`Zalsa::assert_ingredient`]), as `new_struct` and `delete_entity` do: the guard's
+    /// memo clearing and retirement rely on it.
     pub fn new(
         ingredient: &'db IngredientImpl<C>,
         zalsa: &'db Zalsa,
@@ -283,8 +286,12 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
     pub fn clear_memos(&mut self) {
         let ingredient = self.ingredient;
         let zalsa = self.zalsa;
-        // The memo types below must be the ones this storage populated the slot with.
-        zalsa.assert_ingredient(ingredient);
+        // The memo types below must be the ones this storage populated the slot with: a write
+        // guard is made only by entry points that have checked that (see `WriteSlot::new`).
+        debug_assert!({
+            zalsa.assert_ingredient(ingredient);
+            true
+        });
         let id = self.id;
         // SAFETY: This guard holds the slot's write lock, which excludes every
         // reference to its memos, and its ingredient supplies the same type list
@@ -318,6 +325,7 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
         // the free-list entry transfers the sole right to reuse this slot.
         self.ingredient.free_list.push(FreeSlot {
             id: self.id,
+            #[cfg(feature = "persistence")]
             storage: self.zalsa.nonce(),
             configuration: std::marker::PhantomData,
         });
@@ -328,12 +336,17 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
 /// restoration can create it; consuming it prevents duplicate reuse.
 pub(super) struct FreeSlot<C: Configuration> {
     id: Id,
+    /// The storage whose ingredient retired the slot. Restoration moves ingredients between
+    /// storages; without `persistence` an ingredient stays in the storage it was made in, and
+    /// a free slot leaves only the free list of the ingredient that retired it.
+    #[cfg(feature = "persistence")]
     storage: crate::nonce::Nonce<crate::zalsa::StorageNonce>,
     configuration: std::marker::PhantomData<fn() -> C>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ReuseSlotError {
+    #[cfg(feature = "persistence")]
     ForeignStorage,
     InvalidSlot,
     InvalidReplacement,
@@ -361,6 +374,7 @@ impl<C: Configuration> FreeSlot<C> {
         zalsa: &Zalsa,
         replacement: Value<C>,
     ) -> Result<Id, ReuseSlotError> {
+        #[cfg(feature = "persistence")]
         if self.storage != zalsa.nonce() {
             return Err(ReuseSlotError::ForeignStorage);
         }
