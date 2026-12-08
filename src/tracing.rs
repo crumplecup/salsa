@@ -73,17 +73,15 @@ macro_rules! span {
     }};
 }
 
-/// Whether diagnostic events at `$level` are compiled in. Without `persistence`, DEBUG and
-/// TRACE diagnostics follow the wrappers above: they exist only with `detailed-trace`.
+/// Whether diagnostic events at `$level` are compiled in. Without `persistence`, the fork's
+/// INFO, DEBUG and TRACE diagnostics exist only with `detailed-trace`, so that upstream's
+/// events are the only ones a plain build checks for; warnings are always compiled in.
 macro_rules! diag_compiled {
-    (TRACE) => {
-        cfg!(any(feature = "persistence", feature = "detailed-trace"))
-    };
-    (DEBUG) => {
-        cfg!(any(feature = "persistence", feature = "detailed-trace"))
+    (WARN) => {
+        true
     };
     ($level:ident) => {
-        true
+        cfg!(any(feature = "persistence", feature = "detailed-trace"))
     };
 }
 
