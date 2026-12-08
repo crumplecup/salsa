@@ -189,6 +189,7 @@ where
 
     /// Whether what is saved of the slot is not what the state it was restored from has for it, so that the chunk it is in is not taken from that state: set where
     /// the fields or the durability are written, which is all that is saved besides a stamp every save writes alike.
+    #[cfg(feature = "persistence")]
     changed: std::sync::atomic::AtomicBool,
 }
 
@@ -518,6 +519,7 @@ where
                     // was previously reusable, so is in the list.
                     unsafe { shard.lru.cursor_mut_from_ptr(&value.lru).remove() };
                 }
+                #[cfg(feature = "persistence")]
                 if value.durability.load() != durability {
                     value
                         .changed
@@ -630,6 +632,7 @@ where
         // Either atomic can allow a reader to access the slot without locking. Publish only
         // after the new fields, empty memo table and LRU membership are consistent. Doing this
         // before dropping the old fields also leaves a valid slot if their destructor panics.
+        #[cfg(feature = "persistence")]
         value
             .changed
             .store(true, std::sync::atomic::Ordering::Release);
@@ -692,6 +695,7 @@ where
             fields: UnsafeCell::new(unsafe { self.to_internal_data(fields) }),
             memos: UnsafeCell::new(MemoTable::default()),
             durability: AtomicDurability::new(durability),
+            #[cfg(feature = "persistence")]
             changed: std::sync::atomic::AtomicBool::new(true),
         });
 
