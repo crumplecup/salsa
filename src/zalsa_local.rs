@@ -148,8 +148,18 @@ impl ZalsaLocal {
     /// Whether what the running query reads is not to be recorded: a scope is open and it is the frame that
     /// opened it that reads.
     #[cfg(feature = "persistence")]
+    #[inline]
     fn not_recording(&self) -> bool {
-        self.unrecorded.get() > 0 && self.stack_len() == self.unrecorded_frame.get()
+        self.unrecorded.get() > 0 && self.reads_in_unrecorded_frame()
+    }
+
+    /// Whether the frame that opened the innermost unrecorded scope is the one that reads: out of
+    /// line, as it borrows the query stack, and is asked only while a keyed reader is at work.
+    #[cfg(feature = "persistence")]
+    #[cold]
+    #[inline(never)]
+    fn reads_in_unrecorded_frame(&self) -> bool {
+        self.stack_len() == self.unrecorded_frame.get()
     }
 
     /// Only a keyed reader opens a scope that does not record.

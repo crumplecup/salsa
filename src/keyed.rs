@@ -140,11 +140,18 @@ impl Drop for Describing {
 }
 
 /// A query is about to run: said, and counted, if a describer asked for it.
+#[inline]
 pub(crate) fn said_if_describing(query: &'static str) {
     if DESCRIBING.with(std::cell::Cell::get) > 0 {
-        DESCRIBER_EXECUTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        crate::tracing::diag!(ERROR, target: "salsa::variants", query, "a describer of keys ran a query: a describer reads what owns the keys and runs nothing");
+        say_describer_ran(query);
     }
+}
+
+#[cold]
+#[inline(never)]
+fn say_describer_ran(query: &'static str) {
+    DESCRIBER_EXECUTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    crate::tracing::diag!(ERROR, target: "salsa::variants", query, "a describer of keys ran a query: a describer reads what owns the keys and runs nothing");
 }
 
 /// A number for what a key, read under a scope, holds now: for a key that nothing holds too.
