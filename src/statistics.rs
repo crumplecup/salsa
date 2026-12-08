@@ -384,6 +384,7 @@ pub(crate) fn note_edges_expanded(edges: usize) {
     let _ = edges;
 }
 
+#[cfg(feature = "persistence")]
 /// Record that a memo's reference to a restored set was verified.
 #[inline]
 pub(crate) fn note_set_check() {
@@ -393,6 +394,7 @@ pub(crate) fn note_set_check() {
     }
 }
 
+#[cfg(feature = "persistence")]
 /// Record that verifying a restored set had to check its edges.
 #[inline]
 pub(crate) fn note_set_computed() {
@@ -402,6 +404,7 @@ pub(crate) fn note_set_computed() {
     }
 }
 
+#[cfg(feature = "persistence")]
 /// Record that checking a restored set looked at one of its edges.
 #[inline]
 pub(crate) fn note_set_member_checked() {

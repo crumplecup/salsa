@@ -318,6 +318,7 @@ impl MemoHeader {
         self.verified_at.load() == revision && !self.revisions.out_of_date(Ordering::Acquire)
     }
 
+    #[cfg(feature = "persistence")]
     /// Require replay, even if a revision stamp still says current. Keep the old memo's
     /// identities and contributions until its replacement is published. Resetting the stamp
     /// also prevents persisted metadata from presenting this as previously verified.
@@ -1426,7 +1427,7 @@ mod _memory_usage {
     }
 }
 
-#[cfg(all(test, not(feature = "shuttle")))]
+#[cfg(all(test, feature = "persistence", not(feature = "shuttle")))]
 mod validity_tests {
     use super::*;
 

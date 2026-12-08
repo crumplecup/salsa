@@ -219,6 +219,7 @@ pub struct Zalsa {
 
     /// Dependency verdicts belong to this runtime, including across moves. They
     /// must be replaced together with the runtime and its restored sets.
+    #[cfg(feature = "persistence")]
     pub(crate) set_answers: std::sync::Mutex<crate::flatten::SetAnswers>,
 
     event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync>>,
@@ -297,6 +298,7 @@ impl Zalsa {
             jars: Vec::new(),
             #[cfg(feature = "persistence")]
             restored_dependency_sets: Vec::new(),
+            #[cfg(feature = "persistence")]
             set_answers: Default::default(),
             ingredients_requiring_reset: Vec::new(),
             spill_storage: SPILL_STORAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),

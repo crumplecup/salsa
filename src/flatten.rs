@@ -728,11 +728,13 @@ pub(crate) struct RestoredSet {
     universe: Arc<[QueryEdge]>,
     // The first registry entry of this installation. Registry indices are never
     // reused, unlike the allocation address of a dropped universe.
+    #[cfg(feature = "persistence")]
     universe_id: u32,
     runs: Box<[(u32, u32)]>,
 }
 
 impl RestoredSet {
+    #[cfg(feature = "persistence")]
     /// The edges of the set, each with its position in the list of edges its ingredient saved, which is shared by every set of the
     /// ingredient: what a verdict on an edge can be kept under.
     fn positioned(&self) -> impl Iterator<Item = (usize, QueryEdge)> + '_ {
@@ -746,6 +748,7 @@ impl RestoredSet {
         })
     }
 
+    #[cfg(feature = "persistence")]
     /// Which list of edges the set is positions in, and how long it is.
     fn universe(&self) -> (u32, usize) {
         (self.universe_id, self.universe.len())
@@ -916,6 +919,7 @@ pub(crate) fn refer_to_saved(
 }
 
 /// The answers [`set_changed_after`] has given in one revision of one database.
+#[cfg(feature = "persistence")]
 #[derive(Default)]
 pub(crate) struct SetAnswers {
     revision: Option<crate::Revision>,
@@ -951,11 +955,13 @@ pub(crate) fn edge_unchanged(
         return false;
     }
     matches!(
-        edge.key().maybe_changed_after(db, since),
+        edge.key()
+            .maybe_changed_after(crate::key::DbAndStorage::new(db), since),
         crate::function::VerifyResult::Unchanged { .. }
     )
 }
 
+#[cfg(feature = "persistence")]
 /// The edge of the restored set `number` that changed after `since`, if one did.
 ///
 /// Every memo of a crate refers to the same set, and was verified at the same revision, so the
@@ -1066,7 +1072,8 @@ pub(crate) fn set_changed_after(
             }
             if edge.kind() == crate::zalsa_local::QueryEdgeKind::Input
                 && matches!(
-                    edge.key().maybe_changed_after(db, since),
+                    edge.key()
+                        .maybe_changed_after(crate::key::DbAndStorage::new(db), since),
                     crate::function::VerifyResult::Changed
                 )
             {

@@ -355,6 +355,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// and for a function whose view has not been registered.
     fn init_view_caster(&self, _zalsa: &Zalsa) {}
 
+    #[cfg(feature = "persistence")]
     /// Require replay while retaining the memo's payload and output identities.
     fn invalidate_memo(&self, _access: crate::zalsa::MemoMutation<'_>) {}
 

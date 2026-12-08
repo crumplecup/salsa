@@ -81,13 +81,22 @@ impl VerifyResult {
     }
 }
 
+#[cfg(feature = "persistence")]
 thread_local! {
     static RUNS_NOTHING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether the thread is verifying without running queries (see [`running_nothing`]).
+#[cfg(feature = "persistence")]
 pub(crate) fn runs_nothing() -> bool {
     RUNS_NOTHING.with(std::cell::Cell::get)
+}
+
+/// Only a walk of restored memos verifies without running queries.
+#[cfg(not(feature = "persistence"))]
+#[inline(always)]
+pub(crate) fn runs_nothing() -> bool {
+    false
 }
 
 /// Do `walk` with verification on this thread running no query: what could only be told by running one is changed.
@@ -635,7 +644,9 @@ fn deep_verify_edges(
     edges: QueryEdges<'_>,
     database_key_index: DatabaseKeyIndex,
 ) -> VerifyResult {
-    let zalsa = db.zalsa();
+    // Resolved once for every edge.
+    let db_storage = crate::key::DbAndStorage::new(db);
+    let zalsa = db_storage.zalsa();
     #[cfg(feature = "accumulator")]
     let mut inputs = InputAccumulatedValues::Empty;
 
@@ -648,6 +659,7 @@ fn deep_verify_edges(
     for edge in edges {
         // A persisted memo's dependencies on inputs that rarely change are one edge: it is out of
         // date if any input of that durability changed since the memo was verified.
+        #[cfg(feature = "persistence")]
         if edge.is_watermark() {
             if zalsa.last_changed_revision(crate::flatten::WATERMARK_DURABILITY) > old_verified_at {
                 crate::flatten::stale_event(zalsa, edge, database_key_index);
@@ -658,6 +670,7 @@ fn deep_verify_edges(
 
         // A restored memo's dependencies that other memos share are one edge, checked once for all
         // of them: it is out of date if any edge of the set has changed since the memo was verified.
+        #[cfg(feature = "persistence")]
         if let Some(id) = edge.restored_set() {
             if let Some(changed) = crate::flatten::set_changed_after(db, id, old_verified_at) {
                 crate::flatten::stale_event(zalsa, changed, database_key_index);
@@ -669,7 +682,8 @@ fn deep_verify_edges(
         match edge.kind() {
             QueryEdgeKind::Input => {
                 let dependency_index = edge.key();
-                let input_result = dependency_index.maybe_changed_after(db, old_verified_at);
+                let input_result =
+                    dependency_index.maybe_changed_after(db_storage, old_verified_at);
 
                 match input_result {
                     VerifyResult::Changed => {

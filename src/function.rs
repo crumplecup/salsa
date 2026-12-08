@@ -1320,6 +1320,7 @@ where
         true
     }
 
+    #[cfg(feature = "persistence")]
     fn invalidate_memo(&self, access: crate::zalsa::MemoMutation<'_>) {
         access.with_memo(self, |memo, _| {
             memo.header.invalidate();

@@ -4,6 +4,35 @@ use crate::Id;
 use crate::function::VerifyResult;
 use crate::zalsa::{IngredientIndex, Zalsa};
 
+/// A database with its storage, resolved once and passed down a chain of verifications, so that
+/// verifying each edge does not ask the database for its storage again. It is made only from the
+/// database, so the storage it carries is that database's.
+#[derive(Clone, Copy)]
+pub(crate) struct DbAndStorage<'db> {
+    db: &'db dyn crate::Database,
+    zalsa: &'db Zalsa,
+}
+
+impl<'db> DbAndStorage<'db> {
+    #[inline]
+    pub(crate) fn new(db: &'db dyn crate::Database) -> Self {
+        Self {
+            db,
+            zalsa: crate::zalsa::ZalsaDatabase::zalsa(db),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn db(self) -> &'db dyn crate::Database {
+        self.db
+    }
+
+    #[inline]
+    pub(crate) fn zalsa(self) -> &'db Zalsa {
+        self.zalsa
+    }
+}
+
 // ANCHOR: DatabaseKeyIndex
 /// An integer that uniquely identifies a particular query instance within the
 /// database. Used to track input and output dependencies between queries. Fully
@@ -35,16 +64,16 @@ impl DatabaseKeyIndex {
 
     pub(crate) fn maybe_changed_after(
         &self,
-        db: &dyn crate::Database,
+        db: DbAndStorage<'_>,
         last_verified_at: crate::Revision,
     ) -> VerifyResult {
         let zalsa = db.zalsa();
         // SAFETY: The ingredient and erased pointer come from the same database
-        // borrow. Callers cannot pair a raw pointer with unrelated storage.
+        // borrow: `DbAndStorage` is made only from the database whose storage it carries.
         unsafe {
             zalsa
                 .lookup_ingredient(self.ingredient_index())
-                .maybe_changed_after(zalsa, db.into(), self.key_index(), last_verified_at)
+                .maybe_changed_after(zalsa, db.db().into(), self.key_index(), last_verified_at)
         }
     }
 

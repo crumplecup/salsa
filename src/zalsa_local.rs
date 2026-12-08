@@ -662,17 +662,30 @@ impl QueryRevisions {
     }
 
     pub(crate) fn set_verified_final(&self, value: bool, order: Ordering) {
+        #[cfg(feature = "persistence")]
         if value {
             self.flags.fetch_or(1, order);
         } else {
             self.flags.fetch_and(!1, order);
         }
+        // Without persistence no other flag is ever set: a store, as of a plain boolean.
+        #[cfg(not(feature = "persistence"))]
+        self.flags.store(u8::from(value), order);
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn out_of_date(&self, order: Ordering) -> bool {
         self.flags.load(order) & 2 != 0
     }
 
+    /// Only a memo layer or a restore makes a memo out of date.
+    #[cfg(not(feature = "persistence"))]
+    #[inline(always)]
+    pub(crate) fn out_of_date(&self, _order: Ordering) -> bool {
+        false
+    }
+
+    #[cfg(feature = "persistence")]
     pub(crate) fn set_out_of_date(&self, value: bool, order: Ordering) {
         if value {
             self.flags.fetch_or(2, order);
@@ -2812,6 +2825,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "persistence")]
     #[test]
     #[cfg(not(feature = "shuttle"))]
     fn layer_invalidation_preserves_cycle_finality_and_vice_versa() {
