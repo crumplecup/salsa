@@ -170,7 +170,7 @@ pub struct Zalsa {
 
     /// Registered accumulator types can emit values on a later execution even
     /// when every currently cached query has an empty accumulator map.
-    #[cfg(feature = "accumulator")]
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
     has_accumulators: bool,
 
     /// Tells this database's spilled values from those of the others in the process.
@@ -183,6 +183,7 @@ pub struct Zalsa {
     nonce: crate::nonce::Nonce<StorageNonce>,
 
     /// Values that belong to this storage and are not a query's result, by their type: made when first asked for.
+    #[cfg(feature = "persistence")]
     extensions: std::sync::Mutex<FxHashMap<TypeId, std::sync::Arc<dyn Any + Send + Sync>>>,
 
     /// Map from the [`IngredientIndex::as_usize`][] of a salsa struct to a list of
@@ -297,7 +298,7 @@ impl Zalsa {
     ) -> Self {
         let mut zalsa = Self {
             views_of,
-            #[cfg(feature = "accumulator")]
+            #[cfg(all(feature = "accumulator", feature = "persistence"))]
             has_accumulators: false,
             jar_map: HashMap::default(),
             ingredient_to_id_struct_type_id_map: Default::default(),
@@ -330,6 +331,7 @@ impl Zalsa {
             chunk_plan: std::sync::Mutex::new(Default::default()),
             #[cfg(any(feature = "persistence", not(feature = "inventory")))]
             nonce: NONCE.nonce(),
+            #[cfg(feature = "persistence")]
             extensions: std::sync::Mutex::new(FxHashMap::default()),
         };
 
@@ -337,7 +339,7 @@ impl Zalsa {
             zalsa.insert_jar(jar);
         }
 
-        #[cfg(feature = "accumulator")]
+        #[cfg(all(feature = "accumulator", feature = "persistence"))]
         {
             let has_accumulators = zalsa
                 .ingredients()
@@ -392,6 +394,7 @@ impl Zalsa {
 
     /// The value of type `T` that belongs to this storage, made with `T::default()` the first time it is asked for.
     /// It is shared by every handle of the storage and dropped with it.
+    #[cfg(feature = "persistence")]
     pub fn extension<T: Any + Send + Sync + Default>(&self) -> std::sync::Arc<T> {
         let mut extensions = self
             .extensions

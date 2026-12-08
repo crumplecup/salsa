@@ -440,7 +440,9 @@ pub mod plumbing {
     pub use crate::accumulator::Accumulator;
     pub use crate::attach::{attach, attach_query, with_attached_database};
     pub use crate::cycle::CycleRecoveryStrategy;
-    pub use crate::database::{Database, current_revision, extension, live_struct_ids};
+    #[cfg(feature = "persistence")]
+    pub use crate::database::extension;
+    pub use crate::database::{Database, current_revision, live_struct_ids};
     pub use crate::durability::Durability;
     pub use crate::id::{AsId, FromId, FromIdWithDb, Id};
     #[cfg(feature = "persistence")]
