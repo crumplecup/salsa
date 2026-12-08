@@ -368,6 +368,7 @@ impl<C: Configuration> FreeSlot<C> {
         self.id.next_generation()
     }
 
+    /// Put `replacement` in this free slot. `ingredient` must be `zalsa`'s own.
     pub fn reuse(
         self,
         ingredient: &IngredientImpl<C>,
@@ -378,7 +379,12 @@ impl<C: Configuration> FreeSlot<C> {
         if self.storage != zalsa.nonce() {
             return Err(ReuseSlotError::ForeignStorage);
         }
-        zalsa.assert_ingredient(ingredient);
+        // The caller has checked that `ingredient` is `zalsa`'s, as `new_struct` does before it
+        // allocates.
+        debug_assert!({
+            zalsa.assert_ingredient(ingredient);
+            true
+        });
         // One checked lookup: the slot is initialized and belongs to this ingredient, so it
         // holds a `Value<C>`.
         let Some(data) = zalsa

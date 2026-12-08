@@ -470,19 +470,37 @@ impl Zalsa {
         self.ingredients_vec[index.as_u32() as usize].as_ref()
     }
 
+    /// Panic unless `ingredient` is one of this storage's own.
+    #[inline]
     pub(crate) fn assert_ingredient<I: Ingredient + ?Sized>(&self, ingredient: &I) {
         let index = ingredient.ingredient_index().as_u32() as usize;
-        let is_same = |owned: &dyn Ingredient| std::ptr::addr_eq(owned, ingredient);
-        assert!(
-            self.ingredients_vec
-                .get(index)
-                .is_some_and(|owned| is_same(&**owned))
-                // Restoration temporarily removes the ingredient being decoded.
-                // Remaining ingredients still belong to this storage, but those
-                // after the removed entry are shifted left until it is returned.
-                || self.ingredients_vec.iter().any(|owned| is_same(&**owned)),
-            "ingredient belongs to a different database"
-        );
+        let ingredient = std::ptr::from_ref(ingredient).cast::<()>();
+        if !self
+            .ingredients_vec
+            .get(index)
+            .is_some_and(|owned| std::ptr::addr_eq(&**owned, ingredient))
+        {
+            self.assert_ingredient_elsewhere(ingredient);
+        }
+    }
+
+    /// An ingredient not at its index is one of this storage's only while restoration has
+    /// removed the ingredient being decoded: the ones after it are shifted left until it is
+    /// returned.
+    #[cold]
+    #[inline(never)]
+    fn assert_ingredient_elsewhere(&self, ingredient: *const ()) {
+        #[cfg(feature = "persistence")]
+        if self
+            .ingredients_vec
+            .iter()
+            .any(|owned| std::ptr::addr_eq(&**owned, ingredient))
+        {
+            return;
+        }
+        #[cfg(not(feature = "persistence"))]
+        let _ = ingredient;
+        panic!("ingredient belongs to a different database");
     }
 
     #[cfg(feature = "persistence")]

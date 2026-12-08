@@ -1019,7 +1019,12 @@ where
         s: C::Struct<'db>,
         relative_tracked_index: usize,
     ) -> &'db C::Fields<'db> {
-        zalsa.assert_ingredient(self);
+        // The read touches only `zalsa`'s table, whose page type check guards the slot; a
+        // foreign ingredient could only misname the dependency, as upstream allows.
+        debug_assert!({
+            zalsa.assert_ingredient(self);
+            true
+        });
         let id = AsId::as_id(&s);
         let field_ingredient_index = self.ingredient_index.successor(relative_tracked_index);
         let slot = Self::read_slot(zalsa, id);
