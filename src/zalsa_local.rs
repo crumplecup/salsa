@@ -657,10 +657,12 @@ impl QueryRevisions {
         self.origin()
     }
 
+    #[inline]
     pub(crate) fn verified_final(&self, order: Ordering) -> bool {
         self.flags.load(order) & 1 != 0
     }
 
+    #[inline]
     pub(crate) fn set_verified_final(&self, value: bool, order: Ordering) {
         #[cfg(feature = "persistence")]
         if value {
@@ -674,6 +676,7 @@ impl QueryRevisions {
     }
 
     #[cfg(feature = "persistence")]
+    #[inline]
     pub(crate) fn out_of_date(&self, order: Ordering) -> bool {
         self.flags.load(order) & 2 != 0
     }
