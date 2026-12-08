@@ -31,246 +31,12 @@ use crate::zalsa_local::QueryEdge;
 /// memo that reads a definition map, and they change together and rarely.
 pub(crate) const WATERMARK_DURABILITY: Durability = Durability::HIGH;
 
-static PERSISTED_EXECUTIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Record that a persisted query was executed: what is saved of the database is no longer
-/// what was restored.
-pub(crate) fn note_persisted_execution() {
-    PERSISTED_EXECUTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-}
-
-static EDGES_EXPANDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// How many dependency edges deserializing saved memos has given memos of their own, one copy per
-/// memo of every set it refers to. A memo in a crate of `n` files has `n` of them, so the total
-/// is the number of memos times the files they depend on: the cost of a restore that no byte of
-/// the saved state accounts for.
-pub fn edges_expanded() -> u64 {
-    EDGES_EXPANDED.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-static DEEP_VERIFICATIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static EDGES_CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// How many ingredients the per-ingredient counts below have a place for: more than a database has.
-const INGREDIENTS_COUNTED: usize = 8192;
-
-static DEEP_BY_INGREDIENT: [std::sync::atomic::AtomicU64; INGREDIENTS_COUNTED] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; INGREDIENTS_COUNTED];
-static EDGES_BY_INGREDIENT: [std::sync::atomic::AtomicU64; INGREDIENTS_COUNTED] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; INGREDIENTS_COUNTED];
-
-/// Record that a memo of `ingredient` was deep-verified, with the number of dependencies it has to check.
-pub(crate) fn note_deep_verification(
-    ingredient: crate::IngredientIndex,
-    durability: Durability,
-    edges: usize,
-) {
-    if let Some(count) = DEEP_BY_DURABILITY.get(durability.index()) {
-        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-    DEEP_VERIFICATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    EDGES_CHECKED.fetch_add(edges as u64, std::sync::atomic::Ordering::Relaxed);
-    let at = ingredient.as_u32() as usize;
-    if at < INGREDIENTS_COUNTED {
-        DEEP_BY_INGREDIENT[at].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        EDGES_BY_INGREDIENT[at].fetch_add(edges as u64, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-static REVISIONS_STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Record that a revision has started: an input was written, something was forgotten, or the database was cancelled
-/// so many times that its count came round.
-pub(crate) fn note_revision() {
-    REVISIONS_STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// How many revisions this process has started. Two readings say how many a stretch of the run did: each one makes
-/// every memo read after it be verified again, so a run that starts many in its stages walks the graph in each.
-pub fn revisions_started() -> u64 {
-    REVISIONS_STARTED.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-static INPUT_WRITES: std::sync::Mutex<Option<std::collections::HashMap<&'static str, u64>>> =
-    std::sync::Mutex::new(None);
-
-/// Record that a field of the input `name` was written.
-pub(crate) fn note_input_write(name: &'static str) {
-    if let Ok(mut writes) = INPUT_WRITES.lock() {
-        *writes
-            .get_or_insert_with(Default::default)
-            .entry(name)
-            .or_default() += 1;
-    }
-}
-
-/// How many writes each input has had in this process, by name: two readings say which inputs a stretch of the run
-/// wrote.
-pub fn input_writes() -> std::collections::HashMap<&'static str, u64> {
-    INPUT_WRITES
-        .lock()
-        .ok()
-        .and_then(|writes| writes.clone())
-        .unwrap_or_default()
-}
-
-static DEEP_UNCHANGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static DEEP_CHANGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static UNCHANGED_BY_INGREDIENT: [std::sync::atomic::AtomicU64; INGREDIENTS_COUNTED] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; INGREDIENTS_COUNTED];
-
-/// Record what the walk of a memo's dependencies found: that none had changed, so that the memo is as it was and
-/// nothing ran, or that one had.
-pub(crate) fn note_deep_outcome(ingredient: crate::IngredientIndex, unchanged: bool) {
-    if !unchanged {
-        DEEP_CHANGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        return;
-    }
-    DEEP_UNCHANGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let at = ingredient.as_u32() as usize;
-    if at < INGREDIENTS_COUNTED {
-        UNCHANGED_BY_INGREDIENT[at].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-/// How many deep verifications found nothing changed, and how many found a change. A walk that finds nothing is
-/// the cost of a revision that did not reach the memo: the work that is not a query run.
-pub fn deep_verification_outcomes() -> (u64, u64) {
-    (
-        DEEP_UNCHANGED.load(std::sync::atomic::Ordering::Relaxed),
-        DEEP_CHANGED.load(std::sync::atomic::Ordering::Relaxed),
-    )
-}
-
-/// How many walks found nothing changed, by the name of the query.
-pub fn deep_unchanged_by_ingredient() -> std::collections::HashMap<&'static str, u64> {
-    let names = NAMES.lock().map(|names| names.clone()).unwrap_or_default();
-    let mut counted = std::collections::HashMap::new();
-    for (at, name) in names.iter().enumerate().take(INGREDIENTS_COUNTED) {
-        let memos = UNCHANGED_BY_INGREDIENT[at].load(std::sync::atomic::Ordering::Relaxed);
-        if memos > 0 {
-            *counted.entry(*name).or_default() += memos;
-        }
-    }
-    counted
-}
-
-static DEEP_BY_DURABILITY: [std::sync::atomic::AtomicU64; 4] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
-
-/// How many memos of each durability this process has deep-verified: low, medium, high, never changing. A memo of
-/// a higher durability is verified at all only when an input of that durability was written after it was last
-/// verified, and not when only low ones were.
-pub fn deep_verifications_by_durability() -> [u64; 4] {
-    std::array::from_fn(|at| DEEP_BY_DURABILITY[at].load(std::sync::atomic::Ordering::Relaxed))
-}
-
-static LAST_FORGOTTEN: std::sync::Mutex<Vec<(&'static str, u64)>> =
-    std::sync::Mutex::new(Vec::new());
-
-/// Remember what the forget that has just ended dropped, by the name of the query, most first.
-pub(crate) fn note_forgotten(names: &[&'static str]) {
-    let mut counted: std::collections::HashMap<&'static str, u64> =
-        std::collections::HashMap::new();
-    for name in names {
-        *counted.entry(*name).or_default() += 1;
-    }
-    let mut sorted: Vec<(&'static str, u64)> = counted.into_iter().collect();
-    sorted.sort_by_key(|(name, count)| (std::cmp::Reverse(*count), *name));
-    if let Ok(mut last) = LAST_FORGOTTEN.lock() {
-        *last = sorted;
-    }
-}
-
-/// What the forget that ended last dropped, by the name of the query, most first.
-pub fn last_forgotten() -> Vec<(&'static str, u64)> {
-    LAST_FORGOTTEN
-        .lock()
-        .map(|last| last.clone())
-        .unwrap_or_default()
-}
-
-static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
-
-/// Remember the name of the ingredient at `index`, so that a count by index can be said by name.
-pub(crate) fn note_ingredient_name(index: crate::IngredientIndex, name: &'static str) {
-    if let Ok(mut names) = NAMES.lock() {
-        let at = index.as_u32() as usize;
-        if names.len() <= at {
-            names.resize(at + 1, "");
-        }
-        names[at] = name;
-    }
-}
-
-/// How many memos of each query this process has deep-verified and how many dependencies those had, by the
-/// name of the query: two readings say what a stretch of the run re-validated, by query.
-pub fn deep_verifications_by_ingredient() -> std::collections::HashMap<&'static str, (u64, u64)> {
-    let names = NAMES.lock().map(|names| names.clone()).unwrap_or_default();
-    let mut counted = std::collections::HashMap::new();
-    for (at, name) in names.iter().enumerate().take(INGREDIENTS_COUNTED) {
-        let memos = DEEP_BY_INGREDIENT[at].load(std::sync::atomic::Ordering::Relaxed);
-        if memos > 0 {
-            let edges = EDGES_BY_INGREDIENT[at].load(std::sync::atomic::Ordering::Relaxed);
-            let entry: &mut (u64, u64) = counted.entry(*name).or_default();
-            entry.0 += memos;
-            entry.1 += edges;
-        }
-    }
-    counted
-}
-
-static STALE_BY_CAUSE: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<(&'static str, &'static str), u64>>,
-> = std::sync::LazyLock::new(Default::default);
-
-/// How many memos this process found out of date, by the query of the memo and the query or input whose change did it.
-pub fn stale_by_cause() -> std::collections::HashMap<(&'static str, &'static str), u64> {
-    STALE_BY_CAUSE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
-}
-
-/// How many memos this process has deep-verified (found out of date or not by walking their
-/// dependencies) and how many dependencies those had: the time a restored run spends
-/// re-validating what was saved, which no executed query accounts for.
-pub fn deep_verifications() -> (u64, u64) {
-    (
-        DEEP_VERIFICATIONS.load(std::sync::atomic::Ordering::Relaxed),
-        EDGES_CHECKED.load(std::sync::atomic::Ordering::Relaxed),
-    )
-}
-
-/// How many persisted queries this process has executed (not restored, not reused), so that a
-/// caller can tell whether anything has been computed that a saved state does not hold.
-pub fn persisted_executions() -> u64 {
-    PERSISTED_EXECUTIONS.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 /// Say, as an event, that a memo was found out of date because of the dependency `edge`: the
 /// memo's query and key, and the input's field and key. One event for each memo, at the place it
 /// is found, so that a log holds the answer to whatever is asked of it afterwards (the keys are
 /// those of the structs, to be joined with a table of what they are).
 pub(crate) fn stale_event(zalsa: &Zalsa, edge: QueryEdge, memo: crate::key::DatabaseKeyIndex) {
-    // Counted for the run as well, by the query that was found out of date and the kind of input or query whose change did it: a log of every one
-    // is a log of every one, and what a run needs to say is which causes there were and how many each made.
-    let memo_name = zalsa
-        .lookup_ingredient(memo.ingredient_index())
-        .debug_name();
-    let changed_name = if edge.is_watermark() {
-        "<watermark>"
-    } else {
-        zalsa
-            .lookup_ingredient(edge.key().ingredient_index())
-            .debug_name()
-    };
-    *STALE_BY_CAUSE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .entry((memo_name, changed_name))
-        .or_default() += 1;
+    crate::statistics::note_stale(zalsa, edge, memo);
     ::tracing::debug!(
         target: "salsa::stale",
         memo = zalsa.lookup_ingredient(memo.ingredient_index()).debug_name(),
@@ -1145,7 +911,7 @@ pub(crate) fn refer_to_saved(
         })
         .chain(edges.iter().copied().map(Ok))
         .collect::<Result<_, _>>()?;
-    EDGES_EXPANDED.fetch_add(all.len() as u64, std::sync::atomic::Ordering::Relaxed);
+    crate::statistics::note_edges_expanded(all.len());
     Ok(all)
 }
 
@@ -1159,45 +925,6 @@ pub(crate) struct SetAnswers {
     /// not to have changed after it. A set is a handful of runs of its ingredient's list, and its neighbours are runs of the same
     /// list that mostly overlap it, so what one found of an edge is what the next is told of it.
     known: FxHashMap<(u32, crate::Revision), Arc<[std::sync::atomic::AtomicU8]>>,
-}
-
-static LAST_BREADTH: std::sync::Mutex<Vec<(&'static str, String)>> =
-    std::sync::Mutex::new(Vec::new());
-
-/// The kinds of query whose sets reached the most edges when `ingredient`'s memos were last
-/// flattened for a save, as the flatten report says them (`name=walked x average (most)`): which
-/// kinds of query make what reads them depend on a great deal.
-pub fn flatten_breadth(ingredient: &str) -> Option<String> {
-    LAST_BREADTH
-        .lock()
-        .ok()?
-        .iter()
-        .find(|(name, _)| *name == ingredient)
-        .map(|(_, breadth)| breadth.clone())
-}
-
-#[cfg(feature = "persistence")]
-pub(crate) fn note_breadth(ingredient: &'static str, breadth: String) {
-    if let Ok(mut all) = LAST_BREADTH.lock() {
-        all.retain(|(name, _)| *name != ingredient);
-        all.push((ingredient, breadth));
-    }
-}
-
-static SET_CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static SET_COMPUTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static SET_MEMBERS_CHECKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// How many times a memo's reference to a restored set was verified, how many of those had to
-/// check the set's edges (the rest were answered from an earlier memo's check in the same
-/// revision), and how many edges those checks looked at: what verifying restored memos costs now
-/// that they share their sets.
-pub fn set_verifications() -> (u64, u64, u64) {
-    (
-        SET_CHECKS.load(std::sync::atomic::Ordering::Relaxed),
-        SET_COMPUTED.load(std::sync::atomic::Ordering::Relaxed),
-        SET_MEMBERS_CHECKED.load(std::sync::atomic::Ordering::Relaxed),
-    )
 }
 
 /// Whether the leaf `edge` of a set is known not to have changed after `since`, from the input it
@@ -1241,7 +968,7 @@ pub(crate) fn set_changed_after(
 ) -> Option<QueryEdge> {
     let zalsa = db.zalsa();
     let number = id.number();
-    SET_CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    crate::statistics::note_set_check();
     let revision = zalsa.current_revision();
     {
         let mut answers = zalsa
@@ -1258,7 +985,7 @@ pub(crate) fn set_changed_after(
             return *answer;
         }
     }
-    SET_COMPUTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    crate::statistics::note_set_computed();
     let set = shared_set(id);
     // What has been found of the edges of this set's list already, in this revision, for memos verified at `since`: held outside the
     // lock, since verifying an edge can run a query that checks a set of its own.
@@ -1298,7 +1025,7 @@ pub(crate) fn set_changed_after(
             if unchanged_before(position) {
                 continue;
             }
-            SET_MEMBERS_CHECKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            crate::statistics::note_set_member_checked();
             if edge.is_watermark() {
                 if pass == 0 && zalsa.last_changed_revision(WATERMARK_DURABILITY) > since {
                     changed = Some(edge);

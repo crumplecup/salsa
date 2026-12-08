@@ -3,7 +3,7 @@ test:
 
 # Match CI's persistence-enabled test configuration.
 test-persistence:
-    cargo nextest run --workspace --tests --examples --features persistence,compact_str,triomphe,ordermap --no-fail-fast
+    cargo nextest run --workspace --tests --examples --features persistence,statistics,compact_str,triomphe,ordermap --no-fail-fast
 
 # Run the imported persistence tests without accumulators, including bulk certification.
 test-persistence-core:

@@ -235,6 +235,7 @@ impl Subject {
     /// The answer for a node, what ran to give it (sorted), and how many memos were verified by walking.
     fn read(&mut self, node: usize, persisted: bool) -> (usize, Vec<String>, u64) {
         self.ran.0.lock().expect("a lock").clear();
+        #[cfg(feature = "statistics")]
         let before = salsa::deep_verifications().0;
         let slot = Slot::new(&self.db, node);
         let answer = if persisted {
@@ -242,7 +243,11 @@ impl Subject {
         } else {
             transient(&self.db, slot)
         };
+        // Without the counts every read says it verified nothing, and the comparison of what was walked is left out.
+        #[cfg(feature = "statistics")]
         let verified = salsa::deep_verifications().0 - before;
+        #[cfg(not(feature = "statistics"))]
+        let verified = 0;
         let mut ran = std::mem::take(&mut *self.ran.0.lock().expect("a lock"));
         ran.sort();
         (answer, ran, verified)
@@ -453,6 +458,7 @@ fn certification_changes_no_answer_no_query_that_runs_and_verifies_no_more() {
         saved.certified > 0,
         "not vacuous: certification showed memos valid: {saved:?}"
     );
+    #[cfg(feature = "statistics")]
     assert!(
         saved.verified_with < saved.verified_without,
         "not vacuous: certification spared walking: {saved:?}"
@@ -496,6 +502,7 @@ fn certification_over_restored_memos_changes_no_answer_and_no_query_that_runs() 
         saved.certified > 0,
         "not vacuous: certification showed memos valid: {saved:?}"
     );
+    #[cfg(feature = "statistics")]
     assert!(
         saved.verified_with < saved.verified_without,
         "not vacuous: certification spared walking: {saved:?}"

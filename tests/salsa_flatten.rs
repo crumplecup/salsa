@@ -900,6 +900,7 @@ fn a_change_after_another_is_noticed_by_what_was_verified_in_between() {
     }
 }
 
+#[cfg(feature = "statistics")]
 #[test]
 fn memos_that_read_the_same_cells_do_not_each_take_a_copy_of_them() {
     let mut db = Db::default();
@@ -917,12 +918,14 @@ fn memos_that_read_the_same_cells_do_not_each_take_a_copy_of_them() {
     );
 }
 
+#[cfg(feature = "statistics")]
 /// What `set_verifications` counted since `before`: references verified and sets checked.
 fn set_work_since(before: (u64, u64, u64)) -> (u64, u64) {
     let now = salsa::set_verifications();
     (now.0 - before.0, now.1 - before.1)
 }
 
+#[cfg(feature = "statistics")]
 #[test]
 fn a_set_is_checked_once_for_all_the_memos_that_share_it_in_a_revision() {
     let mut db = Db::default();

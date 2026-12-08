@@ -2821,7 +2821,7 @@ mod persistence {
                     .flat_map(|(_, table)| table.iter())
                     .map(|set| set.len() as u64)
                     .sum();
-                crate::flatten::note_breadth(C::DEBUG_NAME, flattener.breadth(12));
+                crate::statistics::note_breadth(C::DEBUG_NAME, flattener.breadth(12));
                 ::tracing::info!(
                     target: "salsa::persistence",
                     ingredient = C::DEBUG_NAME,

@@ -56,9 +56,9 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       # TODO: Use something like cargo-hack for more robust feature configuration testing.
       - name: Clippy / optional features
-        run: cargo clippy --workspace --all-targets --features persistence,compact_str,triomphe,ordermap -- -D warnings
+        run: cargo clippy --workspace --all-targets --features persistence,statistics,compact_str,triomphe,ordermap -- -D warnings
       - name: Test
-        run: cargo nextest run --workspace --tests --examples --features persistence,compact_str,triomphe,ordermap --no-fail-fast
+        run: cargo nextest run --workspace --tests --examples --features persistence,statistics,compact_str,triomphe,ordermap --no-fail-fast
       - name: Test Manual Registration / no-default-features
         run: cargo nextest run --workspace --tests --no-fail-fast --no-default-features --features macros
       - name: Test docs
@@ -79,7 +79,7 @@ jobs:
         with:
           tool: cargo-nextest
       - name: Test
-        run: cargo nextest run --release --workspace --tests --examples --features persistence,compact_str,triomphe,ordermap --no-fail-fast
+        run: cargo nextest run --release --workspace --tests --examples --features persistence,statistics,compact_str,triomphe,ordermap --no-fail-fast
 
   miri_shards:
     name: Miri (${{ matrix.partition }})

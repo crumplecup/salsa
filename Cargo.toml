@@ -73,6 +73,9 @@ macros = ["dep:salsa-macros"]
 
 # FIXME: remove `salsa_unstable` before 1.0.
 salsa_unstable = []
+# Process-wide counts of what verification, restoration and saving did (`salsa::deep_verifications`
+# and the like). Off by default: counting is on the hot paths of fetching and verifying.
+statistics = []
 
 # This interlocks the `salsa-macros` and `salsa` versions together
 # preventing scenarios where they could diverge in a given project

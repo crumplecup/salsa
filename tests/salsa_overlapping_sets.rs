@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence", feature = "inventory", feature = "statistics"))]
 
 //! Sets that overlap are verified for what they share only once in a revision.
 //!

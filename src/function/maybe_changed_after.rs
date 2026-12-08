@@ -557,7 +557,7 @@ impl MemoHeader {
                 }
 
                 let verified_at = self.verified_at.load();
-                crate::flatten::note_deep_verification(
+                crate::statistics::note_deep_verification(
                     database_key_index.ingredient_index(),
                     self.revisions.durability,
                     edges.len(),
@@ -566,7 +566,7 @@ impl MemoHeader {
                 let result =
                     deep_verify_edges(db, &self.revisions, verified_at, edges, database_key_index);
 
-                crate::flatten::note_deep_outcome(
+                crate::statistics::note_deep_outcome(
                     database_key_index.ingredient_index(),
                     result.is_unchanged(),
                 );

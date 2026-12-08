@@ -280,8 +280,11 @@ pub use certify::CertifyReport;
 mod flatten;
 #[cfg(feature = "persistence")]
 mod stamps;
-pub use flatten::{
-    RunBuilder, Runs, deep_unchanged_by_ingredient, deep_verification_outcomes, deep_verifications,
+pub use flatten::{RunBuilder, Runs};
+mod statistics;
+#[cfg(feature = "statistics")]
+pub use statistics::{
+    deep_unchanged_by_ingredient, deep_verification_outcomes, deep_verifications,
     deep_verifications_by_durability, deep_verifications_by_ingredient, edges_expanded,
     flatten_breadth, input_writes, last_forgotten, persisted_executions, revisions_started,
     set_verifications, stale_by_cause,

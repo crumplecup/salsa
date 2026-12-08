@@ -694,7 +694,7 @@ impl Zalsa {
                 self.ingredients_requiring_reset.push(expected_index);
             }
 
-            crate::flatten::note_ingredient_name(expected_index, ingredient.debug_name());
+            crate::statistics::note_ingredient_name(expected_index, ingredient.debug_name());
             self.ingredients_vec.push(ingredient);
 
             let actual_index = self.ingredients_vec.len() - 1;
@@ -1123,7 +1123,7 @@ impl Zalsa {
                     .debug_name()
             })
             .collect();
-        crate::flatten::note_forgotten(&names);
+        crate::statistics::note_forgotten(&names);
         let mut taken = Vec::new();
         let mut memos = self.exclusive_memos();
         for executor in planned {

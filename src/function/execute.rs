@@ -500,7 +500,7 @@ where
             claim_guard.zalsa_local().query_depth()
         );
         if C::PERSIST {
-            crate::flatten::note_persisted_execution();
+            crate::statistics::note_persisted_execution();
         }
 
         zalsa.event(&|| {
