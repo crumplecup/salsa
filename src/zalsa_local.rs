@@ -649,6 +649,7 @@ impl QueryRevisions {
     }
 
     #[cfg(feature = "accumulator")]
+    #[inline]
     pub(crate) fn accumulator_origin(&self) -> QueryOriginRef<'_> {
         #[cfg(feature = "persistence")]
         if let Some(edges) = self.contributors() {
