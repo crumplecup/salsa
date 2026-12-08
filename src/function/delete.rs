@@ -4,7 +4,25 @@ use std::ptr::NonNull;
 /// once the next revision starts. See the comment on the field
 /// `deleted_entries` of [`IngredientImpl`](super::IngredientImpl) for more details.
 pub(super) struct DeletedEntries<T> {
-    memos: boxcar::Vec<SharedBox<T>>,
+    memos: boxcar::Vec<Retired<T>>,
+}
+
+/// An allocation the queue owns: queued, it is freed when the queue is cleared, which an exclusive
+/// borrow of the queue's storage proves its aliases have expired by.
+struct Retired<T>(NonNull<T>);
+
+// SAFETY: As for `SharedBox`, which this owner was.
+unsafe impl<T: Send> Send for Retired<T> {}
+// SAFETY: The queue exposes no access to the allocation.
+unsafe impl<T: Sync> Sync for Retired<T> {}
+
+impl<T> Drop for Retired<T> {
+    fn drop(&mut self) {
+        // SAFETY: The owner transferred the allocation to the queue exactly once, and only the
+        // queue's `clear`, through an exclusive borrow of the publishing storage, or its own drop
+        // drops it.
+        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+    }
 }
 
 // SAFETY: This owner has the same thread transfer requirements as `Box<T>`.
@@ -23,7 +41,7 @@ impl<T> Default for DeletedEntries<T> {
 impl<T> DeletedEntries<T> {
     /// Transfer an owned memo to the queue without reconstructing its pointer.
     pub(super) fn push_owned(&self, memo: SharedBox<T>) {
-        self.memos.push(memo);
+        self.memos.push(Retired(memo.into_raw()));
     }
 
     /// Free all deleted memos, keeping the list available for reuse.
@@ -31,13 +49,9 @@ impl<T> DeletedEntries<T> {
     /// The queue belongs to an ingredient of the storage that published its allocations, so
     /// a mutable borrow excludes their readers, which borrow that storage.
     pub(super) fn clear(&mut self) -> usize {
-        let memos = std::mem::take(&mut self.memos);
-        let count = memos.count();
-        for memo in memos {
-            // SAFETY: The owner transfers the allocation exactly once, and this exclusive borrow
-            // of the publishing storage's queue excludes the readers of every queued allocation.
-            drop(unsafe { Box::from_raw(memo.into_raw().as_ptr()) });
-        }
+        // Clearing in place keeps the queue's buckets for the next revision's retirements.
+        let count = self.memos.count();
+        self.memos.clear();
         count
     }
 
@@ -61,12 +75,6 @@ impl<T> DeletedEntries<T> {
                 }
             }
         }
-    }
-}
-
-impl<T> Drop for DeletedEntries<T> {
-    fn drop(&mut self) {
-        self.clear();
     }
 }
 
