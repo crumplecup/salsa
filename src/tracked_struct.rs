@@ -224,6 +224,12 @@ where
     /// deleted in a later one (see [`Self::delete_entity`]).
     deferred_deletions: std::sync::Mutex<Vec<(Id, Revision)>>,
 
+    /// Whether `deferred_deletions` may hold anything, so that a deletion need not lock it to
+    /// find it empty. Set after a push and cleared under the lock when the list empties. A
+    /// deferral is ready only in a later revision, and beginning one takes the database
+    /// exclusively, so a push and its flag are seen by every deletion after it.
+    has_deferred: std::sync::atomic::AtomicBool,
+
     touched: crate::generation::Touched,
 
     /// The ids that tracked structs had in the process that saved the database, by the identity
@@ -564,6 +570,7 @@ where
             phantom: PhantomData,
             free_list: Default::default(),
             deferred_deletions: Default::default(),
+            has_deferred: Default::default(),
             touched: Default::default(),
             #[cfg(feature = "persistence")]
             restored: Default::default(),
@@ -893,7 +900,16 @@ where
     }
 
     /// Delete what was left for a later revision, now that one has begun.
+    #[inline]
     fn delete_what_was_deferred(&self, zalsa: &Zalsa) {
+        if self.has_deferred.load(std::sync::atomic::Ordering::Acquire) {
+            self.delete_what_was_deferred_cold(zalsa);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn delete_what_was_deferred_cold(&self, zalsa: &Zalsa) {
         let current = zalsa.current_revision();
         let ready: Vec<Id> = match self.deferred_deletions.lock() {
             Ok(mut deferred) if deferred.iter().any(|(_, asked)| *asked < current) => {
@@ -901,6 +917,10 @@ where
                     .into_iter()
                     .partition(|(_, asked)| *asked < current);
                 *deferred = waiting;
+                if deferred.is_empty() {
+                    self.has_deferred
+                        .store(false, std::sync::atomic::Ordering::Release);
+                }
                 ready.into_iter().map(|(id, _)| id).collect()
             }
             _ => return,
@@ -938,6 +958,8 @@ where
                 // deletion without ever removing their read lock.
                 if let Ok(mut deferred) = self.deferred_deletions.lock() {
                     deferred.push((id, revision));
+                    self.has_deferred
+                        .store(true, std::sync::atomic::Ordering::Release);
                 }
                 crate::tracing::diag!(INFO, target: "salsa::deferred",
                     ?id,
