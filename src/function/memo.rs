@@ -287,6 +287,7 @@ impl MemoHeader {
     }
 
     /// Tracked identities created by this query, retained independently of its value.
+    #[cfg(feature = "persistence")]
     pub(crate) fn tracked_output_ids(&self) -> impl Iterator<Item = Id> + '_ {
         self.revisions
             .tracked_struct_ids()
@@ -316,6 +317,7 @@ impl MemoHeader {
     }
 
     /// A revision stamp alone cannot make an explicitly invalidated memo current.
+    #[cfg(feature = "persistence")]
     pub(crate) fn is_verified_at(&self, revision: Revision) -> bool {
         self.verified_at.load() == revision && !self.revisions.out_of_date(Ordering::Acquire)
     }

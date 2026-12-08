@@ -332,6 +332,7 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
             .collect()
     }
 
+    #[cfg(feature = "persistence")]
     fn inspect_slot_matches(&self, inspection: &crate::zalsa::MemoInspection<'_>, id: Id) -> bool {
         let _value = inspection.storage().table().get::<Value<C>>(id);
         id.generation() == 0

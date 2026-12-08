@@ -1104,6 +1104,7 @@ where
             .collect()
     }
 
+    #[cfg(feature = "persistence")]
     fn inspect_slot_matches(&self, inspection: &crate::zalsa::MemoInspection<'_>, id: Id) -> bool {
         inspection.assert_ingredient(self);
         if inspection
@@ -1261,6 +1262,7 @@ where
     fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
         self
     }
+    #[cfg(feature = "persistence")]
     fn validate_interned(&self, inspection: &crate::zalsa::MemoInspection<'_>, id: Id) -> bool {
         self.validate_interned_key(inspection.storage(), id)
             .is_unchanged()

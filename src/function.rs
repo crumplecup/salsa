@@ -287,6 +287,7 @@ impl<'db> FunctionIngredientRef<'db> {
     }
 
     /// Where this query's memo for `input` is in the memo table of `input`.
+    #[cfg(feature = "persistence")]
     pub(crate) fn memo_index_for(&self, zalsa: &Zalsa, input: Id) -> MemoIngredientIndex {
         self.ingredient.memo_index_for(zalsa, input)
     }
@@ -336,6 +337,7 @@ impl<'db> FunctionIngredientRef<'db> {
     /// Returns the cached memo for `input` during exclusive inspection. Unlike [`Self::memo`],
     /// which asserts that an interned key was interned in the latest revision, this also reads
     /// the memos of idle keys: the inspection keeps their slots from being reused or freed.
+    #[cfg(feature = "persistence")]
     pub(crate) fn inspected_memo(
         &self,
         inspection: &crate::zalsa::MemoInspection<'db>,
@@ -367,6 +369,7 @@ pub(crate) trait FunctionIngredient: Send + Sync {
 
     /// The memo for `input` while `inspection` excludes writes to this ingredient's storage.
     /// Panics if this ingredient belongs to another storage.
+    #[cfg(feature = "persistence")]
     fn inspected_memo<'db>(
         &'db self,
         inspection: &crate::zalsa::MemoInspection<'db>,
@@ -376,6 +379,7 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     fn sync_table(&self) -> &SyncTable;
 
     /// Where this query's memo for `input` is in the memo table of `input`.
+    #[cfg(feature = "persistence")]
     fn memo_index_for(&self, zalsa: &Zalsa, input: Id) -> MemoIngredientIndex;
 
     /// Start or stop keeping the memos that running a query again replaces (see `Zalsa::record_memo_layer`).
@@ -947,6 +951,7 @@ where
         memo_slot.get_erased()
     }
 
+    #[cfg(feature = "persistence")]
     fn inspected_memo<'db>(
         &'db self,
         inspection: &crate::zalsa::MemoInspection<'db>,
@@ -970,6 +975,7 @@ where
         &self.sync_table
     }
 
+    #[cfg(feature = "persistence")]
     fn memo_index_for(&self, zalsa: &Zalsa, input: Id) -> MemoIngredientIndex {
         self.memo_ingredient_index(zalsa, input)
     }

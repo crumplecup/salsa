@@ -49,6 +49,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
 
     /// Whether `id` still names this slot's generation, without validating or reviving its key.
     #[doc(hidden)]
+    #[cfg(feature = "persistence")]
     fn inspect_slot_matches(
         &self,
         _inspection: &crate::zalsa::MemoInspection<'_>,
@@ -410,6 +411,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// Unlike passive inspection, successful validation keeps the identity live this revision.
     /// Other ingredient kinds conservatively decline validation.
     #[doc(hidden)]
+    #[cfg(feature = "persistence")]
     fn validate_interned(&self, _inspection: &crate::zalsa::MemoInspection<'_>, _id: Id) -> bool {
         false
     }

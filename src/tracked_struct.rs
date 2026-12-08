@@ -1157,6 +1157,7 @@ where
             .collect()
     }
 
+    #[cfg(feature = "persistence")]
     fn inspect_slot_matches(&self, inspection: &crate::zalsa::MemoInspection<'_>, id: Id) -> bool {
         let value = inspection.storage().table().get::<Value<C>>(id);
         value.generation.load(std::sync::atomic::Ordering::Acquire) == id.generation()

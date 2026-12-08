@@ -484,6 +484,7 @@ pub mod plumbing {
         ErasedJar, HasJar, IngredientIndex, JarKind, Zalsa, ZalsaDatabase, register_jar,
         transmute_data_ptr, views,
     };
+    #[cfg(feature = "persistence")]
     pub use crate::zalsa::{ExclusiveMemo, ExclusiveMemos, MemoInspection};
     pub use crate::zalsa_local::ZalsaLocal;
 

@@ -250,6 +250,7 @@ unsafe impl<T: HasStorage> ZalsaDatabase for T {
         self.storage_mut().cancel_others()
     }
 
+    #[cfg(feature = "persistence")]
     fn zalsa_mut_for_inspection(&mut self) -> &mut Zalsa {
         let storage = self.storage_mut();
         if Arc::strong_count(&storage.handle.zalsa_impl) == 1 {

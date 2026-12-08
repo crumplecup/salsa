@@ -1,3 +1,4 @@
+#[cfg(feature = "persistence")]
 mod exclusive;
 #[cfg(feature = "persistence")]
 pub(crate) use exclusive::{LayerSlots, MemoReclamation, ReplacedMemos};
@@ -8,6 +9,7 @@ pub use exclusive::MemoMutation;
 pub use exclusive::MemoReader;
 #[cfg(feature = "persistence")]
 pub use exclusive::TrackedFieldMutation;
+#[cfg(feature = "persistence")]
 pub use exclusive::{ExclusiveMemo, ExclusiveMemos, MemoInspection};
 
 use std::any::{Any, TypeId};
@@ -65,6 +67,7 @@ pub unsafe trait ZalsaDatabase: Any {
     /// Exclusive access for metadata inspection, without changing query state.
     /// Implementations may avoid cancellation when this is the only handle.
     /// Callers must not execute queries or mutate memo values through this access.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     fn zalsa_mut_for_inspection(&mut self) -> &mut Zalsa {
         self.zalsa_mut()
@@ -833,6 +836,7 @@ impl Zalsa {
     ///
     /// Obtaining `&mut Zalsa` through a database first cancels and drains other handles.
     /// Memo references borrow the returned guard, so they cannot survive its release.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     pub fn exclusive_memos(&mut self) -> ExclusiveMemos<'_> {
         ExclusiveMemos::new(self)
