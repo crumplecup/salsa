@@ -22,8 +22,10 @@ use crate::revision::{AtomicRevision, OptionalAtomicRevision};
 use crate::runtime::Stamp;
 use crate::salsa_struct::SalsaStructInDb;
 use crate::sync::Arc;
+use crate::table::Slot;
+#[cfg(feature = "persistence")]
+use crate::table::Table;
 use crate::table::memo::{MemoTable, MemoTableTypes};
-use crate::table::{Slot, Table};
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{Durability, Event, Id, Revision};
@@ -188,6 +190,7 @@ pub trait TrackedStructInDb: SalsaStructInDb {
 }
 
 /// How the values of a struct's fields are copied, for a struct whose fields a layer puts back.
+#[cfg(feature = "persistence")]
 type FieldCloner<C> =
     fn(&<C as Configuration>::Fields<'static>) -> <C as Configuration>::Fields<'static>;
 
@@ -242,16 +245,20 @@ where
     memo_table_types: Arc<MemoTableTypes>,
 
     /// How the values of the fields are copied, for a struct whose fields a layer puts back (see `Database::keep_fields_over_layers`).
+    #[cfg(feature = "persistence")]
     cloner: std::sync::OnceLock<FieldCloner<C>>,
 
     /// While a layer is recorded: what each struct that was written held before the first write of it.
+    #[cfg(feature = "persistence")]
     kept: std::sync::Mutex<crate::hash::FxHashMap<Id, KeptFields<C>>>,
 
     /// Whether a layer is being recorded: looked at before the log is, so that a write when nothing is recorded takes no lock.
+    #[cfg(feature = "persistence")]
     keeping: std::sync::atomic::AtomicBool,
 }
 
 /// The fields of a tracked struct as a layer holds them: their values, and when each was last written with a value that was not the one it had.
+#[cfg(feature = "persistence")]
 struct KeptFields<C: Configuration> {
     generation: u32,
     fields: C::Fields<'static>,
@@ -560,8 +567,11 @@ where
             #[cfg(feature = "persistence")]
             has_restored: std::sync::atomic::AtomicBool::new(false),
             memo_table_types: Arc::new(MemoTableTypes::default()),
+            #[cfg(feature = "persistence")]
             cloner: Default::default(),
+            #[cfg(feature = "persistence")]
             kept: Default::default(),
+            #[cfg(feature = "persistence")]
             keeping: Default::default(),
         }
     }
@@ -750,6 +760,7 @@ where
         slot.revive();
 
         // Capture a layer's original fields while the guard excludes readers.
+        #[cfg(feature = "persistence")]
         if self.keeping.load(std::sync::atomic::Ordering::Acquire)
             && let Some(cloner) = self.cloner.get()
         {
@@ -808,6 +819,7 @@ where
     }
 
     /// Exchange what each struct holds with what `entries` holds of it, which is then what the struct held: the same whichever way it goes.
+    #[cfg(feature = "persistence")]
     fn exchange(
         &self,
         mut access: crate::zalsa::TrackedFieldMutation<'_>,
@@ -865,6 +877,7 @@ where
 
     /// Fetch the data for a given id created by this ingredient from the table,
     /// -giving it the appropriate type.
+    #[cfg(feature = "persistence")]
     fn data_raw(table: &Table, id: Id) -> *mut Value<C> {
         table.get_raw(id)
     }
@@ -1339,11 +1352,13 @@ where
         self
     }
 
+    #[cfg(feature = "persistence")]
     fn as_layered(&self) -> Option<&dyn crate::ingredient::LayeredIngredient> {
         Some(self)
     }
 }
 
+#[cfg(feature = "persistence")]
 impl<C> crate::ingredient::LayeredIngredient for IngredientImpl<C>
 where
     C: Configuration,

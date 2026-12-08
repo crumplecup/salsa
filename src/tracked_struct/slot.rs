@@ -216,6 +216,7 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
         }
     }
 
+    #[cfg(feature = "persistence")]
     pub fn clone_fields(
         &self,
         cloner: fn(&C::Fields<'static>) -> C::Fields<'static>,

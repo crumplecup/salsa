@@ -413,6 +413,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     }
 
     /// This ingredient's part in memo layers, if it takes one.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     fn as_layered(&self) -> Option<&dyn LayeredIngredient> {
         None
@@ -423,6 +424,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
 /// across a layer, and keeping the results of a flip by what they read (see [`crate::variants`]).
 /// Reached from an [`Ingredient`] through [`Ingredient::as_layered`]; the ingredients that hold
 /// nothing a layer keeps do not implement it.
+#[cfg(feature = "persistence")]
 #[doc(hidden)]
 pub trait LayeredIngredient: Ingredient {
     /// Say how the fields of the struct are copied, so that a layer puts them back: for the ingredient of a tracked struct whose fields are of the type the function copies.

@@ -513,6 +513,7 @@ where
             CycleRecoveryStrategy::Panic => {
                 let active_query = claim_guard.zalsa_local().push_query(database_key_index);
                 // Before the old memo's ids, which stand where both have one.
+                #[cfg(feature = "persistence")]
                 active_query
                     .seed_tracked_struct_ids(&self.held_of(zalsa, database_key_index.key_index()));
                 let (new_value, active_query) = Self::execute_query(
@@ -540,6 +541,7 @@ where
         };
 
         // A struct a flip is why this run did not make is held and not deleted.
+        #[cfg(feature = "persistence")]
         self.delete_of_stale(
             zalsa,
             database_key_index.key_index(),

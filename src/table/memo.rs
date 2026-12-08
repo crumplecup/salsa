@@ -375,6 +375,7 @@ pub(crate) struct MemoTableWithTypesMut<'a> {
 impl MemoTableWithTypesMut<'_> {
     /// Publish an owned memo and transfer the displaced allocation back to the caller.
     /// Construction of this view excludes references to either allocation.
+    #[cfg(feature = "persistence")]
     pub(crate) fn replace<M: Memo>(
         &mut self,
         memo_ingredient_index: MemoIngredientIndex,

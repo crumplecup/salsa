@@ -275,6 +275,7 @@ mod generation;
 mod restore;
 #[cfg(feature = "persistence")]
 mod save;
+#[cfg(feature = "persistence")]
 mod variants;
 pub use certify::CertifyReport;
 mod flatten;
@@ -395,8 +396,11 @@ pub use self::salsa_value::SalsaValue;
 #[cfg(feature = "persistence")]
 pub use self::save::{SaveError, SaveErrorKind};
 pub use self::storage::{Storage, StorageHandle};
+#[cfg(feature = "persistence")]
 pub use self::variants::{KeptResults, kept_results};
-pub use self::zalsa::{IngredientIndex, MemoLayer, MemoLayerSwapError};
+pub use self::zalsa::IngredientIndex;
+#[cfg(feature = "persistence")]
+pub use self::zalsa::{MemoLayer, MemoLayerSwapError};
 pub use self::zalsa_local::CancellationToken;
 pub use crate::attach::{attach, attach_allow_change, with_attached_database};
 pub use crate::interned::{HashEqLike, Lookup};
@@ -435,8 +439,10 @@ pub mod plumbing {
     pub use crate::durability::Durability;
     pub use crate::id::{AsId, FromId, FromIdWithDb, Id};
     #[cfg(feature = "persistence")]
+    pub use crate::ingredient::LayeredIngredient;
+    #[cfg(feature = "persistence")]
     pub use crate::ingredient::PersistIngredient;
-    pub use crate::ingredient::{Ingredient, Jar, LayeredIngredient, Location};
+    pub use crate::ingredient::{Ingredient, Jar, Location};
     pub use crate::ingredient_cache::IngredientCache;
     pub use crate::interned::{HashEqLike, Lookup};
     pub use crate::key::DatabaseKeyIndex;

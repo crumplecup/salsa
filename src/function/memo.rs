@@ -292,6 +292,7 @@ impl MemoHeader {
     }
 
     /// The ingredient and identity of each tracked output, without exposing mutable revisions.
+    #[cfg(feature = "persistence")]
     pub(crate) fn tracked_outputs(
         &self,
     ) -> impl Iterator<Item = (crate::IngredientIndex, Id)> + '_ {

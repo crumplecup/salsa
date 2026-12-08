@@ -12,12 +12,15 @@ use rustc_hash::FxHashMap;
 use super::{MemoIngredientIndex, Zalsa};
 
 /// A memo taken out of its slot, erased so that layers can hold the memos of every query.
+#[cfg(feature = "persistence")]
 pub(crate) type OwnedMemo = Box<dyn std::any::Any + Send>;
 
 /// The memos a query replaced while a layer was recorded, by key.
+#[cfg(feature = "persistence")]
 pub(crate) type ReplacedMemos = Vec<(Id, OwnedMemo)>;
 
 /// One query's slots in a layer, by key: `None` where that state has no memo.
+#[cfg(feature = "persistence")]
 pub(crate) type LayerSlots = Vec<(Id, Option<OwnedMemo>)>;
 
 /// A borrow of the database's memo storage that excludes query execution and storage mutation.
@@ -42,19 +45,24 @@ pub struct MemoInspection<'storage> {
 /// A mutable borrow of the exclusive guard, permitting reclamation of allocations
 /// whose published references cannot remain live. Unlike inspection, constructing
 /// this proof excludes every memo reference borrowed from the guard itself.
+#[cfg(feature = "persistence")]
 pub(crate) struct MemoReclamation<'guard> {
     zalsa: &'guard Zalsa,
 }
 
+#[cfg(feature = "persistence")]
 impl MemoReclamation<'_> {
+    #[cfg(feature = "persistence")]
     pub(crate) fn storage(&self) -> &Zalsa {
         self.zalsa
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn inspection(&self) -> MemoInspection<'_> {
         MemoInspection { zalsa: self.zalsa }
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn assert_ingredient(&self, ingredient: &dyn crate::ingredient::Ingredient) {
         self.zalsa.assert_ingredient(ingredient);
     }
@@ -252,13 +260,16 @@ pub struct MemoMutation<'guard> {
 
 /// Exclusive field access tied to the ingredient that owns the retained fields.
 /// Construction splits one storage borrow; neither part can come from another database.
+#[cfg(feature = "persistence")]
 #[doc(hidden)]
 pub struct TrackedFieldMutation<'guard> {
     table: &'guard mut crate::table::Table,
     ingredient: &'guard dyn crate::ingredient::Ingredient,
 }
 
+#[cfg(feature = "persistence")]
 impl TrackedFieldMutation<'_> {
+    #[cfg(feature = "persistence")]
     pub(crate) fn table_for(
         &mut self,
         ingredient: &dyn crate::ingredient::Ingredient,
@@ -279,6 +290,7 @@ impl MemoMutation<'_> {
 
     /// Install a checked owned memo without exposing the storage or a raw pointer.
     /// The mutable guard borrow excludes readers of both allocations.
+    #[cfg(feature = "persistence")]
     pub(crate) fn replace_owned<C: crate::function::Configuration>(
         self,
         ingredient: &crate::function::IngredientImpl<C>,
@@ -432,10 +444,12 @@ impl ExclusiveMemo<'_> {
 }
 
 impl<'storage> ExclusiveMemos<'storage> {
+    #[cfg(feature = "persistence")]
     pub(crate) fn reclamation(&mut self) -> MemoReclamation<'_> {
         MemoReclamation { zalsa: self.zalsa }
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn exchange_fields(&mut self, index: IngredientIndex, entries: &mut OwnedMemo) {
         let ingredient = &*self.zalsa.ingredients_vec[index.as_u32() as usize];
         let access = TrackedFieldMutation {
@@ -678,6 +692,7 @@ impl<'storage> ExclusiveMemos<'storage> {
             .collect()
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn record_replaced(&mut self, index: IngredientIndex, on: bool) {
         let access = self.reclamation();
         if let Some(function) = access.storage().lookup_ingredient(index).as_function() {
@@ -685,6 +700,7 @@ impl<'storage> ExclusiveMemos<'storage> {
         }
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn take_replaced(&mut self, index: IngredientIndex) -> ReplacedMemos {
         let access = self.reclamation();
         let Some(function) = access.storage().lookup_ingredient(index).as_function() else {
@@ -693,6 +709,7 @@ impl<'storage> ExclusiveMemos<'storage> {
         function.take_replaced_memos(&access)
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn take_created(&mut self, index: IngredientIndex) -> Vec<Id> {
         self.zalsa
             .lookup_ingredient(index)
@@ -701,6 +718,7 @@ impl<'storage> ExclusiveMemos<'storage> {
             .unwrap_or_default()
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn take_replaced_struct_makers(
         &mut self,
         index: IngredientIndex,
@@ -712,6 +730,7 @@ impl<'storage> ExclusiveMemos<'storage> {
         function.take_replaced_struct_makers(&access)
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn made_structs_changed_after(
         &self,
         index: IngredientIndex,
@@ -732,6 +751,7 @@ impl<'storage> ExclusiveMemos<'storage> {
     /// Require a maker to replay after restoring its fields. Retain the old value, dependencies,
     /// accumulated contributions and tracked identities to seed that replay. Invalidation does
     /// not remove outputs or advance a revision: the layer caller has already restored inputs.
+    #[cfg(feature = "persistence")]
     pub(super) fn invalidate(&mut self, index: IngredientIndex, ids: &[Id]) {
         for &id in ids {
             if let Some(access) = self.mutation(DatabaseKeyIndex::new(index, id)) {
@@ -753,6 +773,7 @@ impl<'storage> ExclusiveMemos<'storage> {
             .take_memo(index)
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn swap(
         &mut self,
         index: IngredientIndex,
@@ -935,6 +956,7 @@ mod field_inspection_tests {
         setting.value(db).to_string()
     }
 
+    #[cfg(feature = "persistence")]
     #[test]
     fn exclusive_installation_transfers_ownership_and_preserves_slots_on_type_rejection() {
         let mut db = crate::DatabaseImpl::default();
@@ -964,6 +986,7 @@ mod field_inspection_tests {
         assert_eq!(payload(&db, setting), "10");
     }
 
+    #[cfg(feature = "persistence")]
     #[test]
     fn exclusive_installation_rejects_a_foreign_ingredient_before_replacement() {
         let owner = crate::DatabaseImpl::default();
@@ -993,6 +1016,7 @@ mod field_inspection_tests {
         assert_eq!(payload(&owner, owner_setting), "30");
     }
 
+    #[cfg(feature = "persistence")]
     #[test]
     fn reclamation_rejects_foreign_ingredients() {
         use crate::function::FunctionIngredient;

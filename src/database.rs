@@ -107,6 +107,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// Keep the memos that queries replace when they run again, from now until `end_memo_layer`.
     ///
     /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     fn record_memo_layer(&mut self) {
         self.zalsa_mut().record_memo_layer();
@@ -115,6 +116,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// Put back the memos that were replaced since `record_memo_layer`, as they were, and give back the ones they replaced.
     ///
     /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     fn end_memo_layer(&mut self) -> crate::zalsa::MemoLayer {
         self.zalsa_mut().end_memo_layer()
@@ -136,6 +138,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// Panics with [`crate::MemoLayerSwapError`] if the layer belongs to another storage.
     ///
     /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     #[track_caller]
     fn swap_memo_layer(&mut self, layer: crate::zalsa::MemoLayer) -> crate::zalsa::MemoLayer {
@@ -145,6 +148,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// Swap a layer owned by this storage, returning a foreign layer in a typed error.
     ///
     /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     #[track_caller]
     fn try_swap_memo_layer(

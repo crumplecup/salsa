@@ -1,9 +1,10 @@
 mod exclusive;
+#[cfg(feature = "persistence")]
 pub(crate) use exclusive::{LayerSlots, MemoReclamation, ReplacedMemos};
 
-pub use exclusive::{
-    ExclusiveMemo, ExclusiveMemos, MemoInspection, MemoMutation, MemoReader, TrackedFieldMutation,
-};
+#[cfg(feature = "persistence")]
+pub use exclusive::TrackedFieldMutation;
+pub use exclusive::{ExclusiveMemo, ExclusiveMemos, MemoInspection, MemoMutation, MemoReader};
 
 use std::any::{Any, TypeId};
 use std::hash::BuildHasherDefault;
@@ -183,8 +184,10 @@ pub struct Zalsa {
     memo_ingredient_indices: Vec<Vec<IngredientIndex>>,
 
     /// The revision a memo layer began recording in.
+    #[cfg(feature = "persistence")]
     layer_started: Revision,
     /// Whether a layer is being recorded (see [`Self::record_memo_layer`]).
+    #[cfg(feature = "persistence")]
     layer_recording: bool,
 
     /// Map from the type-id of an `impl Jar` to the index of its first ingredient.
@@ -296,7 +299,9 @@ impl Zalsa {
             spill_storage: SPILL_STORAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             runtime: Runtime::default(),
             memo_ingredient_indices: Default::default(),
+            #[cfg(feature = "persistence")]
             layer_started: Revision::start(),
+            #[cfg(feature = "persistence")]
             layer_recording: false,
             event_callback,
             owner_index: Default::default(),
@@ -866,6 +871,7 @@ impl Zalsa {
     }
 
     /// Start keeping the memos that queries replace when they run again, so that the state before can be put back (see `Database::record_memo_layer`).
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     pub fn record_memo_layer(&mut self) {
         // One that is being recorded goes on from where it began.
@@ -887,6 +893,7 @@ impl Zalsa {
 
     /// Put back the memos the recording kept (the state before the flip), and take out of their slots those the flip made for the first time that read what it changed; give back
     /// what was in the slots (the flipped state's) as a layer to swap in again.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     pub fn end_memo_layer(&mut self) -> MemoLayer {
         let started = self.layer_started;
@@ -989,6 +996,7 @@ impl Zalsa {
     }
 
     /// Exchange what the structs hold with what a layer holds of them.
+    #[cfg(feature = "persistence")]
     fn exchange_fields(&mut self, fields: &mut [(IngredientIndex, Box<dyn std::any::Any + Send>)]) {
         let mut access = self.exclusive_memos();
         for (index, entries) in fields {
@@ -997,6 +1005,7 @@ impl Zalsa {
     }
 
     /// Put each entry in its slot (`None`: empty the slot) and give back what was there, in the same form: the same swap whichever way it goes.
+    #[cfg(feature = "persistence")]
     fn swap_entries(
         &mut self,
         index: IngredientIndex,
@@ -1007,6 +1016,7 @@ impl Zalsa {
 
     /// Invalidate makers after restoring the layer's fields. Their old output identities remain
     /// available to replay; this neither removes the memo nor evicts its value.
+    #[cfg(feature = "persistence")]
     fn make_layer_stale(&mut self, layer: &MemoLayer) {
         let mut memos = self.exclusive_memos();
         for (index, ids) in &layer.stale {
@@ -1016,6 +1026,7 @@ impl Zalsa {
 
     /// Put a layer's memos in their slots and give back what was there: the same swap whichever way it goes.
     /// Panics with [`MemoLayerSwapError`] if the layer belongs to another storage.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     #[track_caller]
     pub fn swap_memo_layer(&mut self, layer: MemoLayer) -> MemoLayer {
@@ -1025,6 +1036,7 @@ impl Zalsa {
 
     /// Swap a layer after checking that its allocations belong to this storage.
     /// Rejection returns the layer without changing any fields or memos.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     #[track_caller]
     pub fn try_swap_memo_layer(
@@ -1415,6 +1427,7 @@ pub(crate) unsafe fn transmute_data_mut_ptr<T: ?Sized, U>(t: &mut T) -> &mut U {
 }
 
 /// The memos of one state of a flip, by query and key: what a flip changed, kept as it was computed, to be put back in the slots when the state comes back.
+#[cfg(feature = "persistence")]
 #[doc(hidden)]
 #[derive(Default)]
 pub struct MemoLayer {
@@ -1429,12 +1442,14 @@ pub struct MemoLayer {
 
 /// A memo layer cannot be restored into a different database storage.
 /// The rejected layer remains available for restoration into its original storage.
+#[cfg(feature = "persistence")]
 #[derive(Debug)]
 pub struct MemoLayerSwapError {
     layer: MemoLayer,
     location: &'static std::panic::Location<'static>,
 }
 
+#[cfg(feature = "persistence")]
 impl MemoLayerSwapError {
     /// The caller that attempted the swap, including through `#[track_caller]` helpers.
     pub fn location(&self) -> &'static std::panic::Location<'static> {
@@ -1447,6 +1462,7 @@ impl MemoLayerSwapError {
     }
 }
 
+#[cfg(feature = "persistence")]
 impl std::fmt::Display for MemoLayerSwapError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -1457,8 +1473,10 @@ impl std::fmt::Display for MemoLayerSwapError {
     }
 }
 
+#[cfg(feature = "persistence")]
 impl std::error::Error for MemoLayerSwapError {}
 
+#[cfg(feature = "persistence")]
 impl std::fmt::Debug for MemoLayer {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -1472,6 +1490,7 @@ impl std::fmt::Debug for MemoLayer {
     }
 }
 
+#[cfg(feature = "persistence")]
 impl MemoLayer {
     /// How many memos the layer holds.
     #[doc(hidden)]

@@ -286,6 +286,7 @@ impl<'db> FunctionIngredientRef<'db> {
         self.ingredient.memo_index_for(zalsa, input)
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn record_replaced_memos(
         &self,
         access: &crate::zalsa::MemoReclamation<'_>,
@@ -294,6 +295,7 @@ impl<'db> FunctionIngredientRef<'db> {
         self.ingredient.record_replaced_memos(access, on);
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn take_replaced_memos(
         &self,
         access: &crate::zalsa::MemoReclamation<'_>,
@@ -304,6 +306,7 @@ impl<'db> FunctionIngredientRef<'db> {
     /// The memos that made tracked structs and were replaced while recording, as [`Self::take_replaced_memos`] gives those that made none: those that can be put back, and the
     /// keys of those that cannot.
     ///
+    #[cfg(feature = "persistence")]
     pub(crate) fn take_replaced_struct_makers(
         &self,
         access: &crate::zalsa::MemoReclamation<'_>,
@@ -311,10 +314,12 @@ impl<'db> FunctionIngredientRef<'db> {
         self.ingredient.take_replaced_struct_makers(access)
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn take_created_memo_keys(&self) -> Vec<Id> {
         self.ingredient.take_created_memo_keys()
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn replace_owned_memo(
         &self,
         access: crate::zalsa::MemoMutation<'_>,
@@ -369,9 +374,11 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     fn memo_index_for(&self, zalsa: &Zalsa, input: Id) -> MemoIngredientIndex;
 
     /// Start or stop keeping the memos that running a query again replaces (see `Zalsa::record_memo_layer`).
+    #[cfg(feature = "persistence")]
     fn record_replaced_memos(&self, access: &crate::zalsa::MemoReclamation<'_>, on: bool);
 
     /// The memos replaced while recording, as they were, the first of each key; recording stops.
+    #[cfg(feature = "persistence")]
     fn take_replaced_memos(
         &self,
         access: &crate::zalsa::MemoReclamation<'_>,
@@ -380,16 +387,19 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     /// The memos that made tracked structs and were replaced while recording. One whose run since made the same structs, of kinds whose fields are put back, is given back to
     /// be put back with them; the key of any other is given to be made out of date at each swap.
     ///
+    #[cfg(feature = "persistence")]
     fn take_replaced_struct_makers(
         &self,
         access: &crate::zalsa::MemoReclamation<'_>,
     ) -> (crate::zalsa::ReplacedMemos, Vec<Id>);
 
     /// The keys that got a memo for the first time while recording.
+    #[cfg(feature = "persistence")]
     fn take_created_memo_keys(&self) -> Vec<Id>;
 
     /// Install an owned memo through its exclusive mutation capability. A type
     /// mismatch returns the incoming allocation without changing the slot.
+    #[cfg(feature = "persistence")]
     fn replace_owned_memo(
         &self,
         access: crate::zalsa::MemoMutation<'_>,
@@ -410,16 +420,20 @@ pub(crate) trait FunctionIngredient: Send + Sync {
 }
 
 /// A replaced memo, kept by key while a layer is recorded.
+#[cfg(feature = "persistence")]
 type RecordedMemos<C> = Vec<(Id, delete::SharedBox<memo::Memo<C>>)>;
 
 /// The kept results of each key.
+#[cfg(feature = "persistence")]
 type KeptVariants<C> =
     crate::hash::FxHashMap<Id, Vec<crate::variants::Kept<delete::SharedBox<memo::Memo<C>>>>>;
 
 /// The tracked structs held for each key, with the identity each was made with.
+#[cfg(feature = "persistence")]
 type HeldStructs = crate::hash::FxHashMap<Id, Vec<(crate::tracked_struct::Identity, Id)>>;
 
 /// What a state holds of each key's kept result that was given back: what it read, and its bytes.
+#[cfg(feature = "persistence")]
 type GivenBack = crate::hash::FxHashMap<Id, (crate::variants::Read, Arc<[u8]>)>;
 
 /// Function ingredients are the "workhorse" of salsa.
@@ -485,38 +499,49 @@ pub struct IngredientImpl<C: Configuration> {
 
     /// While a layer is being recorded: the memos that a query running again replaced, as they were, in the order they were replaced. They are kept and not freed, so that
     /// the state before the flip can be put back (see `Zalsa::end_memo_layer`).
+    #[cfg(feature = "persistence")]
     recorded: std::sync::Mutex<Option<RecordedMemos<C>>>,
 
     /// While a layer is being recorded: the keys of the memos that made tracked structs and were replaced. What they made cannot be put back by putting them back, so they are
     /// not kept: they are made out of date at each swap, and run again against the state that is swapped in.
+    #[cfg(feature = "persistence")]
     recorded_stale: std::sync::Mutex<RecordedMemos<C>>,
 
     /// Whether a layer is being recorded: looked at before the log is, so that a query that runs again when nothing is recorded takes no lock.
+    #[cfg(feature = "persistence")]
     recording: std::sync::atomic::AtomicBool,
 
     /// While a layer is being recorded: the keys that got a memo for the first time, which the state before the flip does not have.
+    #[cfg(feature = "persistence")]
     recorded_created: std::sync::Mutex<Vec<Id>>,
 
     /// What the memos of the layer being recorded read, said while it was in force: each moves to `variants` when the layer takes it out of its slot.
+    #[cfg(feature = "persistence")]
     pending_variants: std::sync::Mutex<crate::hash::FxHashMap<Id, crate::variants::Read>>,
 
     /// Whether `pending_variants` may hold anything, so that replacing a memo takes its lock only
     /// when it might: set and cleared with the lock held.
+    #[cfg(feature = "persistence")]
     has_pending_variants: std::sync::atomic::AtomicBool,
 
     /// The kept results of each key, with what each read.
+    #[cfg(feature = "persistence")]
     variants: std::sync::Mutex<KeptVariants<C>>,
 
     /// The tracked structs each key's memos have made that a flip is why they stopped, or started, making them: kept allocated and given back to the next run
     /// that makes them, so that a struct a context declares is the same struct each time the context is flipped in, in this process or a later one.
+    #[cfg(feature = "persistence")]
     held: std::sync::Mutex<HeldStructs>,
     /// Whether there is a held struct: looked at before the map is.
+    #[cfg(feature = "persistence")]
     has_held: std::sync::atomic::AtomicBool,
 
     /// What a state holds of a kept result that was given back, for it to be kept again as it is: one that reads the same is the same result.
+    #[cfg(feature = "persistence")]
     given_back: std::sync::Mutex<GivenBack>,
 
     /// Whether there is a kept result: looked at before the map is, so that a query that runs when none is takes no lock.
+    #[cfg(feature = "persistence")]
     has_variants: std::sync::atomic::AtomicBool,
 
     /// Keep borrowed diagnostic payloads alive through this revision, even if
@@ -525,6 +550,7 @@ pub struct IngredientImpl<C: Configuration> {
     contribution_reads: boxcar::Vec<std::sync::Arc<contribution_snapshot::ContributionSnapshot>>,
 }
 
+#[cfg(feature = "persistence")]
 impl<C: Configuration> Drop for IngredientImpl<C> {
     /// Retained memos may be published allocations, which free only through retirement.
     /// Dropping the ingredient excludes their readers, so hand them to the deletion queue,
@@ -563,6 +589,7 @@ where
     C: Configuration,
 {
     /// Hold `structs`, which a memo of `id` made.
+    #[cfg(feature = "persistence")]
     fn hold(
         &self,
         id: Id,
@@ -587,6 +614,7 @@ where
     }
 
     /// The held structs of `id` that are still there, to start a run's identities from.
+    #[cfg(feature = "persistence")]
     fn held_of(&self, zalsa: &Zalsa, id: Id) -> Vec<(crate::tracked_struct::Identity, Id)> {
         if !self.has_held.load(std::sync::atomic::Ordering::Acquire) {
             return Vec::new();
@@ -612,6 +640,7 @@ where
     }
 
     /// Of the structs a run of `id` did not make again, those to delete: none while a flip is recorded, which holds them, and not the held ones after.
+    #[cfg(feature = "persistence")]
     fn delete_of_stale(
         &self,
         zalsa: &Zalsa,
@@ -649,6 +678,7 @@ where
     }
 
     /// Keep `memo` as a result of `id` that read `read`, in place of one kept that read the same.
+    #[cfg(feature = "persistence")]
     fn keep_variant(
         &self,
         id: Id,
@@ -701,16 +731,27 @@ where
             touched: Default::default(),
             #[cfg(feature = "persistence")]
             restored_sets: None,
+            #[cfg(feature = "persistence")]
             recorded: std::sync::Mutex::new(None),
+            #[cfg(feature = "persistence")]
             recorded_stale: std::sync::Mutex::new(Vec::new()),
+            #[cfg(feature = "persistence")]
             recording: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(feature = "persistence")]
             recorded_created: std::sync::Mutex::new(Vec::new()),
+            #[cfg(feature = "persistence")]
             pending_variants: Default::default(),
+            #[cfg(feature = "persistence")]
             has_pending_variants: Default::default(),
+            #[cfg(feature = "persistence")]
             variants: Default::default(),
+            #[cfg(feature = "persistence")]
             given_back: Default::default(),
+            #[cfg(feature = "persistence")]
             held: Default::default(),
+            #[cfg(feature = "persistence")]
             has_held: Default::default(),
+            #[cfg(feature = "persistence")]
             has_variants: Default::default(),
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
             contribution_reads: Default::default(),
@@ -762,6 +803,19 @@ where
 
         let (memo, replaced) =
             self.insert_memo_into_table_for(zalsa, id, Box::new(memo), memo_ingredient_index);
+        #[cfg(feature = "persistence")]
+        self.retain_replaced(id, replaced);
+        #[cfg(not(feature = "persistence"))]
+        if let Some(old_value) = replaced {
+            self.deleted_entries.push_owned(old_value.into_inner());
+        }
+        memo
+    }
+
+    /// Where a memo that a newer one replaced goes: to the layer being recorded, to the kept results
+    /// when the layer that is in force read it, and otherwise to be freed.
+    #[cfg(feature = "persistence")]
+    fn retain_replaced(&self, id: Id, replaced: Option<delete::RetireOnDrop<'_, memo::Memo<C>>>) {
         if replaced.is_none() && self.recording.load(std::sync::atomic::Ordering::Acquire) {
             self.recorded_created
                 .lock()
@@ -819,7 +873,6 @@ where
                 self.deleted_entries.push_owned(old_value.into_inner());
             }
         }
-        memo
     }
 
     #[inline]
@@ -916,6 +969,7 @@ where
         self.memo_ingredient_index(zalsa, input)
     }
 
+    #[cfg(feature = "persistence")]
     fn record_replaced_memos(&self, access: &crate::zalsa::MemoReclamation<'_>, on: bool) {
         access.assert_ingredient(self);
         let mut recorded = self
@@ -934,6 +988,7 @@ where
             .store(on, std::sync::atomic::Ordering::Release);
     }
 
+    #[cfg(feature = "persistence")]
     fn take_replaced_memos(
         &self,
         access: &crate::zalsa::MemoReclamation<'_>,
@@ -967,6 +1022,7 @@ where
             .collect()
     }
 
+    #[cfg(feature = "persistence")]
     fn take_replaced_struct_makers(
         &self,
         access: &crate::zalsa::MemoReclamation<'_>,
@@ -1078,6 +1134,7 @@ where
         (put_back, stale)
     }
 
+    #[cfg(feature = "persistence")]
     fn take_created_memo_keys(&self) -> Vec<Id> {
         let mut ids = std::mem::take(
             &mut *self
@@ -1090,6 +1147,7 @@ where
         ids
     }
 
+    #[cfg(feature = "persistence")]
     fn replace_owned_memo(
         &self,
         access: crate::zalsa::MemoMutation<'_>,
@@ -1473,6 +1531,7 @@ where
             }
             return false;
         }
+        #[cfg(feature = "persistence")]
         if self.has_variants.load(std::sync::atomic::Ordering::Acquire)
             || self.has_held.load(std::sync::atomic::Ordering::Acquire)
         {
@@ -1527,11 +1586,13 @@ where
         self
     }
 
+    #[cfg(feature = "persistence")]
     fn as_layered(&self) -> Option<&dyn crate::ingredient::LayeredIngredient> {
         Some(self)
     }
 }
 
+#[cfg(feature = "persistence")]
 impl<C> crate::ingredient::LayeredIngredient for IngredientImpl<C>
 where
     C: Configuration,

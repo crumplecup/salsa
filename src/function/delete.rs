@@ -42,6 +42,7 @@ impl<T> DeletedEntries<T> {
     }
 
     /// Deduplication must retire displaced allocations just like publication.
+    #[cfg(feature = "persistence")]
     pub(super) fn retire_matching_variants(
         &self,
         variants: &mut Vec<crate::variants::Kept<SharedBox<T>>>,
@@ -85,6 +86,7 @@ pub(super) struct SharedBox<T> {
 }
 
 impl<T> SharedBox<T> {
+    #[cfg(feature = "persistence")]
     pub(super) fn from_box(value: Box<T>) -> Self {
         Self {
             value: NonNull::from(Box::leak(value)),
@@ -126,6 +128,7 @@ impl<T> SharedBox<T> {
     /// Reclaim through a mutable borrow of the owning storage's exclusive guard,
     /// including allocations retired in its current revision.
     /// A foreign capability returns the owner unchanged, preserving live readers.
+    #[cfg(feature = "persistence")]
     pub(super) fn try_reclaim_exclusive(
         self,
         access: &crate::zalsa::MemoReclamation<'_>,
@@ -144,6 +147,7 @@ impl<T> SharedBox<T> {
 
     /// Free now through the owning storage's exclusive capability. A foreign owner is leaked
     /// rather than freed, preserving that storage's readers.
+    #[cfg(feature = "persistence")]
     pub(super) fn release_exclusive(self, access: &crate::zalsa::MemoReclamation<'_>) {
         drop(self.try_reclaim_exclusive(access));
     }
@@ -248,6 +252,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "persistence")]
     #[test]
     fn exclusive_reclamation_checks_storage_and_accepts_current_revision() {
         let mut zalsa = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
@@ -280,6 +285,7 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 
+    #[cfg(feature = "persistence")]
     #[test]
     fn owned_transfers_defer_destruction_and_drop_exactly_once() {
         let drops = Arc::new(AtomicUsize::new(0));
@@ -315,6 +321,7 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 
+    #[cfg(feature = "persistence")]
     #[test]
     fn replacing_duplicate_variants_preserves_readers_until_exclusive_cleanup() {
         let zalsa = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
