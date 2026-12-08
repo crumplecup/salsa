@@ -268,6 +268,10 @@ impl Zalsa {
         event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
         jars: Vec<ErasedJar>,
     ) -> Self {
+        // Made before the jars are collected, as upstream does, so that a database's
+        // allocations are laid out as upstream's are.
+        let views_of = Views::new::<Db>();
+
         // Collect and initialize all registered ingredients.
         #[cfg(feature = "inventory")]
         let mut jars = inventory::iter::<ErasedJar>()
@@ -288,7 +292,7 @@ impl Zalsa {
         // builds.
         jars.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.type_name().cmp(b.type_name())));
 
-        Self::with_views(Views::new::<Db>(), event_callback, jars)
+        Self::with_views(views_of, event_callback, jars)
     }
 
     fn with_views(
