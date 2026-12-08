@@ -1,5 +1,7 @@
 pub(crate) use maybe_changed_after::VerifyResult;
-pub(crate) use memo::{ErasedMemo, MemoHeader};
+pub(crate) use memo::ErasedMemo;
+#[cfg(feature = "persistence")]
+pub(crate) use memo::MemoHeader;
 pub(crate) use sync::{ClaimGuard, ClaimResult, Reentrancy, SyncGuard, SyncOwner, SyncTable};
 
 use std::any::Any;
@@ -177,6 +179,7 @@ pub unsafe trait Configuration: Any {
 
 /// What a memo says of itself that bulk certification needs (see [`crate::certify`]): read from the memo, with nothing run and
 /// nothing marked.
+#[cfg(feature = "persistence")]
 pub(crate) struct CertifyView<'db> {
     /// The revision the memo was last verified in.
     pub(crate) verified_at: Revision,
@@ -193,6 +196,7 @@ pub(crate) struct CertifyView<'db> {
     memo: ErasedMemo<'db>,
 }
 
+#[cfg(feature = "persistence")]
 impl<'db> CertifyView<'db> {
     pub(crate) fn new(memo: ErasedMemo<'db>, zalsa: &Zalsa) -> Self {
         let header = memo.header();
@@ -1420,6 +1424,7 @@ where
         }
     }
 
+    #[cfg(feature = "persistence")]
     fn values_in_memory(
         &self,
         inspection: &crate::zalsa::MemoInspection<'_>,
@@ -1435,6 +1440,7 @@ where
         held
     }
 
+    #[cfg(feature = "persistence")]
     fn drop_value_in_memory(
         &self,
         access: crate::zalsa::MemoMutation<'_>,

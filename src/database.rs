@@ -63,6 +63,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// **WARNING:** Dropping values triggers cancellation, just like an ordinary
     /// write. Read-only inspection cancels other handles if any exist; with a sole
     /// handle it does not advance cancellation state or the database revision.
+    #[cfg(feature = "persistence")]
     fn values_in_memory(
         &mut self,
         drop: bool,
@@ -88,6 +89,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     ///
     /// **WARNING:** Cancels other database handles if any exist. With a sole handle,
     /// inspection does not advance cancellation state or the database revision.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     fn tracked_output_keys(&mut self, inputs: &[crate::Id]) -> Vec<crate::Id> {
         self.zalsa_mut_for_inspection().tracked_output_keys(inputs)
@@ -99,6 +101,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// gone, which is a panic. Returns how many memos were forgotten.
     ///
     /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     fn forget_memos_for_inputs(&mut self, inputs: &[crate::Id]) -> u64 {
         self.zalsa_mut().forget_memos_for_inputs(inputs)
@@ -164,6 +167,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// fields, or hold a value another query assigned, are not touched. Returns how many were forgotten.
     ///
     /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     fn forget_memos_changed_after(&mut self, revision: crate::Revision) -> u64 {
         self.zalsa_mut().forget_memos_changed_after(revision)
@@ -173,6 +177,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// query holds that no longer exists, without asking the query.
     ///
     /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     fn memo_keys(&mut self, only: &[&str]) -> Vec<crate::Id> {
         self.zalsa_mut_for_inspection().memo_keys(only)
@@ -185,12 +190,14 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// it costs a memo that is certified is nothing. See [`crate::certify`].
     ///
     /// **WARNING:** Cancels other database handles if any exist, like a write.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     fn certify_unchanged_memos(&mut self) -> crate::CertifyReport {
         crate::certify::certify(self.zalsa_mut_for_inspection())
     }
 
     /// How many slots each named struct (interned or tracked) holds, for saying what grows. Reads nothing.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     fn struct_slots(&self, only: &[&str]) -> Vec<(&'static str, u64)> {
         self.zalsa().struct_slots(only)
@@ -199,6 +206,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// What became of `id`: a tracked struct that a query stopped making is deleted, and its slot is reused for
     /// another with the next generation. Nothing of the struct is read, so this is for asking about an id that
     /// may name something that is gone, as an item's id does of its module. Every other id exists.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     fn existence(&self, id: crate::Id) -> crate::Existence {
         let zalsa = self.zalsa();
@@ -215,6 +223,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     ///
     /// **WARNING:** Cancels other database handles if any exist. With a sole handle,
     /// inspection does not advance cancellation state or the database revision.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     fn cached_query_keys(&mut self, inputs: &[crate::Id], only: &[&str]) -> Vec<crate::Id> {
         self.zalsa_mut_for_inspection()
@@ -228,6 +237,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// **WARNING:** Dropping values triggers cancellation, just like an ordinary
     /// write. Read-only inspection cancels other handles if any exist; with a sole
     /// handle it does not advance cancellation state or the database revision.
+    #[cfg(feature = "persistence")]
     fn values_in_memory_for_inputs(
         &mut self,
         inputs: &[crate::Id],
@@ -248,6 +258,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// something reads it, and that a saved state does not hold. Returns how many were dropped.
     ///
     /// **WARNING:** Just like an ordinary write, this method triggers cancellation.
+    #[cfg(feature = "persistence")]
     fn drop_regenerable_values(&mut self) -> u64 {
         let mut dropped = 0;
         self.values_in_memory(true, false, &[], &mut |_, held| dropped += held);
@@ -424,6 +435,7 @@ impl<T: Database> AsDynDatabase for T {
 
 /// The ids of the tracked structs of the ingredient named `name` that exist, without reading any of them: what a state that
 /// was restored holds of a struct before the query that makes it again has.
+#[cfg(feature = "persistence")]
 pub fn live_struct_ids<Db: ?Sized + Database>(db: &Db, name: &str) -> Vec<crate::Id> {
     db.zalsa().live_struct_ids(name)
 }

@@ -1089,6 +1089,7 @@ impl<C> Ingredient for IngredientImpl<C>
 where
     C: Configuration,
 {
+    #[cfg(feature = "persistence")]
     fn inspect_ids(&self, inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
         inspection.assert_ingredient(self);
         inspection
@@ -1215,6 +1216,7 @@ where
         Some(memory_usage)
     }
 
+    #[cfg(feature = "persistence")]
     fn slot_count(&self, zalsa: &Zalsa) -> Option<u64> {
         Some(zalsa.table().slots_of::<Value<C>>().count() as u64)
     }

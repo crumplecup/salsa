@@ -232,6 +232,7 @@ impl<'memo> ErasedMemo<'memo> {
     }
 
     /// A final value that can be read now without verifying dependencies.
+    #[cfg(feature = "persistence")]
     pub(crate) fn has_current_value(self, revision: Revision) -> bool {
         self.header().is_verified_at(revision)
             && !self.header().may_be_provisional()
@@ -530,6 +531,7 @@ impl<C: Configuration> Memo<C> {
             .is_some_and(|spilled| spilled.restored.get().is_some())
     }
 
+    #[cfg(feature = "persistence")]
     #[cfg(not(feature = "persistence"))]
     #[inline(always)]
     fn holds_decoded(&self) -> bool {
@@ -562,6 +564,7 @@ impl<C: Configuration> Memo<C> {
     }
 
     /// Whether a value is in memory as a value, as computed or decoded.
+    #[cfg(feature = "persistence")]
     pub(super) fn in_memory(&self) -> bool {
         self.value.is_some() || self.holds_decoded()
     }
@@ -569,6 +572,7 @@ impl<C: Configuration> Memo<C> {
     /// Drop the value in memory. A memo that has the value as bytes can decode it again; one that
     /// does not is computed again when something reads it. Needs exclusive access to the memo, and
     /// does nothing to one whose value cannot be computed again.
+    #[cfg(feature = "persistence")]
     pub(super) fn drop_in_memory_value(&mut self) {
         #[cfg(feature = "persistence")]
         if let Some(spilled) = self.spilled.as_mut() {

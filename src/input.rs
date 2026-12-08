@@ -325,6 +325,7 @@ where
 }
 
 impl<C: Configuration> Ingredient for IngredientImpl<C> {
+    #[cfg(feature = "persistence")]
     fn inspect_ids(&self, inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
         self.entries(inspection.storage())
             .map(|entry| entry.key.key_index())

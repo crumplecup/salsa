@@ -3,8 +3,10 @@ mod exclusive;
 pub(crate) use exclusive::{LayerSlots, MemoReclamation, ReplacedMemos};
 
 #[cfg(feature = "persistence")]
+pub use exclusive::MemoMutation;
+#[cfg(feature = "persistence")]
 pub use exclusive::TrackedFieldMutation;
-pub use exclusive::{ExclusiveMemo, ExclusiveMemos, MemoInspection, MemoMutation, MemoReader};
+pub use exclusive::{ExclusiveMemo, ExclusiveMemos, MemoInspection, MemoReader};
 
 use std::any::{Any, TypeId};
 use std::hash::BuildHasherDefault;
@@ -13,7 +15,11 @@ use std::panic::RefUnwindSafe;
 use hashbrown::HashMap;
 use rustc_hash::FxHashMap;
 
-use crate::hash::{FxHashSet, TypeIdHasher};
+#[cfg(feature = "persistence")]
+use crate::DatabaseKeyIndex;
+#[cfg(feature = "persistence")]
+use crate::hash::FxHashSet;
+use crate::hash::TypeIdHasher;
 use crate::ingredient::{Ingredient, Jar};
 use crate::plumbing::SalsaStructInDb;
 use crate::runtime::Runtime;
@@ -21,7 +27,7 @@ use crate::table::Table;
 use crate::table::memo::MemoTableWithTypes;
 use crate::views::Views;
 use crate::zalsa_local::ZalsaLocal;
-use crate::{Database, DatabaseKeyIndex, Durability, Id, Revision};
+use crate::{Database, Durability, Id, Revision};
 
 /// Internal plumbing trait.
 ///
@@ -849,6 +855,7 @@ impl Zalsa {
     /// For each query, how many memos hold a value in memory, and, if `drop`, drop those values
     /// of the queries `only` names (all if it is empty), one query at a time, calling `after` with
     /// the query's name and the count when each is done, so that what that freed can be measured.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     pub fn values_in_memory(
         &mut self,
@@ -864,6 +871,7 @@ impl Zalsa {
     /// Only existing memo producer records are read; no queries execute or values decode.
     /// Does not follow read dependencies, interned fields, or composite arguments. Missing
     /// producer memos add no keys. All keys must belong to this database.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     pub fn tracked_output_keys(&mut self, inputs: &[Id]) -> Vec<Id> {
         let memos = self.exclusive_memos();
@@ -894,6 +902,7 @@ impl Zalsa {
     /// Every key the named queries hold a memo for, whatever the memo's state. The queries are named by
     /// their debug names, as in [`Self::cached_query_keys`]. Keys are the ids of the queries' own inputs: a query
     /// of several arguments, or of one that is not a salsa struct, is keyed by an interned tuple.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     pub fn memo_keys(&mut self, only: &[&str]) -> Vec<Id> {
         let memos = self.exclusive_memos();
@@ -906,6 +915,7 @@ impl Zalsa {
     }
 
     /// The ids of the structs that exist of the tracked struct ingredient named by its debug name. Nothing of them is read.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     pub fn live_struct_ids(&self, name: &str) -> Vec<Id> {
         self.ingredients()
@@ -915,6 +925,7 @@ impl Zalsa {
     }
 
     /// How many slots each struct ingredient named holds (see `Database::struct_slots`).
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     pub fn struct_slots(&self, only: &[&str]) -> Vec<(&'static str, u64)> {
         self.ingredients()
@@ -1118,6 +1129,7 @@ impl Zalsa {
     }
 
     /// Remove every memo keyed directly by these ids (see `Database::forget_memos_for_inputs`).
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     pub fn forget_memos_for_inputs(&mut self, inputs: &[Id]) -> u64 {
         let mut planned = Vec::new();
@@ -1139,6 +1151,7 @@ impl Zalsa {
 
     /// Remove every memo of a query whose value changed after `revision` (see
     /// `Database::forget_memos_changed_after`).
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     pub fn forget_memos_changed_after(&mut self, revision: Revision) -> u64 {
         let mut planned = Vec::new();
@@ -1174,6 +1187,7 @@ impl Zalsa {
         self.forget_planned(planned)
     }
 
+    #[cfg(feature = "persistence")]
     fn forget_planned(&mut self, planned: Vec<DatabaseKeyIndex>) -> u64 {
         if planned.is_empty() {
             return 0;
@@ -1205,6 +1219,7 @@ impl Zalsa {
 
     /// Exact keys with an already verified, final value in one of the named queries.
     /// Inspect metadata only, including for encoded values; never run or decode queries.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     pub fn cached_query_keys(&mut self, inputs: &[Id], only: &[&str]) -> Vec<Id> {
         let memos = self.exclusive_memos();
@@ -1232,6 +1247,7 @@ impl Zalsa {
 
     /// Like [`Self::values_in_memory`], restricted to memos keyed directly by these inputs.
     /// An empty list selects nothing. This does not follow dependency edges or composite keys.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     pub fn values_in_memory_for_inputs(
         &mut self,
@@ -1248,6 +1264,7 @@ impl Zalsa {
         self.values_in_memory_matching(drop, include_persisted, only, Some(&inputs), after);
     }
 
+    #[cfg(feature = "persistence")]
     fn values_in_memory_matching(
         &mut self,
         drop: bool,

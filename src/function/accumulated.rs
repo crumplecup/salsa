@@ -109,7 +109,8 @@ where
             // requires: restoration, which can move ingredients between storages, needs
             // `persistence`.
             #[cfg(not(feature = "persistence"))]
-            let (accumulated_map, input) = unsafe { ingredient.accumulated(db.into(), k.key_index()) };
+            let (accumulated_map, input) =
+                unsafe { ingredient.accumulated(db.into(), k.key_index()) };
             #[cfg(feature = "persistence")]
             if let Some(snapshot) = function
                 .memo(zalsa, k.key_index())

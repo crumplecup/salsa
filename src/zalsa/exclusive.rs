@@ -4,9 +4,13 @@
 //! keeping a key alive for a revision. Destructive operations need a mutable guard borrow, so a
 //! reference obtained from the guard cannot overlap removal, replacement, or invalidation.
 
-use crate::function::{ErasedMemo, MemoHeader};
+use crate::function::ErasedMemo;
+#[cfg(feature = "persistence")]
+use crate::function::MemoHeader;
+#[cfg(feature = "persistence")]
 use crate::table::memo::Memo;
 use crate::{DatabaseKeyIndex, Id, IngredientIndex, Revision};
+#[cfg(feature = "persistence")]
 use rustc_hash::FxHashMap;
 
 use super::{MemoIngredientIndex, Zalsa};
@@ -194,12 +198,14 @@ impl<'storage> MemoInspection<'storage> {
 
     /// Validate an interned dependency as ordinary verification does, including keeping
     /// its live generation for this revision. Passive key enumeration does not do this.
+    #[cfg(feature = "persistence")]
     pub(crate) fn validate_interned(&self, key: DatabaseKeyIndex) -> bool {
         self.zalsa
             .lookup_ingredient(key.ingredient_index())
             .validate_interned(self, key.key_index())
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn certify_view(
         &self,
         key: DatabaseKeyIndex,
@@ -211,6 +217,7 @@ impl<'storage> MemoInspection<'storage> {
     }
 
     /// Enumerate the registered input types, including each leaf of a supertype query.
+    #[cfg(feature = "persistence")]
     pub(crate) fn keys(&self, query: IngredientIndex) -> Vec<Id> {
         let mut keys = Vec::new();
         for (input, queries) in self.zalsa.memo_ingredient_indices.iter().enumerate() {
@@ -227,6 +234,7 @@ impl<'storage> MemoInspection<'storage> {
 
     /// Select direct input IDs without enumerating slots when a filter is supplied.
     /// Consumers must check each selected key with `get` or a mutation capability.
+    #[cfg(feature = "persistence")]
     pub(crate) fn keys_matching(
         &self,
         query: IngredientIndex,
@@ -248,6 +256,7 @@ pub struct ExclusiveMemo<'guard> {
 /// A single mutation authorized by a mutable borrow of the exclusive guard.
 /// No storage reference escapes: the callback receives only the checked memo and
 /// the independent ownership index, so it cannot obtain an alias through storage.
+#[cfg(feature = "persistence")]
 #[doc(hidden)]
 pub struct MemoMutation<'guard> {
     table: crate::table::memo::MemoTableWithTypesMut<'guard>,
@@ -284,6 +293,7 @@ impl TrackedFieldMutation<'_> {
     }
 }
 
+#[cfg(feature = "persistence")]
 impl MemoMutation<'_> {
     #[cfg(feature = "persistence")]
     pub(crate) fn key(&self) -> DatabaseKeyIndex {
@@ -324,6 +334,7 @@ impl MemoMutation<'_> {
         old
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn with_memo<C: crate::function::Configuration, R>(
         self,
         ingredient: &crate::function::IngredientImpl<C>,
@@ -463,10 +474,12 @@ impl ExclusiveMemo<'_> {
         self.memo.header().tracked_output_ids()
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn header(&self) -> &MemoHeader {
         self.memo.header()
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn has_current_value(&self, revision: Revision) -> bool {
         self.memo.has_current_value(revision)
     }
@@ -498,6 +511,7 @@ impl<'storage> ExclusiveMemos<'storage> {
         MemoInspection { zalsa: self.zalsa }
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn count_values_in_memory(
         &self,
         query: IngredientIndex,
@@ -508,6 +522,7 @@ impl<'storage> ExclusiveMemos<'storage> {
             .values_in_memory(&self.inspection(), inputs)
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn drop_values_in_memory(
         &mut self,
         query: IngredientIndex,
@@ -532,6 +547,7 @@ impl<'storage> ExclusiveMemos<'storage> {
         held
     }
 
+    #[cfg(feature = "persistence")]
     fn mutation(&mut self, key: DatabaseKeyIndex) -> Option<MemoMutation<'_>> {
         let index = self.slot_index(key)?;
         #[cfg(feature = "persistence")]
@@ -624,7 +640,6 @@ impl<'storage> ExclusiveMemos<'storage> {
     }
 
     #[cfg(feature = "persistence")]
-    #[cfg(feature = "persistence")]
     pub(crate) fn spills<'guard, 'store>(
         &'guard mut self,
         store: Option<&'store dyn crate::SpillStore>,
@@ -672,6 +687,7 @@ impl<'storage> ExclusiveMemos<'storage> {
         Some(ExclusiveMemo { memo })
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn functions(&self) -> Vec<(IngredientIndex, &'static str)> {
         self.zalsa
             .ingredients()
@@ -680,6 +696,7 @@ impl<'storage> ExclusiveMemos<'storage> {
             .collect()
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn functions_for_input(&self, index: usize) -> Vec<IngredientIndex> {
         self.zalsa
             .memo_ingredient_indices
@@ -688,22 +705,27 @@ impl<'storage> ExclusiveMemos<'storage> {
             .unwrap_or_default()
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn ingredient_index(&self, id: Id) -> IngredientIndex {
         self.zalsa.ingredient_index(id)
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn debug_name(&self, index: IngredientIndex) -> &'static str {
         self.zalsa.lookup_ingredient(index).debug_name()
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn current_revision(&self) -> Revision {
         self.zalsa.current_revision()
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn slot_index(&self, key: DatabaseKeyIndex) -> Option<MemoIngredientIndex> {
         self.inspection().slot_index(key)
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn keys(&self, index: IngredientIndex) -> Vec<Id> {
         // The unique storage borrow constructs the proof; no ambient thread state is involved.
         MemoInspection { zalsa: self.zalsa }
@@ -783,6 +805,7 @@ impl<'storage> ExclusiveMemos<'storage> {
 
     /// Transfer ownership out of a slot. This does not invalidate dependents or delete outputs;
     /// the caller chooses the lifecycle policy (a layer swap or forgetting in a new revision).
+    #[cfg(feature = "persistence")]
     pub(super) fn take(&mut self, key: DatabaseKeyIndex) -> Option<Box<dyn Memo>> {
         let index = self.slot_index(key)?;
         // The checked function/input mapping supplies the index for this table.
@@ -836,6 +859,7 @@ impl<'storage> ExclusiveMemos<'storage> {
     ///
     /// The walk uses the memos' own records and executes nothing. `known` holds the answers for the memos already
     /// walked, which the dependencies of many memos share.
+    #[cfg(feature = "persistence")]
     pub(super) fn depends_on_a_change_after(
         &self,
         root: DatabaseKeyIndex,

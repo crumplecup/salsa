@@ -1150,6 +1150,7 @@ impl<C> Ingredient for IngredientImpl<C>
 where
     C: Configuration,
 {
+    #[cfg(feature = "persistence")]
     fn inspect_ids(&self, inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
         self.entries(inspection.storage())
             .map(|entry| entry.key.key_index())
@@ -1332,12 +1333,14 @@ where
         SlotMetadata::<C>::new(zalsa.table(), id).existence(id)
     }
 
+    #[cfg(feature = "persistence")]
     fn live_struct_ids(&self, zalsa: &Zalsa) -> Vec<Id> {
         self.entries(zalsa)
             .map(|entry| entry.key().key_index())
             .collect()
     }
 
+    #[cfg(feature = "persistence")]
     fn slot_count(&self, zalsa: &Zalsa) -> Option<u64> {
         Some(zalsa.table().slot_ids_of::<Value<C>>().count() as u64)
     }

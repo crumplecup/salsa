@@ -20,6 +20,7 @@
 
 use std::collections::HashSet;
 
+#[cfg(feature = "persistence")]
 use crate::durability::Durability;
 use crate::hash::{FxHashMap, FxIndexSet};
 use crate::sync::Arc;
@@ -29,6 +30,7 @@ use crate::zalsa_local::QueryEdge;
 /// Inputs of this durability or higher are summarized by one edge in a persisted memo (see
 /// [`QueryEdge::watermark`]): they are the library's and the crate graph's, thousands for a
 /// memo that reads a definition map, and they change together and rarely.
+#[cfg(feature = "persistence")]
 pub(crate) const WATERMARK_DURABILITY: Durability = Durability::HIGH;
 
 /// Say, as an event, that a memo was found out of date because of the dependency `edge`: the

@@ -261,6 +261,7 @@ mod accumulator;
 mod active_query;
 mod attach;
 mod cancelled;
+#[cfg(feature = "persistence")]
 mod certify;
 #[cfg(feature = "persistence")]
 mod chunks;
@@ -277,6 +278,7 @@ mod restore;
 mod save;
 #[cfg(feature = "persistence")]
 mod variants;
+#[cfg(feature = "persistence")]
 pub use certify::CertifyReport;
 mod flatten;
 #[cfg(feature = "persistence")]
@@ -442,7 +444,9 @@ pub mod plumbing {
     pub use crate::cycle::CycleRecoveryStrategy;
     #[cfg(feature = "persistence")]
     pub use crate::database::extension;
-    pub use crate::database::{Database, current_revision, live_struct_ids};
+    #[cfg(feature = "persistence")]
+    pub use crate::database::live_struct_ids;
+    pub use crate::database::{Database, current_revision};
     pub use crate::durability::Durability;
     pub use crate::id::{AsId, FromId, FromIdWithDb, Id};
     #[cfg(feature = "persistence")]
@@ -471,13 +475,13 @@ pub mod plumbing {
     pub use crate::views::DatabaseDownCaster;
     #[cfg(feature = "persistence")]
     pub use crate::views::try_view;
+    #[cfg(feature = "persistence")]
+    pub use crate::zalsa::MemoMutation;
     pub use crate::zalsa::{
         ErasedJar, HasJar, IngredientIndex, JarKind, Zalsa, ZalsaDatabase, register_jar,
         transmute_data_ptr, views,
     };
-    pub use crate::zalsa::{
-        ExclusiveMemo, ExclusiveMemos, MemoInspection, MemoMutation, MemoReader,
-    };
+    pub use crate::zalsa::{ExclusiveMemo, ExclusiveMemos, MemoInspection, MemoReader};
     pub use crate::zalsa_local::ZalsaLocal;
 
     #[cfg(feature = "persistence")]

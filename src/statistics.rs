@@ -192,6 +192,7 @@ static LAST_FORGOTTEN: std::sync::Mutex<Vec<(&'static str, u64)>> =
     std::sync::Mutex::new(Vec::new());
 
 /// Remember what the forget that has just ended dropped, by the name of the query, most first.
+#[cfg(feature = "persistence")]
 #[inline]
 pub(crate) fn note_forgotten(names: &[&'static str]) {
     #[cfg(feature = "statistics")]

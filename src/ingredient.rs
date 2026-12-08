@@ -41,6 +41,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
 
     /// Enumerate owned struct identities without extending their lifetime or exposing fields.
     /// The capability guarantees that slot identities cannot change during the scan.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     fn inspect_ids(&self, _inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
         Vec::new()
@@ -57,6 +58,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     }
 
     /// Whether this ingredient stores native accumulator values.
+    #[cfg(feature = "persistence")]
     #[cfg(feature = "accumulator")]
     fn is_accumulator(&self) -> bool {
         false
@@ -293,12 +295,14 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
 
     /// How many slots of this ingredient exist (a tracked struct's deleted ones included), or `None` for what is
     /// not a struct. Counted from the table, so nothing is read or marked as read.
+    #[cfg(feature = "persistence")]
     fn slot_count(&self, _zalsa: &Zalsa) -> Option<u64> {
         None
     }
 
     /// The ids of the structs of this ingredient that exist, or none for what is not a tracked struct. Read from the table:
     /// nothing is read of a struct or marked as read.
+    #[cfg(feature = "persistence")]
     fn live_struct_ids(&self, _zalsa: &Zalsa) -> Vec<Id> {
         Vec::new()
     }
@@ -311,6 +315,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// How many of this ingredient's memos hold a computed or decoded value in memory.
     /// If `inputs` is present, visit only memos keyed directly by those IDs.
     /// The inspection capability excludes query execution and slot reuse.
+    #[cfg(feature = "persistence")]
     fn values_in_memory(
         &self,
         _inspection: &crate::zalsa::MemoInspection<'_>,
@@ -323,6 +328,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// Returns whether the memo held a value before the attempt, including values
     /// that cannot be dropped. Persisted queries are excluded unless requested.
     /// The mutation capability checks ingredient identity and excludes memo borrowers.
+    #[cfg(feature = "persistence")]
     fn drop_value_in_memory(
         &self,
         _access: crate::zalsa::MemoMutation<'_>,

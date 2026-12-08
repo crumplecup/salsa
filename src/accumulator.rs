@@ -193,6 +193,7 @@ impl<A: Accumulator> Ingredient for IngredientImpl<A> {
         JarKind::Struct
     }
 
+    #[cfg(feature = "persistence")]
     fn is_accumulator(&self) -> bool {
         true
     }
