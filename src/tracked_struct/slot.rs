@@ -100,6 +100,7 @@ pub(super) struct ReadSlot<'db, C: Configuration> {
 }
 
 impl<'db, C: Configuration> ReadSlot<'db, C> {
+    #[inline]
     pub fn new(zalsa: &'db Zalsa, id: Id) -> Option<Self> {
         let data = zalsa.table().get_raw::<Value<C>>(id);
         let metadata = SlotMetadata::<C>::of(data);
@@ -179,6 +180,7 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
     /// The caller must have checked that `ingredient` belongs to `zalsa`
     /// ([`Zalsa::assert_ingredient`]), as `new_struct` and `delete_entity` do: the guard's
     /// memo clearing and retirement rely on it.
+    #[inline]
     pub fn new(
         ingredient: &'db IngredientImpl<C>,
         zalsa: &'db Zalsa,
