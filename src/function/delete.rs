@@ -78,7 +78,9 @@ impl<T> Drop for DeletedEntries<T> {
 /// to its storage's deletion queue. Dropping the owner without such proof leaks it.
 pub(super) struct SharedBox<T> {
     value: NonNull<T>,
-    /// A shared publication can have aliases throughout its retirement revision.
+    /// A shared publication can have aliases throughout its retirement revision. Without
+    /// persistence every owner is of a published allocation, and nothing asks when it was published.
+    #[cfg(feature = "persistence")]
     publication: Option<(
         crate::nonce::Nonce<crate::zalsa::StorageNonce>,
         crate::Revision,
@@ -100,8 +102,11 @@ impl<T> SharedBox<T> {
         value: crate::table::memo::Displaced<T>,
         zalsa: &crate::zalsa::Zalsa,
     ) -> Self {
+        #[cfg(not(feature = "persistence"))]
+        let _ = zalsa;
         Self {
             value: value.into_raw(),
+            #[cfg(feature = "persistence")]
             publication: Some((zalsa.nonce(), zalsa.current_revision())),
         }
     }
@@ -114,8 +119,11 @@ impl<T> SharedBox<T> {
     /// other owner. Aliases must not outlive `zalsa`'s next exclusive revision change.
     #[cfg(all(test, not(feature = "shuttle")))]
     pub(super) unsafe fn from_raw(value: NonNull<T>, zalsa: &crate::zalsa::Zalsa) -> Self {
+        #[cfg(not(feature = "persistence"))]
+        let _ = zalsa;
         Self {
             value,
+            #[cfg(feature = "persistence")]
             publication: Some((zalsa.nonce(), zalsa.current_revision())),
         }
     }
@@ -183,7 +191,12 @@ impl<T> SharedBox<T> {
 
 impl<T> Drop for SharedBox<T> {
     fn drop(&mut self) {
-        if self.publication.is_some() {
+        #[cfg(feature = "persistence")]
+        let published = self.publication.is_some();
+        // Without persistence every owner is of a published allocation.
+        #[cfg(not(feature = "persistence"))]
+        let published = true;
+        if published {
             // Without proof that its aliases expired, freeing could invalidate a live reader.
             LEAKED_PUBLICATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             ::tracing::warn!(
