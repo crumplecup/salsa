@@ -106,6 +106,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         false
     }
 
+    #[cfg(feature = "persistence")]
     /// Mark the struct of `id` as not made by the current run of its maker (see the tracked struct's `dormant`).
     #[doc(hidden)]
     fn set_dormant(&self, _zalsa: &Zalsa, _id: Id) {}
@@ -116,6 +117,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         false
     }
 
+    #[cfg(feature = "persistence")]
     /// Whether a tracked field changed after `revision`, with query execution and
     /// slot reuse excluded by the inspection. A missing generation requires replay.
     #[doc(hidden)]

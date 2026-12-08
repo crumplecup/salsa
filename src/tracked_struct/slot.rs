@@ -1,6 +1,8 @@
 //! Projections that leave the mutable contents of a tracked slot unborrowed.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+#[cfg(feature = "persistence")]
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{Configuration, IngredientImpl, Value};
 use crate::revision::OptionalAtomicRevision;
@@ -13,7 +15,9 @@ use crate::{Durability, Existence, Id};
 pub(super) struct SlotMetadata<'db, C: Configuration> {
     pub updated_at: &'db OptionalAtomicRevision,
     pub generation: &'db AtomicU32,
+    #[cfg(feature = "persistence")]
     pub changed: &'db AtomicBool,
+    #[cfg(feature = "persistence")]
     pub dormant: &'db AtomicBool,
     pub revisions: &'db C::Revisions,
 }
@@ -35,7 +39,9 @@ impl<'db, C: Configuration> SlotMetadata<'db, C> {
             Self {
                 updated_at: &(*data).updated_at,
                 generation: &(*data).generation,
+                #[cfg(feature = "persistence")]
                 changed: &(*data).changed,
+                #[cfg(feature = "persistence")]
                 dormant: &(*data).dormant,
                 revisions: &(*data).revisions,
             }
@@ -57,8 +63,25 @@ impl<'db, C: Configuration> SlotMetadata<'db, C> {
         }
     }
 
+    #[cfg(feature = "persistence")]
     pub fn is_dormant(&self, id: Id) -> bool {
         self.matches(id) && self.dormant.load(Ordering::Acquire)
+    }
+
+    /// Whether the slot's struct, whichever generation it is, is dormant.
+    #[inline(always)]
+    pub fn holds_dormant(&self) -> bool {
+        #[cfg(feature = "persistence")]
+        return self.dormant.load(Ordering::Acquire);
+        #[cfg(not(feature = "persistence"))]
+        false
+    }
+
+    /// Only a layer makes a struct dormant.
+    #[cfg(not(feature = "persistence"))]
+    #[inline(always)]
+    pub fn is_dormant(&self, _id: Id) -> bool {
+        false
     }
 
     pub fn is_present(&self, id: Id) -> bool {
@@ -72,6 +95,7 @@ pub(super) struct ReadSlot<'db, C: Configuration> {
     pub fields: &'db C::Fields<'db>,
     pub revisions: &'db C::Revisions,
     pub durability: Durability,
+    #[cfg(feature = "persistence")]
     dormant: &'db AtomicBool,
 }
 
@@ -107,6 +131,7 @@ impl<'db, C: Configuration> ReadSlot<'db, C> {
                 ),
                 revisions: metadata.revisions,
                 durability: (*data).durability,
+                #[cfg(feature = "persistence")]
                 dormant: metadata.dormant,
             }
         })
@@ -114,8 +139,12 @@ impl<'db, C: Configuration> ReadSlot<'db, C> {
 
     /// Whether the struct was not made again by its query since a layer took it out: a read of it
     /// is a read of a struct that is gone, which is said but allowed.
+    #[inline(always)]
     pub fn is_dormant(&self) -> bool {
-        self.dormant.load(Ordering::Relaxed)
+        #[cfg(feature = "persistence")]
+        return self.dormant.load(Ordering::Relaxed);
+        #[cfg(not(feature = "persistence"))]
+        false
     }
 }
 
@@ -226,13 +255,19 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
         cloner(unsafe { &(*self.data).fields })
     }
 
+    /// Wake a dormant struct that its maker made again.
+    #[inline(always)]
     pub fn revive(&mut self) {
+        #[cfg(feature = "persistence")]
         if self.metadata.dormant.swap(false, Ordering::AcqRel) {
             self.mark_changed();
         }
     }
 
+    /// What a save would write of this slot differs from what was restored.
+    #[inline(always)]
     pub fn mark_changed(&self) {
+        #[cfg(feature = "persistence")]
         self.metadata.changed.store(true, Ordering::Release);
     }
 
@@ -330,11 +365,15 @@ impl<C: Configuration> FreeSlot<C> {
             return Err(ReuseSlotError::ForeignStorage);
         }
         zalsa.assert_ingredient(ingredient);
-        if zalsa.table().initialized_ingredient_index(self.id) != Some(ingredient.ingredient_index)
-        {
+        // One checked lookup: the slot is initialized and belongs to this ingredient, so it
+        // holds a `Value<C>`.
+        let Some(data) = zalsa
+            .table()
+            .get_raw_of::<Value<C>>(self.id, ingredient.ingredient_index)
+        else {
             return Err(ReuseSlotError::InvalidSlot);
-        }
-        let metadata = SlotMetadata::<C>::new(zalsa.table(), self.id);
+        };
+        let metadata = SlotMetadata::<C>::of(data);
         if !metadata.matches(self.id) || metadata.updated_at.load().is_some() {
             return Err(ReuseSlotError::InvalidSlot);
         }
@@ -344,13 +383,15 @@ impl<C: Configuration> FreeSlot<C> {
         {
             return Err(ReuseSlotError::InvalidReplacement);
         }
-        let data = zalsa.table().get_raw::<Value<C>>(self.id);
         // SAFETY: This unique capability came from completed retirement or
         // exclusive initialization. It binds this deleted incarnation to its
         // storage, excluding field/memo borrowers and competing reuse. Project
         // individual fields so shared atomic metadata remains borrowed in place.
         unsafe {
-            (*data).identity = replacement.identity;
+            #[cfg(feature = "persistence")]
+            {
+                (*data).identity = replacement.identity;
+            }
             (*data).durability = replacement.durability;
             (*data).fields = replacement.fields;
             (*data).memos = replacement.memos;
@@ -361,8 +402,11 @@ impl<C: Configuration> FreeSlot<C> {
         metadata
             .generation
             .store(id.generation(), Ordering::Release);
-        metadata.changed.store(true, Ordering::Release);
-        metadata.dormant.store(false, Ordering::Release);
+        #[cfg(feature = "persistence")]
+        {
+            metadata.changed.store(true, Ordering::Release);
+            metadata.dormant.store(false, Ordering::Release);
+        }
         // Publish only after every protected field has been initialized.
         metadata
             .updated_at

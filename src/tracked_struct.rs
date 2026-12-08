@@ -439,6 +439,7 @@ where
 {
     /// The identity this struct was created under, which a saved database keeps so that the struct
     /// has the same id when the query that created it runs again in a process that restored it.
+    #[cfg(feature = "persistence")]
     identity: Identity,
 
     /// The revision when this tracked struct was last updated.
@@ -492,10 +493,12 @@ where
     /// Whether what is saved of this slot is not what the state the database was restored from holds: it was
     /// allocated, deleted, or had a field or its generation changed since. A restored slot is not changed, and a
     /// slot that is only verified again is not: its stamps are saved as canonical ones, which do not move.
+    #[cfg(feature = "persistence")]
     changed: std::sync::atomic::AtomicBool,
 
     /// Whether the struct is held (see the function ingredient's `held`) and the current run of its maker did not make it: its slot and id are no one else's, and to
     /// whatever asks whether it is there or what it holds it answers as one that is gone. Made again, it is itself.
+    #[cfg(feature = "persistence")]
     dormant: std::sync::atomic::AtomicBool,
 }
 
@@ -678,8 +681,11 @@ where
         identity: Identity,
         fields: C::Fields<'db>,
     ) -> Id {
+        #[cfg(not(feature = "persistence"))]
+        let _ = identity;
         let current_revision = zalsa.current_revision();
         let value = |id: Id| Value::<C> {
+            #[cfg(feature = "persistence")]
             identity,
             updated_at: OptionalAtomicRevision::new(Some(current_revision)),
             generation: std::sync::atomic::AtomicU32::new(id.generation()),
@@ -689,7 +695,9 @@ where
             // SAFETY: Guaranteed by `Configuration` and retained only in this tracked value.
             fields: unsafe { std::mem::transmute::<C::Fields<'db>, C::Fields<'static>>(fields) },
             memos: MemoTable::default(),
+            #[cfg(feature = "persistence")]
             changed: std::sync::atomic::AtomicBool::new(true),
+            #[cfg(feature = "persistence")]
             dormant: std::sync::atomic::AtomicBool::new(false),
         };
 
@@ -727,7 +735,9 @@ where
             Ok(slot) => slot,
             Err(WriteSlotError::ReadLocked) => {
                 // The current-revision read lock also prevents generation changes.
+                #[cfg(feature = "persistence")]
                 let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
+                #[cfg(feature = "persistence")]
                 if metadata
                     .dormant
                     .swap(false, std::sync::atomic::Ordering::AcqRel)
@@ -782,8 +792,10 @@ where
                 });
         }
 
-        let (identity_fields_changed, durability_changed, revisions_changed) = {
+        let (identity_fields_changed, saved_state_changed) = {
             let data = slot.data();
+            // What a save writes of the slot changes with its stamps and durability.
+            #[cfg(feature = "persistence")]
             let revisions_before: smallvec::SmallVec<[_; 8]> = (0..C::TRACKED_FIELD_INDICES.len())
                 .map(|i| data.revisions[i].load())
                 .collect();
@@ -795,15 +807,16 @@ where
                     data.revisions[i].store(new_revisions[i].load());
                 }
             }
+            #[cfg(feature = "persistence")]
             let durability_changed = *data.durability != current_deps.durability;
             *data.durability = current_deps.durability;
-            let revisions_changed = (0..revisions_before.len())
-                .any(|i| data.revisions[i].load() != revisions_before[i]);
-            (
-                identity_fields_changed,
-                durability_changed,
-                revisions_changed,
-            )
+            #[cfg(feature = "persistence")]
+            let saved_state_changed = durability_changed
+                || (0..revisions_before.len())
+                    .any(|i| data.revisions[i].load() != revisions_before[i]);
+            #[cfg(not(feature = "persistence"))]
+            let saved_state_changed = false;
+            (identity_fields_changed, saved_state_changed)
         };
         if identity_fields_changed {
             // A hash collision changed identity: clear the old incarnation's
@@ -812,7 +825,7 @@ where
             slot.advance_generation()
                 .expect("generation maximum was checked before updating");
         }
-        if identity_fields_changed || durability_changed || revisions_changed {
+        if identity_fields_changed || saved_state_changed {
             slot.mark_changed();
         }
         Ok(slot.publish())
@@ -1053,9 +1066,7 @@ where
             .filter_map(move |id| {
                 let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
                 // Deleted values remain allocated for reuse with `updated_at == None`; a dormant one is allocated and not there.
-                if metadata.updated_at.load().is_none()
-                    || metadata.dormant.load(std::sync::atomic::Ordering::Acquire)
-                {
+                if metadata.updated_at.load().is_none() || metadata.holds_dormant() {
                     return None;
                 }
                 // The id the table gives is of the slot; the generation is the value's.
@@ -1148,6 +1159,7 @@ where
             .then_some(u64::from(input.generation()))
     }
 
+    #[cfg(feature = "persistence")]
     fn set_dormant(&self, zalsa: &Zalsa, id: Id) {
         zalsa.assert_ingredient(self);
         let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
@@ -1167,6 +1179,7 @@ where
         SlotMetadata::<C>::new(zalsa.table(), id).is_dormant(id)
     }
 
+    #[cfg(feature = "persistence")]
     fn struct_fields_changed_after(
         &self,
         inspection: &crate::zalsa::MemoInspection<'_>,
@@ -1717,6 +1730,7 @@ mod slot_lifecycle_tests {
 
     fn replacement_value(db: &crate::DatabaseImpl, id: Id) -> Value<Output<'static>> {
         Value {
+            #[cfg(feature = "persistence")]
             identity: Identity {
                 ingredient_index: Output::ingredient(db).ingredient_index,
                 hash: 42,
@@ -1730,7 +1744,9 @@ mod slot_lifecycle_tests {
             ),
             fields: ("replacement".into(), "owned fields".into()),
             memos: MemoTable::default(),
+            #[cfg(feature = "persistence")]
             changed: std::sync::atomic::AtomicBool::new(true),
+            #[cfg(feature = "persistence")]
             dormant: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -1949,6 +1965,7 @@ mod slot_lifecycle_tests {
                 barrier.wait();
                 metadata.existence(old);
                 metadata.is_dormant(old);
+                #[cfg(feature = "persistence")]
                 metadata.changed.load(std::sync::atomic::Ordering::Acquire);
                 metadata.revisions[0].load();
                 barrier.wait();
@@ -1970,7 +1987,9 @@ mod slot_lifecycle_tests {
             metadata.updated_at.load(),
             Some(db.zalsa().current_revision())
         );
+        #[cfg(feature = "persistence")]
         assert!(!metadata.dormant.load(std::sync::atomic::Ordering::Acquire));
+        #[cfg(feature = "persistence")]
         assert!(metadata.changed.load(std::sync::atomic::Ordering::Acquire));
         assert_eq!(
             ingredient.existence(db.zalsa(), old),

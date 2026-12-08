@@ -142,8 +142,9 @@ fn test() {
 
     // These metadata sizes assume the top byte of each memo address is zero.
     // A nonzero top byte requires a pointer array even for a single memo.
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-    expect![[r#"
+    // A tracked struct's slot also holds what saving it needs when persistence is on.
+    #[cfg(all(target_arch = "x86_64", target_os = "linux", feature = "persistence"))]
+    let expected_structs = expect![[r#"
         [
             IngredientInfo {
                 debug_name: "MyInput",
@@ -246,8 +247,118 @@ fn test() {
                     },
                 ),
             },
-        ]"#]]
-    .assert_eq(&format!("{:#?}", memory_usage.structs));
+        ]"#]];
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_os = "linux",
+        not(feature = "persistence")
+    ))]
+    let expected_structs = expect![[r#"
+        [
+            IngredientInfo {
+                debug_name: "MyInput",
+                count: 3,
+                size_of_metadata: 168,
+                size_of_fields: 72,
+                heap_size_of_fields: Some(
+                    450,
+                ),
+                page_info: Some(
+                    PageInfo {
+                        page_count: 1,
+                        page_capacity: 128,
+                        excess_capacity: 125,
+                        p25_fill: 3,
+                        p50_fill: 3,
+                        p75_fill: 3,
+                        p90_fill: 3,
+                        p99_fill: 3,
+                    },
+                ),
+            },
+            IngredientInfo {
+                debug_name: "MyInterned",
+                count: 3,
+                size_of_metadata: 144,
+                size_of_fields: 72,
+                heap_size_of_fields: Some(
+                    450,
+                ),
+                page_info: Some(
+                    PageInfo {
+                        page_count: 1,
+                        page_capacity: 128,
+                        excess_capacity: 125,
+                        p25_fill: 3,
+                        p50_fill: 3,
+                        p75_fill: 3,
+                        p90_fill: 3,
+                        p99_fill: 3,
+                    },
+                ),
+            },
+            IngredientInfo {
+                debug_name: "MyTracked",
+                count: 4,
+                size_of_metadata: 96,
+                size_of_fields: 96,
+                heap_size_of_fields: Some(
+                    300,
+                ),
+                page_info: Some(
+                    PageInfo {
+                        page_count: 1,
+                        page_capacity: 128,
+                        excess_capacity: 124,
+                        p25_fill: 4,
+                        p50_fill: 4,
+                        p75_fill: 4,
+                        p90_fill: 4,
+                        p99_fill: 4,
+                    },
+                ),
+            },
+            IngredientInfo {
+                debug_name: "input_to_string::interned_arguments",
+                count: 1,
+                size_of_metadata: 48,
+                size_of_fields: 0,
+                heap_size_of_fields: None,
+                page_info: Some(
+                    PageInfo {
+                        page_count: 1,
+                        page_capacity: 128,
+                        excess_capacity: 127,
+                        p25_fill: 1,
+                        p50_fill: 1,
+                        p75_fill: 1,
+                        p90_fill: 1,
+                        p99_fill: 1,
+                    },
+                ),
+            },
+            IngredientInfo {
+                debug_name: "input_to_string_get_size::interned_arguments",
+                count: 1,
+                size_of_metadata: 48,
+                size_of_fields: 0,
+                heap_size_of_fields: None,
+                page_info: Some(
+                    PageInfo {
+                        page_count: 1,
+                        page_capacity: 128,
+                        excess_capacity: 127,
+                        p25_fill: 1,
+                        p50_fill: 1,
+                        p75_fill: 1,
+                        p90_fill: 1,
+                        p99_fill: 1,
+                    },
+                ),
+            },
+        ]"#]];
+    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+    expected_structs.assert_eq(&format!("{:#?}", memory_usage.structs));
 
     let mut queries_info = memory_usage.queries.into_iter().collect::<Vec<_>>();
     queries_info.sort();

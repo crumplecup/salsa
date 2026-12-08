@@ -927,6 +927,7 @@ impl<'storage> ExclusiveMemos<'storage> {
     test,
     feature = "macros",
     feature = "inventory",
+    feature = "persistence",
     not(feature = "shuttle")
 ))]
 mod field_inspection_tests {
