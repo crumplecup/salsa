@@ -2282,8 +2282,8 @@ impl<'me> ActiveQueryGuard<'me> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn set_ownership(&self, ownership: Option<Box<crate::ownership::MemoOwnership>>) {
-        self.with_frame_mut(|frame| frame.ownership = ownership);
+    pub(crate) fn set_ownership(&self, ownership: Box<crate::ownership::MemoOwnership>) {
+        self.with_frame_mut(|frame| frame.ownership = Some(ownership));
     }
 
     /// Initialize the tracked struct ids with the values from the prior execution.

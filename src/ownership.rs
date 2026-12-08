@@ -7,8 +7,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
+use crate::database::AsDynDatabase;
 use crate::hash::FxHashMap;
 use crate::ingredient::Jar;
+use crate::zalsa::Zalsa;
 use crate::{Database, DatabaseKeyIndex, Id, IngredientIndex};
 
 /// Semantic lifetimes represented by the arguments of an opted-in query.
@@ -305,11 +307,27 @@ impl Drop for MemoOwnership {
     }
 }
 
-pub(crate) fn resolve_ownership(
-    db: &dyn Database,
+/// Which owners the payload of `key` belongs to, when its query has a resolver.
+///
+/// Resolvers are registered through `&mut` access to the database, so none is added while a query
+/// runs, and a database that registered none pays one check.
+#[inline]
+pub(crate) fn resolve_ownership<Db: AsDynDatabase + ?Sized>(
+    db: &Db,
+    zalsa: &Zalsa,
     key: DatabaseKeyIndex,
 ) -> Option<Box<MemoOwnership>> {
-    let zalsa = db.zalsa();
+    if zalsa.ownership_resolvers.is_empty() {
+        return None;
+    }
+    resolve_registered_ownership(db.as_dyn_database(), zalsa, key)
+}
+
+fn resolve_registered_ownership(
+    db: &dyn Database,
+    zalsa: &Zalsa,
+    key: DatabaseKeyIndex,
+) -> Option<Box<MemoOwnership>> {
     let resolver = zalsa.ownership_resolvers.get(&key.ingredient_index())?;
     let declaration = resolver(db, key.key_index());
     let declaration = if declaration

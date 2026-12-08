@@ -809,10 +809,11 @@ where
 
         // Which owners the payload belongs to, resolved inside the query frame.
         #[cfg(feature = "persistence")]
-        active_query.set_ownership(crate::ownership::resolve_ownership(
-            crate::database::AsDynDatabase::as_dyn_database(db),
-            active_query.database_key_index,
-        ));
+        if let Some(ownership) =
+            crate::ownership::resolve_ownership(db, zalsa, active_query.database_key_index)
+        {
+            active_query.set_ownership(ownership);
+        }
 
         // Query was not previously executed, or value is potentially
         // stale, or value is absent. Let's execute!
