@@ -7,7 +7,7 @@ use std::fmt;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
-#[cfg(any(feature = "persistence", feature = "accumulator"))]
+#[cfg(feature = "persistence")]
 use crate::Database;
 use crate::cycle::{CycleRecoveryStrategy, IterationStamp, ProvisionalStatus};
 use crate::database::RawDatabase;
@@ -1375,7 +1375,7 @@ where
         unreachable!("function does not allocate pages")
     }
 
-    #[cfg(feature = "accumulator")]
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
     fn accumulated_in<'db>(
         &'db self,
         db: &'db dyn Database,

@@ -100,10 +100,16 @@ where
             }
 
             // Refresh first: verification itself may adopt a retained graph.
+            #[cfg(feature = "persistence")]
             let (accumulated_map, input) = ingredient.accumulated_in(
                 crate::database::AsDynDatabase::as_dyn_database(db),
                 k.key_index(),
             );
+            // SAFETY: `db` is the database whose storage holds this ingredient, as upstream
+            // requires: restoration, which can move ingredients between storages, needs
+            // `persistence`.
+            #[cfg(not(feature = "persistence"))]
+            let (accumulated_map, input) = unsafe { ingredient.accumulated(db.into(), k.key_index()) };
             #[cfg(feature = "persistence")]
             if let Some(snapshot) = function
                 .memo(zalsa, k.key_index())

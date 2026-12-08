@@ -232,7 +232,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// # Panics
     ///
     /// Panics if this ingredient belongs to another database.
-    #[cfg(feature = "accumulator")]
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
     fn accumulated_in<'db>(
         &'db self,
         db: &'db dyn Database,

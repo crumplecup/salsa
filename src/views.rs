@@ -11,6 +11,7 @@ use crate::{Database, database::RawDatabase};
 ///
 /// The view registry and the erased pointer are obtained from the same database
 /// borrow, so callers cannot pair a downcaster with a different database type.
+#[cfg(feature = "persistence")]
 pub fn try_view<View: ?Sized + Any>(db: &dyn Database) -> Option<&View> {
     let caster = db.zalsa().views().try_downcaster_for::<View>()?;
     caster.try_downcast(db)
@@ -43,7 +44,9 @@ impl Clone for Views {
 
 #[derive(Copy, Clone)]
 struct ViewCaster {
-    /// The concrete database type accepted by the erased function.
+    /// The concrete database type accepted by the erased function, which checked downcasts
+    /// compare with. Only `persistence` downcasts a database it was not handed with its view.
+    #[cfg(feature = "persistence")]
     source_type_id: TypeId,
 
     /// The id of the target type `dyn DbView` that we can cast to.
@@ -72,6 +75,7 @@ impl ViewCaster {
             mem::transmute::<ViewCoercion<Concrete, DbView>, DatabaseDownCasterSig<DbView>>(func)
         };
         ViewCaster {
+            #[cfg(feature = "persistence")]
             source_type_id: TypeId::of::<Concrete>(),
             target_type_id: TypeId::of::<DbView>(),
             type_name: std::any::type_name::<DbView>(),
@@ -109,6 +113,7 @@ impl<DbView: ?Sized + Any> DatabaseDownCaster<DbView> {
     ///     caster.try_downcast(db).unwrap()
     /// }
     /// ```
+    #[cfg(feature = "persistence")]
     #[inline]
     pub fn try_downcast<'db>(&self, db: &'db dyn Database) -> Option<&'db DbView> {
         if db.type_id() != self.0.source_type_id {
