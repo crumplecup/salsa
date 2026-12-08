@@ -301,6 +301,7 @@ mod interned;
 mod key;
 pub mod keyed;
 mod memo_ingredient_indices;
+#[cfg(feature = "persistence")]
 mod ownership;
 mod return_mode;
 mod revision;
@@ -379,6 +380,7 @@ pub use self::id::Id;
 pub use self::input::setter::Setter;
 pub use self::key::DatabaseKeyIndex;
 pub use self::keyed::describer_executions;
+#[cfg(feature = "persistence")]
 pub use self::ownership::{
     OwnerIndexLayout, OwnerIndexStats, OwnerRetirementError, OwnerRetirementReport, QueryOwnership,
     activate_owner_roots, is_owner_root, owner_index_layout, owner_index_stats,

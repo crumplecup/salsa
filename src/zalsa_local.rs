@@ -684,6 +684,7 @@ impl QueryRevisions {
             OriginAndExtra::derived(keys.map(QueryEdge::input), QueryRevisionsExtra(extra));
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn set_ownership(
         &mut self,
         ownership: Option<Box<crate::ownership::MemoOwnership>>,
@@ -693,6 +694,7 @@ impl QueryRevisions {
         }
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn ownership(&self) -> Option<&crate::ownership::MemoOwnership> {
         self.extra()?.ownership.as_deref()
     }
@@ -757,6 +759,7 @@ impl QueryRevisions {
 pub(crate) struct QueryRevisionsExtra(Option<QueryRevisionsExtraInner>);
 
 impl QueryRevisionsExtra {
+    #[cfg(feature = "persistence")]
     pub(crate) fn set_ownership(
         &mut self,
         ownership: Option<Box<crate::ownership::MemoOwnership>>,
@@ -799,6 +802,7 @@ impl QueryRevisionsExtra {
             tracked_struct_ids.shrink_to_fit();
 
             Some(QueryRevisionsExtraInner {
+                #[cfg(feature = "persistence")]
                 ownership: None,
                 #[cfg(feature = "accumulator")]
                 accumulated: memo_accumulated(std::mem::take(accumulated)),
@@ -835,6 +839,7 @@ fn memo_accumulated(map: AccumulatedMap) -> MemoAccumulatedMap {
 
 #[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
 struct QueryRevisionsExtraInner {
+    #[cfg(feature = "persistence")]
     ownership: Option<Box<crate::ownership::MemoOwnership>>,
     /// The ids of tracked structs created by this query.
     ///
@@ -897,6 +902,7 @@ struct QueryRevisionsExtraInner {
 impl QueryRevisionsExtraInner {
     fn empty() -> Self {
         QueryRevisionsExtraInner {
+            #[cfg(feature = "persistence")]
             ownership: None,
             #[cfg(feature = "accumulator")]
             accumulated: MemoAccumulatedMap::default(),
@@ -914,6 +920,7 @@ impl QueryRevisionsExtraInner {
     #[cfg(feature = "salsa_unstable")]
     fn allocation_size(&self) -> usize {
         let QueryRevisionsExtraInner {
+            #[cfg(feature = "persistence")]
             ownership,
             #[cfg(feature = "accumulator")]
             accumulated,
@@ -937,11 +944,11 @@ impl QueryRevisionsExtraInner {
             + contribution_snapshot
                 .as_ref()
                 .map_or(0, |snapshot| snapshot.allocation_size());
-        b + cycle_heads.allocation_size()
-            + std::mem::size_of_val(tracked_struct_ids.as_slice())
-            + ownership
-                .as_ref()
-                .map_or(0, |ownership| ownership.allocation_size())
+        #[cfg(feature = "persistence")]
+        let b = b + ownership
+            .as_ref()
+            .map_or(0, |ownership| ownership.allocation_size());
+        b + cycle_heads.allocation_size() + std::mem::size_of_val(tracked_struct_ids.as_slice())
     }
 }
 
@@ -989,8 +996,11 @@ const _: [(); std::mem::size_of::<QueryRevisions>()] = [(); std::mem::size_of::<
 
 #[cfg(not(feature = "shuttle"))]
 #[cfg(target_pointer_width = "64")]
-const _: [(); std::mem::size_of::<QueryRevisionsExtraInner>()] =
-    [(); std::mem::size_of::<[usize; if cfg!(feature = "accumulator") { 8 } else { 4 }]>()];
+const _: [(); std::mem::size_of::<QueryRevisionsExtraInner>()] = [(); std::mem::size_of::<
+    [usize;
+        if cfg!(feature = "accumulator") { 7 } else { 3 }
+            + if cfg!(feature = "persistence") { 1 } else { 0 }],
+>()];
 
 impl QueryRevisions {
     /// Revisions for a computation that has read no inputs or created any outputs.
@@ -2233,6 +2243,7 @@ impl<'me> ActiveQueryGuard<'me> {
         })
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn set_ownership(&self, ownership: Option<Box<crate::ownership::MemoOwnership>>) {
         self.with_frame_mut(|frame| frame.ownership = ownership);
     }
@@ -2716,6 +2727,7 @@ pub(crate) mod persistence {
 }
 
 impl ZalsaLocal {
+    #[cfg(feature = "persistence")]
     pub(crate) fn copy_query_ownership(
         &self,
         key: DatabaseKeyIndex,

@@ -23,10 +23,9 @@ where
     ) -> &'db C::Output<'db> {
         zalsa.unwind_if_revision_cancelled(zalsa_local);
 
-        let database_key_index = self.database_key_index(id);
-
         #[cfg(feature = "detailed-trace")]
-        let _span = crate::tracing::debug_span!("fetch", query = ?database_key_index).entered();
+        let _span =
+            crate::tracing::debug_span!("fetch", query = ?self.database_key_index(id)).entered();
 
         let memo = self.refresh_memo(db, zalsa, zalsa_local, id);
 
@@ -34,8 +33,9 @@ where
         let memo_value = unsafe { memo.value().unwrap_unchecked() };
         // Attach after successful decoding, before exposing a borrowed value. Exclusive
         // retirement cannot overlap fetch, and an unwinding decoder must not leave a link.
+        #[cfg(feature = "persistence")]
         if let Some(ownership) = memo.header.revisions.ownership() {
-            ownership.attach(&zalsa.owner_index, database_key_index);
+            ownership.attach(&zalsa.owner_index, self.database_key_index(id));
         }
 
         self.record_memo_read(zalsa_local, id, memo);
@@ -294,10 +294,15 @@ where
                     C::id_to_input(zalsa, id),
                 );
 
-                let mut revisions = complete_cycle_query(zalsa, active_query, iteration)
+                let revisions = complete_cycle_query(zalsa, active_query, iteration)
                     .revisions
                     .into_fixpoint_initial(database_key_index, iteration);
-                revisions.set_ownership(zalsa_local.copy_query_ownership(database_key_index));
+                #[cfg(feature = "persistence")]
+                let revisions = {
+                    let mut revisions = revisions;
+                    revisions.set_ownership(zalsa_local.copy_query_ownership(database_key_index));
+                    revisions
+                };
                 // The initial memo is replaced without transferring ownership of tracked structs.
                 assert!(
                     revisions.tracked_struct_ids().is_empty(),

@@ -23,6 +23,7 @@ where
         let (zalsa, zalsa_local) = db.zalsas();
 
         // Classification reads belong to the assigning frame's normal dependencies.
+        #[cfg(feature = "persistence")]
         let ownership = crate::ownership::resolve_ownership(
             crate::database::AsDynDatabase::as_dyn_database(db),
             self.database_key_index(key),
@@ -116,6 +117,7 @@ where
             },
             stale_tracked_structs: Vec::new(),
         };
+        #[cfg(feature = "persistence")]
         completed_query.revisions.set_ownership(ownership);
         if is_provisional {
             // Assigned memos aren't cycle heads, so only their inherited head stamps matter.

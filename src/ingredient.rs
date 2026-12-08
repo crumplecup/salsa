@@ -331,11 +331,13 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         false
     }
 
+    #[cfg(feature = "persistence")]
     /// Free superseded allocations at an exclusive boundary without a revision or LRU pass.
     fn drain_deferred_memos(&mut self) -> usize {
         0
     }
 
+    #[cfg(feature = "persistence")]
     /// Retire exactly one indexed function/input pair; never enumerate or refresh inputs.
     ///
     /// The mutation capability checks ingredient identity and excludes memo borrowers.

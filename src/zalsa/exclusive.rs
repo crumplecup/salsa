@@ -252,6 +252,7 @@ pub struct ExclusiveMemo<'guard> {
 pub struct MemoMutation<'guard> {
     table: crate::table::memo::MemoTableWithTypesMut<'guard>,
     ingredient: &'guard dyn crate::ingredient::Ingredient,
+    #[cfg(feature = "persistence")]
     owner_index: &'guard std::sync::Arc<crate::ownership::OwnerIndex>,
     storage: u32,
     key: DatabaseKeyIndex,
@@ -323,6 +324,23 @@ impl MemoMutation<'_> {
     }
 
     pub(crate) fn with_memo<C: crate::function::Configuration, R>(
+        self,
+        ingredient: &crate::function::IngredientImpl<C>,
+        action: impl FnOnce(&mut crate::function::Memo<C>, u32) -> R,
+    ) -> Option<R> {
+        use crate::ingredient::Ingredient;
+        assert!(
+            std::ptr::addr_eq(self.ingredient, ingredient),
+            "ingredient belongs to a different memo mutation"
+        );
+        assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
+        self.table
+            .map_memo(self.index, |memo| action(memo, self.storage))
+    }
+
+    /// [`Self::with_memo`], with the ownership index the memo's links are in.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn with_owned_memo<C: crate::function::Configuration, R>(
         self,
         ingredient: &crate::function::IngredientImpl<C>,
         action: impl FnOnce(&mut crate::function::Memo<C>, &crate::ownership::OwnerIndex, u32) -> R,
@@ -511,6 +529,7 @@ impl<'storage> ExclusiveMemos<'storage> {
         let Zalsa {
             runtime,
             ingredients_vec,
+            #[cfg(feature = "persistence")]
             owner_index,
             ..
         } = &mut *self.zalsa;
@@ -521,6 +540,7 @@ impl<'storage> ExclusiveMemos<'storage> {
         Some(MemoMutation {
             table,
             ingredient,
+            #[cfg(feature = "persistence")]
             owner_index,
             storage,
             key,
@@ -590,19 +610,7 @@ impl<'storage> ExclusiveMemos<'storage> {
         self.invalidate(query, &ids);
     }
 
-    /// Retire one owned value: without persistence, nothing is spilled, so nothing is staged
-    /// and nothing can fail.
-    #[cfg(not(feature = "persistence"))]
-    pub(crate) fn retire(
-        &mut self,
-        key: DatabaseKeyIndex,
-        report: &mut crate::OwnerRetirementReport,
-    ) {
-        if let Some(access) = self.mutation(key) {
-            let Ok(()) = access.ingredient.retire_owned_value(access, report);
-        }
-    }
-
+    #[cfg(feature = "persistence")]
     #[cfg(feature = "persistence")]
     pub(crate) fn spills<'guard, 'store>(
         &'guard mut self,

@@ -39,11 +39,13 @@ impl<C: Configuration> IngredientImpl<C> {
             let old = super::delete::SharedBox::displaced(old, zalsa);
             super::delete::RetireOnDrop::new(&self.deleted_entries, old)
         });
+        #[cfg(feature = "persistence")]
         if let Some(old) = &old
             && let Some(ownership) = old.as_ref().header.revisions.ownership()
         {
             ownership.supersede();
         }
+        #[cfg(feature = "persistence")]
         if new.has_ram_payload()
             && let Some(ownership) = new.header.revisions.ownership()
         {
@@ -483,6 +485,7 @@ impl<C: Configuration> Memo<C> {
         Some(unsafe { std::mem::transmute::<&C::Output<'static>, &C::Output<'_>>(value) })
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn has_ram_payload(&self) -> bool {
         self.in_memory() || self.holds_bytes()
     }
@@ -516,12 +519,6 @@ impl<C: Configuration> Memo<C> {
         self.spilled
             .as_ref()
             .is_some_and(|spilled| matches!(spilled.at, SpilledAt::Held(_)))
-    }
-
-    #[cfg(not(feature = "persistence"))]
-    #[inline(always)]
-    fn holds_bytes(&self) -> bool {
-        false
     }
 
     /// Whether the value is decoded from its bytes and held in memory.
@@ -585,6 +582,7 @@ impl<C: Configuration> Memo<C> {
     }
 
     pub(super) fn detach_if_no_ram_payload(&self) {
+        #[cfg(feature = "persistence")]
         if !self.has_ram_payload()
             && let Some(ownership) = self.header.revisions.ownership()
         {

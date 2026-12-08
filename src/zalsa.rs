@@ -223,7 +223,9 @@ pub struct Zalsa {
 
     event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync>>,
 
+    #[cfg(feature = "persistence")]
     pub(crate) owner_index: std::sync::Arc<crate::ownership::OwnerIndex>,
+    #[cfg(feature = "persistence")]
     pub(crate) ownership_resolvers: crate::ownership::Resolvers,
 
     /// The queries whose value has a saved fingerprint, with the query that is the fingerprint: a
@@ -304,7 +306,9 @@ impl Zalsa {
             #[cfg(feature = "persistence")]
             layer_recording: false,
             event_callback,
+            #[cfg(feature = "persistence")]
             owner_index: Default::default(),
+            #[cfg(feature = "persistence")]
             ownership_resolvers: Default::default(),
             cutoffs: std::sync::RwLock::new(Vec::new()),
             #[cfg(feature = "persistence")]
@@ -591,6 +595,7 @@ impl Zalsa {
             .map(|ingredient| ingredient.as_ref())
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn drain_deferred_memos(&mut self) -> usize {
         self.ingredients_vec
             .iter_mut()

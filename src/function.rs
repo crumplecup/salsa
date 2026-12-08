@@ -1321,7 +1321,7 @@ where
     }
 
     fn invalidate_memo(&self, access: crate::zalsa::MemoMutation<'_>) {
-        access.with_memo(self, |memo, _, _| {
+        access.with_memo(self, |memo, _| {
             memo.header.invalidate();
             self.touched.touch();
         });
@@ -1446,7 +1446,7 @@ where
             return false;
         }
         access
-            .with_memo(self, |memo, _, _| {
+            .with_memo(self, |memo, _| {
                 let held = memo.in_memory();
                 if held {
                     memo.drop_in_memory_value();
@@ -1456,10 +1456,12 @@ where
             .unwrap_or(false)
     }
 
+    #[cfg(feature = "persistence")]
     fn drain_deferred_memos(&mut self) -> usize {
         self.deleted_entries.clear()
     }
 
+    #[cfg(feature = "persistence")]
     fn retire_owned_value(
         &self,
         access: crate::zalsa::MemoMutation<'_>,
@@ -1470,7 +1472,7 @@ where
         #[cfg(feature = "persistence")]
         let key = access.key();
         access
-            .with_memo(self, |memo, owner_index, storage| {
+            .with_owned_memo(self, |memo, owner_index, storage| {
                 let Some(ownership) = memo.header.revisions.ownership() else {
                     return Ok(());
                 };
@@ -2082,7 +2084,7 @@ where
         {
             let key = access.key();
             access
-                .with_memo(self, |memo, _, storage| {
+                .with_memo(self, |memo, storage| {
                     memo.commit_spill(key, storage, flushed, counters);
                     !memo.has_ram_payload()
                 })

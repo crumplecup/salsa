@@ -120,6 +120,7 @@ impl<T> SharedBox<T> {
         }
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn as_ref(&self) -> &T {
         // SAFETY: This owner keeps the allocation alive and exposes shared access only.
         unsafe { self.value.as_ref() }
@@ -216,6 +217,7 @@ impl<'a, T> RetireOnDrop<'a, T> {
         }
     }
 
+    #[cfg(feature = "persistence")]
     pub(super) fn as_ref(&self) -> &T {
         self.memo
             .as_ref()

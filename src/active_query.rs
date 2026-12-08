@@ -19,6 +19,7 @@ use crate::{durability::Durability, tracked_struct::Identity};
 
 #[derive(Debug)]
 pub(crate) struct ActiveQuery {
+    #[cfg(feature = "persistence")]
     pub(crate) ownership: Option<Box<crate::ownership::MemoOwnership>>,
 
     /// What query is executing
@@ -210,6 +211,7 @@ impl ActiveQuery {
 impl ActiveQuery {
     fn new(database_key_index: DatabaseKeyIndex) -> Self {
         ActiveQuery {
+            #[cfg(feature = "persistence")]
             ownership: None,
             database_key_index,
             durability: Durability::MAX,
@@ -232,6 +234,7 @@ impl ActiveQuery {
         force_extra: bool,
     ) -> QueryCompletion {
         let &mut Self {
+            #[cfg(feature = "persistence")]
             ref mut ownership,
             database_key_index: _,
             durability,
@@ -254,7 +257,7 @@ impl ActiveQuery {
         let verified_final = cycle_heads.is_empty();
         let (active_tracked_structs, stale_tracked_structs) = tracked_struct_ids.drain();
 
-        let mut extra = QueryRevisionsExtra::new(
+        let extra = QueryRevisionsExtra::new(
             #[cfg(feature = "accumulator")]
             accumulated,
             active_tracked_structs,
@@ -262,7 +265,12 @@ impl ActiveQuery {
             iteration,
             force_extra,
         );
-        extra.set_ownership(ownership.take());
+        #[cfg(feature = "persistence")]
+        let extra = {
+            let mut extra = extra;
+            extra.set_ownership(ownership.take());
+            extra
+        };
         QueryCompletion {
             changed_at,
             durability,
@@ -277,6 +285,7 @@ impl ActiveQuery {
 
     pub(crate) fn clear(&mut self, #[cfg(feature = "accumulator")] discarded: &mut AccumulatedMap) {
         let Self {
+            #[cfg(feature = "persistence")]
             ownership,
             database_key_index: _,
             durability: _,
@@ -291,7 +300,10 @@ impl ActiveQuery {
             #[cfg(feature = "accumulator")]
                 accumulated_inputs: _,
         } = self;
-        *ownership = None;
+        #[cfg(feature = "persistence")]
+        {
+            *ownership = None;
+        }
         clear_input_outputs(input_outputs);
         disambiguator_map.clear();
         tracked_struct_ids.clear();
@@ -302,6 +314,7 @@ impl ActiveQuery {
 
     fn reset_for(&mut self, new_database_key_index: DatabaseKeyIndex) {
         let Self {
+            #[cfg(feature = "persistence")]
             ownership,
             database_key_index,
             durability,
@@ -316,7 +329,10 @@ impl ActiveQuery {
             #[cfg(feature = "accumulator")]
             accumulated_inputs,
         } = self;
-        *ownership = None;
+        #[cfg(feature = "persistence")]
+        {
+            *ownership = None;
+        }
         *database_key_index = new_database_key_index;
         *durability = Durability::MAX;
         *changed_at = Revision::start();
