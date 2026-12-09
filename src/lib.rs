@@ -260,6 +260,8 @@ extern crate self as salsa;
 mod accumulator;
 mod active_query;
 mod attach;
+#[cfg(feature = "persistence")]
+mod blob;
 mod cancelled;
 #[cfg(feature = "persistence")]
 mod certify;

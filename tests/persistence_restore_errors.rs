@@ -429,6 +429,36 @@ fn foreign_deserializer_sources_survive_tracked_helpers_and_reporting() {
     assert!(report.chain().any(|cause| cause.is::<ForeignCause>()));
 }
 
+#[test]
+fn a_damaged_memo_in_a_binary_snapshot_fails_with_the_error_of_the_format() {
+    let mut db = populated(7);
+    let mut bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    // A memo is saved as a binary value of its own, keyed by "ingredient:id", that starts with its
+    // three fields as an array. Make that a byte MessagePack does not use.
+    let starts: Vec<usize> = (0..bytes.len() - 4)
+        .filter(|&at| (0xa0..=0xbf).contains(&bytes[at]))
+        .filter_map(|at| {
+            let key = &bytes[at + 1..at + 1 + (bytes[at] & 0x1f) as usize];
+            let after = at + 1 + key.len();
+            (key.contains(&b':') && bytes[after] == 0xc4 && bytes[after + 2] == 0x93)
+                .then_some(after + 2)
+        })
+        .collect();
+    let [start] = starts[..] else {
+        panic!("one memo is saved, found {} starts of a memo", starts.len());
+    };
+    bytes[start] = 0xc1;
+
+    let mut restored = Db::default();
+    let error = <dyn Database>::try_deserialize(
+        &mut restored,
+        &mut rmp_serde::Deserializer::from_read_ref(bytes.as_slice()),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), RestoreErrorKind::Deserialize);
+    assert!(error.source().unwrap().is::<rmp_serde::decode::Error>());
+}
+
 fn populated(value: u32) -> Db {
     let db = Db::default();
     Setting::new(&db, value);

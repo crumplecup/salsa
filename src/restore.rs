@@ -203,10 +203,14 @@ thread_local! {
     // Ingredient deserialization is type-erased and Serde's custom error accepts
     // only Display. Keep the typed validation failure before that conversion.
     static FAILURE: RefCell<Option<Option<RestoreErrorKind>>> = const { RefCell::new(None) };
+    // The first error of the format that decodes the entries of an ingredient, which is not the
+    // deserializer the snapshot is read through, so that nothing in between can keep it.
+    static DECODING: RefCell<Option<Option<Box<dyn Error + Send + Sync>>>> = const { RefCell::new(None) };
 }
 
 pub(crate) struct RestoreContext {
     previous: Option<Option<RestoreErrorKind>>,
+    previous_decoding: Option<Option<Box<dyn Error + Send + Sync>>>,
     location: &'static Location<'static>,
     // Restoring a thread-local slot must happen on the thread that entered it.
     _thread: PhantomData<Rc<()>>,
@@ -217,6 +221,7 @@ impl RestoreContext {
     pub(crate) fn enter() -> Self {
         Self {
             previous: FAILURE.replace(Some(None)),
+            previous_decoding: DECODING.replace(Some(None)),
             location: Location::caller(),
             _thread: PhantomData,
         }
@@ -234,6 +239,7 @@ impl RestoreContext {
     where
         E: Into<Box<dyn Error + Send + Sync>>,
     {
+        let decoding = DECODING.with_borrow_mut(|active| active.as_mut().and_then(Option::take));
         if let Some(Some(kind)) = FAILURE.take() {
             let source: Box<dyn Error + Send + Sync> = match kind {
                 RestoreErrorKind::Dependency(source) => Box::new(source),
@@ -250,7 +256,9 @@ impl RestoreContext {
         }
         result.map_err(|source| RestoreError {
             kind: RestoreErrorKind::Deserialize,
-            source: source.into(),
+            // An error that failed the decoding of an entry is what failed, and what the deserializer
+            // says of it is that the entry could not be read.
+            source: decoding.unwrap_or_else(|| source.into()),
             location: self.location,
         })
     }
@@ -259,7 +267,20 @@ impl RestoreContext {
 impl Drop for RestoreContext {
     fn drop(&mut self) {
         FAILURE.set(self.previous.take());
+        DECODING.set(self.previous_decoding.take());
     }
+}
+
+/// The error of an entry that could not be decoded from its bytes (see `blob`): kept for the restore
+/// that is under way, if one is typed, and as text otherwise.
+pub(crate) fn decode_error<E: serde::de::Error>(error: rmp_serde::decode::Error) -> E {
+    let text = E::custom(&error);
+    DECODING.with_borrow_mut(|active| {
+        if let Some(first) = active {
+            first.get_or_insert_with(|| Box::new(error));
+        }
+    });
+    text
 }
 
 pub(crate) fn dependency_error<E: serde::de::Error>(error: DependencyRestoreError) -> E {

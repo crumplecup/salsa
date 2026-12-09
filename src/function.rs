@@ -1479,6 +1479,7 @@ where
         let deserialize = persistence::DeserializeIngredient {
             zalsa,
             ingredient: self,
+            blobs: false,
         };
 
         serde::de::DeserializeSeed::deserialize(deserialize, deserializer)
@@ -2324,6 +2325,7 @@ mod persistence {
                 inspection,
                 errors,
             } = self;
+            let blobs = crate::blob::blobs(&serializer);
             let reader = crate::zalsa::MemoReader::snapshot(inspection);
             let zalsa = reader.storage();
 
@@ -2611,7 +2613,15 @@ mod persistence {
                         });
                     mapped.with_contributors(contributors)
                 };
-                map.serialize_entry(key, &mapped)
+                crate::blob::serialize_entry(map, blobs, key, &mapped, |source| {
+                    crate::save::encode_error(
+                        *errors,
+                        crate::SaveErrorKind::Memo {
+                            query: C::DEBUG_NAME,
+                        },
+                        source,
+                    )
+                })
             };
             if let Some(plan) = plan.as_ref().filter(|_| keeping.is_some()) {
                 let first: FxHashMap<&str, (usize, &crate::chunks::PlannedChunk)> = plan
@@ -3154,6 +3164,8 @@ mod persistence {
     {
         pub zalsa: &'db mut Zalsa,
         pub ingredient: &'db mut IngredientImpl<C>,
+        /// Whether the memos are saved as bytes of their own: set from the deserializer that reads them.
+        pub blobs: bool,
     }
 
     impl<'de, C> de::DeserializeSeed<'de> for DeserializeIngredient<'_, C>
@@ -3166,7 +3178,8 @@ mod persistence {
         where
             D: serde::Deserializer<'de>,
         {
-            deserializer.deserialize_map(self)
+            let blobs = crate::blob::expects_blobs(&deserializer);
+            deserializer.deserialize_map(Self { blobs, ..self })
         }
     }
 
@@ -3184,7 +3197,11 @@ mod persistence {
         where
             M: de::MapAccess<'de>,
         {
-            let DeserializeIngredient { zalsa, ingredient } = self;
+            let DeserializeIngredient {
+                zalsa,
+                ingredient,
+                blobs,
+            } = self;
 
             // The sets the memos' dependencies are saved as, until the last memo is read.
             let _sets = crate::flatten::RestoringSets::enter();
@@ -3271,7 +3288,7 @@ mod persistence {
                     continue;
                 }
                 saw_memo = true;
-                let memo: Memo<C> = access.next_value()?;
+                let memo: Memo<C> = crate::blob::next_value(&mut access, blobs)?;
                 let (ingredient_index, id) = key
                     .split_once(':')
                     .ok_or_else(|| de::Error::custom("invalid database key"))?;
