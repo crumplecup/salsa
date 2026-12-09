@@ -1,0 +1,287 @@
+//! Measures what persistence buys: starting from a saved state against starting over.
+//!
+//! The other persistence benchmarks measure what each step of saving and restoring costs. This one
+//! asks the question that justifies them, whether restoring a snapshot and verifying it is faster than
+//! computing the same answers again, and it asks it as a function of what a query costs to run,
+//! which is what decides it: a query that is cheaper than restoring its memo is not worth saving.
+//!
+//! Every benchmark starts from an empty database, as a new process does, and ends with the answer of
+//! every row (or of a tenth of them) read, so each is the time to the same result:
+//!
+//! * `scratch`: build the inputs and compute everything, which is what a program without
+//!   persistence does, and what upstream salsa does;
+//! * `restore_unchanged`: restore the snapshot and read everything;
+//! * `restore_then_edit`: restore, change some of the cells, and read everything: only what
+//!   read a changed cell runs again. At every cell changed, nothing is reused and this is the cost
+//!   of having restored for nothing;
+//! * `restore_partial` and `scratch_partial`: read a tenth of the rows only, so that what is not
+//!   read is not decoded, and not computed;
+//! * `live_incremental`: the same edit on a database that never left memory, which is what a
+//!   restored one can come at best to.
+//!
+//! The snapshot is bytes in memory: reading a file is not measured.
+//!
+//! A query costs `work` steps of arithmetic, each about a nanosecond. The number of times queries ran is
+//! asserted, so that what a benchmark reuses is checked, not assumed.
+//!
+//! Database-owning benchmarks use single-iteration samples to avoid batching multiple databases.
+
+use std::fmt;
+use std::hint::black_box;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use salsa::{Database, Setter};
+
+const ROWS: usize = 2_000;
+const WIDTH: usize = 8;
+const CELLS: usize = ROWS * WIDTH;
+/// Steps of arithmetic a `render` costs: free, about a microsecond, and about twenty.
+const WORKS: &[usize] = &[0, 1_000, 20_000];
+const SAMPLES: u32 = 10;
+
+fn main() {
+    for &work in WORKS {
+        let snapshot = snapshot(work);
+        eprintln!(
+            "work {work:>6}: snapshot {} bytes for {CELLS} cells and {ROWS} rows",
+            snapshot.len()
+        );
+    }
+    divan::main();
+}
+
+/// A cost of a query, and how much of the cells change.
+#[derive(Clone, Copy)]
+struct Case {
+    work: usize,
+    /// Of every thousand cells, how many are changed.
+    changed: usize,
+}
+
+impl fmt::Debug for Case {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "work {} changed {}%", self.work, self.changed / 10)
+    }
+}
+
+const CASES: &[Case] = &[
+    Case {
+        work: 0,
+        changed: 10,
+    },
+    Case {
+        work: 0,
+        changed: 100,
+    },
+    Case {
+        work: 0,
+        changed: 1000,
+    },
+    Case {
+        work: 1_000,
+        changed: 10,
+    },
+    Case {
+        work: 1_000,
+        changed: 100,
+    },
+    Case {
+        work: 1_000,
+        changed: 1000,
+    },
+    Case {
+        work: 20_000,
+        changed: 10,
+    },
+    Case {
+        work: 20_000,
+        changed: 100,
+    },
+    Case {
+        work: 20_000,
+        changed: 1000,
+    },
+];
+
+/// Everything computed from nothing: the baseline.
+#[divan::bench(args = WORKS, sample_count = SAMPLES, sample_size = 1)]
+fn scratch(bencher: divan::Bencher, work: usize) {
+    bencher
+        .with_inputs(salsa::DatabaseImpl::default)
+        .bench_local_refs(|db| {
+            let ran = RENDERED.load(Ordering::Relaxed);
+            let sum = build_and_read(db, work, ROWS);
+            assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, CELLS);
+            black_box(sum);
+        });
+}
+
+/// A tenth of the rows computed from nothing.
+#[divan::bench(args = WORKS, sample_count = SAMPLES, sample_size = 1)]
+fn scratch_partial(bencher: divan::Bencher, work: usize) {
+    bencher
+        .with_inputs(salsa::DatabaseImpl::default)
+        .bench_local_refs(|db| {
+            let ran = RENDERED.load(Ordering::Relaxed);
+            let sum = build_and_read(db, work, ROWS / 10);
+            assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, CELLS / 10);
+            black_box(sum);
+        });
+}
+
+/// Restored, and nothing changed.
+#[divan::bench(args = WORKS, sample_count = SAMPLES, sample_size = 1)]
+fn restore_unchanged(bencher: divan::Bencher, work: usize) {
+    let snapshot = snapshot(work);
+    bencher
+        .with_inputs(salsa::DatabaseImpl::default)
+        .bench_local_refs(|db| {
+            let ran = RENDERED.load(Ordering::Relaxed);
+            restore(db, &snapshot);
+            let sum = read_rows(db, ROWS);
+            assert_eq!(RENDERED.load(Ordering::Relaxed), ran);
+            black_box(sum);
+        });
+}
+
+/// Restored, and a tenth of the rows read: the rest are not decoded.
+#[divan::bench(args = WORKS, sample_count = SAMPLES, sample_size = 1)]
+fn restore_partial(bencher: divan::Bencher, work: usize) {
+    let snapshot = snapshot(work);
+    bencher
+        .with_inputs(salsa::DatabaseImpl::default)
+        .bench_local_refs(|db| {
+            let ran = RENDERED.load(Ordering::Relaxed);
+            restore(db, &snapshot);
+            let sum = read_rows(db, ROWS / 10);
+            assert_eq!(RENDERED.load(Ordering::Relaxed), ran);
+            black_box(sum);
+        });
+}
+
+/// Restored, some cells changed, and everything read.
+#[divan::bench(args = CASES, sample_count = SAMPLES, sample_size = 1)]
+fn restore_then_edit(bencher: divan::Bencher, case: &Case) {
+    let snapshot = snapshot(case.work);
+    bencher
+        .with_inputs(salsa::DatabaseImpl::default)
+        .bench_local_refs(|db| {
+            let ran = RENDERED.load(Ordering::Relaxed);
+            restore(db, &snapshot);
+            let edited = edit(db, case.changed);
+            let sum = read_rows(db, ROWS);
+            assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, edited);
+            black_box(sum);
+        });
+}
+
+/// The same edit on a database that never left memory.
+#[divan::bench(args = CASES, sample_count = SAMPLES, sample_size = 1)]
+fn live_incremental(bencher: divan::Bencher, case: &Case) {
+    bencher
+        .with_inputs(|| {
+            let mut db = salsa::DatabaseImpl::default();
+            build_and_read(&mut db, case.work, ROWS);
+            db
+        })
+        .bench_local_refs(|db| {
+            let ran = RENDERED.load(Ordering::Relaxed);
+            let edited = edit(db, case.changed);
+            let sum = read_rows(db, ROWS);
+            assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, edited);
+            black_box(sum);
+        });
+}
+
+#[salsa::input(persist)]
+struct Cell {
+    #[returns(copy)]
+    value: usize,
+}
+
+#[salsa::input(persist)]
+struct Row {
+    #[returns(copy)]
+    first: usize,
+}
+
+/// Every cell, `WIDTH` for each row, and every row.
+#[salsa::input(persist, singleton)]
+struct Sheet {
+    #[returns(ref)]
+    cells: Vec<Cell>,
+    #[returns(ref)]
+    rows: Vec<Row>,
+}
+
+/// What a `render` costs.
+#[salsa::input(persist, singleton)]
+struct Settings {
+    #[returns(copy)]
+    work: usize,
+}
+
+/// How many times `render` ran, so benchmarks can assert what they reuse.
+static RENDERED: AtomicUsize = AtomicUsize::new(0);
+
+#[salsa::tracked(returns(copy), persist)]
+fn render(db: &dyn Database, cell: Cell) -> usize {
+    RENDERED.fetch_add(1, Ordering::Relaxed);
+    let mut hash = cell.value(db) as u64;
+    for step in 0..Settings::get(db).work(db) as u64 {
+        hash = black_box(hash.rotate_left(5) ^ step.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    }
+    hash as usize >> 8
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn row_sum(db: &dyn Database, row: Row) -> usize {
+    let first = row.first(db);
+    Sheet::get(db).cells(db)[first..first + WIDTH]
+        .iter()
+        .map(|&cell| render(db, cell))
+        .fold(0, usize::wrapping_add)
+}
+
+/// The inputs of a new database, and the answers of the first `rows` rows.
+fn build_and_read(db: &mut salsa::DatabaseImpl, work: usize, rows: usize) -> usize {
+    Settings::new(db, work);
+    let cells = (0..CELLS).map(|value| Cell::new(db, value)).collect();
+    let row_inputs = (0..ROWS).map(|row| Row::new(db, row * WIDTH)).collect();
+    Sheet::new(db, cells, row_inputs);
+    read_rows(db, rows)
+}
+
+fn read_rows(db: &dyn Database, rows: usize) -> usize {
+    let sheet = Sheet::get(db);
+    (0..rows)
+        .map(|row| row_sum(db, black_box(sheet.rows(db)[row])))
+        .fold(0, usize::wrapping_add)
+}
+
+/// Changes `changed` of every thousand cells, spread evenly, and says how many.
+fn edit(db: &mut salsa::DatabaseImpl, changed: usize) -> usize {
+    let cells = Sheet::get(db).cells(db).clone();
+    let stride = 1000 / changed;
+    let mut edited = 0;
+    for &cell in cells.iter().step_by(stride) {
+        let value = cell.value(db);
+        cell.set_value(db).to(value + 1_000_000);
+        edited += 1;
+    }
+    edited
+}
+
+/// A database that computed everything, as the bytes that restore it.
+fn snapshot(work: usize) -> Vec<u8> {
+    let mut db = salsa::DatabaseImpl::default();
+    build_and_read(&mut db, work, ROWS);
+    let db: &mut dyn Database = &mut db;
+    db.verify_persisted_memos();
+    rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
+}
+
+fn restore(db: &mut salsa::DatabaseImpl, snapshot: &[u8]) {
+    <dyn Database>::try_deserialize(db, &mut rmp_serde::Deserializer::new(snapshot))
+        .expect("the snapshot restores");
+}
