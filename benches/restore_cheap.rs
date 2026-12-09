@@ -10,7 +10,11 @@
 //! * `restore_edit`: restore, change one leaf of some of the trees, and read every root. Each
 //!   changed tree runs its root again, which reads every leaf: the saved ones are verified, the
 //!   unsaved ones run;
-//! * `scratch`: compute everything from nothing.
+//! * `scratch`: compute everything from nothing;
+//! * `scratch_work`: the same with the leaves not saved, each doing `WORK` rounds of arithmetic: what
+//!   it costs to run a leaf, to put beside what it costs to restore one (`restore_read` with the leaves
+//!   saved less the leaves left out, over the number of leaves), and the work a leaf has to do for saving
+//!   it to be worth it.
 //!
 //! Before the timed run, the size of each snapshot is printed to stderr.
 //!
@@ -42,6 +46,41 @@ impl fmt::Debug for Leaves {
 }
 
 const BUILDS: [Leaves; 2] = [Leaves::Saved, Leaves::Left];
+
+/// Rounds of arithmetic a leaf does, for `scratch_work`.
+#[derive(Clone, Copy)]
+struct Rounds(usize);
+
+impl fmt::Debug for Rounds {
+    /// Padded, so that no name is part of another and a filter can pick one.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:>6} rounds", self.0)
+    }
+}
+
+const WORKS: [Rounds; 5] = [
+    Rounds(0),
+    Rounds(100),
+    Rounds(300),
+    Rounds(1_000),
+    Rounds(10_000),
+];
+
+/// How many rounds a leaf does now.
+static WORK: AtomicUsize = AtomicUsize::new(0);
+
+/// What a leaf computes: its value mixed `WORK` times.
+#[inline(never)]
+fn mix(value: usize) -> usize {
+    let mut x = value;
+    for _ in 0..WORK.load(Ordering::Relaxed) {
+        x = black_box(x)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .rotate_left(23)
+            ^ 0x5851_f42d;
+    }
+    x
+}
 
 /// Which build, and of every thousand trees, how many have a leaf changed.
 #[derive(Clone, Copy)]
@@ -101,9 +140,19 @@ fn scratch(bencher: divan::Bencher, leaves: &Leaves) {
     bencher
         .with_inputs(salsa::DatabaseImpl::default)
         .bench_local_refs(|db| {
-            build(db);
-            black_box(read_trees(db, *leaves));
+            black_box(compute(db, *leaves));
         });
+}
+
+#[divan::bench(args = WORKS, sample_count = SAMPLES, sample_size = 1)]
+fn scratch_work(bencher: divan::Bencher, work: &Rounds) {
+    WORK.store(work.0, Ordering::Relaxed);
+    bencher
+        .with_inputs(salsa::DatabaseImpl::default)
+        .bench_local_refs(|db| {
+            black_box(compute(db, Leaves::Left));
+        });
+    WORK.store(0, Ordering::Relaxed);
 }
 
 #[divan::bench(args = BUILDS, sample_count = SAMPLES, sample_size = 1)]
@@ -114,7 +163,7 @@ fn restore_read(bencher: divan::Bencher, leaves: &Leaves) {
         .bench_local_refs(|db| {
             let ran = RAN.load(Ordering::Relaxed);
             restore(db, &snapshot);
-            black_box(read_trees(db, *leaves));
+            black_box(read_restored(db, *leaves));
             assert_eq!(RAN.load(Ordering::Relaxed), ran);
         });
 }
@@ -162,13 +211,13 @@ static RAN: AtomicUsize = AtomicUsize::new(0);
 #[salsa::tracked(returns(copy), persist)]
 fn leaf_saved(db: &dyn Database, node: Node) -> usize {
     RAN.fetch_add(1, Ordering::Relaxed);
-    node.value(db).wrapping_mul(3)
+    mix(node.value(db))
 }
 
 #[salsa::tracked(returns(copy))]
 fn leaf_left(db: &dyn Database, node: Node) -> usize {
     RAN.fetch_add(1, Ordering::Relaxed);
-    node.value(db).wrapping_mul(3)
+    mix(node.value(db))
 }
 
 #[salsa::tracked(returns(copy), persist)]
@@ -189,6 +238,21 @@ fn total_left(db: &dyn Database, node: Node) -> usize {
         .fold(0, usize::wrapping_add)
 }
 
+/// Builds the forest and reads every root: what `scratch` measures, in a function of its own so that a
+/// profiler can pick it out from the snapshots `main` makes.
+#[inline(never)]
+fn compute(db: &mut salsa::DatabaseImpl, leaves: Leaves) -> usize {
+    build(db);
+    read_trees(db, leaves)
+}
+
+/// Reads every root of a restored database, in a function of its own for the same reason.
+#[inline(never)]
+fn read_restored(db: &dyn Database, leaves: Leaves) -> usize {
+    read_trees(db, leaves)
+}
+
+#[inline(never)]
 fn build(db: &mut salsa::DatabaseImpl) {
     let mut next = 0;
     let roots = (0..TREES)
@@ -206,6 +270,7 @@ fn build(db: &mut salsa::DatabaseImpl) {
     Forest::new(db, roots);
 }
 
+#[inline(never)]
 fn read_trees(db: &dyn Database, leaves: Leaves) -> usize {
     Forest::get(db)
         .roots(db)
