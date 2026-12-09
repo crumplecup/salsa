@@ -30,9 +30,9 @@ where
         // A hit, which most fetches are, is one call that is the same for every query: the rest of
         // the fetch is only what depends on the query's type.
         #[cfg(feature = "persistence")]
-        let hit = {
+        let memo = {
             let slot = self.memo_slot(zalsa, id, self.memo_ingredient_index(zalsa, id));
-            super::memo::verified_memo_and_read(
+            let hit = super::memo::verified_memo_and_read(
                 zalsa,
                 zalsa_local,
                 &slot,
@@ -42,19 +42,20 @@ where
             // SAFETY: It checked the memo against the type id of `Memo<C>`, and the slot's memo
             // allocations are valid for `'db`.
             .map(|memo| unsafe { super::memo::verified_memo_as::<C>(memo) })
-            .filter(|memo| memo.holds_value())
-        };
-        #[cfg(feature = "persistence")]
-        let memo = match hit {
-            // The read is recorded.
-            Some(memo) => {
-                self.eviction.record_use(id);
-                memo
-            }
-            None => {
-                let memo = self.refresh_memo(db, zalsa, zalsa_local, id);
-                self.record_memo_read(zalsa_local, id, memo);
-                memo
+            .filter(|memo| memo.holds_value());
+            match hit {
+                // The read is recorded.
+                Some(memo) => {
+                    self.eviction.record_use(id);
+                    memo
+                }
+                // That the memo is not current is known, and so is its slot: go on from there, and
+                // not by looking again.
+                None => {
+                    let memo = self.refresh_memo_cold::<true>(db, zalsa, zalsa_local, id, &slot);
+                    self.record_memo_read(zalsa_local, id, memo);
+                    memo
+                }
             }
         };
         #[cfg(not(feature = "persistence"))]
@@ -100,6 +101,7 @@ where
         }
     }
 
+    #[cfg(not(feature = "persistence"))]
     #[inline(always)]
     pub(super) fn refresh_memo<'db>(
         &'db self,
