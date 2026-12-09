@@ -2415,8 +2415,10 @@ mod persistence {
             let mut count = 0_usize;
             let mut accumulator_payload_replays = 0u64;
             let mut accumulator_graph_replays = 0u64;
-            // With a plan, the memos as they are saved, to find the runs of them that are a chunk of it.
+            // The memos as they are saved, and what each is called by the memos that read it: in the order they
+            // are saved (see below), and in the plan, to find the runs of them that are a chunk of it.
             let mut items: Vec<(String, &Memo<C>, bool)> = Vec::new();
+            let mut names: Vec<u64> = Vec::new();
             // Asked for by the `salsa::explain` target: for the first few memos that depend on a
             // crate the tool added, the chain of queries that leads there. The memos of the lowest
             // keys are the ones made first.
@@ -2442,17 +2444,16 @@ mod persistence {
                 let clean = keeping.is_some()
                     && replay.is_none()
                     && memo.bytes_hold_at(zalsa.current_revision());
-                if keeping.is_some() {
-                    items.push((
-                        format!(
-                            "{}:{}",
-                            entry.ingredient_index().as_u32(),
-                            entry.key_index().as_bits()
-                        ),
-                        memo,
-                        clean,
-                    ));
-                }
+                items.push((
+                    format!(
+                        "{}:{}",
+                        entry.ingredient_index().as_u32(),
+                        entry.key_index().as_bits()
+                    ),
+                    memo,
+                    clean,
+                ));
+                names.push(entry.key_index().as_bits());
                 if clean {
                     continue;
                 }
@@ -2519,6 +2520,29 @@ mod persistence {
                     }
                 }
             }
+            // Each memo is saved next to the memos it reads, so that a tool that cuts the entries into chunks as they
+            // come keeps together what is read together (see `chunks::dependency_order`). What a memo reads of
+            // other queries' memos is not part of that: only its own query's are entries of this map.
+            let items = {
+                let order = crate::chunks::dependency_order(
+                    items.len(),
+                    |entry| names[entry],
+                    |entry, read| {
+                        for edge in items[entry].1.header.origin().edges() {
+                            if !edge.is_summary()
+                                && edge.key().ingredient_index() == ingredient.index
+                            {
+                                read(edge.key().key_index().as_bits());
+                            }
+                        }
+                    },
+                );
+                let mut items: Vec<Option<_>> = items.into_iter().map(Some).collect();
+                order
+                    .into_iter()
+                    .map(|entry| items[entry].take().expect("each entry is placed once"))
+                    .collect::<Vec<_>>()
+            };
             let after_memos = started.elapsed();
             // The table of sets is the last state's when no set is new: the sets it had, in the order it had them, are what its universe was made from. It is taken
             // with the chunk it is in, and not made and written again, when that chunk is the plan's first and the memos that share it hold.
@@ -2655,16 +2679,8 @@ mod persistence {
                     at += 1;
                 }
             } else {
-                for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
-                    let Some(memo) = memo_of(&entry) else {
-                        continue;
-                    };
-                    let key = format!(
-                        "{}:{}",
-                        entry.ingredient_index().as_u32(),
-                        entry.key_index().as_bits()
-                    );
-                    write(&mut map, &key, memo)?;
+                for (key, memo, _) in &items {
+                    write(&mut map, key, memo)?;
                 }
             }
 
