@@ -27,6 +27,37 @@ where
         let _span =
             crate::tracing::debug_span!("fetch", query = ?self.database_key_index(id)).entered();
 
+        // A hit, which most fetches are, is one call that is the same for every query: the rest of
+        // the fetch is only what depends on the query's type.
+        #[cfg(feature = "persistence")]
+        let hit = {
+            let slot = self.memo_slot(zalsa, id, self.memo_ingredient_index(zalsa, id));
+            super::memo::verified_memo_and_read(
+                zalsa,
+                zalsa_local,
+                &slot,
+                std::any::TypeId::of::<Memo<C>>(),
+                self.database_key_index(id),
+            )
+            // SAFETY: It checked the memo against the type id of `Memo<C>`, and the slot's memo
+            // allocations are valid for `'db`.
+            .map(|memo| unsafe { super::memo::verified_memo_as::<C>(memo) })
+            .filter(|memo| memo.holds_value())
+        };
+        #[cfg(feature = "persistence")]
+        let memo = match hit {
+            // The read is recorded.
+            Some(memo) => {
+                self.eviction.record_use(id);
+                memo
+            }
+            None => {
+                let memo = self.refresh_memo(db, zalsa, zalsa_local, id);
+                self.record_memo_read(zalsa_local, id, memo);
+                memo
+            }
+        };
+        #[cfg(not(feature = "persistence"))]
         let memo = self.refresh_memo(db, zalsa, zalsa_local, id);
 
         // SAFETY: We just refreshed the memo so it is guaranteed to contain a value now.
@@ -38,6 +69,7 @@ where
             ownership.attach(&zalsa.owner_index, self.database_key_index(id));
         }
 
+        #[cfg(not(feature = "persistence"))]
         self.record_memo_read(zalsa_local, id, memo);
 
         memo_value
@@ -49,17 +81,23 @@ where
     pub(super) fn record_memo_read(&self, zalsa_local: &ZalsaLocal, id: Id, memo: &Memo<C>) {
         self.eviction.record_use(id);
 
-        let revisions = &memo.header.revisions;
-        zalsa_local.report_tracked_read(
-            self.database_key_index(id),
-            revisions.durability,
-            revisions.changed_at,
-            memo.header.cycle_heads(),
-            #[cfg(feature = "accumulator")]
-            revisions.accumulated().is_some(),
-            #[cfg(feature = "accumulator")]
-            &revisions.accumulated_inputs,
-        );
+        #[cfg(feature = "persistence")]
+        memo.header
+            .record_read(zalsa_local, self.database_key_index(id));
+        #[cfg(not(feature = "persistence"))]
+        {
+            let revisions = &memo.header.revisions;
+            zalsa_local.report_tracked_read(
+                self.database_key_index(id),
+                revisions.durability,
+                revisions.changed_at,
+                memo.header.cycle_heads(),
+                #[cfg(feature = "accumulator")]
+                revisions.accumulated().is_some(),
+                #[cfg(feature = "accumulator")]
+                &revisions.accumulated_inputs,
+            );
+        }
     }
 
     #[inline(always)]
@@ -123,6 +161,30 @@ where
         }
     }
 
+    #[cfg(feature = "persistence")]
+    #[inline(always)]
+    fn fetch_hot<'db, const NEEDS_VALUE: bool>(
+        &'db self,
+        zalsa: &'db Zalsa,
+        id: Id,
+        slot: &MemoSlot<'db>,
+    ) -> Option<&'db Memo<C>> {
+        let memo = super::memo::verified_memo(
+            zalsa,
+            slot,
+            std::any::TypeId::of::<Memo<C>>(),
+            self.database_key_index(id),
+        )?;
+        // SAFETY: It checked the memo against the type id of `Memo<C>`, and the slot's memo
+        // allocations are valid for `'db`.
+        let memo = unsafe { super::memo::verified_memo_as::<C>(memo) };
+        if NEEDS_VALUE && !memo.holds_value() {
+            return None;
+        }
+        Some(memo)
+    }
+
+    #[cfg(not(feature = "persistence"))]
     #[inline(always)]
     fn fetch_hot<'db, const NEEDS_VALUE: bool>(
         &'db self,

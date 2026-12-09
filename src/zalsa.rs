@@ -477,6 +477,10 @@ impl Zalsa {
     }
 
     /// Returns the [`MemoTable`][] for the salsa struct with the given id
+    ///
+    /// Out of line: a hit looks at it for the salsa struct a query is keyed by, which many queries
+    /// share, so this is one copy for each such struct and not one for each query.
+    #[cfg_attr(feature = "persistence", inline(never))]
     pub(crate) fn memo_table_for<T: SalsaStructInDb>(&self, id: Id) -> MemoTableWithTypes<'_> {
         // SAFETY: We are supplying the correct current revision.
         unsafe { T::memo_table(self, id, self.current_revision()) }

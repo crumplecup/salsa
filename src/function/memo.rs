@@ -192,6 +192,120 @@ pub(crate) struct ErasedMemo<'db> {
     _lifetime: PhantomData<&'db ()>,
 }
 
+/// The cached-hit path of a fetch, for every query: the memo in `slot`, if it is current. It does not
+/// depend on the query's type but for the type it checks, which is passed.
+///
+/// Each query has its own fetch, and everything a fetch inlines is copied into each. This is the
+/// part that runs on every hit, so one copy of it stays in the instruction cache for all queries
+/// instead of one for each, which is more than the cache holds with a few dozen queries.
+///
+/// It returns the memo as the pointer the table holds, which can be reached as a whole (see
+/// [`verified_memo_as`]), and not as its header, which cannot.
+#[cfg(feature = "persistence")]
+#[inline(never)]
+pub(super) fn verified_memo<'db>(
+    zalsa: &'db Zalsa,
+    slot: &MemoSlot<'db>,
+    type_id: TypeId,
+    key: DatabaseKeyIndex,
+) -> Option<NonNull<DummyMemo>> {
+    verify_in_slot(zalsa, slot, type_id, key).map(|erased| erased.data)
+}
+
+/// [`verified_memo`] that also records that the running query read the memo, in one call.
+///
+/// A memo that has no value is recorded as read here, and again by the fetch that goes on to compute
+/// it: a read recorded twice is the same read.
+#[cfg(feature = "persistence")]
+#[inline(never)]
+pub(super) fn verified_memo_and_read<'db>(
+    zalsa: &'db Zalsa,
+    zalsa_local: &crate::zalsa_local::ZalsaLocal,
+    slot: &MemoSlot<'db>,
+    type_id: TypeId,
+    key: DatabaseKeyIndex,
+) -> Option<NonNull<DummyMemo>> {
+    let erased = verify_in_slot(zalsa, slot, type_id, key)?;
+    erased.header().record_read_inline(zalsa_local, key);
+    Some(erased.data)
+}
+
+/// The memo that [`verified_memo`] or [`verified_memo_and_read`] found.
+///
+/// # Safety
+///
+/// `memo` must have come from one of them, called with the type id of `Memo<C>`, for a slot whose
+/// allocation remains valid for shared access for `'db`.
+#[cfg(feature = "persistence")]
+#[inline(always)]
+pub(super) unsafe fn verified_memo_as<'db, C: Configuration>(
+    memo: NonNull<DummyMemo>,
+) -> &'db Memo<C> {
+    // SAFETY: The type was checked, and the pointer is the one the table holds, whose provenance
+    // covers the allocation. The caller guarantees it is valid for `'db`.
+    unsafe { memo.cast::<Memo<C>>().as_ref() }
+}
+
+#[cfg(feature = "persistence")]
+#[inline(always)]
+fn verify_in_slot<'db>(
+    zalsa: &'db Zalsa,
+    slot: &MemoSlot<'db>,
+    type_id: TypeId,
+    key: DatabaseKeyIndex,
+) -> Option<ErasedMemo<'db>> {
+    let erased = slot.get_erased()?;
+    assert!(
+        erased.type_id == type_id,
+        "inconsistent type-id for a memo slot"
+    );
+    let header = erased.header();
+    let update = header.shallow_verify_memo(
+        zalsa,
+        key,
+        #[cfg(feature = "detailed-trace")]
+        true,
+    );
+    if update.yes() && !header.may_be_provisional() {
+        header.update_shallow(zalsa, key, update);
+        Some(erased)
+    } else {
+        None
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl MemoHeader {
+    /// Records that the running query read this memo, for every query: see [`verified_header`].
+    #[inline(never)]
+    pub(super) fn record_read(
+        &self,
+        zalsa_local: &crate::zalsa_local::ZalsaLocal,
+        key: DatabaseKeyIndex,
+    ) {
+        self.record_read_inline(zalsa_local, key);
+    }
+
+    #[inline(always)]
+    fn record_read_inline(
+        &self,
+        zalsa_local: &crate::zalsa_local::ZalsaLocal,
+        key: DatabaseKeyIndex,
+    ) {
+        let revisions = &self.revisions;
+        zalsa_local.report_tracked_read(
+            key,
+            revisions.durability,
+            revisions.changed_at,
+            self.cycle_heads(),
+            #[cfg(feature = "accumulator")]
+            revisions.accumulated().is_some(),
+            #[cfg(feature = "accumulator")]
+            &revisions.accumulated_inputs,
+        );
+    }
+}
+
 impl<'memo> ErasedMemo<'memo> {
     /// Constructs an erased handle from a memo allocation pointer and its type metadata.
     ///
