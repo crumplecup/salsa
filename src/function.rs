@@ -41,6 +41,8 @@ mod diff_outputs;
 mod eviction;
 mod execute;
 mod fetch;
+#[cfg(feature = "persistence")]
+mod layers;
 pub(crate) mod maybe_changed_after;
 mod memo;
 #[cfg(feature = "persistence")]
@@ -437,14 +439,6 @@ type RecordedMemos<C> = Vec<(Id, delete::SharedBox<memo::Memo<C>>)>;
 type KeptVariants<C> =
     crate::hash::FxHashMap<Id, Vec<crate::variants::Kept<delete::SharedBox<memo::Memo<C>>>>>;
 
-/// The tracked structs held for each key, with the identity each was made with.
-#[cfg(feature = "persistence")]
-type HeldStructs = crate::hash::FxHashMap<Id, Vec<(crate::tracked_struct::Identity, Id)>>;
-
-/// What a state holds of each key's kept result that was given back: what it read, and its bytes.
-#[cfg(feature = "persistence")]
-type GivenBack = crate::hash::FxHashMap<Id, (crate::variants::Read, Arc<[u8]>)>;
-
 /// Function ingredients are the "workhorse" of salsa.
 ///
 /// They are used for tracked functions, for the "value" fields of tracked structs, and for the fields of input structs.
@@ -516,42 +510,13 @@ pub struct IngredientImpl<C: Configuration> {
     #[cfg(feature = "persistence")]
     recorded_stale: std::sync::Mutex<RecordedMemos<C>>,
 
-    /// Whether a layer is being recorded: looked at before the log is, so that a query that runs again when nothing is recorded takes no lock.
-    #[cfg(feature = "persistence")]
-    recording: std::sync::atomic::AtomicBool,
-
-    /// While a layer is being recorded: the keys that got a memo for the first time, which the state before the flip does not have.
-    #[cfg(feature = "persistence")]
-    recorded_created: std::sync::Mutex<Vec<Id>>,
-
-    /// What the memos of the layer being recorded read, said while it was in force: each moves to `variants` when the layer takes it out of its slot.
-    #[cfg(feature = "persistence")]
-    pending_variants: std::sync::Mutex<crate::hash::FxHashMap<Id, crate::variants::Read>>,
-
-    /// Whether `pending_variants` may hold anything, so that replacing a memo takes its lock only
-    /// when it might: set and cleared with the lock held.
-    #[cfg(feature = "persistence")]
-    has_pending_variants: std::sync::atomic::AtomicBool,
-
     /// The kept results of each key, with what each read.
     #[cfg(feature = "persistence")]
     variants: std::sync::Mutex<KeptVariants<C>>,
 
-    /// The tracked structs each key's memos have made that a flip is why they stopped, or started, making them: kept allocated and given back to the next run
-    /// that makes them, so that a struct a context declares is the same struct each time the context is flipped in, in this process or a later one.
+    /// The state of the memo layers that does not depend on the query's types.
     #[cfg(feature = "persistence")]
-    held: std::sync::Mutex<HeldStructs>,
-    /// Whether there is a held struct: looked at before the map is.
-    #[cfg(feature = "persistence")]
-    has_held: std::sync::atomic::AtomicBool,
-
-    /// What a state holds of a kept result that was given back, for it to be kept again as it is: one that reads the same is the same result.
-    #[cfg(feature = "persistence")]
-    given_back: std::sync::Mutex<GivenBack>,
-
-    /// Whether there is a kept result: looked at before the map is, so that a query that runs when none is takes no lock.
-    #[cfg(feature = "persistence")]
-    has_variants: std::sync::atomic::AtomicBool,
+    layers: layers::Layers,
 
     /// Keep borrowed diagnostic payloads alive through this revision, even if
     /// their retained variant is adopted or replaced after the read.
@@ -604,22 +569,7 @@ where
         id: Id,
         structs: impl IntoIterator<Item = (crate::tracked_struct::Identity, Id)>,
     ) {
-        let mut structs = structs.into_iter().peekable();
-        if structs.peek().is_none() {
-            return;
-        }
-        let mut held = self
-            .held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let of_key = held.entry(id).or_default();
-        for (identity, made) in structs {
-            of_key.retain(|(before, _)| *before != identity);
-            of_key.push((identity, made));
-        }
-        self.has_held
-            .store(true, std::sync::atomic::Ordering::Release);
-        self.touched.touch();
+        self.layers.hold(&self.touched, id, structs);
     }
 
     /// Starts a run of `id` from the identities of its held structs that are still there, before
@@ -632,48 +582,13 @@ where
         id: Id,
         active_query: &crate::zalsa_local::ActiveQueryGuard<'_>,
     ) {
-        if self.has_held.load(std::sync::atomic::Ordering::Acquire) {
-            self.seed_held_of_key(zalsa, id, active_query);
+        if self
+            .layers
+            .has_held
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.layers.seed_held_of_key(zalsa, id, active_query);
         }
-    }
-
-    /// [`Self::seed_held`] once a struct is held.
-    #[cfg(feature = "persistence")]
-    #[cold]
-    #[inline(never)]
-    fn seed_held_of_key(
-        &self,
-        zalsa: &Zalsa,
-        id: Id,
-        active_query: &crate::zalsa_local::ActiveQueryGuard<'_>,
-    ) {
-        let held = self.held_of_key(zalsa, id);
-        if !held.is_empty() {
-            active_query.seed_tracked_struct_ids(&held);
-        }
-    }
-
-    /// The held structs of `id` that are still there.
-    #[cfg(feature = "persistence")]
-    fn held_of_key(&self, zalsa: &Zalsa, id: Id) -> Vec<(crate::tracked_struct::Identity, Id)> {
-        let held = self
-            .held
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(of_key) = held.get(&id) else {
-            return Vec::new();
-        };
-        let there = |made: Id| {
-            zalsa
-                .lookup_ingredient(zalsa.ingredient_index(made))
-                .existence(zalsa, made)
-                == crate::Existence::Exists
-        };
-        of_key
-            .iter()
-            .copied()
-            .filter(|&(_, made)| there(made))
-            .collect()
     }
 
     /// Of the structs a run of `id` did not make again, those to delete: none while a flip is recorded, which holds them, and not the held ones after.
@@ -686,49 +601,18 @@ where
         stale: &mut Vec<(crate::tracked_struct::Identity, Id)>,
     ) {
         if stale.is_empty()
-            || !(self.recording.load(std::sync::atomic::Ordering::Acquire)
-                || self.has_held.load(std::sync::atomic::Ordering::Acquire))
+            || !(self
+                .layers
+                .recording
+                .load(std::sync::atomic::Ordering::Acquire)
+                || self
+                    .layers
+                    .has_held
+                    .load(std::sync::atomic::Ordering::Acquire))
         {
             return;
         }
-        self.hold_stale(zalsa, id, stale);
-    }
-
-    /// [`Self::delete_of_stale`] while a layer is recorded or a struct is held.
-    #[cfg(feature = "persistence")]
-    #[cold]
-    #[inline(never)]
-    fn hold_stale(
-        &self,
-        zalsa: &Zalsa,
-        id: Id,
-        stale: &mut Vec<(crate::tracked_struct::Identity, Id)>,
-    ) {
-        let dormant = |identity: &crate::tracked_struct::Identity, made: Id| {
-            zalsa
-                .lookup_ingredient(identity.ingredient_index())
-                .set_dormant(zalsa, made)
-        };
-        if self.recording.load(std::sync::atomic::Ordering::Acquire) {
-            for (identity, made) in stale.iter() {
-                dormant(identity, *made);
-            }
-            self.hold(id, stale.drain(..));
-        } else if self.has_held.load(std::sync::atomic::Ordering::Acquire)
-            && let Some(of_key) = self
-                .held
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&id)
-        {
-            stale.retain(|(identity, made)| {
-                let held = of_key.iter().any(|(held, _)| held == identity);
-                if held {
-                    dormant(identity, *made);
-                }
-                !held
-            });
-        }
+        self.layers.hold_stale(&self.touched, zalsa, id, stale);
     }
 
     /// Keep `memo` as a result of `id` that read `read`, in place of one kept that read the same.
@@ -749,6 +633,7 @@ where
         #[cfg(feature = "persistence")]
         self.decode_kept(id, of_key);
         let mut given = self
+            .layers
             .given_back
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -766,7 +651,8 @@ where
         });
         // What is saved of this ingredient is not what the state it was restored from holds.
         self.touched.touch();
-        self.has_variants
+        self.layers
+            .has_variants
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
@@ -790,23 +676,9 @@ where
             #[cfg(feature = "persistence")]
             recorded_stale: std::sync::Mutex::new(Vec::new()),
             #[cfg(feature = "persistence")]
-            recording: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(feature = "persistence")]
-            recorded_created: std::sync::Mutex::new(Vec::new()),
-            #[cfg(feature = "persistence")]
-            pending_variants: Default::default(),
-            #[cfg(feature = "persistence")]
-            has_pending_variants: Default::default(),
-            #[cfg(feature = "persistence")]
             variants: Default::default(),
             #[cfg(feature = "persistence")]
-            given_back: Default::default(),
-            #[cfg(feature = "persistence")]
-            held: Default::default(),
-            #[cfg(feature = "persistence")]
-            has_held: Default::default(),
-            #[cfg(feature = "persistence")]
-            has_variants: Default::default(),
+            layers: Default::default(),
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
             contribution_reads: Default::default(),
             view_caster: OnceLock::new(),
@@ -871,8 +743,12 @@ where
     #[cfg(feature = "persistence")]
     #[inline]
     fn retain_replaced(&self, id: Id, replaced: Option<delete::RetireOnDrop<'_, memo::Memo<C>>>) {
-        if !self.recording.load(std::sync::atomic::Ordering::Acquire)
+        if !self
+            .layers
+            .recording
+            .load(std::sync::atomic::Ordering::Acquire)
             && !self
+                .layers
                 .has_pending_variants
                 .load(std::sync::atomic::Ordering::Acquire)
         {
@@ -893,14 +769,23 @@ where
         id: Id,
         replaced: Option<delete::RetireOnDrop<'_, memo::Memo<C>>>,
     ) {
-        if replaced.is_none() && self.recording.load(std::sync::atomic::Ordering::Acquire) {
-            self.recorded_created
+        if replaced.is_none()
+            && self
+                .layers
+                .recording
+                .load(std::sync::atomic::Ordering::Acquire)
+        {
+            self.layers
+                .recorded_created
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(id);
         }
         if let Some(old_value) = replaced {
-            let recording = self.recording.load(std::sync::atomic::Ordering::Acquire);
+            let recording = self
+                .layers
+                .recording
+                .load(std::sync::atomic::Ordering::Acquire);
             let makes_structs = recording
                 && old_value
                     .as_ref()
@@ -911,16 +796,19 @@ where
             // Each branch consumes the owner once; no copied pointer and flag
             // can accidentally give the allocation to two retention paths.
             let pending = if self
+                .layers
                 .has_pending_variants
                 .load(std::sync::atomic::Ordering::Acquire)
             {
                 let mut pending = self
+                    .layers
                     .pending_variants
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let read = pending.remove(&id);
                 if pending.is_empty() {
-                    self.has_pending_variants
+                    self.layers
+                        .has_pending_variants
                         .store(false, std::sync::atomic::Ordering::Release);
                 }
                 read
@@ -1063,7 +951,8 @@ where
                 memo.release_exclusive(access);
             }
         }
-        self.recording
+        self.layers
+            .recording
             .store(on, std::sync::atomic::Ordering::Release);
     }
 
@@ -1073,7 +962,8 @@ where
         access: &crate::zalsa::MemoReclamation<'_>,
     ) -> crate::zalsa::ReplacedMemos {
         access.assert_ingredient(self);
-        self.recording
+        self.layers
+            .recording
             .store(false, std::sync::atomic::Ordering::Release);
         let log = self
             .recorded
@@ -1215,6 +1105,7 @@ where
     fn take_created_memo_keys(&self) -> Vec<Id> {
         let mut ids = std::mem::take(
             &mut *self
+                .layers
                 .recorded_created
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
@@ -1600,7 +1491,11 @@ where
         if !C::PERSIST {
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
             if zalsa.has_accumulators() {
-                if self.has_variants.load(std::sync::atomic::Ordering::Acquire) {
+                if self
+                    .layers
+                    .has_variants
+                    .load(std::sync::atomic::Ordering::Acquire)
+                {
                     return true;
                 }
                 return <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa).any(|entry| {
@@ -1614,8 +1509,14 @@ where
             return false;
         }
         #[cfg(feature = "persistence")]
-        if self.has_variants.load(std::sync::atomic::Ordering::Acquire)
-            || self.has_held.load(std::sync::atomic::Ordering::Acquire)
+        if self
+            .layers
+            .has_variants
+            .load(std::sync::atomic::Ordering::Acquire)
+            || self
+                .layers
+                .has_held
+                .load(std::sync::atomic::Ordering::Acquire)
         {
             return true;
         }
@@ -1681,10 +1582,12 @@ where
 {
     fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read)> {
         let mut pending = self
+            .layers
             .pending_variants
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.has_pending_variants
+        self.layers
+            .has_pending_variants
             .store(false, std::sync::atomic::Ordering::Release);
         std::mem::take(&mut *pending).into_iter().collect()
     }
@@ -1729,7 +1632,11 @@ where
     fn keep_variants(&self, database: &dyn Database) -> (u64, u64) {
         let zalsa = database.zalsa();
         zalsa.assert_ingredient(self);
-        if !self.recording.load(std::sync::atomic::Ordering::Acquire) {
+        if !self
+            .layers
+            .recording
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
             return (0, 0);
         }
         if !C::PERSIST {
@@ -1750,7 +1657,8 @@ where
             .map(|(id, _)| *id)
             .collect();
         keys.extend(
-            self.recorded_created
+            self.layers
+                .recorded_created
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .iter()
@@ -2058,11 +1966,13 @@ where
             });
             if let Some(read) = read {
                 let mut pending = self
+                    .layers
                     .pending_variants
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 pending.insert(id, read);
-                self.has_pending_variants
+                self.layers
+                    .has_pending_variants
                     .store(true, std::sync::atomic::Ordering::Release);
                 kept += 1;
             } else {
@@ -2743,6 +2653,7 @@ mod persistence {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let held = ingredient
+                .layers
                 .held
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3404,11 +3315,13 @@ mod persistence {
                         })
                         .collect::<Result<_, M::Error>>()?;
                     ingredient
+                        .layers
                         .held
                         .get_mut()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .insert(id, of_key);
                     ingredient
+                        .layers
                         .has_held
                         .store(true, std::sync::atomic::Ordering::Release);
                     continue;
@@ -3433,6 +3346,7 @@ mod persistence {
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .insert(id, of_key);
                     ingredient
+                        .layers
                         .has_variants
                         .store(true, std::sync::atomic::Ordering::Release);
                     continue;

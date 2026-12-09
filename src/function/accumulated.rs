@@ -181,7 +181,10 @@ where
         db: &'db C::DbView,
         key: Id,
     ) -> Option<&'db super::contribution_snapshot::ContributionSnapshot> {
-        if !self.has_variants.load(std::sync::atomic::Ordering::Acquire)
+        if !self
+            .layers
+            .has_variants
+            .load(std::sync::atomic::Ordering::Acquire)
             || !super::accumulator_graph::AccumulatorGraph::validate_key(
                 crate::database::AsDynDatabase::as_dyn_database(db),
                 self.database_key_index(key),

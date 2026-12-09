@@ -68,7 +68,10 @@ where
         zalsa: &'db crate::zalsa::Zalsa,
         id: crate::Id,
     ) {
-        if !self.has_variants.load(std::sync::atomic::Ordering::Acquire)
+        if !self
+            .layers
+            .has_variants
+            .load(std::sync::atomic::Ordering::Acquire)
             || crate::function::maybe_changed_after::runs_nothing()
         {
             return;
@@ -107,7 +110,11 @@ where
         claim: &ClaimGuard<'db>,
         opt_old_memo: Option<&'db Memo<C>>,
     ) -> Option<&'db Memo<C>> {
-        if !self.has_variants.load(std::sync::atomic::Ordering::Acquire) {
+        if !self
+            .layers
+            .has_variants
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
             return None;
         }
         self.find_matching_variant::<NEEDS_VALUE>(db, claim, opt_old_memo)
@@ -448,6 +455,7 @@ where
         }
         {
             let mut given_back = self
+                .layers
                 .given_back
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
