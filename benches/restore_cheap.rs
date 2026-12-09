@@ -1,0 +1,246 @@
+//! Measures leaving cheap queries out of a snapshot: whether a memo that costs less to run than to
+//! restore is better not saved.
+//!
+//! A tree is a root over `WIDTH` leaves. `leaf` of a leaf is a memo that reads its input, which costs
+//! next to nothing; `total` of a root sums its leaves. The same program is built twice: with
+//! `leaf` persisted, so a snapshot holds a memo for every leaf, and with `leaf` not persisted, so
+//! it holds the roots' memos only, whose dependencies are saved as the inputs the leaves read.
+//!
+//! * `restore_read`: restore, and read every root. Nothing runs in either build;
+//! * `restore_edit`: restore, change one leaf of some of the trees, and read every root. Each
+//!   changed tree runs its root again, which reads every leaf: the saved ones are verified, the
+//!   unsaved ones run;
+//! * `scratch`: compute everything from nothing.
+//!
+//! Before the timed run, the size of each snapshot is printed to stderr.
+//!
+//! Database-owning benchmarks use single-iteration samples to avoid batching multiple databases.
+
+use std::fmt;
+use std::hint::black_box;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use salsa::{Database, Setter};
+
+const TREES: usize = 512;
+const WIDTH: usize = 63;
+const SAMPLES: u32 = 10;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Leaves {
+    Saved,
+    Left,
+}
+
+impl fmt::Debug for Leaves {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Leaves::Saved => "leaves saved",
+            Leaves::Left => "leaves left out",
+        })
+    }
+}
+
+const BUILDS: [Leaves; 2] = [Leaves::Saved, Leaves::Left];
+
+/// Which build, and of every thousand trees, how many have a leaf changed.
+#[derive(Clone, Copy)]
+struct Case {
+    leaves: Leaves,
+    changed: usize,
+}
+
+impl fmt::Debug for Case {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{:?}, {}% changed",
+            self.leaves,
+            self.changed as f64 / 10.0
+        )
+    }
+}
+
+const EDITS: [Case; 6] = [
+    Case {
+        leaves: Leaves::Saved,
+        changed: 10,
+    },
+    Case {
+        leaves: Leaves::Left,
+        changed: 10,
+    },
+    Case {
+        leaves: Leaves::Saved,
+        changed: 100,
+    },
+    Case {
+        leaves: Leaves::Left,
+        changed: 100,
+    },
+    Case {
+        leaves: Leaves::Saved,
+        changed: 1000,
+    },
+    Case {
+        leaves: Leaves::Left,
+        changed: 1000,
+    },
+];
+
+fn main() {
+    for leaves in BUILDS {
+        let snapshot = snapshot(leaves);
+        eprintln!("{leaves:?}: snapshot {} bytes", snapshot.len());
+    }
+    divan::main();
+}
+
+#[divan::bench(args = BUILDS, sample_count = SAMPLES, sample_size = 1)]
+fn scratch(bencher: divan::Bencher, leaves: &Leaves) {
+    bencher
+        .with_inputs(salsa::DatabaseImpl::default)
+        .bench_local_refs(|db| {
+            build(db);
+            black_box(read_trees(db, *leaves));
+        });
+}
+
+#[divan::bench(args = BUILDS, sample_count = SAMPLES, sample_size = 1)]
+fn restore_read(bencher: divan::Bencher, leaves: &Leaves) {
+    let snapshot = snapshot(*leaves);
+    bencher
+        .with_inputs(salsa::DatabaseImpl::default)
+        .bench_local_refs(|db| {
+            let ran = RAN.load(Ordering::Relaxed);
+            restore(db, &snapshot);
+            black_box(read_trees(db, *leaves));
+            assert_eq!(RAN.load(Ordering::Relaxed), ran);
+        });
+}
+
+#[divan::bench(args = EDITS, sample_count = SAMPLES, sample_size = 1)]
+fn restore_edit(bencher: divan::Bencher, case: &Case) {
+    let snapshot = snapshot(case.leaves);
+    bencher
+        .with_inputs(salsa::DatabaseImpl::default)
+        .bench_local_refs(|db| {
+            restore(db, &snapshot);
+            // Upstream salsa needs the functions called once before a restored database is edited.
+            black_box(read_trees(db, case.leaves));
+            let ran = RAN.load(Ordering::Relaxed);
+            let edited = edit(db, case.changed);
+            black_box(read_trees(db, case.leaves));
+            let ran = RAN.load(Ordering::Relaxed) - ran;
+            // Every changed tree runs its root, and the leaf that changed; with the leaves not
+            // saved, it runs the other leaves too.
+            let expected = match case.leaves {
+                Leaves::Saved => 2 * edited,
+                Leaves::Left => (1 + WIDTH) * edited,
+            };
+            assert_eq!(ran, expected);
+        });
+}
+
+#[salsa::input(persist)]
+struct Node {
+    #[returns(copy)]
+    value: usize,
+    #[returns(ref)]
+    children: Vec<Node>,
+}
+
+#[salsa::input(persist, singleton)]
+struct Forest {
+    #[returns(ref)]
+    roots: Vec<Node>,
+}
+
+/// How many times a query ran.
+static RAN: AtomicUsize = AtomicUsize::new(0);
+
+#[salsa::tracked(returns(copy), persist)]
+fn leaf_saved(db: &dyn Database, node: Node) -> usize {
+    RAN.fetch_add(1, Ordering::Relaxed);
+    node.value(db).wrapping_mul(3)
+}
+
+#[salsa::tracked(returns(copy))]
+fn leaf_left(db: &dyn Database, node: Node) -> usize {
+    RAN.fetch_add(1, Ordering::Relaxed);
+    node.value(db).wrapping_mul(3)
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn total_saved(db: &dyn Database, node: Node) -> usize {
+    RAN.fetch_add(1, Ordering::Relaxed);
+    node.children(db)
+        .iter()
+        .map(|&child| leaf_saved(db, child))
+        .fold(0, usize::wrapping_add)
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn total_left(db: &dyn Database, node: Node) -> usize {
+    RAN.fetch_add(1, Ordering::Relaxed);
+    node.children(db)
+        .iter()
+        .map(|&child| leaf_left(db, child))
+        .fold(0, usize::wrapping_add)
+}
+
+fn build(db: &mut salsa::DatabaseImpl) {
+    let mut next = 0;
+    let roots = (0..TREES)
+        .map(|_| {
+            let children = (0..WIDTH)
+                .map(|_| {
+                    next += 1;
+                    Node::new(db, next, Vec::new())
+                })
+                .collect();
+            next += 1;
+            Node::new(db, next, children)
+        })
+        .collect();
+    Forest::new(db, roots);
+}
+
+fn read_trees(db: &dyn Database, leaves: Leaves) -> usize {
+    Forest::get(db)
+        .roots(db)
+        .iter()
+        .map(|&root| match leaves {
+            Leaves::Saved => total_saved(db, black_box(root)),
+            Leaves::Left => total_left(db, black_box(root)),
+        })
+        .fold(0, usize::wrapping_add)
+}
+
+/// Changes the first leaf of `changed` of every thousand trees, spread evenly, and says how many.
+fn edit(db: &mut salsa::DatabaseImpl, changed: usize) -> usize {
+    let roots = Forest::get(db).roots(db).clone();
+    let stride = 1000 / changed;
+    let mut edited = 0;
+    for &root in roots.iter().step_by(stride) {
+        let leaf = root.children(db)[0];
+        let value = leaf.value(db);
+        leaf.set_value(db).to(value + 1_000_000);
+        edited += 1;
+    }
+    edited
+}
+
+fn snapshot(leaves: Leaves) -> Vec<u8> {
+    let mut db = salsa::DatabaseImpl::default();
+    build(&mut db);
+    black_box(read_trees(&db, leaves));
+    let db: &mut dyn Database = &mut db;
+    rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
+}
+
+#[inline(never)]
+fn restore(db: &mut salsa::DatabaseImpl, snapshot: &[u8]) {
+    <dyn Database>::deserialize(db, &mut rmp_serde::Deserializer::from_read_ref(snapshot))
+        .expect("the snapshot restores");
+}
