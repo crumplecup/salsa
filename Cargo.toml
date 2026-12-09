@@ -120,6 +120,11 @@ path = "benches/query_fetch.rs"
 harness = false
 
 [[bench]]
+name = "wide_queries"
+path = "benches/wide_queries.rs"
+harness = false
+
+[[bench]]
 name = "accumulator"
 harness = false
 required-features = ["accumulator"]
