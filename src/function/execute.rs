@@ -839,20 +839,33 @@ where
         Self::execute_timed(db, zalsa, active_query, opt_old_header.is_some())
     }
 
+    #[inline]
     fn execute_timed<'db>(
         db: &'db C::DbView,
         zalsa: &'db Zalsa,
         active_query: ActiveQueryGuard<'db>,
         again: bool,
     ) -> (C::Output<'db>, ActiveQueryGuard<'db>) {
-        let timed = crate::tracing::diag_enabled!(INFO, target: "salsa::execution");
-        if !timed {
-            let new_value = C::execute(
-                db,
-                C::id_to_input(zalsa, active_query.database_key_index.key_index()),
-            );
-            return (new_value, active_query);
+        if crate::tracing::diag_enabled!(INFO, target: "salsa::execution") {
+            return Self::execute_and_say_time(db, zalsa, active_query, again);
         }
+        let new_value = C::execute(
+            db,
+            C::id_to_input(zalsa, active_query.database_key_index.key_index()),
+        );
+        (new_value, active_query)
+    }
+
+    /// Runs the query and says how long it took, out of line: a subscriber that wants the
+    /// timings is rare, and the timing and the saying would otherwise grow every `execute`.
+    #[cold]
+    #[inline(never)]
+    fn execute_and_say_time<'db>(
+        db: &'db C::DbView,
+        zalsa: &'db Zalsa,
+        active_query: ActiveQueryGuard<'db>,
+        again: bool,
+    ) -> (C::Output<'db>, ActiveQueryGuard<'db>) {
         // What this query took on its own: the time it ran less the time of the queries it
         // started, which are told to it through the thread's running total.
         let outer = CHILDREN_NANOS.with(|children| children.replace(0));
