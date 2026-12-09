@@ -507,7 +507,8 @@ pub struct IngredientImpl<C: Configuration> {
     /// Keep borrowed diagnostic payloads alive through this revision, even if
     /// their retained variant is adopted or replaced after the read.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
-    contribution_reads: boxcar::Vec<std::sync::Arc<contribution_snapshot::ContributionSnapshot>>,
+    contribution_reads:
+        OnceLock<Box<boxcar::Vec<std::sync::Arc<contribution_snapshot::ContributionSnapshot>>>>,
 }
 
 #[cfg(feature = "persistence")]
@@ -607,6 +608,7 @@ where
         self.decode_kept(id, of_key);
         let mut given = self
             .layers
+            .cold
             .given_back
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -649,7 +651,7 @@ where
             #[cfg(feature = "persistence")]
             layers: Default::default(),
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
-            contribution_reads: Default::default(),
+            contribution_reads: OnceLock::new(),
             view_caster: OnceLock::new(),
             sync_table: SyncTable::new(index),
         }
@@ -1014,6 +1016,7 @@ where
         let mut ids = std::mem::take(
             &mut *self
                 .layers
+                .cold
                 .recorded_created
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
@@ -1207,7 +1210,9 @@ where
 
     fn reset_for_new_revision(&mut self, table: &mut Table) {
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
-        self.contribution_reads.clear();
+        if let Some(reads) = self.contribution_reads.get_mut() {
+            reads.clear();
+        }
         let (mut nominated, mut dropped, mut no_value, mut refused) = (0_u64, 0_u64, 0_u64, 0_u64);
         self.eviction.for_each_evicted(|evict| {
             let (ingredient_index, memos) = table.ingredient_and_memos_mut(evict);
@@ -1491,6 +1496,7 @@ where
     fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read)> {
         let mut pending = self
             .layers
+            .cold
             .pending_variants
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1853,6 +1859,7 @@ where
             if let Some(read) = read {
                 let mut pending = self
                     .layers
+                    .cold
                     .pending_variants
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2540,6 +2547,7 @@ mod persistence {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let held = ingredient
                 .layers
+                .cold
                 .held
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3202,6 +3210,7 @@ mod persistence {
                         .collect::<Result<_, M::Error>>()?;
                     ingredient
                         .layers
+                        .cold
                         .held
                         .get_mut()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -23,11 +23,31 @@ pub(super) type RecordedMemos = Vec<(Id, OwnedMemo)>;
 /// What a state holds of each key's kept result that was given back: what it read, and its bytes.
 pub(super) type GivenBack = FxHashMap<Id, (crate::variants::Read, Arc<[u8]>)>;
 
+/// What a query's memos keep for memo layers. The flags are looked at by every query that runs or
+/// replaces a memo, and are all there is of it in the ingredient: the rest is behind a pointer, so that
+/// an ingredient is no larger for layers that nothing uses.
 #[derive(Default)]
 pub(super) struct Layers {
     /// Whether a layer is being recorded: looked at before the log is, so that a query that runs again when nothing is recorded takes no lock.
     pub(super) recording: AtomicBool,
 
+    /// Whether `pending_variants` may hold anything, so that replacing a memo takes its lock only
+    /// when it might: set and cleared with the lock held.
+    pub(super) has_pending_variants: AtomicBool,
+
+    /// Whether there is a held struct: looked at before the map is.
+    pub(super) has_held: AtomicBool,
+
+    /// Whether there is a kept result: looked at before the map is, so that a query that runs when none is takes no lock.
+    pub(super) has_variants: AtomicBool,
+
+    /// What is looked at only when a flag says there is something to look at.
+    pub(super) cold: Box<Cold>,
+}
+
+/// The state of [`Layers`] that is behind a flag.
+#[derive(Default)]
+pub(super) struct Cold {
     /// While a layer is being recorded: the keys that got a memo for the first time, which the state before the flip does not have.
     pub(super) recorded_created: Mutex<Vec<Id>>,
 
@@ -42,22 +62,12 @@ pub(super) struct Layers {
     /// What the memos of the layer being recorded read, said while it was in force: each moves to `variants` when the layer takes it out of its slot.
     pub(super) pending_variants: Mutex<FxHashMap<Id, crate::variants::Read>>,
 
-    /// Whether `pending_variants` may hold anything, so that replacing a memo takes its lock only
-    /// when it might: set and cleared with the lock held.
-    pub(super) has_pending_variants: AtomicBool,
-
     /// The tracked structs each key's memos have made that a flip is why they stopped, or started, making them: kept allocated and given back to the next run
     /// that makes them, so that a struct a context declares is the same struct each time the context is flipped in, in this process or a later one.
     pub(super) held: Mutex<HeldStructs>,
 
-    /// Whether there is a held struct: looked at before the map is.
-    pub(super) has_held: AtomicBool,
-
     /// What a state holds of a kept result that was given back, for it to be kept again as it is: one that reads the same is the same result.
     pub(super) given_back: Mutex<GivenBack>,
-
-    /// Whether there is a kept result: looked at before the map is, so that a query that runs when none is takes no lock.
-    pub(super) has_variants: AtomicBool,
 }
 
 impl Layers {
@@ -72,7 +82,11 @@ impl Layers {
         if structs.peek().is_none() {
             return;
         }
-        let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut held = self
+            .cold
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let of_key = held.entry(id).or_default();
         for (identity, made) in structs {
             of_key.retain(|(before, _)| *before != identity);
@@ -84,7 +98,11 @@ impl Layers {
 
     /// The held structs of `id` that are still there.
     pub(super) fn held_of_key(&self, zalsa: &Zalsa, id: Id) -> Vec<(Identity, Id)> {
-        let held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = self
+            .cold
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let Some(of_key) = held.get(&id) else {
             return Vec::new();
         };
@@ -139,6 +157,7 @@ impl Layers {
             self.hold(touched, id, stale.drain(..));
         } else if self.has_held.load(Ordering::Acquire)
             && let Some(of_key) = self
+                .cold
                 .held
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -156,7 +175,8 @@ impl Layers {
 
     /// A memo of `id` that was not there before is made while a layer is recorded.
     pub(super) fn note_created(&self, id: Id) {
-        self.recorded_created
+        self.cold
+            .recorded_created
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(id);
@@ -168,6 +188,7 @@ impl Layers {
             return None;
         }
         let mut pending = self
+            .cold
             .pending_variants
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
@@ -186,12 +207,17 @@ impl Layers {
         memo: OwnedMemo,
         makes_structs: bool,
     ) -> Result<(), OwnedMemo> {
-        let mut recorded = self.recorded.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut recorded = self
+            .cold
+            .recorded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let Some(log) = recorded.as_mut() else {
             return Err(memo);
         };
         if makes_structs {
-            self.recorded_stale
+            self.cold
+                .recorded_stale
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push((id, memo));
@@ -203,7 +229,11 @@ impl Layers {
 
     /// Starts or ends recording. Ending frees what was kept, through `release`.
     pub(super) fn set_recording(&self, on: bool, release: impl FnMut(OwnedMemo)) {
-        let mut recorded = self.recorded.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut recorded = self
+            .cold
+            .recorded
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if on {
             recorded.get_or_insert_with(Vec::new);
         } else {
@@ -221,7 +251,8 @@ impl Layers {
     /// Takes the log of the memos that were replaced, ends recording.
     pub(super) fn take_recorded(&self) -> RecordedMemos {
         self.recording.store(false, Ordering::Release);
-        self.recorded
+        self.cold
+            .recorded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
@@ -232,6 +263,7 @@ impl Layers {
     pub(super) fn take_recorded_stale(&self) -> RecordedMemos {
         std::mem::take(
             &mut *self
+                .cold
                 .recorded_stale
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner),
@@ -241,6 +273,7 @@ impl Layers {
     /// The keys of everything the layer being recorded has a memo or a log of.
     pub(super) fn recorded_keys(&self) -> Vec<Id> {
         let mut keys: Vec<Id> = self
+            .cold
             .recorded
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -249,14 +282,16 @@ impl Layers {
             .map(|(id, _)| *id)
             .collect();
         keys.extend(
-            self.recorded_created
+            self.cold
+                .recorded_created
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .iter()
                 .copied(),
         );
         keys.extend(
-            self.recorded_stale
+            self.cold
+                .recorded_stale
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .iter()
@@ -268,13 +303,15 @@ impl Layers {
     /// Hands what is recorded to the deletion queue, which frees it when it is cleared.
     pub(super) fn retire_recorded(&mut self, queue: &DeletedEntries) {
         let recorded = self
+            .cold
             .recorded
             .get_mut()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .unwrap_or_default();
         let stale = std::mem::take(
-            self.recorded_stale
+            self.cold
+                .recorded_stale
                 .get_mut()
                 .unwrap_or_else(PoisonError::into_inner),
         );

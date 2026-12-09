@@ -456,6 +456,7 @@ where
         {
             let mut given_back = self
                 .layers
+                .cold
                 .given_back
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);

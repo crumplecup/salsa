@@ -226,14 +226,14 @@ where
             }
         }
         // Repeated diagnostic reads share one anchor until the next revision.
-        if let Some((_, held)) = self
-            .contribution_reads
+        let reads = self.contribution_reads.get_or_init(Default::default);
+        if let Some((_, held)) = reads
             .iter()
             .find(|(_, held)| std::sync::Arc::ptr_eq(held, &snapshot))
         {
             return Some(held);
         }
-        let index = self.contribution_reads.push(snapshot);
-        Some(&self.contribution_reads[index])
+        let index = reads.push(snapshot);
+        Some(&reads[index])
     }
 }
