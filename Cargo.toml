@@ -153,6 +153,11 @@ harness = false
 required-features = ["persistence"]
 
 [[bench]]
+name = "restore_shape"
+harness = false
+required-features = ["persistence"]
+
+[[bench]]
 name = "memo_locality"
 harness = false
 required-features = ["persistence"]
