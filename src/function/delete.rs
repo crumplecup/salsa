@@ -60,6 +60,13 @@ impl DeletedEntries {
         });
     }
 
+    /// [`Self::push_owned`] for an owner that no longer knows its type.
+    #[cfg(feature = "persistence")]
+    pub(super) fn push_erased(&self, memo: OwnedMemo) {
+        let (value, free) = memo.into_parts();
+        self.push_retired(Retired { memo: value, free });
+    }
+
     /// The one copy of the push, whatever is retired.
     #[inline(never)]
     fn push_retired(&self, retired: Retired) {
@@ -164,38 +171,26 @@ impl<T> SharedBox<T> {
         unsafe { self.value.as_ref() }
     }
 
-    /// Reclaim through a mutable borrow of the owning storage's exclusive guard,
-    /// including allocations retired in its current revision.
-    /// A foreign capability returns the owner unchanged, preserving live readers.
-    #[cfg(feature = "persistence")]
-    pub(super) fn try_reclaim_exclusive(
-        self,
-        access: &crate::zalsa::MemoReclamation<'_>,
-    ) -> Result<Box<T>, Self> {
-        if self
-            .publication
-            .is_some_and(|(storage, _)| storage != access.storage().nonce())
-        {
-            return Err(self);
-        }
-        // SAFETY: The owner transfers the allocation exactly once. The capability excludes all
-        // publication aliases in this storage, including references borrowed from its exclusive
-        // memo guard, so creating a unique box does not invalidate live aliases.
-        Ok(unsafe { Box::from_raw(self.into_raw().as_ptr()) })
-    }
-
-    /// Free now through the owning storage's exclusive capability. A foreign owner is leaked
-    /// rather than freed, preserving that storage's readers.
-    #[cfg(feature = "persistence")]
-    pub(super) fn release_exclusive(self, access: &crate::zalsa::MemoReclamation<'_>) {
-        drop(self.try_reclaim_exclusive(access));
-    }
-
     /// Transfer ownership without asserting exclusive access to the allocation.
     fn into_raw(self) -> NonNull<T> {
         let value = self.value;
         std::mem::forget(self);
         value
+    }
+
+    /// The same ownership, with its type remembered only to be checked, so that what holds it is not
+    /// compiled once for each type.
+    #[cfg(feature = "persistence")]
+    pub(super) fn erase(self) -> OwnedMemo
+    where
+        T: Send + Sync + 'static,
+    {
+        let publication = self.publication;
+        OwnedMemo {
+            value: self.into_raw().cast(),
+            vtable: &OwnedVTableOf::<T>::VTABLE,
+            publication,
+        }
     }
 
     /// A fresh allocation is unique. A published one becomes unique only after
@@ -216,6 +211,123 @@ impl<T> SharedBox<T> {
         // outlive the checked exclusive revision boundary, and fresh allocations have never
         // been published.
         Ok(unsafe { Box::from_raw(self.into_raw().as_ptr()) })
+    }
+}
+
+/// What an [`OwnedMemo`] does with the type it has forgotten.
+#[cfg(feature = "persistence")]
+struct OwnedVTable {
+    type_id: std::any::TypeId,
+    /// Frees the allocation, as the `Box<T>` it was made as.
+    free: unsafe fn(NonNull<()>),
+    /// Gives the allocation as a unique `Box<T>`, as a `Box<dyn Any>`.
+    into_any: unsafe fn(NonNull<()>) -> Box<dyn std::any::Any + Send>,
+}
+
+#[cfg(feature = "persistence")]
+struct OwnedVTableOf<T>(std::marker::PhantomData<T>);
+
+#[cfg(feature = "persistence")]
+impl<T: Send + Sync + 'static> OwnedVTableOf<T> {
+    const VTABLE: OwnedVTable = OwnedVTable {
+        type_id: std::any::TypeId::of::<T>(),
+        free: free_box::<T>,
+        into_any: into_any::<T>,
+    };
+}
+
+/// # Safety
+///
+/// As [`free_box`].
+#[cfg(feature = "persistence")]
+unsafe fn into_any<T: Send + 'static>(memo: NonNull<()>) -> Box<dyn std::any::Any + Send> {
+    // SAFETY: Guaranteed by the caller.
+    unsafe { Box::from_raw(memo.cast::<T>().as_ptr()) }
+}
+
+/// A [`SharedBox`] that does not know its type, for the state of memo layers, which is then
+/// compiled once and not once for each query. The ingredient that put a memo in knows its type
+/// and asks for it by that, which is checked.
+#[cfg(feature = "persistence")]
+pub(super) struct OwnedMemo {
+    value: NonNull<()>,
+    vtable: &'static OwnedVTable,
+    publication: Option<(
+        crate::nonce::Nonce<crate::zalsa::StorageNonce>,
+        crate::Revision,
+    )>,
+}
+
+#[cfg(feature = "persistence")]
+impl OwnedMemo {
+    /// The memo, which must be a `T`: the type that was erased.
+    pub(super) fn downcast_ref<T: 'static>(&self) -> &T {
+        assert_eq!(
+            self.vtable.type_id,
+            std::any::TypeId::of::<T>(),
+            "an owned memo is of another type"
+        );
+        // SAFETY: The type was checked, and this owner keeps the allocation alive and exposes
+        // shared access only.
+        unsafe { self.value.cast::<T>().as_ref() }
+    }
+
+    /// Reclaim through a mutable borrow of the owning storage's exclusive guard,
+    /// including allocations retired in its current revision, giving the memo as the `Any` it is.
+    /// A foreign capability returns the owner unchanged, preserving live readers.
+    pub(super) fn try_reclaim_exclusive(
+        self,
+        access: &crate::zalsa::MemoReclamation<'_>,
+    ) -> Result<Box<dyn std::any::Any + Send>, Self> {
+        if self
+            .publication
+            .is_some_and(|(storage, _)| storage != access.storage().nonce())
+        {
+            return Err(self);
+        }
+        let into_any = self.vtable.into_any;
+        // SAFETY: The owner transfers the allocation exactly once. The capability excludes all
+        // publication aliases in this storage, including references borrowed from its exclusive
+        // memo guard, so creating a unique box does not invalidate live aliases. `into_any` is the function
+        // for the type it was made as.
+        Ok(unsafe { into_any(self.into_parts().0) })
+    }
+
+    /// Free now through the owning storage's exclusive capability. A foreign owner is leaked
+    /// rather than freed, preserving that storage's readers.
+    pub(super) fn release_exclusive(self, access: &crate::zalsa::MemoReclamation<'_>) {
+        drop(self.try_reclaim_exclusive(access));
+    }
+
+    /// The allocation and the function that frees it, without dropping the owner.
+    fn into_parts(self) -> (NonNull<()>, unsafe fn(NonNull<()>)) {
+        let parts = (self.value, self.vtable.free);
+        std::mem::forget(self);
+        parts
+    }
+}
+
+// SAFETY: `erase` only accepts types that are `Send`, as `Box<T>` requires of its owner.
+#[cfg(feature = "persistence")]
+unsafe impl Send for OwnedMemo {}
+// SAFETY: Shared access exposes only `&T` of a `Sync` type, as with `Box<T>`.
+#[cfg(feature = "persistence")]
+unsafe impl Sync for OwnedMemo {}
+
+#[cfg(feature = "persistence")]
+impl Drop for OwnedMemo {
+    fn drop(&mut self) {
+        // As `SharedBox`: a published allocation is freed only with proof that its aliases expired.
+        if self.publication.is_some() {
+            LEAKED_PUBLICATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            crate::tracing::diag!(WARN, target: "salsa::leak",
+                "a published memo was dropped outside retirement and is leaked"
+            );
+            return;
+        }
+        // SAFETY: An allocation that was never published has no aliases, and this owner
+        // transfers it exactly once.
+        unsafe { (self.vtable.free)(self.value) };
     }
 }
 
@@ -310,9 +422,9 @@ mod tests {
         let owner = {
             let mut memos = foreign.exclusive_memos();
             owner
+                .erase()
                 .try_reclaim_exclusive(&memos.reclamation())
-                .err()
-                .expect("foreign storage cannot reclaim this allocation")
+                .expect_err("foreign storage cannot reclaim this allocation")
         };
         assert_eq!(reader.0.load(Ordering::SeqCst), 0);
         let revision = zalsa.current_revision();

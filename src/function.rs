@@ -430,10 +430,6 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     ) -> Option<ProvisionalStatus<'db>>;
 }
 
-/// A replaced memo, kept by key while a layer is recorded.
-#[cfg(feature = "persistence")]
-type RecordedMemos<C> = Vec<(Id, delete::SharedBox<memo::Memo<C>>)>;
-
 /// The kept results of each key.
 #[cfg(feature = "persistence")]
 type KeptVariants<C> =
@@ -500,16 +496,6 @@ pub struct IngredientImpl<C: Configuration> {
     #[cfg(feature = "persistence")]
     restored_sets: Option<crate::flatten::SavedSets>,
 
-    /// While a layer is being recorded: the memos that a query running again replaced, as they were, in the order they were replaced. They are kept and not freed, so that
-    /// the state before the flip can be put back (see `Zalsa::end_memo_layer`).
-    #[cfg(feature = "persistence")]
-    recorded: std::sync::Mutex<Option<RecordedMemos<C>>>,
-
-    /// While a layer is being recorded: the keys of the memos that made tracked structs and were replaced. What they made cannot be put back by putting them back, so they are
-    /// not kept: they are made out of date at each swap, and run again against the state that is swapped in.
-    #[cfg(feature = "persistence")]
-    recorded_stale: std::sync::Mutex<RecordedMemos<C>>,
-
     /// The kept results of each key, with what each read.
     #[cfg(feature = "persistence")]
     variants: std::sync::Mutex<KeptVariants<C>>,
@@ -541,20 +527,7 @@ impl<C: Configuration> Drop for IngredientImpl<C> {
                 self.deleted_entries.push_owned(memo);
             }
         }
-        let recorded = self
-            .recorded
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .unwrap_or_default();
-        let stale = std::mem::take(
-            self.recorded_stale
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        for (_, memo) in recorded.into_iter().chain(stale) {
-            self.deleted_entries.push_owned(memo);
-        }
+        self.layers.retire_recorded(&self.deleted_entries);
     }
 }
 
@@ -672,10 +645,6 @@ where
             #[cfg(feature = "persistence")]
             restored_sets: None,
             #[cfg(feature = "persistence")]
-            recorded: std::sync::Mutex::new(None),
-            #[cfg(feature = "persistence")]
-            recorded_stale: std::sync::Mutex::new(Vec::new()),
-            #[cfg(feature = "persistence")]
             variants: Default::default(),
             #[cfg(feature = "persistence")]
             layers: Default::default(),
@@ -769,74 +738,34 @@ where
         id: Id,
         replaced: Option<delete::RetireOnDrop<'_, memo::Memo<C>>>,
     ) {
-        if replaced.is_none()
-            && self
-                .layers
-                .recording
-                .load(std::sync::atomic::Ordering::Acquire)
-        {
-            self.layers
-                .recorded_created
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(id);
-        }
-        if let Some(old_value) = replaced {
-            let recording = self
-                .layers
-                .recording
-                .load(std::sync::atomic::Ordering::Acquire);
-            let makes_structs = recording
-                && old_value
-                    .as_ref()
-                    .header
-                    .tracked_output_ids()
-                    .next()
-                    .is_some();
-            // Each branch consumes the owner once; no copied pointer and flag
-            // can accidentally give the allocation to two retention paths.
-            let pending = if self
-                .layers
-                .has_pending_variants
-                .load(std::sync::atomic::Ordering::Acquire)
-            {
-                let mut pending = self
-                    .layers
-                    .pending_variants
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let read = pending.remove(&id);
-                if pending.is_empty() {
-                    self.layers
-                        .has_pending_variants
-                        .store(false, std::sync::atomic::Ordering::Release);
-                }
-                read
-            } else {
-                None
-            };
-            if let Some(read) = pending {
-                self.keep_variant(id, read, old_value.into_inner());
-            } else if recording {
-                let mut recorded = self
-                    .recorded
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(log) = recorded.as_mut() {
-                    if makes_structs {
-                        self.recorded_stale
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .push((id, old_value.into_inner()));
-                    } else {
-                        log.push((id, old_value.into_inner()));
-                    }
-                } else {
-                    self.deleted_entries.push_owned(old_value.into_inner());
-                }
-            } else {
-                self.deleted_entries.push_owned(old_value.into_inner());
+        let recording = self
+            .layers
+            .recording
+            .load(std::sync::atomic::Ordering::Acquire);
+        let Some(old_value) = replaced else {
+            if recording {
+                self.layers.note_created(id);
             }
+            return;
+        };
+        let makes_structs = recording
+            && old_value
+                .as_ref()
+                .header
+                .tracked_output_ids()
+                .next()
+                .is_some();
+        // Each branch consumes the owner once; no copied pointer and flag
+        // can accidentally give the allocation to two retention paths.
+        if let Some(read) = self.layers.take_pending_read(id) {
+            self.keep_variant(id, read, old_value.into_inner());
+        } else if recording {
+            let memo = old_value.into_inner().erase();
+            if let Err(memo) = self.layers.record_replaced(id, memo, makes_structs) {
+                self.deleted_entries.push_erased(memo);
+            }
+        } else {
+            self.deleted_entries.push_owned(old_value.into_inner());
         }
     }
 
@@ -939,21 +868,8 @@ where
     #[cfg(feature = "persistence")]
     fn record_replaced_memos(&self, access: &crate::zalsa::MemoReclamation<'_>, on: bool) {
         access.assert_ingredient(self);
-        let mut recorded = self
-            .recorded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if on {
-            recorded.get_or_insert_with(Vec::new);
-        } else {
-            // What was kept is freed now.
-            for (_, memo) in recorded.take().into_iter().flatten() {
-                memo.release_exclusive(access);
-            }
-        }
         self.layers
-            .recording
-            .store(on, std::sync::atomic::Ordering::Release);
+            .set_recording(on, |memo| memo.release_exclusive(access));
     }
 
     #[cfg(feature = "persistence")]
@@ -962,15 +878,7 @@ where
         access: &crate::zalsa::MemoReclamation<'_>,
     ) -> crate::zalsa::ReplacedMemos {
         access.assert_ingredient(self);
-        self.layers
-            .recording
-            .store(false, std::sync::atomic::Ordering::Release);
-        let log = self
-            .recorded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .unwrap_or_default();
+        let log = self.layers.take_recorded();
         let mut seen = rustc_hash::FxHashSet::default();
         log.into_iter()
             .filter_map(|(id, kept)| {
@@ -983,7 +891,7 @@ where
                     panic!("recorded memo belongs to another storage");
                 });
                 if seen.insert(id) {
-                    Some((id, boxed as Box<dyn std::any::Any + Send>))
+                    Some((id, boxed))
                 } else {
                     None
                 }
@@ -1005,12 +913,7 @@ where
                 .as_layered()
                 .is_some_and(|layered| layered.keeps_fields())
         };
-        let log = std::mem::take(
-            &mut *self
-                .recorded_stale
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let log = self.layers.take_recorded_stale();
         let made = |memo: &memo::Memo<C>| -> Vec<(IngredientIndex, Id)> {
             let mut made: Vec<(IngredientIndex, Id)> = memo
                 .header
@@ -1031,7 +934,7 @@ where
                 continue;
             }
             let same = {
-                let before = made(kept.as_ref());
+                let before = made(kept.downcast_ref::<memo::Memo<C>>());
                 let mut now: Vec<_> = inspection
                     .get(self.database_key_index(id))
                     .map(|memo| memo.header().tracked_outputs().collect())
@@ -1075,10 +978,15 @@ where
                     std::mem::forget(owner);
                     panic!("recorded memo belongs to another storage");
                 });
-                put_back.push((id, boxed as Box<dyn std::any::Any + Send>));
+                put_back.push((id, boxed));
             } else {
                 // What only the flip's memo made is held: the run that makes the state's own again is seeded from that memo, and does not make it.
-                let before = kept.as_ref().header.revisions.tracked_struct_ids().to_vec();
+                let before = kept
+                    .downcast_ref::<memo::Memo<C>>()
+                    .header
+                    .revisions
+                    .tracked_struct_ids()
+                    .to_vec();
                 // Inputs were restored before ending the layer, so native
                 // arguments can be idle. Inspection keeps the slot alive
                 // without validating or executing its maker.
@@ -1094,7 +1002,7 @@ where
                     );
                 }
                 // Freed with the next revision, as a replaced memo is: a reference to it may be out.
-                self.deleted_entries.push_owned(kept);
+                self.deleted_entries.push_erased(kept);
                 stale.push(id);
             }
         }
@@ -1648,29 +1556,7 @@ where
             return (0, 0);
         }
         let (mut kept, mut not) = (0_u64, 0_u64);
-        let mut keys: Vec<Id> = self
-            .recorded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .flatten()
-            .map(|(id, _)| *id)
-            .collect();
-        keys.extend(
-            self.layers
-                .recorded_created
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter()
-                .copied(),
-        );
-        keys.extend(
-            self.recorded_stale
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter()
-                .map(|(id, _)| *id),
-        );
+        let mut keys = self.layers.recorded_keys();
         keys.sort_unstable();
         keys.dedup();
         // A query nothing has asked for yet has no view to be asked through, and no key.
