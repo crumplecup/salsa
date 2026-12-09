@@ -798,11 +798,11 @@ where
 
         let (identity_fields_changed, saved_state_changed) = {
             let data = slot.data();
-            // What a save writes of the slot changes with its stamps and durability.
+            // What a save writes of the slot changes with its stamps and durability. Updating
+            // stamps a field only with `changed_at`, so the stamps changed exactly when more of
+            // them are `changed_at` after than before: counting is enough, and copies nothing.
             #[cfg(feature = "persistence")]
-            let revisions_before: smallvec::SmallVec<[_; 8]> = (0..C::TRACKED_FIELD_INDICES.len())
-                .map(|i| data.revisions[i].load())
-                .collect();
+            let stamped_before = Self::stamped_at(data.revisions, current_deps.changed_at);
             let identity_fields_changed =
                 C::update_fields(current_deps.changed_at, data.revisions, data.fields, fields);
             if current_deps.durability < *data.durability {
@@ -816,8 +816,7 @@ where
             *data.durability = current_deps.durability;
             #[cfg(feature = "persistence")]
             let saved_state_changed = durability_changed
-                || (0..revisions_before.len())
-                    .any(|i| data.revisions[i].load() != revisions_before[i]);
+                || Self::stamped_at(data.revisions, current_deps.changed_at) != stamped_before;
             #[cfg(not(feature = "persistence"))]
             let saved_state_changed = false;
             (identity_fields_changed, saved_state_changed)
@@ -833,6 +832,15 @@ where
             slot.mark_changed();
         }
         Ok(slot.publish())
+    }
+
+    /// How many of the tracked fields' stamps are `revision`.
+    #[cfg(feature = "persistence")]
+    #[inline]
+    fn stamped_at(revisions: &C::Revisions, revision: Revision) -> usize {
+        (0..C::TRACKED_FIELD_INDICES.len())
+            .filter(|&i| revisions[i].load() == revision)
+            .count()
     }
 
     /// Exchange what each struct holds with what `entries` holds of it, which is then what the struct held: the same whichever way it goes.
