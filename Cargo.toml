@@ -158,6 +158,11 @@ harness = false
 required-features = ["persistence"]
 
 [[bench]]
+name = "restore_chunks"
+harness = false
+required-features = ["persistence"]
+
+[[bench]]
 name = "memo_locality"
 harness = false
 required-features = ["persistence"]
