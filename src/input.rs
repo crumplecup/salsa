@@ -441,6 +441,7 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
         let deserialize = persistence::DeserializeIngredient {
             zalsa,
             ingredient: self,
+            blobs: false,
         };
 
         serde::de::DeserializeSeed::deserialize(deserialize, deserializer)
@@ -602,11 +603,18 @@ mod persistence {
         {
             let zalsa = self.inspection.storage();
 
+            let blobs = crate::blob::blobs(&serializer);
             let count = zalsa.table().slots_of::<Value<C>>().count();
             let mut map = serializer.serialize_map(Some(count))?;
 
             for (id, value) in zalsa.table().slots_of::<Value<C>>() {
-                map.serialize_entry(&id.as_bits(), value)?;
+                crate::blob::serialize_entry(
+                    &mut map,
+                    blobs,
+                    &id.as_bits(),
+                    value,
+                    serde::ser::Error::custom,
+                )?;
             }
 
             map.end()
@@ -658,6 +666,8 @@ mod persistence {
     {
         pub zalsa: &'db mut Zalsa,
         pub ingredient: &'db mut IngredientImpl<C>,
+        /// Whether the values are saved as bytes of their own: set from the deserializer that reads them.
+        pub blobs: bool,
     }
 
     impl<'de, C> de::DeserializeSeed<'de> for DeserializeIngredient<'_, C>
@@ -670,7 +680,8 @@ mod persistence {
         where
             D: serde::Deserializer<'de>,
         {
-            deserializer.deserialize_map(self)
+            let blobs = crate::blob::expects_blobs(&deserializer);
+            deserializer.deserialize_map(Self { blobs, ..self })
         }
     }
 
@@ -688,9 +699,14 @@ mod persistence {
         where
             M: de::MapAccess<'de>,
         {
-            let DeserializeIngredient { zalsa, ingredient } = self;
+            let DeserializeIngredient {
+                zalsa,
+                ingredient,
+                blobs,
+            } = self;
 
-            while let Some((id, value)) = access.next_entry::<u64, DeserializeValue<C>>()? {
+            while let Some(id) = access.next_key::<u64>()? {
+                let value: DeserializeValue<C> = crate::blob::next_value(&mut access, blobs)?;
                 let id = Id::from_bits(id);
                 let (page_idx, _) = crate::table::split_id(id);
 
