@@ -37,9 +37,23 @@ struct RootGuard<'db>(&'db ZalsaLocal);
 impl Drop for RootGuard<'_> {
     #[inline]
     fn drop(&mut self) {
-        ATTACHED.with(|a| a.database.set(None));
-        self.0.uncancel();
+        #[cfg(feature = "persistence")]
+        detach_root(self.0);
+        #[cfg(not(feature = "persistence"))]
+        {
+            ATTACHED.with(|a| a.database.set(None));
+            self.0.uncancel();
+        }
     }
+}
+
+/// What ends an attachment that began on an empty thread, which is one copy for every query that
+/// was called from outside of one.
+#[cfg(feature = "persistence")]
+#[inline(never)]
+fn detach_root(local: &ZalsaLocal) {
+    ATTACHED.with(|a| a.database.set(None));
+    local.uncancel();
 }
 
 impl Attached {
@@ -47,6 +61,15 @@ impl Attached {
         Self {
             database: Cell::new(None),
         }
+    }
+
+    /// Whether the thread is attached to the database that `local` is the storage of.
+    #[cfg(feature = "persistence")]
+    #[inline]
+    fn is_attached_to(&self, local: &ZalsaLocal) -> bool {
+        self.database
+            .get()
+            .is_some_and(|handle| std::ptr::eq(handle.local.as_ptr(), local))
     }
 
     #[inline]
@@ -145,6 +168,7 @@ where
 }
 
 /// Attach a tracked function using the storage references needed by the query.
+#[cfg(not(feature = "persistence"))]
 #[inline]
 pub fn attach_query<'db, R, Db: ?Sized + Database>(
     db: &'db Db,
@@ -153,6 +177,33 @@ pub fn attach_query<'db, R, Db: ?Sized + Database>(
     let (zalsa, local) = db.zalsas();
     let _guard = ATTACHED.with(|a| a.attach(db, local));
     op(zalsa, local)
+}
+
+/// Attach a tracked function using the storage references needed by the query.
+///
+/// Within a query the database is attached already, which is all that is looked at here: the rest is
+/// out of line, so that it is not copied into every tracked function.
+#[cfg(feature = "persistence")]
+#[inline]
+pub fn attach_query<'db, R, Db: ?Sized + Database>(
+    db: &'db Db,
+    op: impl FnOnce(&'db Zalsa, &'db ZalsaLocal) -> R,
+) -> R {
+    let (zalsa, local) = db.zalsas();
+    let _guard = if ATTACHED.with(|a| a.is_attached_to(local)) {
+        None
+    } else {
+        attach_root(db.as_dyn_database(), local)
+    };
+    op(zalsa, local)
+}
+
+/// Attaches a thread that has no database.
+#[cfg(feature = "persistence")]
+#[cold]
+#[inline(never)]
+fn attach_root<'db>(db: &'db dyn Database, local: &'db ZalsaLocal) -> Option<RootGuard<'db>> {
+    ATTACHED.with(|a| a.attach(db, local))
 }
 
 /// Attach the database to the current thread and execute `op`.
