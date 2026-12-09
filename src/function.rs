@@ -622,20 +622,39 @@ where
         self.touched.touch();
     }
 
-    /// The held structs of `id` that are still there, to start a run's identities from.
+    /// Starts a run of `id` from the identities of its held structs that are still there, before
+    /// those of its old memo, which stand where both have one.
     #[cfg(feature = "persistence")]
     #[inline]
-    fn held_of(&self, zalsa: &Zalsa, id: Id) -> Vec<(crate::tracked_struct::Identity, Id)> {
-        if !self.has_held.load(std::sync::atomic::Ordering::Acquire) {
-            return Vec::new();
+    fn seed_held(
+        &self,
+        zalsa: &Zalsa,
+        id: Id,
+        active_query: &crate::zalsa_local::ActiveQueryGuard<'_>,
+    ) {
+        if self.has_held.load(std::sync::atomic::Ordering::Acquire) {
+            self.seed_held_of_key(zalsa, id, active_query);
         }
-        self.held_of_key(zalsa, id)
     }
 
-    /// [`Self::held_of`] once a struct is held.
+    /// [`Self::seed_held`] once a struct is held.
     #[cfg(feature = "persistence")]
     #[cold]
     #[inline(never)]
+    fn seed_held_of_key(
+        &self,
+        zalsa: &Zalsa,
+        id: Id,
+        active_query: &crate::zalsa_local::ActiveQueryGuard<'_>,
+    ) {
+        let held = self.held_of_key(zalsa, id);
+        if !held.is_empty() {
+            active_query.seed_tracked_struct_ids(&held);
+        }
+    }
+
+    /// The held structs of `id` that are still there.
+    #[cfg(feature = "persistence")]
     fn held_of_key(&self, zalsa: &Zalsa, id: Id) -> Vec<(crate::tracked_struct::Identity, Id)> {
         let held = self
             .held

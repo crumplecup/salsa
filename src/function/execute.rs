@@ -526,14 +526,8 @@ where
         let (new_value, mut completed_query) = match C::CYCLE_STRATEGY {
             CycleRecoveryStrategy::Panic => {
                 let active_query = claim_guard.zalsa_local().push_query(database_key_index);
-                // Before the old memo's ids, which stand where both have one.
                 #[cfg(feature = "persistence")]
-                {
-                    let held = self.held_of(zalsa, database_key_index.key_index());
-                    if !held.is_empty() {
-                        active_query.seed_tracked_struct_ids(&held);
-                    }
-                }
+                self.seed_held(zalsa, database_key_index.key_index(), &active_query);
                 let (new_value, active_query) = Self::execute_query(
                     db,
                     zalsa,
