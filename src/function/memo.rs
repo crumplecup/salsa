@@ -19,6 +19,7 @@ impl<C: Configuration> IngredientImpl<C> {
     /// Publish an owned allocation and retain a displaced memo on every unwind path.
     /// The returned guard can transfer ownership to another retention path; simply
     /// dropping it keeps the old allocation alive until exclusive cleanup.
+    #[cfg(any(not(feature = "persistence"), test))]
     pub(super) fn insert_memo_into_table_for<'db>(
         &'db self,
         zalsa: &'db Zalsa,
@@ -243,6 +244,85 @@ pub(super) unsafe fn verified_memo_as<'db, C: Configuration>(
 ) -> &'db Memo<C> {
     // SAFETY: The type was checked, and the pointer is the one the table holds, whose provenance
     // covers the allocation. The caller guarantees it is valid for `'db`.
+    unsafe { memo.cast::<Memo<C>>().as_ref() }
+}
+
+/// What of an ingredient [`publish_memo`] marks, and hands what a memo replaced to.
+#[cfg(feature = "persistence")]
+#[derive(Clone, Copy)]
+pub(super) struct Retention<'a> {
+    pub(super) touched: &'a crate::generation::Touched,
+    pub(super) deleted: &'a super::delete::DeletedEntries,
+    pub(super) layers: &'a super::layers::Layers,
+}
+
+/// Where a memo that a newer one replaced went, when [`publish_memo`] could not say it is freed.
+#[cfg(feature = "persistence")]
+pub(super) enum Replaced {
+    /// It, if there was one, is queued to be freed.
+    Retired,
+    /// A layer is recorded or a kept result waits for its memo, and it, if there was one, is the
+    /// ingredient's to place.
+    ToLayers(Option<super::delete::OwnedMemo>),
+}
+
+/// Publish `memo` in `table`, which is what every query does when it has run, in one copy for every
+/// query: the query knows its type only as far as it makes the allocation, and what is done with it
+/// does not depend on it. A memo that has no value is published the same.
+///
+/// With one copy in the instruction cache and not one for each query, a query that is run again
+/// ends with something that is already warm.
+#[cfg(feature = "persistence")]
+#[inline(never)]
+pub(super) fn publish_memo<'db>(
+    zalsa: &'db Zalsa,
+    table: crate::table::memo::MemoTableWithTypes<'db>,
+    index: MemoIngredientIndex,
+    memo: super::delete::OwnedMemo,
+    has_ram_payload: bool,
+    key: DatabaseKeyIndex,
+    ingredient: Retention<'_>,
+) -> (NonNull<DummyMemo>, Replaced) {
+    let Retention {
+        touched,
+        deleted,
+        layers,
+    } = ingredient;
+    touched.touch();
+    let (new, old) = memo.publish(zalsa, table, index);
+    // The guard queues the displaced allocation, including on unwinding.
+    let old = old.map(|old| super::delete::RetireErasedOnDrop::new(deleted, old));
+    // SAFETY: Both point to the base address of a `Memo` allocation that the table keeps valid, whose
+    // header has offset zero, and are only read for their headers.
+    let header_of = |ptr: NonNull<DummyMemo>| unsafe { ptr.cast::<MemoHeader>().as_ref() };
+    if let Some(old) = &old
+        && let Some(ownership) = header_of(old.as_ptr()).revisions.ownership()
+    {
+        ownership.supersede();
+    }
+    if has_ram_payload && let Some(ownership) = header_of(new).revisions.ownership() {
+        ownership.attach(&zalsa.owner_index, key);
+    }
+    if !layers.recording.load(Ordering::Acquire)
+        && !layers.has_pending_variants.load(Ordering::Acquire)
+    {
+        return (new, Replaced::Retired);
+    }
+    (new, Replaced::ToLayers(old.map(|old| old.into_inner())))
+}
+
+/// The memo [`publish_memo`] published.
+///
+/// # Safety
+///
+/// `memo` must have come from it, called with the owner of a `Box<Memo<C>>`, for a table whose
+/// allocations are valid for shared access for `'db`.
+#[cfg(feature = "persistence")]
+#[inline(always)]
+pub(super) unsafe fn published_memo_as<'db, C: Configuration>(
+    memo: NonNull<DummyMemo>,
+) -> &'db Memo<C> {
+    // SAFETY: The type was checked when it was published, and the pointer is the one the table holds.
     unsafe { memo.cast::<Memo<C>>().as_ref() }
 }
 

@@ -694,52 +694,59 @@ where
         mut memo: memo::Memo<C>,
         memo_ingredient_index: MemoIngredientIndex,
     ) -> &'db memo::Memo<C> {
+        #[cfg(feature = "persistence")]
+        memo.header.revisions.shrink_tracked_struct_ids();
+        #[cfg(not(feature = "persistence"))]
         if let Some(tracked_struct_ids) = memo.header.revisions.tracked_struct_ids_mut() {
             tracked_struct_ids.shrink_to_fit();
         }
 
-        let (memo, replaced) =
-            self.insert_memo_into_table_for(zalsa, id, Box::new(memo), memo_ingredient_index);
+        // Publishing is the same for every query but for the type of the memo, which only makes its
+        // allocation: see `publish_memo`.
         #[cfg(feature = "persistence")]
-        self.retain_replaced(id, replaced);
-        #[cfg(not(feature = "persistence"))]
-        if let Some(old_value) = replaced {
-            self.deleted_entries.push_owned(old_value.into_inner());
-        }
-        memo
-    }
-
-    /// Where a memo that a newer one replaced goes: to the layer being recorded, to the kept results
-    /// when the layer that is in force read it, and otherwise to be freed.
-    #[cfg(feature = "persistence")]
-    #[inline]
-    fn retain_replaced(&self, id: Id, replaced: Option<delete::RetireOnDrop<'_, memo::Memo<C>>>) {
-        if !self
-            .layers
-            .recording
-            .load(std::sync::atomic::Ordering::Acquire)
-            && !self
-                .layers
-                .has_pending_variants
-                .load(std::sync::atomic::Ordering::Acquire)
         {
+            zalsa.assert_ingredient(self);
+            let has_ram_payload = memo.has_ram_payload();
+            let owned = delete::SharedBox::from_box(Box::new(memo)).erase();
+            let (new, replaced) = memo::publish_memo(
+                zalsa,
+                zalsa.memo_table_for::<C::SalsaStruct<'_>>(id),
+                memo_ingredient_index,
+                owned,
+                has_ram_payload,
+                self.database_key_index(id),
+                memo::Retention {
+                    touched: &self.touched,
+                    deleted: &self.deleted_entries,
+                    layers: &self.layers,
+                },
+            );
+            if let memo::Replaced::ToLayers(replaced) = replaced {
+                self.retain_replaced_in_layers(id, replaced);
+            }
+            // SAFETY: `owned` was a `Box<Memo<C>>`, and the table keeps what it published valid for `'db`.
+            unsafe { memo::published_memo_as::<C>(new) }
+        }
+        #[cfg(not(feature = "persistence"))]
+        {
+            let (memo, replaced) =
+                self.insert_memo_into_table_for(zalsa, id, Box::new(memo), memo_ingredient_index);
             if let Some(old_value) = replaced {
                 self.deleted_entries.push_owned(old_value.into_inner());
             }
-            return;
+            memo
         }
-        self.retain_replaced_in_layers(id, replaced);
     }
 
-    /// [`Self::retain_replaced`] while a layer is recorded or a kept result waits for its memo.
+    /// Where a memo that a newer one replaced goes, when a layer is recorded or a kept result waits for its memo: to the
+    /// layer being recorded, to the kept results when the layer that is in force read it, and otherwise to be freed.
     #[cfg(feature = "persistence")]
     #[cold]
     #[inline(never)]
-    fn retain_replaced_in_layers(
-        &self,
-        id: Id,
-        replaced: Option<delete::RetireOnDrop<'_, memo::Memo<C>>>,
-    ) {
+    fn retain_replaced_in_layers(&self, id: Id, replaced: Option<delete::OwnedMemo>) {
+        let replaced = replaced.map(|old| {
+            delete::RetireOnDrop::new(&self.deleted_entries, old.into_shared::<memo::Memo<C>>())
+        });
         let recording = self
             .layers
             .recording

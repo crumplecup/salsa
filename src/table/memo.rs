@@ -278,6 +278,24 @@ impl<'a> MemoTableWithTypes<'a> {
         (new, old)
     }
 
+    /// [`Self::insert`] for a memo that does not know its type, which is checked against `type_id`: what it
+    /// displaced, if anything, is as the memo was, of the same type.
+    ///
+    /// The table owns `memo` from here on: it must be a leaked allocation nothing else owns.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn insert_erased(
+        self,
+        memo_ingredient_index: MemoIngredientIndex,
+        memo: NonNull<DummyMemo>,
+        type_id: TypeId,
+    ) -> Option<NonNull<DummyMemo>> {
+        let index = memo_ingredient_index.as_usize();
+        if self.types.types[index].type_id != type_id {
+            type_assert_failed(memo_ingredient_index);
+        }
+        NonNull::new(self.store(index, memo))
+    }
+
     /// Returns a pointer to the memo at the given index, if one has been inserted.
     #[inline]
     pub(crate) fn get<M: Memo>(

@@ -1150,6 +1150,15 @@ impl QueryRevisions {
             .unwrap_or_default()
     }
 
+    /// Gives back what the tracked struct ids hold unused, once the query is done: out of line, for every query.
+    #[cfg(feature = "persistence")]
+    #[inline(never)]
+    pub(crate) fn shrink_tracked_struct_ids(&mut self) {
+        if let Some(tracked_struct_ids) = self.tracked_struct_ids_mut() {
+            tracked_struct_ids.shrink_to_fit();
+        }
+    }
+
     /// Returns a mutable reference to the `IdentityMap` for this query, or `None` if the map is empty.
     pub fn tracked_struct_ids_mut(&mut self) -> Option<&mut ThinVec<(Identity, Id)>> {
         self.origin_and_extra

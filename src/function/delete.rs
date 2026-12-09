@@ -135,6 +135,7 @@ impl<T> SharedBox<T> {
 
     /// Take ownership of an allocation displaced from one of `zalsa`'s memo slots. Its
     /// published aliases borrow `zalsa` and cannot survive its next exclusive revision change.
+    #[cfg(any(not(feature = "persistence"), test))]
     pub(super) fn displaced(
         value: crate::table::memo::Displaced<T>,
         zalsa: &crate::zalsa::Zalsa,
@@ -272,6 +273,20 @@ impl OwnedMemo {
         unsafe { self.value.cast::<T>().as_ref() }
     }
 
+    /// The same ownership as a [`SharedBox`] of its type, which must be `T`.
+    pub(super) fn into_shared<T: Send + Sync + 'static>(self) -> SharedBox<T> {
+        assert_eq!(
+            self.vtable.type_id,
+            std::any::TypeId::of::<T>(),
+            "an owned memo is of another type"
+        );
+        let publication = self.publication;
+        SharedBox {
+            value: self.into_parts().0.cast(),
+            publication,
+        }
+    }
+
     /// Reclaim through a mutable borrow of the owning storage's exclusive guard,
     /// including allocations retired in its current revision, giving the memo as the `Any` it is.
     /// A foreign capability returns the owner unchanged, preserving live readers.
@@ -297,6 +312,34 @@ impl OwnedMemo {
     /// rather than freed, preserving that storage's readers.
     pub(super) fn release_exclusive(self, access: &crate::zalsa::MemoReclamation<'_>) {
         drop(self.try_reclaim_exclusive(access));
+    }
+
+    /// Publish this memo in `table`, and give the memo it displaced, of the same type, to the caller.
+    ///
+    /// The returned pointer is the one the table holds, which covers the whole allocation.
+    pub(super) fn publish(
+        self,
+        zalsa: &crate::zalsa::Zalsa,
+        table: crate::table::memo::MemoTableWithTypes<'_>,
+        index: crate::zalsa::MemoIngredientIndex,
+    ) -> (NonNull<crate::table::memo::DummyMemo>, Option<OwnedMemo>) {
+        let vtable = self.vtable;
+        let (value, _) = self.into_parts();
+        let new = value.cast();
+        // A type mismatch panics here, with `value` not yet owned by the table: it is leaked, not
+        // freed, which is the safe side for a bug that cannot happen.
+        let old = table.insert_erased(index, new, vtable.type_id);
+        let old = old.map(|old| OwnedMemo {
+            value: old.cast(),
+            vtable,
+            publication: Some((zalsa.nonce(), zalsa.current_revision())),
+        });
+        (new, old)
+    }
+
+    /// The allocation, to read what is the same for every type of memo.
+    pub(super) fn as_ptr(&self) -> NonNull<crate::table::memo::DummyMemo> {
+        self.value.cast()
     }
 
     /// The allocation and the function that frees it, without dropping the owner.
@@ -390,6 +433,45 @@ impl<T: Send + Sync> Drop for RetireOnDrop<'_, T> {
     fn drop(&mut self) {
         if let Some(memo) = self.memo.take() {
             self.queue.push_owned(memo);
+        }
+    }
+}
+
+/// [`RetireOnDrop`] for an owner that does not know its type.
+#[cfg(feature = "persistence")]
+pub(super) struct RetireErasedOnDrop<'a> {
+    queue: &'a DeletedEntries,
+    memo: Option<OwnedMemo>,
+}
+
+#[cfg(feature = "persistence")]
+impl<'a> RetireErasedOnDrop<'a> {
+    pub(super) fn new(queue: &'a DeletedEntries, memo: OwnedMemo) -> Self {
+        Self {
+            queue,
+            memo: Some(memo),
+        }
+    }
+
+    pub(super) fn as_ptr(&self) -> NonNull<crate::table::memo::DummyMemo> {
+        self.memo
+            .as_ref()
+            .expect("memo ownership is transferred once")
+            .as_ptr()
+    }
+
+    pub(super) fn into_inner(mut self) -> OwnedMemo {
+        self.memo
+            .take()
+            .expect("memo ownership is transferred once")
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl Drop for RetireErasedOnDrop<'_> {
+    fn drop(&mut self) {
+        if let Some(memo) = self.memo.take() {
+            self.queue.push_erased(memo);
         }
     }
 }
