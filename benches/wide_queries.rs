@@ -320,3 +320,37 @@ fn nested(bencher: divan::Bencher, types: usize) {
             assert_eq!(black_box(sum), *expected);
         });
 }
+
+/// Runs parents again after what every child reads has changed, so that the children run within them.
+///
+/// ```text
+/// setup: compute every memo -> change every cell
+/// timed: run every parent again (each verifies, and runs, `types` children, then reads them)
+/// ```
+///
+/// What a program does after an edit: queries that run within queries, none of them from outside.
+#[divan::bench(args = TYPES)]
+fn incremental(bencher: divan::Bencher, types: usize) {
+    bencher
+        .with_inputs(|| {
+            let mut db = salsa::DatabaseImpl::default();
+            let cells = cells(&db);
+            Config::new(&db, types, 0);
+            for &cell in &cells {
+                black_box(parent(&db, cell));
+            }
+            for &cell in &cells {
+                let value = cell.value(&db);
+                cell.set_value(&mut db).to(value + 1000);
+            }
+            (db, cells)
+        })
+        .bench_local_refs(|(db, cells)| {
+            let sum = cells
+                .iter()
+                .map(|&cell| parent(db, black_box(cell)))
+                .fold(0, u32::wrapping_add);
+            black_box(sum);
+        });
+}
+
