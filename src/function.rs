@@ -496,7 +496,7 @@ pub struct IngredientImpl<C: Configuration> {
     /// current revision: you would be right, but we are being defensive, because
     /// we don't know that we can trust the database to give us the same runtime
     /// everytime and so forth.
-    deleted_entries: DeletedEntries<memo::Memo<C>>,
+    deleted_entries: DeletedEntries,
 
     /// Set when a memo is inserted, replaced, dropped or spilled (see `generation`).
     touched: crate::generation::Touched,

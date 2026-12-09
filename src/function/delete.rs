@@ -3,26 +3,46 @@ use std::ptr::NonNull;
 /// Stores the list of memos that have been deleted so they can be freed
 /// once the next revision starts. See the comment on the field
 /// `deleted_entries` of [`IngredientImpl`](super::IngredientImpl) for more details.
-pub(super) struct DeletedEntries<T> {
-    memos: boxcar::Vec<Retired<T>>,
+///
+/// The queue does not know the type of what it holds: each entry carries the function that
+/// frees it. Its code is then compiled once, whatever the number of queries, so the push that
+/// every re-executed query ends with is one shared function that stays warm in the cache.
+#[derive(Default)]
+pub(super) struct DeletedEntries {
+    memos: boxcar::Vec<Retired>,
 }
 
 /// An allocation the queue owns: queued, it is freed when the queue is cleared, which an exclusive
 /// borrow of the queue's storage proves its aliases have expired by.
-struct Retired<T>(NonNull<T>);
+struct Retired {
+    memo: NonNull<()>,
+    /// Frees `memo` as the type it was a `Box` of.
+    free: unsafe fn(NonNull<()>),
+}
 
-// SAFETY: As for `SharedBox`, which this owner was.
-unsafe impl<T: Send> Send for Retired<T> {}
-// SAFETY: The queue exposes no access to the allocation.
-unsafe impl<T: Sync> Sync for Retired<T> {}
+// SAFETY: `push_owned` only accepts types that are `Send`, as `Box<T>` requires of its owner.
+unsafe impl Send for Retired {}
+// SAFETY: The queue exposes no access to the allocation, and `push_owned` only accepts types
+// that are `Sync`.
+unsafe impl Sync for Retired {}
 
-impl<T> Drop for Retired<T> {
+impl Drop for Retired {
     fn drop(&mut self) {
         // SAFETY: The owner transferred the allocation to the queue exactly once, and only the
         // queue's `clear`, through an exclusive borrow of the publishing storage, or its own drop
-        // drops it.
-        drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+        // drops it. `free` is the function for the type the allocation was made as.
+        unsafe { (self.free)(self.memo) };
     }
+}
+
+/// Frees an allocation made as a `Box<T>`.
+///
+/// # Safety
+///
+/// `memo` must have come from a `Box<T>` that nothing else owns or will free.
+unsafe fn free_box<T>(memo: NonNull<()>) {
+    // SAFETY: Guaranteed by the caller.
+    drop(unsafe { Box::from_raw(memo.cast::<T>().as_ptr()) });
 }
 
 // SAFETY: This owner has the same thread transfer requirements as `Box<T>`.
@@ -30,18 +50,20 @@ unsafe impl<T: Send> Send for SharedBox<T> {}
 // SAFETY: Shared access exposes only `&T`, as with `Box<T>`.
 unsafe impl<T: Sync> Sync for SharedBox<T> {}
 
-impl<T> Default for DeletedEntries<T> {
-    fn default() -> Self {
-        Self {
-            memos: Default::default(),
-        }
-    }
-}
-
-impl<T> DeletedEntries<T> {
+impl DeletedEntries {
     /// Transfer an owned memo to the queue without reconstructing its pointer.
-    pub(super) fn push_owned(&self, memo: SharedBox<T>) {
-        self.memos.push(Retired(memo.into_raw()));
+    #[inline]
+    pub(super) fn push_owned<T: Send + Sync>(&self, memo: SharedBox<T>) {
+        self.push_retired(Retired {
+            memo: memo.into_raw().cast(),
+            free: free_box::<T>,
+        });
+    }
+
+    /// The one copy of the push, whatever is retired.
+    #[inline(never)]
+    fn push_retired(&self, retired: Retired) {
+        self.memos.push(retired);
     }
 
     /// Free all deleted memos, keeping the list available for reuse.
@@ -57,7 +79,7 @@ impl<T> DeletedEntries<T> {
 
     /// Deduplication must retire displaced allocations just like publication.
     #[cfg(feature = "persistence")]
-    pub(super) fn retire_matching_variants(
+    pub(super) fn retire_matching_variants<T: Send + Sync>(
         &self,
         variants: &mut Vec<crate::variants::Kept<SharedBox<T>>>,
         read: &crate::variants::Read,
@@ -224,13 +246,13 @@ pub(crate) static LEAKED_PUBLICATIONS: std::sync::atomic::AtomicUsize =
 
 /// Keep an incoming published allocation alive if validation or a codec unwinds
 /// before another retention path accepts ownership.
-pub(super) struct RetireOnDrop<'a, T> {
-    queue: &'a DeletedEntries<T>,
+pub(super) struct RetireOnDrop<'a, T: Send + Sync> {
+    queue: &'a DeletedEntries,
     memo: Option<SharedBox<T>>,
 }
 
-impl<'a, T> RetireOnDrop<'a, T> {
-    pub(super) fn new(queue: &'a DeletedEntries<T>, memo: SharedBox<T>) -> Self {
+impl<'a, T: Send + Sync> RetireOnDrop<'a, T> {
+    pub(super) fn new(queue: &'a DeletedEntries, memo: SharedBox<T>) -> Self {
         Self {
             queue,
             memo: Some(memo),
@@ -252,7 +274,7 @@ impl<'a, T> RetireOnDrop<'a, T> {
     }
 }
 
-impl<T> Drop for RetireOnDrop<'_, T> {
+impl<T: Send + Sync> Drop for RetireOnDrop<'_, T> {
     fn drop(&mut self) {
         if let Some(memo) = self.memo.take() {
             self.queue.push_owned(memo);
