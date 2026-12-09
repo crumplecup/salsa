@@ -459,6 +459,42 @@ fn a_damaged_memo_in_a_binary_snapshot_fails_with_the_error_of_the_format() {
     assert!(error.source().unwrap().is::<rmp_serde::decode::Error>());
 }
 
+#[test]
+fn a_binary_snapshot_with_its_entries_as_fields_is_refused_and_not_misread() {
+    use serde::Serialize as _;
+    // The layout binary snapshots had before entries were bytes of their own is the one a format that
+    // says it is read by a person gets, and MessagePack can be told so.
+    let mut db = populated(7);
+    let mut bytes = Vec::new();
+    <dyn Database>::as_serialize(&mut db)
+        .serialize(&mut rmp_serde::Serializer::new(&mut bytes).with_human_readable())
+        .unwrap();
+
+    let error = <dyn Database>::try_deserialize(
+        &mut Db::default(),
+        &mut rmp_serde::Deserializer::from_read_ref(bytes.as_slice()),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), RestoreErrorKind::Deserialize);
+    assert!(
+        error
+            .source()
+            .unwrap()
+            .to_string()
+            .contains("expected the bytes of an entry"),
+        "{error:?}"
+    );
+
+    // Read as what it was written as, it restores.
+    let mut restored = Db::default();
+    <dyn Database>::try_deserialize(
+        &mut restored,
+        &mut rmp_serde::Deserializer::from_read_ref(bytes.as_slice()).with_human_readable(),
+    )
+    .unwrap();
+    assert_eq!(read(&restored), 8);
+}
+
 fn populated(value: u32) -> Db {
     let db = Db::default();
     Setting::new(&db, value);
