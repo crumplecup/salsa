@@ -121,11 +121,17 @@ macro_rules! diag_of_salsa_work {
 }
 
 /// Whether a subscriber wants diagnostics at `$level` for `$target`; false when they are not
-/// compiled in, so that work done only to say something is left out with the saying.
+/// compiled in, so that work done only to say something is left out with the saying. Only the
+/// global level filter, one load, is checked inline: asking the subscriber about the target takes
+/// a registered callsite, whose machinery is outlined, as an event's is.
 macro_rules! diag_enabled {
     ($level:ident, target: $target:tt) => {
         crate::tracing::diag_compiled!($level, $target)
-            && ::tracing::enabled!(target: $target, ::tracing::Level::$level)
+            && ::tracing::level_enabled!(::tracing::Level::$level)
+            && {
+                #[inline(never)]
+                || ::tracing::enabled!(target: $target, ::tracing::Level::$level)
+            }()
     };
 }
 
@@ -138,7 +144,10 @@ macro_rules! diag {
             #[inline(never)]
             || ::tracing::event!(target: $target, ::tracing::Level::$level, $($x)*)
         };
-        if crate::tracing::diag_enabled!($level, target: $target) {
+        // The event asks the subscriber about its target itself.
+        if crate::tracing::diag_compiled!($level, $target)
+            && ::tracing::level_enabled!(::tracing::Level::$level)
+        {
             event();
         }
     }};
