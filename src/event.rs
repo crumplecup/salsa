@@ -1,6 +1,6 @@
 use crate::Revision;
 use crate::key::DatabaseKeyIndex;
-use crate::sync::thread::{self, ThreadId};
+use crate::sync::thread::ThreadId;
 
 /// The `Event` struct identifies various notable things that can
 /// occur during salsa execution. Instances of this struct are given
@@ -17,7 +17,7 @@ pub struct Event {
 impl Event {
     pub fn new(kind: EventKind) -> Self {
         Self {
-            thread_id: thread::current().id(),
+            thread_id: crate::sync::current_thread_id(),
             kind,
         }
     }
