@@ -42,8 +42,10 @@ impl Clone for Views {
     }
 }
 
+/// What of a view caster is asked about when views are registered and looked up, and not when a view is
+/// cast.
 #[derive(Copy, Clone)]
-struct ViewCaster {
+struct ViewMeta {
     /// The concrete database type accepted by the erased function, which checked downcasts
     /// compare with. Only `persistence` downcasts a database it was not handed with its view.
     #[cfg(feature = "persistence")]
@@ -54,9 +56,17 @@ struct ViewCaster {
 
     /// The name of the target type `dyn DbView` that we can cast to.
     type_name: &'static str,
+}
 
+/// The cast is all that every query asks, each time it runs, and each query has its own copy: what
+/// describes it is out of line, so that the copy is two words and not seven.
+#[derive(Copy, Clone)]
+struct ViewCaster {
     /// Type-erased function pointer that downcasts to `dyn DbView`.
     cast: ErasedDatabaseDownCasterSig,
+
+    /// What describes the cast.
+    meta: fn() -> ViewMeta,
 }
 
 /// A safe view coercion. Its signature ties the view to the borrow of the concrete database,
@@ -75,10 +85,12 @@ impl ViewCaster {
             mem::transmute::<ViewCoercion<Concrete, DbView>, DatabaseDownCasterSig<DbView>>(func)
         };
         ViewCaster {
-            #[cfg(feature = "persistence")]
-            source_type_id: TypeId::of::<Concrete>(),
-            target_type_id: TypeId::of::<DbView>(),
-            type_name: std::any::type_name::<DbView>(),
+            meta: || ViewMeta {
+                #[cfg(feature = "persistence")]
+                source_type_id: TypeId::of::<Concrete>(),
+                target_type_id: TypeId::of::<DbView>(),
+                type_name: std::any::type_name::<DbView>(),
+            },
             // SAFETY: We are type erasing for storage, taking care of unerasing before we call
             // the function pointer.
             cast: unsafe {
@@ -116,7 +128,7 @@ impl<DbView: ?Sized + Any> DatabaseDownCaster<DbView> {
     #[cfg(feature = "persistence")]
     #[inline]
     pub fn try_downcast<'db>(&self, db: &'db dyn Database) -> Option<&'db DbView> {
-        if db.type_id() != self.0.source_type_id {
+        if db.type_id() != (self.0.meta)().source_type_id {
             return None;
         }
         // SAFETY: The concrete source type was checked before erasing the borrow.
@@ -185,7 +197,7 @@ impl Views {
         if let Some((_, caster)) = self
             .view_casters
             .iter()
-            .find(|(_, u)| u.target_type_id == target_type_id)
+            .find(|(_, u)| (u.meta)().target_type_id == target_type_id)
         {
             // SAFETY: The type-erased function pointer is guaranteed to be valid for `DbView`
             return unsafe { &*(&raw const *caster).cast::<DatabaseDownCaster<DbView>>() };
@@ -203,7 +215,7 @@ impl Views {
         let view_type_id = TypeId::of::<DbView>();
         self.view_casters
             .iter()
-            .find(|(_, view)| view.target_type_id == view_type_id)
+            .find(|(_, view)| (view.meta)().target_type_id == view_type_id)
             // SAFETY: We are unerasing the type erased function pointer having made sure the
             // TypeId matches.
             .map(|(_, view)| unsafe {
@@ -219,7 +231,7 @@ impl Views {
     pub fn downcaster_for<DbView: ?Sized + Any>(&self) -> &DatabaseDownCaster<DbView> {
         let view_type_id = TypeId::of::<DbView>();
         for (_, view) in self.view_casters.iter() {
-            if view.target_type_id == view_type_id {
+            if (view.meta)().target_type_id == view_type_id {
                 // SAFETY: We are unerasing the type erased function pointer having made sure the
                 // TypeId matches.
                 return unsafe {
@@ -246,7 +258,7 @@ impl std::fmt::Debug for Views {
 impl std::fmt::Debug for ViewCaster {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("DynViewCaster")
-            .field(&self.type_name)
+            .field(&(self.meta)().type_name)
             .finish()
     }
 }
