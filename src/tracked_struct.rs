@@ -1391,6 +1391,7 @@ where
         let deserialize = persistence::DeserializeIngredient {
             zalsa,
             ingredient: self,
+            blobs: false,
         };
 
         serde::de::DeserializeSeed::deserialize(deserialize, deserializer)
@@ -2158,6 +2159,7 @@ mod persistence {
                 |value: &Value<C>| !value.changed.load(std::sync::atomic::Ordering::Acquire);
 
             // Each slot, and each run that stands for a chunk, is an entry; the length is not known before the runs are.
+            let blobs = crate::blob::blobs(&serializer);
             let mut map = serializer.serialize_map(None)?;
             let (mut reused_chunks, mut reused_slots) = (0_u64, 0_u64);
             let mut at = 0;
@@ -2184,7 +2186,13 @@ mod persistence {
                         continue;
                     }
                 }
-                map.serialize_entry(key, *value)?;
+                crate::blob::serialize_entry(
+                    &mut map,
+                    blobs,
+                    key,
+                    *value,
+                    serde::ser::Error::custom,
+                )?;
                 at += 1;
             }
             crate::tracing::diag!(DEBUG, target: "salsa::persistence",
@@ -2256,6 +2264,8 @@ mod persistence {
     {
         pub zalsa: &'db mut Zalsa,
         pub ingredient: &'db mut IngredientImpl<C>,
+        /// Whether the values are saved as bytes of their own: set from the deserializer that reads them.
+        pub blobs: bool,
     }
 
     impl<'de, C> de::DeserializeSeed<'de> for DeserializeIngredient<'_, C>
@@ -2268,7 +2278,8 @@ mod persistence {
         where
             D: serde::Deserializer<'de>,
         {
-            deserializer.deserialize_map(self)
+            let blobs = crate::blob::expects_blobs(&deserializer);
+            deserializer.deserialize_map(Self { blobs, ..self })
         }
     }
 
@@ -2286,10 +2297,15 @@ mod persistence {
         where
             M: de::MapAccess<'de>,
         {
-            let DeserializeIngredient { zalsa, ingredient } = self;
+            let DeserializeIngredient {
+                zalsa,
+                ingredient,
+                blobs,
+            } = self;
 
             let mut restored_before = 0_u64;
-            while let Some((id, value)) = access.next_entry::<String, DeserializeValue<C>>()? {
+            while let Some(id) = access.next_key::<String>()? {
+                let value: DeserializeValue<C> = crate::blob::next_value(&mut access, blobs)?;
                 restored_before += 1;
                 let id = Id::from_bits(id.parse::<u64>().map_err(|error| {
                     de::Error::custom(format_args!(
