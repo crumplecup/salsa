@@ -148,6 +148,11 @@ harness = false
 required-features = ["persistence"]
 
 [[bench]]
+name = "memo_locality"
+harness = false
+required-features = ["persistence"]
+
+[[bench]]
 name = "memo_layers"
 harness = false
 required-features = ["persistence"]
