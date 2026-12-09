@@ -29,6 +29,27 @@ struct Cell {
     value: u32,
 }
 
+/// Which functions the parents read, and a stamp that is changed to run the parents again.
+#[salsa::input(singleton)]
+struct Config {
+    #[returns(copy)]
+    types: usize,
+    #[returns(copy)]
+    stamp: u32,
+}
+
+/// Reads the first `Config::types` functions, which are cached unless they are the first to run, so
+/// that what a parent does is the fetches that a query makes while it runs.
+#[salsa::tracked(returns(copy))]
+fn parent(db: &dyn Database, cell: Cell) -> u32 {
+    let config = Config::get(db);
+    let _ = config.stamp(db);
+    let types = config.types(db);
+    QUERIES[..types]
+        .iter()
+        .fold(0_u32, |sum, query| sum.wrapping_add(query(db, cell)))
+}
+
 /// Changed to start a revision in which no `Cell` changed.
 #[salsa::input]
 struct Other {
@@ -266,5 +287,36 @@ fn executed(bencher: divan::Bencher, types: usize) {
         })
         .bench_local_refs(|(db, cells)| {
             black_box(run_all(db, cells, types));
+        });
+}
+
+/// Runs a query that reads memos that are cached, as queries do.
+///
+/// ```text
+/// setup: compute every memo -> change what the parents read besides the memos
+/// timed: run every parent again (each fetches `types` cached memos)
+/// ```
+///
+/// Within a query the database is attached already, which `cached` pays for on every fetch.
+#[divan::bench(args = TYPES)]
+fn nested(bencher: divan::Bencher, types: usize) {
+    bencher
+        .with_inputs(|| {
+            let mut db = salsa::DatabaseImpl::default();
+            let cells = cells(&db);
+            let config = Config::new(&db, types, 0);
+            let expected: u32 = cells
+                .iter()
+                .map(|&cell| parent(&db, cell))
+                .fold(0, u32::wrapping_add);
+            config.set_stamp(&mut db).to(1);
+            (db, cells, expected)
+        })
+        .bench_local_refs(|(db, cells, expected)| {
+            let sum = cells
+                .iter()
+                .map(|&cell| parent(db, black_box(cell)))
+                .fold(0, u32::wrapping_add);
+            assert_eq!(black_box(sum), *expected);
         });
 }
