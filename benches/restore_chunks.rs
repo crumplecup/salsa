@@ -14,6 +14,11 @@
 //! * `straddled`: the cuts are half a tree off, so a tree is in two chunks;
 //! * `shuffled`: a memo is in a chunk at random, so a tree is in as many chunks as it has memos.
 //!
+//! The chunks are cut as the memos are saved, in order, and what a read needs is the chunks of the memos
+//! of its trees. The memos of a tree are made one after the other, or, `interleaved`, a node of
+//! every tree at a time, so that the ids of a tree are far apart: saved in the order of their ids they
+//! would be, and saved next to the memos they read (see `chunks::dependency_order`) they are not.
+//!
 //! `restore_read` restores the chunks the trees read need and reads them: nothing runs, whatever
 //! the layout. `restore_missing` leaves out some of those chunks, and what they held is run again.
 //! `whole` is the same without cutting, as a restore does without chunks.
@@ -81,12 +86,21 @@ enum Layout {
 }
 
 const LAYOUTS: [Layout; 3] = [Layout::Aligned, Layout::Straddled, Layout::Shuffled];
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Creation {
+    /// A tree is made, then the next.
+    Together,
+    /// The first node of every tree, then the second of every tree, and so on.
+    Interleaved,
+}
+
 /// Of every thousand trees, how many are read: the first ones.
 const READS: [usize; 3] = [10, 100, 1000];
 
 #[derive(Clone, Copy)]
 struct Case {
     shape: Shape,
+    creation: Creation,
     layout: Layout,
     read: usize,
     /// Of every hundred chunks the reads need, how many are restored.
@@ -102,6 +116,9 @@ impl fmt::Debug for Case {
             self.layout,
             self.read as f64 / 10.0
         )?;
+        if self.creation == Creation::Interleaved {
+            write!(f, " interleaved")?;
+        }
         if self.restored != 100 {
             write!(f, " restored {}%", self.restored)?;
         }
@@ -109,18 +126,26 @@ impl fmt::Debug for Case {
     }
 }
 
-fn cases(restored: &[usize], reads: &[usize], layouts: &[Layout]) -> Vec<Case> {
+fn cases(
+    creations: &[Creation],
+    restored: &[usize],
+    reads: &[usize],
+    layouts: &[Layout],
+) -> Vec<Case> {
     let mut cases = Vec::new();
     for shape in SHAPES {
-        for &layout in layouts {
-            for &read in reads {
-                for &restored in restored {
-                    cases.push(Case {
-                        shape,
-                        layout,
-                        read,
-                        restored,
-                    });
+        for &creation in creations {
+            for &layout in layouts {
+                for &read in reads {
+                    for &restored in restored {
+                        cases.push(Case {
+                            shape,
+                            creation,
+                            layout,
+                            read,
+                            restored,
+                        });
+                    }
                 }
             }
         }
@@ -128,32 +153,53 @@ fn cases(restored: &[usize], reads: &[usize], layouts: &[Layout]) -> Vec<Case> {
     cases
 }
 
+/// The cases of `restore_read`: every layout of memos made together, and the layout that lines the
+/// chunks up with the trees for memos made interleaved.
+fn read_cases() -> Vec<Case> {
+    let mut cases = cases(&[Creation::Together], &[100], &READS, &LAYOUTS);
+    cases.extend(self::cases(
+        &[Creation::Interleaved],
+        &[100],
+        &READS,
+        &[Layout::Aligned],
+    ));
+    cases
+}
+
 fn main() {
     for shape in SHAPES {
-        let saved = Saved::new(shape);
-        for layout in LAYOUTS {
-            for read in READS {
-                let case = Case {
-                    shape,
-                    layout,
-                    read,
-                    restored: 100,
-                };
-                let (chunks, needed) = saved.chunks_for(&case);
-                let decoded: usize = chunks
-                    .iter()
-                    .map(|&chunk| saved.chunk_len(&case, chunk))
-                    .sum();
-                eprintln!(
-                    "{:>6} {:>9?} read {:>5}%: {:>4} chunks, {:>6} memos decoded for {:>6} read ({:.1}x)",
-                    shape.name,
-                    layout,
-                    read as f64 / 10.0,
-                    chunks.len(),
-                    decoded,
-                    needed,
-                    decoded as f64 / needed as f64,
-                );
+        for creation in [Creation::Together, Creation::Interleaved] {
+            let saved = Saved::new(shape, creation);
+            let layouts: &[Layout] = match creation {
+                Creation::Together => &LAYOUTS,
+                Creation::Interleaved => &[Layout::Aligned],
+            };
+            for &layout in layouts {
+                for read in READS {
+                    let case = Case {
+                        shape,
+                        creation,
+                        layout,
+                        read,
+                        restored: 100,
+                    };
+                    let (chunks, needed) = saved.chunks_for(&case);
+                    let decoded: usize = chunks
+                        .iter()
+                        .map(|&chunk| saved.chunk_len(&case, chunk))
+                        .sum();
+                    eprintln!(
+                        "{:>6} {:>11?} {:>9?} read {:>5}%: {:>4} chunks, {:>6} memos decoded for {:>6} read ({:.1}x)",
+                        shape.name,
+                        creation,
+                        layout,
+                        read as f64 / 10.0,
+                        chunks.len(),
+                        decoded,
+                        needed,
+                        decoded as f64 / needed as f64,
+                    );
+                }
             }
         }
     }
@@ -163,7 +209,7 @@ fn main() {
 /// Restoring the memos of the trees read, whole.
 #[divan::bench(args = SHAPES, sample_count = SAMPLES, sample_size = 1)]
 fn whole(bencher: divan::Bencher, shape: &Shape) {
-    let saved = Saved::new(*shape);
+    let saved = Saved::new(*shape, Creation::Together);
     bencher
         .with_inputs(|| (salsa::DatabaseImpl::default(), saved.everything()))
         .bench_local_refs(|(db, segments)| {
@@ -175,9 +221,9 @@ fn whole(bencher: divan::Bencher, shape: &Shape) {
 }
 
 /// Restoring the chunks that reading some of the trees needs, and reading them.
-#[divan::bench(args = cases(&[100], &READS, &LAYOUTS), sample_count = SAMPLES, sample_size = 1)]
+#[divan::bench(args = read_cases(), sample_count = SAMPLES, sample_size = 1)]
 fn restore_read(bencher: divan::Bencher, case: &Case) {
-    let saved = Saved::new(case.shape);
+    let saved = Saved::new(case.shape, case.creation);
     let trees = TREES * case.read / 1000;
     bencher
         .with_inputs(|| (salsa::DatabaseImpl::default(), saved.segments_for(case)))
@@ -190,9 +236,9 @@ fn restore_read(bencher: divan::Bencher, case: &Case) {
 }
 
 /// Restoring some of the chunks the reads need, and reading: the others run again.
-#[divan::bench(args = cases(&[50, 0], &[100], &[Layout::Aligned]), sample_count = SAMPLES, sample_size = 1)]
+#[divan::bench(args = cases(&[Creation::Together], &[50, 0], &[100], &[Layout::Aligned]), sample_count = SAMPLES, sample_size = 1)]
 fn restore_missing(bencher: divan::Bencher, case: &Case) {
-    let saved = Saved::new(case.shape);
+    let saved = Saved::new(case.shape, case.creation);
     let trees = TREES * case.read / 1000;
     bencher
         .with_inputs(|| (salsa::DatabaseImpl::default(), saved.segments_for(case)))
@@ -228,21 +274,48 @@ fn total(db: &dyn Database, node: Node) -> usize {
         .fold(node.value(db), usize::wrapping_add)
 }
 
-fn build(db: &mut salsa::DatabaseImpl, shape: Shape) {
-    fn grow(db: &mut salsa::DatabaseImpl, shape: Shape, level: usize, next: &mut usize) -> Node {
+/// What a tree is made of, in the order its nodes are made: for each node, which of the earlier ones are its children.
+fn plan(shape: Shape) -> Vec<Vec<usize>> {
+    fn grow(shape: Shape, level: usize, plan: &mut Vec<Vec<usize>>) -> usize {
         let children = if level == shape.depth {
             Vec::new()
         } else {
             (0..shape.fanout)
-                .map(|_| grow(db, shape, level + 1, next))
+                .map(|_| grow(shape, level + 1, plan))
                 .collect()
         };
-        *next += 1;
-        Node::new(db, *next, children)
+        plan.push(children);
+        plan.len() - 1
     }
-    let mut next = 0;
-    let roots = (0..TREES).map(|_| grow(db, shape, 0, &mut next)).collect();
+    let mut plan = Vec::new();
+    grow(shape, 0, &mut plan);
+    plan
+}
+
+/// Makes the forest, and says what each node of each tree is called.
+fn build(db: &mut salsa::DatabaseImpl, shape: Shape, creation: Creation) -> Vec<Vec<u64>> {
+    use salsa::plumbing::AsId;
+    let plan = plan(shape);
+    let order: Vec<(usize, usize)> = match creation {
+        Creation::Together => (0..TREES)
+            .flat_map(|tree| (0..plan.len()).map(move |node| (tree, node)))
+            .collect(),
+        Creation::Interleaved => (0..plan.len())
+            .flat_map(|node| (0..TREES).map(move |tree| (tree, node)))
+            .collect(),
+    };
+    let mut nodes: Vec<Vec<Node>> = vec![Vec::new(); TREES];
+    for (value, (tree, node)) in order.into_iter().enumerate() {
+        let children = plan[node].iter().map(|&child| nodes[tree][child]).collect();
+        let made = Node::new(db, value, children);
+        nodes[tree].push(made);
+    }
+    let roots = nodes.iter().map(|tree| tree[plan.len() - 1]).collect();
     Forest::new(db, roots);
+    nodes
+        .iter()
+        .map(|tree| tree.iter().map(|node| node.as_id().as_bits()).collect())
+        .collect()
 }
 
 fn read_trees(db: &dyn Database, count: usize) -> usize {
@@ -268,6 +341,8 @@ fn restore(db: &mut salsa::DatabaseImpl, header: &[u8], segments: &[(u32, Vec<u8
 struct Saved {
     shape: Shape,
     header: Vec<u8>,
+    /// The tree each entry is a memo of, by its position among the entries as they were saved.
+    tree_of: Vec<usize>,
     /// Every segment but the memos', in the order they restore, with the index of the memos'.
     segments: Vec<(u32, Vec<u8>)>,
     memos: usize,
@@ -280,9 +355,14 @@ struct Saved {
 }
 
 impl Saved {
-    fn new(shape: Shape) -> Self {
+    fn new(shape: Shape, creation: Creation) -> Self {
         let mut db = salsa::DatabaseImpl::default();
-        build(&mut db, shape);
+        let nodes = build(&mut db, shape, creation);
+        let tree_by_id: std::collections::HashMap<u64, usize> = nodes
+            .iter()
+            .enumerate()
+            .flat_map(|(tree, ids)| ids.iter().map(move |&id| (id, tree)))
+            .collect();
         black_box(read_trees(&db, TREES));
         let db: &mut dyn Database = &mut db;
         db.verify_persisted_memos();
@@ -322,9 +402,25 @@ impl Saved {
         }
         assert_eq!(at, memo_bytes.len());
         assert_eq!(entries.len(), TREES * shape.nodes());
+        // A memo is keyed "ingredient:id", a short string.
+        let tree_of = entries
+            .iter()
+            .map(|&(start, _)| {
+                let key_end = skip(&memo_bytes, start);
+                let key = std::str::from_utf8(&memo_bytes[start + 1..key_end]).expect("a text key");
+                let id: u64 = key
+                    .split_once(':')
+                    .expect("ingredient:id")
+                    .1
+                    .parse()
+                    .expect("an id");
+                tree_by_id[&id]
+            })
+            .collect();
         Self {
             shape,
             header,
+            tree_of,
             segments,
             memos: entries.len(),
             memo_bytes,
@@ -356,14 +452,14 @@ impl Saved {
 
     /// The chunks the trees a case reads need, and how many memos those trees have.
     fn chunks_for(&self, case: &Case) -> (Vec<usize>, usize) {
-        let size = self.shape.nodes();
         let trees = TREES * case.read / 1000;
-        let mut chunks: Vec<usize> = (0..trees * size)
+        let mut chunks: Vec<usize> = (0..self.memos)
+            .filter(|&memo| self.tree_of[memo] < trees)
             .map(|memo| self.chunk_of(case, memo))
             .collect();
         chunks.sort_unstable();
         chunks.dedup();
-        (chunks, trees * size)
+        (chunks, trees * self.shape.nodes())
     }
 
     /// Every segment, the memos' whole.
