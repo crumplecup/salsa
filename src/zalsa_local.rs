@@ -558,7 +558,8 @@ pub(crate) struct QueryRevisions {
     /// Bit 0: cycle heads are verified final. Bit 1: a layer swap made this
     /// memo out of date regardless of its inputs. Bit 2: its accumulator input
     /// summary changed since restoration. Bit 3: its historical contributions
-    /// no longer match. Sharing one byte preserves
+    /// no longer match. Bit 4: it has contributors or a snapshot, or had (see
+    /// `has_accumulator_state`). Sharing one byte preserves
     /// the compact layout of every memo's revisions.
     pub(super) flags: crate::sync::atomic::AtomicU8,
 }
@@ -568,14 +569,72 @@ impl QueryRevisions {
     /// or changing its return value. Such a change invalidates both ingredient
     /// reuse and reuse of this memo's original encoded bytes.
     #[cfg(feature = "accumulator")]
+    #[inline]
     pub(crate) fn update_accumulated_inputs(
         &self,
         zalsa: &Zalsa,
         key: DatabaseKeyIndex,
         inputs: crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
+        // Only a memo with contributors or a snapshot has a say in them: for the rest this is a load of the flags.
         #[cfg(feature = "persistence")]
-        let inputs = if self.contribution_snapshot().is_some() {
+        let inputs = if self.has_accumulator_state() {
+            self.inputs_with_accumulator_state(inputs)
+        } else {
+            inputs
+        };
+        #[cfg(feature = "persistence")]
+        if self.accumulated_inputs.load() != inputs {
+            self.accumulator_summary_now_differs(zalsa, key);
+        }
+        #[cfg(not(feature = "persistence"))]
+        let _ = (zalsa, key);
+        self.accumulated_inputs.store(inputs);
+    }
+
+    /// Say that what the memo's inputs accumulate is not what it was, to what asks.
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    #[cold]
+    #[inline(never)]
+    fn accumulator_summary_now_differs(&self, zalsa: &Zalsa, key: DatabaseKeyIndex) {
+        self.flags.fetch_or(4, Ordering::Release);
+        zalsa
+            .lookup_ingredient(key.ingredient_index())
+            .as_function()
+            .expect("accumulator summaries belong to function memos")
+            .accumulator_summary_changed();
+    }
+
+    /// Whether the memo has contributors or a snapshot, or did when the flag was last set: it is not false when it has either, and
+    /// a memo that has neither is verified as upstream verifies it.
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    #[inline]
+    pub(crate) fn has_accumulator_state(&self) -> bool {
+        self.flags.load(Ordering::Relaxed) & 16 != 0
+    }
+
+    /// Say whether the memo has contributors or a snapshot: after either is set.
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    fn note_accumulator_state(&mut self) {
+        let has = self.extra().is_some_and(|extra| {
+            extra.contributors.is_some() || extra.contribution_snapshot.is_some()
+        });
+        if has {
+            self.flags.fetch_or(16, Ordering::Release);
+        } else {
+            self.flags.fetch_and(!16, Ordering::Release);
+        }
+    }
+
+    /// What the memo's contributors and snapshot make of what its inputs accumulate.
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    #[cold]
+    #[inline(never)]
+    fn inputs_with_accumulator_state(
+        &self,
+        inputs: crate::accumulator::accumulated_map::InputAccumulatedValues,
+    ) -> crate::accumulator::accumulated_map::InputAccumulatedValues {
+        if self.contribution_snapshot().is_some() {
             crate::accumulator::accumulated_map::InputAccumulatedValues::Any
         } else {
             self.contributors().map_or(inputs, |edges| {
@@ -585,19 +644,7 @@ impl QueryRevisions {
                     crate::accumulator::accumulated_map::InputAccumulatedValues::Any
                 }
             })
-        };
-        #[cfg(feature = "persistence")]
-        if self.accumulated_inputs.load() != inputs {
-            self.flags.fetch_or(4, Ordering::Release);
-            zalsa
-                .lookup_ingredient(key.ingredient_index())
-                .as_function()
-                .expect("accumulator summaries belong to function memos")
-                .accumulator_summary_changed();
         }
-        #[cfg(not(feature = "persistence"))]
-        let _ = (zalsa, key);
-        self.accumulated_inputs.store(inputs);
     }
 
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
@@ -616,6 +663,7 @@ impl QueryRevisions {
         if contributors.is_some() || self.extra().is_some() {
             self.origin_and_extra.get_or_insert_extra().contributors = contributors;
         }
+        self.note_accumulator_state();
     }
 
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
@@ -650,6 +698,7 @@ impl QueryRevisions {
                 .get_or_insert_extra()
                 .contribution_snapshot = snapshot;
         }
+        self.note_accumulator_state();
     }
 
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
@@ -2817,6 +2866,17 @@ pub(crate) mod persistence {
                 .0
                 .as_ref()
                 .is_some_and(|extra| extra.contribution_snapshot.is_some());
+            // See `QueryRevisions::has_accumulator_state`.
+            #[cfg(feature = "accumulator")]
+            let accumulator_state_flag = if revisions.extra.0.as_ref().is_some_and(|extra| {
+                extra.contributors.is_some() || extra.contribution_snapshot.is_some()
+            }) {
+                16
+            } else {
+                0
+            };
+            #[cfg(not(feature = "accumulator"))]
+            let accumulator_state_flag = 0;
             Ok(QueryRevisions {
                 changed_at: revisions.changed_at,
                 durability: revisions.durability,
@@ -2830,9 +2890,10 @@ pub(crate) mod persistence {
                         crate::accumulator::accumulated_map::InputAccumulatedValues::Empty
                     },
                 ),
-                flags: crate::sync::atomic::AtomicU8::new(u8::from(
-                    revisions.verified_final.load(Ordering::Relaxed),
-                )),
+                flags: crate::sync::atomic::AtomicU8::new(
+                    u8::from(revisions.verified_final.load(Ordering::Relaxed))
+                        | accumulator_state_flag,
+                ),
             })
         }
     }

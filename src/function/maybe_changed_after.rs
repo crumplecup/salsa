@@ -520,10 +520,11 @@ impl MemoHeader {
         }
 
         #[cfg(all(feature = "persistence", feature = "accumulator"))]
-        if self
-            .revisions
-            .contribution_snapshot()
-            .is_some_and(|snapshot| !snapshot.matches(db))
+        if self.revisions.has_accumulator_state()
+            && self
+                .revisions
+                .contribution_snapshot()
+                .is_some_and(|snapshot| !snapshot.matches(db))
         {
             self.revisions
                 .invalidate_contribution_snapshot(zalsa, database_key_index);
