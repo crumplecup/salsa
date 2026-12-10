@@ -2415,6 +2415,10 @@ mod persistence {
             let mut count = 0_usize;
             let mut accumulator_payload_replays = 0u64;
             let mut accumulator_graph_replays = 0u64;
+            // How much of what was restored is used before it is saved again: (restored and held, decoded, verified or run in
+            // this revision, made since). What a memo costs to restore is paid for all of them, and what it saves for these.
+            let counting_use = crate::tracing::diag_enabled!(INFO, target: "salsa::restored_use");
+            let mut used = [0u64; 4];
             // The memos as they are saved, and what each is called by the memos that read it: in the order they
             // are saved (see below), and in the plan, to find the runs of them that are a chunk of it.
             let mut items: Vec<(String, &Memo<C>, bool)> = Vec::new();
@@ -2429,6 +2433,16 @@ mod persistence {
                     continue;
                 };
                 count += 1;
+                if counting_use {
+                    if memo.is_from_state() {
+                        used[0] += 1;
+                        used[1] += u64::from(memo.holds_decoded());
+                        used[2] +=
+                            u64::from(memo.header.verified_at.load() == zalsa.current_revision());
+                    } else {
+                        used[3] += 1;
+                    }
+                }
                 // A memo as the state held it keeps its bytes whatever else changed: not flattened.
                 let replay = memo.accumulator_replay_for_save(&reader, &mut flattener);
                 if let Some(reason) = replay {
@@ -2544,6 +2558,17 @@ mod persistence {
                     .collect::<Vec<_>>()
             };
             let after_memos = started.elapsed();
+            if counting_use {
+                crate::tracing::diag!(INFO, target: "salsa::restored_use",
+                    ingredient = C::DEBUG_NAME,
+                    saved = count as u64,
+                    restored = used[0],
+                    decoded = used[1],
+                    verified = used[2],
+                    made = used[3],
+                    "what of the memos a state restored this run used"
+                );
+            }
             // The table of sets is the last state's when no set is new: the sets it had, in the order it had them, are what its universe was made from. It is taken
             // with the chunk it is in, and not made and written again, when that chunk is the plan's first and the memos that share it hold.
             let table_taken: Option<(usize, usize)> = plan

@@ -722,7 +722,7 @@ impl<C: Configuration> Memo<C> {
 
     /// Whether the value is decoded from its bytes and held in memory.
     #[cfg(feature = "persistence")]
-    fn holds_decoded(&self) -> bool {
+    pub(super) fn holds_decoded(&self) -> bool {
         self.spilled
             .as_ref()
             .is_some_and(|spilled| spilled.restored.get().is_some())
