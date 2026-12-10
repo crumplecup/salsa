@@ -2284,7 +2284,7 @@ where
 mod persistence {
     use super::{Configuration, IngredientImpl, Memo};
     use crate::flatten::{EdgeFlattener, LeafSet, Runs};
-    use crate::hash::{FxHashMap, FxIndexSet};
+    use crate::hash::FxHashMap;
     use crate::plumbing::{MemoIngredientMap, SalsaStructInDb};
     use crate::sync::Arc;
     use crate::zalsa::Zalsa;
@@ -2907,7 +2907,8 @@ mod persistence {
     ) -> (Vec<LeafSet>, Box<[QueryEdge]>, crate::flatten::Closure) {
         let zalsa = reader.storage();
         let mut sets: Vec<LeafSet> = Vec::new();
-        let mut own = FxIndexSet::default();
+        let mut own = std::mem::take(&mut flattener.own);
+        own.clear();
         let mut closure = crate::flatten::Closure::nothing();
         flattener.met_no_memo = false;
         flattener.carried = crate::flatten::Closure::nothing();
@@ -2975,7 +2976,9 @@ mod persistence {
         if std::mem::take(&mut flattener.met_no_memo) {
             closure.trusted = false;
         }
-        (sets, own.into_iter().collect(), closure)
+        let edges = own.drain(..).collect();
+        flattener.own = own;
+        (sets, edges, closure)
     }
 
     /// Verify the persisted memos of `ingredient` that what flattening them sees is enough to

@@ -233,6 +233,8 @@ pub struct EdgeFlattener {
     lowlink: usize,
     /// Edges a hook adds, taken to be put in a set.
     scratch: FxIndexSet<QueryEdge>,
+    /// The edges of the memo being flattened, kept from one memo to the next so that each is not grown from nothing.
+    pub(crate) own: FxIndexSet<QueryEdge>,
     /// The set of each restored set a memo refers to, made once.
     #[cfg(feature = "persistence")]
     restored: FxHashMap<u32, LeafSet>,
@@ -292,6 +294,7 @@ impl Default for EdgeFlattener {
             next: 0,
             lowlink: usize::MAX,
             scratch: FxIndexSet::default(),
+            own: FxIndexSet::default(),
             #[cfg(feature = "persistence")]
             restored: FxHashMap::default(),
             stats: FlattenStats::default(),
