@@ -22,6 +22,8 @@ use serde::ser::{self, SerializeMap};
 thread_local! {
     /// The bytes of the entry being saved.
     static ENTRY: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
+    /// The bytes of a value being saved within an entry.
+    static VALUE: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
     static WRITING: Cell<Option<bool>> = const { Cell::new(None) };
     static READING: Cell<Option<bool>> = const { Cell::new(None) };
 }
@@ -100,6 +102,39 @@ where
         .and_then(|()| map.serialize_entry(key, &Bytes(&bytes)));
     ENTRY.set(bytes);
     written
+}
+
+/// A buffer for the bytes of a value saved within an entry, which is the one the last such value was written into:
+/// it is not grown from nothing for each. It is taken while it is held, so a value saved within another has one of its own.
+pub(crate) struct ValueBytes(Vec<u8>);
+
+impl ValueBytes {
+    pub(crate) fn take() -> Self {
+        let mut bytes = VALUE.take();
+        bytes.clear();
+        Self(bytes)
+    }
+}
+
+impl std::ops::Deref for ValueBytes {
+    type Target = Vec<u8>;
+
+    fn deref(&self) -> &Vec<u8> {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ValueBytes {
+    fn deref_mut(&mut self) -> &mut Vec<u8> {
+        &mut self.0
+    }
+}
+
+impl Drop for ValueBytes {
+    fn drop(&mut self) {
+        // The thread may be ending: then there is nothing to keep it for.
+        let _ = VALUE.try_with(|cell| cell.set(std::mem::take(&mut self.0)));
+    }
 }
 
 /// Reads the value of an entry of `map`: from the bytes it was saved as when `blobs`, or else as it is.

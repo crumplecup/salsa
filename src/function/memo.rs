@@ -1207,14 +1207,13 @@ pub(crate) mod persistence {
                 .map_err(|source| crate::save::spill_error(*errors, source))?;
             // The value is saved as bytes of its own, so that a restore can keep them until a query
             // asks for the value.
-            let owned;
+            let mut owned = crate::blob::ValueBytes::take();
             let bytes: &[u8] = match (encoded.as_deref(), memo.value.as_ref()) {
                 _ if !C::PERSIST => &[],
                 (Some(encoded), _) => encoded,
                 (None, Some(value)) => {
-                    let mut buffer = Vec::new();
                     SerializeValue::<C>(value)
-                        .serialize(&mut rmp_serde::Serializer::new(&mut buffer))
+                        .serialize(&mut rmp_serde::Serializer::new(&mut *owned))
                         .map_err(|source| {
                             crate::save::encode_error(
                                 *errors,
@@ -1224,7 +1223,6 @@ pub(crate) mod persistence {
                                 source,
                             )
                         })?;
-                    owned = buffer;
                     &owned
                 }
                 (None, None) => panic!(
