@@ -2608,11 +2608,9 @@ pub(crate) mod persistence {
                         return Err(E::invalid_length(bytes.len(), &"a whole number of edges"));
                     }
                     let mut edges = Vec::with_capacity(bytes.len() / EDGE);
-                    for edge in bytes.chunks_exact(EDGE) {
-                        let (id, ingredient) = edge.split_at(8);
-                        let id = u64::from_le_bytes(id.try_into().expect("8 bytes"));
-                        let ingredient =
-                            u32::from_le_bytes(ingredient.try_into().expect("4 bytes"));
+                    for edge in bytes.as_chunks::<EDGE>().0 {
+                        let id = u64::from_le_bytes(edge[..8].try_into().expect("8 bytes"));
+                        let ingredient = u32::from_le_bytes(edge[8..].try_into().expect("4 bytes"));
                         let id = crate::Id::try_from_bits(id)
                             .ok_or_else(|| E::custom("an edge has an id with no index"))?;
                         let ingredient = crate::IngredientIndex::new(
