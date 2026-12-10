@@ -53,6 +53,15 @@ pub(crate) struct CapturedContributors {
     pub(crate) bypassed_keys: FxHashSet<DatabaseKeyIndex>,
 }
 
+/// Whether a query the memo with this origin reads is one that is not saved, which is a query
+/// [`AccumulatorGraph::snapshot_inputs`] reads through: what it makes of any other input is the input itself.
+pub(crate) fn reads_unsaved_query(zalsa: &Zalsa, origin: QueryOriginRef<'_>) -> bool {
+    origin.inputs().any(|key| {
+        let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+        ingredient.as_function().is_some() && !ingredient.is_persistable()
+    })
+}
+
 impl AccumulatorGraph {
     /// A native producer's identity must survive independently of its return
     /// value. Its side outputs can then be saved in the original memo slot.

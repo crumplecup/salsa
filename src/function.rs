@@ -2672,17 +2672,27 @@ mod persistence {
                     memo.with_origin(origin, zalsa.current_revision(), replay.is_some(), *errors);
                 #[cfg(feature = "accumulator")]
                 let mapped = {
-                    let contributors = flattener
-                        .accumulator_graph
-                        .snapshot_inputs(&reader, &memo.header)
-                        .filter(|edges| {
-                            !C::PERSIST
-                                || edges.iter().any(|edge| {
-                                    !zalsa
-                                        .lookup_ingredient(edge.key().ingredient_index())
-                                        .is_persistable()
-                                })
-                        });
+                    // A saved query keeps its ordered contributors only for what it reads through queries that are
+                    // not saved: without one the snapshot would be made and dropped.
+                    let contributors = (!C::PERSIST
+                        || crate::function::accumulator_graph::reads_unsaved_query(
+                            zalsa,
+                            memo.header.revisions.accumulator_origin(),
+                        ))
+                    .then(|| {
+                        flattener
+                            .accumulator_graph
+                            .snapshot_inputs(&reader, &memo.header)
+                    })
+                    .flatten()
+                    .filter(|edges| {
+                        !C::PERSIST
+                            || edges.iter().any(|edge| {
+                                !zalsa
+                                    .lookup_ingredient(edge.key().ingredient_index())
+                                    .is_persistable()
+                            })
+                    });
                     mapped.with_contributors(contributors)
                 };
                 crate::blob::serialize_entry(map, blobs, key, &mapped, |source| {
