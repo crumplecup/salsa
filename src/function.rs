@@ -3193,11 +3193,48 @@ mod persistence {
         output_fingerprints: Option<Box<[u64]>>,
     }
 
-    // Slice deserializers can lend a key; reader deserializers reuse their input buffers.
-    // The borrowing annotation makes Serde keep the former borrowed and own only the latter.
-    #[derive(serde::Deserialize)]
-    #[serde(transparent)]
-    struct IngredientKey<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
+    // Slice deserializers can lend a key; reader deserializers reuse their input buffers. The key is
+    // kept borrowed when it can be and owned only when it cannot.
+    //
+    // It is put in the place the seed is given and not returned: a seed that returns nothing is not
+    // allocated for by the type erasure the ingredients are restored through, once for each entry.
+    struct IngredientKey<'a, 'de>(&'a mut std::borrow::Cow<'de, str>);
+
+    impl<'de> de::DeserializeSeed<'de> for IngredientKey<'_, 'de> {
+        type Value = ();
+
+        fn deserialize<D>(self, deserializer: D) -> Result<(), D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            struct Key<'a, 'de>(&'a mut std::borrow::Cow<'de, str>);
+
+            impl<'de> de::Visitor<'de> for Key<'_, 'de> {
+                type Value = ();
+
+                fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    formatter.write_str("the key of an entry")
+                }
+
+                fn visit_borrowed_str<E: de::Error>(self, key: &'de str) -> Result<(), E> {
+                    *self.0 = std::borrow::Cow::Borrowed(key);
+                    Ok(())
+                }
+
+                fn visit_str<E: de::Error>(self, key: &str) -> Result<(), E> {
+                    *self.0 = std::borrow::Cow::Owned(key.to_owned());
+                    Ok(())
+                }
+
+                fn visit_string<E: de::Error>(self, key: String) -> Result<(), E> {
+                    *self.0 = std::borrow::Cow::Owned(key);
+                    Ok(())
+                }
+            }
+
+            deserializer.deserialize_str(Key(self.0))
+        }
+    }
 
     pub struct DeserializeIngredient<'db, C>
     where
@@ -3250,7 +3287,8 @@ mod persistence {
             let mut universe: Option<Vec<QueryEdge>> = None;
             let mut saw_memo = false;
 
-            while let Some(IngredientKey(key)) = access.next_key()? {
+            let mut key = std::borrow::Cow::Borrowed("");
+            while access.next_key_seed(IngredientKey(&mut key))?.is_some() {
                 if key == "universe" {
                     if universe.is_some() || restored_sets.is_some() || saw_memo {
                         return Err(crate::restore::dependency_error(

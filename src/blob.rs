@@ -102,7 +102,8 @@ where
     if !blobs {
         return access.next_value();
     }
-    let Blob(bytes) = access.next_value()?;
+    let mut bytes = Cow::Borrowed(&[][..]);
+    access.next_value_seed(Blob(&mut bytes))?;
     decode(&bytes)
 }
 
@@ -123,34 +124,43 @@ impl serde::Serialize for Bytes<'_> {
     }
 }
 
-/// The bytes of an entry, borrowed from what is restored when the format lets them be.
-struct Blob<'de>(Cow<'de, [u8]>);
+/// Reads the bytes of an entry into the place it is given: borrowed from what is restored when the format lets them
+/// be.
+///
+/// They are put there and not returned, as a seed that returns nothing is not allocated for by the type erasure that
+/// the ingredients are restored through, which would be once for each entry.
+struct Blob<'a, 'de>(&'a mut Cow<'de, [u8]>);
 
-impl<'de> de::Deserialize<'de> for Blob<'de> {
-    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
+impl<'de> de::DeserializeSeed<'de> for Blob<'_, 'de> {
+    type Value = ();
 
-        impl<'de> de::Visitor<'de> for Visitor {
-            type Value = Blob<'de>;
+    fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        struct Visitor<'a, 'de>(&'a mut Cow<'de, [u8]>);
+
+        impl<'de> de::Visitor<'de> for Visitor<'_, 'de> {
+            type Value = ();
 
             fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
                 formatter.write_str("the bytes of an entry")
             }
 
-            fn visit_borrowed_bytes<E: de::Error>(self, bytes: &'de [u8]) -> Result<Blob<'de>, E> {
-                Ok(Blob(Cow::Borrowed(bytes)))
+            fn visit_borrowed_bytes<E: de::Error>(self, bytes: &'de [u8]) -> Result<(), E> {
+                *self.0 = Cow::Borrowed(bytes);
+                Ok(())
             }
 
-            fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<Blob<'de>, E> {
-                Ok(Blob(Cow::Owned(bytes.to_vec())))
+            fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<(), E> {
+                *self.0 = Cow::Owned(bytes.to_vec());
+                Ok(())
             }
 
-            fn visit_byte_buf<E: de::Error>(self, bytes: Vec<u8>) -> Result<Blob<'de>, E> {
-                Ok(Blob(Cow::Owned(bytes)))
+            fn visit_byte_buf<E: de::Error>(self, bytes: Vec<u8>) -> Result<(), E> {
+                *self.0 = Cow::Owned(bytes);
+                Ok(())
             }
         }
 
-        deserializer.deserialize_bytes(Visitor)
+        deserializer.deserialize_bytes(Visitor(self.0))
     }
 }
 
