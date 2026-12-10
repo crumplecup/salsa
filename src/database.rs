@@ -747,8 +747,7 @@ mod persistence {
 
         /// Say how the state this database was restored from cut each ingredient into chunks (by
         /// ingredient index), so that a save can leave to it the entries nothing has changed (see
-        /// [`PlannedChunk`](crate::PlannedChunk)). It is used by the next [`Self::save_segments`](crate::Database#method.save_segments) that writes
-        /// canonical stamps, as the state it describes was.
+        /// [`PlannedChunk`](crate::PlannedChunk)). It is used by the next [`Self::save_segments`](crate::Database#method.save_segments).
         pub fn set_chunk_plan(&mut self, plan: Vec<(u32, Vec<crate::chunks::PlannedChunk>)>) {
             self.zalsa_mut().set_chunk_plan(plan);
         }
@@ -803,13 +802,11 @@ mod persistence {
                 .filter(|ingredient| !ingredient.as_persist().all_verified_now(zalsa))
                 .map(|ingredient| ingredient.debug_name())
                 .collect();
-            let canonical = true;
             crate::tracing::diag!(INFO, target: "salsa::persistence",
                 ingredients_with_memos_not_verified = not_verified.len() as u64,
                 first_of_them = ?not_verified.iter().take(8).collect::<Vec<_>>(),
                 "persisted memos not verified now are written with the revision they were"
             );
-            let _canonical = crate::stamps::Canonical::enter(canonical);
             let mut ingredients = zalsa
                 .ingredients()
                 .filter(|ingredient| ingredient.should_serialize(zalsa))
@@ -817,7 +814,7 @@ mod persistence {
             // Structs before the tracked functions whose memos refer to them.
             ingredients.sort_by_key(|ingredient| ingredient.jar_kind());
             header(&SerializeHeader {
-                format: FormatVersion::Canonical,
+                format: FormatVersion,
                 runtime: zalsa.runtime(),
                 ingredients: ingredients
                     .iter()
@@ -839,7 +836,6 @@ mod persistence {
                     unchanged: ingredient.as_persist().unchanged_since_restore()
                         && ingredient.as_persist().all_verified_now(zalsa)
                         && (durabilities_held || ingredient.as_function().is_none()),
-                    canonical,
                 };
                 segment(named, &SerializeIngredient(ingredient, &inspection, errors))?;
             }
@@ -875,10 +871,7 @@ mod persistence {
         where
             D: serde::Deserializer<'db>,
         {
-            let _restoring = crate::stamps::Restoring::enter(
-                (header.format == FormatVersion::Canonical)
-                    .then(|| header.runtime.current_revision()),
-            );
+            let _restoring = crate::stamps::Restoring::enter(header.runtime.current_revision());
             let zalsa = self.zalsa_mut();
             let index = restore_ingredient_index(zalsa, index)?;
             zalsa.invalidate_memo_layers();
@@ -1021,29 +1014,25 @@ mod persistence {
     // Ownership declarations change the memo encoding. Reject snapshots that cannot
     // distinguish absent policy from a proved shared declaration before loading memos.
     //
-    // Version 1 writes every stamp (the revision a memo was verified at, a slot interned at, an input
-    // changed at) as it is; version 2 writes them all as the first revision, which is what a state
-    // saved when every memo is verified as of the save means by them (see `stamps`).
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum FormatVersion {
-        Stamped,
-        Canonical,
-    }
+    // The one format: every stamp (the revision a memo was verified at, a slot interned at, an input
+    // changed at) is written as the first revision when it says only that the thing was current as of the
+    // save, and the state is read back so (see `stamps`). It is a number so that a state of another one is
+    // refused, and what writes one needs no other reader: a state of another build is saved again.
+    #[derive(Clone, Copy)]
+    struct FormatVersion;
+
+    const FORMAT: u32 = 2;
 
     impl serde::Serialize for FormatVersion {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            serializer.serialize_u32(match self {
-                Self::Stamped => 1,
-                Self::Canonical => 2,
-            })
+            serializer.serialize_u32(FORMAT)
         }
     }
 
     impl<'de> serde::Deserialize<'de> for FormatVersion {
         fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
             match <u32 as serde::Deserialize>::deserialize(deserializer)? {
-                1 => Ok(Self::Stamped),
-                2 => Ok(Self::Canonical),
+                FORMAT => Ok(Self),
                 _ => Err(de::Error::custom("unsupported Salsa ownership format")),
             }
         }
@@ -1061,28 +1050,20 @@ mod persistence {
         /// Whether what the ingredient would encode is what the state the database was restored from
         /// holds: nothing has changed it (and, for a tracked function, whose memos' edges are saved as
         /// sets of what they read, no write has changed the durability of an input). The encoding is
-        /// then the one that state holds, if it was written with the stamps this save writes: see [`Self::canonical`].
+        /// then the one that state holds.
         pub unchanged: bool,
-        /// Whether this save writes canonical stamps (see `stamps`).
-        pub canonical: bool,
     }
 
-    /// What a segmented state says before its ingredients: how its stamps are written and the
-    /// runtime's state. It is serialized by [`Database::save_segments`](crate::Database#method.save_segments) and read back by the
+    /// What a segmented state says before its ingredients: its format and the runtime's state. It is serialized by [`Database::save_segments`](crate::Database#method.save_segments) and read back by the
     /// restore.
     #[derive(serde::Deserialize)]
     pub struct SegmentHeader {
-        format: FormatVersion,
+        /// Read to be refused when it is not this build's.
+        #[serde(rename = "format")]
+        _format: FormatVersion,
         runtime: Runtime,
         #[serde(default)]
         ingredients: Option<Vec<u32>>,
-    }
-
-    impl SegmentHeader {
-        /// Whether the state was written with canonical stamps.
-        pub fn is_canonical(&self) -> bool {
-            self.format == FormatVersion::Canonical
-        }
     }
 
     /// An atomic, exclusively borrowed segmented restore.
@@ -1130,10 +1111,8 @@ mod persistence {
                     actual: index,
                 }));
             }
-            let _restoring = crate::stamps::Restoring::enter(
-                (self.header.format == FormatVersion::Canonical)
-                    .then(|| self.header.runtime.current_revision()),
-            );
+            let _restoring =
+                crate::stamps::Restoring::enter(self.header.runtime.current_revision());
             let index = IngredientIndex::new(index); // validated by begin_restore
             let mut ingredient = staged.take_ingredient(index);
             let result =
@@ -1203,29 +1182,22 @@ mod persistence {
             let inspection = zalsa.exclusive_memos().into_inspection();
             let zalsa = inspection.storage();
             Self {
-                format: FormatVersion::Canonical,
+                format: FormatVersion,
                 runtime: zalsa.runtime(),
-                ingredients: SerializeIngredients(inspection, true, errors),
+                ingredients: SerializeIngredients(inspection, errors),
             }
         }
     }
 
-    struct SerializeIngredients<'db>(
-        crate::zalsa::MemoInspection<'db>,
-        bool,
-        Option<&'db SaveContext>,
-    );
+    struct SerializeIngredients<'db>(crate::zalsa::MemoInspection<'db>, Option<&'db SaveContext>);
 
     impl serde::Serialize for SerializeIngredients<'_> {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
         where
             S: serde::Serializer,
         {
-            let SerializeIngredients(inspection, canonical, errors) = self;
+            let SerializeIngredients(inspection, errors) = self;
             let zalsa = inspection.storage();
-            // The runtime is written before this and keeps its revisions exact; the ingredients
-            // are written with their stamps canonical when the state is.
-            let _canonical = crate::stamps::Canonical::enter(*canonical);
 
             let mut ingredients = zalsa
                 .ingredients()
@@ -1315,15 +1287,13 @@ mod persistence {
         where
             V: SeqAccess<'de>,
         {
-            let format: FormatVersion = seq
+            let FormatVersion = seq
                 .next_element()?
                 .ok_or_else(|| de::Error::invalid_length(0, &self))?;
             let mut runtime: Runtime = seq
                 .next_element()?
                 .ok_or_else(|| de::Error::invalid_length(1, &self))?;
-            let _restoring = crate::stamps::Restoring::enter(
-                (format == FormatVersion::Canonical).then(|| runtime.current_revision()),
-            );
+            let _restoring = crate::stamps::Restoring::enter(runtime.current_revision());
             let () = seq
                 .next_element_seed(DeserializeIngredients(self.0))?
                 .ok_or_else(|| de::Error::invalid_length(2, &self))?;
@@ -1363,20 +1333,15 @@ mod persistence {
                             return Err(serde::de::Error::duplicate_field("ingredients"));
                         }
 
-                        // Canonical stamps stand for the revision the state was saved at, which is
+                        // The stamps stand for the revision the state was saved at, which is
                         // the runtime's: it has to be known before the ingredients.
-                        let current = match (format, runtime.as_ref()) {
-                            (Some(FormatVersion::Canonical), Some(runtime)) => {
-                                Some(Runtime::current_revision(runtime))
-                            }
-                            (Some(FormatVersion::Canonical), None) => {
-                                return Err(de::Error::custom(
-                                    "the runtime must come before the ingredients",
-                                ));
-                            }
-                            _ => None,
+                        let Some(runtime) = runtime.as_ref() else {
+                            return Err(de::Error::custom(
+                                "the runtime must come before the ingredients",
+                            ));
                         };
-                        let _restoring = crate::stamps::Restoring::enter(current);
+                        let _restoring =
+                            crate::stamps::Restoring::enter(Runtime::current_revision(runtime));
                         ingredients = Some(map.next_value_seed(DeserializeIngredients(self.0))?);
                     }
                 }

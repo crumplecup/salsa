@@ -2,11 +2,15 @@
 
 //! Verifying the persisted memos in parts verifies every memo, whatever the memos that exist while the parts run.
 //!
-//! A save is canonical (and so can take what is unchanged from the last state) only when every persisted memo is verified in
-//! the revision it is made. The parts of a parallel verification run queries, which make memos, so the set of memos is not the
-//! same when one part looks at it as when another does: a memo that exists for an earlier key when a later part looks shifts
-//! what that part counts, and a memo that no part took is never verified. On amenable, one memo of ten thousand of
-//! `crate_modules_in_file` kept every save from being canonical, and with it the chunk plan and all reuse.
+//! A save takes what is unchanged from the last state only when every persisted memo is verified in the revision it is
+//! made, and a memo that is not is written as out of date, so that a restore verifies it again when it is read. The parts of
+//! a parallel verification run queries, which make memos, so the set of memos is not the same when one part looks at it as
+//! when another does: a memo that exists for an earlier key when a later part looks shifts what that part counts, and a memo
+//! that no part took is never verified. On amenable, one memo of ten thousand of `crate_modules_in_file` kept every save from
+//! being reusable, and with it the chunk plan and all reuse. What is seen here is what that costs: a memo that was not verified
+//! runs again in the database that restores the save.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Setter, Storage};
 
@@ -30,13 +34,18 @@ struct Db {
 #[salsa::db]
 impl Database for Db {}
 
+/// How many times `saved_of` ran.
+static EXECUTED: AtomicUsize = AtomicUsize::new(0);
+
 #[salsa::tracked(returns(ref), persist)]
 fn saved_of<'db>(db: &'db dyn Database, key: Key<'db>) -> String {
+    EXECUTED.fetch_add(1, Ordering::SeqCst);
     format!("{}:{}", key.n(db), Source::get(db).value(db))
 }
 
-/// Whether a save of the database after the two parts of a verification is canonical.
-fn canonical_after_two_parts(second_key_has_a_memo_when_the_first_part_runs: bool) -> bool {
+/// How many times `saved_of` runs when a database restored from a save of the database after the two parts of a verification
+/// reads the three keys.
+fn executions_after_a_restore(second_key_has_a_memo_when_the_first_part_runs: bool) -> usize {
     let mut db = Db::default();
     let source = Source::new(&db, 1);
     // The first of the three keys has a memo when the first part runs, or only when the second does.
@@ -56,37 +65,62 @@ fn canonical_after_two_parts(second_key_has_a_memo_when_the_first_part_runs: boo
     for n in early {
         saved_of(&db, Key::new(&db, *n));
     }
-    // Every memo is out of date, so verifying one runs it again.
     source.set_value(&mut db).to(2);
     <dyn Database>::verify_persisted_memos_part(&db, 1, 2);
     for n in late {
         saved_of(&db, Key::new(&db, *n));
     }
     <dyn Database>::verify_persisted_memos_part(&db, 0, 2);
-    let mut canonical = false;
+
+    let mut header = String::new();
+    let mut parts = Vec::new();
     <dyn Database>::save_segments(
         &mut db,
-        |_| Ok::<(), serde_json::Error>(()),
-        |segment, _| {
-            if segment.name == "saved_of" {
-                canonical = segment.canonical;
-            }
+        |value| {
+            header = serde_json::to_string(value)?;
+            Ok::<(), serde_json::Error>(())
+        },
+        |segment, value| {
+            parts.push((segment.index, serde_json::to_string(value)?));
             Ok(())
         },
     )
     .expect("the database is saved");
-    canonical
+
+    let mut restored = Db::default();
+    let header: salsa::SegmentHeader = serde_json::from_str(&header).expect("the header restores");
+    for (index, text) in &parts {
+        <dyn Database>::restore_segment(
+            &mut restored,
+            &header,
+            *index,
+            &mut serde_json::Deserializer::from_str(text),
+        )
+        .expect("the segment restores");
+    }
+    <dyn Database>::finish_segments(&mut restored, header);
+
+    let before = EXECUTED.load(Ordering::SeqCst);
+    for n in 0..3 {
+        assert_eq!(
+            *saved_of(&restored, Key::new(&restored, n)),
+            format!("{n}:2")
+        );
+    }
+    EXECUTED.load(Ordering::SeqCst) - before
 }
 
 #[test]
 fn a_memo_that_appears_for_an_earlier_key_while_the_parts_run_is_still_verified() {
-    assert!(
-        canonical_after_two_parts(true),
-        "not vacuous: with the memos there from the start, two parts verify them all"
+    assert_eq!(
+        executions_after_a_restore(true),
+        0,
+        "not vacuous: with the memos there from the start, two parts verify them all, and none runs again"
     );
-    assert!(
-        canonical_after_two_parts(false),
+    assert_eq!(
+        executions_after_a_restore(false),
+        0,
         "the memo of the first key appeared after the second part had counted the others, and no part verified the one \
-         between: the save is not canonical"
+         between: it was saved as out of date and ran again"
     );
 }

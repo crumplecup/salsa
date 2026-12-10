@@ -59,14 +59,12 @@ struct Saved {
     header: Vec<u8>,
     /// Each ingredient: its index, name, whether it said it was unchanged, and its bytes.
     segments: Vec<(u32, &'static str, bool, Vec<u8>)>,
-    canonical: bool,
 }
 
 fn save(db: &mut Db) -> Saved {
     <dyn Database>::verify_persisted_memos(db);
     let mut header = Vec::new();
     let mut segments = Vec::new();
-    let mut canonical = false;
     <dyn Database>::save_segments::<rmp_serde::encode::Error>(
         db,
         |part| {
@@ -76,17 +74,12 @@ fn save(db: &mut Db) -> Saved {
         |segment, part| {
             let mut bytes = Vec::new();
             rmp_serde::encode::write(&mut bytes, part)?;
-            canonical = segment.canonical;
             segments.push((segment.index, segment.name, segment.unchanged, bytes));
             Ok(())
         },
     )
     .expect("a save to memory");
-    Saved {
-        header,
-        segments,
-        canonical,
-    }
+    Saved { header, segments }
 }
 
 fn restore(saved: &Saved) -> Db {
@@ -144,7 +137,6 @@ fn a_restored_database_that_changed_nothing_says_every_ingredient_is_unchanged()
     Other::new(&db, 1);
     populate(&db);
     let first = save(&mut db);
-    assert!(first.canonical);
 
     let mut restored = restore(&first);
     let second = save(&mut restored);

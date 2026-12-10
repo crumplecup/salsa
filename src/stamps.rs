@@ -11,58 +11,38 @@
 //! A stamp that only says when something was last used (when an interned value was last interned,
 //! when a tracked struct was last made) is compared with nothing: it is written as the first revision,
 //! and a restore gives it the revision it restores.
+//!
+//! Every state is written so: there is no other format to read.
 
 use std::cell::Cell;
 
 use crate::Revision;
 
 thread_local! {
-    /// Whether the ingredients being written are written with their stamps as the first revision.
-    static CANONICAL: Cell<bool> = const { Cell::new(false) };
-    /// The revision a restore gives the stamps that stand for "valid as of the save", when the state
-    /// being restored was written with them as the first revision.
+    /// The revision a restore gives the stamps that stand for "valid as of the save".
     static RESTORED: Cell<Option<usize>> = const { Cell::new(None) };
-}
-
-/// Writes ingredients with canonical stamps while it lives.
-pub(crate) struct Canonical {
-    before: bool,
-}
-
-impl Canonical {
-    pub(crate) fn enter(on: bool) -> Self {
-        Self {
-            before: CANONICAL.with(|canonical| canonical.replace(on)),
-        }
-    }
-}
-
-impl Drop for Canonical {
-    fn drop(&mut self) {
-        CANONICAL.with(|canonical| canonical.set(self.before));
-    }
 }
 
 /// The stamp a save writes for `value`, a revision as a number (0 stands for none, and the largest
 /// number for a value that never expires: both are kept).
 pub(crate) fn stamp(value: usize) -> usize {
-    if value == 0 || value == usize::MAX || !CANONICAL.with(Cell::get) {
+    if value == 0 || value == usize::MAX {
         value
     } else {
         1
     }
 }
 
-/// Restores the stamps of a state written with canonical stamps while it lives.
+/// Restores the stamps of a state while it lives.
 pub(crate) struct Restoring {
     before: Option<usize>,
 }
 
 impl Restoring {
-    /// `current` is the revision the state was saved at, or `None` for a state with its own stamps.
-    pub(crate) fn enter(current: Option<Revision>) -> Self {
+    /// `current` is the revision the state was saved at.
+    pub(crate) fn enter(current: Revision) -> Self {
         Self {
-            before: RESTORED.with(|restored| restored.replace(current.map(Revision::as_usize))),
+            before: RESTORED.with(|restored| restored.replace(Some(current.as_usize()))),
         }
     }
 }
@@ -73,8 +53,7 @@ impl Drop for Restoring {
     }
 }
 
-/// The revision a stamp that stands for "valid as of the save" is restored as, when the state being
-/// restored was written with canonical stamps.
+/// The revision a stamp that stands for "valid as of the save" is restored as, while a state is restored.
 pub(crate) fn restored_current() -> Option<Revision> {
     RESTORED.with(Cell::get).map(Revision::from)
 }

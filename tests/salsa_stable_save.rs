@@ -126,18 +126,6 @@ fn entries_of(text: &str) -> BTreeMap<String, BTreeMap<String, serde_json::Value
         .collect()
 }
 
-/// The format version: 1 keeps every stamp; 2 canonicalizes stamps that mean "current at save"
-/// while retaining dependency change stamps and the verification stamps of stale memos.
-fn format_of(text: &str) -> u64 {
-    let state: serde_json::Value = serde_json::from_str(text).expect("a state is json");
-    match &state {
-        serde_json::Value::Object(object) => object["format"].as_u64(),
-        serde_json::Value::Array(array) => array[0].as_u64(),
-        other => panic!("a state is an object or an array: {other}"),
-    }
-    .expect("a version")
-}
-
 fn restore_text(text: &str) -> Db {
     let mut restored = Db::default();
     <dyn Database>::deserialize(&mut restored, &mut serde_json::Deserializer::from_str(text))
@@ -179,17 +167,11 @@ fn a_save_after_an_unrelated_write_differs_only_where_something_changed() {
     Right::new(&db, 1);
     populate(&db);
     let (first_text, first) = saved(&mut db);
-    assert_eq!(
-        format_of(&first_text),
-        2,
-        "every memo was verified: canonical stamps"
-    );
 
     let mut restored = restore_text(&first_text);
     Right::get(&restored).set_value(&mut restored).to(2);
     populate(&restored);
-    let (second_text, second) = saved(&mut restored);
-    assert_eq!(format_of(&second_text), 2);
+    let (_, second) = saved(&mut restored);
 
     // The right input's slot, and the memo of each `from_right`: nothing else.
     let changed = differing(&first, &second);
@@ -216,11 +198,6 @@ fn a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it() {
     let stale_text =
         serde_json::to_string(&<dyn Database>::as_serialize(&mut restored)).expect("serializing");
 
-    assert_eq!(
-        format_of(&stale_text),
-        2,
-        "canonical format preserves the verification stamps of stale memos"
-    );
     let again = restore_text(&stale_text);
     let executed = EXECUTED.load(Ordering::SeqCst);
     let value = from_left(&again, keys(&again)[3]).clone();
@@ -231,22 +208,17 @@ fn a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it() {
     );
 }
 
-/// A state saved with canonical stamps is as sensitive to a change as one saved with its stamps:
+/// A restored state is as sensitive to a change as the database it was saved from:
 /// what read the input directly, through an interned key and through a tracked struct's field is
 /// found out of date by the run that restored it, and runs again.
 #[test]
-fn a_change_after_a_canonical_restore_finds_what_depends_on_it_out_of_date() {
+fn a_change_after_a_restore_finds_what_depends_on_it_out_of_date() {
     let mut db = Db::default();
     Left::new(&db, 1);
     Right::new(&db, 1);
     populate(&db);
     let expected_before = sized(&db);
     let (text, _) = saved(&mut db);
-    assert_eq!(
-        format_of(&text),
-        2,
-        "the state is saved with canonical stamps"
-    );
 
     let mut restored = restore_text(&text);
     Left::get(&restored).set_value(&mut restored).to(2);

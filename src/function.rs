@@ -2122,7 +2122,7 @@ where
                 && memo.should_serialize()
                 && !memo.header.is_verified_at(current)
             {
-                // Said for the first, so that a save that is not canonical says which memo kept it from being, and how it stands.
+                // Said for the first, so that a save that cannot reuse the last state's encoding says which memo kept it from doing so, and how it stands.
                 crate::tracing::diag!(DEBUG, target: "salsa::persistence",
                     ingredient = C::DEBUG_NAME,
                     key = entry.key_index().as_bits(),
@@ -2130,7 +2130,7 @@ where
                     current = ?current,
                     requires_reexecution = memo.header.revisions.out_of_date(std::sync::atomic::Ordering::Acquire),
                     from_state = memo.is_from_state(),
-                    "a persisted memo is not verified as of this revision, so the save is not canonical"
+                    "a persisted memo is not verified as of this revision, so the ingredient is encoded again"
                 );
                 return false;
             }
