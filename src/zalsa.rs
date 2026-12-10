@@ -492,6 +492,16 @@ impl Zalsa {
         self.ingredients_vec[index.as_u32() as usize].as_ref()
     }
 
+    /// The ingredient with this index, or `None` when this storage has no such one: of an index that
+    /// came from a saved state, which is only as good as the state.
+    #[cfg(feature = "persistence")]
+    #[inline]
+    pub(crate) fn try_lookup_ingredient(&self, index: IngredientIndex) -> Option<&dyn Ingredient> {
+        self.ingredients_vec
+            .get(index.as_u32() as usize)
+            .map(AsRef::as_ref)
+    }
+
     /// Panic unless `ingredient` is one of this storage's own.
     #[inline]
     pub(crate) fn assert_ingredient<I: Ingredient + ?Sized>(&self, ingredient: &I) {

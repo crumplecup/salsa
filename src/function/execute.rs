@@ -165,6 +165,24 @@ where
         };
         let found = kept.entries.iter().position(|result| {
             result.held.as_ref().is_some_and(|(read, memo)| {
+                // What it read is keyed by ingredient indices, which a state written by another run or build can
+                // have wrong. Looking one up that this database does not have would panic: the result is not used.
+                if let Some(key) = read
+                    .iter()
+                    .map(|(key, _)| key)
+                    .chain(read.native_keys.iter())
+                    .find(|key| zalsa.try_lookup_ingredient(key.ingredient_index()).is_none())
+                {
+                    crate::tracing::diag!(WARN, target: "salsa::variants",
+                        query = C::DEBUG_NAME,
+                        key = id.as_bits(),
+                        ingredient = key.ingredient_index().as_u32(),
+                        dependency = key.key_index().as_bits(),
+                        saved = result.saved.is_some(),
+                        "a kept result reads an ingredient this database does not have: it is not used"
+                    );
+                    return false;
+                }
                 // A displaced memo can still have readers in this revision.
                 // Do not move its payload or header until those borrows expire.
                 if !memo.can_reclaim(zalsa) {
