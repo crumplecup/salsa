@@ -177,19 +177,22 @@ pub(super) struct WriteSlotData<'guard, 'db, C: Configuration> {
 }
 
 impl<'db, C: Configuration> WriteSlot<'db, C> {
-    /// The caller must have checked that `ingredient` belongs to `zalsa`
-    /// ([`Zalsa::assert_ingredient`]), as `new_struct` and `delete_entity` do: the guard's
-    /// memo clearing and retirement rely on it.
+    /// The slot must be one that `ingredient` made: it is looked up by the ingredient's index and
+    /// its list of memo types, which is what the guard's memo clearing uses, so an ingredient of
+    /// another storage gets [`WriteSlotError::Missing`]. Retirement also relies on `ingredient`
+    /// being `zalsa`'s own ([`Zalsa::assert_ingredient`]), which `new_struct` and `delete_entity`
+    /// check.
     #[inline]
     pub fn new(
         ingredient: &'db IngredientImpl<C>,
         zalsa: &'db Zalsa,
         id: Id,
     ) -> Result<Self, WriteSlotError> {
-        let Some(data) = zalsa
-            .table()
-            .get_raw_of::<Value<C>>(id, ingredient.ingredient_index)
-        else {
+        let Some(data) = zalsa.table().get_raw_of::<Value<C>>(
+            id,
+            ingredient.ingredient_index,
+            &ingredient.memo_table_types,
+        ) else {
             return Err(WriteSlotError::Missing);
         };
         let metadata = SlotMetadata::<C>::of(data);
@@ -389,10 +392,11 @@ impl<C: Configuration> FreeSlot<C> {
         });
         // One checked lookup: the slot is initialized and belongs to this ingredient, so it
         // holds a `Value<C>`.
-        let Some(data) = zalsa
-            .table()
-            .get_raw_of::<Value<C>>(self.id, ingredient.ingredient_index)
-        else {
+        let Some(data) = zalsa.table().get_raw_of::<Value<C>>(
+            self.id,
+            ingredient.ingredient_index,
+            &ingredient.memo_table_types,
+        ) else {
             return Err(ReuseSlotError::InvalidSlot);
         };
         let metadata = SlotMetadata::<C>::of(data);

@@ -202,17 +202,23 @@ impl Table {
     /// A pointer to the slot `id` if it is an initialized slot of `ingredient`, without trusting a
     /// serialized ID: one lookup for what [`Self::initialized_ingredient_index`] and
     /// [`Self::get_raw`] check together. Generation validation remains the ingredient's responsibility.
+    ///
+    /// `memo_types` is the ingredient's list of memo types, and the page must hold that same list: it
+    /// is what the page's memos were made with, so an ingredient of another storage that has this
+    /// ingredient's index cannot be taken for the owner of the slot, and what is done to the slot's
+    /// memos through the ingredient's list is done with the types they have.
     pub(crate) fn get_raw_of<T: Slot>(
         &self,
         id: Id,
         ingredient: IngredientIndex,
+        memo_types: &Arc<MemoTableTypes>,
     ) -> Option<*mut T> {
         if id.index() as usize / PAGE_LEN >= MAX_PAGES {
             return None;
         }
         let (page, slot) = split_id(id);
         let page = self.pages.get(page.0)?;
-        if page.ingredient != ingredient {
+        if page.ingredient != ingredient || !Arc::ptr_eq(&page.memo_types, memo_types) {
             return None;
         }
         let page = page.assert_type::<T>();

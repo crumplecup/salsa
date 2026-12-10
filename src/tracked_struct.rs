@@ -1819,6 +1819,32 @@ mod slot_lifecycle_tests {
         );
     }
 
+    /// Two databases of one type give their ingredient the same index, so the index alone does not say
+    /// whose slot it is. A guard is refused to an ingredient that did not make the slot, and nothing is locked.
+    #[test]
+    fn a_write_guard_is_refused_to_an_ingredient_that_did_not_make_the_slot() {
+        let owner = crate::DatabaseImpl::default();
+        let source = Source::new(&owner, true);
+        let id = original(&owner, source).unwrap().as_id();
+        let other = crate::DatabaseImpl::default();
+        let input = Source::new(&other, true);
+        let _ = original(&other, input).unwrap();
+        let foreign = Output::ingredient(&other);
+        assert_eq!(
+            foreign.ingredient_index,
+            Output::ingredient(&owner).ingredient_index
+        );
+        assert_eq!(
+            WriteSlot::new(foreign, owner.zalsa(), id).err(),
+            Some(WriteSlotError::Missing)
+        );
+        // The refusal did not lock the slot: it is still only read-locked by this revision.
+        assert_eq!(
+            WriteSlot::new(Output::ingredient(&owner), owner.zalsa(), id).err(),
+            Some(WriteSlotError::ReadLocked)
+        );
+    }
+
     #[test]
     fn free_slot_rejects_a_replacement_with_the_wrong_generation() {
         let mut db = crate::DatabaseImpl::default();
