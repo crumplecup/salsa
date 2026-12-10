@@ -53,6 +53,8 @@ rmp-serde = { version = "1", optional = true }
 serde = { version = "1.0.219", features = ["derive", "rc"], optional = true }
 
 ordermap = { version = "1", optional = true }
+# The time a thread has run, for what a query costs (`salsa::execution`)
+libc = { version = "0.2", optional = true }
 
 [features]
 default = ["salsa_unstable", "rayon", "macros", "inventory", "accumulator"]
@@ -64,6 +66,7 @@ persistence = [
     "dep:serde",
     "dep:erased-serde",
     "dep:rmp-serde",
+    "dep:libc",
     "salsa-macros/persistence",
     "thin-vec/serde",
 ]

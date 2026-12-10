@@ -972,25 +972,25 @@ crate::sync::thread_local! {
     static CHILDREN_RUN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// The time this thread has been running, in nanoseconds, as the scheduler counts it: 0 where it cannot be read.
-#[cfg(target_os = "linux")]
+/// The time this thread has been running, in nanoseconds: 0 where it cannot be read.
+#[cfg(all(unix, feature = "persistence"))]
 fn thread_cpu_nanos() -> u64 {
-    use std::os::unix::fs::FileExt as _;
-    thread_local! {
-        static STAT: Option<std::fs::File> = std::fs::File::open("/proc/thread-self/schedstat").ok();
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `time` is a `timespec` that `clock_gettime` writes.
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    if read != 0 {
+        return 0;
     }
-    STAT.with(|file| {
-        let mut buffer = [0_u8; 64];
-        let read = file
-            .as_ref()
-            .and_then(|file| file.read_at(&mut buffer, 0).ok())?;
-        let text = std::str::from_utf8(&buffer[..read]).ok()?;
-        text.split_ascii_whitespace().next()?.parse().ok()
-    })
-    .unwrap_or(0)
+    u64::try_from(time.tv_sec)
+        .unwrap_or(0)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(u64::try_from(time.tv_nsec).unwrap_or(0))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(unix, feature = "persistence")))]
 fn thread_cpu_nanos() -> u64 {
     0
 }
