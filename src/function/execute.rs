@@ -238,11 +238,32 @@ where
                 }
                 // Reject changed external inputs before refreshing creators or
                 // letting a query fingerprint lock any of their old fields.
+                // A key that is not a slot of any struct has no struct to be of: the result is not used.
+                let mut not_a_slot = None;
                 if !read.iter().filter(|(key, _)| {
                     let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-                    ingredient.as_function().is_none()
-                        && !zalsa.lookup_ingredient(zalsa.ingredient_index(key.key_index())).is_tracked_struct()
+                    if ingredient.as_function().is_some() {
+                        return false;
+                    }
+                    match zalsa.table().initialized_ingredient_index(key.key_index()) {
+                        Some(of_struct) => !zalsa.lookup_ingredient(of_struct).is_tracked_struct(),
+                        None => {
+                            not_a_slot.get_or_insert(*key);
+                            false
+                        }
+                    }
                 }).all(&value_matches) {
+                    return false;
+                }
+                if let Some(key) = not_a_slot {
+                    crate::tracing::diag!(WARN, target: "salsa::variants",
+                        query = C::DEBUG_NAME,
+                        key = id.as_bits(),
+                        ingredient = zalsa.lookup_ingredient(key.ingredient_index()).debug_name(),
+                        dependency = key.key_index().as_bits(),
+                        saved = result.saved.is_some(),
+                        "a kept result reads a key that is not a slot of any struct: it is not used"
+                    );
                     return false;
                 }
                 #[cfg(feature = "accumulator")]
