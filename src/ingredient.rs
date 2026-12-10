@@ -111,6 +111,14 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     }
 
     #[cfg(feature = "persistence")]
+    /// Whether the ids this ingredient is read by are slots of the table, as the ids of the fields of a struct are:
+    /// not for a keyed dependency, whose keys stand for something outside the database.
+    #[doc(hidden)]
+    fn keys_are_slots(&self) -> bool {
+        true
+    }
+
+    #[cfg(feature = "persistence")]
     /// Mark the struct of `id` as not made by the current run of its maker (see the tracked struct's `dormant`).
     #[doc(hidden)]
     fn set_dormant(&self, _zalsa: &Zalsa, _id: Id) {}

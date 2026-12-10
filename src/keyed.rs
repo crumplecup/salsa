@@ -478,6 +478,11 @@ impl Ingredient for KeyedIngredient {
         JarKind::Struct
     }
 
+    #[cfg(feature = "persistence")]
+    fn keys_are_slots(&self) -> bool {
+        false
+    }
+
     fn memo_table_types(&self) -> &Arc<MemoTableTypes> {
         unreachable!("the keyed ingredient does not allocate pages")
     }

@@ -384,6 +384,81 @@ fn a_result_that_read_a_key_nothing_held_is_computed_once_something_does() {
     );
 }
 
+/// The kind the numbered keys are read as.
+const NUMBERS: u32 = 2;
+
+/// The key of a number: not a slot of anything, as the key of a kind that stands for something outside the database is
+/// (a hash of it, say). This one's index is far past the last slot of the table.
+fn number_key(n: usize) -> salsa::Id {
+    salsa::Id::from_bits(1_500_000_001 + n as u64)
+}
+
+/// What a name holds, read through the key of its number instead of the name.
+#[salsa::tracked(returns(copy), persist)]
+fn looked_up_by_number<'db>(db: &'db dyn Database, name: Name<'db>) -> usize {
+    use salsa::plumbing::AsId as _;
+    LOOKUPS.fetch_add(1, Ordering::Relaxed);
+    let names = Names::get(db);
+    let (found, durability) = salsa::keyed::unrecorded(db, || {
+        names
+            .held(db)
+            .iter()
+            .find(|(n, _)| *n == *name.n(db))
+            .map_or(0, |(_, value)| *value)
+    });
+    salsa::keyed::read_of(
+        db,
+        NUMBERS,
+        names.as_id(),
+        number_key(*name.n(db)),
+        durability,
+    );
+    found
+}
+
+/// What the number says a key holds: what the name of that number holds.
+fn number_holds(db: &dyn Database, _scope: salsa::Id, key: salsa::Id) -> Option<u64> {
+    let n = (key.as_bits() - 1_500_000_001) as usize;
+    Some(
+        salsa::keyed::unrecorded(db, || {
+            Names::get(db)
+                .held(db)
+                .iter()
+                .find(|(name, _)| *name == n)
+                .map_or(u64::MAX, |(_, value)| *value as u64)
+        })
+        .0,
+    )
+}
+
+/// A result that read a key that is not a slot of any struct is given back by the next flip while the key holds what it held.
+#[test]
+fn a_result_that_read_a_key_that_is_not_a_slot_is_given_back_while_it_holds_what_it_held() {
+    let _serial = serial();
+    let mut db = Db::default();
+    <dyn Database>::describe_keys::<dyn Database>(&mut db, NUMBERS, number_holds);
+    let names = Names::new(&db, vec![(1, 10)]);
+    looked_up_by_number(&db, one(&db));
+    let mut said = 0;
+    let mut lookups = 0;
+    for held in [vec![(1, 20)], vec![(1, 20)]] {
+        <dyn Database>::record_memo_layer(&mut db);
+        let before = names.held(&db).clone();
+        names.set_held(&mut db).to(held.clone());
+        if before != held {
+            salsa::keyed::touch(&db, number_key(1));
+        }
+        let runs = LOOKUPS.load(Ordering::Relaxed);
+        said = looked_up_by_number(&db, one(&db));
+        lookups = LOOKUPS.load(Ordering::Relaxed) - runs;
+        <dyn Database>::keep_variants(&db);
+        names.set_held(&mut db).to(vec![(1, 10)]);
+        salsa::keyed::touch(&db, number_key(1));
+        let _layer = <dyn Database>::end_memo_layer(&mut db);
+    }
+    assert_eq!((said, lookups), (20, 0));
+}
+
 /// A result a flip computes for what had none before, which the swap out leaves in its slot, is the flip's all the same: kept, and given back.
 #[test]
 fn a_result_first_computed_in_a_flip_is_given_back_to_a_later_process() {
