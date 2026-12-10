@@ -717,22 +717,17 @@ mod persistence {
                     memos: MemoTable::default(),
                 };
 
-                // Force initialize the relevant page.
-                zalsa.table_mut().force_page::<Value<C>>(
-                    page_idx,
-                    ingredient.ingredient_index(),
-                    ingredient.memo_table_types(),
-                );
-
-                // Initialize the slot.
-                //
-                // SAFETY: We have a mutable reference to the database.
-                let allocated_id = ingredient.singleton.with_scope(|| unsafe {
+                // Initialize the slot, and the page that holds it if it is the first.
+                let allocated_id = ingredient.singleton.with_scope(|| {
                     zalsa
-                        .table()
-                        .page(page_idx)
-                        .allocate(page_idx, |_| value)
-                        .unwrap_or_else(|_| panic!("serialized an invalid `Id`: {id:?}"))
+                        .table_mut()
+                        .allocate_restored::<Value<C>>(
+                            page_idx,
+                            ingredient.ingredient_index(),
+                            ingredient.memo_table_types(),
+                            value,
+                        )
+                        .unwrap_or_else(|| panic!("serialized an invalid `Id`: {id:?}"))
                         .0
                 });
 

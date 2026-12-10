@@ -449,20 +449,15 @@ impl<C: Configuration> FreeSlot<C> {
     ) -> Result<(), RestoreSlotError> {
         let deleted = value.updated_at.load().is_none();
         let (page, _) = crate::table::split_id(id);
-        zalsa.table_mut().force_page::<Value<C>>(
-            page,
-            ingredient.ingredient_index,
-            &ingredient.memo_table_types,
-        );
-        // SAFETY: The exclusive storage borrow excludes concurrent allocation
-        // to this page. The allocation creates a fresh initialized slot.
-        let (allocated, _) = unsafe {
-            zalsa
-                .table()
-                .page::<Value<C>>(page)
-                .allocate(page, |_| value)
-                .map_err(|_| RestoreSlotError::PageFull)?
-        };
+        let (allocated, _) = zalsa
+            .table_mut()
+            .allocate_restored::<Value<C>>(
+                page,
+                ingredient.ingredient_index,
+                &ingredient.memo_table_types,
+                value,
+            )
+            .ok_or(RestoreSlotError::PageFull)?;
         if allocated.index() != id.index() {
             return Err(RestoreSlotError::OutOfOrder(allocated));
         }

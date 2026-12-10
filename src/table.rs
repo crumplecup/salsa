@@ -443,6 +443,25 @@ impl Table {
         })
     }
 
+    /// Restore a saved slot: initialize the page at `page_idx` for `T` if it is not already, as
+    /// [`Self::force_page`] does, and put `value` in the page's next slot. `None` if the page is full.
+    ///
+    /// The exclusive borrow of the table is what makes the allocation safe: it makes this the only
+    /// writer to every page and excludes every reader of the table, so nothing can allocate in the
+    /// page, or observe it, meanwhile.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn allocate_restored<T: Slot>(
+        &mut self,
+        page_idx: PageIndex,
+        ingredient: IngredientIndex,
+        memo_types: &Arc<MemoTableTypes>,
+        value: T,
+    ) -> Option<(Id, &T)> {
+        self.force_page::<T>(page_idx, ingredient, memo_types);
+        // SAFETY: `&mut self` makes this the unique writer to the page.
+        unsafe { self.page::<T>(page_idx).allocate(page_idx, |_| value) }.ok()
+    }
+
     /// Enumerate initialized slot IDs without borrowing their mutable contents.
     pub(crate) fn slot_ids_of<T: Slot>(&self) -> impl Iterator<Item = Id> + '_ {
         ErasedSlots {
