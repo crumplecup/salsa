@@ -482,8 +482,30 @@ impl Zalsa {
     /// share, so this is one copy for each such struct and not one for each query.
     #[cfg_attr(feature = "persistence", inline(never))]
     pub(crate) fn memo_table_for<T: SalsaStructInDb>(&self, id: Id) -> MemoTableWithTypes<'_> {
-        // SAFETY: We are supplying the correct current revision.
-        unsafe { T::memo_table(self, id, self.current_revision()) }
+        T::memo_table(self, id)
+    }
+
+    /// The memo table of the slot `id`, which holds a `T`.
+    ///
+    /// The table asks for the current revision of the database that owns it, so that a tracked struct
+    /// can tell whether its slot is still live. This storage is that owner and knows its own revision,
+    /// so a caller cannot supply another.
+    ///
+    /// # Panics
+    ///
+    /// If `id` is out of bounds or the slot is not a `T`.
+    #[inline]
+    pub fn memos<T: crate::table::Slot>(&self, id: Id) -> MemoTableWithTypes<'_> {
+        // SAFETY: The table is this storage's own, and so is the revision.
+        unsafe { self.table().memos::<T>(id, self.current_revision()) }
+    }
+
+    /// The memo table of the slot `id`, of whatever type the slot is: it picks the slot's own
+    /// accessor at run time, as [`Zalsa::memos`] picks it from `T`.
+    #[inline]
+    pub fn dyn_memos(&self, id: Id) -> MemoTableWithTypes<'_> {
+        // SAFETY: The table is this storage's own, and so is the revision.
+        unsafe { self.table().dyn_memos(id, self.current_revision()) }
     }
 
     /// Returns the ingredient at the given index, or panics if it is out-of-bounds.

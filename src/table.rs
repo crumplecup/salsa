@@ -372,7 +372,7 @@ impl Table {
     ///
     /// If `page` is out of bounds or the type `T` is incorrect.
     #[inline]
-    pub unsafe fn memos<T: Slot>(
+    pub(crate) unsafe fn memos<T: Slot>(
         &self,
         id: Id,
         current_revision: Revision,
@@ -400,7 +400,11 @@ impl Table {
     ///
     /// The parameter `current_revision` must be the current revision of the owner of database
     /// owning this table.
-    pub unsafe fn dyn_memos(&self, id: Id, current_revision: Revision) -> MemoTableWithTypes<'_> {
+    pub(crate) unsafe fn dyn_memos(
+        &self,
+        id: Id,
+        current_revision: Revision,
+    ) -> MemoTableWithTypes<'_> {
         let (page, slot) = split_id(id);
         let page = &self.pages[page.0];
         // SAFETY: We supply a proper slot pointer and the caller is required to pass the `current_revision`.

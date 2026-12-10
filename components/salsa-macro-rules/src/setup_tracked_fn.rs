@@ -185,13 +185,8 @@ macro_rules! setup_tracked_fn {
                         }
 
                         #[inline]
-                        unsafe fn memo_table(
-                            zalsa: &$zalsa::Zalsa,
-                            id: $zalsa::Id,
-                            current_revision: $zalsa::Revision,
-                        ) -> $zalsa::MemoTableWithTypes<'_> {
-                            // SAFETY: Guaranteed by caller.
-                            unsafe { zalsa.table().memos::<$zalsa::interned::Value<$Configuration>>(id, current_revision) }
+                        fn memo_table(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::MemoTableWithTypes<'_> {
+                            zalsa.memos::<$zalsa::interned::Value<$Configuration>>(id)
                         }
                     }
 
