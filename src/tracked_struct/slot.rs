@@ -24,17 +24,21 @@ pub(super) struct SlotMetadata<'db, C: Configuration> {
 
 impl<'db, C: Configuration> SlotMetadata<'db, C> {
     pub fn new(table: &'db Table, id: Id) -> Self {
-        // The table checks the page's concrete type and that the slot is
-        // initialized before returning its pointer, and panics otherwise.
-        Self::of(table.get_raw::<Value<C>>(id))
+        // SAFETY: The table checks the page's concrete type and that the slot is initialized
+        // before returning its pointer, and panics otherwise. The table is borrowed for `'db`.
+        unsafe { Self::of(table.get_raw::<Value<C>>(id)) }
     }
 
     /// The metadata of the slot `data` points to.
-    fn of(data: *mut Value<C>) -> Self {
-        // SAFETY: `data` comes from the table, which checked that the slot is
-        // initialized with this type; it lives for the table borrow. These fields
-        // are never exclusively borrowed or replaced during shared database
-        // access, including deletion and free-list reuse.
+    ///
+    /// # Safety
+    ///
+    /// `data` must point to an initialized `Value<C>` in a table that is borrowed for `'db`: its
+    /// pages are never moved or freed while it is, so the references returned stay valid.
+    unsafe fn of(data: *mut Value<C>) -> Self {
+        // SAFETY: The caller guarantees `data` is an initialized slot that lives for `'db`. These
+        // fields are never exclusively borrowed or replaced during shared database access,
+        // including deletion and free-list reuse.
         unsafe {
             Self {
                 updated_at: &(*data).updated_at,
@@ -103,7 +107,8 @@ impl<'db, C: Configuration> ReadSlot<'db, C> {
     #[inline]
     pub fn new(zalsa: &'db Zalsa, id: Id) -> Option<Self> {
         let data = zalsa.table().get_raw::<Value<C>>(id);
-        let metadata = SlotMetadata::<C>::of(data);
+        // SAFETY: The table checked the slot, and `zalsa` is borrowed for `'db`.
+        let metadata = unsafe { SlotMetadata::<C>::of(data) };
         if !metadata.matches(id) {
             return None;
         }
@@ -195,7 +200,9 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
         ) else {
             return Err(WriteSlotError::Missing);
         };
-        let metadata = SlotMetadata::<C>::of(data);
+        // SAFETY: `get_raw_of` returned an initialized slot of this type, and `zalsa` is borrowed
+        // for `'db`.
+        let metadata = unsafe { SlotMetadata::<C>::of(data) };
         loop {
             if !metadata.matches(id) {
                 return Err(WriteSlotError::Replaced);
@@ -399,7 +406,9 @@ impl<C: Configuration> FreeSlot<C> {
         ) else {
             return Err(ReuseSlotError::InvalidSlot);
         };
-        let metadata = SlotMetadata::<C>::of(data);
+        // SAFETY: `get_raw_of` returned an initialized slot of this type, which `zalsa` keeps
+        // for as long as it is borrowed.
+        let metadata = unsafe { SlotMetadata::<C>::of(data) };
         if !metadata.matches(self.id) || metadata.updated_at.load().is_some() {
             return Err(ReuseSlotError::InvalidSlot);
         }
