@@ -36,6 +36,16 @@ fn maybe_input_to_tracked(db: &dyn salsa::Database, input: MyInput) -> Option<My
     (!field.is_empty()).then(|| MyTracked::new(db, field))
 }
 
+#[salsa::tracked(returns(copy))]
+fn tracked_field_length(db: &dyn salsa::Database, tracked: MyTracked<'_>) -> usize {
+    tracked.field(db).len()
+}
+
+#[salsa::tracked(returns(copy))]
+fn interned_field_length(db: &dyn salsa::Database, interned: MyInterned<'_>) -> usize {
+    interned.field(db).len()
+}
+
 #[salsa::tracked(returns(clone))]
 fn input_to_string(_db: &dyn salsa::Database) -> String {
     "a".repeat(1000)
@@ -550,6 +560,32 @@ fn never_change_cycle_query_discards_edges_after_converging() {
     let after = &after.queries["cycle_input_to_length"];
     assert_eq!(after.count(), 2);
     assert!(after.size_of_metadata() > before.size_of_metadata() * 2);
+}
+
+/// Each kind of struct is measured through its slots, and the memos a slot holds are measured through
+/// the slot: here every kind holds a memo of a query that it is the key of. The sizes are not asserted,
+/// as they depend on the platform; this runs where the one above does not, such as under Miri, which
+/// checks every read the measuring makes.
+#[test]
+fn structs_that_hold_memos_are_measured_through_their_slots() {
+    let mut db = salsa::DatabaseImpl::new();
+    let input = MyInput::new(&db, "a".repeat(10));
+    assert_eq!(input_to_length(&db, input), 10);
+    let tracked = input_to_tracked(&db, input);
+    assert_eq!(tracked_field_length(&db, tracked), 10);
+    let interned = input_to_interned(&db, input);
+    assert_eq!(interned_field_length(&db, interned), 10);
+
+    let memory_usage = <dyn salsa::Database>::memory_usage(&mut db);
+    for name in ["MyInput", "MyTracked", "MyInterned"] {
+        let info = memory_usage
+            .structs
+            .iter()
+            .find(|ingredient| ingredient.debug_name() == name)
+            .unwrap_or_else(|| panic!("{name} is measured"));
+        assert_eq!(info.count(), 1, "{name}");
+        assert!(info.size_of_metadata() > 0, "{name}");
+    }
 }
 
 #[test]
