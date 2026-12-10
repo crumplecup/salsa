@@ -397,15 +397,14 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
 
     /// Returns memory usage information about any inputs.
     #[cfg(feature = "salsa_unstable")]
-    unsafe fn memory_usage(
+    fn memory_usage(
         &self,
-        db: &dyn crate::Database,
+        inspection: &crate::zalsa::MemoInspection<'_>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
+        inspection.assert_ingredient(self);
         let memory_usage = self
-            .entries(db.zalsa())
-            // SAFETY: Each value's memos were inserted using this ingredient's
-            // type list. The caller guarantees exclusive database access.
-            .map(|entry| unsafe { entry.value.memory_usage(&self.memo_table_types) })
+            .entries(inspection.storage())
+            .map(|entry| entry.value.memory_usage(inspection, entry.key.key_index()))
             .collect();
 
         Some(memory_usage)
@@ -514,21 +513,15 @@ where
         &self.fields
     }
 
-    /// Returns memory usage information about the input.
-    ///
-    /// # Safety
-    ///
-    /// `memo_table_types` must be the same immutable list used to populate
-    /// this value's memo table. We use its length to read the array as a slice
-    /// and its entries to recover each memo's concrete type.
-    /// The caller must have exclusive access to the database's storage.
+    /// Returns memory usage information about the input that `self` is the slot `id` of.
     #[cfg(feature = "salsa_unstable")]
-    unsafe fn memory_usage(&self, memo_table_types: &MemoTableTypes) -> crate::database::SlotInfo {
+    fn memory_usage(
+        &self,
+        inspection: &crate::zalsa::MemoInspection<'_>,
+        id: Id,
+    ) -> crate::database::SlotInfo {
         let heap_size = C::heap_size(&self.fields);
-        // SAFETY: The caller guarantees these are the types used for insertion.
-        let memos = unsafe { memo_table_types.attach_memos(&self.memos) };
-        // SAFETY: The caller guarantees exclusive access to the database's storage.
-        let (memo_array_bytes, memos) = unsafe { memos.memory_usage() };
+        let (memo_array_bytes, memos) = inspection.memo_memory_usage(id);
 
         crate::database::SlotInfo {
             debug_name: C::DEBUG_NAME,

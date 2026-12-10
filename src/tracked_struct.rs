@@ -1317,22 +1317,22 @@ where
 
     /// Returns memory usage information about any tracked structs.
     #[cfg(feature = "salsa_unstable")]
-    unsafe fn memory_usage(
+    fn memory_usage(
         &self,
-        db: &dyn crate::Database,
+        inspection: &crate::zalsa::MemoInspection<'_>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
+        inspection.assert_ingredient(self);
         let memory_usage = self
-            .entries(db.zalsa())
-            // SAFETY: Each value's memos were inserted using this ingredient's
-            // type list. The caller guarantees exclusive database access.
-            .map(|entry| unsafe {
+            .entries(inspection.storage())
+            .map(|entry| {
                 // Do not read-lock fields just to inspect allocation sizes.
-                // The caller's exclusive access already excludes writers.
+                // The inspection already excludes writers.
+                let id = entry.key.key_index();
                 entry
                     .zalsa
                     .table()
-                    .get::<Value<C>>(entry.key.key_index())
-                    .memory_usage(&self.memo_table_types)
+                    .get::<Value<C>>(id)
+                    .memory_usage(inspection, id)
             })
             .collect();
 
@@ -1574,20 +1574,14 @@ impl<C> Value<C>
 where
     C: Configuration,
 {
-    /// Returns memory usage information about the tracked struct.
-    ///
-    /// # Safety
-    ///
-    /// `memo_table_types` must be the same immutable list used to populate
-    /// this value's memo table. We use its length to read the array as a slice
-    /// and its entries to recover each memo's concrete type.
-    /// The caller must have exclusive access to the database's storage.
-    unsafe fn memory_usage(&self, memo_table_types: &MemoTableTypes) -> crate::database::SlotInfo {
+    /// Returns memory usage information about the tracked struct that `self` is the slot `id` of.
+    fn memory_usage(
+        &self,
+        inspection: &crate::zalsa::MemoInspection<'_>,
+        id: Id,
+    ) -> crate::database::SlotInfo {
         let heap_size = C::heap_size(self.fields());
-        // SAFETY: The caller guarantees these are the types used for insertion.
-        let memos = unsafe { memo_table_types.attach_memos(&self.memos) };
-        // SAFETY: The caller guarantees exclusive access to the database's storage.
-        let (memo_array_bytes, memos) = unsafe { memos.memory_usage() };
+        let (memo_array_bytes, memos) = inspection.memo_memory_usage(id);
 
         crate::database::SlotInfo {
             debug_name: C::DEBUG_NAME,

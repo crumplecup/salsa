@@ -1542,19 +1542,19 @@ mod memory_usage {
         pub fn memory_usage(&mut self) -> DatabaseInfo {
             // Measuring fields and memos requires exclusive access to their storage.
             // `Database::trigger_cancellation` can be overridden by safe downstream code,
-            // so it cannot provide this safety guarantee. Call `zalsa_mut` directly, relying
+            // so it cannot provide this guarantee. Call `zalsa_mut` directly, relying
             // on the unsafe `ZalsaDatabase` contract to cancel and drain other handles.
-            let _ = self.zalsa_mut();
+            let exclusive = self.zalsa_mut().exclusive_memos();
+            let inspection = exclusive.inspection();
+            let zalsa = inspection.storage();
 
             let mut queries = HashMap::new();
             let mut structs = Vec::new();
-            let mut page_infos = self.zalsa().table().page_infos();
-            let page_capacity = self.zalsa().table().page_capacity();
+            let mut page_infos = zalsa.table().page_infos();
+            let page_capacity = zalsa.table().page_capacity();
 
-            for input_ingredient in self.zalsa().ingredients() {
-                // SAFETY: The ingredient belongs to this database. Calling `zalsa_mut`
-                // drained all other handles, and we retain exclusive access while measuring.
-                let Some(input_info) = (unsafe { input_ingredient.memory_usage(self) }) else {
+            for input_ingredient in zalsa.ingredients() {
+                let Some(input_info) = input_ingredient.memory_usage(&inspection) else {
                     continue;
                 };
 

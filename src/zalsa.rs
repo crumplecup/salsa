@@ -1,16 +1,18 @@
-#[cfg(feature = "persistence")]
+#[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
 mod exclusive;
 #[cfg(feature = "persistence")]
 pub(crate) use exclusive::{LayerSlots, MemoReclamation, ReplacedMemos};
 
+#[cfg(feature = "persistence")]
+pub use exclusive::ExclusiveMemo;
 #[cfg(feature = "persistence")]
 pub use exclusive::MemoMutation;
 #[cfg(feature = "persistence")]
 pub use exclusive::MemoReader;
 #[cfg(feature = "persistence")]
 pub use exclusive::TrackedFieldMutation;
-#[cfg(feature = "persistence")]
-pub use exclusive::{ExclusiveMemo, ExclusiveMemos, MemoInspection};
+#[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
+pub use exclusive::{ExclusiveMemos, MemoInspection};
 
 use std::any::{Any, TypeId};
 use std::hash::BuildHasherDefault;
@@ -884,7 +886,7 @@ impl Zalsa {
     ///
     /// Obtaining `&mut Zalsa` through a database first cancels and drains other handles.
     /// Memo references borrow the returned guard, so they cannot survive its release.
-    #[cfg(feature = "persistence")]
+    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
     #[doc(hidden)]
     pub fn exclusive_memos(&mut self) -> ExclusiveMemos<'_> {
         ExclusiveMemos::new(self)

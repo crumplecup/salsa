@@ -285,15 +285,12 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// Returns memory usage information about any instances of the ingredient,
     /// if applicable.
     ///
-    /// # Safety
-    ///
-    /// The database must be the one that owns this ingredient. The caller must ensure
-    /// exclusive access to its storage for the duration of this call: no query
-    /// execution or mutation may overlap the traversal.
+    /// The inspection proves that the storage is exclusively borrowed: no query execution or
+    /// mutation can overlap the traversal.
     #[cfg(feature = "salsa_unstable")]
-    unsafe fn memory_usage(
+    fn memory_usage(
         &self,
-        _db: &dyn crate::Database,
+        _inspection: &crate::zalsa::MemoInspection<'_>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
         None
     }

@@ -415,7 +415,7 @@ impl Table {
 
     /// Get the memo table of `id` without validating or locking its slot. The inspection keeps
     /// the slot alive, without reuse or destruction of its memo storage, for its storage borrow.
-    #[cfg(feature = "persistence")]
+    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
     pub(crate) fn inspected_memos<'storage>(
         inspection: &crate::zalsa::MemoInspection<'storage>,
         id: Id,

@@ -4,16 +4,21 @@
 //! keeping a key alive for a revision. Destructive operations need a mutable guard borrow, so a
 //! reference obtained from the guard cannot overlap removal, replacement, or invalidation.
 
+use crate::Id;
+#[cfg(feature = "persistence")]
 use crate::function::ErasedMemo;
 #[cfg(feature = "persistence")]
 use crate::function::MemoHeader;
 #[cfg(feature = "persistence")]
 use crate::table::memo::Memo;
-use crate::{DatabaseKeyIndex, Id, IngredientIndex, Revision};
+#[cfg(feature = "persistence")]
+use crate::{DatabaseKeyIndex, IngredientIndex, Revision};
 #[cfg(feature = "persistence")]
 use rustc_hash::FxHashMap;
 
-use super::{MemoIngredientIndex, Zalsa};
+#[cfg(feature = "persistence")]
+use super::MemoIngredientIndex;
+use super::Zalsa;
 
 /// A memo taken out of its slot, erased so that layers can hold the memos of every query.
 #[cfg(feature = "persistence")]
@@ -161,10 +166,21 @@ impl<'storage> MemoInspection<'storage> {
         self.zalsa
     }
 
+    /// The heap size of the entry array of the memo table of the slot `slot`, and the memory usage
+    /// of each memo in it. The table is this storage's own, with the types its page was made with.
+    #[cfg(feature = "salsa_unstable")]
+    pub(crate) fn memo_memory_usage(&self, slot: Id) -> (usize, Vec<crate::database::MemoInfo>) {
+        let memos = crate::table::Table::inspected_memos(self, slot);
+        // SAFETY: The inspection keeps the storage exclusively borrowed, so no memo in the table
+        // can be replaced or freed while it is measured.
+        unsafe { memos.memory_usage() }
+    }
+
     pub(crate) fn assert_ingredient(&self, ingredient: &dyn crate::ingredient::Ingredient) {
         self.zalsa.assert_ingredient(ingredient);
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<ErasedMemo<'storage>> {
         self.slot_index(key)?;
         let function = self
@@ -174,6 +190,7 @@ impl<'storage> MemoInspection<'storage> {
         function.inspected_memo(self, key.key_index())
     }
 
+    #[cfg(feature = "persistence")]
     fn slot_index(&self, key: DatabaseKeyIndex) -> Option<MemoIngredientIndex> {
         let function = self
             .zalsa
@@ -250,6 +267,7 @@ impl<'storage> MemoInspection<'storage> {
 }
 
 /// A memo reference tied to an exclusive guard borrow, rather than to a revision read lock.
+#[cfg(feature = "persistence")]
 #[doc(hidden)]
 pub struct ExclusiveMemo<'guard> {
     memo: ErasedMemo<'guard>,
@@ -465,6 +483,7 @@ impl SpillTransaction<'_, '_, '_> {
     }
 }
 
+#[cfg(feature = "persistence")]
 impl ExclusiveMemo<'_> {
     /// Whether this memo has been verified at `revision` and has not been explicitly invalidated.
     pub fn is_verified_at(&self, revision: Revision) -> bool {
@@ -683,6 +702,7 @@ impl<'storage> ExclusiveMemos<'storage> {
     ///     assert!(memo.is_verified_at(revision));
     /// }
     /// ```
+    #[cfg(feature = "persistence")]
     pub fn get(&self, key: DatabaseKeyIndex) -> Option<ExclusiveMemo<'_>> {
         let inspection = self.inspection();
         let memo = inspection.get(key)?;
