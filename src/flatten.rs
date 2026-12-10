@@ -924,25 +924,56 @@ impl SavedSets {
     }
 }
 
-/// Expand only references validated against this ingredient's installed table.
+/// The edges of a memo restored from a state that shares its sets: an edge for each set, then the edges
+/// the memo has besides. Every reference is validated against this ingredient's installed table before
+/// this exists, so the edges are given without being collected anywhere first.
 #[cfg(feature = "persistence")]
-pub(crate) fn refer_to_saved(
-    sets: &[u32],
-    edges: &[QueryEdge],
-) -> Result<Box<[QueryEdge]>, crate::DependencyRestoreError> {
+pub(crate) struct SavedEdges<'a> {
+    base: u32,
+    sets: std::slice::Iter<'a, u32>,
+    edges: std::slice::Iter<'a, QueryEdge>,
+}
+
+#[cfg(feature = "persistence")]
+impl Iterator for SavedEdges<'_> {
+    type Item = QueryEdge;
+
+    fn next(&mut self) -> Option<QueryEdge> {
+        match self.sets.next() {
+            // `base + local` is what `SavedSets::resolve` gives, and `local` was checked against the count.
+            Some(&local) => Some(QueryEdge::set(RestoredSetId(self.base + local))),
+            None => self.edges.next().copied(),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.sets.len() + self.edges.len();
+        (len, Some(len))
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl ExactSizeIterator for SavedEdges<'_> {}
+
+/// Refer to the sets of this ingredient's installed table, only those it has.
+#[cfg(feature = "persistence")]
+pub(crate) fn refer_to_saved<'a>(
+    sets: &'a [u32],
+    edges: &'a [QueryEdge],
+) -> Result<SavedEdges<'a>, crate::DependencyRestoreError> {
     let table = SAVED_SETS.get();
-    let all: Box<[QueryEdge]> = sets
-        .iter()
-        .map(|&set| {
-            table
-                .ok_or(crate::DependencyRestoreError::MissingSets)?
-                .resolve(set)
-                .map(QueryEdge::set)
-        })
-        .chain(edges.iter().copied().map(Ok))
-        .collect::<Result<_, _>>()?;
-    crate::statistics::note_edges_expanded(all.len());
-    Ok(all)
+    if !sets.is_empty() {
+        let table = table.ok_or(crate::DependencyRestoreError::MissingSets)?;
+        for &set in sets {
+            table.resolve(set)?;
+        }
+    }
+    crate::statistics::note_edges_expanded(sets.len() + edges.len());
+    Ok(SavedEdges {
+        base: table.map_or(0, |table| table.base),
+        sets: sets.iter(),
+        edges: edges.iter(),
+    })
 }
 
 /// The answers [`set_changed_after`] has given in one revision of one database.
@@ -1235,11 +1266,18 @@ mod restoration_tests {
                 Err(crate::DependencyRestoreError::MissingSets)
             ));
             SavedSets::install(Vec::new(), vec![Vec::new()], &mut Vec::new()).unwrap();
-            assert_ne!(refer_to_saved(&[0], &[]).unwrap()[0].set_number(), outer_id);
+            assert_ne!(
+                refer_to_saved(&[0], &[])
+                    .unwrap()
+                    .next()
+                    .unwrap()
+                    .set_number(),
+                outer_id
+            );
             panic!("interrupted ingredient decoder");
         });
         assert!(interrupted.is_err());
-        let edge = refer_to_saved(&[0], &[]).unwrap()[0];
+        let edge = refer_to_saved(&[0], &[]).unwrap().next().unwrap();
         assert_eq!(edge.set_number(), outer_id);
         assert_eq!(shared_set(edge.restored_set().unwrap()).edges().count(), 0);
     }
@@ -1251,7 +1289,11 @@ mod restoration_tests {
         let table = SavedSets::install(Vec::new(), vec![Vec::new()], &mut owner).unwrap();
         assert!(SavedSets::install(Vec::new(), vec![vec![(0, 1)]], &mut owner).is_err());
         assert_eq!(
-            refer_to_saved(&[0], &[]).unwrap()[0].set_number(),
+            refer_to_saved(&[0], &[])
+                .unwrap()
+                .next()
+                .unwrap()
+                .set_number(),
             table.resolve(0).unwrap().number()
         );
     }

@@ -2442,26 +2442,32 @@ pub(crate) mod persistence {
     use crate::sync::atomic::{AtomicBool, Ordering};
     use crate::{Durability, Revision};
 
-    /// Only origins whose local references have been validated and expanded can
-    /// enter the packed runtime representation.
-    enum RestoredQueryOrigin {
-        Assigned(DatabaseKeyIndex),
-        Derived(Box<[QueryEdge]>),
-        DerivedUntracked(Box<[QueryEdge]>),
-    }
-
     impl OriginAndExtra {
-        fn new(origin: RestoredQueryOrigin, extra: QueryRevisionsExtra) -> Self {
-            match origin {
-                RestoredQueryOrigin::Assigned(key) => match extra.0 {
+        /// The packed origin of a saved one. Only the references a saved origin has to sets that the state
+        /// saved are given an edge each, and only after each has been validated: the edges are packed as
+        /// they are given, and not collected before.
+        fn new(
+            origin: PersistentQueryOrigin,
+            extra: QueryRevisionsExtra,
+        ) -> Result<Self, crate::DependencyRestoreError> {
+            Ok(match origin {
+                PersistentQueryOrigin::Assigned(key) => match extra.0 {
                     Some(extra) => Self::assigned_with_extra(key, extra),
                     None => Self::assigned(key),
                 },
-                RestoredQueryOrigin::Derived(edges) => Self::derived(edges.iter().copied(), extra),
-                RestoredQueryOrigin::DerivedUntracked(edges) => {
+                PersistentQueryOrigin::Derived(edges) => {
+                    Self::derived(edges.iter().copied(), extra)
+                }
+                PersistentQueryOrigin::DerivedUntracked(edges) => {
                     Self::derived_untracked(edges.iter().copied(), extra)
                 }
-            }
+                PersistentQueryOrigin::SharedDerived(sets, edges) => {
+                    Self::derived(crate::flatten::refer_to_saved(&sets, &edges)?, extra)
+                }
+                PersistentQueryOrigin::SharedDerivedUntracked(sets, edges) => {
+                    Self::derived_untracked(crate::flatten::refer_to_saved(&sets, &edges)?, extra)
+                }
+            })
         }
     }
 
@@ -2540,21 +2546,6 @@ pub(crate) mod persistence {
 
         pub(crate) fn shared_derived_untracked(sets: Vec<u32>, edges: Box<[QueryEdge]>) -> Self {
             Self::SharedDerivedUntracked(sets.into_boxed_slice(), edges)
-        }
-
-        /// This origin with the sets it refers to written out, as the memo keeps them.
-        fn expanded(self) -> Result<RestoredQueryOrigin, crate::DependencyRestoreError> {
-            Ok(match self {
-                Self::Assigned(key) => RestoredQueryOrigin::Assigned(key),
-                Self::Derived(edges) => RestoredQueryOrigin::Derived(edges),
-                Self::DerivedUntracked(edges) => RestoredQueryOrigin::DerivedUntracked(edges),
-                Self::SharedDerived(sets, edges) => {
-                    RestoredQueryOrigin::Derived(crate::flatten::refer_to_saved(&sets, &edges)?)
-                }
-                Self::SharedDerivedUntracked(sets, edges) => RestoredQueryOrigin::DerivedUntracked(
-                    crate::flatten::refer_to_saved(&sets, &edges)?,
-                ),
-            })
         }
 
         #[cfg(test)]
@@ -2741,13 +2732,8 @@ pub(crate) mod persistence {
             Ok(QueryRevisions {
                 changed_at: revisions.changed_at,
                 durability: revisions.durability,
-                origin_and_extra: OriginAndExtra::new(
-                    revisions
-                        .origin
-                        .expanded()
-                        .map_err(crate::restore::dependency_error)?,
-                    revisions.extra,
-                ),
+                origin_and_extra: OriginAndExtra::new(revisions.origin, revisions.extra)
+                    .map_err(crate::restore::dependency_error)?,
                 #[cfg(feature = "accumulator")]
                 accumulated_inputs: super::AtomicInputAccumulatedValues::new(
                     if revisions.accumulated_inputs || has_contributors || has_snapshot {
