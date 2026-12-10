@@ -297,6 +297,33 @@ impl<C> Value<C>
 where
     C: Configuration,
 {
+    /// The slots of this type in the inspected storage, each with the id of the value it holds.
+    ///
+    /// The values are the inspection's own storage's, and its exclusive borrow excludes slot reuse,
+    /// the only writer of a slot's id, for as long as it is held. Only the owned id is read: no
+    /// field is borrowed and no key lifetime is extended.
+    #[cfg(feature = "persistence")]
+    fn inspected<'a>(
+        inspection: &'a crate::zalsa::MemoInspection<'_>,
+    ) -> impl Iterator<Item = (Id, &'a Value<C>)> + 'a {
+        inspection
+            .storage()
+            .table()
+            .slots_of::<Value<C>>()
+            .map(|(_, value)| {
+                // SAFETY: As above: `value` is in the inspected storage, which cannot reuse it.
+                (unsafe { *value.lru.id.get() }, value)
+            })
+    }
+
+    /// The id of the value the initialized slot `slot` holds, in the inspected storage.
+    #[cfg(feature = "persistence")]
+    fn inspected_id(inspection: &crate::zalsa::MemoInspection<'_>, slot: Id) -> Id {
+        let value = inspection.storage().table().get::<Value<C>>(slot);
+        // SAFETY: As for `inspected`: the inspection excludes slot reuse in its storage.
+        unsafe { *value.lru.id.get() }
+    }
+
     /// Fields of this interned struct.
     #[cfg(feature = "salsa_unstable")]
     pub fn fields<'db>(&'db self) -> &'db C::Fields<'db> {
@@ -1092,15 +1119,8 @@ where
     #[cfg(feature = "persistence")]
     fn inspect_ids(&self, inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
         inspection.assert_ingredient(self);
-        inspection
-            .storage()
-            .table()
-            .slots_of::<Value<C>>()
-            .map(|(_, value)| {
-                // SAFETY: The capability excludes slot reuse throughout this scan. Only the
-                // owned ID escapes; no fields are borrowed and no key lifetime is extended.
-                unsafe { *value.lru.id.get() }
-            })
+        Value::<C>::inspected(inspection)
+            .map(|(id, _)| id)
             .collect()
     }
 
@@ -1115,9 +1135,7 @@ where
         {
             return false;
         }
-        let value = inspection.storage().table().get::<Value<C>>(id);
-        // SAFETY: The capability excludes slot reuse until this comparison completes.
-        unsafe { *value.lru.id.get() == id }
+        Value::<C>::inspected_id(inspection, id) == id
     }
 
     /// An interned value that is never reused is what it was for as long as the state is; the slot of one that may be reused is told by what it holds, which is what
@@ -1750,11 +1768,8 @@ mod persistence {
 
             // Every slot is written, in the order they were allocated, so that restoring gives each the id it had. The key is text, as a memo's is, so that the tool
             // that cuts the entries into chunks can say which are which.
-            // SAFETY: The inspection retains exclusive storage access while these IDs are read.
-            let slots: Vec<(String, &Value<C>)> = zalsa
-                .table()
-                .slots_of::<Value<C>>()
-                .map(|(_, value)| (unsafe { *value.lru.id.get() }.as_bits().to_string(), value))
+            let slots: Vec<(String, &Value<C>)> = Value::<C>::inspected(inspection)
+                .map(|(id, value)| (id.as_bits().to_string(), value))
                 .collect();
 
             // The chunks of the last state, where the tool said how it cut this ingredient: a run of slots that is one of them, none of which changed since, is not
