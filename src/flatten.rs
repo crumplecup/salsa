@@ -1072,10 +1072,7 @@ pub(crate) fn set_changed_after(
                 .is_some();
             let edge_pass = if is_query {
                 1
-            } else if zalsa
-                .lookup_ingredient(zalsa.ingredient_index(edge.key().key_index()))
-                .is_tracked_struct()
-            {
+            } else if zalsa.is_field_of_tracked_struct(edge.key()) {
                 2
             } else {
                 0

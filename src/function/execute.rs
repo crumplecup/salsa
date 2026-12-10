@@ -387,11 +387,9 @@ where
                     // below an equal-valued child need not execute this parent.
                     // Historical tracked keys, however, cannot be dereferenced
                     // until their creators have reconstructed their live slots.
-                    let scalar_keys_are_live = read.keys().all(|key| {
-                        !zalsa
-                            .lookup_ingredient(zalsa.ingredient_index(key.key_index()))
-                            .is_tracked_struct()
-                    });
+                    let scalar_keys_are_live = read
+                        .keys()
+                        .all(|key| !zalsa.is_field_of_tracked_struct(key));
                     let contributors = scalar_keys_are_live
                         .then(|| {
                             read.contributor_edges(zalsa)

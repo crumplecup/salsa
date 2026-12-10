@@ -502,6 +502,18 @@ impl Zalsa {
             .map(AsRef::as_ref)
     }
 
+    /// Whether what is read by `key` is a field of a tracked struct, as the struct's slot says. What is read by a key that is no
+    /// slot (a keyed dependency) is of no struct, and the table is not asked about it: its pages are not indexed by such a key.
+    #[cfg(feature = "persistence")]
+    #[inline]
+    pub(crate) fn is_field_of_tracked_struct(&self, key: crate::DatabaseKeyIndex) -> bool {
+        self.lookup_ingredient(key.ingredient_index())
+            .keys_are_slots()
+            && self
+                .lookup_ingredient(self.ingredient_index(key.key_index()))
+                .is_tracked_struct()
+    }
+
     /// Panic unless `ingredient` is one of this storage's own.
     #[inline]
     pub(crate) fn assert_ingredient<I: Ingredient + ?Sized>(&self, ingredient: &I) {

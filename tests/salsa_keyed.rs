@@ -342,3 +342,41 @@ fn a_reader_that_was_stale_when_the_state_was_saved_is_not_taken_as_current_afte
         "the reader of the key that changed does not answer from before"
     );
 }
+
+/// The key of a number: not a slot of anything, as the key of a kind that stands for something outside the database is
+/// (a hash of it, say). This one's index is far past the last slot of the table.
+fn far_key(n: u32) -> salsa::Id {
+    salsa::Id::from_bits(1_500_000_001 + u64::from(n))
+}
+
+/// A reader of a key that is no slot, which is not saved: what reads it through is saved with the key as an edge of a set of
+/// the edges it reaches.
+#[salsa::tracked]
+fn unsaved_far_lookup<'db>(db: &'db dyn Database, name: SavedName<'db>) -> Option<u32> {
+    let text = name.text(db);
+    salsa::keyed::read(db, scope_of(db, text), far_key(0), Durability::LOW);
+    SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied())
+}
+
+#[salsa::tracked(persist)]
+fn saved_far_lookup<'db>(db: &'db dyn Database, name: SavedName<'db>) -> Option<u32> {
+    RAN.with(|ran| ran.borrow_mut().push(name.text(db).clone()));
+    *unsaved_far_lookup(db, name)
+}
+
+/// Verifying what was saved checks each edge it reaches, one of them a key that is not a slot of any struct: it is checked by
+/// what it holds, and what was verified is not run again.
+#[test]
+fn a_reader_of_a_key_that_is_no_slot_is_verified_after_a_restore_by_the_key_and_not_run_again() {
+    let mut db = Db::default();
+    SCOPE.with(|scope| *scope.borrow_mut() = [("twice".to_owned(), 1)].into());
+    let name = SavedName::new(&db, "twice".to_owned());
+    assert_eq!(*saved_far_lookup(&db, name), Some(1));
+    let mut restored = restore(&save(&mut db));
+    let _ = restored.ran();
+
+    restored.synthetic_write(Durability::LOW);
+    let name = SavedName::new(&restored, "twice".to_owned());
+    assert_eq!(*saved_far_lookup(&restored, name), Some(1));
+    assert_eq!(restored.ran(), Vec::<String>::new());
+}

@@ -195,8 +195,7 @@ impl ContributionSnapshot {
         }
         let mut reads = Vec::new();
         for key in leaves {
-            let base = zalsa.lookup_ingredient(zalsa.ingredient_index(key.key_index()));
-            if base.is_tracked_struct() && owned.contains(&key.key_index()) {
+            if zalsa.is_field_of_tracked_struct(key) && owned.contains(&key.key_index()) {
                 continue;
             }
             let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
