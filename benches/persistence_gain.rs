@@ -113,7 +113,7 @@ fn scratch(bencher: divan::Bencher, work: usize) {
         .with_inputs(salsa::DatabaseImpl::default)
         .bench_local_refs(|db| {
             let ran = RENDERED.load(Ordering::Relaxed);
-            let sum = build_and_read(db, work, ROWS);
+            let sum = timed_scratch(db, work, ROWS);
             assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, CELLS);
             black_box(sum);
         });
@@ -126,7 +126,7 @@ fn scratch_partial(bencher: divan::Bencher, work: usize) {
         .with_inputs(salsa::DatabaseImpl::default)
         .bench_local_refs(|db| {
             let ran = RENDERED.load(Ordering::Relaxed);
-            let sum = build_and_read(db, work, ROWS / 10);
+            let sum = timed_scratch(db, work, ROWS / 10);
             assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, CELLS / 10);
             black_box(sum);
         });
@@ -140,8 +140,7 @@ fn restore_unchanged(bencher: divan::Bencher, work: usize) {
         .with_inputs(salsa::DatabaseImpl::default)
         .bench_local_refs(|db| {
             let ran = RENDERED.load(Ordering::Relaxed);
-            restore(db, &snapshot);
-            let sum = read_rows(db, ROWS);
+            let sum = timed_restored(db, &snapshot, ROWS);
             assert_eq!(RENDERED.load(Ordering::Relaxed), ran);
             black_box(sum);
         });
@@ -155,8 +154,7 @@ fn restore_partial(bencher: divan::Bencher, work: usize) {
         .with_inputs(salsa::DatabaseImpl::default)
         .bench_local_refs(|db| {
             let ran = RENDERED.load(Ordering::Relaxed);
-            restore(db, &snapshot);
-            let sum = read_rows(db, ROWS / 10);
+            let sum = timed_restored(db, &snapshot, ROWS / 10);
             assert_eq!(RENDERED.load(Ordering::Relaxed), ran);
             black_box(sum);
         });
@@ -170,15 +168,7 @@ fn restore_then_edit(bencher: divan::Bencher, case: &Case) {
         .with_inputs(salsa::DatabaseImpl::default)
         .bench_local_refs(|db| {
             let ran = RENDERED.load(Ordering::Relaxed);
-            restore(db, &snapshot);
-            // Upstream salsa cannot run a query again after a restore until the function has been called
-            // by the program, which a restored database that verifies its memos never does for the queries
-            // below the ones it reads: it panics on "calling `init`". Every build calls each of the two
-            // functions once first, which is a tenth of a percent of what is read.
-            black_box(read_rows(db, 1));
-            black_box(render(db, Sheet::get(db).cells(db)[0]));
-            let edited = edit(db, case.changed);
-            let sum = read_rows(db, ROWS);
+            let (sum, edited) = timed_restored_edit(db, &snapshot, case.changed);
             assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, edited);
             black_box(sum);
         });
@@ -195,8 +185,7 @@ fn live_incremental(bencher: divan::Bencher, case: &Case) {
         })
         .bench_local_refs(|db| {
             let ran = RENDERED.load(Ordering::Relaxed);
-            let edited = edit(db, case.changed);
-            let sum = read_rows(db, ROWS);
+            let (sum, edited) = timed_edit(db, case.changed);
             assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, edited);
             black_box(sum);
         });
@@ -345,6 +334,44 @@ fn snapshot(work: usize) -> Vec<u8> {
 fn save(db: &mut salsa::DatabaseImpl) -> Vec<u8> {
     let db: &mut dyn Database = db;
     rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
+}
+
+/// What `scratch` times, in a function of its own so that a profiler can pick it out from what is built around it.
+#[inline(never)]
+fn timed_scratch(db: &mut salsa::DatabaseImpl, work: usize, rows: usize) -> usize {
+    build_and_read(db, work, rows)
+}
+
+/// What `restore_unchanged` and `restore_partial` time.
+#[inline(never)]
+fn timed_restored(db: &mut salsa::DatabaseImpl, snapshot: &[u8], rows: usize) -> usize {
+    restore(db, snapshot);
+    read_rows(db, rows)
+}
+
+/// What `restore_then_edit` times: the restore, the edit, and reading everything.
+#[inline(never)]
+fn timed_restored_edit(
+    db: &mut salsa::DatabaseImpl,
+    snapshot: &[u8],
+    changed: usize,
+) -> (usize, usize) {
+    restore(db, snapshot);
+    // Upstream salsa cannot run a query again after a restore until the function has been called
+    // by the program, which a restored database that verifies its memos never does for the queries
+    // below the ones it reads: it panics on "calling `init`". Every build calls each of the two
+    // functions once first, which is a tenth of a percent of what is read.
+    black_box(read_rows(db, 1));
+    black_box(render(db, Sheet::get(db).cells(db)[0]));
+    let edited = edit(db, changed);
+    (read_rows(db, ROWS), edited)
+}
+
+/// What `live_incremental` times: the edit and reading everything.
+#[inline(never)]
+fn timed_edit(db: &mut salsa::DatabaseImpl, changed: usize) -> (usize, usize) {
+    let edited = edit(db, changed);
+    (read_rows(db, ROWS), edited)
 }
 
 #[inline(never)]
