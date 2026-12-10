@@ -20,6 +20,8 @@ use serde::de::{self, DeserializeOwned};
 use serde::ser::{self, SerializeMap};
 
 thread_local! {
+    /// The bytes of the entry being saved.
+    static ENTRY: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
     static WRITING: Cell<Option<bool>> = const { Cell::new(None) };
     static READING: Cell<Option<bool>> = const { Cell::new(None) };
 }
@@ -89,8 +91,15 @@ where
     if !blobs {
         return map.serialize_entry(key, value);
     }
-    let bytes = rmp_serde::to_vec(value).map_err(failed)?;
-    map.serialize_entry(key, &Bytes(&bytes))
+    // The bytes of each entry are written into the buffer the last was, so that it is not grown from nothing for each.
+    // It is taken while it is used, so that an entry that is saved within another has a buffer of its own.
+    let mut bytes = ENTRY.take();
+    bytes.clear();
+    let written = rmp_serde::encode::write(&mut bytes, value)
+        .map_err(failed)
+        .and_then(|()| map.serialize_entry(key, &Bytes(&bytes)));
+    ENTRY.set(bytes);
+    written
 }
 
 /// Reads the value of an entry of `map`: from the bytes it was saved as when `blobs`, or else as it is.
