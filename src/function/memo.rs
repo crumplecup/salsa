@@ -201,7 +201,7 @@ pub(crate) struct ErasedMemo<'db> {
 /// instead of one for each, which is more than the cache holds with a few dozen queries.
 ///
 /// It returns the memo as the pointer the table holds, which can be reached as a whole (see
-/// [`verified_memo_as`]), and not as its header, which cannot.
+/// [`verified_typed`]), and not as its header, which cannot.
 #[cfg(feature = "persistence")]
 #[inline(never)]
 pub(super) fn verified_memo<'db>(
@@ -231,7 +231,7 @@ pub(super) fn verified_memo_and_read<'db>(
     Some(erased.data)
 }
 
-/// The memo that [`verified_memo`] or [`verified_memo_and_read`] found.
+/// The memo that [`verified_memo`] or [`verified_memo_and_read`] found, as the memo of `C`.
 ///
 /// # Safety
 ///
@@ -239,12 +239,39 @@ pub(super) fn verified_memo_and_read<'db>(
 /// allocation remains valid for shared access for `'db`.
 #[cfg(feature = "persistence")]
 #[inline(always)]
-pub(super) unsafe fn verified_memo_as<'db, C: Configuration>(
-    memo: NonNull<DummyMemo>,
-) -> &'db Memo<C> {
+unsafe fn verified_as<'db, C: Configuration>(memo: NonNull<DummyMemo>) -> &'db Memo<C> {
     // SAFETY: The type was checked, and the pointer is the one the table holds, whose provenance
     // covers the allocation. The caller guarantees it is valid for `'db`.
     unsafe { memo.cast::<Memo<C>>().as_ref() }
+}
+
+/// [`verified_memo`] for the memo of `C`, which it is read as: the type id it checks the slot's memo
+/// against and the type it casts to are one, here, and not something a caller must pair.
+#[cfg(feature = "persistence")]
+#[inline(always)]
+pub(super) fn verified_typed<'db, C: Configuration>(
+    zalsa: &'db Zalsa,
+    slot: &MemoSlot<'db>,
+    key: DatabaseKeyIndex,
+) -> Option<&'db Memo<C>> {
+    let memo = verified_memo(zalsa, slot, TypeId::of::<Memo<C>>(), key)?;
+    // SAFETY: It checked the memo against the type id of `Memo<C>`, and `MemoSlot` guarantees that
+    // what the slot holds is valid for `'db`.
+    Some(unsafe { verified_as::<C>(memo) })
+}
+
+/// [`verified_memo_and_read`] for the memo of `C`: see [`verified_typed`].
+#[cfg(feature = "persistence")]
+#[inline(always)]
+pub(super) fn verified_and_read_typed<'db, C: Configuration>(
+    zalsa: &'db Zalsa,
+    zalsa_local: &crate::zalsa_local::ZalsaLocal,
+    slot: &MemoSlot<'db>,
+    key: DatabaseKeyIndex,
+) -> Option<&'db Memo<C>> {
+    let memo = verified_memo_and_read(zalsa, zalsa_local, slot, TypeId::of::<Memo<C>>(), key)?;
+    // SAFETY: As in `verified_typed`.
+    Some(unsafe { verified_as::<C>(memo) })
 }
 
 /// What of an ingredient [`publish_memo`] marks, and hands what a memo replaced to.
@@ -311,19 +338,29 @@ pub(super) fn publish_memo<'db>(
     (new, Replaced::ToLayers(old.map(|old| old.into_inner())))
 }
 
-/// The memo [`publish_memo`] published.
+/// [`publish_memo`] for a memo of `C` that has not been boxed: it makes the allocation, and gives
+/// the memo as the one the table now holds. What was boxed and what it is read as are one type, here.
 ///
-/// # Safety
-///
-/// `memo` must have come from it, called with the owner of a `Box<Memo<C>>`, for a table whose
-/// allocations are valid for shared access for `'db`.
+/// The table, and the queue that retains what the memo displaces, are borrowed for `'db`, so the
+/// memo is valid for as long.
 #[cfg(feature = "persistence")]
 #[inline(always)]
-pub(super) unsafe fn published_memo_as<'db, C: Configuration>(
-    memo: NonNull<DummyMemo>,
-) -> &'db Memo<C> {
-    // SAFETY: The type was checked when it was published, and the pointer is the one the table holds.
-    unsafe { memo.cast::<Memo<C>>().as_ref() }
+pub(super) fn publish_typed<'db, C: Configuration>(
+    zalsa: &'db Zalsa,
+    table: crate::table::memo::MemoTableWithTypes<'db>,
+    index: MemoIngredientIndex,
+    memo: Memo<C>,
+    key: DatabaseKeyIndex,
+    ingredient: Retention<'db>,
+) -> (&'db Memo<C>, Replaced) {
+    let has_ram_payload = memo.has_ram_payload();
+    let owned = super::delete::SharedBox::from_box(Box::new(memo)).erase();
+    let (new, replaced) =
+        publish_memo(zalsa, table, index, owned, has_ram_payload, key, ingredient);
+    // SAFETY: `new` is the base address of the `Box<Memo<C>>` made above, which the table holds and
+    // keeps valid for `'db`: a memo it displaces is retired in the queue of `ingredient`, which
+    // frees it only under exclusive access, and the table is borrowed for `'db`.
+    (unsafe { new.cast::<Memo<C>>().as_ref() }, replaced)
 }
 
 #[cfg(feature = "persistence")]

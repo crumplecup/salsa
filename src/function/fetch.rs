@@ -32,16 +32,12 @@ where
         #[cfg(feature = "persistence")]
         let memo = {
             let slot = self.memo_slot(zalsa, id, self.memo_ingredient_index(zalsa, id));
-            let hit = super::memo::verified_memo_and_read(
+            let hit = super::memo::verified_and_read_typed::<C>(
                 zalsa,
                 zalsa_local,
                 &slot,
-                std::any::TypeId::of::<Memo<C>>(),
                 self.database_key_index(id),
             )
-            // SAFETY: It checked the memo against the type id of `Memo<C>`, and the slot's memo
-            // allocations are valid for `'db`.
-            .map(|memo| unsafe { super::memo::verified_memo_as::<C>(memo) })
             .filter(|memo| memo.holds_value());
             match hit {
                 // The read is recorded.
@@ -171,15 +167,7 @@ where
         id: Id,
         slot: &MemoSlot<'db>,
     ) -> Option<&'db Memo<C>> {
-        let memo = super::memo::verified_memo(
-            zalsa,
-            slot,
-            std::any::TypeId::of::<Memo<C>>(),
-            self.database_key_index(id),
-        )?;
-        // SAFETY: It checked the memo against the type id of `Memo<C>`, and the slot's memo
-        // allocations are valid for `'db`.
-        let memo = unsafe { super::memo::verified_memo_as::<C>(memo) };
+        let memo = super::memo::verified_typed::<C>(zalsa, slot, self.database_key_index(id))?;
         if NEEDS_VALUE && !memo.holds_value() {
             return None;
         }

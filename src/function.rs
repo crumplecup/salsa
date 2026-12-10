@@ -706,14 +706,11 @@ where
         #[cfg(feature = "persistence")]
         {
             zalsa.assert_ingredient(self);
-            let has_ram_payload = memo.has_ram_payload();
-            let owned = delete::SharedBox::from_box(Box::new(memo)).erase();
-            let (new, replaced) = memo::publish_memo(
+            let (new, replaced) = memo::publish_typed::<C>(
                 zalsa,
                 zalsa.memo_table_for::<C::SalsaStruct<'_>>(id),
                 memo_ingredient_index,
-                owned,
-                has_ram_payload,
+                memo,
                 self.database_key_index(id),
                 memo::Retention {
                     touched: &self.touched,
@@ -724,8 +721,7 @@ where
             if let memo::Replaced::ToLayers(replaced) = replaced {
                 self.retain_replaced_in_layers(id, replaced);
             }
-            // SAFETY: `owned` was a `Box<Memo<C>>`, and the table keeps what it published valid for `'db`.
-            unsafe { memo::published_memo_as::<C>(new) }
+            new
         }
         #[cfg(not(feature = "persistence"))]
         {
