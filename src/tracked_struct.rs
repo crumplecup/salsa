@@ -1883,6 +1883,29 @@ mod slot_lifecycle_tests {
         assert_eq!(new.text(&db), "second");
     }
 
+    /// A saved id in a page no table can have is a typed error, and restoring it does not push the
+    /// pages in between.
+    #[test]
+    #[cfg(feature = "persistence")]
+    fn restoring_a_slot_in_a_page_no_table_has_is_refused_without_pushing_pages() {
+        let mut db = crate::DatabaseImpl::default();
+        let source = Source::new(&db, true);
+        let id = original(&db, source).unwrap().as_id();
+        let index = Output::ingredient(&db).ingredient_index;
+        let value = replacement_value(&db, id);
+        let far = Id::from_bits(u64::from(u32::MAX));
+        let zalsa = db.zalsa_mut_for_inspection();
+        let pages = zalsa.table().page_count();
+        let mut erased = zalsa.take_ingredient(index);
+        let ingredient = erased.assert_type_mut::<IngredientImpl<Output<'static>>>();
+        assert_eq!(
+            FreeSlot::restore(ingredient, zalsa, far, value),
+            Err(slot::RestoreSlotError::PageOutOfRange)
+        );
+        assert_eq!(zalsa.table().page_count(), pages);
+        zalsa.replace_ingredient(index, erased);
+    }
+
     #[test]
     fn write_guard_excludes_readers_other_writers_and_deletion_until_publication() {
         let mut db = crate::DatabaseImpl::default();
@@ -2333,8 +2356,6 @@ mod persistence {
                         std::any::type_name::<C>(),
                     ))
                 })?);
-                let (page_idx, _) = crate::table::split_id(id);
-
                 let deleted = value.updated_at.load().is_none();
                 if !deleted {
                     ingredient.restored.lock().insert(value.identity, id);
@@ -2357,8 +2378,14 @@ mod persistence {
 
                 super::FreeSlot::restore(ingredient, zalsa, id, value).map_err(|error| {
                     match error {
+                        super::slot::RestoreSlotError::PageOutOfRange => de::Error::custom(format_args!(
+                            "tracked struct `{}`: the serialized id {id:?} (slot {}, generation {}) is in a page past the last that a table can have",
+                            std::any::type_name::<C>(),
+                            id.index(),
+                            id.generation(),
+                        )),
                         super::slot::RestoreSlotError::PageFull => de::Error::custom(format_args!(
-                            "tracked struct `{}`: the page {page_idx:?} of the serialized id {id:?} (slot {}, generation {}) has no room for it",
+                            "tracked struct `{}`: the page of the serialized id {id:?} (slot {}, generation {}) has no room for it",
                             std::any::type_name::<C>(),
                             id.index(),
                             id.generation(),

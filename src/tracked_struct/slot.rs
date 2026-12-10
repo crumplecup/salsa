@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{Configuration, IngredientImpl, Value};
 use crate::revision::OptionalAtomicRevision;
+#[cfg(feature = "persistence")]
+use crate::table::RestoreAllocationError;
 use crate::table::Table;
 use crate::zalsa::Zalsa;
 use crate::{Durability, Existence, Id};
@@ -367,6 +369,7 @@ pub(super) enum ReuseSlotError {
 #[cfg(feature = "persistence")]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum RestoreSlotError {
+    PageOutOfRange,
     PageFull,
     OutOfOrder(Id),
 }
@@ -461,16 +464,18 @@ impl<C: Configuration> FreeSlot<C> {
         value: Value<C>,
     ) -> Result<(), RestoreSlotError> {
         let deleted = value.updated_at.load().is_none();
-        let (page, _) = crate::table::split_id(id);
         let (allocated, _) = zalsa
             .table_mut()
             .allocate_restored::<Value<C>>(
-                page,
+                id,
                 ingredient.ingredient_index,
                 &ingredient.memo_table_types,
                 value,
             )
-            .ok_or(RestoreSlotError::PageFull)?;
+            .map_err(|error| match error {
+                RestoreAllocationError::PageOutOfRange => RestoreSlotError::PageOutOfRange,
+                RestoreAllocationError::PageFull => RestoreSlotError::PageFull,
+            })?;
         if allocated.index() != id.index() {
             return Err(RestoreSlotError::OutOfOrder(allocated));
         }

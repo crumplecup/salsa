@@ -16,6 +16,16 @@ use crate::{Id, IngredientIndex, Revision};
 
 pub(crate) mod memo;
 
+/// Why a saved slot could not be given a place in the table.
+#[cfg(feature = "persistence")]
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RestoreAllocationError {
+    /// The id is in a page past the last that a table can have.
+    PageOutOfRange,
+    /// The page has no room for another slot.
+    PageFull,
+}
+
 const PAGE_LEN_BITS: usize = 7;
 const PAGE_LEN_MASK: usize = PAGE_LEN - 1;
 const PAGE_LEN: usize = 1 << PAGE_LEN_BITS;
@@ -143,14 +153,40 @@ unsafe impl Send for Page /* where for<M: Memo> M: Send */ {}
 // requires `Sync`.`
 unsafe impl Sync for Page /* where for<M: Memo> M: Sync */ {}
 
+/// The index of a page in a table.
+///
+/// A page that a slot is allocated in has an index below `MAX_PAGES`, which is what keeps the
+/// ids of its slots below `Id::MAX_U32` (see `make_id`). Each constructor says how it knows:
+/// a page that was just pushed is asserted once, when it is pushed, and a page that is already in
+/// the table was asserted when it was pushed. An id that was read back from a saved state says
+/// nothing of the sort, and is turned into a page by `restored`, which refuses one past the last.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct PageIndex(usize);
 
 impl PageIndex {
+    /// The index of the page that was just pushed onto the table. This is the cold place to check
+    /// the bound, once for every `PAGE_LEN` slots, and it is a hard check, so that no slot is ever
+    /// given an id that does not fit.
     #[inline]
-    fn new(idx: usize) -> Self {
+    fn pushed(idx: usize) -> Self {
+        assert!(idx < MAX_PAGES, "the table has no room for another page");
+        Self(idx)
+    }
+
+    /// The index of a page that is in the table, or that an id the table made is in: it was
+    /// checked when it was pushed.
+    #[inline]
+    fn existing(idx: usize) -> Self {
         debug_assert!(idx < MAX_PAGES);
         Self(idx)
+    }
+
+    /// The page of an id read from a saved state, or `None` if no table could have such a page.
+    /// Without this check, restoring a slot would push empty pages until it reached that one.
+    #[cfg(feature = "persistence")]
+    fn restored(id: Id) -> Option<Self> {
+        let page = id.index() as usize / PAGE_LEN;
+        (page < MAX_PAGES).then_some(Self(page))
     }
 
     #[allow(dead_code)]
@@ -163,10 +199,18 @@ impl PageIndex {
 pub struct SlotIndex(usize);
 
 impl SlotIndex {
+    /// A slot index that the caller has just shown to be in the page. The check is a hard one, which
+    /// the compiler drops where the caller's own comparison dominates it.
     #[inline]
     fn new(idx: usize) -> Self {
-        debug_assert!(idx < PAGE_LEN);
+        assert!(idx < PAGE_LEN);
         Self(idx)
+    }
+
+    /// The slot of an index within its page: the low bits, which are in the page whatever they are.
+    #[inline]
+    fn masked(idx: usize) -> Self {
+        Self(idx & PAGE_LEN_MASK)
     }
 }
 
@@ -346,7 +390,7 @@ impl Table {
         ingredient: IngredientIndex,
         memo_types: Arc<MemoTableTypes>,
     ) -> PageIndex {
-        PageIndex::new(self.pages.push(Page::new::<T>(ingredient, memo_types)))
+        PageIndex::pushed(self.pages.push(Page::new::<T>(ingredient, memo_types)))
     }
 
     /// Allocate an uninitialized page.
@@ -355,7 +399,7 @@ impl Table {
     pub(crate) fn push_uninit_page(&self) -> PageIndex {
         // Note that `DummySlot` is a ZST, so the memory wasted by any pages of ingredients
         // that were not serialized should be negligible.
-        PageIndex::new(self.pages.push(Page::new::<DummySlot>(
+        PageIndex::pushed(self.pages.push(Page::new::<DummySlot>(
             IngredientIndex::new(0),
             Arc::new(MemoTableTypes::default()),
         )))
@@ -453,8 +497,9 @@ impl Table {
         })
     }
 
-    /// Restore a saved slot: initialize the page at `page_idx` for `T` if it is not already, as
-    /// [`Self::force_page`] does, and put `value` in the page's next slot. `None` if the page is full.
+    /// Restore a saved slot: initialize the page that the saved `id` is in for `T` if it is not already,
+    /// as [`Self::force_page`] does, and put `value` in the page's next slot. The page is refused if it
+    /// is past the last a table can have, and so is the slot if the page is full.
     ///
     /// The exclusive borrow of the table is what makes the allocation safe: it makes this the only
     /// writer to every page and excludes every reader of the table, so nothing can allocate in the
@@ -462,14 +507,16 @@ impl Table {
     #[cfg(feature = "persistence")]
     pub(crate) fn allocate_restored<T: Slot>(
         &mut self,
-        page_idx: PageIndex,
+        id: Id,
         ingredient: IngredientIndex,
         memo_types: &Arc<MemoTableTypes>,
         value: T,
-    ) -> Option<(Id, &T)> {
+    ) -> Result<(Id, &T), RestoreAllocationError> {
+        let page_idx = PageIndex::restored(id).ok_or(RestoreAllocationError::PageOutOfRange)?;
         self.force_page::<T>(page_idx, ingredient, memo_types);
         // SAFETY: `&mut self` makes this the unique writer to the page.
-        unsafe { self.page::<T>(page_idx).allocate(page_idx, |_| value) }.ok()
+        unsafe { self.page::<T>(page_idx).allocate(page_idx, |_| value) }
+            .map_err(|_| RestoreAllocationError::PageFull)
     }
 
     /// Enumerate initialized slot IDs without borrowing their mutable contents.
@@ -539,7 +586,8 @@ impl Iterator for ErasedSlots<'_> {
             if let Some((page_index, page, slots)) = &mut self.current_page
                 && let Some(slot_index) = slots.next()
             {
-                let slot_index = SlotIndex::new(slot_index);
+                // The range was clamped to the page when it became current, so this keeps every index.
+                let slot_index = SlotIndex::masked(slot_index);
                 let id = make_id(*page_index, slot_index);
 
                 // SAFETY: `slot_index` is below the initialized length captured when the page
@@ -556,9 +604,9 @@ impl Iterator for ErasedSlots<'_> {
             self.current_page = self.pages.find_map(|(page_index, page)| {
                 (page.slot_type_id == self.slot_type_id).then(|| {
                     (
-                        PageIndex::new(page_index),
+                        PageIndex::existing(page_index),
                         page,
-                        0..page.allocated.load(Ordering::Acquire),
+                        0..page.allocated.load(Ordering::Acquire).min(PAGE_LEN),
                     )
                 })
             });
@@ -707,14 +755,73 @@ unsafe impl Slot for DummySlot {
 fn make_id(page: PageIndex, slot: SlotIndex) -> Id {
     let page = page.0 as u32;
     let slot = slot.0 as u32;
-    // SAFETY: `slot` is guaranteed to be small enough that the resulting Id won't be bigger than `Id::MAX_U32`
+    // SAFETY: The slot is below `PAGE_LEN` and the page below `MAX_PAGES`, which `SlotIndex` and
+    // `PageIndex` keep in every way they can be made that reaches here, so the index is at most
+    // `MAX_PAGES * PAGE_LEN - 1`, which is below `Id::MAX_U32`.
     unsafe { Id::from_index((page << PAGE_LEN_BITS) | slot) }
 }
 
 #[inline]
 pub fn split_id(id: Id) -> (PageIndex, SlotIndex) {
     let index = id.index() as usize;
-    let slot = index & PAGE_LEN_MASK;
     let page = index >> PAGE_LEN_BITS;
-    (PageIndex::new(page), SlotIndex::new(slot))
+    (PageIndex::existing(page), SlotIndex::masked(index))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The last slot of the last page makes the largest id a table can make, and `Id` can hold it.
+    #[test]
+    fn the_last_slot_of_the_last_page_makes_an_id_below_the_maximum() {
+        let id = make_id(
+            PageIndex::pushed(MAX_PAGES - 1),
+            SlotIndex::new(PAGE_LEN - 1),
+        );
+        assert!(id.index() < Id::MAX_U32);
+        let (page, slot) = split_id(id);
+        assert_eq!((page, slot.0), (PageIndex(MAX_PAGES - 1), PAGE_LEN - 1));
+    }
+
+    #[test]
+    #[should_panic(expected = "no room for another page")]
+    fn a_page_past_the_last_is_refused_when_it_is_pushed() {
+        PageIndex::pushed(MAX_PAGES);
+    }
+
+    #[test]
+    #[should_panic]
+    fn a_slot_past_the_end_of_its_page_is_refused() {
+        SlotIndex::new(PAGE_LEN);
+    }
+
+    #[test]
+    fn an_index_is_masked_into_its_page() {
+        assert_eq!(SlotIndex::masked(3).0, 3);
+        assert_eq!(SlotIndex::masked(PAGE_LEN + 3).0, 3);
+        assert_eq!(SlotIndex::masked(usize::MAX).0, PAGE_LEN - 1);
+    }
+
+    /// An id read from a saved state is in a page that a table can have, or it is refused before
+    /// any page is pushed to reach it.
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn a_saved_id_past_the_last_page_is_refused_and_no_page_is_pushed() {
+        // `from_bits` holds the index plus one.
+        let last = Id::from_bits((MAX_PAGES * PAGE_LEN) as u64);
+        assert_eq!(PageIndex::restored(last), Some(PageIndex(MAX_PAGES - 1)));
+        let past = Id::from_bits((MAX_PAGES * PAGE_LEN) as u64 + 1);
+        assert_eq!(PageIndex::restored(past), None);
+
+        let mut table = Table::default();
+        let refused = table.allocate_restored::<DummySlot>(
+            Id::from_bits(u64::from(u32::MAX)),
+            IngredientIndex::new(0),
+            &Arc::new(MemoTableTypes::default()),
+            DummySlot,
+        );
+        assert_eq!(refused.err(), Some(RestoreAllocationError::PageOutOfRange));
+        assert_eq!(table.page_count(), 0);
+    }
 }

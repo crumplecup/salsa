@@ -1932,8 +1932,6 @@ mod persistence {
             while let Some(id) = access.next_key::<String>()? {
                 let value: DeserializeValue<C> = crate::blob::next_value(&mut access, blobs)?;
                 let id = Id::from_bits(id.parse::<u64>().map_err(de::Error::custom)?);
-                let (page_idx, _) = crate::table::split_id(id);
-
                 // Determine the value shard.
                 let hash = ingredient.hasher.hash_one(&value.fields.0);
                 let shard_index = ingredient.shard(hash);
@@ -1967,12 +1965,12 @@ mod persistence {
                 let (allocated_id, value) = zalsa
                     .table_mut()
                     .allocate_restored::<Value<C>>(
-                        page_idx,
+                        id,
                         ingredient.ingredient_index(),
                         ingredient.memo_table_types(),
                         value,
                     )
-                    .unwrap_or_else(|| panic!("serialized an invalid `Id`: {id:?}"));
+                    .unwrap_or_else(|_| panic!("serialized an invalid `Id`: {id:?}"));
 
                 assert_eq!(
                     allocated_id.index(),

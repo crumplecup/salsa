@@ -701,8 +701,6 @@ mod persistence {
             while let Some(id) = access.next_key::<u64>()? {
                 let value: DeserializeValue<C> = crate::blob::next_value(&mut access, blobs)?;
                 let id = Id::from_bits(id);
-                let (page_idx, _) = crate::table::split_id(id);
-
                 let value = Value::<C> {
                     fields: value.fields.0,
                     revisions: value.revisions,
@@ -715,12 +713,12 @@ mod persistence {
                     zalsa
                         .table_mut()
                         .allocate_restored::<Value<C>>(
-                            page_idx,
+                            id,
                             ingredient.ingredient_index(),
                             ingredient.memo_table_types(),
                             value,
                         )
-                        .unwrap_or_else(|| panic!("serialized an invalid `Id`: {id:?}"))
+                        .unwrap_or_else(|_| panic!("serialized an invalid `Id`: {id:?}"))
                         .0
                 });
 
