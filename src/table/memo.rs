@@ -278,22 +278,21 @@ impl<'a> MemoTableWithTypes<'a> {
         (new, old)
     }
 
-    /// [`Self::insert`] for a memo that does not know its type, which is checked against `type_id`: what it
-    /// displaced, if anything, is as the memo was, of the same type.
+    /// [`Self::insert`] for a memo that does not know its type, which is checked against the type the
+    /// table registered for the slot: what it displaced, if anything, is as the memo was, of the same type.
     ///
-    /// The table owns `memo` from here on: it must be a leaked allocation nothing else owns.
+    /// The table owns the memo from here on.
     #[cfg(feature = "persistence")]
     pub(crate) fn insert_erased(
         self,
         memo_ingredient_index: MemoIngredientIndex,
-        memo: NonNull<DummyMemo>,
-        type_id: TypeId,
+        memo: Unpublished,
     ) -> Option<NonNull<DummyMemo>> {
         let index = memo_ingredient_index.as_usize();
-        if self.types.types[index].type_id != type_id {
+        if self.types.types[index].type_id != memo.type_id {
             type_assert_failed(memo_ingredient_index);
         }
-        NonNull::new(self.store(index, memo))
+        NonNull::new(self.store(index, memo.memo))
     }
 
     /// Returns a pointer to the memo at the given index, if one has been inserted.
@@ -366,6 +365,28 @@ impl<'a> MemoTableWithTypes<'a> {
         }
 
         (entries.heap_size(), memory_usage)
+    }
+}
+
+/// A memo allocation that a table can take: leaked from a `Box`, owned by nothing else, and of the
+/// type that `type_id` names. What the table is given is read later as that type, so this is what
+/// makes taking it safe.
+#[cfg(feature = "persistence")]
+pub(crate) struct Unpublished {
+    memo: NonNull<DummyMemo>,
+    type_id: TypeId,
+}
+
+#[cfg(feature = "persistence")]
+impl Unpublished {
+    /// # Safety
+    ///
+    /// `memo` must be the base address of an allocation leaked from a `Box<M>`, where `type_id` is
+    /// `TypeId::of::<M>()` and `M` is a memo type, and which no other owner will free: readers of an
+    /// earlier publication of it can only hold shared references, which the table outlives by freeing
+    /// only through exclusive access.
+    pub(crate) unsafe fn new(memo: NonNull<DummyMemo>, type_id: TypeId) -> Self {
+        Self { memo, type_id }
     }
 }
 

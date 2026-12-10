@@ -463,6 +463,81 @@ mod tests {
         }
     }
 
+    /// A memo that does not know its type is published as the type its slot registered, and what
+    /// it displaces comes back as the allocation it was.
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn erased_insertion_checks_the_slot_type_and_returns_what_it_displaced() {
+        use crate::table::memo::Unpublished;
+
+        /// Leaks `memo` as an allocation a table can take, and says where it is.
+        fn leak<M: Memo>(memo: M) -> (NonNull<M>, Unpublished) {
+            let pointer = NonNull::from(Box::leak(Box::new(memo)));
+            // SAFETY: A fresh leaked `Box<M>` that this fixture alone owns, with the type id of `M`.
+            let token = unsafe {
+                Unpublished::new(
+                    MemoEntryType::to_dummy(pointer),
+                    std::any::TypeId::of::<M>(),
+                )
+            };
+            (pointer, token)
+        }
+
+        let index = MemoIngredientIndex::from_usize(0);
+        let mut types = MemoTableTypes::default();
+        types.set(index, MemoEntryType::of::<CountedMemo<true>>());
+        let mut table = MemoTable::default();
+        let drops = Arc::new(AtomicUsize::new(0));
+        // SAFETY: This fixture owns the table exclusively and uses one type registry for every
+        // access. The memos it leaks are freed by the fixture or the table, once.
+        unsafe {
+            let (_, first) = leak(CountedMemo::<true>(drops.clone()));
+            assert!(
+                types
+                    .attach_memos(&table)
+                    .insert_erased(index, first)
+                    .is_none()
+            );
+
+            // Another type is refused, and the slot keeps what it held. The refused memo is the
+            // fixture's still, as the table never took it.
+            let (refused, wrong) = leak(CountedMemo::<false>(drops.clone()));
+            let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                types.attach_memos(&table).insert_erased(index, wrong)
+            }));
+            assert!(attempt.is_err());
+            drop(Box::from_raw(refused.as_ptr()));
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
+            assert!(
+                types
+                    .attach_memos(&table)
+                    .get::<CountedMemo<true>>(index)
+                    .is_some()
+            );
+
+            // The same type displaces the first, which is returned and no longer the table's.
+            let (second, token) = leak(CountedMemo::<true>(drops.clone()));
+            let displaced = types
+                .attach_memos(&table)
+                .insert_erased(index, token)
+                .expect("the first memo was displaced");
+            drop(Box::from_raw(
+                displaced.cast::<CountedMemo<true>>().as_ptr(),
+            ));
+            assert_eq!(drops.load(Ordering::Relaxed), 2);
+            assert_eq!(
+                types
+                    .attach_memos(&table)
+                    .get::<CountedMemo<true>>(index)
+                    .map(NonNull::as_ptr),
+                Some(second.as_ptr())
+            );
+
+            types.attach_memos_mut(&mut table).drop();
+            assert_eq!(drops.load(Ordering::Relaxed), 3);
+        }
+    }
+
     #[cfg(feature = "persistence")]
     #[test]
     fn rejected_owned_replacement_preserves_the_slot_and_drops_the_incoming_box() {

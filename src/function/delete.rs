@@ -326,9 +326,12 @@ impl OwnedMemo {
         let vtable = self.vtable;
         let (value, _) = self.into_parts();
         let new = value.cast();
+        // SAFETY: `value` is the allocation of the `Box<T>` this owner held alone, which `into_parts`
+        // released without freeing, and the vtable's type id is `T`'s, as `erase` made it.
+        let unpublished = unsafe { crate::table::memo::Unpublished::new(new, vtable.type_id) };
         // A type mismatch panics here, with `value` not yet owned by the table: it is leaked, not
         // freed, which is the safe side for a bug that cannot happen.
-        let old = table.insert_erased(index, new, vtable.type_id);
+        let old = table.insert_erased(index, unpublished);
         let old = old.map(|old| OwnedMemo {
             value: old.cast(),
             vtable,
