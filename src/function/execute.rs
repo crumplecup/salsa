@@ -914,6 +914,8 @@ where
         // started, which are told to it through the thread's running total.
         let outer = CHILDREN_NANOS.with(|children| children.replace(0));
         let outer_run = CHILDREN_RUN.with(|run| run.replace(0));
+        let outer_cpu = CHILDREN_CPU_NANOS.with(|children| children.replace(0));
+        let cpu_started = thread_cpu_nanos();
         let started = std::time::Instant::now();
         let new_value = C::execute(
             db,
@@ -922,6 +924,11 @@ where
         let total = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let children =
             CHILDREN_NANOS.with(|children| children.replace(outer.saturating_add(total)));
+        // The same in the time the thread was running: not what it waited for (another thread's query, a lock) or was
+        // kept from running for, which is in the time above and is not what running the query again would cost.
+        let cpu_total = thread_cpu_nanos().saturating_sub(cpu_started);
+        let cpu_children = CHILDREN_CPU_NANOS
+            .with(|children| children.replace(outer_cpu.saturating_add(cpu_total)));
         // How many queries this one started that ran, and (for the one that started it) that this one ran too.
         let run = CHILDREN_RUN.with(|run| run.replace(outer_run.saturating_add(1)));
         // How many distinct dependencies and outputs it has, as far as it got: what it will be saved with.
@@ -943,6 +950,7 @@ where
             asked_by,
             ingredient = C::DEBUG_NAME,
             nanos = total.saturating_sub(children),
+            cpu_nanos = cpu_total.saturating_sub(cpu_children),
             children_nanos = children,
             children_run = run,
             edges = edges as u64,
@@ -958,8 +966,33 @@ where
 crate::sync::thread_local! {
     /// The time the queries started by the one now running have taken, in nanoseconds.
     static CHILDREN_NANOS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The time the thread was running for the queries started by the one now running, in nanoseconds.
+    static CHILDREN_CPU_NANOS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// How many queries started by the one now running have run.
     static CHILDREN_RUN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The time this thread has been running, in nanoseconds, as the scheduler counts it: 0 where it cannot be read.
+#[cfg(target_os = "linux")]
+fn thread_cpu_nanos() -> u64 {
+    use std::os::unix::fs::FileExt as _;
+    thread_local! {
+        static STAT: Option<std::fs::File> = std::fs::File::open("/proc/thread-self/schedstat").ok();
+    }
+    STAT.with(|file| {
+        let mut buffer = [0_u8; 64];
+        let read = file
+            .as_ref()
+            .and_then(|file| file.read_at(&mut buffer, 0).ok())?;
+        let text = std::str::from_utf8(&buffer[..read]).ok()?;
+        text.split_ascii_whitespace().next()?.parse().ok()
+    })
+    .unwrap_or(0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn thread_cpu_nanos() -> u64 {
+    0
 }
 
 struct PreviousIteration {
