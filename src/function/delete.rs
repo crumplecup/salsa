@@ -614,6 +614,66 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 
+    /// A fresh allocation has no aliases, so dropping its owner frees it: the one drop that does.
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn dropping_an_unpublished_owner_frees_its_allocation() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let owner = SharedBox::from_box(Box::new(CountDrop(drops.clone())));
+        assert_eq!(owner.as_ref().0.load(Ordering::SeqCst), 0);
+        drop(owner);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    /// The same for an owner that has forgotten its type: its vtable frees the allocation.
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn dropping_an_unpublished_erased_owner_frees_its_allocation() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let owner = SharedBox::from_box(Box::new(CountDrop(drops.clone()))).erase();
+        assert_eq!(
+            owner.downcast_ref::<CountDrop>().0.load(Ordering::SeqCst),
+            0
+        );
+        drop(owner);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+
+    /// An erased owner gives its memo back only as the type it was made as. A wrong type panics
+    /// before anything is reinterpreted, and the owner that unwinds frees its allocation through
+    /// the type's own vtable, once.
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn an_erased_owner_is_read_only_as_its_own_type() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let owner = SharedBox::from_box(Box::new(CountDrop(drops.clone()))).erase();
+        let wrong = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            owner.downcast_ref::<String>().len()
+        }));
+        assert!(wrong.is_err(), "reading it as another type must panic");
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            0,
+            "a refused read frees nothing"
+        );
+
+        let wrong = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = owner.into_shared::<String>();
+        }));
+        assert!(wrong.is_err(), "taking it as another type must panic");
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            1,
+            "the unwinding owner freed it once"
+        );
+
+        let owner = SharedBox::from_box(Box::new(CountDrop(drops.clone()))).erase();
+        let typed = owner.into_shared::<CountDrop>();
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        drop(typed);
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+    }
+
     #[cfg(feature = "persistence")]
     #[test]
     fn published_allocations_require_a_revision_boundary_in_their_own_storage() {
