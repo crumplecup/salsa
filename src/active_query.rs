@@ -143,6 +143,11 @@ impl ActiveQuery {
         }
     }
 
+    /// How many distinct dependencies and outputs the query has so far.
+    pub(crate) fn edge_count(&self) -> usize {
+        self.input_outputs.len()
+    }
+
     pub(super) fn add_read_simple(
         &mut self,
         input: DatabaseKeyIndex,

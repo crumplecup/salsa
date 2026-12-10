@@ -913,6 +913,7 @@ where
         // What this query took on its own: the time it ran less the time of the queries it
         // started, which are told to it through the thread's running total.
         let outer = CHILDREN_NANOS.with(|children| children.replace(0));
+        let outer_run = CHILDREN_RUN.with(|run| run.replace(0));
         let started = std::time::Instant::now();
         let new_value = C::execute(
             db,
@@ -921,6 +922,12 @@ where
         let total = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let children =
             CHILDREN_NANOS.with(|children| children.replace(outer.saturating_add(total)));
+        // How many queries this one started that ran, and (for the one that started it) that this one ran too.
+        let run = CHILDREN_RUN.with(|run| run.replace(outer_run.saturating_add(1)));
+        // How many distinct dependencies and outputs it has, as far as it got: what it will be saved with.
+        let edges = crate::plumbing::ZalsaDatabase::zalsa_local(db)
+            .try_with_query_stack(|stack| stack.last().map_or(0, |query| query.edge_count()))
+            .unwrap_or(0);
         // Which query asked for this one: the one below it on the stack, or none, when what asked is not a query (the host, or a verification running it again).
         let asked_by = crate::plumbing::ZalsaDatabase::zalsa_local(db)
             .try_with_query_stack(|stack| {
@@ -936,6 +943,9 @@ where
             asked_by,
             ingredient = C::DEBUG_NAME,
             nanos = total.saturating_sub(children),
+            children_nanos = children,
+            children_run = run,
+            edges = edges as u64,
             again = u64::from(again),
             key = active_query.database_key_index.key_index().as_bits(),
             "a query executed"
@@ -948,6 +958,8 @@ where
 crate::sync::thread_local! {
     /// The time the queries started by the one now running have taken, in nanoseconds.
     static CHILDREN_NANOS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// How many queries started by the one now running have run.
+    static CHILDREN_RUN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 struct PreviousIteration {
