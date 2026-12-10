@@ -708,7 +708,7 @@ where
             zalsa.assert_ingredient(self);
             let (new, replaced) = memo::publish_typed::<C>(
                 zalsa,
-                zalsa.memo_table_for::<C::SalsaStruct<'_>>(id),
+                id,
                 memo_ingredient_index,
                 memo,
                 self.database_key_index(id),
