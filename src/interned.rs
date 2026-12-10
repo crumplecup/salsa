@@ -1773,7 +1773,7 @@ mod persistence {
                 |value: &Value<C>| !value.changed.load(std::sync::atomic::Ordering::Acquire);
 
             // Each slot, and each run that stands for a chunk, is an entry; the length is not known before the runs are.
-            let blobs = crate::blob::blobs(&serializer);
+            let blobs = crate::blob::writing();
             let mut map = serializer.serialize_map(None)?;
             let (mut reused_chunks, mut reused_slots) = (0_u64, 0_u64);
             let mut at = 0;
@@ -1899,7 +1899,7 @@ mod persistence {
         where
             D: serde::Deserializer<'de>,
         {
-            let blobs = crate::blob::expects_blobs(&deserializer);
+            let blobs = crate::blob::reading();
             deserializer.deserialize_map(Self { blobs, ..self })
         }
     }

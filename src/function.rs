@@ -2325,7 +2325,7 @@ mod persistence {
                 inspection,
                 errors,
             } = self;
-            let blobs = crate::blob::blobs(&serializer);
+            let blobs = crate::blob::writing();
             let reader = crate::zalsa::MemoReader::snapshot(inspection);
             let zalsa = reader.storage();
 
@@ -3194,7 +3194,7 @@ mod persistence {
         where
             D: serde::Deserializer<'de>,
         {
-            let blobs = crate::blob::expects_blobs(&deserializer);
+            let blobs = crate::blob::reading();
             deserializer.deserialize_map(Self { blobs, ..self })
         }
     }

@@ -504,8 +504,9 @@ fn assigned_values_refuse_retirement_without_changing_revision() {
 #[test]
 fn incompatible_snapshot_versions_fail_before_loading_memos() {
     let _fixture = FIXTURE.lock().unwrap();
-    // Versions 1 and 2 are the two ways of writing stamps (see `stamps`); any other is refused.
-    for encoded in ["[0]", "[3]", "{\"ingredients\":[]}"] {
+    // Versions 2 and 3 are the two ways of saving entries (see `blob`); any other is refused, as is 1, the format of
+    // stamps as they were, which is no longer written or read.
+    for encoded in ["[0]", "[1]", "[4]", "{\"ingredients\":[]}"] {
         let mut db = Db::default();
         let error =
             <dyn Database>::deserialize(&mut db, &mut serde_json::Deserializer::from_str(encoded))

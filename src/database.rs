@@ -735,6 +735,8 @@ mod persistence {
             let inspection = zalsa.exclusive_memos().into_inspection();
             let zalsa = inspection.storage();
             zalsa.begin_save();
+            // Measured as a binary state is, which is what the sizes are of.
+            let _blobs = crate::blob::Writing::enter(true);
             zalsa
                 .ingredients()
                 .filter(|ingredient| ingredient.should_serialize(zalsa))
@@ -813,14 +815,17 @@ mod persistence {
                 .collect::<Vec<_>>();
             // Structs before the tracked functions whose memos refer to them.
             ingredients.sort_by_key(|ingredient| ingredient.jar_kind());
+            let format = RecordedFormat::default();
             header(&SerializeHeader {
-                format: FormatVersion,
+                format: &format,
                 runtime: zalsa.runtime(),
                 ingredients: ingredients
                     .iter()
                     .map(|i| i.ingredient_index().as_u32())
                     .collect(),
             })?;
+            // The ingredients are saved as the header says, whatever serializers they are given to.
+            let _blobs = crate::blob::Writing::enter(format.blobs());
             // A memo is saved with the edges it was restored with; which of its own edges are saved
             // as the watermark depends on the durability of what they read, so a write that changed
             // one makes the memos of every function suspect.
@@ -872,6 +877,7 @@ mod persistence {
             D: serde::Deserializer<'db>,
         {
             let _restoring = crate::stamps::Restoring::enter(header.runtime.current_revision());
+            let _blobs = crate::blob::Reading::enter(header._format.blobs());
             let zalsa = self.zalsa_mut();
             let index = restore_ingredient_index(zalsa, index)?;
             zalsa.invalidate_memo_layers();
@@ -1014,27 +1020,78 @@ mod persistence {
     // Ownership declarations change the memo encoding. Reject snapshots that cannot
     // distinguish absent policy from a proved shared declaration before loading memos.
     //
-    // The one format: every stamp (the revision a memo was verified at, a slot interned at, an input
-    // changed at) is written as the first revision when it says only that the thing was current as of the
-    // save, and the state is read back so (see `stamps`). It is a number so that a state of another one is
-    // refused, and what writes one needs no other reader: a state of another build is saved again.
-    #[derive(Clone, Copy)]
-    struct FormatVersion;
+    // Every stamp (the revision a memo was verified at, a slot interned at, an input changed at) is written as
+    // the first revision when it says only that the thing was current as of the save, and the state is read back so (see
+    // `stamps`). The number is also how the entries of each ingredient are saved: 2 as the fields they are made of, which
+    // is what a serializer for people to read (JSON) writes, and 3 as bytes of their own (see `blob`), which is what any
+    // other writes. A restore does what the number says, so what it reads from may be any deserializer, and a state of
+    // another number is refused: a state of another build is saved again.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum FormatVersion {
+        Fields,
+        Blobs,
+    }
 
-    const FORMAT: u32 = 2;
+    impl FormatVersion {
+        /// What a save writes, given whether its serializer is for people to read.
+        fn written_by(human_readable: bool) -> Self {
+            if human_readable {
+                Self::Fields
+            } else {
+                Self::Blobs
+            }
+        }
+
+        /// Whether the entries of the ingredients are bytes of their own.
+        fn blobs(self) -> bool {
+            self == Self::Blobs
+        }
+    }
 
     impl serde::Serialize for FormatVersion {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            serializer.serialize_u32(FORMAT)
+            serializer.serialize_u32(match self {
+                Self::Fields => 2,
+                Self::Blobs => 3,
+            })
         }
     }
 
     impl<'de> serde::Deserialize<'de> for FormatVersion {
         fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
             match <u32 as serde::Deserialize>::deserialize(deserializer)? {
-                FORMAT => Ok(Self),
+                2 => Ok(Self::Fields),
+                3 => Ok(Self::Blobs),
                 _ => Err(de::Error::custom("unsupported Salsa ownership format")),
             }
+        }
+    }
+
+    /// The format a save writes: for the serializer that writes it to say, by its kind.
+    struct WrittenFormat;
+
+    impl serde::Serialize for WrittenFormat {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            FormatVersion::written_by(serializer.is_human_readable()).serialize(serializer)
+        }
+    }
+
+    /// The format a segmented save writes, kept for the ingredients that follow, which may be written by other serializers.
+    #[derive(Default)]
+    struct RecordedFormat(std::cell::Cell<Option<FormatVersion>>);
+
+    impl RecordedFormat {
+        /// Whether the ingredients are saved as bytes of their own, once the format is written.
+        fn blobs(&self) -> bool {
+            self.0.get().is_some_and(FormatVersion::blobs)
+        }
+    }
+
+    impl serde::Serialize for RecordedFormat {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let format = FormatVersion::written_by(serializer.is_human_readable());
+            self.0.set(Some(format));
+            format.serialize(serializer)
         }
     }
 
@@ -1058,7 +1115,6 @@ mod persistence {
     /// restore.
     #[derive(serde::Deserialize)]
     pub struct SegmentHeader {
-        /// Read to be refused when it is not this build's.
         #[serde(rename = "format")]
         _format: FormatVersion,
         runtime: Runtime,
@@ -1113,6 +1169,7 @@ mod persistence {
             }
             let _restoring =
                 crate::stamps::Restoring::enter(self.header.runtime.current_revision());
+            let _blobs = crate::blob::Reading::enter(self.header._format.blobs());
             let index = IngredientIndex::new(index); // validated by begin_restore
             let mut ingredient = staged.take_ingredient(index);
             let result =
@@ -1157,7 +1214,7 @@ mod persistence {
 
     #[derive(serde::Serialize)]
     struct SerializeHeader<'db> {
-        format: FormatVersion,
+        format: &'db RecordedFormat,
         runtime: &'db Runtime,
         ingredients: Vec<u32>,
     }
@@ -1165,7 +1222,7 @@ mod persistence {
     #[derive(serde::Serialize)]
     #[serde(rename = "Database")]
     pub struct SerializeDatabase<'db> {
-        format: FormatVersion,
+        format: WrittenFormat,
         runtime: &'db Runtime,
         ingredients: SerializeIngredients<'db>,
     }
@@ -1182,7 +1239,7 @@ mod persistence {
             let inspection = zalsa.exclusive_memos().into_inspection();
             let zalsa = inspection.storage();
             Self {
-                format: FormatVersion,
+                format: WrittenFormat,
                 runtime: zalsa.runtime(),
                 ingredients: SerializeIngredients(inspection, errors),
             }
@@ -1198,6 +1255,8 @@ mod persistence {
         {
             let SerializeIngredients(inspection, errors) = self;
             let zalsa = inspection.storage();
+            // The format written before this was the one of this serializer's kind, and it is the same serializer.
+            let _blobs = crate::blob::Writing::enter(!serializer.is_human_readable());
 
             let mut ingredients = zalsa
                 .ingredients()
@@ -1287,13 +1346,14 @@ mod persistence {
         where
             V: SeqAccess<'de>,
         {
-            let FormatVersion = seq
+            let format: FormatVersion = seq
                 .next_element()?
                 .ok_or_else(|| de::Error::invalid_length(0, &self))?;
             let mut runtime: Runtime = seq
                 .next_element()?
                 .ok_or_else(|| de::Error::invalid_length(1, &self))?;
             let _restoring = crate::stamps::Restoring::enter(runtime.current_revision());
+            let _blobs = crate::blob::Reading::enter(format.blobs());
             let () = seq
                 .next_element_seed(DeserializeIngredients(self.0))?
                 .ok_or_else(|| de::Error::invalid_length(2, &self))?;
@@ -1342,6 +1402,8 @@ mod persistence {
                         };
                         let _restoring =
                             crate::stamps::Restoring::enter(Runtime::current_revision(runtime));
+                        let _blobs =
+                            crate::blob::Reading::enter(format.is_some_and(FormatVersion::blobs));
                         ingredients = Some(map.next_value_seed(DeserializeIngredients(self.0))?);
                     }
                 }

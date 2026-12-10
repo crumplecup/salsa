@@ -603,7 +603,7 @@ mod persistence {
         {
             let zalsa = self.inspection.storage();
 
-            let blobs = crate::blob::blobs(&serializer);
+            let blobs = crate::blob::writing();
             let count = zalsa.table().slots_of::<Value<C>>().count();
             let mut map = serializer.serialize_map(Some(count))?;
 
@@ -680,7 +680,7 @@ mod persistence {
         where
             D: serde::Deserializer<'de>,
         {
-            let blobs = crate::blob::expects_blobs(&deserializer);
+            let blobs = crate::blob::reading();
             deserializer.deserialize_map(Self { blobs, ..self })
         }
     }

@@ -6,23 +6,70 @@
 //! is decoded afterwards by [`rmp_serde`] with the types it has, with no erasure: a restore does a few
 //! calls an entry, not a few dozen. The bytes are MessagePack, which is also what values are saved as.
 //!
-//! A format meant to be read by a person (JSON) keeps its entries as they are: [`blobs`] says which is the case,
-//! the same way when saving and when restoring, so what was saved restores.
+//! A format meant to be read by a person (JSON) keeps its entries as they are. Which of the two a state has is
+//! written in it, as its format number, by the serializer that saved its header: a restore does what the state says
+//! and not what its own deserializer would have done, so that what was saved restores whichever serializers and
+//! deserializers a caller uses on either side. [`Writing`] and [`Reading`] hold the choice while the ingredients of a
+//! state are saved or restored, on the thread that does it.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::fmt;
 
 use serde::de::{self, DeserializeOwned};
 use serde::ser::{self, SerializeMap};
 
-/// Whether a serializer saves entries as bytes of their own.
-pub(crate) fn blobs<S: ser::Serializer>(serializer: &S) -> bool {
-    !serializer.is_human_readable()
+thread_local! {
+    static WRITING: Cell<Option<bool>> = const { Cell::new(None) };
+    static READING: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-/// Whether a deserializer reads entries as bytes of their own: whether the serializer that wrote them saved them so.
-pub(crate) fn expects_blobs<'de, D: de::Deserializer<'de>>(deserializer: &D) -> bool {
-    !deserializer.is_human_readable()
+/// For as long as it is held, ingredients are saved with their entries as bytes of their own, or not, as given.
+#[must_use = "the choice holds while this is held"]
+pub(crate) struct Writing(Option<bool>);
+
+impl Writing {
+    pub(crate) fn enter(blobs: bool) -> Self {
+        Self(WRITING.replace(Some(blobs)))
+    }
+}
+
+impl Drop for Writing {
+    fn drop(&mut self) {
+        WRITING.set(self.0);
+    }
+}
+
+/// For as long as it is held, ingredients are restored with their entries as the state says they were saved.
+#[must_use = "the choice holds while this is held"]
+pub(crate) struct Reading(Option<bool>);
+
+impl Reading {
+    pub(crate) fn enter(blobs: bool) -> Self {
+        Self(READING.replace(Some(blobs)))
+    }
+}
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        READING.set(self.0);
+    }
+}
+
+/// Whether the entries of the ingredient being saved are saved as bytes of their own. An ingredient is only saved
+/// by a save of a state, which says so (see [`Writing`]).
+pub(crate) fn writing() -> bool {
+    WRITING
+        .get()
+        .expect("an ingredient is saved inside the save of a state, which says how its entries are")
+}
+
+/// Whether the entries of the ingredient being restored were saved as bytes of their own. An ingredient is only
+/// restored by a restore of a state, which says so (see [`Reading`]).
+pub(crate) fn reading() -> bool {
+    READING.get().expect(
+        "an ingredient is restored inside the restore of a state, which says how its entries are",
+    )
 }
 
 /// Writes an entry of `map`: as bytes of its own when `blobs`, or else as it is. `failed` says what an
@@ -141,7 +188,7 @@ mod tests {
 
     impl serde::Serialize for Entries {
         fn serialize<S: ser::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            let blobs = blobs(&serializer);
+            let blobs = writing();
             let mut map = serializer.serialize_map(Some(self.0.len()))?;
             for (key, entry) in &self.0 {
                 serialize_entry(&mut map, blobs, key, entry, ser::Error::custom)?;
@@ -170,16 +217,22 @@ mod tests {
                 }
             }
 
-            let blobs = expects_blobs(&deserializer);
-            deserializer.deserialize_map(Visitor(blobs))
+            deserializer.deserialize_map(Visitor(reading()))
         }
+    }
+
+    /// Saves the entries as a state does: with the choice a header says, by the serializer given.
+    fn saved(blobs: bool, save: impl FnOnce(&Entries) -> Vec<u8>) -> Vec<u8> {
+        let _writing = Writing::enter(blobs);
+        save(&entries())
     }
 
     #[test]
     fn binary_formats_save_bytes_and_restore_them_borrowed_or_not() {
-        let bytes = rmp_serde::to_vec(&entries()).unwrap();
+        let bytes = saved(true, |entries| rmp_serde::to_vec(entries).unwrap());
         // The entries are binary values of their own, not arrays of fields.
         assert!(bytes.windows(3).any(|window| window == b"one"));
+        let _reading = Reading::enter(true);
         for restored in [
             rmp_serde::from_slice::<Entries>(&bytes).unwrap(),
             rmp_serde::from_read::<_, Entries>(&bytes[..]).unwrap(),
@@ -190,26 +243,50 @@ mod tests {
 
     #[test]
     fn human_readable_formats_keep_their_entries_readable() {
-        let text = serde_json::to_string(&entries()).unwrap();
+        let text = {
+            let _writing = Writing::enter(false);
+            serde_json::to_string(&entries()).unwrap()
+        };
         assert_eq!(
             text,
             r#"{"1":{"name":"one","numbers":[1,2,3]},"2":{"name":"two","numbers":[]}}"#
         );
+        let _reading = Reading::enter(false);
         assert_eq!(
             serde_json::from_str::<Entries>(&text).unwrap().0,
             entries().0
         );
     }
 
+    /// What a state says is what restores it, whatever the deserializer calls itself: this is a deserializer that says it
+    /// is for people to read, given the bytes of a serializer that said it was not.
+    #[test]
+    fn the_state_says_how_its_entries_are_saved_and_not_the_deserializer() {
+        let bytes = saved(true, |entries| rmp_serde::to_vec(entries).unwrap());
+        let _reading = Reading::enter(true);
+        let mut readable = rmp_serde::Deserializer::new(&bytes[..]).with_human_readable();
+        let restored = <Entries as serde::Deserialize>::deserialize(&mut readable).unwrap();
+        assert_eq!(restored.0, entries().0);
+
+        let fields = {
+            let _writing = Writing::enter(false);
+            rmp_serde::to_vec(&entries()).unwrap()
+        };
+        let _reading = Reading::enter(false);
+        let restored = rmp_serde::from_slice::<Entries>(&fields).unwrap();
+        assert_eq!(restored.0, entries().0);
+    }
+
     #[test]
     fn a_damaged_entry_is_an_error_with_the_format_error_kept() {
-        let mut bytes = rmp_serde::to_vec(&entries()).unwrap();
+        let mut bytes = saved(true, |entries| rmp_serde::to_vec(entries).unwrap());
         // Break the string of the first entry: "one" becomes a length that runs past its entry.
         let at = bytes
             .windows(3)
             .position(|window| window == b"one")
             .unwrap();
         bytes[at - 1] = 0xa9;
+        let _reading = Reading::enter(true);
         let context = crate::restore::RestoreContext::enter();
         let error = context
             .finish(rmp_serde::from_slice::<Entries>(&bytes))
