@@ -153,8 +153,7 @@ fn scratch(bencher: divan::Bencher, shape: &Shape) {
         .with_inputs(salsa::DatabaseImpl::default)
         .bench_local_refs(|db| {
             let ran = RAN.load(Ordering::Relaxed);
-            build(db, *shape);
-            black_box(read_trees(db, TREES, false));
+            black_box(timed_scratch(db, *shape));
             assert_eq!(RAN.load(Ordering::Relaxed) - ran, TREES * nodes(*shape));
         });
 }
@@ -168,8 +167,7 @@ fn restore_read(bencher: divan::Bencher, case: &Case) {
         .with_inputs(salsa::DatabaseImpl::default)
         .bench_local_refs(|db| {
             let ran = RAN.load(Ordering::Relaxed);
-            restore(db, &snapshot);
-            black_box(read_trees(db, trees, case.spread));
+            black_box(timed_restored(db, &snapshot, trees, case.spread));
             assert_eq!(RAN.load(Ordering::Relaxed), ran);
         });
 }
@@ -244,6 +242,25 @@ fn snapshot(shape: Shape) -> Vec<u8> {
     black_box(read_trees(&db, TREES, false));
     let db: &mut dyn Database = &mut db;
     rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
+}
+
+/// What `scratch` times, in a function of its own so that a profiler can pick it out from what is built around it.
+#[inline(never)]
+fn timed_scratch(db: &mut salsa::DatabaseImpl, shape: Shape) -> usize {
+    build(db, shape);
+    read_trees(db, TREES, false)
+}
+
+/// What `restore_read` times.
+#[inline(never)]
+fn timed_restored(
+    db: &mut salsa::DatabaseImpl,
+    snapshot: &[u8],
+    trees: usize,
+    spread: bool,
+) -> usize {
+    restore(db, snapshot);
+    read_trees(db, trees, spread)
 }
 
 #[inline(never)]
