@@ -2295,6 +2295,33 @@ mod persistence {
     use serde::de;
     use serde::ser::SerializeMap;
 
+    /// The key of the entry of a memo: `ingredient:key`, both in decimal.
+    ///
+    /// Written by hand, not with `format!`, because it runs once for every memo saved.
+    pub(super) fn entry_key(ingredient: u32, key: u64) -> String {
+        fn push_decimal(out: &mut String, mut n: u64) {
+            let mut digits = [0u8; 20];
+            let mut at = digits.len();
+            loop {
+                at -= 1;
+                digits[at] = b'0' + (n % 10) as u8;
+                n /= 10;
+                if n == 0 {
+                    break;
+                }
+            }
+            for &digit in &digits[at..] {
+                out.push(char::from(digit));
+            }
+        }
+        // Up to 10 digits, a colon, and up to 20 digits.
+        let mut text = String::with_capacity(31);
+        push_decimal(&mut text, u64::from(ingredient));
+        text.push(':');
+        push_decimal(&mut text, key);
+        text
+    }
+
     pub(super) struct SerializeIngredient<'db, C>
     where
         C: Configuration,
@@ -2459,11 +2486,7 @@ mod persistence {
                     && replay.is_none()
                     && memo.bytes_hold_at(zalsa.current_revision());
                 items.push((
-                    format!(
-                        "{}:{}",
-                        entry.ingredient_index().as_u32(),
-                        entry.key_index().as_bits()
-                    ),
+                    entry_key(entry.ingredient_index().as_u32(), entry.key_index().as_bits()),
                     memo,
                     clean,
                 ));
@@ -3396,6 +3419,24 @@ mod persistence {
 
             ingredient.restored_sets = restored_sets;
             Ok(())
+        }
+    }
+}
+
+#[cfg(all(test, feature = "persistence"))]
+mod entry_key_tests {
+    use super::persistence::entry_key;
+
+    #[test]
+    fn entry_key_is_the_decimal_text_of_both_numbers() {
+        for ingredient in [0, 1, 9, 10, 99, 100, 4_294_967_295] {
+            for key in [0, 1, 9, 10, 4_294_967_296, u64::MAX - 1, u64::MAX] {
+                assert_eq!(
+                    entry_key(ingredient, key),
+                    format!("{ingredient}:{key}"),
+                    "ingredient {ingredient}, key {key}"
+                );
+            }
         }
     }
 }
