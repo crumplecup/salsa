@@ -2492,19 +2492,107 @@ pub(crate) mod persistence {
             D: serde::Deserializer<'de>,
         {
             let key: DatabaseKeyIndex = serde::Deserialize::deserialize(deserializer)?;
-            let id = key.key_index();
+            QueryEdge::saved(key.key_index(), key.ingredient_index())
+                .map_err(crate::restore::dependency_error)
+        }
+    }
 
-            let edge = QueryEdge {
+    impl QueryEdge {
+        /// The edge a state saved as this id of this ingredient. A set is not saved as an edge.
+        fn saved(
+            id: crate::Id,
+            ingredient: crate::IngredientIndex,
+        ) -> Result<Self, crate::DependencyRestoreError> {
+            if ingredient.with_tag(false).as_u32() == crate::IngredientIndex::MAX_INDEX - 1 {
+                return Err(crate::DependencyRestoreError::EncodedSetEdge);
+            }
+            Ok(QueryEdge {
                 index: id.index(),
                 generation: id.generation(),
-                ingredient: key.ingredient_index(),
-            };
-            if edge.ingredient.with_tag(false).as_u32() == crate::IngredientIndex::MAX_INDEX - 1 {
-                return Err(crate::restore::dependency_error(
-                    crate::DependencyRestoreError::EncodedSetEdge,
-                ));
+                ingredient,
+            })
+        }
+    }
+
+    /// The edges of an origin, saved as one string of bytes by a serializer that is not for a person to read: a
+    /// restore reads a memo's edges as a string and not as a value for each of the two numbers of each. What
+    /// is for a person to read has them as a sequence, and a restore reads either, from a format that says what
+    /// it holds as it is read.
+    /// An edge is the bits of its id, then its ingredient's number, both as little-endian bytes.
+    mod edges {
+        use super::QueryEdge;
+        use serde::Serialize;
+
+        const EDGE: usize = 12;
+
+        pub(super) fn serialize<S>(edges: &[QueryEdge], serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            if serializer.is_human_readable() {
+                return edges.serialize(serializer);
             }
-            Ok(edge)
+            let mut bytes = Vec::with_capacity(edges.len() * EDGE);
+            for edge in edges {
+                let key = edge.raw_key();
+                bytes.extend_from_slice(&key.key_index().as_bits().to_le_bytes());
+                bytes.extend_from_slice(&key.ingredient_index().as_u32().to_le_bytes());
+            }
+            serializer.serialize_bytes(&bytes)
+        }
+
+        pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Box<[QueryEdge]>, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            struct Edges;
+
+            impl<'de> serde::de::Visitor<'de> for Edges {
+                type Value = Box<[QueryEdge]>;
+
+                fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    formatter.write_str("some edges, as bytes or as a sequence")
+                }
+
+                fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                    if !bytes.len().is_multiple_of(EDGE) {
+                        return Err(E::invalid_length(bytes.len(), &"a whole number of edges"));
+                    }
+                    let mut edges = Vec::with_capacity(bytes.len() / EDGE);
+                    for edge in bytes.chunks_exact(EDGE) {
+                        let (id, ingredient) = edge.split_at(8);
+                        let id = u64::from_le_bytes(id.try_into().expect("8 bytes"));
+                        let ingredient =
+                            u32::from_le_bytes(ingredient.try_into().expect("4 bytes"));
+                        let id = crate::Id::try_from_bits(id)
+                            .ok_or_else(|| E::custom("an edge has an id with no index"))?;
+                        let ingredient = crate::IngredientIndex::new(
+                            ingredient & crate::IngredientIndex::MAX_INDEX,
+                        )
+                        .with_tag(ingredient >> 31 != 0);
+                        edges.push(
+                            QueryEdge::saved(id, ingredient)
+                                .map_err(crate::restore::dependency_error)?,
+                        );
+                    }
+                    Ok(edges.into_boxed_slice())
+                }
+
+                fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+                where
+                    A: serde::de::SeqAccess<'de>,
+                {
+                    let mut edges = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(4096));
+                    while let Some(edge) = seq.next_element()? {
+                        edges.push(edge);
+                    }
+                    Ok(edges.into_boxed_slice())
+                }
+            }
+
+            // What reads this is not what wrote it: a state says how it was saved by what is in it, and
+            // not by what its deserializer says of itself (see `tests/persistence_formats.rs`).
+            deserializer.deserialize_any(Edges)
         }
     }
 
@@ -2522,12 +2610,12 @@ pub(crate) mod persistence {
     #[serde(rename = "QueryOrigin")]
     pub(crate) enum PersistentQueryOrigin {
         Assigned(DatabaseKeyIndex),
-        Derived(Box<[QueryEdge]>),
-        DerivedUntracked(Box<[QueryEdge]>),
+        Derived(#[serde(with = "edges")] Box<[QueryEdge]>),
+        DerivedUntracked(#[serde(with = "edges")] Box<[QueryEdge]>),
         /// The edges of the saved sets with these numbers, and these edges besides: a set that
         /// many memos depend on is saved once, in the ingredient's list of sets.
-        SharedDerived(Box<[u32]>, Box<[QueryEdge]>),
-        SharedDerivedUntracked(Box<[u32]>, Box<[QueryEdge]>),
+        SharedDerived(Box<[u32]>, #[serde(with = "edges")] Box<[QueryEdge]>),
+        SharedDerivedUntracked(Box<[u32]>, #[serde(with = "edges")] Box<[QueryEdge]>),
     }
 
     impl PersistentQueryOrigin {
