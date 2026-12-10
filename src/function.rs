@@ -2486,7 +2486,10 @@ mod persistence {
                     && replay.is_none()
                     && memo.bytes_hold_at(zalsa.current_revision());
                 items.push((
-                    entry_key(entry.ingredient_index().as_u32(), entry.key_index().as_bits()),
+                    entry_key(
+                        entry.ingredient_index().as_u32(),
+                        entry.key_index().as_bits(),
+                    ),
                     memo,
                     clean,
                 ));
