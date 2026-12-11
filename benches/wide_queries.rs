@@ -353,4 +353,3 @@ fn incremental(bencher: divan::Bencher, types: usize) {
             black_box(sum);
         });
 }
-

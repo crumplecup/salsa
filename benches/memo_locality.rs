@@ -105,7 +105,9 @@ fn row_sum(db: &dyn Database, row: Row) -> usize {
 fn computed(rows: usize, shuffled: bool) -> salsa::DatabaseImpl {
     let db = salsa::DatabaseImpl::default();
     Unrelated::new(&db, 0);
-    let cells = (0..rows * WIDTH).map(|value| Cell::new(&db, value)).collect();
+    let cells = (0..rows * WIDTH)
+        .map(|value| Cell::new(&db, value))
+        .collect();
     let row_inputs = (0..rows).map(|row| Row::new(&db, row * WIDTH)).collect();
     Sheet::new(&db, cells, row_inputs);
     if shuffled {
