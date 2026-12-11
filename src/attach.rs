@@ -90,6 +90,17 @@ impl Attached {
         }
 
         std::hint::cold_path();
+        self.attach_unattached(db, local)
+    }
+
+    /// [`Self::attach`] once the thread is known not to be attached to `local`'s database: it may be
+    /// attached to another, or to none.
+    #[inline]
+    fn attach_unattached<'db, Db: ?Sized + Database>(
+        &self,
+        db: &'db Db,
+        local: &'db ZalsaLocal,
+    ) -> Option<RootGuard<'db>> {
         let db = NonNull::from(db.as_dyn_database());
         if let Some(current) = self.database.get() {
             panic!(
@@ -190,19 +201,26 @@ pub fn attach_query<'db, R, Db: ?Sized + Database>(
     op: impl FnOnce(&'db Zalsa, &'db ZalsaLocal) -> R,
 ) -> R {
     let (zalsa, local) = db.zalsas();
-    let _guard = if ATTACHED.with(|a| a.is_attached_to(local)) {
-        None
-    } else {
-        attach_root(db.as_dyn_database(), local)
-    };
+    // The thread-local is read once: `attach_root` is given what was read.
+    let _guard = ATTACHED.with(|a| {
+        if a.is_attached_to(local) {
+            None
+        } else {
+            attach_root(a, db.as_dyn_database(), local)
+        }
+    });
     op(zalsa, local)
 }
 
 /// Attaches a thread that has no database.
 #[cfg(feature = "persistence")]
 #[inline(never)]
-fn attach_root<'db>(db: &'db dyn Database, local: &'db ZalsaLocal) -> Option<RootGuard<'db>> {
-    ATTACHED.with(|a| a.attach(db, local))
+fn attach_root<'db>(
+    attached: &Attached,
+    db: &'db dyn Database,
+    local: &'db ZalsaLocal,
+) -> Option<RootGuard<'db>> {
+    attached.attach_unattached(db, local)
 }
 
 /// Attach the database to the current thread and execute `op`.
