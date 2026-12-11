@@ -200,7 +200,6 @@ pub fn attach_query<'db, R, Db: ?Sized + Database>(
 
 /// Attaches a thread that has no database.
 #[cfg(feature = "persistence")]
-#[cold]
 #[inline(never)]
 fn attach_root<'db>(db: &'db dyn Database, local: &'db ZalsaLocal) -> Option<RootGuard<'db>> {
     ATTACHED.with(|a| a.attach(db, local))
