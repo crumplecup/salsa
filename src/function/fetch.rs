@@ -30,15 +30,12 @@ where
         // A hit, which most fetches are, is one call that is the same for every query: the rest of
         // the fetch is only what depends on the query's type.
         #[cfg(feature = "persistence")]
+        let key = self.database_key_index(id);
+        #[cfg(feature = "persistence")]
         let memo = {
             let slot = self.memo_slot(zalsa, id, self.memo_ingredient_index(zalsa, id));
-            let hit = super::memo::verified_and_read_typed::<C>(
-                zalsa,
-                zalsa_local,
-                &slot,
-                self.database_key_index(id),
-            )
-            .filter(|memo| memo.holds_value());
+            let hit = super::memo::verified_and_read_typed::<C>(zalsa, zalsa_local, &slot, key)
+                .filter(|memo| memo.holds_value());
             match hit {
                 // The read is recorded.
                 Some(memo) => {
@@ -49,7 +46,8 @@ where
                 // not by looking again.
                 None => {
                     let memo = self.refresh_memo_cold::<true>(db, zalsa, zalsa_local, id, &slot);
-                    self.record_memo_read(zalsa_local, id, memo);
+                    self.eviction.record_use(id);
+                    memo.header.record_read(zalsa_local, key);
                     memo
                 }
             }
@@ -63,7 +61,7 @@ where
         // retirement cannot overlap fetch, and an unwinding decoder must not leave a link.
         #[cfg(feature = "persistence")]
         if let Some(ownership) = memo.header.revisions.ownership() {
-            ownership.attach(&zalsa.owner_index, self.database_key_index(id));
+            ownership.attach(&zalsa.owner_index, key);
         }
 
         #[cfg(not(feature = "persistence"))]

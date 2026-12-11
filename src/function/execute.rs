@@ -565,6 +565,7 @@ where
             return Some(memo);
         }
 
+        #[cfg(not(feature = "persistence"))]
         let id = database_key_index.key_index();
         #[cfg(feature = "persistence")]
         let memo_ingredient_index = slot.index();
@@ -651,7 +652,13 @@ where
             completed_query.revisions,
         );
         #[cfg(feature = "persistence")]
-        let memo = self.insert_memo_at(zalsa, id, new_memo, slot.table(), memo_ingredient_index);
+        let memo = self.insert_memo_at(
+            zalsa,
+            database_key_index,
+            new_memo,
+            slot.table(),
+            memo_ingredient_index,
+        );
         #[cfg(not(feature = "persistence"))]
         let memo = self.insert_memo(zalsa, id, new_memo, memo_ingredient_index);
 

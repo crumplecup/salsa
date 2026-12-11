@@ -712,7 +712,8 @@ where
         memo_ingredient_index: MemoIngredientIndex,
     ) -> &'db memo::Memo<C> {
         let table = zalsa.memo_table_for::<C::SalsaStruct<'_>>(id);
-        self.insert_memo_at(zalsa, id, memo, table, memo_ingredient_index)
+        let key = self.database_key_index(id);
+        self.insert_memo_at(zalsa, key, memo, table, memo_ingredient_index)
     }
 
     /// [`Self::insert_memo`] into the table of `id`, for a caller that has it already.
@@ -724,7 +725,7 @@ where
     fn insert_memo_at<'db>(
         &'db self,
         zalsa: &'db Zalsa,
-        id: Id,
+        key: DatabaseKeyIndex,
         mut memo: memo::Memo<C>,
         table: crate::table::memo::MemoTableWithTypes<'db>,
         memo_ingredient_index: MemoIngredientIndex,
@@ -736,7 +737,7 @@ where
             table,
             memo_ingredient_index,
             memo,
-            self.database_key_index(id),
+            key,
             memo::Retention {
                 touched: &self.touched,
                 deleted: self.deleted_entries.erased(),
@@ -744,7 +745,7 @@ where
             },
         );
         if let memo::Replaced::ToLayers(replaced) = replaced {
-            self.retain_replaced_in_layers(id, replaced);
+            self.retain_replaced_in_layers(key.key_index(), replaced);
         }
         new
     }
