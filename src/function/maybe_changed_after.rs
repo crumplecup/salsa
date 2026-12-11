@@ -523,7 +523,12 @@ impl MemoHeader {
             .revisions
             .out_of_date(std::sync::atomic::Ordering::Acquire)
         {
-            crate::flatten::own_state_event(zalsa, database_key_index, "flagged to run again", self.verified_at.load());
+            crate::flatten::own_state_event(
+                zalsa,
+                database_key_index,
+                "flagged to run again",
+                self.verified_at.load(),
+            );
             return VerifyResult::changed();
         }
 
@@ -551,7 +556,12 @@ impl MemoHeader {
                 // If the value is from the same revision but is still provisional, consider it changed
                 // because we're now in a new iteration.
                 if is_provisional {
-                    crate::flatten::own_state_event(zalsa, database_key_index, "provisional", self.verified_at.load());
+                    crate::flatten::own_state_event(
+                        zalsa,
+                        database_key_index,
+                        "provisional",
+                        self.verified_at.load(),
+                    );
                     return VerifyResult::changed();
                 }
 
@@ -572,7 +582,12 @@ impl MemoHeader {
                 if cycle_recovery_strategy == CycleRecoveryStrategy::Panic
                     && self.was_cycle_participant()
                 {
-                    crate::flatten::own_state_event(zalsa, database_key_index, "took part in a cycle", self.verified_at.load());
+                    crate::flatten::own_state_event(
+                        zalsa,
+                        database_key_index,
+                        "took part in a cycle",
+                        self.verified_at.load(),
+                    );
                     return VerifyResult::changed();
                 }
 
@@ -609,12 +624,22 @@ impl MemoHeader {
                 // Conditionally specified queries
                 // where the value is specified
                 // in rev 1 but not in rev 2.
-                crate::flatten::own_state_event(zalsa, database_key_index, "assigned by another query", self.verified_at.load());
+                crate::flatten::own_state_event(
+                    zalsa,
+                    database_key_index,
+                    "assigned by another query",
+                    self.verified_at.load(),
+                );
                 VerifyResult::changed()
             }
             QueryOriginRef::DerivedUntracked(_) => {
                 // Untracked inputs? Have to assume that it changed.
-                crate::flatten::own_state_event(zalsa, database_key_index, "read something untracked", self.verified_at.load());
+                crate::flatten::own_state_event(
+                    zalsa,
+                    database_key_index,
+                    "read something untracked",
+                    self.verified_at.load(),
+                );
                 VerifyResult::changed()
             }
         }
@@ -700,7 +725,12 @@ fn deep_verify_edges(
 
                 match input_result {
                     VerifyResult::Changed => {
-                        crate::flatten::stale_event(zalsa, edge, database_key_index, old_verified_at);
+                        crate::flatten::stale_event(
+                            zalsa,
+                            edge,
+                            database_key_index,
+                            old_verified_at,
+                        );
                         return VerifyResult::changed();
                     }
                     #[cfg(feature = "accumulator")]

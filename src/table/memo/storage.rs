@@ -254,7 +254,7 @@ impl MemoTableWithTypesMut<'_> {
         let mut entries = unsafe { Box::from_raw(array) };
         let memos = entries
             .iter_mut()
-            .zip(&self.types.types)
+            .zip(self.types.types.iter())
             .enumerate()
             .filter_map(|(index, (entry, type_))| {
                 // SAFETY: The registered type matches, and construction of this view
@@ -419,9 +419,13 @@ mod tests {
     fn owned_replacement_transfers_each_allocation_once() {
         let first = MemoIngredientIndex::from_usize(0);
         let second = MemoIngredientIndex::from_usize(1);
-        let mut types = MemoTableTypes::default();
-        types.set(first, MemoEntryType::of::<CountedMemo<true>>());
-        types.set(second, MemoEntryType::of::<CountedMemo<false>>());
+        let types = MemoTableTypes::new(
+            [
+                MemoEntryType::of::<CountedMemo<true>>(),
+                MemoEntryType::of::<CountedMemo<false>>(),
+            ]
+            .into_iter(),
+        );
 
         for promoted in [false, true] {
             let drops = Arc::new(AtomicUsize::new(0));
@@ -484,8 +488,7 @@ mod tests {
         }
 
         let index = MemoIngredientIndex::from_usize(0);
-        let mut types = MemoTableTypes::default();
-        types.set(index, MemoEntryType::of::<CountedMemo<true>>());
+        let types = MemoTableTypes::new([MemoEntryType::of::<CountedMemo<true>>()].into_iter());
         let mut table = MemoTable::default();
         let drops = Arc::new(AtomicUsize::new(0));
         // SAFETY: This fixture owns the table exclusively and uses one type registry for every
@@ -542,8 +545,7 @@ mod tests {
     #[test]
     fn rejected_owned_replacement_preserves_the_slot_and_drops_the_incoming_box() {
         let index = MemoIngredientIndex::from_usize(0);
-        let mut types = MemoTableTypes::default();
-        types.set(index, MemoEntryType::of::<CountedMemo<true>>());
+        let types = MemoTableTypes::new([MemoEntryType::of::<CountedMemo<true>>()].into_iter());
         let mut table = MemoTable::default();
         let drops = Arc::new(AtomicUsize::new(0));
         // SAFETY: This fixture owns the table exclusively, retains no references
@@ -574,9 +576,13 @@ mod tests {
     fn detach_one_memo_preserves_other_slots_and_drops_each_value_once() {
         let first = MemoIngredientIndex::from_usize(0);
         let second = MemoIngredientIndex::from_usize(1);
-        let mut types = MemoTableTypes::default();
-        types.set(first, MemoEntryType::of::<CountedMemo<true>>());
-        types.set(second, MemoEntryType::of::<CountedMemo<false>>());
+        let types = MemoTableTypes::new(
+            [
+                MemoEntryType::of::<CountedMemo<true>>(),
+                MemoEntryType::of::<CountedMemo<false>>(),
+            ]
+            .into_iter(),
+        );
 
         // One memo exercises inline storage; two force promotion to an array.
         for promoted in [false, true] {

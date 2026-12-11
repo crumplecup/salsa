@@ -21,7 +21,6 @@ use crate::plumbing::{self, ZalsaLocal};
 use crate::revision::{AtomicRevision, OptionalAtomicRevision};
 use crate::runtime::Stamp;
 use crate::salsa_struct::SalsaStructInDb;
-use crate::sync::Arc;
 use crate::table::Slot;
 #[cfg(feature = "persistence")]
 use crate::table::Table;
@@ -248,7 +247,7 @@ where
     #[cfg(feature = "persistence")]
     has_restored: std::sync::atomic::AtomicBool,
 
-    memo_table_types: Arc<MemoTableTypes>,
+    memo_table_types: MemoTableTypes,
 
     /// How the values of the fields are copied, for a struct whose fields a layer puts back (see `Database::keep_fields_over_layers`).
     #[cfg(feature = "persistence")]
@@ -576,7 +575,7 @@ where
             restored: Default::default(),
             #[cfg(feature = "persistence")]
             has_restored: std::sync::atomic::AtomicBool::new(false),
-            memo_table_types: Arc::new(MemoTableTypes::default()),
+            memo_table_types: MemoTableTypes::default(),
             #[cfg(feature = "persistence")]
             cloner: Default::default(),
             #[cfg(feature = "persistence")]
@@ -1300,12 +1299,12 @@ where
         JarKind::Struct
     }
 
-    fn memo_table_types(&self) -> &Arc<MemoTableTypes> {
+    fn memo_table_types(&self) -> &MemoTableTypes {
         &self.memo_table_types
     }
 
-    fn memo_table_types_mut(&mut self) -> &mut Arc<MemoTableTypes> {
-        &mut self.memo_table_types
+    fn initialize_memo_types(&mut self, types: MemoTableTypes) {
+        self.memo_table_types.initialize(types);
     }
 
     /// Returns memory usage information about any tracked structs.

@@ -17,7 +17,6 @@ use std::fmt;
 use crate::function::VerifyResult;
 use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
 use crate::ingredient::{Ingredient, Jar, Location};
-use crate::sync::Arc;
 use crate::table::memo::MemoTableTypes;
 use crate::zalsa::{HasJar, IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
@@ -483,11 +482,7 @@ impl Ingredient for KeyedIngredient {
         false
     }
 
-    fn memo_table_types(&self) -> &Arc<MemoTableTypes> {
-        unreachable!("the keyed ingredient does not allocate pages")
-    }
-
-    fn memo_table_types_mut(&mut self) -> &mut Arc<MemoTableTypes> {
+    fn memo_table_types(&self) -> &MemoTableTypes {
         unreachable!("the keyed ingredient does not allocate pages")
     }
 

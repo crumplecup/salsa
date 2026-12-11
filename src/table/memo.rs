@@ -29,7 +29,7 @@ pub(crate) type ToDynMemo = fn(NonNull<DummyMemo>) -> NonNull<dyn Memo>;
 ///
 /// A page is a block of slots for one ingredient. Each slot has its own
 /// `MemoTable`. When Salsa allocates a page, it clones the ingredient's
-/// `Arc<MemoTableTypes>`. Insertion, lookup and page destruction use the
+/// shared slice of registered memo types. Insertion, lookup and page destruction use the
 /// page's `Arc`. Slot reuse and memory reporting use the ingredient's `Arc`.
 /// Both must point to the same immutable list for the lifetime of the page.
 #[derive(Default)]
@@ -144,19 +144,45 @@ impl Memo for DummyMemo {
     }
 }
 
-#[derive(Default)]
+/// A page stores both the pointer and the length of its ingredient's
+/// immutable type list, so memo lookup need not load a separate vector header.
+///
+/// Which list a page holds is also what says whose slot it is: [`Self::is_same_list`] is how a
+/// page is told to belong to an ingredient of this storage and not to another with the same
+/// index. So every list is an allocation of its own, an empty one too: `Arc::<[T]>::default()`
+/// is one allocation shared by every empty list, which would make a struct without memos of one
+/// storage the owner of a slot of another.
 pub struct MemoTableTypes {
-    types: Vec<MemoEntryType>,
+    types: crate::sync::Arc<[MemoEntryType]>,
+}
+
+impl Default for MemoTableTypes {
+    fn default() -> Self {
+        Self::new(std::iter::empty())
+    }
 }
 
 impl MemoTableTypes {
-    pub(crate) fn set(
-        &mut self,
-        memo_ingredient_index: MemoIngredientIndex,
-        memo_type: MemoEntryType,
-    ) {
-        self.types
-            .insert(memo_ingredient_index.as_usize(), memo_type);
+    pub(crate) fn new(types: impl Iterator<Item = MemoEntryType>) -> Self {
+        Self {
+            types: types.collect(),
+        }
+    }
+
+    pub(crate) fn initialize(&mut self, types: Self) {
+        assert!(self.types.is_empty(), "memo types already registered");
+        *self = types;
+    }
+
+    pub(crate) fn shared(&self) -> Self {
+        Self {
+            types: self.types.clone(),
+        }
+    }
+
+    /// Whether `other` is this very list, as [`Self::shared`] makes one, and not another list with the same types.
+    pub(crate) fn is_same_list(&self, other: &Self) -> bool {
+        crate::sync::Arc::ptr_eq(&self.types, &other.types)
     }
 
     pub fn len(&self) -> usize {
@@ -485,5 +511,24 @@ impl Drop for DummyMemo {
 impl std::fmt::Debug for MemoTable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MemoTable").finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A list says whose slot a page holds only if no two lists are the same one, whatever they hold.
+    #[test]
+    fn every_list_is_its_own_even_when_empty() {
+        let (a, b) = (MemoTableTypes::default(), MemoTableTypes::default());
+        assert!(a.is_same_list(&a.shared()));
+        assert!(!a.is_same_list(&b));
+        let (c, d) = (
+            MemoTableTypes::new(std::iter::empty()),
+            MemoTableTypes::new(std::iter::empty()),
+        );
+        assert!(!c.is_same_list(&d));
+        assert!(!a.is_same_list(&c));
     }
 }
