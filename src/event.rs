@@ -1,5 +1,6 @@
 use crate::Revision;
 use crate::key::DatabaseKeyIndex;
+use crate::sync::current_thread_id;
 use crate::sync::thread::ThreadId;
 
 /// The `Event` struct identifies various notable things that can
@@ -17,7 +18,7 @@ pub struct Event {
 impl Event {
     pub fn new(kind: EventKind) -> Self {
         Self {
-            thread_id: crate::sync::current_thread_id(),
+            thread_id: current_thread_id(),
             kind,
         }
     }

@@ -83,11 +83,7 @@ where
             .record_read(zalsa_local, self.database_key_index(id));
         #[cfg(not(feature = "persistence"))]
         {
-            zalsa_local.report_tracked_read(
-                self.database_key_index(id),
-                &memo.header.revisions,
-                memo.header.cycle_heads(),
-            );
+            zalsa_local.report_tracked_read(self.database_key_index(id), &memo.header.revisions);
         }
     }
 
@@ -133,6 +129,7 @@ where
         self.refresh_memo_cold::<NEEDS_VALUE>(db, zalsa, zalsa_local, id, &slot)
     }
 
+    #[cold]
     fn refresh_memo_cold<'db, const NEEDS_VALUE: bool>(
         &'db self,
         db: &'db C::DbView,

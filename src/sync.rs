@@ -1,25 +1,13 @@
 pub use shim::*;
 
-/// The id of the running thread, which `thread::current().id()` takes by cloning a reference-counted handle
-/// and dropping it, two atomic operations to read what never changes. Claiming a query asks it.
-#[cfg(not(feature = "shuttle"))]
+/// Taking an owned `Thread` to read its ID increments and decrements its
+/// reference count. Each worker only needs to do that the first time.
 #[inline]
 pub(crate) fn current_thread_id() -> thread::ThreadId {
-    std::thread_local! {
-        static ID: std::cell::Cell<Option<thread::ThreadId>> = const { std::cell::Cell::new(None) };
+    crate::sync::thread_local! {
+        static ID: thread::ThreadId = thread::current().id();
     }
-    ID.with(|id| {
-        id.get().unwrap_or_else(|| {
-            let current = thread::current().id();
-            id.set(Some(current));
-            current
-        })
-    })
-}
-
-#[cfg(feature = "shuttle")]
-pub(crate) fn current_thread_id() -> thread::ThreadId {
-    thread::current().id()
+    ID.with(|id| *id)
 }
 
 pub(crate) fn max_parallelism() -> usize {

@@ -101,6 +101,7 @@ impl CancellationToken {
         previous_disabled_bit & Self::DISABLED_MASK != 0
     }
 
+    #[inline]
     fn should_trigger_local_cancellation(&self) -> bool {
         self.0.load(Ordering::Relaxed) == Self::CANCELLED_MASK
     }
@@ -391,12 +392,7 @@ impl ZalsaLocal {
 
     /// Record a dependency on a fetched memo.
     #[inline(always)]
-    pub(crate) fn report_tracked_read(
-        &self,
-        input: DatabaseKeyIndex,
-        revisions: &QueryRevisions,
-        cycle_heads: &CycleHeads,
-    ) {
+    pub(crate) fn report_tracked_read(&self, input: DatabaseKeyIndex, revisions: &QueryRevisions) {
         if self.not_recording() {
             // A query is read inside a scope that says it reads fields only. It is recorded: a read that is not
             // would leave the running query without the cycles and the changes of what it read.
@@ -411,7 +407,16 @@ impl ZalsaLocal {
             revisions.changed_at
         );
 
-        self.with_active_query_mut(|query| query.add_read(input, revisions, cycle_heads));
+        self.with_active_query_mut(|query| {
+            let cycle_heads = if revisions.may_be_provisional() {
+                revisions.cycle_heads()
+            } else if cfg!(feature = "accumulator") {
+                empty_cycle_heads()
+            } else {
+                return query.add_read_simple(input, revisions.durability, revisions.changed_at);
+            };
+            query.add_read(input, revisions, cycle_heads);
+        });
     }
 
     /// Register that the active query reads the given input.
@@ -1141,6 +1146,16 @@ impl QueryRevisions {
             Some(_) => InputAccumulatedValues::Any,
             None => self.accumulated_inputs.load(),
         }
+    }
+
+    /// True if this may be a provisional cycle-iteration result.
+    #[inline]
+    pub(crate) fn may_be_provisional(&self) -> bool {
+        // Relaxed is OK here, because `verified_final` is only ever mutated in one direction (from
+        // `false` to `true`), and changing it to `true` on memos with cycle heads where it was
+        // ever `false` is purely an optimization; if we read an out-of-date `false`, it just means
+        // we might go validate it again unnecessarily.
+        !self.verified_final(Ordering::Relaxed)
     }
 
     /// Returns a reference to the `CycleHeads` for this query.
