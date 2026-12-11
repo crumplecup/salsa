@@ -15,7 +15,7 @@ use thin_vec::ThinVec;
 #[cfg(feature = "accumulator")]
 use crate::accumulator::{
     Accumulator,
-    accumulated_map::{AccumulatedMap, AtomicInputAccumulatedValues},
+    accumulated_map::{AccumulatedMap, AtomicInputAccumulatedValues, InputAccumulatedValues},
 };
 use crate::active_query::{
     ActiveQuery, CompletedQuery, DetachedInputOutputs, QueryCompletion, QueryStack,
@@ -394,11 +394,8 @@ impl ZalsaLocal {
     pub(crate) fn report_tracked_read(
         &self,
         input: DatabaseKeyIndex,
-        durability: Durability,
-        changed_at: Revision,
+        revisions: &QueryRevisions,
         cycle_heads: &CycleHeads,
-        #[cfg(feature = "accumulator")] has_accumulated: bool,
-        #[cfg(feature = "accumulator")] accumulated_inputs: &AtomicInputAccumulatedValues,
     ) {
         if self.not_recording() {
             // A query is read inside a scope that says it reads fields only. It is recorded: a read that is not
@@ -410,25 +407,25 @@ impl ZalsaLocal {
         crate::tracing::debug!(
             "report_tracked_read(input={:?}, durability={:?}, changed_at={:?})",
             input,
-            durability,
-            changed_at
+            revisions.durability,
+            revisions.changed_at
         );
 
-        self.with_active_query_mut(|query| {
-            query.add_read(
-                input,
-                durability,
-                changed_at,
-                cycle_heads,
-                #[cfg(feature = "accumulator")]
-                has_accumulated,
-                #[cfg(feature = "accumulator")]
-                accumulated_inputs,
-            );
-        });
+        self.with_active_query_mut(|query| query.add_read(input, revisions, cycle_heads));
     }
 
     /// Register that the active query reads the given input.
+    /// Record a read that proves only the accumulated contributions of a query (see
+    /// [`ActiveQuery::add_retained_contributions_read`]).
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    pub(crate) fn report_retained_contributions_read(
+        &self,
+        input: DatabaseKeyIndex,
+        revision: Revision,
+    ) {
+        self.with_active_query_mut(|query| query.add_retained_contributions_read(input, revision));
+    }
+
     #[inline(always)]
     pub(crate) fn report_tracked_read_simple(
         &self,
@@ -1134,6 +1131,16 @@ impl QueryRevisions {
             .extra()
             .map(|extra| -> &AccumulatedMap { &extra.accumulated })
             .filter(|map| !map.is_empty())
+    }
+
+    /// Whether this query or any of its inputs has accumulated values.
+    #[cfg(feature = "accumulator")]
+    #[inline]
+    pub(crate) fn accumulated_including_inputs(&self) -> InputAccumulatedValues {
+        match self.accumulated() {
+            Some(_) => InputAccumulatedValues::Any,
+            None => self.accumulated_inputs.load(),
+        }
     }
 
     /// Returns a reference to the `CycleHeads` for this query.

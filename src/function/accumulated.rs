@@ -59,13 +59,9 @@ where
         if let Some(snapshot) = self.retained_contributions(db, key) {
             // This read proves contributions only, not the current scalar memo
             // or any tracked fields it owns. Enclosing queries remain untracked.
-            zalsa_local.report_tracked_read(
+            zalsa_local.report_retained_contributions_read(
                 self.database_key_index(key),
-                crate::Durability::LOW,
                 zalsa.current_revision(),
-                crate::cycle::empty_cycle_heads(),
-                true,
-                &crate::accumulator::accumulated_map::AtomicInputAccumulatedValues::default(),
             );
             snapshot.extend(accumulator.index(), &mut FxHashSet::default(), &mut output)?;
             return Ok(output);

@@ -83,16 +83,10 @@ where
             .record_read(zalsa_local, self.database_key_index(id));
         #[cfg(not(feature = "persistence"))]
         {
-            let revisions = &memo.header.revisions;
             zalsa_local.report_tracked_read(
                 self.database_key_index(id),
-                revisions.durability,
-                revisions.changed_at,
+                &memo.header.revisions,
                 memo.header.cycle_heads(),
-                #[cfg(feature = "accumulator")]
-                revisions.accumulated().is_some(),
-                #[cfg(feature = "accumulator")]
-                &revisions.accumulated_inputs,
             );
         }
     }

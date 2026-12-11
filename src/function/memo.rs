@@ -411,17 +411,7 @@ impl MemoHeader {
         zalsa_local: &crate::zalsa_local::ZalsaLocal,
         key: DatabaseKeyIndex,
     ) {
-        let revisions = &self.revisions;
-        zalsa_local.report_tracked_read(
-            key,
-            revisions.durability,
-            revisions.changed_at,
-            self.cycle_heads(),
-            #[cfg(feature = "accumulator")]
-            revisions.accumulated().is_some(),
-            #[cfg(feature = "accumulator")]
-            &revisions.accumulated_inputs,
-        );
+        zalsa_local.report_tracked_read(key, &self.revisions, self.cycle_heads());
     }
 }
 

@@ -110,25 +110,20 @@ impl ActiveQuery {
     pub(super) fn add_read(
         &mut self,
         input: DatabaseKeyIndex,
-        durability: Durability,
-        changed_at: Revision,
+        revisions: &QueryRevisions,
         cycle_heads: &CycleHeads,
-        #[cfg(feature = "accumulator")] has_accumulated: bool,
-        #[cfg(feature = "accumulator")] accumulated_inputs: &AtomicInputAccumulatedValues,
     ) {
-        self.durability = self.durability.min(durability);
-        self.changed_at = self.changed_at.max(changed_at);
+        self.durability = self.durability.min(revisions.durability);
+        self.changed_at = self.changed_at.max(revisions.changed_at);
 
         #[cfg(feature = "accumulator")]
-        let accumulated_inputs = match has_accumulated {
-            true => InputAccumulatedValues::Any,
-            false => accumulated_inputs.load(),
-        };
+        let accumulated_inputs = revisions.accumulated_including_inputs();
 
         #[cfg(feature = "persistence")]
         let record_input = true;
         #[cfg(not(feature = "persistence"))]
-        let record_input = durability != Durability::NEVER_CHANGE || !cycle_heads.is_empty();
+        let record_input =
+            revisions.durability != Durability::NEVER_CHANGE || !cycle_heads.is_empty();
         #[cfg(feature = "accumulator")]
         let record_input = record_input || accumulated_inputs.is_any();
 
@@ -141,6 +136,20 @@ impl ActiveQuery {
         {
             self.accumulated_inputs |= accumulated_inputs;
         }
+    }
+
+    /// Record a read that proves only the accumulated contributions of `input`, as of `revision`: a dependency that is
+    /// low in durability and carries accumulated values, whatever the memo it names holds.
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    pub(super) fn add_retained_contributions_read(
+        &mut self,
+        input: DatabaseKeyIndex,
+        revision: Revision,
+    ) {
+        self.durability = self.durability.min(Durability::LOW);
+        self.changed_at = self.changed_at.max(revision);
+        self.input_outputs.insert(QueryEdge::input(input));
+        self.accumulated_inputs |= InputAccumulatedValues::Any;
     }
 
     /// How many distinct dependencies and outputs the query has so far.
