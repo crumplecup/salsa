@@ -9,7 +9,7 @@ use crate::accumulator::{
 use crate::hash::FxIndexSet;
 use crate::key::DatabaseKeyIndex;
 use crate::runtime::Stamp;
-use crate::tracked_struct::{Disambiguator, DisambiguatorMap, IdentityHash, IdentityMap};
+use crate::tracked_struct::IdentityMap;
 use crate::zalsa_local::{OriginAndExtra, QueryEdge, QueryRevisions, QueryRevisionsExtra};
 use crate::{
     Id,
@@ -41,15 +41,6 @@ pub(crate) struct ActiveQuery {
 
     /// True if there was an untracked read.
     untracked_read: bool,
-
-    /// When new tracked structs are created, their data is hashed, and the resulting
-    /// hash is added to this map. If it is not present, then the disambiguator is 0.
-    /// Otherwise it is 1 more than the current value (which is incremented).
-    ///
-    /// This table starts empty as the query begins and is gradually populated.
-    /// Note that if a query executes in 2 different revisions but creates the same
-    /// set of tracked structs, they will get the same disambiguator values.
-    disambiguator_map: DisambiguatorMap,
 
     /// Map from tracked struct keys (which include the hash + disambiguator) to their
     /// final id.
@@ -89,10 +80,7 @@ impl ActiveQuery {
 
         // Mark all tracked structs from the previous iteration as active and reserve
         // their identities so that newly created structs receive later disambiguators.
-        self.tracked_struct_ids
-            .mark_all_active(active_tracked_ids.iter().copied());
-        self.disambiguator_map
-            .seed(active_tracked_ids.iter().map(|(id, _)| id));
+        self.tracked_struct_ids.mark_all_active(active_tracked_ids);
     }
 
     pub(super) fn take_cycle_heads(&mut self) -> CycleHeads {
@@ -203,11 +191,6 @@ impl ActiveQuery {
         self.input_outputs.insert(QueryEdge::output(key))
     }
 
-    /// True if the given key was output by this query.
-    pub(super) fn disambiguate(&mut self, key: IdentityHash) -> Disambiguator {
-        self.disambiguator_map.disambiguate(key)
-    }
-
     pub(super) fn stamp(&self) -> Stamp {
         Stamp {
             durability: self.durability,
@@ -234,7 +217,6 @@ impl ActiveQuery {
             changed_at: Revision::start(),
             input_outputs: FxIndexSet::default(),
             untracked_read: false,
-            disambiguator_map: Default::default(),
             tracked_struct_ids: Default::default(),
             cycle_heads: Default::default(),
             #[cfg(feature = "accumulator")]
@@ -257,7 +239,6 @@ impl ActiveQuery {
             changed_at,
             input_outputs: _,
             untracked_read,
-            ref mut disambiguator_map,
             ref mut tracked_struct_ids,
             ref mut cycle_heads,
             #[cfg(feature = "accumulator")]
@@ -265,8 +246,6 @@ impl ActiveQuery {
             #[cfg(feature = "accumulator")]
             accumulated_inputs,
         } = self;
-
-        disambiguator_map.clear();
 
         #[cfg(feature = "accumulator")]
         let accumulated_inputs = AtomicInputAccumulatedValues::new(accumulated_inputs);
@@ -308,7 +287,6 @@ impl ActiveQuery {
             changed_at: _,
             input_outputs,
             untracked_read: _,
-            disambiguator_map,
             tracked_struct_ids,
             cycle_heads,
             #[cfg(feature = "accumulator")]
@@ -321,7 +299,6 @@ impl ActiveQuery {
             *ownership = None;
         }
         clear_input_outputs(input_outputs);
-        disambiguator_map.clear();
         tracked_struct_ids.clear();
         *cycle_heads = Default::default();
         #[cfg(feature = "accumulator")]
@@ -337,7 +314,6 @@ impl ActiveQuery {
             changed_at,
             input_outputs,
             untracked_read,
-            disambiguator_map,
             tracked_struct_ids,
             cycle_heads,
             #[cfg(feature = "accumulator")]
@@ -355,10 +331,6 @@ impl ActiveQuery {
         *untracked_read = false;
         debug_assert!(
             input_outputs.is_empty(),
-            "`ActiveQuery::clear` or `ActiveQuery::into_revisions` should've been called"
-        );
-        debug_assert!(
-            disambiguator_map.is_empty(),
             "`ActiveQuery::clear` or `ActiveQuery::into_revisions` should've been called"
         );
         debug_assert!(
