@@ -243,6 +243,9 @@ where
             return Some(memo);
         }
 
+        #[cfg(feature = "persistence")]
+        return self.execute(db, claim_guard, opt_old_memo, slot);
+        #[cfg(not(feature = "persistence"))]
         self.execute(db, claim_guard, opt_old_memo)
     }
 

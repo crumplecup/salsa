@@ -703,6 +703,53 @@ where
         }
     }
 
+    #[cfg(feature = "persistence")]
+    fn insert_memo<'db>(
+        &'db self,
+        zalsa: &'db Zalsa,
+        id: Id,
+        memo: memo::Memo<C>,
+        memo_ingredient_index: MemoIngredientIndex,
+    ) -> &'db memo::Memo<C> {
+        let table = zalsa.memo_table_for::<C::SalsaStruct<'_>>(id);
+        self.insert_memo_at(zalsa, id, memo, table, memo_ingredient_index)
+    }
+
+    /// [`Self::insert_memo`] into the table of `id`, for a caller that has it already.
+    ///
+    /// Publishing is the same for every query but for the type of the memo, which only makes its
+    /// allocation: see `publish_memo`.
+    #[cfg(feature = "persistence")]
+    #[inline]
+    fn insert_memo_at<'db>(
+        &'db self,
+        zalsa: &'db Zalsa,
+        id: Id,
+        mut memo: memo::Memo<C>,
+        table: crate::table::memo::MemoTableWithTypes<'db>,
+        memo_ingredient_index: MemoIngredientIndex,
+    ) -> &'db memo::Memo<C> {
+        memo.header.revisions.shrink_tracked_struct_ids();
+        zalsa.assert_ingredient(self);
+        let (new, replaced) = memo::publish_typed::<C>(
+            zalsa,
+            table,
+            memo_ingredient_index,
+            memo,
+            self.database_key_index(id),
+            memo::Retention {
+                touched: &self.touched,
+                deleted: self.deleted_entries.erased(),
+                layers: &self.layers,
+            },
+        );
+        if let memo::Replaced::ToLayers(replaced) = replaced {
+            self.retain_replaced_in_layers(id, replaced);
+        }
+        new
+    }
+
+    #[cfg(not(feature = "persistence"))]
     fn insert_memo<'db>(
         &'db self,
         zalsa: &'db Zalsa,
@@ -710,44 +757,15 @@ where
         mut memo: memo::Memo<C>,
         memo_ingredient_index: MemoIngredientIndex,
     ) -> &'db memo::Memo<C> {
-        #[cfg(feature = "persistence")]
-        memo.header.revisions.shrink_tracked_struct_ids();
-        #[cfg(not(feature = "persistence"))]
         if let Some(tracked_struct_ids) = memo.header.revisions.tracked_struct_ids_mut() {
             tracked_struct_ids.shrink_to_fit();
         }
-
-        // Publishing is the same for every query but for the type of the memo, which only makes its
-        // allocation: see `publish_memo`.
-        #[cfg(feature = "persistence")]
-        {
-            zalsa.assert_ingredient(self);
-            let (new, replaced) = memo::publish_typed::<C>(
-                zalsa,
-                id,
-                memo_ingredient_index,
-                memo,
-                self.database_key_index(id),
-                memo::Retention {
-                    touched: &self.touched,
-                    deleted: self.deleted_entries.erased(),
-                    layers: &self.layers,
-                },
-            );
-            if let memo::Replaced::ToLayers(replaced) = replaced {
-                self.retain_replaced_in_layers(id, replaced);
-            }
-            new
+        let (memo, replaced) =
+            self.insert_memo_into_table_for(zalsa, id, Box::new(memo), memo_ingredient_index);
+        if let Some(old_value) = replaced {
+            self.deleted_entries.push_owned(old_value.into_inner());
         }
-        #[cfg(not(feature = "persistence"))]
-        {
-            let (memo, replaced) =
-                self.insert_memo_into_table_for(zalsa, id, Box::new(memo), memo_ingredient_index);
-            if let Some(old_value) = replaced {
-                self.deleted_entries.push_owned(old_value.into_inner());
-            }
-            memo
-        }
+        memo
     }
 
     /// Where a memo that a newer one replaced goes, when a layer is recorded or a kept result waits for its memo: to the

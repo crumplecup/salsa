@@ -347,7 +347,7 @@ pub(super) fn publish_memo<'db>(
 #[inline(always)]
 pub(super) fn publish_typed<'db, C: Configuration>(
     zalsa: &'db Zalsa,
-    id: Id,
+    table: crate::table::memo::MemoTableWithTypes<'db>,
     index: MemoIngredientIndex,
     memo: Memo<C>,
     key: DatabaseKeyIndex,
@@ -355,8 +355,6 @@ pub(super) fn publish_typed<'db, C: Configuration>(
 ) -> (&'db Memo<C>, Replaced) {
     let has_ram_payload = memo.has_ram_payload();
     let owned = super::delete::SharedBox::from_box(Box::new(memo)).erase();
-    // The table is `zalsa`'s own, so what the owner records of the storage it is published in is true.
-    let table = zalsa.memo_table_for::<C::SalsaStruct<'_>>(id);
     let (new, replaced) =
         publish_memo(zalsa, table, index, owned, has_ram_payload, key, ingredient);
     // SAFETY: `new` is the base address of the `Box<Memo<C>>` made above, which the table holds and

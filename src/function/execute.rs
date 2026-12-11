@@ -552,6 +552,7 @@ where
         db: &'db C::DbView,
         mut claim_guard: ClaimGuard<'db>,
         opt_old_memo: Option<&'db Memo<C>>,
+        #[cfg(feature = "persistence")] slot: &crate::table::memo::MemoSlot<'db>,
     ) -> Option<&'db Memo<C>> {
         let database_key_index = claim_guard.database_key_index();
         let zalsa = claim_guard.zalsa();
@@ -565,6 +566,9 @@ where
         }
 
         let id = database_key_index.key_index();
+        #[cfg(feature = "persistence")]
+        let memo_ingredient_index = slot.index();
+        #[cfg(not(feature = "persistence"))]
         let memo_ingredient_index = self.memo_ingredient_index(zalsa, id);
 
         crate::tracing::info!(
@@ -641,16 +645,15 @@ where
         #[cfg(not(feature = "persistence"))]
         completed_query.revisions.discard_edges_if_never_change();
 
-        let memo = self.insert_memo(
-            zalsa,
-            id,
-            Memo::new(
-                Some(new_value),
-                zalsa.current_revision(),
-                completed_query.revisions,
-            ),
-            memo_ingredient_index,
+        let new_memo = Memo::new(
+            Some(new_value),
+            zalsa.current_revision(),
+            completed_query.revisions,
         );
+        #[cfg(feature = "persistence")]
+        let memo = self.insert_memo_at(zalsa, id, new_memo, slot.table(), memo_ingredient_index);
+        #[cfg(not(feature = "persistence"))]
+        let memo = self.insert_memo(zalsa, id, new_memo, memo_ingredient_index);
 
         if claim_guard.complete() {
             None

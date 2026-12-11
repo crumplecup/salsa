@@ -283,6 +283,9 @@ where
                     return Some(VerifyResult::changed());
                 }
 
+                #[cfg(feature = "persistence")]
+                let memo = self.execute(db, claim_guard, Some(old_memo), memo_slot)?;
+                #[cfg(not(feature = "persistence"))]
                 let memo = self.execute(db, claim_guard, Some(old_memo))?;
                 let changed_at = memo.header.revisions.changed_at;
 

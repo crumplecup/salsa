@@ -220,6 +220,7 @@ impl MemoTableTypes {
     }
 }
 
+#[derive(Clone, Copy)]
 pub struct MemoTableWithTypes<'a> {
     types: &'a MemoTableTypes,
     memos: &'a MemoTable,
@@ -251,6 +252,13 @@ impl<'a> MemoSlot<'a> {
 
     pub(crate) fn index(&self) -> MemoIngredientIndex {
         self.memo_ingredient_index
+    }
+
+    /// The table of the slot, for what is done to it once the slot is known.
+    #[cfg(feature = "persistence")]
+    #[inline]
+    pub(crate) fn table(&self) -> MemoTableWithTypes<'a> {
+        self.table
     }
 
     /// Loads the current memo and checks its registered type.
