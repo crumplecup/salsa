@@ -103,8 +103,39 @@ impl ViewCaster {
 type ErasedDatabaseDownCasterSig = unsafe fn(RawDatabase<'_>) -> NonNull<()>;
 type DatabaseDownCasterSig<DbView> = unsafe fn(RawDatabase<'_>) -> NonNull<DbView>;
 
+/// What a query ingredient caches of a [`ViewCaster`]. Only `Views` needs the target type ID and
+/// name, so without `persistence` that is just the function pointer. A checked downcast compares the
+/// source type too, which the metadata has, so a build with `persistence` caches that as well.
+#[cfg(feature = "persistence")]
+type Cached = ViewCaster;
+#[cfg(not(feature = "persistence"))]
+type Cached = ErasedDatabaseDownCasterSig;
+
+impl ViewCaster {
+    #[cfg(feature = "persistence")]
+    fn cached(&self) -> &Cached {
+        self
+    }
+
+    #[cfg(not(feature = "persistence"))]
+    fn cached(&self) -> &Cached {
+        &self.cast
+    }
+
+    /// This caster as the typed caster of `DbView`.
+    ///
+    /// # Safety
+    ///
+    /// The caster must have been registered for `DbView`.
+    unsafe fn typed<DbView: ?Sized>(&self) -> &DatabaseDownCaster<DbView> {
+        // SAFETY: `DatabaseDownCaster` is transparent over `Cached`, and the caller says what it casts to.
+        unsafe { &*(self.cached() as *const Cached).cast::<DatabaseDownCaster<DbView>>() }
+    }
+}
+
+/// A typed view of the cast function.
 #[repr(transparent)]
-pub struct DatabaseDownCaster<DbView: ?Sized>(ViewCaster, PhantomData<fn() -> DbView>);
+pub struct DatabaseDownCaster<DbView: ?Sized>(Cached, PhantomData<fn() -> DbView>);
 
 impl<DbView: ?Sized> Copy for DatabaseDownCaster<DbView> {}
 impl<DbView: ?Sized> Clone for DatabaseDownCaster<DbView> {
@@ -148,12 +179,24 @@ impl<DbView: ?Sized + Any> DatabaseDownCaster<DbView> {
         unsafe { (self.unerased_downcaster())(db).as_ref() }
     }
 
+    #[cfg(feature = "persistence")]
+    #[inline]
+    fn erased(&self) -> ErasedDatabaseDownCasterSig {
+        self.0.cast
+    }
+
+    #[cfg(not(feature = "persistence"))]
+    #[inline]
+    fn erased(&self) -> ErasedDatabaseDownCasterSig {
+        self.0
+    }
+
     #[inline]
     fn unerased_downcaster(&self) -> DatabaseDownCasterSig<DbView> {
         // SAFETY: The type-erased function pointer is guaranteed to be ABI compatible for `DbView`
         unsafe {
             mem::transmute::<ErasedDatabaseDownCasterSig, DatabaseDownCasterSig<DbView>>(
-                self.0.cast,
+                self.erased(),
             )
         }
     }
@@ -199,15 +242,15 @@ impl Views {
             .iter()
             .find(|(_, u)| (u.meta)().target_type_id == target_type_id)
         {
-            // SAFETY: The type-erased function pointer is guaranteed to be valid for `DbView`
-            return unsafe { &*(&raw const *caster).cast::<DatabaseDownCaster<DbView>>() };
+            // SAFETY: The target type matches.
+            return unsafe { caster.typed::<DbView>() };
         }
 
         let idx = self
             .view_casters
             .push(ViewCaster::new::<Concrete, DbView>(func));
-        // SAFETY: The type-erased function pointer is guaranteed to be valid for `DbView`
-        unsafe { &*(&raw const self.view_casters[idx]).cast::<DatabaseDownCaster<DbView>>() }
+        // SAFETY: We registered this cast for `DbView`.
+        unsafe { self.view_casters[idx].typed::<DbView>() }
     }
 
     /// The downcaster to `dyn DbView` if one has been registered, and `None` if not.
@@ -216,11 +259,8 @@ impl Views {
         self.view_casters
             .iter()
             .find(|(_, view)| (view.meta)().target_type_id == view_type_id)
-            // SAFETY: We are unerasing the type erased function pointer having made sure the
-            // TypeId matches.
-            .map(|(_, view)| unsafe {
-                &*((view as *const ViewCaster).cast::<DatabaseDownCaster<DbView>>())
-            })
+            // SAFETY: The target type matches.
+            .map(|(_, view)| unsafe { view.typed::<DbView>() })
     }
 
     /// Retrieve an downcaster function to `dyn DbView`.
@@ -232,11 +272,8 @@ impl Views {
         let view_type_id = TypeId::of::<DbView>();
         for (_, view) in self.view_casters.iter() {
             if (view.meta)().target_type_id == view_type_id {
-                // SAFETY: We are unerasing the type erased function pointer having made sure the
-                // TypeId matches.
-                return unsafe {
-                    &*((view as *const ViewCaster).cast::<DatabaseDownCaster<DbView>>())
-                };
+                // SAFETY: The target type matches.
+                return unsafe { view.typed::<DbView>() };
             }
         }
 
