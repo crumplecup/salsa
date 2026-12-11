@@ -956,6 +956,7 @@ where
             edges = edges as u64,
             again = u64::from(again),
             key = active_query.database_key_index.key_index().as_bits(),
+            revision = ?zalsa.current_revision(),
             "a query executed"
         );
 

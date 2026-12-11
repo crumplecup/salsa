@@ -41,8 +41,15 @@ pub(crate) const WATERMARK_DURABILITY: Durability = Durability::HIGH;
 /// Say, as an event, that a memo was found out of date because of the dependency `edge`: the
 /// memo's query and key, and the input's field and key. One event for each memo, at the place it
 /// is found, so that a log holds the answer to whatever is asked of it afterwards (the keys are
-/// those of the structs, to be joined with a table of what they are).
-pub(crate) fn stale_event(zalsa: &Zalsa, edge: QueryEdge, memo: crate::key::DatabaseKeyIndex) {
+/// those of the structs, to be joined with a table of what they are). It says the revision it was found
+/// in and the one the memo was last verified at: a memo not verified since a restore is one the restore
+/// gave, found out of date before anything of this process made it so.
+pub(crate) fn stale_event(
+    zalsa: &Zalsa,
+    edge: QueryEdge,
+    memo: crate::key::DatabaseKeyIndex,
+    verified_at: crate::Revision,
+) {
     crate::statistics::note_stale(zalsa, edge, memo);
     crate::tracing::diag!(DEBUG, target: "salsa::stale",
         memo = zalsa.lookup_ingredient(memo.ingredient_index()).debug_name(),
@@ -53,7 +60,29 @@ pub(crate) fn stale_event(zalsa: &Zalsa, edge: QueryEdge, memo: crate::key::Data
             zalsa.lookup_ingredient(edge.key().ingredient_index()).debug_name()
         },
         changed_key = edge.key().key_index().as_bits(),
+        found_in = ?zalsa.current_revision(),
+        verified_at = ?verified_at,
         "a memo is out of date"
+    );
+}
+
+/// Say, as an event, that a memo was found out of date by its own state, with no dependency to name: it was flagged to run
+/// again (a restore gives that flag to a memo the save wrote as to be run), it is provisional, it took part in a cycle, it was
+/// assigned by another query, or it read something outside what is tracked. The reasons a memo is out of date that name a
+/// dependency are said by [`stale_event`].
+pub(crate) fn own_state_event(
+    zalsa: &Zalsa,
+    memo: crate::key::DatabaseKeyIndex,
+    reason: &'static str,
+    verified_at: crate::Revision,
+) {
+    crate::tracing::diag!(DEBUG, target: "salsa::stale",
+        memo = zalsa.lookup_ingredient(memo.ingredient_index()).debug_name(),
+        memo_key = memo.key_index().as_bits(),
+        reason,
+        found_in = ?zalsa.current_revision(),
+        verified_at = ?verified_at,
+        "a memo is out of date by its own state"
     );
 }
 

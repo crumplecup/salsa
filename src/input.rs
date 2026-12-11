@@ -217,6 +217,7 @@ impl<C: Configuration> IngredientImpl<C> {
             field = C::FIELD_DEBUG_NAMES[field_index],
             key = id.as_bits(),
             durability = ?data.durabilities[field_index],
+            revision = ?runtime.current_revision(),
             "an input is written"
         );
 
