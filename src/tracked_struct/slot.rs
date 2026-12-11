@@ -10,7 +10,7 @@ use crate::revision::OptionalAtomicRevision;
 use crate::table::RestoreAllocationError;
 use crate::table::Table;
 use crate::zalsa::Zalsa;
-use crate::{Durability, Existence, Id};
+use crate::{Durability, Existence, Id, IngredientIndex};
 
 /// These atomic objects and the revision array stay in place until the table
 /// drops. Slot reuse updates their contents without replacing their storage.
@@ -98,6 +98,8 @@ impl<'db, C: Configuration> SlotMetadata<'db, C> {
 /// Construction read-locks the slot for this database's actual revision and
 /// checks its generation after locking. References cannot outlive that revision.
 pub(super) struct ReadSlot<'db, C: Configuration> {
+    /// The ingredient of the page the slot is in: what a read of a field names as the dependency, with no ingredient looked up.
+    pub ingredient_index: IngredientIndex,
     pub fields: &'db C::Fields<'db>,
     pub revisions: &'db C::Revisions,
     pub durability: Durability,
@@ -108,7 +110,7 @@ pub(super) struct ReadSlot<'db, C: Configuration> {
 impl<'db, C: Configuration> ReadSlot<'db, C> {
     #[inline]
     pub fn new(zalsa: &'db Zalsa, id: Id) -> Option<Self> {
-        let data = zalsa.table().get_raw::<Value<C>>(id);
+        let (ingredient_index, data) = zalsa.table().get_raw_with_ingredient_index::<Value<C>>(id);
         // SAFETY: The table checked the slot, and `zalsa` is borrowed for `'db`.
         let metadata = unsafe { SlotMetadata::<C>::of(data) };
         if !metadata.matches(id) {
@@ -134,6 +136,7 @@ impl<'db, C: Configuration> ReadSlot<'db, C> {
         // restoration. Project only the protected fields, never the whole slot.
         Some(unsafe {
             Self {
+                ingredient_index,
                 fields: std::mem::transmute::<&C::Fields<'static>, &C::Fields<'db>>(
                     &(*data).fields,
                 ),

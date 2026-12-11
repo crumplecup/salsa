@@ -1025,21 +1025,14 @@ where
     /// Note that this function returns the entire tuple of value fields.
     /// The caller is responsible for selecting the appropriate element.
     pub fn tracked_field<'db>(
-        &'db self,
         zalsa: &'db Zalsa,
         zalsa_local: &'db ZalsaLocal,
         s: C::Struct<'db>,
         relative_tracked_index: usize,
     ) -> &'db C::Fields<'db> {
-        // The read touches only `zalsa`'s table, whose page type check guards the slot; a
-        // foreign ingredient could only misname the dependency, as upstream allows.
-        debug_assert!({
-            zalsa.assert_ingredient(self);
-            true
-        });
         let id = AsId::as_id(&s);
-        let field_ingredient_index = self.ingredient_index.successor(relative_tracked_index);
         let slot = Self::read_slot(zalsa, id);
+        let field_ingredient_index = slot.ingredient_index.successor(relative_tracked_index);
         let field_changed_at = slot.revisions[relative_tracked_index].load();
         zalsa_local.report_tracked_read_simple(
             DatabaseKeyIndex::new(field_ingredient_index, id),
