@@ -603,6 +603,10 @@ where
 
     /// Keep `memo` as a result of `id` that read `read`, in place of one kept that read the same.
     #[cfg(feature = "persistence")]
+    #[cfg_attr(
+        all(target_family = "unix", not(target_vendor = "apple")),
+        unsafe(link_section = ".text.unlikely.salsa")
+    )]
     fn keep_variant(
         &self,
         id: Id,
@@ -751,6 +755,10 @@ where
     #[cfg(feature = "persistence")]
     #[cold]
     #[inline(never)]
+    #[cfg_attr(
+        all(target_family = "unix", not(target_vendor = "apple")),
+        unsafe(link_section = ".text.unlikely.salsa")
+    )]
     fn retain_replaced_in_layers(&self, id: Id, replaced: Option<delete::OwnedMemo>) {
         let replaced = replaced.map(|old| {
             delete::RetireOnDrop::new(&self.deleted_entries, old.into_shared::<memo::Memo<C>>())
@@ -3154,6 +3162,10 @@ mod persistence {
 
     impl<C: Configuration> IngredientImpl<C> {
         /// Decode what of `results` is only as a state has it. One that cannot be decoded is dropped, and said: its query runs.
+        #[cfg_attr(
+            all(target_family = "unix", not(target_vendor = "apple")),
+            unsafe(link_section = ".text.unlikely.salsa")
+        )]
         pub(super) fn decode_kept(
             &self,
             id: Id,

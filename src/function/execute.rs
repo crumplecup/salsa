@@ -125,6 +125,15 @@ where
     #[cfg(feature = "persistence")]
     #[cold]
     #[inline(never)]
+    // The cold functions of each query type (this, the keeping and decoding of variants, the timed
+    // execution) are placed with the program's other cold code. Each query type has its own copy
+    // of them, several times the size of the code that runs, and between the functions that run they
+    // spread it over pages and cache lines it need not touch: the front-end stalls that costs were
+    // most of the persistence build's gap to upstream when many queries run (`wide_queries`).
+    #[cfg_attr(
+        all(target_family = "unix", not(target_vendor = "apple")),
+        unsafe(link_section = ".text.unlikely.salsa")
+    )]
     fn find_matching_variant<'db, const NEEDS_VALUE: bool>(
         &'db self,
         db: &'db C::DbView,
@@ -904,6 +913,10 @@ where
     /// timings is rare, and the timing and the saying would otherwise grow every `execute`.
     #[cold]
     #[inline(never)]
+    #[cfg_attr(
+        all(target_family = "unix", not(target_vendor = "apple")),
+        unsafe(link_section = ".text.unlikely.salsa")
+    )]
     fn execute_and_say_time<'db>(
         db: &'db C::DbView,
         zalsa: &'db Zalsa,
