@@ -279,7 +279,7 @@ pub(super) fn verified_and_read_typed<'db, C: Configuration>(
 #[derive(Clone, Copy)]
 pub(super) struct Retention<'a> {
     pub(super) touched: &'a crate::generation::Touched,
-    pub(super) deleted: &'a super::delete::DeletedEntries,
+    pub(super) deleted: &'a super::delete::ErasedQueue,
     pub(super) layers: &'a super::layers::Layers,
 }
 

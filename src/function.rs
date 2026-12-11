@@ -498,7 +498,7 @@ pub struct IngredientImpl<C: Configuration> {
     /// current revision: you would be right, but we are being defensive, because
     /// we don't know that we can trust the database to give us the same runtime
     /// everytime and so forth.
-    deleted_entries: DeletedEntries,
+    deleted_entries: DeletedEntries<memo::Memo<C>>,
 
     /// Set when a memo is inserted, replaced, dropped or spilled (see `generation`).
     touched: crate::generation::Touched,
@@ -540,7 +540,7 @@ impl<C: Configuration> Drop for IngredientImpl<C> {
                 self.deleted_entries.push_owned(memo);
             }
         }
-        self.layers.retire_recorded(&self.deleted_entries);
+        self.layers.retire_recorded(self.deleted_entries.erased());
     }
 }
 
@@ -726,7 +726,7 @@ where
                 self.database_key_index(id),
                 memo::Retention {
                     touched: &self.touched,
-                    deleted: &self.deleted_entries,
+                    deleted: self.deleted_entries.erased(),
                     layers: &self.layers,
                 },
             );
@@ -779,7 +779,7 @@ where
         } else if recording {
             let memo = old_value.into_inner().erase();
             if let Err(memo) = self.layers.record_replaced(id, memo, makes_structs) {
-                self.deleted_entries.push_erased(memo);
+                self.deleted_entries.erased().push_erased(memo);
             }
         } else {
             self.deleted_entries.push_owned(old_value.into_inner());
@@ -1023,7 +1023,7 @@ where
                     );
                 }
                 // Freed with the next revision, as a replaced memo is: a reference to it may be out.
-                self.deleted_entries.push_erased(kept);
+                self.deleted_entries.erased().push_erased(kept);
                 stale.push(id);
             }
         }

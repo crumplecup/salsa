@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::delete::{DeletedEntries, OwnedMemo};
+use super::delete::{ErasedQueue, OwnedMemo};
 use crate::generation::Touched;
 use crate::hash::FxHashMap;
 use crate::tracked_struct::Identity;
@@ -301,7 +301,7 @@ impl Layers {
     }
 
     /// Hands what is recorded to the deletion queue, which frees it when it is cleared.
-    pub(super) fn retire_recorded(&mut self, queue: &DeletedEntries) {
+    pub(super) fn retire_recorded(&mut self, queue: &ErasedQueue) {
         let recorded = self
             .cold
             .recorded
