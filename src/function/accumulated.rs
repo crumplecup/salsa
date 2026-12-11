@@ -87,6 +87,11 @@ where
             // Filtering them out before the `visited` lookup keeps all the other ingredients
             // (interned, input and tracked structs) out of the set, which is the hottest
             // part of this traversal.
+            #[cfg(feature = "persistence")]
+            if ingredient.as_function().is_none() {
+                continue;
+            }
+            #[cfg(not(feature = "persistence"))]
             let Some(function) = ingredient.as_function() else {
                 continue;
             };
@@ -96,11 +101,16 @@ where
             }
 
             // Refresh first: verification itself may adopt a retained graph.
+            // With persistence the one refresh returns the revisions, and everything this step reads of the
+            // memo is read from them: the memo is not looked up again for the snapshot and the origin.
             #[cfg(feature = "persistence")]
-            let (accumulated_map, input) = ingredient.accumulated_in(
+            let revisions = ingredient.accumulated_revisions(
                 crate::database::AsDynDatabase::as_dyn_database(db),
                 k.key_index(),
             );
+            #[cfg(feature = "persistence")]
+            let (accumulated_map, input) =
+                (revisions.accumulated(), revisions.accumulated_inputs.load());
             // SAFETY: `db` is the database whose storage holds this ingredient, as upstream
             // requires: restoration, which can move ingredients between storages, needs
             // `persistence`.
@@ -108,10 +118,7 @@ where
             let (accumulated_map, input) =
                 unsafe { ingredient.accumulated(db.into(), k.key_index()) };
             #[cfg(feature = "persistence")]
-            if let Some(snapshot) = function
-                .memo(zalsa, k.key_index())
-                .and_then(|memo| memo.header().revisions.contribution_snapshot())
-            {
+            if let Some(snapshot) = revisions.contribution_snapshot() {
                 snapshot.extend(accumulator.index(), &mut visited, &mut output)?;
                 continue;
             }
@@ -131,6 +138,9 @@ where
             // output vector, we want to push in execution order, so reverse order to
             // ensure the first child that was executed will be the first child popped
             // from the stack.
+            #[cfg(feature = "persistence")]
+            let origin = revisions.accumulator_origin();
+            #[cfg(not(feature = "persistence"))]
             let Some(origin) = function
                 .memo(zalsa, k.key_index())
                 .map(|memo| memo.header().revisions.accumulator_origin())

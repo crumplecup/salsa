@@ -1318,6 +1318,26 @@ where
         self.accumulated_map(view, key_index)
     }
 
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    #[allow(private_interfaces)]
+    fn accumulated_revisions<'db>(
+        &'db self,
+        db: &'db dyn Database,
+        key_index: Id,
+    ) -> &'db crate::zalsa_local::QueryRevisions {
+        let zalsa = db.zalsa();
+        zalsa.assert_ingredient(self);
+        let view = self
+            .view_caster_in(zalsa)
+            .try_downcast(db)
+            .expect("registered query view must match its owning database");
+        let (zalsa, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(view);
+        &self
+            .refresh_accumulated_memo(view, zalsa, zalsa_local, key_index)
+            .header
+            .revisions
+    }
+
     #[cfg(feature = "accumulator")]
     unsafe fn accumulated<'db>(
         &'db self,

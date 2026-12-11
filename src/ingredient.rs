@@ -256,6 +256,24 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         unsafe { self.accumulated(db.into(), key_index) }
     }
 
+    /// The revisions of the memo of `key_index` once it is refreshed as [`Self::accumulated_in`] does, which is
+    /// what a walk of accumulated values reads of each query it visits.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this ingredient belongs to another database, or is not a function.
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    #[allow(private_interfaces)]
+    #[doc(hidden)]
+    fn accumulated_revisions<'db>(
+        &'db self,
+        db: &'db dyn Database,
+        key_index: Id,
+    ) -> &'db crate::zalsa_local::QueryRevisions {
+        let _ = (db, key_index);
+        unreachable!("only a function has memos that accumulate")
+    }
+
     /// What values were accumulated during the creation of the value at `key_index`
     /// (if any).
     /// Prefer [`Self::accumulated_in`] when a database borrow is available.
