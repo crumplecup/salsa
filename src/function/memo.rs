@@ -4,6 +4,8 @@ use std::marker::PhantomData;
 use std::ptr::NonNull;
 
 use crate::cycle::{CycleHeads, empty_cycle_heads};
+#[cfg(feature = "persistence")]
+use crate::function::maybe_changed_after::ShallowUpdate;
 use crate::function::{Configuration, IngredientImpl};
 use crate::key::DatabaseKeyIndex;
 use crate::revision::AtomicRevision;
@@ -379,12 +381,15 @@ fn verify_in_slot<'db>(
     let header = erased.header();
     let update = header.shallow_verify_memo(
         zalsa,
+        #[cfg(feature = "detailed-trace")]
         key,
         #[cfg(feature = "detailed-trace")]
         true,
     );
     if update.yes() && !header.may_be_provisional() {
-        header.update_shallow(zalsa, key, update);
+        if update != ShallowUpdate::Verified {
+            header.update_shallow(zalsa, key, update);
+        }
         Some(erased)
     } else {
         None
