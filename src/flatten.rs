@@ -792,16 +792,24 @@ pub(crate) struct RestoredSet {
 #[cfg(feature = "persistence")]
 impl RestoredSet {
     #[cfg(feature = "persistence")]
-    /// The edges of the set, each with its position in the list of edges its ingredient saved, which is shared by every set of the
-    /// ingredient: what a verdict on an edge can be kept under.
-    fn positioned(&self) -> impl Iterator<Item = (usize, QueryEdge)> + '_ {
-        self.runs.iter().flat_map(|(first, length)| {
-            let first = *first as usize;
-            self.universe[first..first + *length as usize]
-                .iter()
-                .copied()
-                .enumerate()
-                .map(move |(offset, edge)| (first + offset, edge))
+    /// The edges of the set that are not known, each with its position in the list of edges its ingredient saved, which is shared by
+    /// every set of the ingredient: what a verdict on an edge can be kept under. What is known is not looked at, and a position is
+    /// asked about when it is reached, so a verdict given as the set is walked is seen by the rest of it.
+    fn unknown<'a>(
+        &'a self,
+        known: Option<&'a Known>,
+    ) -> impl Iterator<Item = (usize, QueryEdge)> + 'a {
+        self.runs.iter().flat_map(move |&(first, length)| {
+            let end = (first + length) as usize;
+            let mut next = first as usize;
+            std::iter::from_fn(move || {
+                let position = match known {
+                    Some(known) => known.next_unknown(next, end)?,
+                    None => (next < end).then_some(next)?,
+                };
+                next = position + 1;
+                Some((position, self.universe[position]))
+            })
         })
     }
 
@@ -1018,7 +1026,50 @@ pub(crate) struct SetAnswers {
     /// For each list of edges a set is positions in, and the revision a memo was verified at: which of its edges have been found
     /// not to have changed after it. A set is a handful of runs of its ingredient's list, and its neighbours are runs of the same
     /// list that mostly overlap it, so what one found of an edge is what the next is told of it.
-    known: FxHashMap<(u32, crate::Revision), Arc<[std::sync::atomic::AtomicU8]>>,
+    known: FxHashMap<(u32, crate::Revision), Arc<Known>>,
+}
+
+/// Which positions of a list of edges have been found not to have changed, one bit each, so that what is known is stepped over
+/// a word at a time: a check of a set costs the edges of it that are not known, and not its length.
+#[cfg(feature = "persistence")]
+pub(crate) struct Known(Box<[std::sync::atomic::AtomicU64]>);
+
+#[cfg(feature = "persistence")]
+impl Known {
+    const WORD: usize = u64::BITS as usize;
+
+    fn new(length: usize) -> Self {
+        Self(
+            (0..length.div_ceil(Self::WORD))
+                .map(|_| std::sync::atomic::AtomicU64::new(0))
+                .collect(),
+        )
+    }
+
+    fn mark(&self, position: usize) {
+        self.0[position / Self::WORD].fetch_or(
+            1 << (position % Self::WORD),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
+
+    /// The first position from `from` and before `end` that is not known.
+    fn next_unknown(&self, from: usize, end: usize) -> Option<usize> {
+        let mut position = from;
+        while position < end {
+            let shift = position % Self::WORD;
+            // What is shifted in is zeros, which count as unknown: they are past the word's last position.
+            let word =
+                self.0[position / Self::WORD].load(std::sync::atomic::Ordering::Relaxed) >> shift;
+            let known = (!word).trailing_zeros() as usize;
+            if known < Self::WORD - shift {
+                let found = position + known;
+                return (found < end).then_some(found);
+            }
+            position += Self::WORD - shift;
+        }
+        None
+    }
 }
 
 /// Whether the leaf `edge` of a set is known not to have changed after `since`, from the input it
@@ -1092,22 +1143,17 @@ pub(crate) fn set_changed_after(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         (answers.revision == Some(revision)).then(|| {
-            Arc::clone(answers.known.entry((list, since)).or_insert_with(|| {
-                (0..length)
-                    .map(|_| std::sync::atomic::AtomicU8::new(0))
-                    .collect::<Vec<_>>()
-                    .into()
-            }))
+            Arc::clone(
+                answers
+                    .known
+                    .entry((list, since))
+                    .or_insert_with(|| Arc::new(Known::new(length))),
+            )
         })
-    };
-    let unchanged_before = |position: usize| {
-        known
-            .as_ref()
-            .is_some_and(|known| known[position].load(std::sync::atomic::Ordering::Relaxed) == 1)
     };
     let found_unchanged = |position: usize| {
         if let Some(known) = known.as_ref() {
-            known[position].store(1, std::sync::atomic::Ordering::Relaxed);
+            known.mark(position);
         }
     };
     let mut changed = None;
@@ -1117,10 +1163,8 @@ pub(crate) fn set_changed_after(
     // again before that output can be read. Queries still precede tracked fields
     // so persisted creators can update their outputs before field comparison.
     'passes: for pass in 0..3 {
-        for (position, edge) in set.positioned() {
-            if unchanged_before(position) {
-                continue;
-            }
+        for (position, edge) in set.unknown(known.as_deref()) {
+            crate::statistics::note_set_position_scanned();
             crate::statistics::note_set_member_checked();
             if edge.is_watermark() {
                 if pass == 0 && zalsa.last_changed_revision(WATERMARK_DURABILITY) > since {
@@ -1261,6 +1305,27 @@ mod restoration_tests {
     }
 
     #[test]
+    fn known_positions_are_stepped_over_by_the_word_and_end_where_asked() {
+        let known = Known::new(200);
+        for position in (0..200).filter(|position| ![0, 63, 64, 130, 199].contains(position)) {
+            known.mark(position);
+        }
+        assert_eq!(known.next_unknown(0, 200), Some(0));
+        assert_eq!(known.next_unknown(1, 200), Some(63));
+        assert_eq!(known.next_unknown(63, 200), Some(63));
+        assert_eq!(known.next_unknown(64, 200), Some(64));
+        assert_eq!(known.next_unknown(65, 200), Some(130));
+        assert_eq!(known.next_unknown(131, 200), Some(199));
+        // An unknown position at or past the end of the run is not the run's.
+        assert_eq!(known.next_unknown(1, 63), None);
+        assert_eq!(known.next_unknown(65, 130), None);
+        assert_eq!(known.next_unknown(131, 199), None);
+        assert_eq!(known.next_unknown(5, 5), None);
+        // The last word is partly past the list: those positions are not known, and are not positions.
+        assert_eq!(known.next_unknown(200, 200), None);
+    }
+
+    #[test]
     fn restore_replaces_cached_verdicts_even_at_the_same_revision_and_storage_address() {
         let mut storage = Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
         let revision = storage.current_revision();
@@ -1268,10 +1333,9 @@ mod restoration_tests {
             let cache = storage.set_answers.get_mut().unwrap();
             cache.revision = Some(revision);
             cache.answers.insert((0, revision), None);
-            cache.known.insert(
-                (0, revision),
-                vec![std::sync::atomic::AtomicU8::new(1)].into(),
-            );
+            let known = Known::new(1);
+            known.mark(0);
+            cache.known.insert((0, revision), Arc::new(known));
         }
         let staged = storage.stage_restore();
         assert_eq!(staged.current_revision(), revision);

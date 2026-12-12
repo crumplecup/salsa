@@ -293,7 +293,7 @@ pub use statistics::{
     deep_unchanged_by_ingredient, deep_verification_outcomes, deep_verifications,
     deep_verifications_by_durability, deep_verifications_by_ingredient, edges_expanded,
     flatten_breadth, input_writes, last_forgotten, persisted_executions, revisions_started,
-    set_verifications, stale_by_cause,
+    set_positions_scanned, set_verifications, stale_by_cause,
 };
 pub use tracked_struct::dead_reads;
 mod function;

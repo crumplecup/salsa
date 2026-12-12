@@ -405,6 +405,26 @@ pub(crate) fn note_set_computed() {
     }
 }
 
+#[cfg(all(feature = "statistics", feature = "persistence"))]
+static SET_POSITIONS_SCANNED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many positions of the sets that were checked were stepped over or looked at, one by one: the cost of a check
+/// that is not in the edges it verifies, but in finding the ones that are not already known.
+#[cfg(all(feature = "statistics", feature = "persistence"))]
+pub fn set_positions_scanned() -> u64 {
+    SET_POSITIONS_SCANNED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(feature = "persistence")]
+/// Record that checking a restored set stepped to one of its positions.
+#[inline]
+pub(crate) fn note_set_position_scanned() {
+    #[cfg(feature = "statistics")]
+    {
+        SET_POSITIONS_SCANNED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 #[cfg(feature = "persistence")]
 /// Record that checking a restored set looked at one of its edges.
 #[inline]

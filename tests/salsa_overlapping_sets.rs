@@ -135,3 +135,29 @@ fn what_overlapping_sets_share_is_looked_at_once_in_a_revision() {
         3 * universe
     );
 }
+
+/// The check of a set is not paid for in the edges it looks at, which are known by then, but in finding which ones those are: a
+/// set that is walked position by position costs its whole length however much of it is known. In cordial that was 275,205 sets of
+/// about 122 edges, each walked in all three passes, for a restored database that nothing had changed.
+#[test]
+fn what_is_known_of_a_list_is_stepped_over_and_not_walked() {
+    let mut db = Db::default();
+    let fixture = Fixture::new(&db);
+    fixture.ask_all(&db);
+    let mut restored = round_trip(&mut db);
+
+    fixture.unread.set_value(&mut restored).to(6);
+    let before = salsa::set_positions_scanned();
+    fixture.ask_all(&restored);
+    let scanned = salsa::set_positions_scanned() - before;
+
+    let universe = (COMMON + GROUPS * OWN + 1) as u64;
+    let walked = GROUPS as u64 * (COMMON + OWN + 1) as u64 * 3;
+    // What is not known is looked at in each of the three passes, and what is known is stepped over in whole words.
+    assert!(
+        scanned <= 3 * universe,
+        "{scanned} positions were scanned, where the {universe} edges that the sets are made of are looked at at most {} times; \
+         walking each set is {walked}",
+        3 * universe
+    );
+}
