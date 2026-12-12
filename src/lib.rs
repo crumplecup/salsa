@@ -296,6 +296,8 @@ pub use statistics::{
     set_positions_scanned, set_verifications, stale_by_cause,
 };
 pub use tracked_struct::dead_reads;
+#[cfg(feature = "persistence")]
+pub mod container;
 mod function;
 mod hash;
 mod id;
@@ -378,7 +380,7 @@ pub use self::chunks::{PlannedChunk, REUSED_PREFIX, key_digest};
 pub use self::cycle::Cycle;
 pub use self::database::Database;
 #[cfg(feature = "persistence")]
-pub use self::database::{RestoreTransaction, Segment, SegmentHeader};
+pub use self::database::{RestoreTransaction, Segment, SegmentHeader, SegmentKind};
 pub use self::database_impl::DatabaseImpl;
 pub use self::durability::Durability;
 pub use self::event::{Event, EventKind};

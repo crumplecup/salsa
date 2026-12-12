@@ -837,6 +837,10 @@ mod persistence {
                     index: ingredient.ingredient_index().as_u32(),
                     name: ingredient.debug_name(),
                     file: ingredient.location().file,
+                    kind: match ingredient.jar_kind() {
+                        crate::zalsa::JarKind::Struct => SegmentKind::Struct,
+                        crate::zalsa::JarKind::TrackedFn => SegmentKind::Memos,
+                    },
                     // An ingredient whose memos have not all stayed current is encoded again: what the last state wrote says they were.
                     unchanged: ingredient.as_persist().unchanged_since_restore()
                         && ingredient.as_persist().all_verified_now(zalsa)
@@ -1109,6 +1113,19 @@ mod persistence {
         /// sets of what they read, no write has changed the durability of an input). The encoding is
         /// then the one that state holds.
         pub unchanged: bool,
+        /// What the ingredient is, which says what a restore may leave out of it.
+        pub kind: SegmentKind,
+    }
+
+    /// What an ingredient that is saved is, for a host that cuts what it writes into chunks.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum SegmentKind {
+        /// What other entries refer to (an input, an interned value, a tracked struct): all of it is
+        /// restored, since what refers to an entry that is not there is wrong.
+        Struct,
+        /// The memos of a query: one that is not restored is run again when something reads it,
+        /// and gives what it gave.
+        Memos,
     }
 
     /// What a segmented state says before its ingredients: its format and the runtime's state. It is serialized by [`Database::save_segments`](crate::Database#method.save_segments) and read back by the
@@ -1519,7 +1536,7 @@ mod persistence {
 }
 
 #[cfg(feature = "persistence")]
-pub use persistence::{RestoreTransaction, Segment, SegmentHeader};
+pub use persistence::{RestoreTransaction, Segment, SegmentHeader, SegmentKind};
 
 #[cfg(feature = "salsa_unstable")]
 pub use memory_usage::{IngredientInfo, PageInfo};
