@@ -50,9 +50,19 @@ impl<T> Default for DeletedEntries<T> {
 #[cfg(feature = "persistence")]
 struct Retired(NonNull<()>);
 
-/// The typed entry: the allocation's pointer, freed when the entry is dropped.
+/// The typed entry: the allocation, freed when the entry is dropped.
+///
+/// It holds the same owner that everything else which holds a memo's allocation holds, so what it
+/// may be sent and shared with is what that owner says (`T: Send`, `T: Sync`), and is not a
+/// second claim made here. It is `None` only while it is being dropped.
 #[cfg(not(feature = "persistence"))]
-struct Retired<T>(NonNull<T>);
+struct Retired<T>(Option<SharedBox<T>>);
+
+#[cfg(not(feature = "persistence"))]
+const _: () = assert!(
+    std::mem::size_of::<Retired<u64>>() == std::mem::size_of::<NonNull<u64>>(),
+    "an entry of the queue is the allocation's pointer alone"
+);
 
 #[cfg(feature = "persistence")]
 // SAFETY: `push_owned` only accepts types that are `Send`, as `Box<T>` requires of its owner.
@@ -63,20 +73,13 @@ unsafe impl Send for Retired {}
 unsafe impl Sync for Retired {}
 
 #[cfg(not(feature = "persistence"))]
-// SAFETY: `push_owned` only accepts owners of types that are `Send`, as `Box<T>` requires of its owner.
-unsafe impl<T: Send> Send for Retired<T> {}
-#[cfg(not(feature = "persistence"))]
-// SAFETY: The queue exposes no access to the allocation, and `push_owned` only accepts types
-// that are `Sync`.
-unsafe impl<T: Sync> Sync for Retired<T> {}
-
-#[cfg(not(feature = "persistence"))]
 impl<T> Drop for Retired<T> {
     fn drop(&mut self) {
+        let Some(owner) = self.0.take() else { return };
         // SAFETY: The owner transferred the allocation to the queue exactly once, and only the queue's
         // `clear`, through an exclusive borrow of the publishing storage, or its own drop drops it. The
         // allocation was made as a `Box<T>`.
-        unsafe { drop(Box::from_raw(self.0.as_ptr())) };
+        unsafe { drop(Box::from_raw(owner.into_raw().as_ptr())) };
     }
 }
 
@@ -114,7 +117,7 @@ impl<T: Send + Sync + 'static> DeletedEntries<T> {
     /// Transfer an owned memo to the queue without reconstructing its pointer.
     #[inline]
     pub(super) fn push_owned(&self, memo: SharedBox<T>) {
-        self.memos.push(Retired(memo.into_raw()));
+        self.memos.push(Retired(Some(memo)));
     }
 
     /// Free all deleted memos, keeping the list available for reuse.
@@ -827,6 +830,41 @@ mod tests {
         assert_eq!(
             *fresh.try_into_box(&foreign).ok().expect("unpublished"),
             "still borrowed"
+        );
+    }
+
+    /// The typed queue of the build without persistence holds the owner that everything else
+    /// holds, and what it was sent and shared with is that owner's.
+    #[cfg(not(feature = "persistence"))]
+    #[test]
+    fn a_typed_queue_frees_what_it_holds_once_and_is_sent_as_its_memos_are() {
+        fn send_and_sync<T: Send + Sync>() {}
+        send_and_sync::<DeletedEntries<CountDrop>>();
+
+        let zalsa = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
+        let drops = Arc::new(AtomicUsize::new(0));
+        let push = |queue: &DeletedEntries<CountDrop>| {
+            let pointer = NonNull::from(Box::leak(Box::new(CountDrop(drops.clone()))));
+            // SAFETY: The only owner is given to the queue, and nothing reads it.
+            queue.push_owned(unsafe { SharedBox::from_raw(pointer, &zalsa) });
+        };
+
+        let mut queue = DeletedEntries::<CountDrop>::default();
+        push(&queue);
+        push(&queue);
+        assert_eq!(drops.load(Ordering::SeqCst), 0, "queued, not freed");
+        assert_eq!(queue.clear(), 2);
+        assert_eq!(drops.load(Ordering::SeqCst), 2, "freed by the clear");
+        drop(queue);
+        assert_eq!(drops.load(Ordering::SeqCst), 2, "nothing is freed again");
+
+        let queue = DeletedEntries::<CountDrop>::default();
+        push(&queue);
+        drop(queue);
+        assert_eq!(
+            drops.load(Ordering::SeqCst),
+            3,
+            "one never cleared is freed with the queue"
         );
     }
 }
