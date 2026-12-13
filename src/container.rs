@@ -53,7 +53,6 @@ const MAX_CHUNK: usize = 4 * 1024 * 1024;
 /// Where the key says to cut, one key in this many is where.
 const CUT_EVERY: u64 = 8;
 /// The key of the entry that begins the sets the memos of an ingredient refer to.
-const TABLE: &str = "universe";
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct Span {
@@ -98,7 +97,7 @@ impl SegmentIndex {
             table: self
                 .chunks
                 .iter()
-                .filter(|chunk| chunk.first_key == TABLE)
+                .filter(|chunk| crate::chunks::is_table_key(&chunk.first_key))
                 .map(|chunk| chunk.span.len)
                 .sum(),
             chunks,
@@ -484,7 +483,7 @@ impl Writer {
                 entries: pending.keys.len() as u64,
                 keys: key_digest(pending.keys.iter().map(|key| &**key)),
                 // What a memo reads through is in the chunk with the sets: that one is restored.
-                skippable: kind == SegmentKind::Memos && first != TABLE,
+                skippable: kind == SegmentKind::Memos && !crate::chunks::is_table_key(first),
             });
         }
         *pending = Pending {
@@ -555,10 +554,14 @@ impl Writer {
                 };
             } else {
                 let cut_here = key_digest([&*key]) % CUT_EVERY == 0;
-                let is_table = key == TABLE;
+                // The table of sets is a chunk of its own (it is cut after the sets, and not in the middle of it), so that what is
+                // taken from the last state is the table and not also the memos that happened to be cut with it.
+                let ends_table = key == "sets" || key.starts_with("sets+");
+                let is_table = crate::chunks::is_table_key(&key);
                 pending.keys.push(key);
                 let size = end - pending.start;
-                let cut = !is_table && (size >= MAX_CHUNK || (size >= MIN_CHUNK && cut_here));
+                let cut = ends_table
+                    || (!is_table && (size >= MAX_CHUNK || (size >= MIN_CHUNK && cut_here)));
                 if cut {
                     self.flush(segment.kind, bytes, &mut pending, end, &mut chunks)?;
                 }

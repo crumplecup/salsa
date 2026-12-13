@@ -504,6 +504,75 @@ impl EdgeFlattener {
         (universe, table)
     }
 
+    /// What an ingredient adds to the table it saved before when it has `sets` that table did not: the edges they hold that its
+    /// list `base` does not, and each set as runs of positions in `base` followed by what is added. What was saved is left as it
+    /// is, and what is saved now is only what is new, so that a small change writes a small piece and not the table again.
+    ///
+    /// The edges that are added are in the order of the edges themselves, as `localize` lists them. An edge of `base` that
+    /// was never numbered here (a restored set that no memo reads now still numbers its edges: see `restored_set`) is not
+    /// in a set, so a position is only ever made for an edge this has a number for.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn localize_extending(
+        &self,
+        base: &[QueryEdge],
+        sets: &[LeafSet],
+    ) -> (Vec<QueryEdge>, Vec<Vec<(u32, u32)>>) {
+        let mut position = vec![u32::MAX; self.edges.len()];
+        for (at, edge) in base.iter().enumerate() {
+            if let Some(&number) = self.numbers.get(edge) {
+                position[number as usize] = at as u32;
+            }
+        }
+        let identity = |edge: QueryEdge| -> (u8, u32, u64) {
+            if edge.is_watermark() {
+                (1, 0, 0)
+            } else {
+                (
+                    0,
+                    edge.key().ingredient_index().as_u32(),
+                    edge.key().key_index().as_bits(),
+                )
+            }
+        };
+        let mut added: Vec<((u8, u32, u64), u32)> = Vec::new();
+        let mut seen = vec![false; self.edges.len()];
+        for set in sets {
+            for number in set.numbers() {
+                if position[number as usize] == u32::MAX && !seen[number as usize] {
+                    seen[number as usize] = true;
+                    added.push((identity(self.edges[number as usize]), number));
+                }
+            }
+        }
+        added.sort_unstable();
+        let extension: Vec<QueryEdge> = added
+            .iter()
+            .map(|(_, number)| self.edges[*number as usize])
+            .collect();
+        for (at, (_, number)) in added.iter().enumerate() {
+            position[*number as usize] = (base.len() + at) as u32;
+        }
+        let table = sets
+            .iter()
+            .map(|set| {
+                let mut positions: Vec<u32> = set
+                    .numbers()
+                    .map(|number| position[number as usize])
+                    .collect();
+                positions.sort_unstable();
+                let mut runs: Vec<(u32, u32)> = Vec::new();
+                for at in positions {
+                    match runs.last_mut() {
+                        Some((first, length)) if *first + *length == at => *length += 1,
+                        _ => runs.push((at, 1)),
+                    }
+                }
+                runs
+            })
+            .collect();
+        (extension, table)
+    }
+
     /// The edges in `set`.
     pub(crate) fn edges_of<'a>(&'a self, set: &'a Runs) -> impl Iterator<Item = QueryEdge> + 'a {
         set.numbers().map(|number| self.edges[number as usize])
@@ -888,7 +957,7 @@ impl RestoredSet {
     }
 
     /// The list of edges that the sets of the ingredient are positions in.
-    fn listed(&self) -> &[QueryEdge] {
+    pub(crate) fn listed(&self) -> &[QueryEdge] {
         &self.universe
     }
 
@@ -1538,6 +1607,73 @@ mod restoration_tests {
                 builder.set(*number);
             }
             assert_eq!(*set, builder.build());
+        }
+    }
+
+    #[test]
+    fn sets_added_to_a_table_are_positions_in_it_and_in_what_is_added() {
+        use crate::{Id, IngredientIndex, key::DatabaseKeyIndex};
+        let mut seed = 0x1234_5678_9abc_def1_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut flattener = EdgeFlattener::default();
+        for number in 0..4000u32 {
+            flattener.number(QueryEdge::input(DatabaseKeyIndex::new(
+                IngredientIndex::new(number % 3),
+                Id::from_bits((next() % 50_000) * 4 + u64::from(number) % 4 + 1),
+            )));
+        }
+        let mut sets_of = |from: u32, to: u32, count: usize, flattener: &mut EdgeFlattener| {
+            (0..count)
+                .map(|_| {
+                    let mut builder = RunBuilder::default();
+                    let mut at = from + (next() % 30) as u32;
+                    while at < to {
+                        let length = ((next() % 50) as u32 + 1).min(to - at);
+                        for number in at..at + length {
+                            builder.set(number);
+                        }
+                        at += length + (next() % 40) as u32 + 1;
+                    }
+                    flattener.intern(builder)
+                })
+                .collect::<Vec<_>>()
+        };
+        // The sets of an earlier save, in edges 0..2500; and sets of this one, which reach edges the earlier ones did not.
+        let edges = flattener.edges.len() as u32;
+        let old = sets_of(0, edges * 5 / 8, 60, &mut flattener);
+        let new = sets_of(edges * 9 / 20, edges, 25, &mut flattener);
+        let (base, _) = flattener.localize(&old);
+        let (extension, table) = flattener.localize_extending(&base, &new);
+        assert!(
+            !extension.is_empty(),
+            "the new sets reach edges that are not in the table"
+        );
+        assert!(
+            extension.iter().all(|edge| !base.contains(edge)),
+            "only what is not in the table is added"
+        );
+        let listed: Vec<QueryEdge> = base.iter().chain(&extension).copied().collect();
+        for (set, runs) in new.iter().zip(&table) {
+            let mut wanted: Vec<QueryEdge> = flattener.edges_of(set).collect();
+            let mut found: Vec<QueryEdge> = runs
+                .iter()
+                .flat_map(|&(first, length)| first..first + length)
+                .map(|at| listed[at as usize])
+                .collect();
+            let key = |edge: &QueryEdge| {
+                (
+                    edge.key().ingredient_index().as_u32(),
+                    edge.key().key_index().as_bits(),
+                )
+            };
+            wanted.sort_by_key(key);
+            found.sort_by_key(key);
+            assert_eq!(found, wanted);
         }
     }
 

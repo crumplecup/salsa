@@ -103,6 +103,13 @@ pub(crate) fn dependency_order(
     order
 }
 
+/// Whether a key of a map of memos is of the table of sets they refer to and not of a memo: the list of edges the sets are
+/// positions in (`universe`) and the sets (`sets`), then, for each time sets were added to a table that was saved, what was added
+/// (`universe+1` and `sets+1`, `universe+2` and `sets+2`, and so on).
+pub fn is_table_key(key: &str) -> bool {
+    key == "universe" || key == "sets" || key.starts_with("universe+") || key.starts_with("sets+")
+}
+
 #[cfg(test)]
 mod tests {
     use super::dependency_order;

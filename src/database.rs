@@ -833,6 +833,9 @@ mod persistence {
                 .ingredients()
                 .all(|ingredient| !ingredient.as_persist().changed_durability());
             for ingredient in ingredients {
+                let untouched = ingredient.as_persist().unchanged_since_restore();
+                let verified = ingredient.as_persist().all_verified_now(zalsa);
+                let durable = durabilities_held || ingredient.as_function().is_none();
                 let named = Segment {
                     index: ingredient.ingredient_index().as_u32(),
                     name: ingredient.debug_name(),
@@ -842,10 +845,18 @@ mod persistence {
                         crate::zalsa::JarKind::TrackedFn => SegmentKind::Memos,
                     },
                     // An ingredient whose memos have not all stayed current is encoded again: what the last state wrote says they were.
-                    unchanged: ingredient.as_persist().unchanged_since_restore()
-                        && ingredient.as_persist().all_verified_now(zalsa)
-                        && (durabilities_held || ingredient.as_function().is_none()),
+                    unchanged: untouched && verified && durable,
                 };
+                if !named.unchanged {
+                    crate::tracing::diag!(INFO, target: "salsa::save_reuse",
+                        ingredient = named.name,
+                        untouched,
+                        verified,
+                        durable,
+                        touched_by = ingredient.as_persist().touched_by().as_deref().unwrap_or("-"),
+                        "an ingredient is saved from what it holds, and not copied whole"
+                    );
+                }
                 segment(named, &SerializeIngredient(ingredient, &inspection, errors))?;
             }
             Ok(())

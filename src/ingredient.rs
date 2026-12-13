@@ -632,6 +632,10 @@ pub trait PersistIngredient: Ingredient {
     fn unchanged_since_restore(&self) -> bool {
         true
     }
+    /// Where the ingredient was first changed since it was restored, if it was and the ingredient says.
+    fn touched_by(&self) -> Option<String> {
+        None
+    }
     /// Say that what the ingredient holds is what a state it was restored from holds.
     fn mark_restored(&self) {}
     /// Find restored memos that require native replay to recover ordered contributor links.

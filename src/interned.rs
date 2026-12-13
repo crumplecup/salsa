@@ -1300,6 +1300,9 @@ where
     fn unchanged_since_restore(&self) -> bool {
         !self.touched.is_touched()
     }
+    fn touched_by(&self) -> Option<String> {
+        self.touched.touched_by()
+    }
     fn mark_restored(&self) {
         self.touched.clear();
     }

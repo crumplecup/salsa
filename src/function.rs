@@ -1965,6 +1965,9 @@ where
     fn unchanged_since_restore(&self) -> bool {
         !self.touched.is_touched()
     }
+    fn touched_by(&self) -> Option<String> {
+        self.touched.touched_by()
+    }
     fn mark_restored(&self) {
         self.touched.clear();
     }
@@ -2501,6 +2504,10 @@ mod persistence {
             // this revision, made since). What a memo costs to restore is paid for all of them, and what it saves for these.
             let counting_use = crate::tracing::diag_enabled!(INFO, target: "salsa::restored_use");
             let mut used = [0u64; 4];
+            // Why a memo is not kept as the last state had it, which is what makes the save encode it again: there are no
+            // sets restored to keep its numbers by, it replays accumulated values, it is not the bytes a restore left (its value was
+            // computed, or it is new), it was flagged out of date, or its bytes were written as of another revision.
+            let mut not_kept = [0u64; 5];
             // The memos as they are saved, and what each is called by the memos that read it: in the order they
             // are saved (see below), and in the plan, to find the runs of them that are a chunk of it.
             let mut items: Vec<(String, &Memo<C>, bool)> = Vec::new();
@@ -2540,6 +2547,24 @@ mod persistence {
                 let clean = keeping.is_some()
                     && replay.is_none()
                     && memo.bytes_hold_at(zalsa.current_revision());
+                if !clean {
+                    let why = if keeping.is_none() {
+                        0
+                    } else if replay.is_some() {
+                        1
+                    } else if !memo.is_from_state() {
+                        2
+                    } else if memo
+                        .header
+                        .revisions
+                        .out_of_date(std::sync::atomic::Ordering::Acquire)
+                    {
+                        3
+                    } else {
+                        4
+                    };
+                    not_kept[why] += 1;
+                }
                 items.push((
                     entry_key(
                         entry.ingredient_index().as_u32(),
@@ -2652,25 +2677,109 @@ mod persistence {
             }
             // The table of sets is the last state's when no set is new: the sets it had, in the order it had them, are what its universe was made from. It is taken
             // with the chunk it is in, and not made and written again, when that chunk is the plan's first and the memos that share it hold.
-            let table_taken: Option<(usize, usize)> = plan
+            let mut table_why = "taken";
+            let (mut sharing_memos, mut sharing_not_kept) = (0u64, 0u64);
+            // The chunks of the last file that are its table of sets, and the memos the first has with it: `universe` and `sets`
+            // at first, and each time sets were added since, a piece with the list of edges they added and the sets.
+            let table_taken: Option<(Vec<usize>, usize)> = 'table: {
+                let Some(plan) = plan.as_ref() else {
+                    table_why = "the last file did not have this ingredient cut";
+                    break 'table None;
+                };
+                let Some(restored) = keeping else {
+                    table_why = "the ingredient restored no sets";
+                    break 'table None;
+                };
+                if distinct.len() < restored.count() as usize {
+                    table_why = "there are sets gone";
+                    break 'table None;
+                }
+                if restored.count() == 0 && !distinct.is_empty() {
+                    table_why = "the last table had no sets to add to";
+                    break 'table None;
+                }
+                let chunks: Vec<usize> = plan
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, chunk)| crate::chunks::is_table_key(&chunk.first_key))
+                    .map(|(index, _)| index)
+                    .collect();
+                let Some(&first) = chunks.first() else {
+                    table_why = "the plan has no chunk of sets";
+                    break 'table None;
+                };
+                let chunk = &plan[first];
+                if chunk.first_key != "universe" {
+                    table_why = "the table of the last file does not begin with the list of edges";
+                    break 'table None;
+                }
+                // What was added is a piece of a list of edges and the sets, and nothing else.
+                if chunks[1..].iter().enumerate().any(|(piece, &index)| {
+                    plan[index].first_key != format!("universe+{}", piece + 1)
+                        || plan[index].entries != 2
+                }) {
+                    table_why = "a piece added to the table is not as it was made";
+                    break 'table None;
+                }
+                let Some(memos) = chunk
+                    .entries
+                    .checked_sub(2)
+                    .and_then(|memos| usize::try_from(memos).ok())
+                else {
+                    table_why = "the chunk of sets is cut short";
+                    break 'table None;
+                };
+                let Some(sharing) = items.get(..memos) else {
+                    table_why = "the chunk of sets has more memos than there are";
+                    break 'table None;
+                };
+                sharing_memos = memos as u64;
+                sharing_not_kept = sharing.iter().filter(|item| !item.2).count() as u64;
+                if sharing_not_kept > 0 {
+                    table_why = "a memo in the chunk of the sets is not as it was";
+                    break 'table None;
+                }
+                if crate::chunks::key_digest(
+                    ["universe", "sets"]
+                        .into_iter()
+                        .chain(sharing.iter().map(|item| item.0.as_str())),
+                ) != chunk.keys
+                {
+                    table_why =
+                        "the memos in the chunk of the sets are not those the last file had";
+                    break 'table None;
+                }
+                Some((chunks, memos))
+            };
+            // The sets there are now that the last table did not have are added to it, as a piece.
+            let restored_count = keeping.map_or(0, |sets| sets.count() as usize);
+            let appended = table_taken
                 .as_ref()
-                .zip(keeping)
-                .filter(|(_, restored)| distinct.len() == restored.count() as usize)
-                .and_then(|(plan, _)| {
-                    let (index, chunk) = plan
-                        .iter()
-                        .enumerate()
-                        .find(|(_, chunk)| chunk.first_key == "universe")?;
-                    let memos = usize::try_from(chunk.entries.checked_sub(2)?).ok()?;
-                    let sharing = items.get(..memos)?;
-                    (sharing.iter().all(|item| item.2)
-                        && crate::chunks::key_digest(
-                            ["universe", "sets"]
-                                .into_iter()
-                                .chain(sharing.iter().map(|item| item.0.as_str())),
-                        ) == chunk.keys)
-                        .then_some((index, memos))
+                .filter(|_| distinct.len() > restored_count)
+                .map(|_| {
+                    let base: Vec<QueryEdge> = keeping
+                        .and_then(|sets| sets.ids().next())
+                        .map(|id| crate::flatten::shared_set(id).listed().to_vec())
+                        .unwrap_or_default();
+                    flattener.localize_extending(&base, &distinct[restored_count..])
                 });
+            crate::tracing::diag!(INFO, target: "salsa::save_reuse",
+                ingredient = C::DEBUG_NAME,
+                memos = count as u64,
+                kept = count as u64 - not_kept.iter().sum::<u64>(),
+                not_kept_no_sets = not_kept[0],
+                not_kept_replay = not_kept[1],
+                not_kept_not_the_restored_bytes = not_kept[2],
+                not_kept_out_of_date = not_kept[3],
+                not_kept_bytes_of_another_revision = not_kept[4],
+                restored_sets = keeping.map_or(0, |sets| u64::from(sets.count())),
+                sets = distinct.len() as u64,
+                table = table_why,
+                sets_added = (distinct.len() - restored_count.min(distinct.len())) as u64,
+                memos_with_the_table = sharing_memos,
+                of_them_not_kept = sharing_not_kept,
+                "why a save of the memos of an ingredient encodes what it does"
+            );
             let table = table_taken.is_none().then(|| flattener.localize(&distinct));
             let after_localize = started.elapsed();
             let set_edges: u64 = table
@@ -2692,21 +2801,32 @@ mod persistence {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut map = serializer.serialize_map(Some(count + 2 + kept.len() + held.len()))?;
             // The list of edges the sets are positions in, then the sets.
-            match (&table, table_taken) {
+            match (&table, &table_taken) {
                 (Some((universe, table)), _) => {
                     map.serialize_entry("universe", universe)?;
                     map.serialize_entry("sets", table)?;
                 }
-                (None, Some((index, _))) => {
-                    map.serialize_entry(&format!("{}{index}", crate::chunks::REUSED_PREFIX), &())?
+                (None, Some((chunks, _))) => {
+                    for index in chunks {
+                        map.serialize_entry(
+                            &format!("{}{index}", crate::chunks::REUSED_PREFIX),
+                            &(),
+                        )?;
+                    }
+                    if let Some((universe, table)) = &appended {
+                        map.serialize_entry(&format!("universe+{}", chunks.len()), universe)?;
+                        map.serialize_entry(&format!("sets+{}", chunks.len()), table)?;
+                    }
                 }
                 (None, None) => {}
             }
             let after_table = started.elapsed();
             // Second pass: each memo, with its origin as the sets are numbered, and for each run of
             // memos that is a chunk of the last state and as it was, the chunk and not the memos.
-            let mut reused_chunks = u64::from(table_taken.is_some());
-            let mut reused_memos = table_taken.map_or(0, |(_, memos)| memos as u64);
+            let mut reused_chunks = table_taken
+                .as_ref()
+                .map_or(0, |(chunks, _)| chunks.len() as u64);
+            let mut reused_memos = table_taken.as_ref().map_or(0, |(_, memos)| *memos as u64);
             let mut write = |map: &mut S::SerializeMap,
                              key: &str,
                              memo: &Memo<C>|
@@ -2769,7 +2889,7 @@ mod persistence {
                     .enumerate()
                     .map(|(index, chunk)| (chunk.first_key.as_str(), (index, chunk)))
                     .collect();
-                let mut at = table_taken.map_or(0, |(_, memos)| memos);
+                let mut at = table_taken.as_ref().map_or(0, |(_, memos)| *memos);
                 while at < items.len() {
                     let (key, memo, clean) = &items[at];
                     if *clean && let Some((index, chunk)) = first.get(key.as_str()) {
@@ -3382,11 +3502,24 @@ mod persistence {
             // The sets the memos' dependencies are saved as, until the last memo is read.
             let _sets = crate::flatten::RestoringSets::enter();
             let mut restored_sets = None;
+            // The table: the list of edges and the sets, then what was added to them each time a save added sets to the table of
+            // the one before. It is installed when the first thing that is not of it is read, or the map ends.
             let mut universe: Option<Vec<QueryEdge>> = None;
+            let mut sets: Option<Vec<Vec<(u32, u32)>>> = None;
             let mut saw_memo = false;
 
             let mut key = std::borrow::Cow::Borrowed("");
             while access.next_key_seed(IngredientKey(&mut key))?.is_some() {
+                if !crate::chunks::is_table_key(&key) && restored_sets.is_none() && sets.is_some() {
+                    restored_sets = Some(
+                        crate::flatten::SavedSets::install(
+                            universe.take().unwrap_or_default(),
+                            sets.take().unwrap_or_default(),
+                            &mut zalsa.restored_dependency_sets,
+                        )
+                        .map_err(crate::restore::dependency_error)?,
+                    );
+                }
                 if key == "universe" {
                     if universe.is_some() || restored_sets.is_some() || saw_memo {
                         return Err(crate::restore::dependency_error(
@@ -3394,6 +3527,32 @@ mod persistence {
                         ));
                     }
                     universe = Some(access.next_value()?);
+                    continue;
+                }
+                if key.starts_with("universe+") {
+                    let Some(universe) = universe
+                        .as_mut()
+                        .filter(|_| sets.is_some() && restored_sets.is_none() && !saw_memo)
+                    else {
+                        return Err(crate::restore::dependency_error(
+                            crate::DependencyRestoreError::InvalidFieldOrder { field: "universe+" },
+                        ));
+                    };
+                    let added: Vec<QueryEdge> = access.next_value()?;
+                    universe.extend(added);
+                    continue;
+                }
+                if key.starts_with("sets+") {
+                    let Some(sets) = sets
+                        .as_mut()
+                        .filter(|_| restored_sets.is_none() && !saw_memo)
+                    else {
+                        return Err(crate::restore::dependency_error(
+                            crate::DependencyRestoreError::InvalidFieldOrder { field: "sets+" },
+                        ));
+                    };
+                    let added: Vec<Vec<(u32, u32)>> = access.next_value()?;
+                    sets.extend(added);
                     continue;
                 }
                 if let Some(id) = key.strip_prefix(HELD) {
@@ -3448,20 +3607,12 @@ mod persistence {
                     continue;
                 }
                 if key == "sets" {
-                    if restored_sets.is_some() || saw_memo {
+                    if sets.is_some() || restored_sets.is_some() || saw_memo {
                         return Err(crate::restore::dependency_error(
                             crate::DependencyRestoreError::InvalidFieldOrder { field: "sets" },
                         ));
                     }
-                    let sets: Vec<Vec<(u32, u32)>> = access.next_value()?;
-                    restored_sets = Some(
-                        crate::flatten::SavedSets::install(
-                            universe.take().unwrap_or_default(),
-                            sets,
-                            &mut zalsa.restored_dependency_sets,
-                        )
-                        .map_err(crate::restore::dependency_error)?,
-                    );
+                    sets = Some(access.next_value()?);
                     continue;
                 }
                 saw_memo = true;
@@ -3489,6 +3640,17 @@ mod persistence {
                     .map_err(crate::restore::state_error)?;
             }
 
+            // A map with a table and nothing after it.
+            if restored_sets.is_none() && sets.is_some() {
+                restored_sets = Some(
+                    crate::flatten::SavedSets::install(
+                        universe.take().unwrap_or_default(),
+                        sets.take().unwrap_or_default(),
+                        &mut zalsa.restored_dependency_sets,
+                    )
+                    .map_err(crate::restore::dependency_error)?,
+                );
+            }
             ingredient.restored_sets = restored_sets;
             Ok(())
         }

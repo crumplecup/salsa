@@ -8,7 +8,8 @@
 //! save (90% of `body_fingerprint`, 80% of `trait_impl_key`).
 
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use salsa::container::{SaveStats, SavedFile, save};
 use salsa::{Database, Setter, Storage};
@@ -29,15 +30,25 @@ struct Group {
 }
 
 /// Reads every input of the group.
-#[salsa::tracked(returns(copy), persist)]
+#[salsa::tracked(returns(copy))]
 fn group_sum(db: &dyn Database) -> usize {
     Group::get(db).nodes(db).iter().map(|n| n.value(db)).sum()
 }
 
-/// Reads the group through `group_sum`, and a node of its own.
+/// What `member` reads through: a query that is not saved, so that what `member` is saved as depending on is the edges this
+/// reaches (all of the group and a node of its own), a set of its own, and not an edge to this.
+#[salsa::tracked(returns(copy))]
+fn reach(db: &dyn Database, own: Node) -> usize {
+    group_sum(db) + own.value(db)
+}
+
+/// How many times `member` ran.
+static RAN: AtomicUsize = AtomicUsize::new(0);
+
 #[salsa::tracked(returns(copy), persist)]
 fn member(db: &dyn Database, own: Node) -> usize {
-    group_sum(db) + own.value(db)
+    RAN.fetch_add(1, Ordering::Relaxed);
+    reach(db, own) + 1
 }
 
 #[salsa::db]
@@ -101,6 +112,12 @@ fn the_sets_of_memos_are_not_written_again_after_no_change_a_new_memo_or_a_new_r
     }
     let made = save(&mut db, b"", None, &paths[0]).unwrap();
     eprintln!("first save:     {}", written(&made));
+    assert!(
+        made.ingredients
+            .iter()
+            .any(|it| it.name == "member" && it.table > 100_000),
+        "the memos have sets of their own to write: {made:?}"
+    );
 
     // Nothing changed, and every memo is read as a host reads them.
     let (file, mut db) = restored(&paths[0]);
@@ -138,5 +155,155 @@ fn the_sets_of_memos_are_not_written_again_after_no_change_a_new_memo_or_a_new_r
         "{}",
         written(&verified)
     );
+    std::fs::remove_dir_all(directory).ok();
+}
+
+/// The events of the `salsa::save_reuse` target, as `name=value` lines.
+#[derive(Clone, Default)]
+struct Said(Arc<Mutex<Vec<String>>>);
+
+struct Fields(String);
+
+impl tracing::field::Visit for Fields {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push_str(&format!(" {}={value:?}", field.name()));
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Said {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if event.metadata().target() == "salsa::save_reuse" {
+            let mut fields = Fields(String::new());
+            event.record(&mut fields);
+            self.0.lock().unwrap().push(fields.0);
+        }
+    }
+}
+
+fn saying<R>(work: impl FnOnce() -> R) -> (R, Vec<String>) {
+    use tracing_subscriber::layer::SubscriberExt;
+    let said = Said::default();
+    let subscriber = tracing_subscriber::registry().with(said.clone());
+    let result = tracing::subscriber::with_default(subscriber, work);
+    let events = said.0.lock().unwrap().clone();
+    (result, events)
+}
+
+#[test]
+fn a_save_says_why_it_encodes_what_it_does() {
+    let _exclusive = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let directory =
+        std::env::temp_dir().join(format!("salsa-container-why-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let paths: Vec<_> = (1..=3)
+        .map(|n| directory.join(format!("{n}.saved")))
+        .collect();
+
+    let mut db = Db::default();
+    let group: Vec<Node> = (0..GROUP).map(|n| Node::new(&db, n)).collect();
+    Group::new(&db, group);
+    let members: Vec<Node> = (0..2_000).map(|n| Node::new(&db, n)).collect();
+    for &node in &members {
+        member(&db, node);
+    }
+    save(&mut db, b"", None, &paths[0]).unwrap();
+
+    // Nothing changed: every ingredient is copied whole, so there is nothing to say of why anything was encoded.
+    let (file, mut db) = restored(&paths[0]);
+    for &node in &members {
+        member(&db, node);
+    }
+    let (_, events) = saying(|| save(&mut db, b"", Some(&file), &paths[1]).unwrap());
+    assert!(events.is_empty(), "{events:#?}");
+
+    // A node is made, and read through `member`: the ingredient of nodes is touched by the line that makes an input, and the
+    // memos are encoded, which says whether the table of sets and each memo are as they were.
+    let (file, mut db) = restored(&paths[1]);
+    let extra = Node::new(&db, 7);
+    member(&db, extra);
+    let (_, events) = saying(|| save(&mut db, b"", Some(&file), &paths[2]).unwrap());
+    let whole = events
+        .iter()
+        .find(|e| e.contains("untouched"))
+        .unwrap_or_else(|| panic!("{events:#?}"));
+    assert!(
+        whole.contains("ingredient=\"Node\"") && whole.contains("untouched=false"),
+        "{events:#?}"
+    );
+    assert!(whole.contains("src/input.rs"), "it says where: {events:#?}");
+    let memos = events
+        .iter()
+        .find(|e| e.contains("ingredient=\"member\"") && e.contains("table="))
+        .unwrap_or_else(|| panic!("{events:#?}"));
+    assert!(memos.contains("kept=2000"), "{events:#?}");
+    // The one new set is added to the table of the last file, which is taken as it is.
+    assert!(
+        memos.contains("table=\"taken\"") && memos.contains("sets_added=1"),
+        "{events:#?}"
+    );
+    std::fs::remove_dir_all(directory).ok();
+}
+
+#[test]
+fn a_table_that_sets_were_added_to_restores_what_was_saved_over_generations() {
+    let _exclusive = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let directory =
+        std::env::temp_dir().join(format!("salsa-container-pieces-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let group_total: usize = (0..GROUP).sum();
+    let answer = |own: usize| group_total + own + 1;
+
+    let mut db = Db::default();
+    let group: Vec<Node> = (0..GROUP).map(|n| Node::new(&db, n)).collect();
+    Group::new(&db, group);
+    let mut nodes: Vec<(Node, usize)> = (0..3_000).map(|n| (Node::new(&db, n), n)).collect();
+    for &(node, own) in &nodes {
+        assert_eq!(member(&db, node), answer(own));
+    }
+    let mut path = directory.join("0.saved");
+    save(&mut db, b"", None, &path).unwrap();
+
+    // Each generation restores the last file, adds nodes (so memos with sets of their own, which are added to the table as a
+    // piece), saves, and the next generation reads everything that was saved, and nothing runs again.
+    for generation in 1..=4usize {
+        let (file, mut db) = restored(&path);
+        let ran = RAN.load(Ordering::Relaxed);
+        for &(node, own) in &nodes {
+            assert_eq!(member(&db, node), answer(own), "generation {generation}");
+        }
+        // Nodes made in an order a restored database makes them in: `Node::new` hands out ids after the ones restored.
+        for n in 0..50 {
+            let own = 10_000 * generation + n;
+            let node = Node::new(&db, own);
+            assert_eq!(member(&db, node), answer(own));
+            nodes.push((node, own));
+        }
+        assert_eq!(
+            RAN.load(Ordering::Relaxed) - ran,
+            50,
+            "only the new memos ran in generation {generation}"
+        );
+        path = directory.join(format!("{generation}.saved"));
+        let stats = save(&mut db, b"", Some(&file), &path).unwrap();
+        let made = stats
+            .ingredients
+            .iter()
+            .find(|it| it.name == "member")
+            .unwrap();
+        assert!(
+            (made.bytes - made.reused) * 10 < made.bytes,
+            "generation {generation} wrote {} of the {} bytes of `member` ({} of them its table)",
+            made.bytes - made.reused,
+            made.bytes,
+            made.table
+        );
+    }
+    // The last file has the table and four pieces added to it: all of it is read back.
+    let (_, db) = restored(&path);
+    let ran = RAN.load(Ordering::Relaxed);
+    for &(node, own) in &nodes {
+        assert_eq!(member(&db, node), answer(own));
+    }
+    assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
     std::fs::remove_dir_all(directory).ok();
 }
