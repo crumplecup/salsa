@@ -355,6 +355,58 @@ struct NumberedList {
 }
 
 #[cfg(feature = "persistence")]
+/// For each number, how many numbers from it on have places one after another in the list, as they are numbered (0 for one that
+/// has no place, which `place` says by `u32::MAX`).
+fn togetherness(place: &[u32]) -> Vec<u32> {
+    let mut together = vec![0u32; place.len() + 1];
+    for number in (0..place.len()).rev() {
+        together[number] = match place[number] {
+            u32::MAX => 0,
+            here => {
+                1 + if place.get(number + 1) == Some(&(here + 1)) {
+                    together[number + 1]
+                } else {
+                    0
+                }
+            }
+        };
+    }
+    together
+}
+
+/// The runs of the list that the numbers of `set` are at, in order, found by marking their places in `bits` (all clear, and left so)
+/// and reading the runs back: a set of thousands of edges that were numbered in another order than they are listed in is many
+/// pieces, and sorting them was most of a save.
+fn runs_of_set(
+    set: &LeafSet,
+    place: &[u32],
+    together: &[u32],
+    bits: &mut [u64],
+) -> Vec<(u32, u32)> {
+    let mut low = usize::MAX;
+    let mut high = 0;
+    for &(first, length) in set.runs() {
+        let mut done = 0;
+        while done < length {
+            let number = (first + done) as usize;
+            let take = together[number].min(length - done);
+            let start = place[number] as usize;
+            if take == 1 {
+                bits[start / 64] |= 1 << (start % 64);
+            } else {
+                mark_bits(bits, start, take as usize);
+            }
+            low = low.min(start);
+            high = high.max(start + take as usize - 1);
+            done += take;
+        }
+    }
+    if low > high {
+        return Vec::new();
+    }
+    take_runs(bits, low / 64, high / 64)
+}
+
 /// Set the bits `start..start + length`.
 fn mark_bits(bits: &mut [u64], start: usize, length: usize) {
     let end = start + length;
@@ -520,50 +572,11 @@ impl EdgeFlattener {
         // How many numbers from each one on are in the list one after another, as they are numbered: a run of a set is
         // then a run or a few of the list, and not a position for each of its numbers. The edges of a crate are numbered
         // as they are reached, and listed in the order of their keys, which are mostly the same order.
-        let mut together = vec![0u32; self.edges.len() + 1];
-        for number in (0..self.edges.len()).rev() {
-            together[number] = match rank[number] {
-                u32::MAX => 0,
-                here => {
-                    1 + if rank[number + 1..].first() == Some(&(here + 1)) {
-                        together[number + 1]
-                    } else {
-                        0
-                    }
-                }
-            };
-        }
-        // A set's runs of the list are found by marking the places of its numbers in a bitmap and reading the runs back, which is no
-        // sort: a set of thousands of edges that were numbered in another order than they are listed in is many pieces, and sorting
-        // them was most of a save.
+        let together = togetherness(&rank);
         let mut bits = vec![0u64; members.len().div_ceil(64)];
         let table = sets
             .iter()
-            .map(|set| {
-                let mut low = usize::MAX;
-                let mut high = 0;
-                for &(first, length) in set.runs() {
-                    let mut done = 0;
-                    while done < length {
-                        let number = (first + done) as usize;
-                        let take = together[number].min(length - done);
-                        let start = rank[number] as usize;
-                        let last = start + take as usize - 1;
-                        if take == 1 {
-                            bits[start / 64] |= 1 << (start % 64);
-                        } else {
-                            mark_bits(&mut bits, start, take as usize);
-                        }
-                        low = low.min(start);
-                        high = high.max(last);
-                        done += take;
-                    }
-                }
-                if low > high {
-                    return Vec::new();
-                }
-                take_runs(&mut bits, low / 64, high / 64)
-            })
+            .map(|set| runs_of_set(set, &rank, &together, &mut bits))
             .collect();
         (universe, table)
     }
@@ -616,23 +629,11 @@ impl EdgeFlattener {
         for (at, (_, number)) in added.iter().enumerate() {
             position[*number as usize] = (base.len() + at) as u32;
         }
+        let together = togetherness(&position);
+        let mut bits = vec![0u64; (base.len() + extension.len()).div_ceil(64)];
         let table = sets
             .iter()
-            .map(|set| {
-                let mut positions: Vec<u32> = set
-                    .numbers()
-                    .map(|number| position[number as usize])
-                    .collect();
-                positions.sort_unstable();
-                let mut runs: Vec<(u32, u32)> = Vec::new();
-                for at in positions {
-                    match runs.last_mut() {
-                        Some((first, length)) if *first + *length == at => *length += 1,
-                        _ => runs.push((at, 1)),
-                    }
-                }
-                runs
-            })
+            .map(|set| runs_of_set(set, &position, &together, &mut bits))
             .collect();
         (extension, table)
     }

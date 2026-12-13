@@ -198,6 +198,32 @@ fn save_cold(bencher: divan::Bencher) {
         });
 }
 
+/// A save after an input that every memo reaches was written (with the value it had): every memo is verified again and none is
+/// computed again, and each is saved with the wide set it was restored with.
+#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
+fn wide_edit(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let path = directory("wide_edit").join("db.saved");
+            let mut db = Db::default();
+            let all: Vec<Node> = (0..GROUP + WIDE).map(|n| Node::new(&db, n)).collect();
+            let nodes = Nodes::new(&db, all);
+            for own in 0..WIDE {
+                wide(&db, nodes, own);
+            }
+            save(&mut db, b"", None, &path).unwrap();
+            let (file, mut db) = restored(&path);
+            Nodes::get(&db).all(&db)[1].set_value(&mut db).to(1);
+            for own in 0..WIDE {
+                wide(&db, nodes, own);
+            }
+            (db, file, path)
+        })
+        .bench_local_refs(|(db, file, path)| {
+            black_box(timed_save(db, file, path));
+        });
+}
+
 /// What a host does: restore, read what it reads, and save onto the file.
 fn resave(bencher: divan::Bencher, case: &str, edit: bool) {
     bencher
