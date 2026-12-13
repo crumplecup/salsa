@@ -179,6 +179,17 @@ impl RunBuilder {
         }
     }
 
+    /// Put the `length` numbers from `first` in the set.
+    fn add_run(&mut self, first: u32, length: u32) {
+        match self.runs.last_mut() {
+            Some((before, span)) if *before + *span == first => *span += length,
+            _ => self.runs.push((first, length)),
+        }
+        if self.runs.len() > 64 && self.runs.len() > 2 * self.ordered {
+            self.normalize();
+        }
+    }
+
     /// Put every number of `other` in the set.
     pub fn or(&mut self, other: &Runs) {
         self.runs.extend_from_slice(&other.0);
@@ -267,6 +278,9 @@ pub struct EdgeFlattener {
     /// The set of each restored set a memo refers to, made once.
     #[cfg(feature = "persistence")]
     restored: FxHashMap<u32, LeafSet>,
+    /// The numbers of the edges of each list that restored sets are positions in.
+    #[cfg(feature = "persistence")]
+    universes: FxHashMap<u32, Arc<NumberedList>>,
     stats: FlattenStats,
 }
 
@@ -326,9 +340,18 @@ impl Default for EdgeFlattener {
             own: FxIndexSet::default(),
             #[cfg(feature = "persistence")]
             restored: FxHashMap::default(),
+            universes: FxHashMap::default(),
             stats: FlattenStats::default(),
         }
     }
+}
+
+/// The numbers of the edges of a list that restored sets are positions in, and how many positions from each one on
+/// have numbers that follow one another: a run of a set is then a run or a few of numbers, and not a number for each edge.
+#[cfg(feature = "persistence")]
+struct NumberedList {
+    numbers: Vec<u32>,
+    together: Vec<u32>,
 }
 
 #[cfg(feature = "persistence")]
@@ -363,10 +386,36 @@ impl EdgeFlattener {
         if let Some(set) = self.restored.get(&number) {
             return Arc::clone(set);
         }
+        let shared = shared_set(id);
+        let (list, _) = shared.universe();
+        let numbered = match self.universes.get(&list) {
+            Some(numbered) => Arc::clone(numbered),
+            None => {
+                let numbers: Vec<u32> = shared
+                    .listed()
+                    .iter()
+                    .map(|&edge| self.number(edge))
+                    .collect();
+                let mut together = vec![1u32; numbers.len()];
+                for position in (0..numbers.len().saturating_sub(1)).rev() {
+                    if numbers[position + 1] == numbers[position] + 1 {
+                        together[position] += together[position + 1];
+                    }
+                }
+                let numbered = Arc::new(NumberedList { numbers, together });
+                self.universes.insert(list, Arc::clone(&numbered));
+                numbered
+            }
+        };
         let mut builder = RunBuilder::default();
-        for edge in shared_set(id).edges() {
-            let bit = self.number(edge);
-            builder.set(bit);
+        for &(first, length) in shared.runs() {
+            let mut done = 0;
+            while done < length {
+                let position = (first + done) as usize;
+                let take = numbered.together[position].min(length - done);
+                builder.add_run(numbered.numbers[position], take);
+                done += take;
+            }
         }
         let set = self.intern(builder);
         self.restored.insert(number, Arc::clone(&set));
@@ -407,21 +456,46 @@ impl EdgeFlattener {
             .iter()
             .map(|(_, number)| self.edges[*number as usize])
             .collect();
-        let rank: FxHashMap<u32, u32> = members
-            .iter()
-            .enumerate()
-            .map(|(position, (_, number))| (*number, position as u32))
-            .collect();
+        // The place in the list of each number that is in it (not every number is: a set is only some of the edges).
+        let mut rank = vec![u32::MAX; self.edges.len()];
+        for (position, (_, number)) in members.iter().enumerate() {
+            rank[*number as usize] = position as u32;
+        }
+        // How many numbers from each one on are in the list one after another, as they are numbered: a run of a set is
+        // then a run or a few of the list, and not a position for each of its numbers. The edges of a crate are numbered
+        // as they are reached, and listed in the order of their keys, which are mostly the same order.
+        let mut together = vec![0u32; self.edges.len() + 1];
+        for number in (0..self.edges.len()).rev() {
+            together[number] = match rank[number] {
+                u32::MAX => 0,
+                here => {
+                    1 + if rank[number + 1..].first() == Some(&(here + 1)) {
+                        together[number + 1]
+                    } else {
+                        0
+                    }
+                }
+            };
+        }
         let table = sets
             .iter()
             .map(|set| {
-                let mut positions: Vec<u32> = set.numbers().map(|number| rank[&number]).collect();
-                positions.sort_unstable();
-                let mut runs: Vec<(u32, u32)> = Vec::new();
-                for position in positions {
+                let mut pieces: Vec<(u32, u32)> = Vec::new();
+                for &(first, length) in set.runs() {
+                    let mut done = 0;
+                    while done < length {
+                        let number = (first + done) as usize;
+                        let take = together[number].min(length - done);
+                        pieces.push((rank[number], take));
+                        done += take;
+                    }
+                }
+                pieces.sort_unstable();
+                let mut runs: Vec<(u32, u32)> = Vec::with_capacity(pieces.len());
+                for (first, length) in pieces {
                     match runs.last_mut() {
-                        Some((first, length)) if *first + *length == position => *length += 1,
-                        _ => runs.push((position, 1)),
+                        Some((before, span)) if *before + *span == first => *span += length,
+                        _ => runs.push((first, length)),
                     }
                 }
                 runs
@@ -811,6 +885,16 @@ impl RestoredSet {
                 Some((position, self.universe[position]))
             })
         })
+    }
+
+    /// The list of edges that the sets of the ingredient are positions in.
+    fn listed(&self) -> &[QueryEdge] {
+        &self.universe
+    }
+
+    /// The runs of positions in the list that make up the set.
+    fn runs(&self) -> &[(u32, u32)] {
+        &self.runs
     }
 
     #[cfg(feature = "persistence")]
@@ -1302,6 +1386,159 @@ mod restoration_tests {
 
         SavedSets::install(Vec::new(), vec![Vec::new()], &mut owner).unwrap();
         assert_ne!(owner[0].universe().0, first);
+    }
+
+    /// What `localize` was before it mapped runs to runs: a position for each edge of a set, sorted.
+    fn localize_by_edge(
+        flattener: &EdgeFlattener,
+        sets: &[LeafSet],
+    ) -> (Vec<QueryEdge>, Vec<Vec<(u32, u32)>>) {
+        let (universe, _) = flattener.localize(&[]);
+        assert!(universe.is_empty());
+        let mut used = RunBuilder::default();
+        for set in sets {
+            used.or(set);
+        }
+        let used = used.build();
+        let identity = |edge: QueryEdge| {
+            (
+                edge.key().ingredient_index().as_u32(),
+                edge.key().key_index().as_bits(),
+            )
+        };
+        let mut members: Vec<_> = used
+            .numbers()
+            .map(|number| (identity(flattener.edges[number as usize]), number))
+            .collect();
+        members.sort_unstable();
+        let universe = members
+            .iter()
+            .map(|(_, number)| flattener.edges[*number as usize])
+            .collect();
+        let rank: std::collections::HashMap<u32, u32> = members
+            .iter()
+            .enumerate()
+            .map(|(position, (_, number))| (*number, position as u32))
+            .collect();
+        let table = sets
+            .iter()
+            .map(|set| {
+                let mut positions: Vec<u32> = set.numbers().map(|number| rank[&number]).collect();
+                positions.sort_unstable();
+                let mut runs: Vec<(u32, u32)> = Vec::new();
+                for position in positions {
+                    match runs.last_mut() {
+                        Some((first, length)) if *first + *length == position => *length += 1,
+                        _ => runs.push((position, 1)),
+                    }
+                }
+                runs
+            })
+            .collect();
+        (universe, table)
+    }
+
+    #[test]
+    fn sets_are_localized_as_runs_the_way_they_are_as_edges() {
+        use crate::{Id, IngredientIndex, key::DatabaseKeyIndex};
+        let mut flattener = EdgeFlattener::default();
+        // Numbered in an order that is, in places, the order of their keys and, in others, not.
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for number in 0..3000u32 {
+            let (ingredient, key) = if next() % 5 == 0 {
+                ((next() % 4) as u32, (next() % 100_000) as u32)
+            } else {
+                (number / 1000, number)
+            };
+            flattener.number(QueryEdge::input(DatabaseKeyIndex::new(
+                IngredientIndex::new(ingredient),
+                Id::from_bits(u64::from(key) + 1),
+            )));
+        }
+        let sets: Vec<LeafSet> = (0..200)
+            .map(|_| {
+                let mut builder = RunBuilder::default();
+                let mut at = 0;
+                while at < flattener.edges.len() as u32 {
+                    let length = (next() % 40) as u32 + 1;
+                    if next() % 3 != 0 {
+                        for number in at..(at + length).min(flattener.edges.len() as u32) {
+                            builder.set(number);
+                        }
+                    }
+                    at += length + (next() % 30) as u32;
+                }
+                flattener.intern(builder)
+            })
+            .collect();
+        assert_eq!(
+            flattener.localize(&sets),
+            localize_by_edge(&flattener, &sets)
+        );
+    }
+
+    #[test]
+    fn a_restored_set_is_numbered_as_the_edges_it_has() {
+        use crate::{Id, IngredientIndex, key::DatabaseKeyIndex};
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let edge = |key: u32| {
+            QueryEdge::input(DatabaseKeyIndex::new(
+                IngredientIndex::new(key % 3),
+                Id::from_bits(u64::from(key) + 1),
+            ))
+        };
+        let universe: Vec<QueryEdge> = (0..3000).map(edge).collect();
+        let sets: Vec<Vec<(u32, u32)>> = (0..100)
+            .map(|_| {
+                let mut runs = Vec::new();
+                let mut at = (next() % 20) as u32;
+                while at < 3000 {
+                    let length = ((next() % 60) as u32 + 1).min(3000 - at);
+                    runs.push((at, length));
+                    at += length + (next() % 40) as u32 + 1;
+                }
+                runs
+            })
+            .collect();
+        let mut owner = Vec::new();
+        let installed = SavedSets::install(universe, sets, &mut owner).unwrap();
+
+        let mut flattener = EdgeFlattener::default();
+        // Some of the edges have numbers already, in no order that the list has.
+        for _ in 0..500 {
+            flattener.number(edge((next() % 3000) as u32));
+        }
+        for id in installed.ids() {
+            let set = flattener.restored_set(id);
+            let found: Vec<QueryEdge> = flattener.edges_of(&set).collect();
+            let wanted: Vec<QueryEdge> = shared_set(id).edges().collect();
+            let mut found_numbers: Vec<u32> =
+                found.iter().map(|edge| flattener.numbers[edge]).collect();
+            found_numbers.sort_unstable();
+            let mut wanted_numbers: Vec<u32> =
+                wanted.iter().map(|edge| flattener.numbers[edge]).collect();
+            wanted_numbers.sort_unstable();
+            assert_eq!(found_numbers, wanted_numbers);
+            assert_eq!(found.len(), wanted.len(), "no edge is in the set twice");
+            // It is the set that numbering the edges one at a time gives.
+            let mut builder = RunBuilder::default();
+            for number in &wanted_numbers {
+                builder.set(*number);
+            }
+            assert_eq!(*set, builder.build());
+        }
     }
 
     #[test]
