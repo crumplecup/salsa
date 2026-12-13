@@ -254,6 +254,8 @@ pub(crate) struct RowTable {
     inner: RwLock<Inner>,
     /// What the code that reads rows made of them (see [`cached`]), by row.
     made: RwLock<FxHashMap<u32, Arc<dyn std::any::Any + Send + Sync>>>,
+    /// What the code that writes rows keeps for as long as the table is (see [`shared`]), one of each kind.
+    shared: std::sync::Mutex<Vec<(std::any::TypeId, Arc<dyn std::any::Any + Send + Sync>)>>,
 }
 
 impl std::fmt::Debug for RowTable {
@@ -319,6 +321,23 @@ impl RowTable {
             }
         };
         Some(then(page.row(row.0)))
+    }
+
+    /// The one `T` of this table: made with `T::default()` the first time it is asked for.
+    pub(crate) fn shared<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
+        let id = std::any::TypeId::of::<T>();
+        let mut shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((_, found)) = shared.iter().find(|(kind, _)| *kind == id) {
+            return Arc::clone(found)
+                .downcast::<T>()
+                .unwrap_or_else(|_| unreachable!("kept under its own type"));
+        }
+        let made = Arc::new(T::default());
+        shared.push((
+            id,
+            Arc::clone(&made) as Arc<dyn std::any::Any + Send + Sync>,
+        ));
+        made
     }
 
     /// What `make` makes of the row, made once for the table: a row that is read many times is turned into what it stands for once.
@@ -402,6 +421,7 @@ impl RowTable {
                 index: None,
             }),
             made: RwLock::default(),
+            shared: std::sync::Mutex::default(),
         }
     }
 }
@@ -515,6 +535,21 @@ pub fn cached<T: Clone + Send + Sync + 'static>(
             .map(|context| Arc::clone(&context.table))
     })?;
     table.cached(row, make)
+}
+
+/// The one `T` that the database keeps for as long as its table lives, made with `T::default()` the first time it is asked for. `None`
+/// where there is no scope. What is worked out of a part that is in many values (the row a type is, say) is worked out for the first
+/// of them and found by the rest, as saves go on: the same part is the same row in every value of the table. Several threads that
+/// save at once share it, so `T` is what keeps itself safe to (a lock, a map that is concurrent).
+///
+/// A `T` is of the table and its numbers: what it holds is valid for as long as the rows are.
+pub fn shared<T: Default + Send + Sync + 'static>() -> Option<Arc<T>> {
+    let table = CONTEXT.with(|it| {
+        it.borrow()
+            .as_ref()
+            .map(|context| Arc::clone(&context.table))
+    })?;
+    Some(table.shared::<T>())
 }
 
 /// Run `then` with a `T` that is kept for as long as the value that is being saved or read is: made with `T::default()` the first
@@ -1091,6 +1126,34 @@ mod tests {
             Some(5),
             "the first kind of thing is the one that is kept"
         );
+    }
+
+    #[test]
+    fn what_is_shared_is_one_for_a_table_and_outlasts_the_scopes() {
+        assert!(shared::<std::sync::Mutex<Vec<u32>>>().is_none(), "no scope");
+        let (table, other) = (Arc::new(RowTable::default()), Arc::new(RowTable::default()));
+        {
+            let _writing = Scope::writing(&table);
+            shared::<std::sync::Mutex<Vec<u32>>>()
+                .unwrap()
+                .lock()
+                .unwrap()
+                .push(7);
+        }
+        {
+            let _reading = Scope::reading(&table);
+            let kept = shared::<std::sync::Mutex<Vec<u32>>>().unwrap();
+            assert_eq!(
+                *kept.lock().unwrap(),
+                vec![7],
+                "the same one in the next scope"
+            );
+            let string = shared::<std::sync::Mutex<String>>().unwrap();
+            assert!(string.lock().unwrap().is_empty(), "one of each kind");
+        }
+        let _writing = Scope::writing(&other);
+        let theirs = shared::<std::sync::Mutex<Vec<u32>>>().unwrap();
+        assert!(theirs.lock().unwrap().is_empty(), "a table of its own");
     }
 
     #[test]
