@@ -798,17 +798,20 @@ mod persistence {
             zalsa.begin_save();
             // Every state can be reused by a later save: what dependencies are compared with is written as it is, so a memo that is
             // not verified is found out of date by the process after as by this one (see `stamps`). Said, for what did not verify.
-            let not_verified: Vec<&'static str> = zalsa
-                .ingredients()
-                .filter(|ingredient| ingredient.should_serialize(zalsa))
-                .filter(|ingredient| !ingredient.as_persist().all_verified_now(zalsa))
-                .map(|ingredient| ingredient.debug_name())
-                .collect();
-            crate::tracing::diag!(INFO, target: "salsa::persistence",
-                ingredients_with_memos_not_verified = not_verified.len() as u64,
-                first_of_them = ?not_verified.iter().take(8).collect::<Vec<_>>(),
-                "persisted memos not verified now are written with the revision they were"
-            );
+            // Looking is a visit of every memo, which is not done for a message nobody asked for.
+            if crate::tracing::diag_enabled!(INFO, target: "salsa::persistence") {
+                let not_verified: Vec<&'static str> = zalsa
+                    .ingredients()
+                    .filter(|ingredient| ingredient.should_serialize(zalsa))
+                    .filter(|ingredient| !ingredient.as_persist().all_verified_now(zalsa))
+                    .map(|ingredient| ingredient.debug_name())
+                    .collect();
+                crate::tracing::diag!(INFO, target: "salsa::persistence",
+                    ingredients_with_memos_not_verified = not_verified.len() as u64,
+                    first_of_them = ?not_verified.iter().take(8).collect::<Vec<_>>(),
+                    "persisted memos not verified now are written with the revision they were"
+                );
+            }
             let mut ingredients = zalsa
                 .ingredients()
                 .filter(|ingredient| ingredient.should_serialize(zalsa))
@@ -850,8 +853,10 @@ mod persistence {
             }
             for ingredient in ingredients {
                 let untouched = ingredient.as_persist().unchanged_since_restore();
-                let verified = ingredient.as_persist().all_verified_now(zalsa);
                 let durable = durabilities_held || ingredient.as_function().is_none();
+                // Whether every memo is verified is a visit of every memo: it is looked at when the rest says the ingredient may be copied.
+                let verified =
+                    untouched && durable && ingredient.as_persist().all_verified_now(zalsa);
                 let named = Segment {
                     index: ingredient.ingredient_index().as_u32(),
                     name: ingredient.debug_name(),
@@ -867,7 +872,7 @@ mod persistence {
                     crate::tracing::diag!(INFO, target: "salsa::save_reuse",
                         ingredient = named.name,
                         untouched,
-                        verified,
+                        verified_when_the_rest_held = verified,
                         durable,
                         touched_by = ingredient.as_persist().touched_by().as_deref().unwrap_or("-"),
                         "an ingredient is saved from what it holds, and not copied whole"
