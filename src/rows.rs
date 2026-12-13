@@ -543,262 +543,6 @@ pub fn with_scratch<T: Default + 'static, R>(then: impl FnOnce(&mut T) -> R) -> 
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn equal_bytes_are_one_row_and_numbers_follow_the_first_time_a_row_is_asked_for() {
-        let table = RowTable::default();
-        let a = table.intern(b"alpha");
-        let b = table.intern(b"beta");
-        assert_eq!((a.get(), b.get()), (0, 1));
-        assert_eq!(table.intern(b"alpha"), a);
-        assert_eq!(table.intern(b"beta"), b);
-        assert_eq!(table.intern(b"").get(), 2, "an empty row is a row");
-        assert_eq!(table.intern(b"").get(), 2);
-        assert_eq!(table.len(), 3);
-        assert_eq!(
-            table.read(a, |bytes| bytes.to_vec()),
-            Some(b"alpha".to_vec())
-        );
-        assert_eq!(table.read(RowId::new(3), |_| ()), None);
-    }
-
-    #[test]
-    fn rows_that_are_promoted_are_read_as_they_were_and_keep_their_numbers() {
-        let table = RowTable::default();
-        let made: Vec<(RowId, Vec<u8>)> = (0..1000u32)
-            .map(|n| {
-                let bytes = format!("row {n} {}", "x".repeat((n % 17) as usize)).into_bytes();
-                (table.intern(&bytes), bytes)
-            })
-            .collect();
-        assert!(table.has_pending());
-        table.promote();
-        assert!(!table.has_pending());
-        for (id, bytes) in &made {
-            assert_eq!(
-                table.read(*id, |row| row.to_vec()).as_deref(),
-                Some(&bytes[..])
-            );
-            assert_eq!(table.intern(bytes), *id, "an old row is found again");
-        }
-        let next = table.intern(b"a new one");
-        assert_eq!(next.get(), 1000);
-        assert!(table.has_pending());
-    }
-
-    #[test]
-    fn a_page_is_cut_when_it_is_big_and_the_pages_are_read_as_one_table() {
-        let table = RowTable::default();
-        let big = vec![7u8; PAGE_BYTES / 4];
-        let ids: Vec<RowId> = (0..10u8)
-            .map(|n| {
-                let mut row = big.clone();
-                row.push(n);
-                table.intern(&row)
-            })
-            .collect();
-        let (pages, promoted) = table.pages_to_save();
-        assert_eq!(promoted, 0);
-        assert!(pages.len() >= 2, "{} pages", pages.len());
-        assert_eq!(pages[0].0, 0);
-        table.promote();
-        let (again, promoted) = table.pages_to_save();
-        assert_eq!(promoted, again.len());
-        assert_eq!(
-            pages, again,
-            "what is saved is the same before and after it was written"
-        );
-        for (n, id) in ids.iter().enumerate() {
-            assert_eq!(table.read(*id, |row| *row.last().unwrap()), Some(n as u8));
-        }
-    }
-
-    #[test]
-    fn a_saved_page_is_decoded_to_what_it_was_and_a_damaged_one_is_refused() {
-        let table = RowTable::default();
-        for word in ["one", "", "three", "four"] {
-            table.intern(word.as_bytes());
-        }
-        let (pages, _) = table.pages_to_save();
-        let (first, bytes) = &pages[0];
-        let page = Page::decode(*first, bytes).unwrap();
-        assert_eq!(page.row(2), b"three");
-        assert_eq!(page.row(1), b"");
-
-        assert!(
-            Page::decode(0, &bytes[..bytes.len() - 1]).is_err(),
-            "bytes are missing"
-        );
-        assert!(Page::decode(0, &bytes[..3]).is_err());
-        let mut longer = bytes.clone();
-        longer.push(0);
-        assert!(
-            Page::decode(0, &longer).is_err(),
-            "bytes that no row ends at"
-        );
-        let mut unordered = bytes.clone();
-        unordered[4..8].copy_from_slice(&9u32.to_le_bytes());
-        assert!(Page::decode(0, &unordered).is_err());
-        let mut many = vec![0xff; 4];
-        many.extend_from_slice(&[0; 8]);
-        assert!(
-            Page::decode(0, &many).is_err(),
-            "more rows than there are bytes for"
-        );
-    }
-
-    #[test]
-    fn a_table_that_is_restored_finds_the_rows_it_has_and_adds_after_them() {
-        let made = RowTable::default();
-        for word in ["a", "bb", "ccc"] {
-            made.intern(word.as_bytes());
-        }
-        let (pages, _) = made.pages_to_save();
-        let restored = RowTable::from_pages(
-            pages
-                .iter()
-                .map(|(first, bytes)| Page::decode(*first, bytes).unwrap())
-                .collect(),
-        );
-        assert_eq!(restored.len(), 3);
-        assert!(!restored.has_pending());
-        assert_eq!(
-            restored.intern(b"bb").get(),
-            1,
-            "found, though no row was made in this process"
-        );
-        assert_eq!(restored.intern(b"dddd").get(), 3);
-    }
-
-    #[test]
-    fn rows_are_made_and_read_where_a_scope_gives_the_table_and_not_otherwise() {
-        let table = Arc::new(RowTable::default());
-        assert_eq!(intern(b"x"), None, "no scope");
-        let id = {
-            let _writing = Scope::writing(&table);
-            let id = intern(b"x").expect("a table is given");
-            assert_eq!(read(id, |row| row.to_vec()), Some(b"x".to_vec()));
-            {
-                let _none = Scope::none();
-                assert_eq!(
-                    intern(b"y"),
-                    None,
-                    "what is written inside is written in full"
-                );
-                assert_eq!(read(id, |_| ()), None);
-            }
-            assert_eq!(intern(b"x"), Some(id), "the scope is back");
-            id
-        };
-        assert_eq!(intern(b"x"), None, "the scope is gone");
-        {
-            let _reading = Scope::reading(&table);
-            assert_eq!(intern(b"z"), None, "a value that is read is not made");
-            assert_eq!(read(id, |row| row.len()), Some(1));
-            // A read may read another row: nothing is held while it runs.
-            assert_eq!(read(id, |_| read(id, |row| row.len())), Some(Some(1)));
-        }
-    }
-
-    #[test]
-    fn what_is_made_of_a_row_is_made_once_and_not_kept_when_it_is_not_made() {
-        let table = Arc::new(RowTable::default());
-        let id = table.intern(b"seven");
-        let _reading = Scope::reading(&table);
-        let made = std::cell::Cell::new(0);
-        let length = |bytes: &[u8]| {
-            made.set(made.get() + 1);
-            Some(bytes.len())
-        };
-        assert_eq!(cached(id, length), Some(5));
-        assert_eq!(cached(id, length), Some(5));
-        assert_eq!(made.get(), 1, "the second is the first, kept");
-        // Another kind of thing made of the row is made, and does not replace the first.
-        assert_eq!(
-            cached(id, |bytes| Some(bytes.to_vec())),
-            Some(b"seven".to_vec())
-        );
-        assert_eq!(cached(id, length), Some(5));
-        // A row that makes nothing is asked again.
-        let other = table.intern(b"other");
-        assert_eq!(cached::<usize>(other, |_| None), None);
-        assert_eq!(cached(other, length), Some(5));
-        assert_eq!(cached(RowId::new(99), length), None, "no such row");
-        // Making one thing may read another.
-        let outer = cached(id, |_| cached(other, |bytes| Some(bytes.len() + 1)));
-        assert_eq!(
-            outer,
-            Some(5),
-            "the first kind of thing is the one that is kept"
-        );
-    }
-
-    #[test]
-    fn scratch_is_kept_for_the_scope_it_is_asked_for_in_and_is_new_in_the_next() {
-        assert_eq!(with_scratch::<Vec<u32>, _>(|_| ()), None, "no scope");
-        let table = Arc::new(RowTable::default());
-        {
-            let _writing = Scope::writing(&table);
-            with_scratch::<Vec<u32>, _>(|kept| kept.push(1)).unwrap();
-            with_scratch::<Vec<u32>, _>(|kept| kept.push(2)).unwrap();
-            with_scratch::<String, _>(|kept| kept.push('x')).unwrap();
-            assert_eq!(
-                with_scratch::<Vec<u32>, _>(|kept| kept.clone()),
-                Some(vec![1, 2])
-            );
-            assert_eq!(
-                with_scratch::<String, _>(|kept| kept.clone()),
-                Some("x".into())
-            );
-            assert!(writing());
-            {
-                let _reading = Scope::reading(&table);
-                assert!(!writing());
-                assert_eq!(
-                    with_scratch::<Vec<u32>, _>(|kept| kept.len()),
-                    Some(0),
-                    "a scope of its own"
-                );
-            }
-            assert_eq!(
-                with_scratch::<Vec<u32>, _>(|kept| kept.len()),
-                Some(2),
-                "and the outer one is back"
-            );
-        }
-        let _writing = Scope::writing(&table);
-        assert_eq!(
-            with_scratch::<Vec<u32>, _>(|kept| kept.len()),
-            Some(0),
-            "a new scope is new"
-        );
-    }
-
-    #[test]
-    fn rows_are_read_on_many_threads_at_once() {
-        let table = Arc::new(RowTable::default());
-        let ids: Vec<RowId> = (0..5000u32)
-            .map(|n| table.intern(format!("row {n}").as_bytes()))
-            .collect();
-        table.promote();
-        std::thread::scope(|scope| {
-            for thread in 0..8 {
-                let (table, ids) = (&table, &ids);
-                scope.spawn(move || {
-                    let _reading = Scope::reading(table);
-                    for (n, id) in ids.iter().enumerate().skip(thread) {
-                        let expected = format!("row {n}");
-                        assert_eq!(read(*id, |row| row == expected.as_bytes()), Some(true));
-                    }
-                });
-            }
-        });
-    }
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // The table as an ingredient of the database
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1153,5 +897,261 @@ impl<'de> serde::de::Visitor<'de> for DeserializeRows<'_> {
                 .push(Page::decode(first, &bytes.0).map_err(Error::custom)?);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equal_bytes_are_one_row_and_numbers_follow_the_first_time_a_row_is_asked_for() {
+        let table = RowTable::default();
+        let a = table.intern(b"alpha");
+        let b = table.intern(b"beta");
+        assert_eq!((a.get(), b.get()), (0, 1));
+        assert_eq!(table.intern(b"alpha"), a);
+        assert_eq!(table.intern(b"beta"), b);
+        assert_eq!(table.intern(b"").get(), 2, "an empty row is a row");
+        assert_eq!(table.intern(b"").get(), 2);
+        assert_eq!(table.len(), 3);
+        assert_eq!(
+            table.read(a, |bytes| bytes.to_vec()),
+            Some(b"alpha".to_vec())
+        );
+        assert_eq!(table.read(RowId::new(3), |_| ()), None);
+    }
+
+    #[test]
+    fn rows_that_are_promoted_are_read_as_they_were_and_keep_their_numbers() {
+        let table = RowTable::default();
+        let made: Vec<(RowId, Vec<u8>)> = (0..1000u32)
+            .map(|n| {
+                let bytes = format!("row {n} {}", "x".repeat((n % 17) as usize)).into_bytes();
+                (table.intern(&bytes), bytes)
+            })
+            .collect();
+        assert!(table.has_pending());
+        table.promote();
+        assert!(!table.has_pending());
+        for (id, bytes) in &made {
+            assert_eq!(
+                table.read(*id, |row| row.to_vec()).as_deref(),
+                Some(&bytes[..])
+            );
+            assert_eq!(table.intern(bytes), *id, "an old row is found again");
+        }
+        let next = table.intern(b"a new one");
+        assert_eq!(next.get(), 1000);
+        assert!(table.has_pending());
+    }
+
+    #[test]
+    fn a_page_is_cut_when_it_is_big_and_the_pages_are_read_as_one_table() {
+        let table = RowTable::default();
+        let big = vec![7u8; PAGE_BYTES / 4];
+        let ids: Vec<RowId> = (0..10u8)
+            .map(|n| {
+                let mut row = big.clone();
+                row.push(n);
+                table.intern(&row)
+            })
+            .collect();
+        let (pages, promoted) = table.pages_to_save();
+        assert_eq!(promoted, 0);
+        assert!(pages.len() >= 2, "{} pages", pages.len());
+        assert_eq!(pages[0].0, 0);
+        table.promote();
+        let (again, promoted) = table.pages_to_save();
+        assert_eq!(promoted, again.len());
+        assert_eq!(
+            pages, again,
+            "what is saved is the same before and after it was written"
+        );
+        for (n, id) in ids.iter().enumerate() {
+            assert_eq!(table.read(*id, |row| *row.last().unwrap()), Some(n as u8));
+        }
+    }
+
+    #[test]
+    fn a_saved_page_is_decoded_to_what_it_was_and_a_damaged_one_is_refused() {
+        let table = RowTable::default();
+        for word in ["one", "", "three", "four"] {
+            table.intern(word.as_bytes());
+        }
+        let (pages, _) = table.pages_to_save();
+        let (first, bytes) = &pages[0];
+        let page = Page::decode(*first, bytes).unwrap();
+        assert_eq!(page.row(2), b"three");
+        assert_eq!(page.row(1), b"");
+
+        assert!(
+            Page::decode(0, &bytes[..bytes.len() - 1]).is_err(),
+            "bytes are missing"
+        );
+        assert!(Page::decode(0, &bytes[..3]).is_err());
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert!(
+            Page::decode(0, &longer).is_err(),
+            "bytes that no row ends at"
+        );
+        let mut unordered = bytes.clone();
+        unordered[4..8].copy_from_slice(&9u32.to_le_bytes());
+        assert!(Page::decode(0, &unordered).is_err());
+        let mut many = vec![0xff; 4];
+        many.extend_from_slice(&[0; 8]);
+        assert!(
+            Page::decode(0, &many).is_err(),
+            "more rows than there are bytes for"
+        );
+    }
+
+    #[test]
+    fn a_table_that_is_restored_finds_the_rows_it_has_and_adds_after_them() {
+        let made = RowTable::default();
+        for word in ["a", "bb", "ccc"] {
+            made.intern(word.as_bytes());
+        }
+        let (pages, _) = made.pages_to_save();
+        let restored = RowTable::from_pages(
+            pages
+                .iter()
+                .map(|(first, bytes)| Page::decode(*first, bytes).unwrap())
+                .collect(),
+        );
+        assert_eq!(restored.len(), 3);
+        assert!(!restored.has_pending());
+        assert_eq!(
+            restored.intern(b"bb").get(),
+            1,
+            "found, though no row was made in this process"
+        );
+        assert_eq!(restored.intern(b"dddd").get(), 3);
+    }
+
+    #[test]
+    fn rows_are_made_and_read_where_a_scope_gives_the_table_and_not_otherwise() {
+        let table = Arc::new(RowTable::default());
+        assert_eq!(intern(b"x"), None, "no scope");
+        let id = {
+            let _writing = Scope::writing(&table);
+            let id = intern(b"x").expect("a table is given");
+            assert_eq!(read(id, |row| row.to_vec()), Some(b"x".to_vec()));
+            {
+                let _none = Scope::none();
+                assert_eq!(
+                    intern(b"y"),
+                    None,
+                    "what is written inside is written in full"
+                );
+                assert_eq!(read(id, |_| ()), None);
+            }
+            assert_eq!(intern(b"x"), Some(id), "the scope is back");
+            id
+        };
+        assert_eq!(intern(b"x"), None, "the scope is gone");
+        {
+            let _reading = Scope::reading(&table);
+            assert_eq!(intern(b"z"), None, "a value that is read is not made");
+            assert_eq!(read(id, |row| row.len()), Some(1));
+            // A read may read another row: nothing is held while it runs.
+            assert_eq!(read(id, |_| read(id, |row| row.len())), Some(Some(1)));
+        }
+    }
+
+    #[test]
+    fn what_is_made_of_a_row_is_made_once_and_not_kept_when_it_is_not_made() {
+        let table = Arc::new(RowTable::default());
+        let id = table.intern(b"seven");
+        let _reading = Scope::reading(&table);
+        let made = std::cell::Cell::new(0);
+        let length = |bytes: &[u8]| {
+            made.set(made.get() + 1);
+            Some(bytes.len())
+        };
+        assert_eq!(cached(id, length), Some(5));
+        assert_eq!(cached(id, length), Some(5));
+        assert_eq!(made.get(), 1, "the second is the first, kept");
+        // Another kind of thing made of the row is made, and does not replace the first.
+        assert_eq!(
+            cached(id, |bytes| Some(bytes.to_vec())),
+            Some(b"seven".to_vec())
+        );
+        assert_eq!(cached(id, length), Some(5));
+        // A row that makes nothing is asked again.
+        let other = table.intern(b"other");
+        assert_eq!(cached::<usize>(other, |_| None), None);
+        assert_eq!(cached(other, length), Some(5));
+        assert_eq!(cached(RowId::new(99), length), None, "no such row");
+        // Making one thing may read another.
+        let outer = cached(id, |_| cached(other, |bytes| Some(bytes.len() + 1)));
+        assert_eq!(
+            outer,
+            Some(5),
+            "the first kind of thing is the one that is kept"
+        );
+    }
+
+    #[test]
+    fn scratch_is_kept_for_the_scope_it_is_asked_for_in_and_is_new_in_the_next() {
+        assert_eq!(with_scratch::<Vec<u32>, _>(|_| ()), None, "no scope");
+        let table = Arc::new(RowTable::default());
+        {
+            let _writing = Scope::writing(&table);
+            with_scratch::<Vec<u32>, _>(|kept| kept.push(1)).unwrap();
+            with_scratch::<Vec<u32>, _>(|kept| kept.push(2)).unwrap();
+            with_scratch::<String, _>(|kept| kept.push('x')).unwrap();
+            assert_eq!(
+                with_scratch::<Vec<u32>, _>(|kept| kept.clone()),
+                Some(vec![1, 2])
+            );
+            assert_eq!(
+                with_scratch::<String, _>(|kept| kept.clone()),
+                Some("x".into())
+            );
+            assert!(writing());
+            {
+                let _reading = Scope::reading(&table);
+                assert!(!writing());
+                assert_eq!(
+                    with_scratch::<Vec<u32>, _>(|kept| kept.len()),
+                    Some(0),
+                    "a scope of its own"
+                );
+            }
+            assert_eq!(
+                with_scratch::<Vec<u32>, _>(|kept| kept.len()),
+                Some(2),
+                "and the outer one is back"
+            );
+        }
+        let _writing = Scope::writing(&table);
+        assert_eq!(
+            with_scratch::<Vec<u32>, _>(|kept| kept.len()),
+            Some(0),
+            "a new scope is new"
+        );
+    }
+
+    #[test]
+    fn rows_are_read_on_many_threads_at_once() {
+        let table = Arc::new(RowTable::default());
+        let ids: Vec<RowId> = (0..5000u32)
+            .map(|n| table.intern(format!("row {n}").as_bytes()))
+            .collect();
+        table.promote();
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let (table, ids) = (&table, &ids);
+                scope.spawn(move || {
+                    let _reading = Scope::reading(table);
+                    for (n, id) in ids.iter().enumerate().skip(thread) {
+                        let expected = format!("row {n}");
+                        assert_eq!(read(*id, |row| row == expected.as_bytes()), Some(true));
+                    }
+                });
+            }
+        });
     }
 }
