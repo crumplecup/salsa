@@ -32,6 +32,13 @@ pub fn key_digest<'a>(keys: impl IntoIterator<Item = &'a str>) -> u64 {
         })
 }
 
+/// The key a host reads for an entry whose key is a number (an entry of an input, by its id): the hex of the bytes the number is
+/// encoded as, which is what the container names a key that is not text.
+pub(crate) fn number_key(number: u64) -> String {
+    let bytes = rmp_serde::to_vec(&number).expect("a number is encoded");
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// The order to save a set of entries in, so that each one is followed by the ones it reads: an
 /// entry that is read again is read with the entries it reads, and a tool that cuts the entries into
 /// chunks as they come puts them in the same chunk, as one cache line holds the fields of one value.

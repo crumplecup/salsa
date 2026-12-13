@@ -118,6 +118,8 @@ pub struct IngredientImpl<C: Configuration> {
     singleton: C::Singleton,
     memo_table_types: MemoTableTypes,
     touched: crate::generation::Touched,
+    /// The entries written since the ingredient was restored.
+    dirty: crate::generation::Dirty,
     /// Set when a write changes the durability of a field: which edges a memo is saved with depends on it.
     durability_changed: crate::generation::Touched,
     _phantom: std::marker::PhantomData<C::Struct>,
@@ -130,6 +132,7 @@ impl<C: Configuration> IngredientImpl<C> {
             singleton: Default::default(),
             memo_table_types: MemoTableTypes::default(),
             touched: Default::default(),
+            dirty: Default::default(),
             durability_changed: Default::default(),
             _phantom: std::marker::PhantomData,
         }
@@ -203,6 +206,7 @@ impl<C: Configuration> IngredientImpl<C> {
     ) -> R {
         self.touched.touch();
         let id: Id = id.as_id();
+        self.dirty.mark(id.as_bits());
 
         let data_raw = Self::data_raw(runtime.table(), id);
 
@@ -465,6 +469,7 @@ impl<C: Configuration> crate::ingredient::PersistIngredient for IngredientImpl<C
         self.touched.touched_by()
     }
     fn mark_restored(&self) {
+        self.dirty.restored();
         self.touched.clear();
         self.durability_changed.clear();
     }
@@ -599,10 +604,60 @@ mod persistence {
             let zalsa = self.inspection.storage();
 
             let blobs = crate::blob::writing();
-            let count = zalsa.table().slots_of::<Value<C>>().count();
-            let mut map = serializer.serialize_map(Some(count))?;
+            let entries: Vec<(Id, &Value<C>)> = zalsa.table().slots_of::<Value<C>>().collect();
 
-            for (id, value) in zalsa.table().slots_of::<Value<C>>() {
+            // How the state this was restored from cut the entries into chunks, when it said: a run of entries that is
+            // one of them and that nothing has written since is one entry, a marker that says which (see
+            // [`crate::chunks`]).
+            let plan = zalsa.chunk_plan_of(self._ingredient.ingredient_index);
+            // For each run of the entries, the chunk of the plan it is, or else one entry.
+            let mut runs: Vec<(usize, Option<usize>)> = Vec::new();
+            if let Some(plan) = plan.as_ref().filter(|plan| !plan.is_empty()) {
+                let keys: Vec<String> = entries
+                    .iter()
+                    .map(|(id, _)| crate::chunks::number_key(id.as_bits()))
+                    .collect();
+                let clean: Vec<bool> = entries
+                    .iter()
+                    .map(|(id, _)| self._ingredient.dirty.is_as_restored(id.as_bits()))
+                    .collect();
+                let first: crate::hash::FxHashMap<&str, usize> = plan
+                    .iter()
+                    .enumerate()
+                    .map(|(index, chunk)| (chunk.first_key.as_str(), index))
+                    .collect();
+                let mut at = 0;
+                while at < entries.len() {
+                    if clean[at]
+                        && let Some(&index) = first.get(keys[at].as_str())
+                    {
+                        let chunk = &plan[index];
+                        let end =
+                            at.saturating_add(usize::try_from(chunk.entries).unwrap_or(usize::MAX));
+                        if end <= entries.len()
+                            && clean[at..end].iter().all(|clean| *clean)
+                            && crate::chunks::key_digest(keys[at..end].iter().map(String::as_str))
+                                == chunk.keys
+                        {
+                            runs.push((at, Some(index)));
+                            at = end;
+                            continue;
+                        }
+                    }
+                    runs.push((at, None));
+                    at += 1;
+                }
+            } else {
+                runs.extend((0..entries.len()).map(|at| (at, None)));
+            }
+
+            let mut map = serializer.serialize_map(Some(runs.len()))?;
+            for (at, reused) in runs {
+                if let Some(index) = reused {
+                    map.serialize_entry(&format!("{}{index}", crate::chunks::REUSED_PREFIX), &())?;
+                    continue;
+                }
+                let (id, value) = entries[at];
                 crate::blob::serialize_entry(
                     &mut map,
                     blobs,

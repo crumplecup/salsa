@@ -42,9 +42,12 @@ use crate::{
     Database, PlannedChunk, REUSED_PREFIX, Segment, SegmentHeader, SegmentKind, key_digest,
 };
 
-const MAGIC: [u8; 8] = *b"SALSACK1";
-/// The length of the index, and the magic again.
-const TRAILER: u64 = 16;
+const MAGIC: [u8; 8] = *b"SALSACK2";
+/// The length of the index, a hash of it, and the magic again.
+const TRAILER: u64 = 24;
+/// What a file has of bytes that nothing refers to before a save writes it again whole and not onto the end: more than this, and
+/// more than half of what the file has that is in use.
+const MIN_DEAD: u64 = 1024 * 1024;
 
 /// A chunk is not cut before it has this many bytes, unless it is the last...
 const MIN_CHUNK: usize = 256 * 1024;
@@ -188,6 +191,10 @@ pub struct ChunkInfo<'a> {
 pub struct SaveStats {
     /// The size of the file.
     pub bytes: u64,
+    /// How much of it this save wrote: all of it if it was made new, and what is new if it was written onto the end of the last.
+    pub bytes_written: u64,
+    /// How the file was made.
+    pub mode: SaveMode,
     pub segments: u64,
     /// Segments of an ingredient that nothing changed: not encoded, but copied.
     pub segments_copied: u64,
@@ -200,6 +207,18 @@ pub struct SaveStats {
     pub ingredients: Vec<IngredientSave>,
     /// Where the time of the save went, in microseconds.
     pub phases: SavePhases,
+}
+
+/// How a save made its file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SaveMode {
+    /// All of it was written: there was no last file, or so much of it is dead that what is in use is written again.
+    #[default]
+    Whole,
+    /// Written onto the end of the last file, which is the file at the path.
+    Appended,
+    /// The last file was cloned to the path (a copy that costs nothing where the filesystem shares blocks), and written onto the end.
+    Cloned,
 }
 
 /// Where the time of a save went: what the parts of it that are not an ingredient took, which says where a save is slow that the
@@ -251,6 +270,12 @@ pub struct RestoreStats {
 pub struct SavedFile {
     file: Mutex<File>,
     index: Index,
+    /// Where the file is, so that a save to the same place can be written onto its end.
+    path: PathBuf,
+    /// Where the last valid trailer ends. A file is as long as that, or longer if a save that was writing onto it did not finish.
+    valid_end: u64,
+    /// How long the index is.
+    index_length: u64,
 }
 
 impl std::fmt::Debug for SavedFile {
@@ -261,8 +286,16 @@ impl std::fmt::Debug for SavedFile {
     }
 }
 
+/// A hash of the bytes, to tell an index that is whole from bytes that are not: FNV-1a.
+fn hash_of(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
 impl SavedFile {
-    /// Opens the file, and reads the index of it.
+    /// Opens the file, and reads the index of it: the last one that is whole. A save that writes onto the end of a file and does
+    /// not finish leaves bytes after the trailer of the save before it, and that save's state is what is read.
     pub fn open(path: &Path) -> Result<Self, ContainerError> {
         let mut file = File::open(path)?;
         let length = file.metadata()?.len();
@@ -274,46 +307,53 @@ impl SavedFile {
         if magic != MAGIC {
             return Err(format_error("the file does not begin as one that is saved"));
         }
-        file.seek(SeekFrom::End(-(TRAILER as i64)))?;
-        let mut trailer = [0; TRAILER as usize];
-        file.read_exact(&mut trailer)?;
-        if trailer[8..] != MAGIC {
-            return Err(format_error("the file does not end as one that is saved"));
-        }
-        let index_length = u64::from_le_bytes(trailer[..8].try_into().expect("eight bytes"));
-        let body = length - MAGIC.len() as u64 - TRAILER;
-        if index_length > body {
-            return Err(format_error("the index is longer than the file"));
-        }
-        let index_start = length - TRAILER - index_length;
-        file.seek(SeekFrom::Start(index_start))?;
-        let mut bytes = vec![0; index_length as usize];
-        file.read_exact(&mut bytes)?;
-        let index: Index = rmp_serde::from_slice(&bytes)
-            .map_err(|error| format_error(format!("the index is damaged: {error}")))?;
-        let saved = Self {
+        let (index, index_start, index_length, valid_end) = match index_ending_at(&mut file, length)
+        {
+            Some(found) => found,
+            None => find_last_index(&mut file, length)?,
+        };
+        let _ = index_start;
+        Ok(Self {
             file: Mutex::new(file),
             index,
-        };
-        saved.check_spans(index_start)?;
-        Ok(saved)
+            path: path.canonicalize().unwrap_or_else(|_| path.to_owned()),
+            valid_end,
+            index_length,
+        })
     }
 
-    /// Every span is in the body of the file, and an entry of a map has a map to be in.
-    fn check_spans(&self, body_end: u64) -> Result<(), ContainerError> {
-        let spans = [self.index.host, self.index.header].into_iter().chain(
-            self.index
-                .segments
-                .iter()
-                .flat_map(|segment| segment.chunks.iter().map(|chunk| chunk.span)),
-        );
-        for span in spans {
-            let end = span.offset.checked_add(span.len);
-            if span.offset < MAGIC.len() as u64 || end.is_none_or(|end| end > body_end) {
-                return Err(format_error("a chunk is not in the file"));
-            }
-        }
-        Ok(())
+    /// What the file has that is in use: its chunks, what the host and the database wrote, and the index.
+    fn live_bytes(&self) -> u64 {
+        let chunks: u64 = self
+            .index
+            .segments
+            .iter()
+            .flat_map(|segment| segment.chunks.iter())
+            .map(|chunk| chunk.span.len)
+            .sum();
+        MAGIC.len() as u64
+            + self.index.host.len
+            + self.index.header.len
+            + chunks
+            + self.index_length
+            + TRAILER
+    }
+
+    /// What the file has that nothing refers to: chunks that a later save wrote again, and the indexes and headers of the saves before.
+    pub fn dead_bytes(&self) -> u64 {
+        self.valid_end.saturating_sub(self.live_bytes())
+    }
+
+    /// Whether a save is better written whole than onto the end of this file: so much of the file is dead that carrying it costs more
+    /// than writing what is in use again.
+    fn wants_rewriting(&self) -> bool {
+        let dead = self.dead_bytes();
+        dead > MIN_DEAD && dead > self.live_bytes() / 2
+    }
+
+    /// Whether this is the file at `path`.
+    fn is_at(&self, path: &Path) -> bool {
+        path.canonicalize().is_ok_and(|path| path == self.path)
     }
 
     fn read(&self, span: Span, into: &mut Vec<u8>) -> io::Result<()> {
@@ -445,10 +485,84 @@ impl SavedFile {
     }
 }
 
+/// The index of the save whose trailer ends at `end`, if there is one that is whole there: where it starts, how long it is, and where
+/// the trailer ends.
+fn index_ending_at(file: &mut File, end: u64) -> Option<(Index, u64, u64, u64)> {
+    if end < MAGIC.len() as u64 + TRAILER {
+        return None;
+    }
+    file.seek(SeekFrom::Start(end - TRAILER)).ok()?;
+    let mut trailer = [0; TRAILER as usize];
+    file.read_exact(&mut trailer).ok()?;
+    if trailer[16..] != MAGIC {
+        return None;
+    }
+    let length = u64::from_le_bytes(trailer[..8].try_into().expect("eight bytes"));
+    let hash = u64::from_le_bytes(trailer[8..16].try_into().expect("eight bytes"));
+    let body = end - MAGIC.len() as u64 - TRAILER;
+    if length > body {
+        return None;
+    }
+    let start = end - TRAILER - length;
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = vec![0; usize::try_from(length).ok()?];
+    file.read_exact(&mut bytes).ok()?;
+    if hash_of(&bytes) != hash {
+        return None;
+    }
+    let index: Index = rmp_serde::from_slice(&bytes).ok()?;
+    let saved_spans = [index.host, index.header].into_iter().chain(
+        index
+            .segments
+            .iter()
+            .flat_map(|segment| segment.chunks.iter().map(|chunk| chunk.span)),
+    );
+    for span in saved_spans {
+        let span_end = span.offset.checked_add(span.len)?;
+        if span.offset < MAGIC.len() as u64 || span_end > start {
+            return None;
+        }
+    }
+    Some((index, start, length, end))
+}
+
+/// The last index that is whole, looking from the end of a file whose end is not one: where a save that was writing onto it stopped.
+fn find_last_index(file: &mut File, length: u64) -> Result<(Index, u64, u64, u64), ContainerError> {
+    const BLOCK: u64 = 4 * 1024 * 1024;
+    let mut block_end = length;
+    loop {
+        let start = block_end.saturating_sub(BLOCK);
+        file.seek(SeekFrom::Start(start))?;
+        let mut block = vec![0; usize::try_from(block_end - start).expect("a block fits")];
+        file.read_exact(&mut block)?;
+        // From the last place in the block that could be the end of a trailer to the first.
+        for at in (0..block.len().saturating_sub(MAGIC.len() - 1)).rev() {
+            if block[at..at + MAGIC.len()] == MAGIC {
+                let end = start + at as u64 + MAGIC.len() as u64;
+                if end < length
+                    && let Some(found) = index_ending_at(file, end)
+                {
+                    return Ok(found);
+                }
+            }
+        }
+        if start == 0 {
+            return Err(format_error("the file has no index that is whole"));
+        }
+        // The next block ends where a magic that begins in this one could end.
+        block_end = start + MAGIC.len() as u64 - 1;
+    }
+}
+
 /// The file being written.
 struct Writer {
     out: BufWriter<File>,
     position: u64,
+    /// Whether what a save has of the last file is in the file being written (it is written onto the end of it), so that it is
+    /// referred to where it is and not copied.
+    onto_last: bool,
+    /// Where the writing began.
+    began: u64,
 }
 
 impl Writer {
@@ -458,6 +572,23 @@ impl Writer {
         Ok(Self {
             out,
             position: MAGIC.len() as u64,
+            onto_last: false,
+            began: 0,
+        })
+    }
+
+    /// Writes onto the end of a file that is whole to `valid_end`, which is where what is written begins: what is after it is a save that
+    /// did not finish, and is cut off.
+    fn onto_end(path: &Path, valid_end: u64) -> io::Result<Self> {
+        let file = std::fs::OpenOptions::new().write(true).open(path)?;
+        file.set_len(valid_end)?;
+        let mut out = BufWriter::with_capacity(1 << 20, file);
+        out.seek(SeekFrom::Start(valid_end))?;
+        Ok(Self {
+            out,
+            position: valid_end,
+            onto_last: true,
+            began: valid_end,
         })
     }
 
@@ -471,8 +602,11 @@ impl Writer {
         Ok(span)
     }
 
-    /// A chunk of the last file, copied.
+    /// A chunk of the last file: where it is, if this is written onto the end of that file, and copied if not.
     fn copy(&mut self, from: &SavedFile, chunk: &Chunk) -> io::Result<Chunk> {
+        if self.onto_last {
+            return Ok(chunk.clone());
+        }
         let mut bytes = Vec::new();
         from.read(chunk.span, &mut bytes)?;
         Ok(Chunk {
@@ -622,11 +756,26 @@ pub fn save(
     name.push(".saving");
     temporary.set_file_name(name);
 
+    // What is already in the last file stays where it is and is written onto, unless so much of it is dead that it is better written
+    // again: onto the file itself if it is the one at `path`, and onto a clone of it if not.
+    let mode = match last {
+        Some(last) if !last.wants_rewriting() && last.is_at(path) => SaveMode::Appended,
+        Some(last) if !last.wants_rewriting() && last.path.exists() => SaveMode::Cloned,
+        _ => SaveMode::Whole,
+    };
     let save_started = std::time::Instant::now();
     let mut phases = SavePhases::default();
     let micros =
         |since: std::time::Instant| u64::try_from(since.elapsed().as_micros()).unwrap_or(u64::MAX);
-    let mut writer = Writer::create(&temporary)?;
+    let mut writer = match (mode, last) {
+        (SaveMode::Appended, Some(last)) => Writer::onto_end(path, last.valid_end)?,
+        (SaveMode::Cloned, Some(last)) => {
+            // Cloned from the file as it is now: the last file's bytes up to where it is whole are what its index refers to.
+            std::fs::copy(&last.path, &temporary)?;
+            Writer::onto_end(&temporary, last.valid_end)?
+        }
+        _ => Writer::create(&temporary)?,
+    };
     let host = writer.write(host)?;
     if let Some(last) = last {
         // A memo that was restored and has not been read since a revision began says, in what is saved of it, that it was verified
@@ -711,11 +860,16 @@ pub fn save(
     })?;
     writer.write(&index)?;
     writer.out.write_all(&(index.len() as u64).to_le_bytes())?;
+    writer.out.write_all(&hash_of(&index).to_le_bytes())?;
     writer.out.write_all(&MAGIC)?;
     writer.out.flush()?;
     stats.bytes = writer.position + TRAILER;
+    stats.bytes_written = stats.bytes - writer.began;
+    stats.mode = mode;
     drop(writer);
-    put_in_place(&temporary, path)?;
+    if mode != SaveMode::Appended {
+        put_in_place(&temporary, path)?;
+    }
     phases.finish = micros(finishing);
     phases.total = micros(save_started);
     stats.phases = phases;
