@@ -250,7 +250,7 @@ impl Inner {
 
 /// The rows of a database: see the [module](self).
 #[derive(Default)]
-pub(crate) struct RowTable {
+pub struct RowTable {
     inner: RwLock<Inner>,
     /// What the code that reads rows made of them (see [`cached`]), by row.
     made: RwLock<FxHashMap<u32, Arc<dyn std::any::Any + Send + Sync>>>,
@@ -267,6 +267,11 @@ impl std::fmt::Debug for RowTable {
 }
 
 impl RowTable {
+    /// A table with no rows, for a state that is saved or restored outside a database (a test of how a value is written, say).
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
     fn read_inner(&self) -> std::sync::RwLockReadGuard<'_, Inner> {
         self.inner.read().unwrap_or_else(|p| p.into_inner())
     }
@@ -441,7 +446,7 @@ thread_local! {
 /// For as long as it is held, the code on this thread that writes a value ([`intern`]) or reads one ([`read`]) is given
 /// `table`.
 #[must_use = "rows are available for as long as this is held"]
-pub(crate) struct Scope(Option<Context>);
+pub struct Scope(Option<Context>);
 
 impl Scope {
     fn enter(table: &Arc<RowTable>, writing: bool) -> Self {
@@ -455,12 +460,12 @@ impl Scope {
     }
 
     /// Rows may be made as well as read: a value is being saved.
-    pub(crate) fn writing(table: &Arc<RowTable>) -> Self {
+    pub fn writing(table: &Arc<RowTable>) -> Self {
         Self::enter(table, true)
     }
 
     /// Rows may be read: a value is being decoded.
-    pub(crate) fn reading(table: &Arc<RowTable>) -> Self {
+    pub fn reading(table: &Arc<RowTable>) -> Self {
         Self::enter(table, false)
     }
 
@@ -564,6 +569,110 @@ pub fn shared<T: Default + Send + Sync + 'static>() -> Option<Arc<T>> {
             .map(|context| Arc::clone(&context.table))
     })?;
     Some(table.shared::<T>())
+}
+
+/// What a save decided of a thing that it met (see [`known`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Known {
+    /// No rows are being made: write the thing in full.
+    NoRows,
+    /// Nothing was decided of the thing yet: decide, and [`remember`] it.
+    Unknown,
+    /// It is too small to be a row, and is written in full wherever it is met.
+    Inline,
+    /// It is this row, wherever it is met.
+    Row(RowId),
+}
+
+/// What the saves of a table decided of the things of kind `K`, by where they are (their address, for a thing that is interned: the
+/// same thing is at one address, and its twin is not at another).
+struct Remembered<K>(
+    RwLock<FxHashMap<usize, Decided>>,
+    std::marker::PhantomData<fn() -> K>,
+);
+
+/// What was decided of one thing: its row, or `None` for a thing that is too small to be one. The thing is held with it, so that
+/// its address is its own for as long as it is remembered.
+struct Decided {
+    row: Option<u32>,
+    _pin: Box<dyn std::any::Any + Send + Sync>,
+}
+
+impl<K> Default for Remembered<K> {
+    fn default() -> Self {
+        Self(RwLock::default(), std::marker::PhantomData)
+    }
+}
+
+/// A scope's own handle to the table's [`Remembered`], found once in the scope and not for each thing.
+struct Handle<K>(Option<Arc<Remembered<K>>>);
+
+impl<K> Default for Handle<K> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+/// What the saves of this table decided of the thing of kind `K` that is at `address`. A kind is a type that names what is
+/// remembered (the type that is interned, say), so that things of different kinds that are at one address do not meet.
+///
+/// A thing that is met many times in the values of a save is asked about each time, and a row is made for it the first time:
+///
+/// ```ignore
+/// match rows::known::<Name>(address) {
+///     Known::Row(row) => /* write the number */,
+///     Known::Inline | Known::NoRows => /* write it in full */,
+///     Known::Unknown => { /* make its bytes, rows::intern them, rows::remember the answer, write as above */ }
+/// }
+/// ```
+///
+/// This is one lookup, with no allocation and no atomic operation on the thing.
+pub fn known<K: 'static>(address: usize) -> Known {
+    if !writing() {
+        return Known::NoRows;
+    }
+    let looked = |handle: &mut Handle<K>| {
+        handle.0.as_ref().map(|remembered| {
+            remembered
+                .0
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&address)
+                .map_or(Known::Unknown, |decided| {
+                    decided
+                        .row
+                        .map_or(Known::Inline, |row| Known::Row(RowId(row)))
+                })
+        })
+    };
+    match with_scratch(looked) {
+        None => Known::NoRows,
+        Some(Some(known)) => known,
+        Some(None) => {
+            // The table's map is asked for outside of what runs in the scope's scratch, which holds the scope while it does.
+            let Some(remembered) = shared::<Remembered<K>>() else {
+                return Known::NoRows;
+            };
+            with_scratch(|handle: &mut Handle<K>| handle.0 = Some(remembered));
+            with_scratch(looked).flatten().unwrap_or(Known::NoRows)
+        }
+    }
+}
+
+/// What was decided of the thing of kind `K` at `address`: that it is `row`, or that it is too small to be one (`None`). `pin` is
+/// held for as long as the table is, so that the address is the thing's for as long as it is remembered.
+pub fn remember<K: 'static>(address: usize, row: Option<RowId>, pin: impl Send + Sync + 'static) {
+    if let Some(remembered) = shared::<Remembered<K>>() {
+        remembered
+            .0
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(address)
+            .or_insert(Decided {
+                row: row.map(|row| row.0),
+                _pin: Box::new(pin),
+            });
+    }
 }
 
 /// Run `then` with a `T` that is kept for as long as the value that is being saved or read is: made with `T::default()` the first
@@ -1168,6 +1277,40 @@ mod tests {
         let _writing = Scope::writing(&other);
         let theirs = shared::<std::sync::Mutex<Vec<u32>>>().unwrap();
         assert!(theirs.lock().unwrap().is_empty(), "a table of its own");
+    }
+
+    #[test]
+    fn what_a_save_decided_of_a_thing_is_found_for_every_value_and_kinds_do_not_meet() {
+        struct Names;
+        struct Paths;
+        assert_eq!(known::<Names>(0x10), Known::NoRows, "no scope");
+        let table = RowTable::new();
+        {
+            let _reading = Scope::reading(&table);
+            assert_eq!(
+                known::<Names>(0x10),
+                Known::NoRows,
+                "a scope that does not write"
+            );
+        }
+        {
+            let _writing = Scope::writing(&table);
+            assert_eq!(known::<Names>(0x10), Known::Unknown);
+            let row = intern(b"a name that is long").unwrap();
+            remember::<Names>(0x10, Some(row), Arc::new(()));
+            remember::<Names>(0x18, None, Arc::new(()));
+            assert_eq!(known::<Names>(0x10), Known::Row(row));
+            assert_eq!(known::<Names>(0x18), Known::Inline);
+            assert_eq!(known::<Paths>(0x10), Known::Unknown, "a kind of its own");
+        }
+        // The next value that is saved into the table finds what was decided.
+        let _writing = Scope::writing(&table);
+        assert!(matches!(known::<Names>(0x10), Known::Row(_)));
+        assert_eq!(known::<Names>(0x18), Known::Inline);
+        // Another table has not decided it.
+        let other = RowTable::new();
+        let _other = Scope::writing(&other);
+        assert_eq!(known::<Names>(0x10), Known::Unknown);
     }
 
     #[test]
