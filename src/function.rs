@@ -1779,8 +1779,10 @@ where
                             .encoded()
                             .and_then(|bytes| {
                                 let _rows = crate::rows::Scope::reading_attached();
-                                C::deserialize(&mut rmp_serde::Deserializer::new(bytes.as_ref()))
-                                    .ok()
+                                C::deserialize(&mut rmp_serde::Deserializer::from_read_ref(
+                                    bytes.as_ref(),
+                                ))
+                                .ok()
                             })
                             .and_then(|value| {
                                 crate::variants::ids_written(|serializer| {
@@ -1900,7 +1902,7 @@ where
                     }
                     None => {
                         let _rows = crate::rows::Scope::reading_attached();
-                        let decoded = C::deserialize(&mut rmp_serde::Deserializer::new(
+                        let decoded = C::deserialize(&mut rmp_serde::Deserializer::from_read_ref(
                             memo.encoded()?.as_ref(),
                         ))
                         .ok()?;

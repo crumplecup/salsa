@@ -506,7 +506,7 @@ impl SavedFile {
             let decoding = std::time::Instant::now();
             transaction.restore_segment(
                 segment.index,
-                &mut rmp_serde::Deserializer::new(bytes.as_slice()),
+                &mut rmp_serde::Deserializer::from_read_ref(bytes.as_slice()),
             )?;
             stats.ingredients.push(IngredientRestore {
                 name: segment.name.clone(),
