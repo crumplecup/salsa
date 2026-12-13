@@ -14,14 +14,14 @@
 //! * `resave_one_edit`: the same after one input a memo reads was written and every memo read again.
 
 use std::hint::black_box;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use salsa::container::{SaveStats, SavedFile, save};
 use salsa::{Database, Setter, Storage};
 
 const NODES: usize = 8_000;
-const MEMOS: usize = 4_000;
-const SCATTER: usize = 200;
+const MEMOS: usize = 60_000;
+const SCATTER: usize = 40;
 const CURRENT: usize = 100_000;
 const SAMPLES: u32 = 3;
 
@@ -96,7 +96,7 @@ fn saved(case: &str) -> (Db, Nodes, PathBuf) {
     (db, nodes, path)
 }
 
-fn restored(path: &PathBuf) -> (SavedFile, Db) {
+fn restored(path: &Path) -> (SavedFile, Db) {
     let file = SavedFile::open(path).unwrap();
     let mut db = Db::default();
     file.restore(&mut db, &|_| true).unwrap();
@@ -120,7 +120,7 @@ fn timed_certify(db: &mut Db) -> u64 {
 }
 
 #[inline(never)]
-fn timed_save(db: &mut Db, file: &SavedFile, path: &PathBuf) -> SaveStats {
+fn timed_save(db: &mut Db, file: &SavedFile, path: &Path) -> SaveStats {
     save(db, b"", Some(file), path).unwrap()
 }
 
@@ -157,7 +157,9 @@ fn resave(bencher: divan::Bencher, case: &str, edit: bool) {
             let (_, nodes, path) = saved(case);
             let (file, mut db) = restored(&path);
             if edit {
-                Nodes::get(&db).all(&db)[NODES + 17].set_value(&mut db).to(5);
+                Nodes::get(&db).all(&db)[NODES + 17]
+                    .set_value(&mut db)
+                    .to(5);
             }
             for own in 0..MEMOS {
                 member(&db, nodes, own);
@@ -166,6 +168,12 @@ fn resave(bencher: divan::Bencher, case: &str, edit: bool) {
         })
         .bench_local_refs(|(db, file, path)| {
             let stats = timed_save(db, file, path);
+            let it = stats
+                .ingredients
+                .iter()
+                .find(|it| it.name == "member")
+                .unwrap();
+            eprintln!("saved `member`: {it:?}");
             black_box(stats);
         });
 }

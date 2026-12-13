@@ -2484,19 +2484,14 @@ mod persistence {
             let plan = zalsa.chunk_plan_of(ingredient.index);
             let keeping = plan.as_ref().and(ingredient.restored_sets);
 
-            // First pass: which distinct sets the memos refer to, and how many memos there are. The
-            // flattened memos are not kept: the second pass flattens each again, which is a lookup of
-            // what the shared flattener found.
+            // The sets the memos are saved as referring to: those of the table the last state had are positions in it, and a set
+            // that is not one of them is added to the end. The restored sets are not made as sets here: only those a memo that is
+            // saved again refers to are (and they are a restored memo's, so are found as the memos are flattened), which is a few of
+            // them, and the table the last state had is taken as it is.
             let mut numbers: FxHashMap<*const Runs, u32> = FxHashMap::default();
-            let mut distinct: Vec<LeafSet> = Vec::new();
-            if let Some(sets) = keeping {
-                for (index, id) in sets.ids().enumerate() {
-                    let index = index as u32;
-                    let set = flattener.restored_set(id);
-                    numbers.entry(Arc::as_ptr(&set)).or_insert(index);
-                    distinct.push(set);
-                }
-            }
+            let restored_count = keeping.map_or(0, |sets| sets.count() as usize);
+            let mut added: Vec<LeafSet> = Vec::new();
+            let mut made_seen = 0;
             let after_restored_sets = started.elapsed();
             let mut by_kind: std::collections::BTreeMap<&'static str, u64> = Default::default();
             let mut own_edges: u64 = 0;
@@ -2582,6 +2577,14 @@ mod persistence {
                 let (Flat::Derived(sets, own) | Flat::DerivedUntracked(sets, own)) = &flat else {
                     continue;
                 };
+                if let Some(saved) = keeping {
+                    for (number, set) in &flattener.restored_made()[made_seen..] {
+                        if let Some(local) = saved.local(*number) {
+                            numbers.entry(Arc::as_ptr(set)).or_insert(local);
+                        }
+                    }
+                    made_seen = flattener.restored_made().len();
+                }
                 own_edges += own.len() as u64;
                 if own.len() > 12
                     && crate::tracing::diag_enabled!(DEBUG, target: "salsa::own_edges")
@@ -2612,8 +2615,9 @@ mod persistence {
                             };
                             *by_kind.entry(name).or_default() += 1;
                         }
-                        distinct.push(Arc::clone(set));
-                        u32::try_from(distinct.len() - 1).expect("fewer than 2^32 sets")
+                        added.push(Arc::clone(set));
+                        u32::try_from(restored_count + added.len() - 1)
+                            .expect("fewer than 2^32 sets")
                     });
                 }
                 if explain {
@@ -2691,11 +2695,7 @@ mod persistence {
                     table_why = "the ingredient restored no sets";
                     break 'table None;
                 };
-                if distinct.len() < restored.count() as usize {
-                    table_why = "there are sets gone";
-                    break 'table None;
-                }
-                if restored.count() == 0 && !distinct.is_empty() {
+                if restored.count() == 0 && !added.is_empty() {
                     table_why = "the last table had no sets to add to";
                     break 'table None;
                 }
@@ -2753,17 +2753,13 @@ mod persistence {
                 Some((chunks, memos))
             };
             // The sets there are now that the last table did not have are added to it, as a piece.
-            let restored_count = keeping.map_or(0, |sets| sets.count() as usize);
-            let appended = table_taken
-                .as_ref()
-                .filter(|_| distinct.len() > restored_count)
-                .map(|_| {
-                    let base: Vec<QueryEdge> = keeping
-                        .and_then(|sets| sets.ids().next())
-                        .map(|id| crate::flatten::shared_set(id).listed().to_vec())
-                        .unwrap_or_default();
-                    flattener.localize_extending(&base, &distinct[restored_count..])
-                });
+            let appended = table_taken.as_ref().filter(|_| !added.is_empty()).map(|_| {
+                let base: Vec<QueryEdge> = keeping
+                    .and_then(|sets| sets.ids().next())
+                    .map(|id| crate::flatten::shared_set(id).listed().to_vec())
+                    .unwrap_or_default();
+                flattener.localize_extending(&base, &added)
+            });
             crate::tracing::diag!(INFO, target: "salsa::save_reuse",
                 ingredient = C::DEBUG_NAME,
                 memos = count as u64,
@@ -2774,14 +2770,27 @@ mod persistence {
                 not_kept_out_of_date = not_kept[3],
                 not_kept_bytes_of_another_revision = not_kept[4],
                 restored_sets = keeping.map_or(0, |sets| u64::from(sets.count())),
-                sets = distinct.len() as u64,
+                sets = (restored_count + added.len()) as u64,
                 table = table_why,
-                sets_added = (distinct.len() - restored_count.min(distinct.len())) as u64,
+                sets_added = added.len() as u64,
                 memos_with_the_table = sharing_memos,
                 of_them_not_kept = sharing_not_kept,
                 "why a save of the memos of an ingredient encodes what it does"
             );
-            let table = table_taken.is_none().then(|| flattener.localize(&distinct));
+            // A table that is made again is made of all the sets there are: the restored ones, which are made as sets now, and the new.
+            let table = table_taken.is_none().then(|| {
+                let mut distinct: Vec<LeafSet> = Vec::with_capacity(restored_count + added.len());
+                if let Some(saved) = keeping {
+                    distinct.extend(saved.ids().map(|id| flattener.restored_set(id)));
+                    for (number, set) in &flattener.restored_made()[made_seen..] {
+                        if let Some(local) = saved.local(*number) {
+                            numbers.entry(Arc::as_ptr(set)).or_insert(local);
+                        }
+                    }
+                }
+                distinct.extend(added.iter().cloned());
+                flattener.localize(&distinct)
+            });
             let after_localize = started.elapsed();
             let set_edges: u64 = table
                 .iter()
@@ -2856,8 +2865,19 @@ mod persistence {
             let mut reused_memos = table_taken.as_ref().map_or(0, |(_, memos)| *memos as u64);
             let mut write =
                 |map: &mut S::SerializeMap, key: &str, memo: &Memo<C>| -> Result<(), S::Error> {
+                    let flat = flat_of(memo, &mut flattener);
+                    // A memo that was restored and is written again with the ones near it refers to a set the last table had, which
+                    // is made as a set by this, if it was not before.
+                    if let Some(saved) = keeping {
+                        for (number, set) in &flattener.restored_made()[made_seen..] {
+                            if let Some(local) = saved.local(*number) {
+                                numbers.entry(Arc::as_ptr(set)).or_insert(local);
+                            }
+                        }
+                        made_seen = flattener.restored_made().len();
+                    }
                     let number = |set: &LeafSet| numbers[&Arc::as_ptr(set)];
-                    let origin = match flat_of(memo, &mut flattener) {
+                    let origin = match flat {
                         Flat::Assigned(key) => PersistentQueryOrigin::assigned(key),
                         Flat::Derived(sets, own) => PersistentQueryOrigin::shared_derived(
                             sets.iter().map(number).collect(),
@@ -3091,7 +3111,7 @@ mod persistence {
                     accumulator_payload_replays,
                     accumulator_graph_replays,
                     native_only_variants,
-                    sets = distinct.len(),
+                    sets = restored_count + added.len(),
                     table_taken = table_taken.is_some(),
                     set_edges,
                     set_runs = held_runs,
@@ -3100,7 +3120,7 @@ mod persistence {
                     reused = stats.reused - before.reused,
                     incomplete = stats.incomplete - before.incomplete,
                     universe = table.as_ref().map_or(0, |(universe, _)| universe.len() as u64),
-                    distinct_sets = distinct.len(),
+                    distinct_sets = restored_count + added.len(),
                     held_runs,
                     held_bytes = held_runs * 8,
                     widest_set_runs = table.iter().flat_map(|(_, table)| table.iter()).map(|set| set.len() as u64).max().unwrap_or(0),

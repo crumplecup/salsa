@@ -974,10 +974,12 @@ fn read_key(bytes: &[u8], at: usize) -> Option<(std::borrow::Cow<'_, str>, usize
         return Some((text.into(), end));
     }
     let end = skip(bytes, at)?;
-    let hex = bytes[at..end]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut hex = String::with_capacity(2 * (end - at));
+    for &byte in &bytes[at..end] {
+        hex.push(HEX[usize::from(byte >> 4)] as char);
+        hex.push(HEX[usize::from(byte & 0xf)] as char);
+    }
     Some((hex.into(), end))
 }
 

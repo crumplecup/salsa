@@ -19,8 +19,6 @@
 //! all call each other is walked along every path through it, K! times.
 
 #[cfg(feature = "persistence")]
-
-#[cfg(feature = "persistence")]
 use crate::durability::Durability;
 #[cfg(feature = "persistence")]
 use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
@@ -277,6 +275,8 @@ pub struct EdgeFlattener {
     /// The set of each restored set a memo refers to, made once.
     #[cfg(feature = "persistence")]
     restored: FxHashMap<u32, LeafSet>,
+    /// The restored sets that have been made as sets, in the order they were: which restored set (by its number) each is.
+    restored_log: Vec<(u32, LeafSet)>,
     /// The numbers of the edges of each list that restored sets are positions in.
     #[cfg(feature = "persistence")]
     universes: FxHashMap<u32, Arc<NumberedList>>,
@@ -339,6 +339,7 @@ impl Default for EdgeFlattener {
             own: FxIndexSet::default(),
             #[cfg(feature = "persistence")]
             restored: FxHashMap::default(),
+            restored_log: Vec::new(),
             universes: FxHashMap::default(),
             stats: FlattenStats::default(),
         }
@@ -418,7 +419,14 @@ impl EdgeFlattener {
         }
         let set = self.intern(builder);
         self.restored.insert(number, Arc::clone(&set));
+        self.restored_log.push((number, Arc::clone(&set)));
         set
+    }
+
+    /// The restored sets that have been made as sets, in the order they were made: a set a memo that was restored refers to is one of
+    /// them, and is the same set (see `intern`) as one that is made of the same edges.
+    pub(crate) fn restored_made(&self) -> &[(u32, LeafSet)] {
+        &self.restored_log
     }
 
     /// What an ingredient saves of `sets` when the flattener numbers edges for every ingredient of a
@@ -1048,6 +1056,13 @@ impl Drop for RestoringSets {
 impl SavedSets {
     pub(crate) fn count(self) -> u32 {
         self.count
+    }
+
+    /// The position in the table of the restored set that is called `number`, if it is one of these.
+    pub(crate) fn local(self, number: u32) -> Option<u32> {
+        number
+            .checked_sub(self.base)
+            .filter(|local| *local < self.count)
     }
 
     pub(crate) fn ids(self) -> impl Iterator<Item = RestoredSetId> {

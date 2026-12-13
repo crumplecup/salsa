@@ -35,8 +35,28 @@ pub fn key_digest<'a>(keys: impl IntoIterator<Item = &'a str>) -> u64 {
 /// The key a host reads for an entry whose key is a number (an entry of an input, by its id): the hex of the bytes the number is
 /// encoded as, which is what the container names a key that is not text.
 pub(crate) fn number_key(number: u64) -> String {
-    let bytes = rmp_serde::to_vec(&number).expect("a number is encoded");
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    // MessagePack writes an unsigned number as the fewest bytes it fits in: a byte of its own below 128, else a marker and the number.
+    let (marker, width) = match number {
+        0..=0x7f => (None, 1),
+        0x80..=0xff => (Some(0xcc), 1),
+        0x100..=0xffff => (Some(0xcd), 2),
+        0x1_0000..=0xffff_ffff => (Some(0xce), 4),
+        _ => (Some(0xcf), 8),
+    };
+    let mut key = String::with_capacity(2 * (width + 1));
+    let mut push = |byte: u8| {
+        key.push(HEX[usize::from(byte >> 4)] as char);
+        key.push(HEX[usize::from(byte & 0xf)] as char);
+    };
+    if let Some(marker) = marker {
+        push(marker);
+    }
+    let bytes = number.to_be_bytes();
+    for &byte in &bytes[8 - width..] {
+        push(byte);
+    }
+    key
 }
 
 /// The order to save a set of entries in, so that each one is followed by the ones it reads: an
@@ -119,6 +139,28 @@ pub fn is_table_key(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_key_of_a_number_is_the_hex_of_the_bytes_it_is_encoded_as() {
+        for number in [
+            0,
+            1,
+            0x7f,
+            0x80,
+            0xff,
+            0x100,
+            0xffff,
+            0x1_0000,
+            0xffff_ffff,
+            0x1_0000_0000,
+            u64::MAX,
+            0x0000_0003_0000_0001,
+        ] {
+            let encoded = rmp_serde::to_vec(&number).unwrap();
+            let hex: String = encoded.iter().map(|byte| format!("{byte:02x}")).collect();
+            assert_eq!(super::number_key(number), hex, "{number}");
+        }
+    }
+
     use super::dependency_order;
 
     /// The order of entries named `names`, where `edges[i]` is what entry `i` reads.
