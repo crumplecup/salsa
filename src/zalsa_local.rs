@@ -2672,7 +2672,7 @@ pub(crate) mod persistence {
     }
 
     /// Safe owning representation of a query origin used for persistence.
-    #[derive(Debug, serde::Serialize, serde::Deserialize)]
+    #[derive(Debug, serde::Deserialize)]
     #[serde(rename = "QueryOrigin")]
     pub(crate) enum PersistentQueryOrigin {
         Assigned(DatabaseKeyIndex),
@@ -2682,6 +2682,64 @@ pub(crate) mod persistence {
         /// many memos depend on is saved once, in the ingredient's list of sets.
         SharedDerived(Box<[u32]>, #[serde(with = "edges")] Box<[QueryEdge]>),
         SharedDerivedUntracked(Box<[u32]>, #[serde(with = "edges")] Box<[QueryEdge]>),
+    }
+
+    /// A variant is written as its number where the format is not meant to be read by people, as
+    /// every memo has one and a number is a byte where the name is thirteen; what reads it takes
+    /// either, so a state saved with names is read as it always was.
+    impl serde::Serialize for PersistentQueryOrigin {
+        fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            use serde::ser::SerializeMap as _;
+
+            struct Edges<'a>(&'a [QueryEdge]);
+
+            impl serde::Serialize for Edges<'_> {
+                fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+                where
+                    S: serde::Serializer,
+                {
+                    edges::serialize(self.0, serializer)
+                }
+            }
+
+            fn variant<S, T>(
+                serializer: S,
+                index: u32,
+                name: &'static str,
+                value: &T,
+            ) -> Result<S::Ok, S::Error>
+            where
+                S: serde::Serializer,
+                T: serde::Serialize + ?Sized,
+            {
+                if serializer.is_human_readable() {
+                    return serializer.serialize_newtype_variant("QueryOrigin", index, name, value);
+                }
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry(&index, value)?;
+                map.end()
+            }
+
+            match self {
+                Self::Assigned(key) => variant(serializer, 0, "Assigned", key),
+                Self::Derived(edges) => variant(serializer, 1, "Derived", &Edges(edges)),
+                Self::DerivedUntracked(edges) => {
+                    variant(serializer, 2, "DerivedUntracked", &Edges(edges))
+                }
+                Self::SharedDerived(sets, edges) => {
+                    variant(serializer, 3, "SharedDerived", &(sets, Edges(edges)))
+                }
+                Self::SharedDerivedUntracked(sets, edges) => variant(
+                    serializer,
+                    4,
+                    "SharedDerivedUntracked",
+                    &(sets, Edges(edges)),
+                ),
+            }
+        }
     }
 
     impl PersistentQueryOrigin {
@@ -3279,6 +3337,32 @@ mod tests {
         assert_eq!(
             edges.iter().map(QueryEdge::kind).collect::<Vec<_>>(),
             vec![QueryEdgeKind::Input, QueryEdgeKind::Output]
+        );
+    }
+
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn a_saved_origin_is_written_as_a_number_and_read_as_a_number_or_a_name() {
+        let origin = PersistentQueryOrigin::shared_derived(vec![7], Box::new([]));
+
+        let bytes = rmp_serde::to_vec(&origin).unwrap();
+        assert_eq!(
+            bytes[..2],
+            [0x81, 3],
+            "a map of one: the number of the variant"
+        );
+
+        let named = rmp_serde::to_vec(&serde_json::json!({ "SharedDerived": [[7], []] })).unwrap();
+        assert!(named.len() > bytes.len() + 10);
+        for from in [&bytes, &named] {
+            let read: PersistentQueryOrigin = rmp_serde::from_slice(from).unwrap();
+            assert_eq!(format!("{read:?}"), format!("{origin:?}"));
+        }
+
+        let json = serde_json::to_string(&origin).unwrap();
+        assert!(
+            json.contains("SharedDerived"),
+            "people read the name: {json}"
         );
     }
 
