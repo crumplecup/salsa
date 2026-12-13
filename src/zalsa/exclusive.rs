@@ -235,6 +235,35 @@ impl<'storage> MemoInspection<'storage> {
         ))
     }
 
+    /// Every memo of the query, with its key, as a view for a certification: the slots the keys come from are the ones the memos
+    /// are looked for in, so nothing is checked again that a key from `keys` would be.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn for_each_certify_view(
+        &self,
+        query: IngredientIndex,
+        mut each: impl FnMut(DatabaseKeyIndex, crate::function::CertifyView<'storage>),
+    ) {
+        let Some(function) = self.zalsa.lookup_ingredient(query).as_function() else {
+            return;
+        };
+        for (input, queries) in self.zalsa.memo_ingredient_indices.iter().enumerate() {
+            if !queries.contains(&query) {
+                continue;
+            }
+            let ingredient = self
+                .zalsa
+                .lookup_ingredient(IngredientIndex::new(input as u32));
+            for id in ingredient.inspect_ids(self) {
+                if let Some(memo) = function.inspected_memo(self, id) {
+                    each(
+                        DatabaseKeyIndex::new(query, id),
+                        crate::function::CertifyView::new(memo, self.zalsa),
+                    );
+                }
+            }
+        }
+    }
+
     /// Enumerate the registered input types, including each leaf of a supertype query.
     #[cfg(feature = "persistence")]
     pub(crate) fn keys(&self, query: IngredientIndex) -> Vec<Id> {

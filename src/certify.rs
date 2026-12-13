@@ -149,6 +149,9 @@ struct Pass<'z> {
     /// For what answers the same whatever revision is asked (an interned value): the answer, as the revision it changed in.
     answers: FxHashMap<DatabaseKeyIndex, Revision>,
     depth: usize,
+    /// Whether the memos that are valid already, or by durability, were counted when they were first looked at (and are not counted
+    /// again when what depends on them asks).
+    quick_counted: bool,
     report: CertifyReport,
     /// Which queries were left for what, counted by ingredient index and kind of blocker, named when the report is made.
     left_for: FxHashMap<(crate::zalsa::IngredientIndex, Blocker), u64>,
@@ -178,15 +181,34 @@ pub(crate) fn certify(zalsa: &mut Zalsa) -> CertifyReport {
         positions: FxHashMap::default(),
         answers: FxHashMap::default(),
         depth: 0,
+        quick_counted: false,
         report: CertifyReport::default(),
         left_for: FxHashMap::default(),
         certified_for: FxHashMap::default(),
     };
+    // Most memos are as verified as a pass could show them, and are not looked at again: those are counted where they are found, and
+    // the others are settled, by what they read.
+    let mut unsettled = Vec::new();
     for index in functions {
-        let keys = inspection.keys(index);
-        for key in keys {
-            pass.settle(DatabaseKeyIndex::new(index, key));
-        }
+        let mut current = 0;
+        let mut durable = 0;
+        inspection.for_each_certify_view(index, |key, view| {
+            if view.unshown == Some(Unshown::OutOfDate) {
+                unsettled.push(key);
+            } else if view.verified_at == pass.now {
+                current += 1;
+            } else if view.valid_by_durability {
+                durable += 1;
+            } else {
+                unsettled.push(key);
+            }
+        });
+        pass.report.already_current += current;
+        pass.report.valid_by_durability += durable;
+    }
+    pass.quick_counted = true;
+    for key in unsettled {
+        pass.settle(key);
     }
     pass.report.memos = pass.report.already_current
         + pass.report.valid_by_durability
@@ -227,13 +249,17 @@ impl Pass<'_> {
             accumulated: view.accumulated(),
         };
         if view.verified_at == self.now {
-            self.report.already_current += 1;
+            if !self.quick_counted {
+                self.report.already_current += 1;
+            }
             self.standing.insert(key, Standing::Valid(valid));
             return Some(valid);
         }
         // Verification would not walk it: what a write that no input of its durability is can reach is not for a pass to look at either.
         if view.valid_by_durability {
-            self.report.valid_by_durability += 1;
+            if !self.quick_counted {
+                self.report.valid_by_durability += 1;
+            }
             self.standing.insert(key, Standing::Valid(valid));
             return Some(valid);
         }
