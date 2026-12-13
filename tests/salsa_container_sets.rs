@@ -329,7 +329,7 @@ fn unread_memos_are_not_written_again(high: bool) {
         Node::builder(n).durability(durability).new(db)
     };
     let group: Vec<Node> = (0..GROUP).map(|n| make(&db, n)).collect();
-    Group::builder(group)
+    let _ = Group::builder(group)
         .durability(if high {
             salsa::Durability::HIGH
         } else {
