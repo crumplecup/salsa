@@ -1,0 +1,181 @@
+//! Instruction counts of what a restored workspace costs where its memos refer to sets.
+//!
+//! A saved workspace of rust-analyzer is mostly sets (90% of `body_fingerprint`, 80% of `trait_impl_key`, a quarter of `for_body`):
+//! a memo that reads through queries that are not saved refers to a set of the edges it reaches. The shape here is a memo that
+//! reads a scatter of inputs through such a query, so each memo's set is many runs and the table is most of what the ingredient
+//! saves.
+//!
+//! Run each case under callgrind and read instructions, not time (`--toggle-collect='*restore_sets::timed_*'`, then
+//! `--bench "<case>" --sample-count 1 --sample-size 1`); the machine this is developed on does not resolve small times.
+//!
+//! * `restore`: building the database from the file.
+//! * `certify_current`: showing memos valid that are already so.
+//! * `resave_unchanged`: saving onto the file the database was restored from, when everything was read and nothing changed.
+//! * `resave_one_edit`: the same after one input a memo reads was written and every memo read again.
+
+use std::hint::black_box;
+use std::path::PathBuf;
+
+use salsa::container::{SaveStats, SavedFile, save};
+use salsa::{Database, Setter, Storage};
+
+const NODES: usize = 8_000;
+const MEMOS: usize = 4_000;
+const SCATTER: usize = 200;
+const CURRENT: usize = 100_000;
+const SAMPLES: u32 = 3;
+
+#[salsa::input(persist)]
+struct Node {
+    #[returns(copy)]
+    value: usize,
+}
+
+#[salsa::input(persist, singleton)]
+struct Nodes {
+    #[returns(ref)]
+    all: Vec<Node>,
+}
+
+/// What `member` reads through: not saved, so that what `member` is saved as reading is the edges this reaches, as a set.
+#[salsa::tracked(returns(copy))]
+fn reach(db: &dyn Database, nodes: Nodes, own: usize) -> usize {
+    let nodes = nodes.all(db);
+    // The scatter of the inputs all the memos share, and one that is its own: a write to that changes one memo.
+    nodes[NODES + own].value(db)
+        + (0..SCATTER)
+            .map(|k| nodes[(own * 7919 + k * k * 31 + k * 977) % NODES].value(db))
+            .sum::<usize>()
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn member(db: &dyn Database, nodes: Nodes, own: usize) -> usize {
+    reach(db, nodes, own) + 1
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn plain(db: &dyn Database, nodes: Nodes, own: usize) -> usize {
+    nodes.all(db)[own % NODES].value(db) + own
+}
+
+#[salsa::db]
+#[derive(Clone, Default)]
+struct Db {
+    storage: Storage<Self>,
+}
+
+#[salsa::db]
+impl Database for Db {}
+
+fn directory(case: &str) -> PathBuf {
+    let directory =
+        std::env::temp_dir().join(format!("salsa-restore-sets-{}-{case}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+/// A database with every `member` made, and the file it is saved to.
+fn saved(case: &str) -> (Db, Nodes, PathBuf) {
+    let path = directory(case).join("db.saved");
+    let mut db = Db::default();
+    let all: Vec<Node> = (0..NODES + MEMOS).map(|n| Node::new(&db, n)).collect();
+    let nodes = Nodes::new(&db, all);
+    for own in 0..MEMOS {
+        member(&db, nodes, own);
+    }
+    let stats = save(&mut db, b"", None, &path).unwrap();
+    let it = stats
+        .ingredients
+        .iter()
+        .find(|it| it.name == "member")
+        .unwrap();
+    eprintln!(
+        "{case}: `member` is {} bytes, {} of them sets",
+        it.bytes, it.table
+    );
+    (db, nodes, path)
+}
+
+fn restored(path: &PathBuf) -> (SavedFile, Db) {
+    let file = SavedFile::open(path).unwrap();
+    let mut db = Db::default();
+    file.restore(&mut db, &|_| true).unwrap();
+    (file, db)
+}
+
+fn main() {
+    divan::main();
+}
+
+#[inline(never)]
+fn timed_restore(file: &SavedFile) -> Db {
+    let mut db = Db::default();
+    file.restore(&mut db, &|_| true).unwrap();
+    db
+}
+
+#[inline(never)]
+fn timed_certify(db: &mut Db) -> u64 {
+    db.certify_unchanged_memos().memos
+}
+
+#[inline(never)]
+fn timed_save(db: &mut Db, file: &SavedFile, path: &PathBuf) -> SaveStats {
+    save(db, b"", Some(file), path).unwrap()
+}
+
+#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
+fn restore(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| SavedFile::open(&saved("restore").2).unwrap())
+        .bench_local_refs(|file| {
+            black_box(timed_restore(file));
+        });
+}
+
+#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
+fn certify_current(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let db = Db::default();
+            let all: Vec<Node> = (0..NODES).map(|n| Node::new(&db, n)).collect();
+            let nodes = Nodes::new(&db, all);
+            for own in 0..CURRENT {
+                plain(&db, nodes, own);
+            }
+            db
+        })
+        .bench_local_refs(|db| {
+            assert!(timed_certify(db) as usize >= CURRENT);
+        });
+}
+
+/// What a host does: restore, read what it reads, and save onto the file.
+fn resave(bencher: divan::Bencher, case: &str, edit: bool) {
+    bencher
+        .with_inputs(|| {
+            let (_, nodes, path) = saved(case);
+            let (file, mut db) = restored(&path);
+            if edit {
+                Nodes::get(&db).all(&db)[NODES + 17].set_value(&mut db).to(5);
+            }
+            for own in 0..MEMOS {
+                member(&db, nodes, own);
+            }
+            (db, file, path)
+        })
+        .bench_local_refs(|(db, file, path)| {
+            let stats = timed_save(db, file, path);
+            black_box(stats);
+        });
+}
+
+#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
+fn resave_unchanged(bencher: divan::Bencher) {
+    resave(bencher, "resave_unchanged", false);
+}
+
+#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
+fn resave_one_edit(bencher: divan::Bencher) {
+    resave(bencher, "resave_one_edit", true);
+}

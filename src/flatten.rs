@@ -19,12 +19,11 @@
 //! all call each other is walked along every path through it, K! times.
 
 #[cfg(feature = "persistence")]
-use std::collections::HashSet;
 
 #[cfg(feature = "persistence")]
 use crate::durability::Durability;
 #[cfg(feature = "persistence")]
-use crate::hash::{FxHashMap, FxIndexSet};
+use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
 #[cfg(feature = "persistence")]
 use crate::sync::Arc;
 #[cfg(feature = "persistence")]
@@ -237,7 +236,7 @@ pub struct EdgeFlattener {
     numbers: FxHashMap<QueryEdge, u32>,
     edges: Vec<QueryEdge>,
     /// Every distinct set, so that equal sets are the same set.
-    interned: HashSet<LeafSet>,
+    interned: FxHashSet<LeafSet>,
     /// The finished result for a query: exact, whoever asked, with what its closure says.
     done: FxHashMap<QueryEdge, (LeafSet, Closure)>,
     /// Whether a walk has met a query it expected a memo for and found none.
@@ -323,7 +322,7 @@ impl Default for EdgeFlattener {
             accumulator_graph: Default::default(),
             numbers: FxHashMap::default(),
             edges: Vec::new(),
-            interned: HashSet::new(),
+            interned: FxHashSet::default(),
             done: FxHashMap::default(),
             met_no_memo: false,
             carried: Closure::nothing(),
