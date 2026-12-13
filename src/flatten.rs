@@ -267,7 +267,7 @@ pub struct EdgeFlattener {
     /// The restored sets that have been made as sets, in the order they were: which restored set (by its number) each is.
     restored_log: Vec<(u32, LeafSet)>,
     /// Bits for making a set from pieces that are not in order: all clear between uses, and as long as the edges there are need.
-    scratch_bits: Vec<u64>,
+    scratch_bits: ScratchBits,
     /// The numbers of the edges of each list that restored sets are positions in.
     #[cfg(feature = "persistence")]
     universes: FxHashMap<u32, Arc<NumberedList>>,
@@ -331,7 +331,7 @@ impl Default for EdgeFlattener {
             #[cfg(feature = "persistence")]
             restored: FxHashMap::default(),
             restored_log: Vec::new(),
-            scratch_bits: Vec::new(),
+            scratch_bits: ScratchBits::default(),
             universes: FxHashMap::default(),
             stats: FlattenStats::default(),
         }
@@ -373,7 +373,7 @@ fn runs_of_set(
     set: &LeafSet,
     place: &[u32],
     together: &[u32],
-    bits: &mut [u64],
+    bits: &mut ScratchBits,
 ) -> Vec<(u32, u32)> {
     let mut low = usize::MAX;
     let mut high = 0;
@@ -383,11 +383,7 @@ fn runs_of_set(
             let number = (first + done) as usize;
             let take = together[number].min(length - done);
             let start = place[number] as usize;
-            if take == 1 {
-                bits[start / 64] |= 1 << (start % 64);
-            } else {
-                mark_bits(bits, start, take as usize);
-            }
+            bits.mark(start, take as usize);
             low = low.min(start);
             high = high.max(start + take as usize - 1);
             done += take;
@@ -396,34 +392,114 @@ fn runs_of_set(
     if low > high {
         return Vec::new();
     }
-    take_runs(bits, low / 64, high / 64)
+    bits.take_runs(low, high)
 }
 
-/// Set the bits `start..start + length`.
-fn mark_bits(bits: &mut [u64], start: usize, length: usize) {
-    let end = start + length;
-    let (first, last) = (start / 64, (end - 1) / 64);
-    let head = !0u64 << (start % 64);
-    let tail = !0u64 >> (63 - (end - 1) % 64);
-    if first == last {
-        bits[first] |= head & tail;
-    } else {
-        bits[first] |= head;
-        bits[first + 1..last].fill(!0);
-        bits[last] |= tail;
+/// A set of numbers as bits, to make runs of the numbers put in without sorting them: all clear between uses. The words that are
+/// made something other than zero are listed, so that reading the runs back visits those when they are few among the words between
+/// the first number and the last (a set of a few thousand edges among a million is that), and all of them when they are not.
+#[derive(Default)]
+struct ScratchBits {
+    bits: Vec<u64>,
+    /// The words that have a bit set, in the order they were first made so.
+    made: Vec<u32>,
+}
+
+impl ScratchBits {
+    /// Room for the numbers below `length`.
+    fn with_room(length: usize) -> Self {
+        let mut bits = Self::default();
+        bits.make_room(length);
+        bits
     }
-}
 
-/// The runs of set bits, as `(first, length)` in order, in the words `low..=high`; those words are cleared.
-fn take_runs(bits: &mut [u64], low: usize, high: usize) -> Vec<(u32, u32)> {
-    let mut runs = Vec::new();
-    let mut open: Option<usize> = None;
-    for (at, word) in bits.iter_mut().enumerate().take(high + 1).skip(low) {
-        let word = std::mem::take(word);
+    fn make_room(&mut self, length: usize) {
+        let words = length.div_ceil(64);
+        if self.bits.len() < words {
+            self.bits.resize(words, 0);
+        }
+    }
+
+    #[inline(always)]
+    fn or_word(&mut self, word: usize, mask: u64) {
+        let before = self.bits[word];
+        self.bits[word] = before | mask;
+        if before == 0 {
+            self.made.push(word as u32);
+        }
+    }
+
+    /// Put `start..start + length` in.
+    #[inline(always)]
+    fn mark(&mut self, start: usize, length: usize) {
+        if length == 1 {
+            self.or_word(start / 64, 1 << (start % 64));
+            return;
+        }
+        let end = start + length;
+        let (first, last) = (start / 64, (end - 1) / 64);
+        let head = !0u64 << (start % 64);
+        let tail = !0u64 >> (63 - (end - 1) % 64);
+        if first == last {
+            self.or_word(first, head & tail);
+        } else {
+            self.or_word(first, head);
+            for word in first + 1..last {
+                self.or_word(word, !0);
+            }
+            self.or_word(last, tail);
+        }
+    }
+
+    /// The runs of numbers put in, as `(first, length)` in order, between the numbers `low` and `high`; they are all taken out.
+    fn take_runs(&mut self, low: usize, high: usize) -> Vec<(u32, u32)> {
+        let mut runs = Vec::new();
+        // Where the run that goes on into the next word began, and the word before.
+        let mut open: Option<usize> = None;
+        let mut previous = usize::MAX;
+        let (first, last) = (low / 64, high / 64);
+        if self.made.len() * 16 < last - first + 1 {
+            self.made.sort_unstable();
+            for index in 0..self.made.len() {
+                let at = self.made[index] as usize;
+                self.read_word(at, &mut open, &mut previous, &mut runs);
+            }
+        } else {
+            for at in first..=last {
+                if self.bits[at] != 0 {
+                    self.read_word(at, &mut open, &mut previous, &mut runs);
+                }
+            }
+        }
+        self.made.clear();
+        if let Some(start) = open {
+            runs.push((start as u32, ((previous + 1) * 64 - start) as u32));
+        }
+        runs
+    }
+
+    /// Take the runs in the word `at`, which is not zero, onto `runs`; a run that goes on from or into another word is `open`.
+    #[inline(always)]
+    fn read_word(
+        &mut self,
+        at: usize,
+        open: &mut Option<usize>,
+        previous: &mut usize,
+        runs: &mut Vec<(u32, u32)>,
+    ) {
+        if let Some(start) = *open {
+            // A run that reached the end of the word before ends there, unless this word goes on from it.
+            if previous.wrapping_add(1) != at {
+                runs.push((start as u32, ((*previous + 1) * 64 - start) as u32));
+                *open = None;
+            }
+        }
+        *previous = at;
+        let word = std::mem::take(&mut self.bits[at]);
         let base = at * 64;
         let mut position = 0usize;
         while position < 64 {
-            let start = match open {
+            let start = match *open {
                 Some(start) => start,
                 None => {
                     let rest = word >> position;
@@ -434,18 +510,14 @@ fn take_runs(bits: &mut [u64], low: usize, high: usize) -> Vec<(u32, u32)> {
                     base + position
                 }
             };
-            open = Some(start);
+            *open = Some(start);
             position += (!(word >> position)).trailing_zeros() as usize;
             if position < 64 {
                 runs.push((start as u32, (base + position - start) as u32));
-                open = None;
+                *open = None;
             }
         }
     }
-    if let Some(start) = open {
-        runs.push((start as u32, ((high + 1) * 64 - start) as u32));
-    }
-    runs
 }
 
 impl EdgeFlattener {
@@ -506,10 +578,7 @@ impl EdgeFlattener {
         };
         // The runs of the list are runs of positions, and the numbers there are not in order: the pieces are marked in a bitmap of the
         // numbers and the runs are read back, which is no sort.
-        let words = self.edges.len().div_ceil(64);
-        if self.scratch_bits.len() < words {
-            self.scratch_bits.resize(words, 0);
-        }
+        self.scratch_bits.make_room(self.edges.len());
         let mut low = usize::MAX;
         let mut high = 0;
         for &(first, length) in shared.runs() {
@@ -518,11 +587,7 @@ impl EdgeFlattener {
                 let position = (first + done) as usize;
                 let take = numbered.together[position].min(length - done);
                 let start = numbered.numbers[position] as usize;
-                if take == 1 {
-                    self.scratch_bits[start / 64] |= 1 << (start % 64);
-                } else {
-                    mark_bits(&mut self.scratch_bits, start, take as usize);
-                }
+                self.scratch_bits.mark(start, take as usize);
                 low = low.min(start);
                 high = high.max(start + take as usize - 1);
                 done += take;
@@ -531,7 +596,7 @@ impl EdgeFlattener {
         let runs = if low > high {
             Vec::new()
         } else {
-            take_runs(&mut self.scratch_bits, low / 64, high / 64)
+            self.scratch_bits.take_runs(low, high)
         };
         let set = self.intern_runs(Runs(runs.into_boxed_slice()));
         self.restored.insert(number, Arc::clone(&set));
@@ -588,7 +653,7 @@ impl EdgeFlattener {
         // then a run or a few of the list, and not a position for each of its numbers. The edges of a crate are numbered
         // as they are reached, and listed in the order of their keys, which are mostly the same order.
         let together = togetherness(&rank);
-        let mut bits = vec![0u64; members.len().div_ceil(64)];
+        let mut bits = ScratchBits::with_room(members.len());
         let table = sets
             .iter()
             .map(|set| runs_of_set(set, &rank, &together, &mut bits))
@@ -645,7 +710,7 @@ impl EdgeFlattener {
             position[*number as usize] = (base.len() + at) as u32;
         }
         let together = togetherness(&position);
-        let mut bits = vec![0u64; (base.len() + extension.len()).div_ceil(64)];
+        let mut bits = ScratchBits::with_room(base.len() + extension.len());
         let table = sets
             .iter()
             .map(|set| runs_of_set(set, &position, &together, &mut bits))
@@ -1879,7 +1944,7 @@ mod restoration_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::{mark_bits, take_runs};
+    use super::ScratchBits;
 
     /// The runs of the numbers in the order they are in, merged by the plain way.
     fn by_sorting(mut numbers: Vec<usize>) -> Vec<(u32, u32)> {
@@ -1904,9 +1969,9 @@ mod tests {
             state ^= state << 17;
             (state % below as u64) as usize
         };
-        for universe in [1usize, 2, 63, 64, 65, 127, 128, 129, 1_000] {
+        for universe in [1usize, 2, 63, 64, 65, 127, 128, 129, 1_000, 5_000, 20_000] {
             for _ in 0..200 {
-                let mut bits = vec![0u64; universe.div_ceil(64)];
+                let mut bits = ScratchBits::with_room(universe);
                 let mut numbers = Vec::new();
                 let (mut low, mut high) = (usize::MAX, 0);
                 let mut taken = vec![false; universe];
@@ -1918,20 +1983,19 @@ mod tests {
                     }
                     taken[start..start + length].fill(true);
                     numbers.extend(start..start + length);
-                    if length == 1 {
-                        bits[start / 64] |= 1 << (start % 64);
-                    } else {
-                        mark_bits(&mut bits, start, length);
-                    }
+                    bits.mark(start, length);
                     low = low.min(start);
                     high = high.max(start + length - 1);
                 }
                 if numbers.is_empty() {
                     continue;
                 }
-                let runs = take_runs(&mut bits, low / 64, high / 64);
+                let runs = bits.take_runs(low, high);
                 assert_eq!(runs, by_sorting(numbers), "universe {universe}");
-                assert!(bits.iter().all(|word| *word == 0), "the bits are cleared");
+                assert!(
+                    bits.bits.iter().all(|word| *word == 0) && bits.made.is_empty(),
+                    "the bits are cleared"
+                );
             }
         }
     }
