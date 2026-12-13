@@ -258,12 +258,28 @@ pub struct IngredientSave {
 }
 
 /// What a restore did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RestoreStats {
     pub chunks_restored: u64,
     pub chunks_skipped: u64,
     pub bytes_read: u64,
     pub bytes_skipped: u64,
+    /// What each ingredient took, in the order they were restored.
+    pub ingredients: Vec<IngredientRestore>,
+    /// Reading the header and starting the restore, and finishing it (the commit).
+    pub start_micros: u64,
+    pub commit_micros: u64,
+}
+
+/// What a restore made of one ingredient.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IngredientRestore {
+    pub name: String,
+    pub bytes: u64,
+    /// Reading the bytes of its chunks from the file.
+    pub read_micros: u64,
+    /// Building the entries from them.
+    pub decode_micros: u64,
 }
 
 /// A file that a database was saved to.
@@ -430,14 +446,22 @@ impl SavedFile {
         db: &mut dyn Database,
         wanted: &dyn Fn(&ChunkInfo<'_>) -> bool,
     ) -> Result<RestoreStats, ContainerError> {
+        let started = std::time::Instant::now();
+        let micros = |since: std::time::Instant| {
+            u64::try_from(since.elapsed().as_micros()).unwrap_or(u64::MAX)
+        };
         let mut header_bytes = Vec::new();
         self.read(self.index.header, &mut header_bytes)?;
         let header: SegmentHeader = rmp_serde::from_slice(&header_bytes)
             .map_err(|error| format_error(format!("the header is damaged: {error}")))?;
         let mut transaction = <dyn Database>::begin_restore(db, header)?;
-        let mut stats = RestoreStats::default();
+        let mut stats = RestoreStats {
+            start_micros: micros(started),
+            ..RestoreStats::default()
+        };
         let mut bytes = Vec::new();
         for segment in &self.index.segments {
+            let reading = std::time::Instant::now();
             let restored: Vec<bool> = segment
                 .chunks
                 .iter()
@@ -475,12 +499,22 @@ impl SavedFile {
                     stats.bytes_skipped += chunk.span.len;
                 }
             }
+            let read_micros = micros(reading);
+            let decoding = std::time::Instant::now();
             transaction.restore_segment(
                 segment.index,
                 &mut rmp_serde::Deserializer::new(bytes.as_slice()),
             )?;
+            stats.ingredients.push(IngredientRestore {
+                name: segment.name.clone(),
+                bytes: bytes.len() as u64,
+                read_micros,
+                decode_micros: micros(decoding),
+            });
         }
+        let committing = std::time::Instant::now();
         transaction.commit()?;
+        stats.commit_micros = micros(committing);
         Ok(stats)
     }
 }
