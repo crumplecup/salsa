@@ -140,6 +140,12 @@ struct Pass<'z> {
     /// For each restored set, the latest value revision and combined accumulator summary,
     /// or `None` if a member is not known.
     sets: FxHashMap<u32, Option<Valid>>,
+    /// The same for each run of positions in the list of edges of an ingredient (which `(list, first, length)` says), so that a
+    /// run that many sets have is combined once: the sets of the memos of a crate are the files of the crate and a few edges each.
+    runs: FxHashMap<(u32, u32, u32), Option<Valid>>,
+    /// For each list of edges of an ingredient, what each position's edge says when it has been asked, so that an edge is looked at
+    /// once however many runs and sets it is in.
+    positions: FxHashMap<u32, Vec<Option<Option<Valid>>>>,
     /// For what answers the same whatever revision is asked (an interned value): the answer, as the revision it changed in.
     answers: FxHashMap<DatabaseKeyIndex, Revision>,
     depth: usize,
@@ -168,6 +174,8 @@ pub(crate) fn certify(zalsa: &mut Zalsa) -> CertifyReport {
         kinds: vec![None; zalsa.ingredients().count()],
         standing: FxHashMap::default(),
         sets: FxHashMap::default(),
+        runs: FxHashMap::default(),
+        positions: FxHashMap::default(),
         answers: FxHashMap::default(),
         depth: 0,
         report: CertifyReport::default(),
@@ -422,11 +430,11 @@ impl Pass<'_> {
             return *known;
         }
         let set = crate::flatten::shared_set(id);
+        let (list, size) = set.universe();
         let mut latest = Valid::value(Revision::start());
         let mut known = true;
-        for member in set.edges() {
-            self.report.edges += 1;
-            match self.change_of(member) {
+        for &(first, length) in set.runs() {
+            match self.run_change(&set, list, size, first, length) {
                 Some(valid) => {
                     latest.changed_at = latest.changed_at.max(valid.changed_at);
                     #[cfg(feature = "accumulator")]
@@ -442,6 +450,54 @@ impl Pass<'_> {
         }
         let change = known.then_some(latest);
         self.sets.insert(number, change);
+        change
+    }
+
+    /// What the `length` edges from position `first` of the list `list` say together, as `set_change` combines them.
+    fn run_change(
+        &mut self,
+        set: &crate::flatten::RestoredSet,
+        list: u32,
+        size: usize,
+        first: u32,
+        length: u32,
+    ) -> Option<Valid> {
+        let key = (list, first, length);
+        if let Some(known) = self.runs.get(&key) {
+            return *known;
+        }
+        let mut latest = Valid::value(Revision::start());
+        let mut known = true;
+        for position in first as usize..(first + length) as usize {
+            let said = match self.positions.get(&list).and_then(|it| it.get(position)) {
+                Some(Some(said)) => *said,
+                _ => {
+                    self.report.edges += 1;
+                    let said = self.change_of(set.listed()[position]);
+                    let positions = self
+                        .positions
+                        .entry(list)
+                        .or_insert_with(|| vec![None; size]);
+                    positions[position] = Some(said);
+                    said
+                }
+            };
+            match said {
+                Some(valid) => {
+                    latest.changed_at = latest.changed_at.max(valid.changed_at);
+                    #[cfg(feature = "accumulator")]
+                    {
+                        latest.accumulated |= valid.accumulated;
+                    }
+                }
+                None => {
+                    known = false;
+                    break;
+                }
+            }
+        }
+        let change = known.then_some(latest);
+        self.runs.insert(key, change);
         change
     }
 }

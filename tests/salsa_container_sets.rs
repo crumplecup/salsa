@@ -373,3 +373,42 @@ fn memos_that_are_not_read_in_a_new_revision_are_not_written_again() {
 fn memos_of_a_high_durability_that_are_not_read_in_a_new_revision_are_not_written_again() {
     unread_memos_are_not_written_again(true);
 }
+
+#[test]
+fn certifying_memos_looks_at_each_edge_of_the_sets_once_and_not_once_for_each_set() {
+    let _exclusive = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let directory =
+        std::env::temp_dir().join(format!("salsa-container-certify-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("1.saved");
+
+    let mut db = Db::default();
+    let group: Vec<Node> = (0..GROUP).map(|n| Node::new(&db, n)).collect();
+    Group::new(&db, group);
+    let members: Vec<Node> = (0..MEMBERS).map(|n| Node::new(&db, n)).collect();
+    let unrelated = Node::new(&db, 0);
+    for &node in &members {
+        member(&db, node);
+    }
+    save(&mut db, b"", None, &path).unwrap();
+
+    // A new revision, and nothing read: each memo has a set of its own that is the whole group and a node, and none of them has
+    // been shown to be current.
+    let (_, mut db) = restored(&path);
+    unrelated.set_value(&mut db).to(5);
+    let report = salsa::Database::certify_unchanged_memos(&mut db);
+    assert_eq!(report.certified as usize, MEMBERS, "{report:?}");
+    // Each node of the group is looked at once, as is each node of its own, and not once for each set that has it.
+    let distinct = (GROUP + MEMBERS) as u64;
+    eprintln!(
+        "certify: {} edges looked at, {} microseconds, for {distinct} that there are",
+        report.edges, report.micros
+    );
+    assert!(
+        report.edges < 20 * distinct,
+        "{} edges were looked at for {distinct} that there are ({:?})",
+        report.edges,
+        report.micros
+    );
+    std::fs::remove_dir_all(directory).ok();
+}

@@ -962,13 +962,13 @@ impl RestoredSet {
     }
 
     /// The runs of positions in the list that make up the set.
-    fn runs(&self) -> &[(u32, u32)] {
+    pub(crate) fn runs(&self) -> &[(u32, u32)] {
         &self.runs
     }
 
     #[cfg(feature = "persistence")]
     /// Which list of edges the set is positions in, and how long it is.
-    fn universe(&self) -> (u32, usize) {
+    pub(crate) fn universe(&self) -> (u32, usize) {
         (self.universe_id, self.universe.len())
     }
 
