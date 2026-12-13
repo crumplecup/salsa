@@ -2801,8 +2801,22 @@ mod persistence {
             // The list of edges the sets are positions in, then the sets.
             match (&table, &table_taken) {
                 (Some((universe, table)), _) => {
-                    map.serialize_entry("universe", universe)?;
-                    map.serialize_entry("sets", table)?;
+                    // As bytes of their own, as the memos are: read from them with the format, and not an element at a time
+                    // through the erasure of the restore.
+                    crate::blob::serialize_entry(
+                        &mut map,
+                        blobs,
+                        "universe",
+                        universe,
+                        serde::ser::Error::custom,
+                    )?;
+                    crate::blob::serialize_entry(
+                        &mut map,
+                        blobs,
+                        "sets",
+                        table,
+                        serde::ser::Error::custom,
+                    )?;
                 }
                 (None, Some((chunks, _))) => {
                     for index in chunks {
@@ -2812,8 +2826,20 @@ mod persistence {
                         )?;
                     }
                     if let Some((universe, table)) = &appended {
-                        map.serialize_entry(&format!("universe+{}", chunks.len()), universe)?;
-                        map.serialize_entry(&format!("sets+{}", chunks.len()), table)?;
+                        crate::blob::serialize_entry(
+                            &mut map,
+                            blobs,
+                            &format!("universe+{}", chunks.len()),
+                            universe,
+                            serde::ser::Error::custom,
+                        )?;
+                        crate::blob::serialize_entry(
+                            &mut map,
+                            blobs,
+                            &format!("sets+{}", chunks.len()),
+                            table,
+                            serde::ser::Error::custom,
+                        )?;
                     }
                 }
                 (None, None) => {}
@@ -3526,7 +3552,7 @@ mod persistence {
                             crate::DependencyRestoreError::InvalidFieldOrder { field: "universe" },
                         ));
                     }
-                    universe = Some(access.next_value()?);
+                    universe = Some(crate::blob::next_value(&mut access, blobs)?);
                     continue;
                 }
                 if key.starts_with("universe+") {
@@ -3538,7 +3564,7 @@ mod persistence {
                             crate::DependencyRestoreError::InvalidFieldOrder { field: "universe+" },
                         ));
                     };
-                    let added: Vec<QueryEdge> = access.next_value()?;
+                    let added: Vec<QueryEdge> = crate::blob::next_value(&mut access, blobs)?;
                     universe.extend(added);
                     continue;
                 }
@@ -3551,7 +3577,7 @@ mod persistence {
                             crate::DependencyRestoreError::InvalidFieldOrder { field: "sets+" },
                         ));
                     };
-                    let added: Vec<Vec<(u32, u32)>> = access.next_value()?;
+                    let added: Vec<Vec<(u32, u32)>> = crate::blob::next_value(&mut access, blobs)?;
                     sets.extend(added);
                     continue;
                 }
@@ -3612,7 +3638,7 @@ mod persistence {
                             crate::DependencyRestoreError::InvalidFieldOrder { field: "sets" },
                         ));
                     }
-                    sets = Some(access.next_value()?);
+                    sets = Some(crate::blob::next_value(&mut access, blobs)?);
                     continue;
                 }
                 saw_memo = true;
