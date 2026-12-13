@@ -42,7 +42,7 @@ use crate::{
     Database, PlannedChunk, REUSED_PREFIX, Segment, SegmentHeader, SegmentKind, key_digest,
 };
 
-const MAGIC: [u8; 8] = *b"SALSACK2";
+const MAGIC: [u8; 8] = *b"SALSACK3";
 /// The length of the index, a hash of it, and the magic again.
 const TRAILER: u64 = 24;
 /// What a file has of bytes that nothing refers to before a save writes it again whole and not onto the end: more than this, and

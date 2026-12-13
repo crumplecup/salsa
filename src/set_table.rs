@@ -69,7 +69,7 @@ impl Serialize for Table<'_> {
     }
 }
 
-fn put(out: &mut Vec<u8>, mut number: u64) {
+pub(crate) fn put(out: &mut Vec<u8>, mut number: u64) {
     while number >= 0x80 {
         out.push((number & 0x7f) as u8 | 0x80);
         number >>= 7;
@@ -78,11 +78,20 @@ fn put(out: &mut Vec<u8>, mut number: u64) {
 }
 
 /// How many bytes `number` is.
-fn width(number: u64) -> usize {
+pub(crate) fn width(number: u64) -> usize {
     (64 - (number | 1).leading_zeros() as usize).div_ceil(7)
 }
 
-fn get(bytes: &[u8], at: &mut usize) -> Option<u64> {
+/// A signed distance as an unsigned number that is small where the distance is: 0, -1, 1, -2 are 0, 1, 2, 3.
+pub(crate) fn zigzag(distance: i64) -> u64 {
+    ((distance << 1) ^ (distance >> 63)) as u64
+}
+
+pub(crate) fn unzigzag(number: u64) -> i64 {
+    (number >> 1) as i64 ^ -((number & 1) as i64)
+}
+
+pub(crate) fn get(bytes: &[u8], at: &mut usize) -> Option<u64> {
     let mut number = 0u64;
     for shift in (0..70).step_by(7) {
         let byte = *bytes.get(*at)?;
@@ -354,6 +363,26 @@ mod tests {
     fn the_lists_are_read_as_they_were_and_not_taken_for_a_table() {
         let table = crate_like();
         assert!(unpack_value(&lists(&table)).is_none());
+    }
+
+    #[test]
+    fn a_distance_is_small_where_it_is_and_comes_back() {
+        for distance in [
+            0i64,
+            -1,
+            1,
+            -2,
+            2,
+            63,
+            -64,
+            i64::from(u32::MAX),
+            -i64::from(u32::MAX),
+            i64::MAX,
+            i64::MIN,
+        ] {
+            assert_eq!(unzigzag(zigzag(distance)), distance);
+        }
+        assert_eq!([0, -1, 1, -2].map(zigzag), [0, 1, 2, 3]);
     }
 
     #[test]

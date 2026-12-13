@@ -2589,22 +2589,31 @@ pub(crate) mod persistence {
     /// An edge is the bits of its id, then its ingredient's number, both as little-endian bytes.
     mod edges {
         use super::QueryEdge;
+        use crate::set_table::{get, put};
         use serde::Serialize;
 
-        const EDGE: usize = 12;
-
+        /// What an edge is saved as, where the format is not read by people: the key of the query as a number, and the
+        /// ingredient it is of with the tag it carries as the last bit, each as a number of the bytes it takes (see
+        /// `set_table`). An edge was twelve bytes and is four or five: the keys of a workspace are a few thousand and
+        /// its ingredients a few hundred. A list of none is the empty list, which is a byte.
         pub(super) fn serialize<S>(edges: &[QueryEdge], serializer: S) -> Result<S::Ok, S::Error>
         where
             S: serde::Serializer,
         {
-            if serializer.is_human_readable() {
+            if serializer.is_human_readable() || edges.is_empty() {
                 return edges.serialize(serializer);
             }
-            let mut bytes = Vec::with_capacity(edges.len() * EDGE);
+            let mut bytes = Vec::with_capacity(edges.len() * 5);
             for edge in edges {
                 let key = edge.raw_key();
-                bytes.extend_from_slice(&key.key_index().as_bits().to_le_bytes());
-                bytes.extend_from_slice(&key.ingredient_index().as_u32().to_le_bytes());
+                let ingredient = key.ingredient_index().as_u32();
+                put(&mut bytes, key.key_index().as_bits());
+                put(
+                    &mut bytes,
+                    u64::from(
+                        (ingredient & crate::IngredientIndex::MAX_INDEX) << 1 | ingredient >> 31,
+                    ),
+                );
             }
             serializer.serialize_bytes(&bytes)
         }
@@ -2623,19 +2632,24 @@ pub(crate) mod persistence {
                 }
 
                 fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
-                    if !bytes.len().is_multiple_of(EDGE) {
-                        return Err(E::invalid_length(bytes.len(), &"a whole number of edges"));
-                    }
-                    let mut edges = Vec::with_capacity(bytes.len() / EDGE);
-                    for edge in bytes.as_chunks::<EDGE>().0 {
-                        let id = u64::from_le_bytes(edge[..8].try_into().expect("8 bytes"));
-                        let ingredient = u32::from_le_bytes(edge[8..].try_into().expect("4 bytes"));
+                    let mut edges = Vec::with_capacity(bytes.len() / 2);
+                    let mut at = 0;
+                    while at < bytes.len() {
+                        let (Some(id), Some(ingredient)) =
+                            (get(bytes, &mut at), get(bytes, &mut at))
+                        else {
+                            return Err(E::invalid_length(bytes.len(), &"a whole number of edges"));
+                        };
                         let id = crate::Id::try_from_bits(id)
                             .ok_or_else(|| E::custom("an edge has an id with no index"))?;
-                        let ingredient = crate::IngredientIndex::new(
-                            ingredient & crate::IngredientIndex::MAX_INDEX,
-                        )
-                        .with_tag(ingredient >> 31 != 0);
+                        let index = u32::try_from(ingredient >> 1)
+                            .ok()
+                            .filter(|index| *index <= crate::IngredientIndex::MAX_INDEX)
+                            .ok_or_else(|| {
+                                E::custom("an edge has an ingredient that is not one")
+                            })?;
+                        let ingredient =
+                            crate::IngredientIndex::new(index).with_tag(ingredient & 1 != 0);
                         edges.push(
                             QueryEdge::saved(id, ingredient)
                                 .map_err(crate::restore::dependency_error)?,
@@ -2662,6 +2676,103 @@ pub(crate) mod persistence {
         }
     }
 
+    /// The numbers of the sets a memo refers to, where the format is not read by people: each as its distance from the one
+    /// before, which is small where a memo's sets were numbered as they were first reached. Of a list of none, the empty list.
+    mod set_ids {
+        use crate::set_table::{get, put, unzigzag, width, zigzag};
+        use serde::Serialize;
+
+        pub(super) fn serialize<S>(ids: &[u32], serializer: S) -> Result<S::Ok, S::Error>
+        where
+            S: serde::Serializer,
+        {
+            if serializer.is_human_readable() || ids.is_empty() {
+                return ids.serialize(serializer);
+            }
+            // As the list MessagePack makes of them, a number is a byte where it is under 128: of a few sets that is smaller than
+            // bytes, which are a header more. Neither is made to be measured.
+            let distance = |before: &mut i64, id: u32| {
+                let distance = zigzag(i64::from(id) - *before);
+                *before = i64::from(id);
+                distance
+            };
+            let list = match ids.len() {
+                0..=15 => 1,
+                16..=0xffff => 3,
+                _ => 5,
+            } + ids
+                .iter()
+                .map(|&id| match id {
+                    0..=0x7f => 1,
+                    0x80..=0xff => 2,
+                    0x100..=0xffff => 3,
+                    _ => 5,
+                })
+                .sum::<usize>();
+            let mut before = 0;
+            let length: usize = ids.iter().map(|&id| width(distance(&mut before, id))).sum();
+            let packed = match length {
+                0..=0xff => 2,
+                0x100..=0xffff => 3,
+                _ => 5,
+            } + length;
+            if list <= packed {
+                return ids.serialize(serializer);
+            }
+            let mut bytes = Vec::with_capacity(length);
+            let mut before = 0;
+            for &id in ids {
+                put(&mut bytes, distance(&mut before, id));
+            }
+            serializer.serialize_bytes(&bytes)
+        }
+
+        pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Box<[u32]>, D::Error>
+        where
+            D: serde::Deserializer<'de>,
+        {
+            struct Ids;
+
+            impl<'de> serde::de::Visitor<'de> for Ids {
+                type Value = Box<[u32]>;
+
+                fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    formatter.write_str("the numbers of sets, as bytes or as a sequence")
+                }
+
+                fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<Self::Value, E> {
+                    let mut ids = Vec::with_capacity(bytes.len());
+                    let (mut at, mut before) = (0, 0i64);
+                    while at < bytes.len() {
+                        let distance = get(bytes, &mut at)
+                            .ok_or_else(|| E::invalid_length(bytes.len(), &"whole numbers"))?;
+                        before = before
+                            .checked_add(unzigzag(distance))
+                            .ok_or_else(|| E::custom("the number of a set is out of range"))?;
+                        ids.push(
+                            u32::try_from(before)
+                                .map_err(|_| E::custom("the number of a set is out of range"))?,
+                        );
+                    }
+                    Ok(ids.into_boxed_slice())
+                }
+
+                fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+                where
+                    A: serde::de::SeqAccess<'de>,
+                {
+                    let mut ids = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(4096));
+                    while let Some(id) = seq.next_element()? {
+                        ids.push(id);
+                    }
+                    Ok(ids.into_boxed_slice())
+                }
+            }
+
+            deserializer.deserialize_any(Ids)
+        }
+    }
+
     impl serde::Serialize for QueryEdges<'_> {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
         where
@@ -2680,8 +2791,14 @@ pub(crate) mod persistence {
         DerivedUntracked(#[serde(with = "edges")] Box<[QueryEdge]>),
         /// The edges of the saved sets with these numbers, and these edges besides: a set that
         /// many memos depend on is saved once, in the ingredient's list of sets.
-        SharedDerived(Box<[u32]>, #[serde(with = "edges")] Box<[QueryEdge]>),
-        SharedDerivedUntracked(Box<[u32]>, #[serde(with = "edges")] Box<[QueryEdge]>),
+        SharedDerived(
+            #[serde(with = "set_ids")] Box<[u32]>,
+            #[serde(with = "edges")] Box<[QueryEdge]>,
+        ),
+        SharedDerivedUntracked(
+            #[serde(with = "set_ids")] Box<[u32]>,
+            #[serde(with = "edges")] Box<[QueryEdge]>,
+        ),
     }
 
     /// A variant is written as its number where the format is not meant to be read by people, as
@@ -2695,6 +2812,16 @@ pub(crate) mod persistence {
             use serde::ser::SerializeMap as _;
 
             struct Edges<'a>(&'a [QueryEdge]);
+            struct Ids<'a>(&'a [u32]);
+
+            impl serde::Serialize for Ids<'_> {
+                fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+                where
+                    S: serde::Serializer,
+                {
+                    set_ids::serialize(self.0, serializer)
+                }
+            }
 
             impl serde::Serialize for Edges<'_> {
                 fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -2730,7 +2857,7 @@ pub(crate) mod persistence {
                     variant(serializer, 2, "DerivedUntracked", &Edges(edges))
                 }
                 Self::SharedDerived(sets, edges) => {
-                    variant(serializer, 3, "SharedDerived", &(sets, Edges(edges)))
+                    variant(serializer, 3, "SharedDerived", &(Ids(sets), Edges(edges)))
                 }
                 Self::SharedDerivedUntracked(sets, edges) => variant(
                     serializer,
@@ -3364,6 +3491,66 @@ mod tests {
             json.contains("SharedDerived"),
             "people read the name: {json}"
         );
+    }
+
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn edges_and_set_numbers_are_saved_as_the_bytes_they_take_and_come_back() {
+        let edges: Vec<QueryEdge> = (0..40)
+            .map(|n| {
+                let key = key(200 + n % 7, 1_000 + n * 97, 0);
+                if n % 5 == 0 {
+                    QueryEdge::output(key)
+                } else {
+                    QueryEdge::input(key)
+                }
+            })
+            .collect();
+        // Numbers that go up by one, jump back and forth, and are as large as a table of sets is.
+        let sets = vec![1962, 1963, 2, 1964, 1965, 60, 63, 64, 1813, 1814, 4_000_000];
+        let origin = PersistentQueryOrigin::shared_derived(sets, edges.into_iter().collect());
+
+        let bytes = rmp_serde::to_vec(&origin).unwrap();
+        assert!(
+            bytes.len() < 40 * 6 + 11 * 2 + 16,
+            "{} bytes for 40 edges and 11 sets",
+            bytes.len()
+        );
+        let read: PersistentQueryOrigin = rmp_serde::from_slice(&bytes).unwrap();
+        assert_eq!(format!("{read:?}"), format!("{origin:?}"));
+
+        // What people read is the lists, as it was.
+        let json = serde_json::to_string(&origin).unwrap();
+        let read: PersistentQueryOrigin = serde_json::from_str(&json).unwrap();
+        assert_eq!(format!("{read:?}"), format!("{origin:?}"));
+    }
+
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn a_list_of_none_is_the_empty_list_and_damaged_numbers_are_refused() {
+        let origin = PersistentQueryOrigin::shared_derived(Vec::new(), Box::new([]));
+        // A map of one entry, the number of the variant, and two lists of none: a byte each.
+        assert_eq!(
+            rmp_serde::to_vec(&origin).unwrap(),
+            [0x81, 3, 0x92, 0x90, 0x90]
+        );
+
+        // Of a few small numbers, the list is smaller than bytes, and is what is written.
+        let few = PersistentQueryOrigin::shared_derived(vec![1, 2, 130], Box::new([]));
+        assert_eq!(
+            rmp_serde::to_vec(&few).unwrap(),
+            [0x81, 3, 0x92, 0x93, 1, 2, 0xcc, 130, 0x90]
+        );
+
+        // The edges end in the middle of one: its key is there and its ingredient is not.
+        let cut = [0x81, 2, 0xc4, 1, 0x05];
+        assert!(rmp_serde::from_slice::<PersistentQueryOrigin>(&cut).is_err());
+        // A set number that is below nought.
+        let below = [0x81, 3, 0x92, 0xc4, 1, 0x01, 0x90];
+        assert!(rmp_serde::from_slice::<PersistentQueryOrigin>(&below).is_err());
+        // A key that is nought is no key.
+        let nought = [0x81, 2, 0xc4, 2, 0x00, 0x00];
+        assert!(rmp_serde::from_slice::<PersistentQueryOrigin>(&nought).is_err());
     }
 
     fn key(ingredient: u32, index: u32, generation: u32) -> DatabaseKeyIndex {
