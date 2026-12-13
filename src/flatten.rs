@@ -366,6 +366,43 @@ fn togetherness(place: &[u32]) -> Vec<u32> {
     together
 }
 
+/// The `count` numbers that have no place (`u32::MAX`), in order: nearly all of the numbers of a list that was saved before have
+/// one, and the scan ends at the last that has not.
+#[cfg(feature = "persistence")]
+fn unplaced_numbers(position: &[u32], count: usize) -> Vec<u32> {
+    let mut unplaced = Vec::with_capacity(count);
+    for (number, &place) in position.iter().enumerate() {
+        if place == u32::MAX {
+            unplaced.push(number as u32);
+            if unplaced.len() == count {
+                break;
+            }
+        }
+    }
+    unplaced
+}
+
+/// Which of `unplaced` (in order) are in the run of `length` numbers from `first`, searched for from `cursor`: the runs of a set are
+/// in order, so each is looked for after the one before.
+#[cfg(feature = "persistence")]
+fn unplaced_in_run<'a>(
+    unplaced: &'a [u32],
+    cursor: &mut usize,
+    first: u32,
+    length: u32,
+) -> &'a [u32] {
+    let from = *cursor + unplaced[*cursor..].partition_point(|&number| number < first);
+    let to = from + unplaced[from..].partition_point(|&number| number < first + length);
+    *cursor = to;
+    &unplaced[from..to]
+}
+
+/// A run of this many numbers or fewer is looked at number by number, and a longer one is searched for the numbers that are not placed:
+/// a look is a few instructions for each number and a search is a few hundred for the run, so a search is for a run that has more
+/// than a score or so.
+#[cfg(feature = "persistence")]
+const SHORT_RUN: u32 = 24;
+
 #[cfg(feature = "persistence")]
 /// The runs of the list that the numbers of `set` are at, in order, found by marking their places in `bits` (all clear, and left so)
 /// and reading the runs back: a set of thousands of edges that were numbered in another order than they are listed in is many
@@ -679,8 +716,10 @@ impl EdgeFlattener {
         sets: &[LeafSet],
     ) -> (Vec<QueryEdge>, Vec<Vec<(u32, u32)>>) {
         let mut position = vec![u32::MAX; self.edges.len()];
+        let mut placed = 0usize;
         for (at, edge) in base.iter().enumerate() {
             if let Some(&number) = self.numbers.get(edge) {
+                placed += usize::from(position[number as usize] == u32::MAX);
                 position[number as usize] = at as u32;
             }
         }
@@ -695,13 +734,36 @@ impl EdgeFlattener {
                 )
             }
         };
+        // The numbers that `base` has no place for. A set is a few runs of many numbers and nearly all of them are in `base`, so
+        // what is asked of a long run is which of the unplaced numbers it holds, which is two searches and not a look at each of
+        // its numbers; a short run is looked at as it is. Where there are none (a save of what did not change) the sets are not
+        // looked at.
         let mut added: Vec<((u8, u32, u64), u32)> = Vec::new();
-        let mut seen = vec![false; self.edges.len()];
-        for set in sets {
-            for number in set.numbers() {
-                if position[number as usize] == u32::MAX && !seen[number as usize] {
-                    seen[number as usize] = true;
+        if placed < self.edges.len() {
+            let mut unplaced: Option<Vec<u32>> = None;
+            let mut seen = vec![false; self.edges.len()];
+            let mut add = |number: u32| {
+                if !std::mem::replace(&mut seen[number as usize], true) {
                     added.push((identity(self.edges[number as usize]), number));
+                }
+            };
+            for set in sets {
+                let mut cursor = 0;
+                for &(first, length) in set.runs() {
+                    if length <= SHORT_RUN {
+                        for number in first..first + length {
+                            if position[number as usize] == u32::MAX {
+                                add(number);
+                            }
+                        }
+                    } else {
+                        let unplaced = unplaced.get_or_insert_with(|| {
+                            unplaced_numbers(&position, self.edges.len() - placed)
+                        });
+                        for &number in unplaced_in_run(unplaced, &mut cursor, first, length) {
+                            add(number);
+                        }
+                    }
                 }
             }
         }
@@ -1961,6 +2023,200 @@ mod tests {
             }
         }
         runs
+    }
+
+    /// What `localize_extending` makes of sets and the list that an earlier save had: the list gains the edges the sets hold that it
+    /// did not, in the order of the edges, and each set is the runs of positions of exactly its own edges in the two lists.
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn what_is_added_to_an_earlier_list_is_the_edges_it_lacked_and_each_set_is_as_it_was() {
+        use super::{EdgeFlattener, LeafSet, QueryEdge, RunBuilder};
+        use crate::Id;
+        use crate::key::DatabaseKeyIndex;
+        use crate::zalsa::IngredientIndex;
+
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below as u64) as usize
+        };
+        for edges in [1usize, 5, 64, 300, 2_000] {
+            for round in 0..20 {
+                let mut flattener = EdgeFlattener::default();
+                let edge = |n: usize| {
+                    // SAFETY: a small index is an index.
+                    let id = unsafe { Id::from_index(n as u32 % 1_000) };
+                    QueryEdge::input(DatabaseKeyIndex::new(
+                        IngredientIndex::new(n as u32 / 1_000),
+                        id,
+                    ))
+                };
+                let all: Vec<QueryEdge> = (0..edges).map(edge).collect();
+                for &edge in &all {
+                    flattener.number(edge);
+                }
+                // The earlier list: some of the edges (none, in the first round, and all of them in the second), in no order.
+                let mut base: Vec<QueryEdge> = all
+                    .iter()
+                    .copied()
+                    .filter(|_| match round {
+                        0 => false,
+                        1 => true,
+                        _ => next(3) != 0,
+                    })
+                    .collect();
+                for at in (1..base.len()).rev() {
+                    base.swap(at, next(at + 1));
+                }
+                // Sets of runs of the numbers, as the edges of a crate are, some of them the same as another.
+                let mut sets: Vec<LeafSet> = Vec::new();
+                for _ in 0..next(12) + 1 {
+                    let mut builder = RunBuilder::default();
+                    for _ in 0..next(6) {
+                        let first = next(edges);
+                        for number in first..(first + next(40) + 1).min(edges) {
+                            builder.set(number as u32);
+                        }
+                    }
+                    let set = flattener.intern(builder);
+                    sets.push(set);
+                }
+                let (added, table) = flattener.localize_extending(&base, &sets);
+
+                let list: Vec<QueryEdge> = base.iter().chain(&added).copied().collect();
+                assert_eq!(table.len(), sets.len());
+                let mut wanted: Vec<QueryEdge> = Vec::new();
+                for (set, runs) in sets.iter().zip(&table) {
+                    let mut asked: Vec<QueryEdge> = flattener.edges_of(set).collect();
+                    let mut given: Vec<QueryEdge> = runs
+                        .iter()
+                        .flat_map(|&(start, length)| {
+                            list[start as usize..(start + length) as usize].to_vec()
+                        })
+                        .collect();
+                    let order = |edge: &QueryEdge| {
+                        (
+                            edge.key().ingredient_index().as_u32(),
+                            edge.key().key_index().as_bits(),
+                        )
+                    };
+                    asked.sort_by_key(order);
+                    given.sort_by_key(order);
+                    assert_eq!(given, asked, "a set, {edges} edges, round {round}");
+                    wanted.extend(asked);
+                }
+                // What was added is what the sets hold and the list lacked, once each.
+                let key = |edge: &QueryEdge| {
+                    (
+                        edge.key().ingredient_index().as_u32(),
+                        edge.key().key_index().as_bits(),
+                    )
+                };
+                let mut lacked: Vec<QueryEdge> = wanted
+                    .into_iter()
+                    .filter(|edge| !base.contains(edge))
+                    .collect();
+                lacked.sort_by_key(key);
+                lacked.dedup();
+                let mut added_sorted = added.clone();
+                added_sorted.sort_by_key(key);
+                assert_eq!(added_sorted, lacked, "{edges} edges, round {round}");
+            }
+        }
+    }
+
+    /// What `localize_extending` found the edges that the list lacks by: a look at each number of each set.
+    #[cfg(feature = "persistence")]
+    #[inline(never)]
+    fn phase_by_numbers(position: &[u32], sets: &[super::LeafSet]) -> usize {
+        let mut added = Vec::new();
+        let mut seen = vec![false; position.len()];
+        for set in sets {
+            for number in set.numbers() {
+                if position[number as usize] == u32::MAX && !seen[number as usize] {
+                    seen[number as usize] = true;
+                    added.push(number);
+                }
+            }
+        }
+        std::hint::black_box(added).len()
+    }
+
+    /// What it finds them by now: the unplaced numbers, searched for by run (see `SHORT_RUN`).
+    #[cfg(feature = "persistence")]
+    #[inline(never)]
+    fn phase_by_runs(position: &[u32], sets: &[super::LeafSet], count: usize) -> usize {
+        let mut added = Vec::new();
+        let mut unplaced: Option<Vec<u32>> = None;
+        let mut seen = vec![false; position.len()];
+        let mut add = |number: u32| {
+            if !std::mem::replace(&mut seen[number as usize], true) {
+                added.push(number);
+            }
+        };
+        for set in sets {
+            let mut cursor = 0;
+            for &(first, length) in set.runs() {
+                if length <= super::SHORT_RUN {
+                    for number in first..first + length {
+                        if position[number as usize] == u32::MAX {
+                            add(number);
+                        }
+                    }
+                } else {
+                    let unplaced =
+                        unplaced.get_or_insert_with(|| super::unplaced_numbers(position, count));
+                    for &number in super::unplaced_in_run(unplaced, &mut cursor, first, length) {
+                        add(number);
+                    }
+                }
+            }
+        }
+        std::hint::black_box(added).len()
+    }
+
+    /// For callgrind (`--toggle-collect='*phase_*'`): sets of `RUN`-number runs over two million edges that a list has all but a
+    /// hundredth of, found by each way. Run with `--ignored --exact flatten::tests::unplaced_numbers_profile` and the length in
+    /// `RUN_LENGTH`.
+    #[cfg(feature = "persistence")]
+    #[test]
+    #[ignore = "meant for callgrind: see the docs of the test"]
+    fn unplaced_numbers_profile() {
+        use super::{EdgeFlattener, RunBuilder};
+        let run: u32 = std::env::var("RUN_LENGTH")
+            .ok()
+            .and_then(|it| it.parse().ok())
+            .unwrap_or(300);
+        let edges = 2_000_000u32;
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % u64::from(below)) as u32
+        };
+        let position: Vec<u32> = (0..edges)
+            .map(|number| if next(100) == 0 { u32::MAX } else { number })
+            .collect();
+        let mut flattener = EdgeFlattener::default();
+        let sets: Vec<_> = (0..3_000)
+            .map(|_| {
+                let mut builder = RunBuilder::default();
+                for _ in 0..40 {
+                    let first = next(edges - run);
+                    for number in first..first + run {
+                        builder.set(number);
+                    }
+                }
+                flattener.intern(builder)
+            })
+            .collect();
+        let by_numbers = phase_by_numbers(&position, &sets);
+        let count = position.iter().filter(|&&place| place == u32::MAX).count();
+        let by_runs = phase_by_runs(&position, &sets, count);
+        assert_eq!(by_numbers, by_runs);
     }
 
     #[test]
