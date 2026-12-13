@@ -30,8 +30,9 @@
 //! and restored after the memos that name them), saved as pages: runs of rows with numbers one after another. A save that made
 //! rows adds a page to the file and leaves the pages of the last save where they are.
 
+use parking_lot::RwLock;
 use std::cell::RefCell;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use crate::hash::FxHashMap;
 
@@ -301,12 +302,12 @@ impl RowTable {
         Arc::new(Self::default())
     }
 
-    fn read_inner(&self) -> std::sync::RwLockReadGuard<'_, Inner> {
-        self.inner.read().unwrap_or_else(|p| p.into_inner())
+    fn read_inner(&self) -> parking_lot::RwLockReadGuard<'_, Inner> {
+        self.inner.read()
     }
 
-    fn write_inner(&self) -> std::sync::RwLockWriteGuard<'_, Inner> {
-        self.inner.write().unwrap_or_else(|p| p.into_inner())
+    fn write_inner(&self) -> parking_lot::RwLockWriteGuard<'_, Inner> {
+        self.inner.write()
     }
 
     /// The number of the row that holds `bytes`: the one that does, or a new one.
@@ -389,12 +390,7 @@ impl RowTable {
         row: RowId,
         make: impl FnOnce(&[u8]) -> Option<T>,
     ) -> Option<T> {
-        let found = self
-            .made
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(&row.0)
-            .cloned();
+        let found = self.made.read().get(&row.0).cloned();
         if let Some(found) = found {
             if let Some(value) = found.downcast_ref::<T>() {
                 let value = value.clone();
@@ -407,7 +403,6 @@ impl RowTable {
         let value = self.read(row, make)??;
         self.made
             .write()
-            .unwrap_or_else(|p| p.into_inner())
             .entry(row.0)
             .or_insert_with(|| Arc::new(value.clone()));
         Some(value)
@@ -637,14 +632,40 @@ pub enum Known {
 
 /// What a save decided of the things of kind `K`, by where they are (their address, for a thing that is interned: the
 /// same thing is at one address, and its twin is not at another).
-struct Remembered<K>(
-    RwLock<FxHashMap<usize, Option<u32>>>,
-    std::marker::PhantomData<fn() -> K>,
-);
+/// What a save decided, by where the thing is: a row, or `None` for a thing that is too small to be one.
+type Decisions = FxHashMap<usize, Option<u32>>;
+
+struct Remembered<K> {
+    shards: Box<[RwLock<Decisions>]>,
+    kind: std::marker::PhantomData<fn() -> K>,
+}
+
+/// How many parts the decisions of a kind are in, each with a lock of its own: threads that save at once decide different things,
+/// and meet in a lock only where the things are in the same part.
+const DECIDED_SHARDS: usize = 64;
+
+impl<K> Remembered<K> {
+    fn shard(&self, address: usize) -> &RwLock<Decisions> {
+        let at = ((address >> 3) as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            >> (64 - DECIDED_SHARDS.trailing_zeros());
+        &self.shards[at as usize]
+    }
+
+    fn get(&self, address: usize) -> Option<Option<u32>> {
+        self.shard(address).read().get(&address).copied()
+    }
+
+    fn insert(&self, address: usize, row: Option<u32>) {
+        self.shard(address).write().entry(address).or_insert(row);
+    }
+}
 
 impl<K> Default for Remembered<K> {
     fn default() -> Self {
-        Self(RwLock::default(), std::marker::PhantomData)
+        Self {
+            shards: (0..DECIDED_SHARDS).map(|_| RwLock::default()).collect(),
+            kind: std::marker::PhantomData,
+        }
     }
 }
 
@@ -691,14 +712,9 @@ pub fn known<K: 'static>(address: usize) -> Known {
     }
     let looked = |handle: &mut Handle<K>| {
         handle.0.as_ref().map(|remembered| {
-            remembered
-                .0
-                .read()
-                .unwrap_or_else(|p| p.into_inner())
-                .get(&address)
-                .map_or(Known::Unknown, |decided| {
-                    decided.map_or(Known::Inline, |row| Known::Row(RowId(row)))
-                })
+            remembered.get(address).map_or(Known::Unknown, |decided| {
+                decided.map_or(Known::Inline, |row| Known::Row(RowId(row)))
+            })
         })
     };
     let known = match with_scratch(looked) {
@@ -724,31 +740,34 @@ pub fn known<K: 'static>(address: usize) -> Known {
 /// What was decided of the thing of kind `K` at `address`: that it is `row`, or that it is too small to be one (`None`). It is held
 /// until the save is over, which holds the things, so that the address is the thing's for as long as it is remembered.
 pub fn remember<K: 'static>(address: usize, row: Option<RowId>) {
-    if let Some(remembered) = shared::<Remembered<K>>() {
-        remembered
+    let row = row.map(|row| row.0);
+    // The save asked first, so its scope has the decisions: what a thing is remembered in is not found through the table's lock.
+    let kept = with_scratch(|handle: &mut Handle<K>| {
+        handle
             .0
-            .write()
-            .unwrap_or_else(|p| p.into_inner())
-            .entry(address)
-            .or_insert(row.map(|row| row.0));
-        if let Some((table, epoch)) = CONTEXT.with(|it| {
-            it.borrow().as_ref().map(|context| {
-                (
-                    context.table.id.0,
-                    context
-                        .table
-                        .epoch
-                        .load(std::sync::atomic::Ordering::Relaxed),
-                )
-            })
-        }) {
-            local::decide::<K>(
-                table,
-                epoch,
-                address,
-                row.map_or(local::INLINE, |row| row.0),
-            );
-        }
+            .as_ref()
+            .map(|remembered| remembered.insert(address, row))
+    })
+    .flatten()
+    .is_some();
+    if !kept {
+        let Some(remembered) = shared::<Remembered<K>>() else {
+            return;
+        };
+        remembered.insert(address, row);
+    }
+    if let Some((table, epoch)) = CONTEXT.with(|it| {
+        it.borrow().as_ref().map(|context| {
+            (
+                context.table.id.0,
+                context
+                    .table
+                    .epoch
+                    .load(std::sync::atomic::Ordering::Relaxed),
+            )
+        })
+    }) {
+        local::decide::<K>(table, epoch, address, row.unwrap_or(local::INLINE));
     }
 }
 

@@ -104,3 +104,57 @@ fn cached_row_that_was_made(bencher: divan::Bencher, threads: usize) {
         });
     });
 }
+
+const NEW: usize = 20_000;
+
+/// Rows that nothing has made, as a cold save meets every one of them: each thread makes its own.
+#[divan::bench(args = THREADS)]
+fn intern_rows_that_are_new(bencher: divan::Bencher, threads: usize) {
+    bencher
+        .with_inputs(RowTable::new)
+        .bench_local_values(|table| {
+            thread::scope(|scope| {
+                for thread in 0..threads {
+                    let table = &table;
+                    scope.spawn(move || {
+                        let _writing = Scope::writing(table);
+                        for n in 0..NEW {
+                            let bytes = format!(
+                                "a new row that is long enough: thread {thread} number {n:08}"
+                            );
+                            divan::black_box(rows::intern(bytes.as_bytes()));
+                        }
+                    });
+                }
+            });
+            table
+        });
+}
+
+/// What a save does to a thing that nothing has decided of: ask, make its row, and say what it decided.
+#[divan::bench(args = THREADS)]
+fn decide_things_that_are_new(bencher: divan::Bencher, threads: usize) {
+    bencher
+        .with_inputs(RowTable::new)
+        .bench_local_values(|table| {
+            thread::scope(|scope| {
+                for thread in 0..threads {
+                    let table = &table;
+                    scope.spawn(move || {
+                        let _writing = Scope::writing(table);
+                        for n in 0..NEW {
+                            let address = (thread + 1) << 32 | (n * 16);
+                            if rows::known::<Kind>(address) == Known::Unknown {
+                                let bytes = format!(
+                                    "a thing that is long enough: thread {thread} number {n:08}"
+                                );
+                                let row = rows::intern(bytes.as_bytes());
+                                rows::remember::<Kind>(address, row);
+                            }
+                        }
+                    });
+                }
+            });
+            table
+        });
+}
