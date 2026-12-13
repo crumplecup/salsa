@@ -2868,75 +2868,90 @@ mod persistence {
                 .as_ref()
                 .map_or(0, |(chunks, _)| chunks.len() as u64);
             let mut reused_memos = table_taken.as_ref().map_or(0, |(_, memos)| *memos as u64);
-            let mut write =
-                |map: &mut S::SerializeMap, key: &str, memo: &Memo<C>| -> Result<(), S::Error> {
-                    let flat = flat_of(memo, &mut flattener);
-                    // A memo that was restored and is written again with the ones near it refers to a set the last table had, which
-                    // is made as a set by this, if it was not before.
-                    if let Some(saved) = keeping {
-                        for (number, set) in &flattener.restored_made()[made_seen..] {
-                            if let Some(local) = saved.local(*number) {
-                                numbers.entry(Arc::as_ptr(set)).or_insert(local);
+            let mut write = |map: &mut S::SerializeMap,
+                             key: &str,
+                             memo: &Memo<C>,
+                             clean: bool|
+             -> Result<(), S::Error> {
+                // A memo as the last state had it is written with the numbers of the sets it refers to, which are what its
+                // edges say: it is not flattened, which would make each of those sets as a set to find them again.
+                let kept = if clean {
+                    keeping.and_then(|saved| kept_origin(zalsa, memo, saved))
+                } else {
+                    None
+                };
+                let origin = match kept {
+                    Some(origin) => origin,
+                    None => {
+                        let flat = flat_of(memo, &mut flattener);
+                        // A memo that was restored and is written again with the ones near it refers to a set the last table had, which
+                        // is made as a set by this, if it was not before.
+                        if let Some(saved) = keeping {
+                            for (number, set) in &flattener.restored_made()[made_seen..] {
+                                if let Some(local) = saved.local(*number) {
+                                    numbers.entry(Arc::as_ptr(set)).or_insert(local);
+                                }
                             }
+                            made_seen = flattener.restored_made().len();
                         }
-                        made_seen = flattener.restored_made().len();
-                    }
-                    let number = |set: &LeafSet| numbers[&Arc::as_ptr(set)];
-                    let origin = match flat {
-                        Flat::Assigned(key) => PersistentQueryOrigin::assigned(key),
-                        Flat::Derived(sets, own) => PersistentQueryOrigin::shared_derived(
-                            sets.iter().map(number).collect(),
-                            own,
-                        ),
-                        Flat::DerivedUntracked(sets, own) => {
-                            PersistentQueryOrigin::shared_derived_untracked(
+                        let number = |set: &LeafSet| numbers[&Arc::as_ptr(set)];
+                        match flat {
+                            Flat::Assigned(key) => PersistentQueryOrigin::assigned(key),
+                            Flat::Derived(sets, own) => PersistentQueryOrigin::shared_derived(
                                 sets.iter().map(number).collect(),
                                 own,
-                            )
+                            ),
+                            Flat::DerivedUntracked(sets, own) => {
+                                PersistentQueryOrigin::shared_derived_untracked(
+                                    sets.iter().map(number).collect(),
+                                    own,
+                                )
+                            }
                         }
-                    };
-                    let replay = memo.accumulator_replay_for_save(&reader, &mut flattener);
-                    let mapped = memo.with_origin(
-                        origin,
-                        memo.counts_as_current(zalsa),
-                        replay.is_some(),
-                        *errors,
-                    );
-                    #[cfg(feature = "accumulator")]
-                    let mapped = {
-                        // A saved query keeps its ordered contributors only for what it reads through queries that are
-                        // not saved: without one the snapshot would be made and dropped.
-                        let contributors = (!C::PERSIST
-                            || crate::function::accumulator_graph::reads_unsaved_query(
-                                zalsa,
-                                memo.header.revisions.accumulator_origin(),
-                            ))
-                        .then(|| {
-                            flattener
-                                .accumulator_graph
-                                .snapshot_inputs(&reader, &memo.header)
-                        })
-                        .flatten()
-                        .filter(|edges| {
-                            !C::PERSIST
-                                || edges.iter().any(|edge| {
-                                    !zalsa
-                                        .lookup_ingredient(edge.key().ingredient_index())
-                                        .is_persistable()
-                                })
-                        });
-                        mapped.with_contributors(contributors)
-                    };
-                    crate::blob::serialize_entry(map, blobs, key, &mapped, |source| {
-                        crate::save::encode_error(
-                            *errors,
-                            crate::SaveErrorKind::Memo {
-                                query: C::DEBUG_NAME,
-                            },
-                            source,
-                        )
-                    })
+                    }
                 };
+                let replay = memo.accumulator_replay_for_save(&reader, &mut flattener);
+                let mapped = memo.with_origin(
+                    origin,
+                    memo.counts_as_current(zalsa),
+                    replay.is_some(),
+                    *errors,
+                );
+                #[cfg(feature = "accumulator")]
+                let mapped = {
+                    // A saved query keeps its ordered contributors only for what it reads through queries that are
+                    // not saved: without one the snapshot would be made and dropped.
+                    let contributors = (!C::PERSIST
+                        || crate::function::accumulator_graph::reads_unsaved_query(
+                            zalsa,
+                            memo.header.revisions.accumulator_origin(),
+                        ))
+                    .then(|| {
+                        flattener
+                            .accumulator_graph
+                            .snapshot_inputs(&reader, &memo.header)
+                    })
+                    .flatten()
+                    .filter(|edges| {
+                        !C::PERSIST
+                            || edges.iter().any(|edge| {
+                                !zalsa
+                                    .lookup_ingredient(edge.key().ingredient_index())
+                                    .is_persistable()
+                            })
+                    });
+                    mapped.with_contributors(contributors)
+                };
+                crate::blob::serialize_entry(map, blobs, key, &mapped, |source| {
+                    crate::save::encode_error(
+                        *errors,
+                        crate::SaveErrorKind::Memo {
+                            query: C::DEBUG_NAME,
+                        },
+                        source,
+                    )
+                })
+            };
             if let Some(plan) = plan.as_ref().filter(|_| keeping.is_some()) {
                 let first: FxHashMap<&str, (usize, &crate::chunks::PlannedChunk)> = plan
                     .iter()
@@ -2965,12 +2980,12 @@ mod persistence {
                             continue;
                         }
                     }
-                    write(&mut map, key, memo)?;
+                    write(&mut map, key, memo, *clean)?;
                     at += 1;
                 }
             } else {
-                for (key, memo, _) in &items {
-                    write(&mut map, key, memo)?;
+                for (key, memo, clean) in &items {
+                    write(&mut map, key, memo, *clean)?;
                 }
             }
 
@@ -3158,6 +3173,54 @@ mod persistence {
 
             map.end()
         }
+    }
+
+    /// The origin a memo is saved with when it is as the last state had it: the sets it refers to are the positions in the table that
+    /// the last state had, which its edges say, and the rest of its edges are the persisted ones it had (a watermark where the
+    /// input rarely changes). `None` if an edge is something else, which a restored memo has not, and is flattened as any is.
+    fn kept_origin<C: Configuration>(
+        zalsa: &Zalsa,
+        memo: &Memo<C>,
+        saved: crate::flatten::SavedSets,
+    ) -> Option<PersistentQueryOrigin> {
+        let (edges, untracked) = match memo.header.origin() {
+            QueryOriginRef::Derived(edges) => (edges, false),
+            QueryOriginRef::DerivedUntracked(edges) => (edges, true),
+            QueryOriginRef::Assigned(_) => return None,
+        };
+        let mut sets: Vec<u32> = Vec::new();
+        let mut own: crate::hash::FxIndexSet<QueryEdge> = Default::default();
+        for edge in edges {
+            if edge.is_watermark() {
+                own.insert(edge);
+            } else if let Some(id) = edge.restored_set() {
+                let local = saved.local(id.number())?;
+                if !sets.contains(&local) {
+                    sets.push(local);
+                }
+            } else {
+                let dependency = zalsa.lookup_ingredient(edge.key().ingredient_index());
+                if !dependency.is_persistable() {
+                    return None;
+                }
+                own.insert(
+                    if dependency
+                        .as_persist()
+                        .watermarked(zalsa, edge.key().key_index())
+                    {
+                        QueryEdge::watermark()
+                    } else {
+                        edge
+                    },
+                );
+            }
+        }
+        let own: Box<[QueryEdge]> = own.into_iter().collect();
+        Some(if untracked {
+            PersistentQueryOrigin::shared_derived_untracked(sets, own)
+        } else {
+            PersistentQueryOrigin::shared_derived(sets, own)
+        })
     }
 
     /// Flatten the dependency edges of one memo: the sets its non-persisted dependencies
