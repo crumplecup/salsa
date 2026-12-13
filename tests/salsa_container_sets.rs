@@ -307,3 +307,69 @@ fn a_table_that_sets_were_added_to_restores_what_was_saved_over_generations() {
     assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
     std::fs::remove_dir_all(directory).ok();
 }
+
+/// A database that is restored, changed in a way that no memo reads, and saved again with no memo read: `high` says whether what
+/// the memos read is of a durability that the change is not (as a library's files are, and a user's file is changed).
+fn unread_memos_are_not_written_again(high: bool) {
+    let _exclusive = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let directory =
+        std::env::temp_dir().join(format!("salsa-container-unread-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let paths: Vec<_> = (1..=2)
+        .map(|n| directory.join(format!("{n}.saved")))
+        .collect();
+
+    let mut db = Db::default();
+    let make = |db: &Db, n: usize| {
+        let durability = if high {
+            salsa::Durability::HIGH
+        } else {
+            salsa::Durability::LOW
+        };
+        Node::builder(n).durability(durability).new(db)
+    };
+    let group: Vec<Node> = (0..GROUP).map(|n| make(&db, n)).collect();
+    Group::builder(group)
+        .durability(if high {
+            salsa::Durability::HIGH
+        } else {
+            salsa::Durability::LOW
+        })
+        .new(&db);
+    let members: Vec<Node> = (0..MEMBERS).map(|n| make(&db, n)).collect();
+    let unrelated = Node::new(&db, 0);
+    for &node in &members {
+        member(&db, node);
+    }
+    save(&mut db, b"", None, &paths[0]).unwrap();
+
+    // A new revision, in which nothing is read: a host that restored a database and changed one thing it does not read
+    // through the memos, and saved again.
+    let (file, mut db) = restored(&paths[0]);
+    unrelated.set_value(&mut db).to(5);
+    let stats = save(&mut db, b"", Some(&file), &paths[1]).unwrap();
+    assert!(
+        amount_written(&stats) < 100_000,
+        "memos nothing changed under were written again: {}",
+        written(&stats)
+    );
+
+    // And what was saved is as good: nothing runs when it is read.
+    let (_, db) = restored(&paths[1]);
+    let ran = RAN.load(Ordering::Relaxed);
+    for (n, &node) in members.iter().enumerate() {
+        assert_eq!(member(&db, node), (0..GROUP).sum::<usize>() + n + 1);
+    }
+    assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
+    std::fs::remove_dir_all(directory).ok();
+}
+
+#[test]
+fn memos_that_are_not_read_in_a_new_revision_are_not_written_again() {
+    unread_memos_are_not_written_again(false);
+}
+
+#[test]
+fn memos_of_a_high_durability_that_are_not_read_in_a_new_revision_are_not_written_again() {
+    unread_memos_are_not_written_again(true);
+}

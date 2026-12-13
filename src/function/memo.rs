@@ -680,7 +680,7 @@ impl<C: Configuration> Memo<C> {
 
     /// Whether this is the memo a restored state held, as it was restored (see [`Spilled::from_state`]).
     #[cfg(feature = "persistence")]
-    pub(super) fn bytes_hold_at(&self, current: Revision) -> bool {
+    pub(super) fn bytes_hold_at(&self, zalsa: &Zalsa) -> bool {
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
         if self.header.revisions.accumulator_summary_changed() {
             return false;
@@ -688,7 +688,24 @@ impl<C: Configuration> Memo<C> {
         self.is_from_state()
             // A memo flagged since it was restored says so in what is written now, and not in the bytes it was restored as.
             && !self.header.revisions.out_of_date(std::sync::atomic::Ordering::Acquire)
-            && (self.header.verified_at.load() == current || self.spilled.as_ref().is_some_and(|spilled| !spilled.saved_as_current))
+            && (self.counts_as_current(zalsa) || self.spilled.as_ref().is_some_and(|spilled| !spilled.saved_as_current))
+    }
+
+    /// Whether a save says of the memo that it was verified in the current revision: it was, or no input of its durability has
+    /// changed since it was verified, which is all that a shallow verification of it would find. A memo restored and not read since
+    /// a write of a lower durability than its own is the second, and is saved as it was, and not as of an older revision, so that
+    /// the bytes of it are the last file's.
+    #[cfg(feature = "persistence")]
+    pub(super) fn counts_as_current(&self, zalsa: &Zalsa) -> bool {
+        let verified_at = self.header.verified_at.load();
+        verified_at == zalsa.current_revision()
+            || (!self.header.may_be_provisional()
+                && self.header.revisions.cycle_heads().is_empty()
+                && !self
+                    .header
+                    .revisions
+                    .out_of_date(std::sync::atomic::Ordering::Acquire)
+                && zalsa.last_changed_revision(self.header.revisions.durability) <= verified_at)
     }
 
     #[cfg(feature = "persistence")]
@@ -1127,7 +1144,7 @@ pub(crate) mod persistence {
         pub(crate) fn with_origin<'memo>(
             &'memo self,
             serialized_origin: PersistentQueryOrigin,
-            current: Revision,
+            at_current: bool,
             reexecute: bool,
             errors: Option<&'memo crate::save::SaveContext>,
         ) -> MappedMemo<'memo, C> {
@@ -1143,7 +1160,7 @@ pub(crate) mod persistence {
                     || revisions.out_of_date(std::sync::atomic::Ordering::Acquire)
                 {
                     OUT_OF_DATE
-                } else if verified_at.load() == current {
+                } else if at_current {
                     0
                 } else {
                     verified_at.load().as_usize()

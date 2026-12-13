@@ -600,6 +600,10 @@ pub fn save(
     let mut writer = Writer::create(&temporary)?;
     let host = writer.write(host)?;
     if let Some(last) = last {
+        // A memo that was restored and has not been read since a revision began says, in what is saved of it, that it was verified
+        // in an earlier one, and is not the bytes the last file had, though nothing it reads has changed: the ones that can be
+        // shown unchanged are marked so, as a verification would have, and are what they were.
+        db.certify_unchanged_memos();
         db.set_chunk_plan(last.plan());
     }
     let mut stats = SaveStats::default();
