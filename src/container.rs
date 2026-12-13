@@ -89,7 +89,7 @@ struct SegmentIndex {
 }
 
 impl SegmentIndex {
-    fn summary(&self, reused: u64, chunks: u64, chunks_reused: u64) -> IngredientSave {
+    fn summary(&self, reused: u64, chunks: u64, chunks_reused: u64, micros: u64) -> IngredientSave {
         IngredientSave {
             name: self.name.clone(),
             bytes: self.chunks.iter().map(|chunk| chunk.span.len).sum(),
@@ -102,6 +102,7 @@ impl SegmentIndex {
                 .sum(),
             chunks,
             chunks_reused,
+            micros,
         }
     }
 }
@@ -211,6 +212,8 @@ pub struct IngredientSave {
     pub table: u64,
     pub chunks: u64,
     pub chunks_reused: u64,
+    /// How long making the segment took: what the ingredient does to say what it holds, encoding it, and writing it.
+    pub micros: u64,
 }
 
 /// What a restore did.
@@ -613,6 +616,7 @@ pub fn save(
         |part| Ok(rmp_serde::encode::write(&mut header, part)?),
         |segment, part| {
             stats.segments += 1;
+            let started = std::time::Instant::now();
             let (reused_before, chunks_before, chunks_reused_before) =
                 (stats.bytes_reused, stats.chunks, stats.chunks_reused);
             let old =
@@ -637,6 +641,7 @@ pub fn save(
                     stats.bytes_reused - reused_before,
                     stats.chunks - chunks_before,
                     stats.chunks_reused - chunks_reused_before,
+                    u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
                 ));
                 segments.push(made);
                 return Ok(());
@@ -648,6 +653,7 @@ pub fn save(
                 stats.bytes_reused - reused_before,
                 stats.chunks - chunks_before,
                 stats.chunks_reused - chunks_reused_before,
+                u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
             ));
             segments.push(made);
             Ok(())
