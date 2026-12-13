@@ -965,6 +965,8 @@ fn restore<C: Configuration>(at: &SpilledAt) -> Result<C::Output<'static>, crate
             &fetched
         }
     };
+    // The value may name rows of the table of the database that is reading it.
+    let _rows = crate::rows::Scope::reading_attached();
     match C::deserialize(&mut rmp_serde::Deserializer::new(bytes)) {
         Ok(value) => Ok(value),
         Err(source) => Err(crate::SpillError::new(
@@ -1045,6 +1047,8 @@ pub(crate) mod persistence {
         pub(crate) verified_at: usize,
         pub(crate) revisions: MappedQueryRevisions<'memo>,
         errors: Option<&'memo crate::save::SaveContext>,
+        /// The rows a value that is saved here may name parts as, or `None` where a value is written in full (see [`crate::rows`]).
+        rows: Option<&'memo std::sync::Arc<crate::rows::RowTable>>,
     }
 
     impl<C: Configuration> Memo<C> {
@@ -1147,6 +1151,7 @@ pub(crate) mod persistence {
             at_current: bool,
             reexecute: bool,
             errors: Option<&'memo crate::save::SaveContext>,
+            rows: Option<&'memo std::sync::Arc<crate::rows::RowTable>>,
         ) -> MappedMemo<'memo, C> {
             let Memo { ref header, .. } = *self;
             let MemoHeader {
@@ -1167,6 +1172,7 @@ pub(crate) mod persistence {
                 },
                 revisions: revisions.with_origin(serialized_origin, errors),
                 errors,
+                rows,
             }
         }
     }
@@ -1243,6 +1249,7 @@ pub(crate) mod persistence {
                 verified_at,
                 revisions,
                 errors,
+                rows,
             } = self;
 
             let encoded = memo
@@ -1255,6 +1262,11 @@ pub(crate) mod persistence {
                 _ if !C::PERSIST => &[],
                 (Some(encoded), _) => encoded,
                 (None, Some(value)) => {
+                    // A value may name rows where the save of an ingredient gave a table, and is written in full where it did not.
+                    let _rows = match rows {
+                        Some(table) => crate::rows::Scope::writing(table),
+                        None => crate::rows::Scope::none(),
+                    };
                     SerializeValue::<C>(value)
                         .serialize(&mut rmp_serde::Serializer::new(&mut *owned))
                         .map_err(|source| {

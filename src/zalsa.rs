@@ -299,6 +299,10 @@ impl Zalsa {
         #[cfg(feature = "persistence")]
         jars.push(ErasedJar::erase::<crate::keyed::KeyedHasJar>());
 
+        // So does the table of rows, which is the last ingredient.
+        #[cfg(feature = "persistence")]
+        jars.push(ErasedJar::erase::<crate::rows::RowsHasJar>());
+
         // Ensure structs are initialized before tracked functions.
         //
         // We also further sort by debug name, to maintain a consistent ordering across
@@ -1495,6 +1499,10 @@ pub enum JarKind {
 
     /// A tracked function.
     TrackedFn,
+
+    /// The table of rows that the values of memos share: it is saved after the values that name them.
+    #[cfg(feature = "persistence")]
+    Rows,
 }
 
 impl ErasedJar {

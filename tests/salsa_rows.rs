@@ -1,0 +1,340 @@
+#![cfg(all(feature = "persistence", feature = "inventory"))]
+
+//! The values of memos that share parts as rows of a table (see `salsa::rows`).
+//!
+//! Each memo is a tree whose big subtrees are the same in most memos, as the types of the variables of a program are: a value
+//! that is written in full for each is a file of the same bytes over and over.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use salsa::container::{SavedFile, save};
+use salsa::rows::{self, RowId};
+use salsa::{Database, Setter, Storage};
+
+const NODES: usize = 3_000;
+/// How many different big subtrees there are.
+const SHAPES: usize = 12;
+
+#[salsa::input(persist)]
+struct Node {
+    #[returns(copy)]
+    value: u32,
+}
+
+#[salsa::input(persist, singleton)]
+struct All {
+    #[returns(ref)]
+    nodes: Vec<Node>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Tree {
+    Leaf(u32),
+    Pair(Arc<(Tree, Tree)>),
+}
+
+/// How a tree is written: a node that is a row is its number, and a node that is not (nothing gave a table, or it has none) is
+/// its two sides.
+#[derive(serde::Serialize, serde::Deserialize)]
+enum Wire {
+    Leaf(u32),
+    Pair(Box<Wire>, Box<Wire>),
+    Row(u32),
+}
+
+fn write(tree: &Tree) -> Wire {
+    match tree {
+        Tree::Leaf(n) => Wire::Leaf(*n),
+        Tree::Pair(pair) => {
+            let node = Wire::Pair(Box::new(write(&pair.0)), Box::new(write(&pair.1)));
+            let bytes = rmp_serde::to_vec(&node).unwrap();
+            match rows::intern(&bytes) {
+                Some(row) => Wire::Row(row.get()),
+                None => node,
+            }
+        }
+    }
+}
+
+fn read(wire: Wire) -> Result<Tree, String> {
+    Ok(match wire {
+        Wire::Leaf(n) => Tree::Leaf(n),
+        Wire::Pair(left, right) => Tree::Pair(Arc::new((read(*left)?, read(*right)?))),
+        Wire::Row(number) => {
+            let node = rows::read(RowId::new(number), |bytes| {
+                rmp_serde::from_slice::<Wire>(bytes).map_err(|error| error.to_string())
+            })
+            .ok_or_else(|| format!("row {number} is not in the table"))??;
+            read(node)?
+        }
+    })
+}
+
+impl serde::Serialize for Tree {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        write(self).serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Tree {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = Wire::deserialize(deserializer)?;
+        read(wire).map_err(serde::de::Error::custom)
+    }
+}
+
+/// A tree of `depth` levels whose leaves count from `seed`.
+fn grow(depth: u32, seed: u32) -> Tree {
+    if depth == 0 {
+        Tree::Leaf(seed)
+    } else {
+        Tree::Pair(Arc::new((grow(depth - 1, seed), grow(depth - 1, seed + 1))))
+    }
+}
+
+/// How many times `shape` ran.
+static RAN: AtomicUsize = AtomicUsize::new(0);
+
+/// A big subtree that is one of a few, and a leaf that is the node's own.
+#[salsa::tracked(returns(clone), persist)]
+fn shape(db: &dyn Database, node: Node) -> Tree {
+    RAN.fetch_add(1, Ordering::Relaxed);
+    let value = node.value(db);
+    Tree::Pair(Arc::new((
+        grow(5, value % SHAPES as u32),
+        Tree::Leaf(value),
+    )))
+}
+
+#[salsa::db]
+#[derive(Clone, Default)]
+struct Db {
+    storage: Storage<Self>,
+}
+
+#[salsa::db]
+impl Database for Db {}
+
+/// The tests count what ran, which is of the whole process.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+fn exclusive() -> std::sync::MutexGuard<'static, ()> {
+    ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn directory(test: &str) -> PathBuf {
+    let directory = std::env::temp_dir().join(format!("salsa-rows-{}-{test}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+fn live() -> Db {
+    let db = Db::default();
+    let nodes = (0..NODES as u32).map(|n| Node::new(&db, n)).collect();
+    All::new(&db, nodes);
+    db
+}
+
+fn answers(db: &dyn Database) -> Vec<Tree> {
+    All::get(db)
+        .nodes(db)
+        .iter()
+        .map(|&node| shape(db, node))
+        .collect()
+}
+
+fn expected() -> Vec<Tree> {
+    (0..NODES as u32)
+        .map(|value| {
+            Tree::Pair(Arc::new((
+                grow(5, value % SHAPES as u32),
+                Tree::Leaf(value),
+            )))
+        })
+        .collect()
+}
+
+fn restored(file: &SavedFile) -> Db {
+    let mut db = Db::default();
+    file.restore(&mut db, &|_| true).expect("the file restores");
+    db
+}
+
+/// What a value takes where it is written in full: what the file would be without rows.
+fn in_full(trees: &[Tree]) -> usize {
+    trees
+        .iter()
+        .map(|tree| rmp_serde::to_vec(&write(tree)).unwrap().len())
+        .sum()
+}
+
+fn rows_bytes(stats: &salsa::container::SaveStats) -> u64 {
+    stats
+        .ingredients
+        .iter()
+        .find(|ingredient| ingredient.name == "rows")
+        .map_or(0, |ingredient| ingredient.bytes - ingredient.reused)
+}
+
+#[test]
+fn values_that_share_parts_are_saved_as_rows_and_restore_as_they_were() {
+    let _exclusive = exclusive();
+    let directory = directory("round_trip");
+    let path = directory.join("db.saved");
+    let mut db = live();
+    assert_eq!(answers(&db), expected());
+    let stats = save(&mut db, b"", None, &path).expect("the database saves");
+    assert!(
+        stats
+            .ingredients
+            .iter()
+            .any(|ingredient| ingredient.name == "rows"),
+        "the table is saved: {stats:?}"
+    );
+    let full = in_full(&expected());
+    assert!(
+        (stats.bytes as usize) < full / 3,
+        "{} bytes saved for values that are {full} bytes in full",
+        stats.bytes
+    );
+
+    let file = SavedFile::open(&path).expect("the file opens");
+    let ran = RAN.load(Ordering::Relaxed);
+    let db = restored(&file);
+    assert_eq!(answers(&db), expected());
+    assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
+    std::fs::remove_dir_all(directory).ok();
+}
+
+#[test]
+fn a_save_of_what_nothing_changed_writes_no_rows_and_keeps_the_table() {
+    let _exclusive = exclusive();
+    let directory = directory("resave");
+    let (first, second) = (directory.join("1.saved"), directory.join("2.saved"));
+    let mut db = live();
+    answers(&db);
+    let written = save(&mut db, b"", None, &first).unwrap();
+    assert!(rows_bytes(&written) > 0);
+
+    let file = SavedFile::open(&first).unwrap();
+    let mut db = restored(&file);
+    assert_eq!(answers(&db), expected());
+    let stats = save(&mut db, b"", Some(&file), &second).unwrap();
+    assert_eq!(rows_bytes(&stats), 0, "no row is new: {stats:?}");
+
+    let again = SavedFile::open(&second).unwrap();
+    let db = restored(&again);
+    assert_eq!(answers(&db), expected());
+    std::fs::remove_dir_all(directory).ok();
+}
+
+#[test]
+fn an_edit_adds_the_rows_it_makes_and_leaves_the_rest_where_they_are() {
+    let _exclusive = exclusive();
+    let directory = directory("edit");
+    let (first, second, third) = (
+        directory.join("1.saved"),
+        directory.join("2.saved"),
+        directory.join("3.saved"),
+    );
+    let mut db = live();
+    answers(&db);
+    let written = save(&mut db, b"", None, &first).unwrap();
+
+    let file = SavedFile::open(&first).unwrap();
+    let mut db = restored(&file);
+    let node = All::get(&db).nodes(&db)[NODES / 2];
+    // A value no other has, so its subtree is a row that is new.
+    node.set_value(&mut db).to(1_000_000);
+    let mut want = expected();
+    want[NODES / 2] = Tree::Pair(Arc::new((
+        grow(5, 1_000_000 % SHAPES as u32),
+        Tree::Leaf(1_000_000),
+    )));
+    assert_eq!(answers(&db), want);
+    let stats = save(&mut db, b"", Some(&file), &second).unwrap();
+    let new_rows = rows_bytes(&stats);
+    assert!(
+        new_rows > 0 && new_rows < rows_bytes(&written) / 20,
+        "only the row of the leaf that is new is added: {new_rows} bytes of {}",
+        rows_bytes(&written)
+    );
+
+    // What was not edited names rows of the file it was restored from, which the file after has as they were.
+    let again = SavedFile::open(&second).unwrap();
+    let ran = RAN.load(Ordering::Relaxed);
+    let mut db = restored(&again);
+    assert_eq!(answers(&db), want);
+    assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
+
+    // And a save after it, which has rows of three saves, restores as well.
+    let node = All::get(&db).nodes(&db)[3];
+    node.set_value(&mut db).to(2_000_000);
+    want[3] = Tree::Pair(Arc::new((
+        grow(5, 2_000_000 % SHAPES as u32),
+        Tree::Leaf(2_000_000),
+    )));
+    assert_eq!(answers(&db), want);
+    save(&mut db, b"", Some(&again), &third).unwrap();
+    let last = SavedFile::open(&third).unwrap();
+    assert_eq!(answers(&restored(&last)), want);
+    std::fs::remove_dir_all(directory).ok();
+}
+
+#[test]
+fn what_is_saved_twice_is_the_same_bytes() {
+    let _exclusive = exclusive();
+    let directory = directory("same");
+    let (first, second) = (directory.join("1.saved"), directory.join("2.saved"));
+    for path in [&first, &second] {
+        let mut db = live();
+        answers(&db);
+        save(&mut db, b"", None, path).unwrap();
+    }
+    assert_eq!(
+        std::fs::read(&first).unwrap(),
+        std::fs::read(&second).unwrap()
+    );
+    std::fs::remove_dir_all(directory).ok();
+}
+
+#[test]
+fn memos_that_are_decoded_on_many_threads_at_once_read_the_same_rows() {
+    let _exclusive = exclusive();
+    let directory = directory("threads");
+    let path = directory.join("db.saved");
+    let mut db = live();
+    answers(&db);
+    save(&mut db, b"", None, &path).unwrap();
+
+    let file = SavedFile::open(&path).unwrap();
+    let db = restored(&file);
+    let want = expected();
+    std::thread::scope(|scope| {
+        for thread in 0..6 {
+            let db = db.clone();
+            let want = &want;
+            scope.spawn(move || {
+                let nodes = All::get(&db).nodes(&db).clone();
+                for (at, node) in nodes.iter().enumerate().skip(thread).step_by(6) {
+                    assert_eq!(shape(&db, *node), want[at], "node {at}");
+                }
+            });
+        }
+    });
+    std::fs::remove_dir_all(directory).ok();
+}
+
+#[test]
+fn a_value_is_written_in_full_where_there_is_no_table() {
+    assert_eq!(rows::intern(b"anything"), None);
+    let tree = grow(3, 1);
+    let bytes = rmp_serde::to_vec(&tree).unwrap();
+    let again: Tree = rmp_serde::from_slice(&bytes).unwrap();
+    assert_eq!(again, tree);
+    assert!(bytes.len() > 20, "the whole tree is in it");
+}

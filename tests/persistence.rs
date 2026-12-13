@@ -345,7 +345,8 @@ fn everything() {
                   "extra": null
                 }
               }
-            }
+            },
+            "21": {}
           }
         }"#]];
 
@@ -457,7 +458,8 @@ fn partial_query() {
                   "extra": null
                 }
               }
-            }
+            },
+            "21": {}
           }
         }"#]];
     assert_serialized(expected, &serialized);
@@ -610,7 +612,8 @@ fn partial_query_interned() {
                   "extra": null
                 }
               }
-            }
+            },
+            "21": {}
           }
         }"#]];
     assert_serialized(expected, &serialized);

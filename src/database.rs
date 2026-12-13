@@ -864,6 +864,7 @@ mod persistence {
                     kind: match ingredient.jar_kind() {
                         crate::zalsa::JarKind::Struct => SegmentKind::Struct,
                         crate::zalsa::JarKind::TrackedFn => SegmentKind::Memos,
+                        crate::zalsa::JarKind::Rows => SegmentKind::Struct,
                     },
                     // An ingredient whose memos have not all stayed current is encoded again: what the last state wrote says they were.
                     unchanged: untouched && verified && durable,

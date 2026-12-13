@@ -1,0 +1,972 @@
+//! Rows: byte strings that the values of a save share.
+//!
+//! A value that is saved can have the same part many times over: the type of a variable is written out in full wherever it
+//! is the type of one, and a program has a few thousand types and a few hundred thousand variables. Compression does not
+//! take that out: what repeats is far apart, and a compressor still has to be run over all of it by a restore. A *row* is a part
+//! that the code that writes a value gave a name to instead of writing it out (see [`intern`]): the first time, the bytes
+//! go to a table of the saved state, and each time after, only the number of the row is written. The code that reads the
+//! value gives the number back ([`read`]) and gets the bytes.
+//!
+//! What a row holds is for the code that makes it to say: Salsa keeps bytes. A row may name other rows, which were made before
+//! it, so a type is a row of the rows of the types it is made of.
+//!
+//! # What holds
+//!
+//! * The table only grows. A row's number is the same from when it is made to when the table is dropped, in every state
+//!   that has it, so the bytes of a value that was saved can be kept as they are by a state that is saved again (a memo
+//!   that was restored and was not read is written as the bytes it had), and a chunk of a file that has rows in it is the
+//!   same chunk in the file after.
+//! * A row is immutable, and the table is read with no more than a shared lock for the time it takes to find the page a row
+//!   is in, so values that are decoded at once on many threads read it at once.
+//! * Rows are numbered in the order they are first asked for. Saving asks in one order (the ingredients, and the memos of
+//!   each, in the order they are saved in), so the same state is saved as the same bytes.
+//! * Rows are used for the values of memos only: they are what is read when a value is, which is after a restore, and a restore
+//!   has the table by then. What is restored when its ingredient is (an input, a tracked or interned struct) is written in
+//!   full.
+//!
+//! # Where it lives
+//!
+//! The table is an ingredient of every database that persists (the last one, so it is saved after the values that make its rows
+//! and restored after the memos that name them), saved as pages: runs of rows with numbers one after another. A save that made
+//! rows adds a page to the file and leaves the pages of the last save where they are.
+
+use std::cell::RefCell;
+use std::sync::{Arc, RwLock};
+
+use crate::hash::FxHashMap;
+
+/// A page of the table is cut when it holds this many bytes: a chunk of a file is a number of pages, and what is read or
+/// kept is a chunk.
+const PAGE_BYTES: usize = 1 << 20;
+
+/// The number of a row in the table of the state it was made in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct RowId(u32);
+
+impl RowId {
+    /// The row with this number. Only a number that [`RowId::get`] gave is the number of a row.
+    pub const fn new(number: u32) -> Self {
+        Self(number)
+    }
+
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+/// Rows with numbers one after another, which is what is saved at once and, as a chunk, what a restore reads at once.
+#[derive(Debug)]
+struct Page {
+    first: u32,
+    /// Where each row ends in `bytes`.
+    ends: Box<[u32]>,
+    bytes: Box<[u8]>,
+}
+
+impl Page {
+    fn count(&self) -> u32 {
+        self.ends.len() as u32
+    }
+
+    fn row(&self, number: u32) -> &[u8] {
+        let at = (number - self.first) as usize;
+        let start = if at == 0 {
+            0
+        } else {
+            self.ends[at - 1] as usize
+        };
+        &self.bytes[start..self.ends[at] as usize]
+    }
+
+    /// The bytes a page is saved as: how many rows, where each ends, and what they hold. Numbers are little-endian.
+    fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 + 4 * self.ends.len() + self.bytes.len());
+        out.extend_from_slice(&self.count().to_le_bytes());
+        for end in &*self.ends {
+            out.extend_from_slice(&end.to_le_bytes());
+        }
+        out.extend_from_slice(&self.bytes);
+        out
+    }
+
+    fn decode(first: u32, data: &[u8]) -> Result<Self, &'static str> {
+        let (count, rest) = data
+            .split_first_chunk::<4>()
+            .ok_or("a page of rows is cut short")?;
+        let count = u32::from_le_bytes(*count) as usize;
+        let ends_len = count
+            .checked_mul(4)
+            .filter(|len| *len <= rest.len())
+            .ok_or("a page of rows says it has more rows than it has bytes")?;
+        let (ends, bytes) = rest.split_at(ends_len);
+        let ends: Box<[u32]> = ends
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|end| u32::from_le_bytes(*end))
+            .collect();
+        let mut previous = 0;
+        for &end in &*ends {
+            if end < previous {
+                return Err("the rows of a page end out of order");
+            }
+            previous = end;
+        }
+        if previous as usize != bytes.len() {
+            return Err("the rows of a page do not end where its bytes do");
+        }
+        first
+            .checked_add(count as u32)
+            .ok_or("a page of rows has numbers past the last")?;
+        Ok(Self {
+            first,
+            ends,
+            bytes: bytes.into(),
+        })
+    }
+}
+
+/// Rows made since the last that a page was made of: not in a file yet.
+#[derive(Debug, Default)]
+struct Pending {
+    ends: Vec<u32>,
+    bytes: Vec<u8>,
+}
+
+impl Pending {
+    fn push(&mut self, row: &[u8]) {
+        self.bytes.extend_from_slice(row);
+        self.ends
+            .push(u32::try_from(self.bytes.len()).expect("fewer than 4 GiB of rows are made"));
+    }
+
+    fn row(&self, at: usize) -> Option<&[u8]> {
+        let end = *self.ends.get(at)? as usize;
+        let start = if at == 0 {
+            0
+        } else {
+            self.ends[at - 1] as usize
+        };
+        Some(&self.bytes[start..end])
+    }
+
+    /// The rows as pages that start at `first`, each of about [`PAGE_BYTES`].
+    fn pages(&self, first: u32) -> Vec<Page> {
+        let mut pages = Vec::new();
+        let (mut from, mut start) = (0, 0usize);
+        for (at, &end) in self.ends.iter().enumerate() {
+            let last = at + 1 == self.ends.len();
+            if end as usize - start >= PAGE_BYTES || last {
+                let base = if from == 0 {
+                    0
+                } else {
+                    self.ends[from - 1] as usize
+                };
+                pages.push(Page {
+                    first: first + from as u32,
+                    ends: self.ends[from..=at]
+                        .iter()
+                        .map(|end| end - base as u32)
+                        .collect(),
+                    bytes: self.bytes[base..end as usize].into(),
+                });
+                from = at + 1;
+                start = end as usize;
+            }
+        }
+        pages
+    }
+}
+
+/// Where the rows that are equal are found: by a hash of their bytes. Built when the table is first asked to make a row, which a
+/// state that is only read never does.
+#[derive(Debug, Default)]
+struct Index {
+    /// The newest row of each hash.
+    heads: FxHashMap<u64, u32>,
+    /// For each row, the row before it of its hash, or `NONE`.
+    chain: Vec<u32>,
+}
+
+const NONE: u32 = u32::MAX;
+
+impl Index {
+    fn insert(&mut self, hash: u64, number: u32) {
+        debug_assert_eq!(self.chain.len(), number as usize);
+        let before = self.heads.insert(hash, number).unwrap_or(NONE);
+        self.chain.push(before);
+    }
+}
+
+fn hash_of(bytes: &[u8]) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = rustc_hash::FxHasher::default();
+    hasher.write(bytes);
+    hasher.write_usize(bytes.len());
+    hasher.finish()
+}
+
+#[derive(Debug, Default)]
+struct Inner {
+    /// The rows that are in a file, as pages in order.
+    pages: Vec<Arc<Page>>,
+    /// How many rows the pages have.
+    len: u32,
+    pending: Pending,
+    index: Option<Index>,
+}
+
+impl Inner {
+    fn row(&self, number: u32) -> Option<&[u8]> {
+        if number < self.len {
+            let at = self
+                .pages
+                .partition_point(|page| page.first + page.count() <= number);
+            Some(self.pages[at].row(number))
+        } else {
+            self.pending.row((number - self.len) as usize)
+        }
+    }
+
+    fn total(&self) -> u32 {
+        self.len + self.pending.ends.len() as u32
+    }
+
+    fn ensure_index(&mut self) {
+        if self.index.is_some() {
+            return;
+        }
+        let mut index = Index::default();
+        index.chain.reserve(self.total() as usize);
+        for number in 0..self.total() {
+            let row = self
+                .row(number)
+                .expect("every number below the total is a row");
+            index.insert(hash_of(row), number);
+        }
+        self.index = Some(index);
+    }
+}
+
+/// The rows of a database: see the [module](self).
+#[derive(Debug, Default)]
+pub(crate) struct RowTable {
+    inner: RwLock<Inner>,
+}
+
+impl RowTable {
+    fn read_inner(&self) -> std::sync::RwLockReadGuard<'_, Inner> {
+        self.inner.read().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn write_inner(&self) -> std::sync::RwLockWriteGuard<'_, Inner> {
+        self.inner.write().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The number of the row that holds `bytes`: the one that does, or a new one.
+    pub(crate) fn intern(&self, bytes: &[u8]) -> RowId {
+        let mut inner = self.write_inner();
+        inner.ensure_index();
+        let hash = hash_of(bytes);
+        let mut at = inner
+            .index
+            .as_ref()
+            .and_then(|index| index.heads.get(&hash))
+            .copied()
+            .unwrap_or(NONE);
+        while at != NONE {
+            if inner.row(at) == Some(bytes) {
+                return RowId(at);
+            }
+            at = inner.index.as_ref().expect("built above").chain[at as usize];
+        }
+        let number = inner.total();
+        assert!(number < NONE, "fewer than 2^32 rows are made");
+        inner.pending.push(bytes);
+        inner
+            .index
+            .as_mut()
+            .expect("built above")
+            .insert(hash, number);
+        RowId(number)
+    }
+
+    /// What the row holds, if there is one of that number.
+    pub(crate) fn read<R>(&self, row: RowId, then: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        let page = {
+            let inner = self.read_inner();
+            if row.0 < inner.len {
+                let at = inner
+                    .pages
+                    .partition_point(|page| page.first + page.count() <= row.0);
+                Arc::clone(&inner.pages[at])
+            } else {
+                // A row that no file has yet: only a value that was made in this process names it, and it is not decoded from
+                // bytes. It is copied so that `then` may read other rows.
+                let copy = inner.row(row.0)?.to_vec();
+                drop(inner);
+                return Some(then(&copy));
+            }
+        };
+        Some(then(page.row(row.0)))
+    }
+
+    /// Whether rows were made that no file has.
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.read_inner().pending.ends.is_empty()
+    }
+
+    /// How many rows there are.
+    pub(crate) fn len(&self) -> u32 {
+        self.read_inner().total()
+    }
+
+    /// The rows that a file has now: the pending ones are written, so they are pages.
+    pub(crate) fn promote(&self) {
+        let mut inner = self.write_inner();
+        if inner.pending.ends.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut inner.pending);
+        for page in pending.pages(inner.len) {
+            inner.len += page.count();
+            inner.pages.push(Arc::new(page));
+        }
+    }
+
+    /// What a save writes: for each page of the file, then for each page of what is pending, the number of its first row and its bytes.
+    fn pages_to_save(&self) -> (Vec<(u32, Vec<u8>)>, usize) {
+        let inner = self.read_inner();
+        let mut pages: Vec<(u32, Vec<u8>)> = inner
+            .pages
+            .iter()
+            .map(|page| (page.first, page.encode()))
+            .collect();
+        let promoted = pages.len();
+        pages.extend(
+            inner
+                .pending
+                .pages(inner.len)
+                .iter()
+                .map(|page| (page.first, page.encode())),
+        );
+        (pages, promoted)
+    }
+
+    /// The table a state was restored as: the pages it had, one after the other.
+    fn from_pages(pages: Vec<Page>) -> Self {
+        let len = pages.last().map_or(0, |page| page.first + page.count());
+        Self {
+            inner: RwLock::new(Inner {
+                pages: pages.into_iter().map(Arc::new).collect(),
+                len,
+                pending: Pending::default(),
+                index: None,
+            }),
+        }
+    }
+}
+
+thread_local! {
+    /// The table of the database whose values this thread is saving or restoring, and whether it is saving them.
+    static CONTEXT: RefCell<Option<(Arc<RowTable>, bool)>> = const { RefCell::new(None) };
+}
+
+/// For as long as it is held, the code on this thread that writes a value ([`intern`]) or reads one ([`read`]) is given
+/// `table`.
+#[must_use = "rows are available for as long as this is held"]
+pub(crate) struct Scope(Option<(Arc<RowTable>, bool)>);
+
+impl Scope {
+    /// Rows may be made as well as read: a value is being saved.
+    pub(crate) fn writing(table: &Arc<RowTable>) -> Self {
+        Self(CONTEXT.with(|it| it.replace(Some((Arc::clone(table), true)))))
+    }
+
+    /// Rows may be read: a value is being decoded.
+    pub(crate) fn reading(table: &Arc<RowTable>) -> Self {
+        Self(CONTEXT.with(|it| it.replace(Some((Arc::clone(table), false)))))
+    }
+
+    /// Rows may be read, from the table of the database that is attached to this thread (a query is being run): the scope a value
+    /// that was saved is decoded in. `None` where no database is attached, and a row that the value names is then not found.
+    pub(crate) fn reading_attached() -> Option<Self> {
+        let table =
+            crate::attach::with_attached_database(|db| RowsIngredient::table_of(db.zalsa()))?;
+        Some(Self::reading(&table))
+    }
+
+    /// No rows: what is written inside is written in full, and a row that is named inside is not found.
+    pub(crate) fn none() -> Self {
+        Self(CONTEXT.with(|it| it.replace(None)))
+    }
+}
+
+impl Drop for Scope {
+    fn drop(&mut self) {
+        // The thread may be ending: then there is nothing to put back.
+        let _ = CONTEXT.try_with(|it| it.replace(self.0.take()));
+    }
+}
+
+/// The number of a row that holds `bytes`, made if there is none: `Some` while a value is being saved into a state with a table
+/// of rows, and `None` where there is none (a value that is spilled to the store, or saved by anything that is not a save of a
+/// database), where what is written has to be the whole of it.
+///
+/// A value that is written with rows must be read with them: write the number, and the bytes of a part that was not made a row
+/// beside it, so that a reader can tell which it is given.
+pub fn intern(bytes: &[u8]) -> Option<RowId> {
+    let table = CONTEXT.with(|it| {
+        it.borrow()
+            .as_ref()
+            .filter(|(_, writing)| *writing)
+            .map(|(table, _)| Arc::clone(table))
+    })?;
+    Some(table.intern(bytes))
+}
+
+/// What the row `row` holds, given to `then`: `None` if no table of rows is given to this thread, or it has no such row, which a
+/// value that was not made by a save of this state or one that it was restored from does not name.
+pub fn read<R>(row: RowId, then: impl FnOnce(&[u8]) -> R) -> Option<R> {
+    let table = CONTEXT.with(|it| it.borrow().as_ref().map(|(table, _)| Arc::clone(table)))?;
+    table.read(row, then)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equal_bytes_are_one_row_and_numbers_follow_the_first_time_a_row_is_asked_for() {
+        let table = RowTable::default();
+        let a = table.intern(b"alpha");
+        let b = table.intern(b"beta");
+        assert_eq!((a.get(), b.get()), (0, 1));
+        assert_eq!(table.intern(b"alpha"), a);
+        assert_eq!(table.intern(b"beta"), b);
+        assert_eq!(table.intern(b"").get(), 2, "an empty row is a row");
+        assert_eq!(table.intern(b"").get(), 2);
+        assert_eq!(table.len(), 3);
+        assert_eq!(
+            table.read(a, |bytes| bytes.to_vec()),
+            Some(b"alpha".to_vec())
+        );
+        assert_eq!(table.read(RowId::new(3), |_| ()), None);
+    }
+
+    #[test]
+    fn rows_that_are_promoted_are_read_as_they_were_and_keep_their_numbers() {
+        let table = RowTable::default();
+        let made: Vec<(RowId, Vec<u8>)> = (0..1000u32)
+            .map(|n| {
+                let bytes = format!("row {n} {}", "x".repeat((n % 17) as usize)).into_bytes();
+                (table.intern(&bytes), bytes)
+            })
+            .collect();
+        assert!(table.has_pending());
+        table.promote();
+        assert!(!table.has_pending());
+        for (id, bytes) in &made {
+            assert_eq!(
+                table.read(*id, |row| row.to_vec()).as_deref(),
+                Some(&bytes[..])
+            );
+            assert_eq!(table.intern(bytes), *id, "an old row is found again");
+        }
+        let next = table.intern(b"a new one");
+        assert_eq!(next.get(), 1000);
+        assert!(table.has_pending());
+    }
+
+    #[test]
+    fn a_page_is_cut_when_it_is_big_and_the_pages_are_read_as_one_table() {
+        let table = RowTable::default();
+        let big = vec![7u8; PAGE_BYTES / 4];
+        let ids: Vec<RowId> = (0..10u8)
+            .map(|n| {
+                let mut row = big.clone();
+                row.push(n);
+                table.intern(&row)
+            })
+            .collect();
+        let (pages, promoted) = table.pages_to_save();
+        assert_eq!(promoted, 0);
+        assert!(pages.len() >= 2, "{} pages", pages.len());
+        assert_eq!(pages[0].0, 0);
+        table.promote();
+        let (again, promoted) = table.pages_to_save();
+        assert_eq!(promoted, again.len());
+        assert_eq!(
+            pages, again,
+            "what is saved is the same before and after it was written"
+        );
+        for (n, id) in ids.iter().enumerate() {
+            assert_eq!(table.read(*id, |row| *row.last().unwrap()), Some(n as u8));
+        }
+    }
+
+    #[test]
+    fn a_saved_page_is_decoded_to_what_it_was_and_a_damaged_one_is_refused() {
+        let table = RowTable::default();
+        for word in ["one", "", "three", "four"] {
+            table.intern(word.as_bytes());
+        }
+        let (pages, _) = table.pages_to_save();
+        let (first, bytes) = &pages[0];
+        let page = Page::decode(*first, bytes).unwrap();
+        assert_eq!(page.row(2), b"three");
+        assert_eq!(page.row(1), b"");
+
+        assert!(
+            Page::decode(0, &bytes[..bytes.len() - 1]).is_err(),
+            "bytes are missing"
+        );
+        assert!(Page::decode(0, &bytes[..3]).is_err());
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert!(
+            Page::decode(0, &longer).is_err(),
+            "bytes that no row ends at"
+        );
+        let mut unordered = bytes.clone();
+        unordered[4..8].copy_from_slice(&9u32.to_le_bytes());
+        assert!(Page::decode(0, &unordered).is_err());
+        let mut many = vec![0xff; 4];
+        many.extend_from_slice(&[0; 8]);
+        assert!(
+            Page::decode(0, &many).is_err(),
+            "more rows than there are bytes for"
+        );
+    }
+
+    #[test]
+    fn a_table_that_is_restored_finds_the_rows_it_has_and_adds_after_them() {
+        let made = RowTable::default();
+        for word in ["a", "bb", "ccc"] {
+            made.intern(word.as_bytes());
+        }
+        let (pages, _) = made.pages_to_save();
+        let restored = RowTable::from_pages(
+            pages
+                .iter()
+                .map(|(first, bytes)| Page::decode(*first, bytes).unwrap())
+                .collect(),
+        );
+        assert_eq!(restored.len(), 3);
+        assert!(!restored.has_pending());
+        assert_eq!(
+            restored.intern(b"bb").get(),
+            1,
+            "found, though no row was made in this process"
+        );
+        assert_eq!(restored.intern(b"dddd").get(), 3);
+    }
+
+    #[test]
+    fn rows_are_made_and_read_where_a_scope_gives_the_table_and_not_otherwise() {
+        let table = Arc::new(RowTable::default());
+        assert_eq!(intern(b"x"), None, "no scope");
+        let id = {
+            let _writing = Scope::writing(&table);
+            let id = intern(b"x").expect("a table is given");
+            assert_eq!(read(id, |row| row.to_vec()), Some(b"x".to_vec()));
+            {
+                let _none = Scope::none();
+                assert_eq!(
+                    intern(b"y"),
+                    None,
+                    "what is written inside is written in full"
+                );
+                assert_eq!(read(id, |_| ()), None);
+            }
+            assert_eq!(intern(b"x"), Some(id), "the scope is back");
+            id
+        };
+        assert_eq!(intern(b"x"), None, "the scope is gone");
+        {
+            let _reading = Scope::reading(&table);
+            assert_eq!(intern(b"z"), None, "a value that is read is not made");
+            assert_eq!(read(id, |row| row.len()), Some(1));
+            // A read may read another row: nothing is held while it runs.
+            assert_eq!(read(id, |_| read(id, |row| row.len())), Some(Some(1)));
+        }
+    }
+
+    #[test]
+    fn rows_are_read_on_many_threads_at_once() {
+        let table = Arc::new(RowTable::default());
+        let ids: Vec<RowId> = (0..5000u32)
+            .map(|n| table.intern(format!("row {n}").as_bytes()))
+            .collect();
+        table.promote();
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let (table, ids) = (&table, &ids);
+                scope.spawn(move || {
+                    let _reading = Scope::reading(table);
+                    for (n, id) in ids.iter().enumerate().skip(thread) {
+                        let expected = format!("row {n}");
+                        assert_eq!(read(*id, |row| row == expected.as_bytes()), Some(true));
+                    }
+                });
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The table as an ingredient of the database
+// ---------------------------------------------------------------------------------------------------------------------
+
+use std::any::TypeId;
+use std::fmt;
+
+use crate::function::VerifyResult;
+use crate::hash::{FxHashSet, FxIndexSet};
+use crate::ingredient::{Ingredient, Jar, Location};
+use crate::table::memo::MemoTableTypes;
+use crate::zalsa::{HasJar, IngredientIndex, JarKind, Zalsa};
+use crate::zalsa_local::QueryEdge;
+use crate::{DatabaseKeyIndex, Id, Revision};
+
+/// The jar of the table of rows, registered with every database that persists.
+pub(crate) struct RowsJar;
+
+pub(crate) struct RowsHasJar;
+
+impl HasJar for RowsHasJar {
+    type Jar = RowsJar;
+    const KIND: JarKind = JarKind::Rows;
+}
+
+impl Jar for RowsJar {
+    fn create_ingredients(
+        _zalsa: &mut Zalsa,
+        first_index: IngredientIndex,
+    ) -> Vec<Box<dyn Ingredient>> {
+        vec![Box::new(RowsIngredient {
+            index: first_index,
+            table: Arc::default(),
+        })]
+    }
+
+    fn id_struct_type_id() -> TypeId {
+        TypeId::of::<RowsIngredient>()
+    }
+}
+
+/// The rows of a database, saved and restored as an ingredient: after the values that name them when saving, and after the memos
+/// that hold those values when restoring (a value is not decoded until something reads it).
+pub(crate) struct RowsIngredient {
+    index: IngredientIndex,
+    table: Arc<RowTable>,
+}
+
+impl RowsIngredient {
+    fn of(zalsa: &Zalsa) -> &Self {
+        let index = zalsa.lookup_jar_by_type::<RowsJar>();
+        zalsa.lookup_ingredient(index).assert_type::<Self>()
+    }
+
+    /// The table of the database `zalsa` is the storage of.
+    pub(crate) fn table_of(zalsa: &Zalsa) -> Arc<RowTable> {
+        Arc::clone(&Self::of(zalsa).table)
+    }
+}
+
+impl fmt::Debug for RowsIngredient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RowsIngredient")
+            .field("index", &self.index)
+            .finish()
+    }
+}
+
+impl Ingredient for RowsIngredient {
+    fn location(&self) -> &'static Location {
+        &const {
+            Location {
+                file: file!(),
+                line: line!(),
+            }
+        }
+    }
+
+    fn ingredient_index(&self) -> IngredientIndex {
+        self.index
+    }
+
+    unsafe fn maybe_changed_after(
+        &self,
+        _zalsa: &Zalsa,
+        _db: crate::database::RawDatabase<'_>,
+        _input: Id,
+        _revision: Revision,
+    ) -> VerifyResult {
+        // Nothing depends on a row: a value that names one is a value, and is as current as the memo that has it.
+        VerifyResult::unchanged()
+    }
+
+    fn collect_minimum_serialized_edges(
+        &self,
+        _reader: &crate::zalsa::MemoReader<'_>,
+        edge: QueryEdge,
+        serialized_edges: &mut FxIndexSet<QueryEdge>,
+        _flattener: &mut crate::flatten::EdgeFlattener,
+    ) {
+        serialized_edges.insert(edge);
+    }
+
+    fn flatten_cycle_head_dependencies(
+        &self,
+        _zalsa: &Zalsa,
+        _id: Id,
+        _flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
+        _seen: &mut FxHashSet<DatabaseKeyIndex>,
+    ) {
+    }
+
+    fn fmt_index(&self, index: Id, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(fmt, "rows({index:?})")
+    }
+
+    fn debug_name(&self) -> &'static str {
+        "rows"
+    }
+
+    fn is_persistable(&self) -> bool {
+        true
+    }
+
+    /// Saved where there are memos to save (a value that names rows is a memo's), and where a state that was restored had rows. Whether
+    /// the values name any is not known until they are written, and the header of a state says which ingredients it has before
+    /// that, so it is saved whether or not they will: a table that has no rows is an empty map.
+    fn should_serialize(&self, zalsa: &Zalsa) -> bool {
+        self.table.len() > 0
+            || zalsa.ingredients().any(|ingredient| {
+                ingredient.jar_kind() == JarKind::TrackedFn && ingredient.should_serialize(zalsa)
+            })
+    }
+
+    fn serialize<'db>(
+        &'db self,
+        inspection: &'db crate::zalsa::MemoInspection<'db>,
+        f: &mut dyn FnMut(&dyn erased_serde::Serialize),
+    ) {
+        let (pages, promoted) = self.table.pages_to_save();
+        let plan = inspection.storage().chunk_plan_of(self.index);
+        f(&SerializeRows {
+            pages,
+            promoted,
+            plan,
+        });
+    }
+
+    fn deserialize(
+        &mut self,
+        _zalsa: &mut Zalsa,
+        deserializer: &mut dyn erased_serde::Deserializer,
+    ) -> Result<(), erased_serde::Error> {
+        let mut pages = Vec::new();
+        serde::de::DeserializeSeed::deserialize(
+            DeserializeRows { pages: &mut pages },
+            deserializer,
+        )?;
+        self.table = Arc::new(RowTable::from_pages(pages));
+        Ok(())
+    }
+
+    fn jar_kind(&self) -> JarKind {
+        JarKind::Rows
+    }
+
+    fn keys_are_slots(&self) -> bool {
+        false
+    }
+
+    fn memo_table_types(&self) -> &MemoTableTypes {
+        unreachable!("the table of rows does not allocate pages")
+    }
+
+    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
+        self
+    }
+
+    fn field_changed_at(&self, _zalsa: &Zalsa, _id: Id) -> Option<Revision> {
+        None
+    }
+}
+
+impl crate::ingredient::PersistIngredient for RowsIngredient {
+    /// Nothing is pending: what the table holds is what a file has.
+    fn unchanged_since_restore(&self) -> bool {
+        !self.table.has_pending()
+    }
+
+    /// The rows that were made are in the file that was written (or were restored from one): they are pages now.
+    fn mark_restored(&self) {
+        self.table.promote();
+    }
+
+    fn copy_restore_configuration(&self, _target: &mut dyn Ingredient) {}
+}
+
+/// What is saved: the pages, each as an entry keyed by the number of its first row. A page that a file already has, as the plan
+/// says how the last state cut the entries, is a marker (see [`crate::chunks`]) for the chunk it is in.
+struct SerializeRows {
+    pages: Vec<(u32, Vec<u8>)>,
+    /// How many of the pages are in a file: the others were made since.
+    promoted: usize,
+    plan: Option<Arc<Vec<crate::chunks::PlannedChunk>>>,
+}
+
+/// The bytes of a page, which are bytes to the format and not a list of numbers.
+struct PageBytes<'a>(&'a [u8]);
+
+impl serde::Serialize for PageBytes<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(self.0)
+    }
+}
+
+impl serde::Serialize for SerializeRows {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let blobs = crate::blob::writing();
+        let keys: Vec<String> = self
+            .pages
+            .iter()
+            .map(|(first, _)| crate::chunks::number_key(u64::from(*first)))
+            .collect();
+        // For each run of the pages, the chunk of the plan it is, or else one page.
+        let mut runs: Vec<(usize, Option<usize>)> = Vec::new();
+        if let Some(plan) = self.plan.as_ref().filter(|plan| !plan.is_empty()) {
+            let first: FxHashMapStr<'_> = plan
+                .iter()
+                .enumerate()
+                .map(|(index, chunk)| (chunk.first_key.as_str(), index))
+                .collect();
+            let mut at = 0;
+            while at < self.pages.len() {
+                if at < self.promoted
+                    && let Some(&index) = first.get(keys[at].as_str())
+                {
+                    let chunk = &plan[index];
+                    let end =
+                        at.saturating_add(usize::try_from(chunk.entries).unwrap_or(usize::MAX));
+                    if end <= self.promoted
+                        && crate::chunks::key_digest(keys[at..end].iter().map(String::as_str))
+                            == chunk.keys
+                    {
+                        runs.push((at, Some(index)));
+                        at = end;
+                        continue;
+                    }
+                }
+                runs.push((at, None));
+                at += 1;
+            }
+        } else {
+            runs.extend((0..self.pages.len()).map(|at| (at, None)));
+        }
+
+        let mut map = serializer.serialize_map(Some(runs.len()))?;
+        for (at, reused) in runs {
+            if let Some(index) = reused {
+                map.serialize_entry(&format!("{}{index}", crate::chunks::REUSED_PREFIX), &())?;
+                continue;
+            }
+            let (first, bytes) = &self.pages[at];
+            crate::blob::serialize_entry(
+                &mut map,
+                blobs,
+                &u64::from(*first),
+                &PageBytes(bytes),
+                serde::ser::Error::custom,
+            )?;
+        }
+        map.end()
+    }
+}
+
+type FxHashMapStr<'a> = crate::hash::FxHashMap<&'a str, usize>;
+
+/// The bytes of a page, as the format gives them.
+struct PageBuf(Vec<u8>);
+
+impl<'de> serde::Deserialize<'de> for PageBuf {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = PageBuf;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("the bytes of a page of rows")
+            }
+
+            fn visit_bytes<E: serde::de::Error>(self, bytes: &[u8]) -> Result<PageBuf, E> {
+                Ok(PageBuf(bytes.to_vec()))
+            }
+
+            fn visit_byte_buf<E: serde::de::Error>(self, bytes: Vec<u8>) -> Result<PageBuf, E> {
+                Ok(PageBuf(bytes))
+            }
+
+            // A format that has no bytes writes them as a list of numbers.
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<PageBuf, A::Error> {
+                let mut bytes = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(byte) = seq.next_element::<u8>()? {
+                    bytes.push(byte);
+                }
+                Ok(PageBuf(bytes))
+            }
+        }
+
+        deserializer.deserialize_bytes(Visitor)
+    }
+}
+
+struct DeserializeRows<'a> {
+    pages: &'a mut Vec<Page>,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for DeserializeRows<'_> {
+    type Value = ();
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for DeserializeRows<'_> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+        formatter.write_str("a map of pages of rows")
+    }
+
+    fn visit_map<M: serde::de::MapAccess<'de>>(self, mut access: M) -> Result<(), M::Error> {
+        use serde::de::Error;
+        let blobs = crate::blob::reading();
+        while let Some(first) = access.next_key::<u64>()? {
+            let bytes: PageBuf = crate::blob::next_value(&mut access, blobs)?;
+            let first = u32::try_from(first).map_err(Error::custom)?;
+            let expected = self
+                .pages
+                .last()
+                .map_or(0, |page| page.first + page.count());
+            if first != expected {
+                return Err(Error::custom(format!(
+                    "a page of rows starts at {first}, and the one before it ends at {expected}"
+                )));
+            }
+            self.pages
+                .push(Page::decode(first, &bytes.0).map_err(Error::custom)?);
+        }
+        Ok(())
+    }
+}

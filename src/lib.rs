@@ -313,6 +313,8 @@ mod memo_ingredient_indices;
 mod ownership;
 mod return_mode;
 mod revision;
+#[cfg(feature = "persistence")]
+pub mod rows;
 mod runtime;
 mod salsa_struct;
 mod salsa_value;

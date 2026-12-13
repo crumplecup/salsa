@@ -1778,6 +1778,7 @@ where
                         None => memo
                             .encoded()
                             .and_then(|bytes| {
+                                let _rows = crate::rows::Scope::reading_attached();
                                 C::deserialize(&mut rmp_serde::Deserializer::new(bytes.as_ref()))
                                     .ok()
                             })
@@ -1898,6 +1899,7 @@ where
                         crate::variants::ids_written(|serializer| C::serialize(value, serializer))
                     }
                     None => {
+                        let _rows = crate::rows::Scope::reading_attached();
                         let decoded = C::deserialize(&mut rmp_serde::Deserializer::new(
                             memo.encoded()?.as_ref(),
                         ))
@@ -2864,6 +2866,8 @@ mod persistence {
             let after_table = started.elapsed();
             // Second pass: each memo, with its origin as the sets are numbered, and for each run of
             // memos that is a chunk of the last state and as it was, the chunk and not the memos.
+            // The rows the values of these memos may name parts as: the database's, which is saved after them.
+            let rows = crate::rows::RowsIngredient::table_of(zalsa);
             let mut reused_chunks = table_taken
                 .as_ref()
                 .map_or(0, |(chunks, _)| chunks.len() as u64);
@@ -2916,6 +2920,7 @@ mod persistence {
                     memo.counts_as_current(zalsa),
                     replay.is_some(),
                     *errors,
+                    Some(&rows),
                 );
                 #[cfg(feature = "accumulator")]
                 let mapped = {
@@ -3060,11 +3065,13 @@ mod persistence {
                             .map(|&(key, _)| QueryEdge::input(key))
                             .collect()
                     };
+                    // A kept variant is decoded when its key is looked at, apart from the table: it is written in full.
                     let memo = memo.with_origin(
                         PersistentQueryOrigin::shared_derived(Vec::new(), edges),
                         memo.counts_as_current(zalsa),
                         memo.accumulator_replay_for_variant(zalsa, read).is_some(),
                         *errors,
+                        None,
                     );
                     #[cfg(feature = "accumulator")]
                     let memo = memo.with_contributors(contributors);
