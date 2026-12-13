@@ -473,6 +473,9 @@ impl<C: Configuration> crate::ingredient::PersistIngredient for IngredientImpl<C
         self.touched.clear();
         self.durability_changed.clear();
     }
+    fn changed_durability_by(&self) -> Option<String> {
+        self.durability_changed.touched_by()
+    }
     fn changed_durability(&self) -> bool {
         self.durability_changed.is_touched()
     }

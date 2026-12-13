@@ -832,6 +832,22 @@ mod persistence {
             let durabilities_held = zalsa
                 .ingredients()
                 .all(|ingredient| !ingredient.as_persist().changed_durability());
+            if !durabilities_held {
+                let changed: Vec<_> = zalsa
+                    .ingredients()
+                    .filter(|ingredient| ingredient.as_persist().changed_durability())
+                    .map(|ingredient| {
+                        (
+                            ingredient.debug_name(),
+                            ingredient.as_persist().changed_durability_by(),
+                        )
+                    })
+                    .collect();
+                crate::tracing::diag!(INFO, target: "salsa::save_reuse",
+                    changed = ?changed,
+                    "a write changed the durability of an input, so no ingredient of tracked functions is copied whole"
+                );
+            }
             for ingredient in ingredients {
                 let untouched = ingredient.as_persist().unchanged_since_restore();
                 let verified = ingredient.as_persist().all_verified_now(zalsa);

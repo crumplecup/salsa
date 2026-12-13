@@ -651,6 +651,10 @@ pub trait PersistIngredient: Ingredient {
     fn changed_durability(&self) -> bool {
         false
     }
+    /// Where the durability of something in the ingredient was first changed since the restore, if it was and the ingredient says.
+    fn changed_durability_by(&self) -> Option<String> {
+        None
+    }
     /// Whether every memo this ingredient would serialize is verified as of the current revision.
     /// A state is saved with canonical revision stamps only when every ingredient says so (see
     /// `stamps`); an ingredient with no memos has nothing that could be out of date.
