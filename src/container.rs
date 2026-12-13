@@ -89,6 +89,24 @@ struct SegmentIndex {
     chunks: Vec<Chunk>,
 }
 
+impl SegmentIndex {
+    fn summary(&self, reused: u64, chunks: u64, chunks_reused: u64) -> IngredientSave {
+        IngredientSave {
+            name: self.name.clone(),
+            bytes: self.chunks.iter().map(|chunk| chunk.span.len).sum(),
+            reused,
+            table: self
+                .chunks
+                .iter()
+                .filter(|chunk| chunk.first_key == TABLE)
+                .map(|chunk| chunk.span.len)
+                .sum(),
+            chunks,
+            chunks_reused,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct Index {
     host: Span,
@@ -166,7 +184,7 @@ pub struct ChunkInfo<'a> {
 }
 
 /// What a save did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SaveStats {
     /// The size of the file.
     pub bytes: u64,
@@ -178,6 +196,22 @@ pub struct SaveStats {
     pub chunks_reused: u64,
     /// The bytes of what is not encoded again.
     pub bytes_reused: u64,
+    /// What each ingredient came to, in the order they were saved.
+    pub ingredients: Vec<IngredientSave>,
+}
+
+/// What a save made of one ingredient: where its bytes in the file came from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IngredientSave {
+    pub name: String,
+    pub bytes: u64,
+    /// Of `bytes`, what was copied from the last file.
+    pub reused: u64,
+    /// Of `bytes`, the chunk with what the memos refer to (the sets), which is always written anew when anything in the
+    /// ingredient is.
+    pub table: u64,
+    pub chunks: u64,
+    pub chunks_reused: u64,
 }
 
 /// What a restore did.
@@ -572,6 +606,8 @@ pub fn save(
         |part| Ok(rmp_serde::encode::write(&mut header, part)?),
         |segment, part| {
             stats.segments += 1;
+            let (reused_before, chunks_before, chunks_reused_before) =
+                (stats.bytes_reused, stats.chunks, stats.chunks_reused);
             let old =
                 last.and_then(|file| Some((file, file.segment(segment.index, segment.name)?)));
             if segment.unchanged
@@ -586,15 +622,27 @@ pub fn save(
                 stats.chunks += chunks.len() as u64;
                 stats.chunks_reused += chunks.len() as u64;
                 stats.bytes_reused += chunks.iter().map(|chunk| chunk.span.len).sum::<u64>();
-                segments.push(SegmentIndex {
+                let made = SegmentIndex {
                     chunks,
                     ..old.clone()
-                });
+                };
+                stats.ingredients.push(made.summary(
+                    stats.bytes_reused - reused_before,
+                    stats.chunks - chunks_before,
+                    stats.chunks_reused - chunks_reused_before,
+                ));
+                segments.push(made);
                 return Ok(());
             }
             let mut bytes = Vec::new();
             rmp_serde::encode::write(&mut bytes, part)?;
-            segments.push(writer.write_segment(segment, &bytes, old, &mut stats)?);
+            let made = writer.write_segment(segment, &bytes, old, &mut stats)?;
+            stats.ingredients.push(made.summary(
+                stats.bytes_reused - reused_before,
+                stats.chunks - chunks_before,
+                stats.chunks_reused - chunks_reused_before,
+            ));
+            segments.push(made);
             Ok(())
         },
     )?;
