@@ -23,6 +23,10 @@ const NODES: usize = 8_000;
 const MEMOS: usize = 60_000;
 const SCATTER: usize = 40;
 const CURRENT: usize = 100_000;
+/// A group of inputs that many memos reach through a query that is not saved, and how many memos: a set of thousands of edges that is
+/// a run or two, as the sets of the memos of a crate are the files of the crate.
+const GROUP: usize = 4_000;
+const WIDE: usize = 2_000;
 const SAMPLES: u32 = 3;
 
 #[salsa::input(persist)]
@@ -51,6 +55,25 @@ fn reach(db: &dyn Database, nodes: Nodes, own: usize) -> usize {
 #[salsa::tracked(returns(copy), persist)]
 fn member(db: &dyn Database, nodes: Nodes, own: usize) -> usize {
     reach(db, nodes, own) + 1
+}
+
+/// What `wide` reads through: every input of the group.
+#[salsa::tracked(returns(copy))]
+fn group_sum(db: &dyn Database, nodes: Nodes) -> usize {
+    nodes.all(db)[..GROUP]
+        .iter()
+        .map(|node| node.value(db))
+        .sum()
+}
+
+#[salsa::tracked(returns(copy))]
+fn wide_reach(db: &dyn Database, nodes: Nodes, own: usize) -> usize {
+    group_sum(db, nodes) + nodes.all(db)[GROUP + own].value(db)
+}
+
+#[salsa::tracked(returns(copy), persist)]
+fn wide(db: &dyn Database, nodes: Nodes, own: usize) -> usize {
+    wide_reach(db, nodes, own) + 1
 }
 
 #[salsa::tracked(returns(copy), persist)]
@@ -124,6 +147,11 @@ fn timed_save(db: &mut Db, file: &SavedFile, path: &Path) -> SaveStats {
     save(db, b"", Some(file), path).unwrap()
 }
 
+#[inline(never)]
+fn timed_save_cold(db: &mut Db, path: &Path) -> SaveStats {
+    save(db, b"", None, path).unwrap()
+}
+
 #[divan::bench(sample_count = SAMPLES, sample_size = 1)]
 fn restore(bencher: divan::Bencher) {
     bencher
@@ -147,6 +175,24 @@ fn certify_current(bencher: divan::Bencher) {
         })
         .bench_local_refs(|db| {
             assert!(timed_certify(db) as usize >= CURRENT);
+        });
+}
+
+/// A save of what was made from nothing: every memo's dependencies are made into sets.
+#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
+fn save_cold(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let db = Db::default();
+            let all: Vec<Node> = (0..GROUP + WIDE).map(|n| Node::new(&db, n)).collect();
+            let nodes = Nodes::new(&db, all);
+            for own in 0..WIDE {
+                wide(&db, nodes, own);
+            }
+            (db, directory("save_cold").join("db.saved"))
+        })
+        .bench_local_refs(|(db, path)| {
+            black_box(timed_save_cold(db, path));
         });
 }
 

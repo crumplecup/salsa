@@ -2493,6 +2493,9 @@ mod persistence {
             let mut added: Vec<LeafSet> = Vec::new();
             let mut made_seen = 0;
             let after_restored_sets = started.elapsed();
+            // What the edges of the sets are, by ingredient: for a message only, and a visit of every edge of every set (billions, in a workspace),
+            // so it is made when the message is asked for.
+            let tally_kinds = crate::tracing::diag_enabled!(INFO, target: "salsa::persistence");
             let mut by_kind: std::collections::BTreeMap<&'static str, u64> = Default::default();
             let mut own_edges: u64 = 0;
             let mut count = 0_usize;
@@ -2605,15 +2608,17 @@ mod persistence {
                 }
                 for set in sets {
                     numbers.entry(Arc::as_ptr(set)).or_insert_with(|| {
-                        for edge in flattener.edges_of(set) {
-                            let name = if edge.is_watermark() {
-                                "<watermark>"
-                            } else {
-                                zalsa
-                                    .lookup_ingredient(edge.key().ingredient_index())
-                                    .debug_name()
-                            };
-                            *by_kind.entry(name).or_default() += 1;
+                        if tally_kinds {
+                            for edge in flattener.edges_of(set) {
+                                let name = if edge.is_watermark() {
+                                    "<watermark>"
+                                } else {
+                                    zalsa
+                                        .lookup_ingredient(edge.key().ingredient_index())
+                                        .debug_name()
+                                };
+                                *by_kind.entry(name).or_default() += 1;
+                            }
                         }
                         added.push(Arc::clone(set));
                         u32::try_from(restored_count + added.len() - 1)
