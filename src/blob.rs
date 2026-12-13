@@ -151,6 +151,100 @@ where
     decode(&bytes)
 }
 
+/// Reads the runs of the sets of a table (see `flatten::SavedSets`): a list of lists of `(start, length)`.
+///
+/// Of all that a restore reads these are the most numbers, and each is read by Serde's generic path
+/// (a tuple visitor and a number visitor, some thirty instructions for a number). From the bytes of an entry
+/// they are read here directly, as MessagePack writes a list of lists of pairs of unsigned integers; bytes that are
+/// anything else (another encoder's choice of how to write a number, a damaged entry) are read by the generic path, which
+/// gives the error or the same runs.
+pub(crate) fn next_runs<'de, M>(
+    access: &mut M,
+    blobs: bool,
+) -> Result<Vec<Vec<(u32, u32)>>, M::Error>
+where
+    M: de::MapAccess<'de>,
+{
+    if !blobs {
+        return access.next_value();
+    }
+    let mut bytes = Cow::Borrowed(&[][..]);
+    access.next_value_seed(Blob(&mut bytes))?;
+    match read_runs(&bytes) {
+        Some(runs) => Ok(runs),
+        None => decode(&bytes),
+    }
+}
+
+/// The runs of the sets in `bytes`, if they are written the way MessagePack's encoder writes them.
+fn read_runs(bytes: &[u8]) -> Option<Vec<Vec<(u32, u32)>>> {
+    let mut at = 0;
+    let sets = read_array_len(bytes, &mut at)?;
+    // A set is at least a byte, so a length that the bytes cannot hold is a damaged entry, and is not made room for.
+    let mut all = Vec::with_capacity(sets.min(bytes.len()));
+    for _ in 0..sets {
+        let runs = read_array_len(bytes, &mut at)?;
+        if runs > bytes.len() - at {
+            return None;
+        }
+        let mut set = Vec::with_capacity(runs);
+        for _ in 0..runs {
+            if *bytes.get(at)? != 0x92 {
+                return None;
+            }
+            at += 1;
+            let start = read_unsigned(bytes, &mut at)?;
+            let length = read_unsigned(bytes, &mut at)?;
+            set.push((start, length));
+        }
+        all.push(set);
+    }
+    (at == bytes.len()).then_some(all)
+}
+
+fn read_array_len(bytes: &[u8], at: &mut usize) -> Option<usize> {
+    let tag = *bytes.get(*at)?;
+    *at += 1;
+    match tag {
+        0x90..=0x9f => Some(usize::from(tag & 0x0f)),
+        0xdc => {
+            let n = u16::from_be_bytes(bytes.get(*at..*at + 2)?.try_into().ok()?);
+            *at += 2;
+            Some(usize::from(n))
+        }
+        0xdd => {
+            let n = u32::from_be_bytes(bytes.get(*at..*at + 4)?.try_into().ok()?);
+            *at += 4;
+            usize::try_from(n).ok()
+        }
+        _ => None,
+    }
+}
+
+fn read_unsigned(bytes: &[u8], at: &mut usize) -> Option<u32> {
+    let tag = *bytes.get(*at)?;
+    *at += 1;
+    match tag {
+        0x00..=0x7f => Some(u32::from(tag)),
+        0xcc => {
+            let n = *bytes.get(*at)?;
+            *at += 1;
+            Some(u32::from(n))
+        }
+        0xcd => {
+            let n = u16::from_be_bytes(bytes.get(*at..*at + 2)?.try_into().ok()?);
+            *at += 2;
+            Some(u32::from(n))
+        }
+        0xce => {
+            let n = u32::from_be_bytes(bytes.get(*at..*at + 4)?.try_into().ok()?);
+            *at += 4;
+            Some(n)
+        }
+        _ => None,
+    }
+}
+
 /// Reads a value from the bytes of an entry, keeping the error of the format for what restores it.
 pub(crate) fn decode<V, E>(bytes: &[u8]) -> Result<V, E>
 where
@@ -211,6 +305,62 @@ impl<'de> de::DeserializeSeed<'de> for Blob<'_, 'de> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn encoded(runs: &Vec<Vec<(u32, u32)>>) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        rmp_serde::encode::write(&mut bytes, runs).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn runs_are_read_as_the_generic_path_reads_them() {
+        let numbers = [0, 1, 127, 128, 255, 256, 65_535, 65_536, u32::MAX];
+        let mut runs: Vec<Vec<(u32, u32)>> = vec![vec![], vec![(0, 0)]];
+        // Sets of every width of length, and of every width of number.
+        for width in [1, 15, 16, 17, 300] {
+            runs.push(
+                (0..width)
+                    .map(|at| {
+                        (
+                            numbers[at % numbers.len()],
+                            numbers[(at * 7) % numbers.len()],
+                        )
+                    })
+                    .collect(),
+            );
+        }
+        // More sets than a one-byte length holds.
+        runs.extend((0..70_000u32).map(|at| vec![(at, at % 5)]));
+        let bytes = encoded(&runs);
+        assert_eq!(read_runs(&bytes).as_ref(), Some(&runs));
+        assert_eq!(read_runs(&encoded(&Vec::new())), Some(Vec::new()));
+    }
+
+    #[test]
+    fn runs_that_are_not_written_as_expected_are_left_to_the_generic_path() {
+        let runs = vec![vec![(1, 2), (3, 4)], vec![(5, 6)]];
+        let bytes = encoded(&runs);
+        // Cut short, and with something after.
+        assert_eq!(read_runs(&bytes[..bytes.len() - 1]), None);
+        let mut longer = bytes.clone();
+        longer.push(0);
+        assert_eq!(read_runs(&longer), None);
+        // A number written wider than needed is the same number, in whatever width the fast path knows...
+        let mut wide = vec![0x91, 0x91, 0x92, 0xce, 0, 0, 0, 1, 0x02];
+        assert_eq!(read_runs(&wide), Some(vec![vec![(1, 2)]]));
+        // ...and a width it does not know (another encoder's) is left to the generic path, which reads it.
+        wide = vec![0x91, 0x91, 0x92, 0xcf, 0, 0, 0, 0, 0, 0, 0, 1, 0x02];
+        assert_eq!(read_runs(&wide), None);
+        assert_eq!(
+            decode::<Vec<Vec<(u32, u32)>>, serde::de::value::Error>(&wide).ok(),
+            Some(vec![vec![(1, 2)]])
+        );
+        // A length that the bytes cannot hold is not made room for.
+        wide = vec![0xdd, 0xff, 0xff, 0xff, 0xff];
+        assert_eq!(read_runs(&wide), None);
+        wide = vec![0x91, 0xdd, 0xff, 0xff, 0xff, 0xff];
+        assert_eq!(read_runs(&wide), None);
+    }
 
     #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
     struct Entry {

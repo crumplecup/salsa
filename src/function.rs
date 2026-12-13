@@ -3668,7 +3668,7 @@ mod persistence {
                             crate::DependencyRestoreError::InvalidFieldOrder { field: "sets+" },
                         ));
                     };
-                    let added: Vec<Vec<(u32, u32)>> = crate::blob::next_value(&mut access, blobs)?;
+                    let added = crate::blob::next_runs(&mut access, blobs)?;
                     sets.extend(added);
                     continue;
                 }
@@ -3729,7 +3729,7 @@ mod persistence {
                             crate::DependencyRestoreError::InvalidFieldOrder { field: "sets" },
                         ));
                     }
-                    sets = Some(crate::blob::next_value(&mut access, blobs)?);
+                    sets = Some(crate::blob::next_runs(&mut access, blobs)?);
                     continue;
                 }
                 saw_memo = true;
