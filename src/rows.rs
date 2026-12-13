@@ -249,9 +249,19 @@ impl Inner {
 }
 
 /// The rows of a database: see the [module](self).
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct RowTable {
     inner: RwLock<Inner>,
+    /// What the code that reads rows made of them (see [`cached`]), by row.
+    made: RwLock<FxHashMap<u32, Arc<dyn std::any::Any + Send + Sync>>>,
+}
+
+impl std::fmt::Debug for RowTable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RowTable")
+            .field("inner", &self.inner)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RowTable {
@@ -311,6 +321,34 @@ impl RowTable {
         Some(then(page.row(row.0)))
     }
 
+    /// What `make` makes of the row, made once for the table: a row that is read many times is turned into what it stands for once.
+    pub(crate) fn cached<T: Clone + Send + Sync + 'static>(
+        &self,
+        row: RowId,
+        make: impl FnOnce(&[u8]) -> Option<T>,
+    ) -> Option<T> {
+        let found = self
+            .made
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&row.0)
+            .cloned();
+        if let Some(found) = found {
+            if let Some(value) = found.downcast_ref::<T>() {
+                return Some(value.clone());
+            }
+            // Another kind of thing was made of this row: not kept.
+            return self.read(row, make)?;
+        }
+        let value = self.read(row, make)??;
+        self.made
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .entry(row.0)
+            .or_insert_with(|| Arc::new(value.clone()));
+        Some(value)
+    }
+
     /// Whether rows were made that no file has.
     pub(crate) fn has_pending(&self) -> bool {
         !self.read_inner().pending.ends.is_empty()
@@ -363,29 +401,47 @@ impl RowTable {
                 pending: Pending::default(),
                 index: None,
             }),
+            made: RwLock::default(),
         }
     }
 }
 
+struct Context {
+    table: Arc<RowTable>,
+    writing: bool,
+    /// What the code that reads or writes values keeps while one is (see [`with_scratch`]): one of each kind.
+    scratch: Vec<(std::any::TypeId, Box<dyn std::any::Any>)>,
+}
+
 thread_local! {
     /// The table of the database whose values this thread is saving or restoring, and whether it is saving them.
-    static CONTEXT: RefCell<Option<(Arc<RowTable>, bool)>> = const { RefCell::new(None) };
+    static CONTEXT: RefCell<Option<Context>> = const { RefCell::new(None) };
 }
 
 /// For as long as it is held, the code on this thread that writes a value ([`intern`]) or reads one ([`read`]) is given
 /// `table`.
 #[must_use = "rows are available for as long as this is held"]
-pub(crate) struct Scope(Option<(Arc<RowTable>, bool)>);
+pub(crate) struct Scope(Option<Context>);
 
 impl Scope {
+    fn enter(table: &Arc<RowTable>, writing: bool) -> Self {
+        Self(CONTEXT.with(|it| {
+            it.replace(Some(Context {
+                table: Arc::clone(table),
+                writing,
+                scratch: Vec::new(),
+            }))
+        }))
+    }
+
     /// Rows may be made as well as read: a value is being saved.
     pub(crate) fn writing(table: &Arc<RowTable>) -> Self {
-        Self(CONTEXT.with(|it| it.replace(Some((Arc::clone(table), true)))))
+        Self::enter(table, true)
     }
 
     /// Rows may be read: a value is being decoded.
     pub(crate) fn reading(table: &Arc<RowTable>) -> Self {
-        Self(CONTEXT.with(|it| it.replace(Some((Arc::clone(table), false)))))
+        Self::enter(table, false)
     }
 
     /// Rows may be read, from the table of the database that is attached to this thread (a query is being run): the scope a value
@@ -419,17 +475,72 @@ pub fn intern(bytes: &[u8]) -> Option<RowId> {
     let table = CONTEXT.with(|it| {
         it.borrow()
             .as_ref()
-            .filter(|(_, writing)| *writing)
-            .map(|(table, _)| Arc::clone(table))
+            .filter(|context| context.writing)
+            .map(|context| Arc::clone(&context.table))
     })?;
     Some(table.intern(bytes))
+}
+
+/// Whether [`intern`] gives rows: a value is being saved into a state with a table. What is worth writing as a row is a question
+/// that costs something to ask (the bytes of a part are made to be named), and is not asked where there is no table.
+pub fn writing() -> bool {
+    CONTEXT.with(|it| it.borrow().as_ref().is_some_and(|context| context.writing))
 }
 
 /// What the row `row` holds, given to `then`: `None` if no table of rows is given to this thread, or it has no such row, which a
 /// value that was not made by a save of this state or one that it was restored from does not name.
 pub fn read<R>(row: RowId, then: impl FnOnce(&[u8]) -> R) -> Option<R> {
-    let table = CONTEXT.with(|it| it.borrow().as_ref().map(|(table, _)| Arc::clone(table)))?;
+    let table = CONTEXT.with(|it| {
+        it.borrow()
+            .as_ref()
+            .map(|context| Arc::clone(&context.table))
+    })?;
     table.read(row, then)
+}
+
+/// What `make` makes of the bytes of the row `row`, made once for the database and kept: the same as [`read`] for a row that is read
+/// once, and a row that a thousand values name is made into what it stands for the first time and cloned after. `T` is what the
+/// code that reads the row means by it (a type, say, that the bytes say how to build and that is interned when built). `None` as
+/// `read` says it, or if `make` says so.
+///
+/// `make` runs where no lock is held, and may read other rows. Two threads that ask at once may both make it: they make the same
+/// thing, and one is kept.
+pub fn cached<T: Clone + Send + Sync + 'static>(
+    row: RowId,
+    make: impl FnOnce(&[u8]) -> Option<T>,
+) -> Option<T> {
+    let table = CONTEXT.with(|it| {
+        it.borrow()
+            .as_ref()
+            .map(|context| Arc::clone(&context.table))
+    })?;
+    table.cached(row, make)
+}
+
+/// Run `then` with a `T` that is kept for as long as the value that is being saved or read is: made with `T::default()` the first
+/// time it is asked for in it. `None` where there is no scope. What a value is made of repeats within it (the types of the
+/// variables of one body are the same few), and a thing that is worked out for a part is not worked out again for the same part
+/// there.
+///
+/// `then` must not ask for a `T` itself: look, leave, and put back.
+pub fn with_scratch<T: Default + 'static, R>(then: impl FnOnce(&mut T) -> R) -> Option<R> {
+    CONTEXT.with(|it| {
+        let mut it = it.borrow_mut();
+        let context = it.as_mut()?;
+        let id = std::any::TypeId::of::<T>();
+        let at = match context.scratch.iter().position(|(kind, _)| *kind == id) {
+            Some(at) => at,
+            None => {
+                context.scratch.push((id, Box::<T>::default()));
+                context.scratch.len() - 1
+            }
+        };
+        let scratch = context.scratch[at]
+            .1
+            .downcast_mut::<T>()
+            .expect("kept under its own type");
+        Some(then(scratch))
+    })
 }
 
 #[cfg(test)]
@@ -590,6 +701,80 @@ mod tests {
             // A read may read another row: nothing is held while it runs.
             assert_eq!(read(id, |_| read(id, |row| row.len())), Some(Some(1)));
         }
+    }
+
+    #[test]
+    fn what_is_made_of_a_row_is_made_once_and_not_kept_when_it_is_not_made() {
+        let table = Arc::new(RowTable::default());
+        let id = table.intern(b"seven");
+        let _reading = Scope::reading(&table);
+        let made = std::cell::Cell::new(0);
+        let length = |bytes: &[u8]| {
+            made.set(made.get() + 1);
+            Some(bytes.len())
+        };
+        assert_eq!(cached(id, length), Some(5));
+        assert_eq!(cached(id, length), Some(5));
+        assert_eq!(made.get(), 1, "the second is the first, kept");
+        // Another kind of thing made of the row is made, and does not replace the first.
+        assert_eq!(
+            cached(id, |bytes| Some(bytes.to_vec())),
+            Some(b"seven".to_vec())
+        );
+        assert_eq!(cached(id, length), Some(5));
+        // A row that makes nothing is asked again.
+        let other = table.intern(b"other");
+        assert_eq!(cached::<usize>(other, |_| None), None);
+        assert_eq!(cached(other, length), Some(5));
+        assert_eq!(cached(RowId::new(99), length), None, "no such row");
+        // Making one thing may read another.
+        let outer = cached(id, |_| cached(other, |bytes| Some(bytes.len() + 1)));
+        assert_eq!(
+            outer,
+            Some(5),
+            "the first kind of thing is the one that is kept"
+        );
+    }
+
+    #[test]
+    fn scratch_is_kept_for_the_scope_it_is_asked_for_in_and_is_new_in_the_next() {
+        assert_eq!(with_scratch::<Vec<u32>, _>(|_| ()), None, "no scope");
+        let table = Arc::new(RowTable::default());
+        {
+            let _writing = Scope::writing(&table);
+            with_scratch::<Vec<u32>, _>(|kept| kept.push(1)).unwrap();
+            with_scratch::<Vec<u32>, _>(|kept| kept.push(2)).unwrap();
+            with_scratch::<String, _>(|kept| kept.push('x')).unwrap();
+            assert_eq!(
+                with_scratch::<Vec<u32>, _>(|kept| kept.clone()),
+                Some(vec![1, 2])
+            );
+            assert_eq!(
+                with_scratch::<String, _>(|kept| kept.clone()),
+                Some("x".into())
+            );
+            assert!(writing());
+            {
+                let _reading = Scope::reading(&table);
+                assert!(!writing());
+                assert_eq!(
+                    with_scratch::<Vec<u32>, _>(|kept| kept.len()),
+                    Some(0),
+                    "a scope of its own"
+                );
+            }
+            assert_eq!(
+                with_scratch::<Vec<u32>, _>(|kept| kept.len()),
+                Some(2),
+                "and the outer one is back"
+            );
+        }
+        let _writing = Scope::writing(&table);
+        assert_eq!(
+            with_scratch::<Vec<u32>, _>(|kept| kept.len()),
+            Some(0),
+            "a new scope is new"
+        );
     }
 
     #[test]
