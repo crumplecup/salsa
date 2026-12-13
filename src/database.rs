@@ -735,6 +735,7 @@ mod persistence {
             let inspection = zalsa.exclusive_memos().into_inspection();
             let zalsa = inspection.storage();
             zalsa.begin_save();
+            let _ends = zalsa.save_ends();
             // Measured as a binary state is, which is what the sizes are of.
             let _blobs = crate::blob::Writing::enter(true);
             zalsa
@@ -796,6 +797,7 @@ mod persistence {
             let inspection = zalsa.exclusive_memos().into_inspection();
             let zalsa = inspection.storage();
             zalsa.begin_save();
+            let _ends = zalsa.save_ends();
             // Every state can be reused by a later save: what dependencies are compared with is written as it is, so a memo that is
             // not verified is found out of date by the process after as by this one (see `stamps`). Said, for what did not verify.
             // Looking is a visit of every memo, which is not done for a message nobody asked for.
@@ -1305,6 +1307,7 @@ mod persistence {
         {
             let SerializeIngredients(inspection, errors) = self;
             let zalsa = inspection.storage();
+            let _ends = zalsa.save_ends();
             // The format written before this was the one of this serializer's kind, and it is the same serializer.
             let _blobs = crate::blob::Writing::enter(!serializer.is_human_readable());
 

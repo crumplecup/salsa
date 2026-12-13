@@ -44,13 +44,31 @@ enum Wire {
     Row(u32),
 }
 
+/// What a pair is, to the table that remembers what a save decided of it.
+struct PairKind;
+
+/// How many times a save had nothing decided of a pair it met, and how many pairs it met.
+static UNDECIDED: AtomicUsize = AtomicUsize::new(0);
+static MET: AtomicUsize = AtomicUsize::new(0);
+
 fn write(tree: &Tree) -> Wire {
     match tree {
         Tree::Leaf(n) => Wire::Leaf(*n),
         Tree::Pair(pair) => {
+            MET.fetch_add(1, Ordering::Relaxed);
+            let address = Arc::as_ptr(pair) as usize;
+            match rows::known::<PairKind>(address) {
+                rows::Known::Row(row) => return Wire::Row(row.get()),
+                rows::Known::Unknown => {
+                    UNDECIDED.fetch_add(1, Ordering::Relaxed);
+                }
+                rows::Known::Inline | rows::Known::NoRows => {}
+            }
             let node = Wire::Pair(Box::new(write(&pair.0)), Box::new(write(&pair.1)));
             let bytes = rmp_serde::to_vec(&node).unwrap();
-            match rows::intern(&bytes) {
+            let row = rows::intern(&bytes);
+            rows::remember::<PairKind>(address, row);
+            match row {
                 Some(row) => Wire::Row(row.get()),
                 None => node,
             }
@@ -103,10 +121,14 @@ fn shape(db: &dyn Database, node: Node) -> Tree {
     RAN.fetch_add(1, Ordering::Relaxed);
     let value = node.value(db);
     Tree::Pair(Arc::new((
-        grow(5, value % SHAPES as u32),
+        BIG[value as usize % SHAPES].clone(),
         Tree::Leaf(value),
     )))
 }
+
+/// The big subtrees, each held once: a memo that names one names the same subtree, at one address, as the memos of its twins do.
+static BIG: std::sync::LazyLock<Vec<Tree>> =
+    std::sync::LazyLock::new(|| (0..SHAPES as u32).map(|n| grow(5, n)).collect());
 
 #[salsa::db]
 #[derive(Clone, Default)]
@@ -364,6 +386,44 @@ fn a_save_with_rows_turned_off_writes_the_values_in_full_and_restores_as_any_oth
     assert_eq!(
         answers(&restored(&SavedFile::open(&without).unwrap())),
         expected()
+    );
+    std::fs::remove_dir_all(directory).ok();
+}
+
+/// What a save decided of the parts it met is of the save: the parts that are met again in it are found, and the next save has
+/// nothing decided (the things are not where they were, and it is not held for the millions of them there are).
+#[test]
+fn what_a_save_decided_of_the_parts_it_met_is_found_in_the_save_and_gone_with_it() {
+    let _exclusive = exclusive();
+    let directory = directory("decided");
+    let mut db = live();
+    assert_eq!(answers(&db), expected());
+
+    let (met, undecided) = (
+        MET.load(Ordering::Relaxed),
+        UNDECIDED.load(Ordering::Relaxed),
+    );
+    save(&mut db, b"", None, &directory.join("first.saved")).expect("the database saves");
+    let (met_first, undecided_first) = (
+        MET.load(Ordering::Relaxed) - met,
+        UNDECIDED.load(Ordering::Relaxed) - undecided,
+    );
+    assert!(
+        undecided_first > 0 && undecided_first < met_first,
+        "{undecided_first} of {met_first} pairs were new to the save"
+    );
+
+    let (met, undecided) = (
+        MET.load(Ordering::Relaxed),
+        UNDECIDED.load(Ordering::Relaxed),
+    );
+    save(&mut db, b"", None, &directory.join("second.saved")).expect("the database saves");
+    let undecided_second = UNDECIDED.load(Ordering::Relaxed) - undecided;
+    assert_eq!(
+        undecided_second,
+        undecided_first,
+        "{} pairs met",
+        MET.load(Ordering::Relaxed) - met
     );
     std::fs::remove_dir_all(directory).ok();
 }

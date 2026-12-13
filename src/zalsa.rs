@@ -680,10 +680,18 @@ impl Zalsa {
     /// Begin a save: what an earlier one worked out is dropped.
     #[cfg(feature = "persistence")]
     pub(crate) fn begin_save(&self) {
+        crate::rows::RowsIngredient::table_of(self).forget_decided();
         *self
             .save_flattener
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    /// What a save decided of the things it met (see `rows::known`) is of the save: it is dropped when the guard is. It
+    /// is the addresses of things that are remembered, which are the things' for as long as the database is held for the save.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn save_ends(&self) -> SaveEnds<'_> {
+        SaveEnds(self)
     }
 
     /// The flattener the save in progress shares among the ingredients whose walk does not depend on
@@ -1655,5 +1663,16 @@ impl MemoLayer {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+}
+
+/// What ends a save: the things it decided of what it met are forgotten (see `Zalsa::save_ends`).
+#[cfg(feature = "persistence")]
+pub(crate) struct SaveEnds<'a>(&'a Zalsa);
+
+#[cfg(feature = "persistence")]
+impl Drop for SaveEnds<'_> {
+    fn drop(&mut self) {
+        crate::rows::RowsIngredient::table_of(self.0).forget_decided();
     }
 }
