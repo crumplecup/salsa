@@ -176,17 +176,6 @@ impl RunBuilder {
         }
     }
 
-    /// Put the `length` numbers from `first` in the set.
-    fn add_run(&mut self, first: u32, length: u32) {
-        match self.runs.last_mut() {
-            Some((before, span)) if *before + *span == first => *span += length,
-            _ => self.runs.push((first, length)),
-        }
-        if self.runs.len() > 64 && self.runs.len() > 2 * self.ordered {
-            self.normalize();
-        }
-    }
-
     /// Put every number of `other` in the set.
     pub fn or(&mut self, other: &Runs) {
         self.runs.extend_from_slice(&other.0);
@@ -277,6 +266,8 @@ pub struct EdgeFlattener {
     restored: FxHashMap<u32, LeafSet>,
     /// The restored sets that have been made as sets, in the order they were: which restored set (by its number) each is.
     restored_log: Vec<(u32, LeafSet)>,
+    /// Bits for making a set from pieces that are not in order: all clear between uses, and as long as the edges there are need.
+    scratch_bits: Vec<u64>,
     /// The numbers of the edges of each list that restored sets are positions in.
     #[cfg(feature = "persistence")]
     universes: FxHashMap<u32, Arc<NumberedList>>,
@@ -340,6 +331,7 @@ impl Default for EdgeFlattener {
             #[cfg(feature = "persistence")]
             restored: FxHashMap::default(),
             restored_log: Vec::new(),
+            scratch_bits: Vec::new(),
             universes: FxHashMap::default(),
             stats: FlattenStats::default(),
         }
@@ -469,7 +461,11 @@ impl EdgeFlattener {
 
     /// The set of exactly the edges in `builder`, shared with any equal set made before.
     fn intern(&mut self, builder: RunBuilder) -> LeafSet {
-        let bits = builder.build();
+        self.intern_runs(builder.build())
+    }
+
+    /// The set of exactly the edges in `bits`, shared with any equal set made before.
+    fn intern_runs(&mut self, bits: Runs) -> LeafSet {
         if let Some(existing) = self.interned.get(&bits) {
             return Arc::clone(existing);
         }
@@ -508,17 +504,36 @@ impl EdgeFlattener {
                 numbered
             }
         };
-        let mut builder = RunBuilder::default();
+        // The runs of the list are runs of positions, and the numbers there are not in order: the pieces are marked in a bitmap of the
+        // numbers and the runs are read back, which is no sort.
+        let words = self.edges.len().div_ceil(64);
+        if self.scratch_bits.len() < words {
+            self.scratch_bits.resize(words, 0);
+        }
+        let mut low = usize::MAX;
+        let mut high = 0;
         for &(first, length) in shared.runs() {
             let mut done = 0;
             while done < length {
                 let position = (first + done) as usize;
                 let take = numbered.together[position].min(length - done);
-                builder.add_run(numbered.numbers[position], take);
+                let start = numbered.numbers[position] as usize;
+                if take == 1 {
+                    self.scratch_bits[start / 64] |= 1 << (start % 64);
+                } else {
+                    mark_bits(&mut self.scratch_bits, start, take as usize);
+                }
+                low = low.min(start);
+                high = high.max(start + take as usize - 1);
                 done += take;
             }
         }
-        let set = self.intern(builder);
+        let runs = if low > high {
+            Vec::new()
+        } else {
+            take_runs(&mut self.scratch_bits, low / 64, high / 64)
+        };
+        let set = self.intern_runs(Runs(runs.into_boxed_slice()));
         self.restored.insert(number, Arc::clone(&set));
         self.restored_log.push((number, Arc::clone(&set)));
         set
