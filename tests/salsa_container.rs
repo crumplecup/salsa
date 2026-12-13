@@ -265,5 +265,12 @@ fn a_database_is_saved_over_the_file_it_was_restored_from() {
     assert_eq!(SavedFile::open(&path).unwrap().host().unwrap(), b"second");
     let db = restored(&SavedFile::open(&path).unwrap());
     assert_eq!(answers(&db), expected());
+    // Nothing is left beside it: not what was written, and not the file that was replaced.
+    let mut names: Vec<_> = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["db.saved"]);
     std::fs::remove_dir_all(directory).ok();
 }

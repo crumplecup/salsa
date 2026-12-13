@@ -715,11 +715,34 @@ pub fn save(
     writer.out.flush()?;
     stats.bytes = writer.position + TRAILER;
     drop(writer);
-    std::fs::rename(&temporary, path)?;
+    put_in_place(&temporary, path)?;
     phases.finish = micros(finishing);
     phases.total = micros(save_started);
     stats.phases = phases;
     Ok(stats)
+}
+
+/// Moves the file that is whole to `path`, which is replaced if it is there.
+///
+/// A rename onto a file that is there makes some filesystems (btrfs) write out the data of the new file before it returns, as a
+/// guard against a crash that leaves the name with nothing in it: for a saved database that is seconds (8.7 s of an 884 MB file's
+/// save), though nothing needs it. The file that is there is moved aside first, so the name is free when the new one is put on it
+/// (the old file is whole at every moment, under one name or the other, and is put back if the new one cannot be moved), and it is
+/// removed after.
+fn put_in_place(whole: &Path, path: &Path) -> io::Result<()> {
+    if !path.exists() {
+        return std::fs::rename(whole, path);
+    }
+    let mut aside_name = path.file_name().unwrap_or_default().to_owned();
+    aside_name.push(".replaced");
+    let aside = path.with_file_name(aside_name);
+    std::fs::rename(path, &aside)?;
+    if let Err(error) = std::fs::rename(whole, path) {
+        std::fs::rename(&aside, path).ok();
+        return Err(error);
+    }
+    std::fs::remove_file(&aside).ok();
+    Ok(())
 }
 
 /// The number of entries of the MessagePack map that `bytes` begins with, and where the first entry is.
