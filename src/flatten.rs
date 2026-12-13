@@ -366,6 +366,7 @@ fn togetherness(place: &[u32]) -> Vec<u32> {
     together
 }
 
+#[cfg(feature = "persistence")]
 /// The runs of the list that the numbers of `set` are at, in order, found by marking their places in `bits` (all clear, and left so)
 /// and reading the runs back: a set of thousands of edges that were numbered in another order than they are listed in is many
 /// pieces, and sorting them was most of a save.
@@ -398,6 +399,7 @@ fn runs_of_set(
 /// A set of numbers as bits, to make runs of the numbers put in without sorting them: all clear between uses. The words that are
 /// made something other than zero are listed, so that reading the runs back visits those when they are few among the words between
 /// the first number and the last (a set of a few thousand edges among a million is that), and all of them when they are not.
+#[cfg(feature = "persistence")]
 #[derive(Default)]
 struct ScratchBits {
     bits: Vec<u64>,
@@ -405,6 +407,7 @@ struct ScratchBits {
     made: Vec<u32>,
 }
 
+#[cfg(feature = "persistence")]
 impl ScratchBits {
     /// Room for the numbers below `length`.
     fn with_room(length: usize) -> Self {
@@ -520,6 +523,7 @@ impl ScratchBits {
     }
 }
 
+#[cfg(feature = "persistence")]
 impl EdgeFlattener {
     fn number(&mut self, edge: QueryEdge) -> u32 {
         if let Some(&number) = self.numbers.get(&edge) {
@@ -1942,7 +1946,7 @@ mod restoration_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "persistence"))]
 mod tests {
     use super::ScratchBits;
 
