@@ -60,9 +60,11 @@ fn member(db: &dyn Database, nodes: Nodes, own: usize) -> usize {
 /// What `wide` reads through: every input of the group.
 #[salsa::tracked(returns(copy))]
 fn group_sum(db: &dyn Database, nodes: Nodes) -> usize {
-    nodes.all(db)[..GROUP]
-        .iter()
-        .map(|node| node.value(db))
+    // Read in an order that is not the order the inputs were made in, so the numbers a save gives edges as it reaches them are not in the
+    // order of their keys, as in a workspace.
+    let all = nodes.all(db);
+    (0..GROUP)
+        .map(|at| all[(at * 2_731) % GROUP].value(db))
         .sum()
 }
 

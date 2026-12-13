@@ -355,6 +355,55 @@ struct NumberedList {
 }
 
 #[cfg(feature = "persistence")]
+/// Set the bits `start..start + length`.
+fn mark_bits(bits: &mut [u64], start: usize, length: usize) {
+    let end = start + length;
+    let (first, last) = (start / 64, (end - 1) / 64);
+    let head = !0u64 << (start % 64);
+    let tail = !0u64 >> (63 - (end - 1) % 64);
+    if first == last {
+        bits[first] |= head & tail;
+    } else {
+        bits[first] |= head;
+        bits[first + 1..last].fill(!0);
+        bits[last] |= tail;
+    }
+}
+
+/// The runs of set bits, as `(first, length)` in order, in the words `low..=high`; those words are cleared.
+fn take_runs(bits: &mut [u64], low: usize, high: usize) -> Vec<(u32, u32)> {
+    let mut runs = Vec::new();
+    let mut open: Option<usize> = None;
+    for at in low..=high {
+        let word = std::mem::take(&mut bits[at]);
+        let base = at * 64;
+        let mut position = 0usize;
+        while position < 64 {
+            let start = match open {
+                Some(start) => start,
+                None => {
+                    let rest = word >> position;
+                    if rest == 0 {
+                        break;
+                    }
+                    position += rest.trailing_zeros() as usize;
+                    base + position
+                }
+            };
+            open = Some(start);
+            position += (!(word >> position)).trailing_zeros() as usize;
+            if position < 64 {
+                runs.push((start as u32, (base + position - start) as u32));
+                open = None;
+            }
+        }
+    }
+    if let Some(start) = open {
+        runs.push((start as u32, ((high + 1) * 64 - start) as u32));
+    }
+    runs
+}
+
 impl EdgeFlattener {
     fn number(&mut self, edge: QueryEdge) -> u32 {
         if let Some(&number) = self.numbers.get(&edge) {
@@ -484,28 +533,36 @@ impl EdgeFlattener {
                 }
             };
         }
+        // A set's runs of the list are found by marking the places of its numbers in a bitmap and reading the runs back, which is no
+        // sort: a set of thousands of edges that were numbered in another order than they are listed in is many pieces, and sorting
+        // them was most of a save.
+        let mut bits = vec![0u64; members.len().div_ceil(64)];
         let table = sets
             .iter()
             .map(|set| {
-                let mut pieces: Vec<(u32, u32)> = Vec::new();
+                let mut low = usize::MAX;
+                let mut high = 0;
                 for &(first, length) in set.runs() {
                     let mut done = 0;
                     while done < length {
                         let number = (first + done) as usize;
                         let take = together[number].min(length - done);
-                        pieces.push((rank[number], take));
+                        let start = rank[number] as usize;
+                        let last = start + take as usize - 1;
+                        if take == 1 {
+                            bits[start / 64] |= 1 << (start % 64);
+                        } else {
+                            mark_bits(&mut bits, start, take as usize);
+                        }
+                        low = low.min(start);
+                        high = high.max(last);
                         done += take;
                     }
                 }
-                pieces.sort_unstable();
-                let mut runs: Vec<(u32, u32)> = Vec::with_capacity(pieces.len());
-                for (first, length) in pieces {
-                    match runs.last_mut() {
-                        Some((before, span)) if *before + *span == first => *span += length,
-                        _ => runs.push((first, length)),
-                    }
+                if low > high {
+                    return Vec::new();
                 }
-                runs
+                take_runs(&mut bits, low / 64, high / 64)
             })
             .collect();
         (universe, table)
@@ -1801,5 +1858,67 @@ mod restoration_tests {
         assert!(weak.upgrade().is_some());
         drop(live);
         assert!(weak.upgrade().is_none());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mark_bits, take_runs};
+
+    /// The runs of the numbers in the order they are in, merged by the plain way.
+    fn by_sorting(mut numbers: Vec<usize>) -> Vec<(u32, u32)> {
+        numbers.sort_unstable();
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for at in numbers {
+            match runs.last_mut() {
+                Some((first, length)) if (*first + *length) as usize == at => *length += 1,
+                _ => runs.push((at as u32, 1)),
+            }
+        }
+        runs
+    }
+
+    #[test]
+    fn the_runs_read_from_the_bits_are_the_runs_of_the_numbers_marked() {
+        // A small generator, so the cases are the same every time.
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below as u64) as usize
+        };
+        for universe in [1usize, 2, 63, 64, 65, 127, 128, 129, 1_000] {
+            for _ in 0..200 {
+                let mut bits = vec![0u64; universe.div_ceil(64)];
+                let mut numbers = Vec::new();
+                let (mut low, mut high) = (usize::MAX, 0);
+                let mut taken = vec![false; universe];
+                for _ in 0..next(12) + 1 {
+                    let start = next(universe);
+                    let length = (next(130) + 1).min(universe - start);
+                    if (start..start + length).any(|at| taken[at]) {
+                        continue;
+                    }
+                    for at in start..start + length {
+                        taken[at] = true;
+                        numbers.push(at);
+                    }
+                    if length == 1 {
+                        bits[start / 64] |= 1 << (start % 64);
+                    } else {
+                        mark_bits(&mut bits, start, length);
+                    }
+                    low = low.min(start);
+                    high = high.max(start + length - 1);
+                }
+                if numbers.is_empty() {
+                    continue;
+                }
+                let runs = take_runs(&mut bits, low / 64, high / 64);
+                assert_eq!(runs, by_sorting(numbers), "universe {universe}");
+                assert!(bits.iter().all(|word| *word == 0), "the bits are cleared");
+            }
+        }
     }
 }
