@@ -106,6 +106,7 @@ impl SegmentIndex {
             chunks,
             chunks_reused,
             micros,
+            copied: false,
         }
     }
 }
@@ -255,6 +256,8 @@ pub struct IngredientSave {
     pub chunks_reused: u64,
     /// How long making the segment took: what the ingredient does to say what it holds, encoding it, and writing it.
     pub micros: u64,
+    /// Whether nothing in it changed, and it was taken from the last file whole, without being looked at entry by entry.
+    pub copied: bool,
 }
 
 /// What a restore did.
@@ -858,12 +861,15 @@ pub fn save(
                     chunks,
                     ..old.clone()
                 };
-                stats.ingredients.push(made.summary(
-                    stats.bytes_reused - reused_before,
-                    stats.chunks - chunks_before,
-                    stats.chunks_reused - chunks_reused_before,
-                    u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
-                ));
+                stats.ingredients.push(IngredientSave {
+                    copied: true,
+                    ..made.summary(
+                        stats.bytes_reused - reused_before,
+                        stats.chunks - chunks_before,
+                        stats.chunks_reused - chunks_reused_before,
+                        u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                    )
+                });
                 segments.push(made);
                 phases.ingredients += micros(started);
                 last_done = Some(std::time::Instant::now());

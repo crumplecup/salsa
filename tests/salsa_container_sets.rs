@@ -354,6 +354,17 @@ fn unread_memos_are_not_written_again(high: bool) {
         written(&stats)
     );
 
+    // Nor were they looked at one by one to find that: the ingredient is taken from the last file whole.
+    let saved = stats
+        .ingredients
+        .iter()
+        .find(|it| it.name == "member")
+        .unwrap();
+    assert!(
+        saved.copied,
+        "the memos nothing changed under were walked, not copied whole: {saved:?}"
+    );
+
     // And what was saved is as good: nothing runs when it is read.
     let (_, db) = restored(&paths[1]);
     let ran = RAN.load(Ordering::Relaxed);

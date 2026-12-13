@@ -2179,6 +2179,9 @@ where
             if let Some(memo) = memo
                 && memo.should_serialize()
                 && !memo.header.is_verified_at(current)
+                // Nor is it one the last state's bytes still describe: not read since a write of a lower durability than its own,
+                // which a verification would find nothing in either.
+                && !memo.bytes_hold_at(zalsa)
             {
                 // Said for the first, so that a save that cannot reuse the last state's encoding says which memo kept it from doing so, and how it stands.
                 crate::tracing::diag!(DEBUG, target: "salsa::persistence",
