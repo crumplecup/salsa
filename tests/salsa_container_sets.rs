@@ -412,3 +412,40 @@ fn certifying_memos_looks_at_each_edge_of_the_sets_once_and_not_once_for_each_se
     );
     std::fs::remove_dir_all(directory).ok();
 }
+
+#[test]
+fn a_save_after_an_edit_says_where_its_time_went() {
+    let _exclusive = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let directory =
+        std::env::temp_dir().join(format!("salsa-container-phases-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let paths: Vec<_> = (1..=2)
+        .map(|n| directory.join(format!("{n}.saved")))
+        .collect();
+
+    let mut db = Db::default();
+    let group: Vec<Node> = (0..GROUP).map(|n| Node::new(&db, n)).collect();
+    Group::new(&db, group);
+    let members: Vec<Node> = (0..MEMBERS).map(|n| Node::new(&db, n)).collect();
+    for &node in &members {
+        member(&db, node);
+    }
+    save(&mut db, b"", None, &paths[0]).unwrap();
+
+    // One node a memo reads of its own is changed, and everything is read as a host does.
+    let (file, mut db) = restored(&paths[0]);
+    members[17].set_value(&mut db).to(5);
+    for &node in &members {
+        member(&db, node);
+    }
+    let stats = save(&mut db, b"", Some(&file), &paths[1]).unwrap();
+    let p = &stats.phases;
+    eprintln!("save phases (microseconds): {p:?}");
+    let parts = p.certify + p.before_first + p.ingredients + p.between + p.after_last + p.finish;
+    assert!(
+        parts <= p.total && p.total - parts <= p.total / 10 + 2_000,
+        "the parts of the save do not make up its time: {p:?}"
+    );
+    assert!(written(&stats).contains("written"));
+    std::fs::remove_dir_all(directory).ok();
+}

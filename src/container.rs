@@ -198,6 +198,28 @@ pub struct SaveStats {
     pub bytes_reused: u64,
     /// What each ingredient came to, in the order they were saved.
     pub ingredients: Vec<IngredientSave>,
+    /// Where the time of the save went, in microseconds.
+    pub phases: SavePhases,
+}
+
+/// Where the time of a save went: what the parts of it that are not an ingredient took, which says where a save is slow that the
+/// ingredients do not.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SavePhases {
+    /// Showing the memos that are as they were to be so, before anything is written.
+    pub certify: u64,
+    /// From asking the database to save to its first ingredient: what it sets up.
+    pub before_first: u64,
+    /// The ingredients, added up.
+    pub ingredients: u64,
+    /// Between one ingredient and the next: what the database does to choose and describe each.
+    pub between: u64,
+    /// From the last ingredient to the database being done: what it tears down.
+    pub after_last: u64,
+    /// Writing the index and moving the file into place.
+    pub finish: u64,
+    /// All of it.
+    pub total: u64,
 }
 
 /// What a save made of one ingredient: where its bytes in the file came from.
@@ -600,16 +622,25 @@ pub fn save(
     name.push(".saving");
     temporary.set_file_name(name);
 
+    let save_started = std::time::Instant::now();
+    let mut phases = SavePhases::default();
+    let micros =
+        |since: std::time::Instant| u64::try_from(since.elapsed().as_micros()).unwrap_or(u64::MAX);
     let mut writer = Writer::create(&temporary)?;
     let host = writer.write(host)?;
     if let Some(last) = last {
         // A memo that was restored and has not been read since a revision began says, in what is saved of it, that it was verified
         // in an earlier one, and is not the bytes the last file had, though nothing it reads has changed: the ones that can be
         // shown unchanged are marked so, as a verification would have, and are what they were.
+        let certifying = std::time::Instant::now();
         db.certify_unchanged_memos();
+        phases.certify = micros(certifying);
         db.set_chunk_plan(last.plan());
     }
     let mut stats = SaveStats::default();
+    let saving = std::time::Instant::now();
+    // When the last ingredient was done, to say what the database does after it and between each.
+    let mut last_done: Option<std::time::Instant> = None;
     let mut header = Vec::new();
     let mut segments: Vec<SegmentIndex> = Vec::new();
     db.save_segments::<ContainerError>(
@@ -617,6 +648,13 @@ pub fn save(
         |segment, part| {
             stats.segments += 1;
             let started = std::time::Instant::now();
+            match last_done {
+                None => phases.before_first = micros(saving),
+                Some(done) => {
+                    phases.between +=
+                        u64::try_from((started - done).as_micros()).unwrap_or(u64::MAX)
+                }
+            }
             let (reused_before, chunks_before, chunks_reused_before) =
                 (stats.bytes_reused, stats.chunks, stats.chunks_reused);
             let old =
@@ -644,6 +682,8 @@ pub fn save(
                     u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
                 ));
                 segments.push(made);
+                phases.ingredients += micros(started);
+                last_done = Some(std::time::Instant::now());
                 return Ok(());
             }
             let mut bytes = Vec::new();
@@ -656,9 +696,13 @@ pub fn save(
                 u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
             ));
             segments.push(made);
+            phases.ingredients += micros(started);
+            last_done = Some(std::time::Instant::now());
             Ok(())
         },
     )?;
+    phases.after_last = micros(last_done.unwrap_or(saving));
+    let finishing = std::time::Instant::now();
     let header = writer.write(&header)?;
     let index = rmp_serde::to_vec(&Index {
         host,
@@ -672,6 +716,9 @@ pub fn save(
     stats.bytes = writer.position + TRAILER;
     drop(writer);
     std::fs::rename(&temporary, path)?;
+    phases.finish = micros(finishing);
+    phases.total = micros(save_started);
+    stats.phases = phases;
     Ok(stats)
 }
 
