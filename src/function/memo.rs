@@ -1264,8 +1264,10 @@ pub(crate) mod persistence {
                 (None, Some(value)) => {
                     // A value may name rows where the save of an ingredient gave a table, and is written in full where it did not.
                     let _rows = match rows {
-                        Some(table) => crate::rows::Scope::writing(table),
-                        None => crate::rows::Scope::none(),
+                        Some(table) if crate::rows::writing_enabled() => {
+                            crate::rows::Scope::writing(table)
+                        }
+                        _ => crate::rows::Scope::none(),
                     };
                     SerializeValue::<C>(value)
                         .serialize(&mut rmp_serde::Serializer::new(&mut *owned))

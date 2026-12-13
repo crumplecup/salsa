@@ -501,6 +501,20 @@ pub fn intern(bytes: &[u8]) -> Option<RowId> {
     Some(table.intern(bytes))
 }
 
+static WRITING_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Whether the saves of this process make rows (they do, unless this was turned off): a value that is saved is written in full where
+/// they do not. For measuring what rows cost and save, as the same work in the same binary with and without them; the state it
+/// leaves is a state that has no rows, which restores as any other.
+pub fn set_writing(enabled: bool) {
+    WRITING_ENABLED.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the saves of this process make rows: see [`set_writing`].
+pub(crate) fn writing_enabled() -> bool {
+    WRITING_ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether [`intern`] gives rows: a value is being saved into a state with a table. What is worth writing as a row is a question
 /// that costs something to ask (the bytes of a part are made to be named), and is not asked where there is no table.
 pub fn writing() -> bool {

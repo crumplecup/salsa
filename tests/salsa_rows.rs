@@ -338,3 +338,32 @@ fn a_value_is_written_in_full_where_there_is_no_table() {
     assert_eq!(again, tree);
     assert!(bytes.len() > 20, "the whole tree is in it");
 }
+
+#[test]
+fn a_save_with_rows_turned_off_writes_the_values_in_full_and_restores_as_any_other() {
+    let _exclusive = exclusive();
+    let directory = directory("off");
+    let (with, without) = (
+        directory.join("with.saved"),
+        directory.join("without.saved"),
+    );
+    let mut db = live();
+    answers(&db);
+    save(&mut db, b"", None, &with).unwrap();
+    rows::set_writing(false);
+    let mut db = live();
+    answers(&db);
+    let stats = save(&mut db, b"", None, &without);
+    rows::set_writing(true);
+    let stats = stats.unwrap();
+    assert_eq!(rows_bytes(&stats), 0, "no row was made: {stats:?}");
+    assert!(
+        std::fs::metadata(&without).unwrap().len() > 2 * std::fs::metadata(&with).unwrap().len(),
+        "the values are in full"
+    );
+    assert_eq!(
+        answers(&restored(&SavedFile::open(&without).unwrap())),
+        expected()
+    );
+    std::fs::remove_dir_all(directory).ok();
+}
