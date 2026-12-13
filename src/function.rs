@@ -2833,7 +2833,10 @@ mod persistence {
                         &mut map,
                         blobs,
                         "sets",
-                        table,
+                        &crate::set_table::Table {
+                            sets: table,
+                            packed: blobs,
+                        },
                         serde::ser::Error::custom,
                     )?;
                 }
@@ -2856,7 +2859,10 @@ mod persistence {
                             &mut map,
                             blobs,
                             &format!("sets+{}", chunks.len()),
-                            table,
+                            &crate::set_table::Table {
+                                sets: table,
+                                packed: blobs,
+                            },
                             serde::ser::Error::custom,
                         )?;
                     }

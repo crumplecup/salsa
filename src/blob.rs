@@ -176,8 +176,12 @@ where
     }
 }
 
-/// The runs of the sets in `bytes`, if they are written the way MessagePack's encoder writes them.
+/// The runs of the sets in `bytes`, if they are a packed table (see `set_table`) or are written the way MessagePack's
+/// encoder writes the lists of them, which is how every state was that was saved before they were packed.
 fn read_runs(bytes: &[u8]) -> Option<Vec<Vec<(u32, u32)>>> {
+    if let Some(table) = crate::set_table::unpack_value(bytes) {
+        return Some(table);
+    }
     let mut at = 0;
     let sets = read_array_len(bytes, &mut at)?;
     // A set is at least a byte, so a length that the bytes cannot hold is a damaged entry, and is not made room for.

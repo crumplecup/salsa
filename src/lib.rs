@@ -319,6 +319,11 @@ mod runtime;
 mod salsa_struct;
 mod salsa_value;
 #[cfg(feature = "persistence")]
+mod set_table;
+#[cfg(feature = "persistence")]
+#[doc(hidden)]
+pub use set_table::set_packing;
+#[cfg(feature = "persistence")]
 mod spill;
 mod storage;
 mod sync;

@@ -99,15 +99,21 @@ fn directory(case: &str) -> PathBuf {
     directory
 }
 
-/// A database with every `member` made, and the file it is saved to.
-fn saved(case: &str) -> (Db, Nodes, PathBuf) {
-    let path = directory(case).join("db.saved");
-    let mut db = Db::default();
+/// A database with every `member` made.
+fn built() -> (Db, Nodes) {
+    let db = Db::default();
     let all: Vec<Node> = (0..NODES + MEMOS).map(|n| Node::new(&db, n)).collect();
     let nodes = Nodes::new(&db, all);
     for own in 0..MEMOS {
         member(&db, nodes, own);
     }
+    (db, nodes)
+}
+
+/// A database with every `member` made, and the file it is saved to.
+fn saved(case: &str) -> (Db, Nodes, PathBuf) {
+    let path = directory(case).join("db.saved");
+    let (mut db, nodes) = built();
     let stats = save(&mut db, b"", None, &path).unwrap();
     let it = stats
         .ingredients
@@ -178,6 +184,73 @@ fn certify_current(bencher: divan::Bencher) {
         .bench_local_refs(|db| {
             assert!(timed_certify(db) as usize >= CURRENT);
         });
+}
+
+/// The same, from a file whose tables of sets are lists, as every state was that was saved before they were packed.
+#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
+fn restore_unpacked(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            salsa::set_packing(false);
+            let file = SavedFile::open(&saved("restore_unpacked").2).unwrap();
+            salsa::set_packing(true);
+            file
+        })
+        .bench_local_refs(|file| {
+            black_box(timed_restore(file));
+        });
+}
+
+/// A save of every `member`, whose sets are the table that is most of the file: what packing the table costs a save.
+#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
+fn save_members(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| (built().0, directory("save_members").join("db.saved")))
+        .bench_local_refs(|(db, path)| {
+            black_box(timed_save_cold(db, path));
+        });
+}
+
+/// The same, with the tables of sets as lists.
+#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
+fn save_members_unpacked(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            (
+                built().0,
+                directory("save_members_unpacked").join("db.saved"),
+            )
+        })
+        .bench_local_refs(|(db, path)| {
+            salsa::set_packing(false);
+            black_box(timed_save_cold_unpacked(db, path));
+            salsa::set_packing(true);
+        });
+}
+
+/// The same save as `save_cold`, with the tables of sets as lists.
+#[divan::bench(sample_count = SAMPLES, sample_size = 1)]
+fn save_cold_unpacked(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let db = Db::default();
+            let all: Vec<Node> = (0..GROUP + WIDE).map(|n| Node::new(&db, n)).collect();
+            let nodes = Nodes::new(&db, all);
+            for own in 0..WIDE {
+                wide(&db, nodes, own);
+            }
+            (db, directory("save_cold_unpacked").join("db.saved"))
+        })
+        .bench_local_refs(|(db, path)| {
+            salsa::set_packing(false);
+            black_box(timed_save_cold_unpacked(db, path));
+            salsa::set_packing(true);
+        });
+}
+
+#[inline(never)]
+fn timed_save_cold_unpacked(db: &mut Db, path: &Path) -> SaveStats {
+    save(db, b"", None, path).unwrap()
 }
 
 /// A save of what was made from nothing: every memo's dependencies are made into sets.
