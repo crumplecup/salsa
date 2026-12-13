@@ -374,8 +374,8 @@ fn mark_bits(bits: &mut [u64], start: usize, length: usize) {
 fn take_runs(bits: &mut [u64], low: usize, high: usize) -> Vec<(u32, u32)> {
     let mut runs = Vec::new();
     let mut open: Option<usize> = None;
-    for at in low..=high {
-        let word = std::mem::take(&mut bits[at]);
+    for (at, word) in bits.iter_mut().enumerate().take(high + 1).skip(low) {
+        let word = std::mem::take(word);
         let base = at * 64;
         let mut position = 0usize;
         while position < 64 {
@@ -1900,10 +1900,8 @@ mod tests {
                     if (start..start + length).any(|at| taken[at]) {
                         continue;
                     }
-                    for at in start..start + length {
-                        taken[at] = true;
-                        numbers.push(at);
-                    }
+                    taken[start..start + length].fill(true);
+                    numbers.extend(start..start + length);
                     if length == 1 {
                         bits[start / 64] |= 1 << (start % 64);
                     } else {
