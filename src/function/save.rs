@@ -665,3 +665,73 @@ pub(super) fn steps(
         reused_memos,
     }
 }
+
+/// What a kept result is saved with besides its value: what it read and held, the edges it is written with, and the ordered
+/// contributors it keeps beside them.
+pub(super) struct VariantParts {
+    pub(super) said: Vec<(u32, u64, u64)>,
+    pub(super) edges: Box<[QueryEdge]>,
+    #[cfg(feature = "accumulator")]
+    pub(super) contributors: Option<Arc<[QueryEdge]>>,
+    /// Whether it replays accumulated values when it is restored.
+    pub(super) replays: bool,
+}
+
+/// The parts of a kept result that are `read` and its header, and do not depend on its value or the query's type.
+pub(super) fn variant_parts(
+    zalsa: &Zalsa,
+    read: &crate::variants::Read,
+    header: &MemoHeader,
+) -> VariantParts {
+    let said: Vec<(u32, u64, u64)> = read
+        .iter()
+        .map(|(key, held)| {
+            (
+                key.ingredient_index().as_u32(),
+                key.key_index().as_bits(),
+                *held,
+            )
+        })
+        .collect();
+    // Keep ordered contribution links beside the compared
+    // scalar reads. A native header has no old return value;
+    // putting it in scalar validation would force reexecution.
+    #[cfg(feature = "accumulator")]
+    let contributors = read
+        .contributor_edges(zalsa)
+        .map(Arc::from)
+        .or_else(|| header.revisions.contributors().map(Arc::from))
+        .or_else(|| {
+            read.contribution_snapshot.as_ref().map(|_| {
+                header
+                    .revisions
+                    .accumulator_origin()
+                    .inputs()
+                    .map(QueryEdge::input)
+                    .collect()
+            })
+        });
+    #[cfg(feature = "accumulator")]
+    let has_contributors = contributors.is_some();
+    #[cfg(not(feature = "accumulator"))]
+    let has_contributors = false;
+    let edges: Box<[QueryEdge]> = if zalsa.has_accumulators() && !has_contributors {
+        header.origin().edges().iter().collect()
+    } else {
+        read.iter()
+            .filter(|(key, _)| {
+                !zalsa
+                    .lookup_ingredient(key.ingredient_index())
+                    .is_tracked_struct()
+            })
+            .map(|&(key, _)| QueryEdge::input(key))
+            .collect()
+    };
+    VariantParts {
+        said,
+        edges,
+        #[cfg(feature = "accumulator")]
+        contributors,
+        replays: header.accumulator_replay_for_variant(zalsa, read).is_some(),
+    }
+}

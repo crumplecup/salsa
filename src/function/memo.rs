@@ -1063,15 +1063,6 @@ pub(crate) mod persistence {
     }
 
     impl<C: Configuration> Memo<C> {
-        /// [`MemoHeader::accumulator_replay_for_variant`].
-        pub(crate) fn accumulator_replay_for_variant(
-            &self,
-            zalsa: &crate::zalsa::Zalsa,
-            read: &crate::variants::Read,
-        ) -> Option<AccumulatorReplay> {
-            self.header.accumulator_replay_for_variant(zalsa, read)
-        }
-
         /// [`MemoHeader::accumulator_replay_for_save`].
         pub(crate) fn accumulator_replay_for_save(
             &self,

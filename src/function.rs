@@ -2699,61 +2699,19 @@ mod persistence {
                         native_only_variants += 1;
                         continue;
                     }
-                    let said: Vec<(u32, u64, u64)> = read
-                        .iter()
-                        .map(|(key, held)| {
-                            (
-                                key.ingredient_index().as_u32(),
-                                key.key_index().as_bits(),
-                                *held,
-                            )
-                        })
-                        .collect();
                     let memo = memo.as_ref();
-                    // Keep ordered contribution links beside the compared
-                    // scalar reads. A native header has no old return value;
-                    // putting it in scalar validation would force reexecution.
-                    #[cfg(feature = "accumulator")]
-                    let contributors = read
-                        .contributor_edges(zalsa)
-                        .map(std::sync::Arc::from)
-                        .or_else(|| {
-                            memo.header
-                                .revisions
-                                .contributors()
-                                .map(std::sync::Arc::from)
-                        })
-                        .or_else(|| {
-                            read.contribution_snapshot.as_ref().map(|_| {
-                                memo.header
-                                    .revisions
-                                    .accumulator_origin()
-                                    .inputs()
-                                    .map(QueryEdge::input)
-                                    .collect()
-                            })
-                        });
-                    #[cfg(feature = "accumulator")]
-                    let has_contributors = contributors.is_some();
-                    #[cfg(not(feature = "accumulator"))]
-                    let has_contributors = false;
-                    let edges: Box<[QueryEdge]> = if zalsa.has_accumulators() && !has_contributors {
-                        memo.header.origin().edges().iter().collect()
-                    } else {
-                        read.iter()
-                            .filter(|(key, _)| {
-                                !zalsa
-                                    .lookup_ingredient(key.ingredient_index())
-                                    .is_tracked_struct()
-                            })
-                            .map(|&(key, _)| QueryEdge::input(key))
-                            .collect()
-                    };
+                    let super::save::VariantParts {
+                        said,
+                        edges,
+                        #[cfg(feature = "accumulator")]
+                        contributors,
+                        replays,
+                    } = super::save::variant_parts(zalsa, read, &memo.header);
                     // A kept variant is decoded when its key is looked at, apart from the table: it is written in full.
                     let memo = memo.with_origin(
                         PersistentQueryOrigin::shared_derived(Vec::new(), edges),
                         memo.counts_as_current(zalsa),
-                        memo.accumulator_replay_for_variant(zalsa, read).is_some(),
+                        replays,
                         *errors,
                         None,
                     );
