@@ -33,7 +33,7 @@ where
         let _span =
             crate::tracing::debug_span!("fetch", query = ?this.database_key_index(id)).entered();
 
-        let slot = self.memo_slot_typed(id);
+        let slot = TypedSlot::new(self, id);
 
         // A hit, which most fetches are, is one call that is the same for every query: the rest of
         // the fetch is only what depends on the query's type.
@@ -83,19 +83,6 @@ where
         this.record_memo_read(zalsa_local, id, memo);
 
         memo_value
-    }
-
-    /// The slot of the memo of the query for `id`, read as the memo type it was registered with.
-    #[inline(always)]
-    fn memo_slot_typed(self, id: Id) -> TypedSlot<'db, Memo<C>> {
-        let zalsa = self.zalsa();
-        let table = zalsa.memo_table_for::<C::SalsaStruct<'_>>(id);
-        let index = self.ingredient().memo_ingredient_index(zalsa, id);
-        // SAFETY: The table is of the storage `self` is bound to, which holds the memos of the
-        // ingredient as it registered them, and `index` is the ingredient's. The table stores
-        // 'static memos (to support `Any`), but the memos remain valid for `'db` because dropping
-        // them is delayed until the end of the revision.
-        unsafe { TypedSlot::new(table, index) }
     }
 }
 

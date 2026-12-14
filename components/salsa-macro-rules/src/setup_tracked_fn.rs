@@ -271,7 +271,7 @@ macro_rules! setup_tracked_fn {
                     // SAFETY: The ingredient at offset 0 in `$fn_name` has type
                     // `function::IngredientImpl<$Configuration>`.
                     let ingredient = unsafe {
-                        $FN_CACHE.get_or_create_bound::<$fn_name, 0>(zalsa)
+                        $FN_CACHE.get_or_create::<$fn_name, 0>(zalsa)
                     };
                     ingredient.get_or_init(|| *<dyn $Db as $Db>::zalsa_register_downcaster(db));
                     ingredient
@@ -303,6 +303,7 @@ macro_rules! setup_tracked_fn {
                         unsafe {
                             $INTERN_CACHE.get_or_create::<$fn_name, 1>(zalsa)
                         }
+                        .ingredient()
                     }
                 }
             }

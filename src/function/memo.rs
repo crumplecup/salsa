@@ -196,42 +196,8 @@ pub(crate) struct ErasedMemo<'db> {
     _lifetime: PhantomData<&'db ()>,
 }
 
-/// The cached-hit path of a fetch, for every query: the memo in `slot`, if it is current. It does not
-/// depend on the query's type but for the type it checks, which is passed.
-///
-/// Each query has its own fetch, and everything a fetch inlines is copied into each. This is the
-/// part that runs on every hit, so one copy of it stays in the instruction cache for all queries
-/// instead of one for each, which is more than the cache holds with a few dozen queries.
-///
-/// It returns the memo as the pointer the table holds, which can be reached as a whole (see
-/// [`verified_typed`]), and not as its header, which cannot.
-#[cfg(feature = "persistence")]
-#[inline(never)]
-pub(super) fn verified_memo<'db>(
-    zalsa: &'db Zalsa,
-    slot: &MemoSlot<'db>,
-    type_id: TypeId,
-    key: DatabaseKeyIndex,
-) -> Option<NonNull<DummyMemo>> {
-    verify_in_slot(zalsa, slot, type_id, key).map(|erased| erased.data)
-}
-
-/// The memo that [`verified_memo`] found, as the memo of `C`.
-///
-/// # Safety
-///
-/// `memo` must have come from it, called with the type id of `Memo<C>`, for a slot whose
-/// allocation remains valid for shared access for `'db`.
-#[cfg(feature = "persistence")]
-#[inline(always)]
-unsafe fn verified_as<'db, C: Configuration>(memo: NonNull<DummyMemo>) -> &'db Memo<C> {
-    // SAFETY: The type was checked, and the pointer is the one the table holds, whose provenance
-    // covers the allocation. The caller guarantees it is valid for `'db`.
-    unsafe { memo.cast::<Memo<C>>().as_ref() }
-}
-
-/// [`verified_memo`] for the memo of `C`, which it is read as: the type id it checks the slot's memo
-/// against and the type it casts to are one, here, and not something a caller must pair.
+/// The memo in `slot`, if it is a current answer: it is read as its type, which the table checks,
+/// and verified by its header, in the one copy that every query shares (see [`verified`]).
 #[cfg(feature = "persistence")]
 #[inline(always)]
 pub(super) fn verified_typed<'db, C: Configuration>(
@@ -239,10 +205,18 @@ pub(super) fn verified_typed<'db, C: Configuration>(
     slot: &MemoSlot<'db>,
     key: DatabaseKeyIndex,
 ) -> Option<&'db Memo<C>> {
-    let memo = verified_memo(zalsa, slot, TypeId::of::<Memo<C>>(), key)?;
-    // SAFETY: It checked the memo against the type id of `Memo<C>`, and `MemoSlot` guarantees that
-    // what the slot holds is valid for `'db`.
-    Some(unsafe { verified_as::<C>(memo) })
+    let memo = slot.get::<Memo<C>>()?;
+    verified(zalsa, &memo.header, key).then_some(memo)
+}
+
+/// [`verify_header`], in one copy for every query: each query has its own fetch, and everything a fetch
+/// inlines is copied into each. A header does not depend on the type of the query, so what is given is
+/// the header, and one copy stays in the instruction cache for all of them, which is more than the
+/// cache holds with a few dozen queries.
+#[cfg(feature = "persistence")]
+#[inline(never)]
+fn verified(zalsa: &Zalsa, header: &MemoHeader, key: DatabaseKeyIndex) -> bool {
+    verify_header(zalsa, header, key)
 }
 
 /// What of an ingredient [`publish_memo`] marks, and hands what a memo replaced to.
@@ -332,22 +306,6 @@ pub(super) fn publish_typed<'db, C: Configuration>(
     (unsafe { new.cast::<Memo<C>>().as_ref() }, replaced)
 }
 
-#[cfg(feature = "persistence")]
-#[inline(always)]
-fn verify_in_slot<'db>(
-    zalsa: &'db Zalsa,
-    slot: &MemoSlot<'db>,
-    type_id: TypeId,
-    key: DatabaseKeyIndex,
-) -> Option<ErasedMemo<'db>> {
-    let erased = slot.get_erased()?;
-    assert!(
-        erased.type_id == type_id,
-        "inconsistent type-id for a memo slot"
-    );
-    verify_header(zalsa, erased.header(), key).then_some(erased)
-}
-
 /// Whether `header` is the header of a current answer, which is then as recent as can be said.
 #[cfg(feature = "persistence")]
 #[inline(always)]
@@ -371,7 +329,7 @@ fn verify_header(zalsa: &Zalsa, header: &MemoHeader, key: DatabaseKeyIndex) -> b
 
 /// The cached-hit path of a fetch for every query, for a memo that is known by its header: whether it
 /// is current, and if it is, the running query has read it. The one copy is shared by all queries
-/// (see [`verified_memo`]), and what it is given is the header, not the memo, so it does not depend
+/// (see [`verified`]), and what it is given is the header, not the memo, so it does not depend
 /// on the type of the query.
 #[cfg(feature = "persistence")]
 #[inline(never)]

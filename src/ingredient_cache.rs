@@ -91,28 +91,15 @@ mod imp {
             }
         }
 
-        /// Get a reference to the ingredient in the database.
+        /// Get the ingredient in the database, with the storage it is of.
         ///
-        /// If the ingredient index is not already in the cache, it will be loaded and cached.
-        ///
-        /// # Safety
-        ///
-        /// Ingredient `OFFSET` in `J` must have type `I`.
-        pub unsafe fn get_or_create<'db, J: Jar, const OFFSET: usize>(
-            &self,
-            zalsa: &'db Zalsa,
-        ) -> &'db I {
-            // SAFETY: Guaranteed by the caller.
-            unsafe { self.get_or_create_bound::<J, OFFSET>(zalsa) }.ingredient()
-        }
-
-        /// [`Self::get_or_create`], with the storage the ingredient is of.
+        /// If the ingredient is not already in the cache, it will be created.
         ///
         /// # Safety
         ///
         /// Ingredient `OFFSET` in `J` must have type `I`.
         #[inline(always)]
-        pub unsafe fn get_or_create_bound<'db, J: Jar, const OFFSET: usize>(
+        pub unsafe fn get_or_create<'db, J: Jar, const OFFSET: usize>(
             &self,
             zalsa: &'db Zalsa,
         ) -> Bound<'db, I> {
@@ -221,7 +208,7 @@ mod imp {
             }
         }
 
-        /// Get a reference to the ingredient in the database.
+        /// Get the ingredient in the database, with the storage it is of.
         ///
         /// If the ingredient is not already in the cache, it will be created.
         ///
@@ -230,20 +217,6 @@ mod imp {
         /// Ingredient `OFFSET` in `J` must have type `I`.
         #[inline(always)]
         pub unsafe fn get_or_create<'db, J: Jar, const OFFSET: usize>(
-            &self,
-            zalsa: &'db Zalsa,
-        ) -> &'db I {
-            // SAFETY: Guaranteed by the caller.
-            unsafe { self.get_or_create_bound::<J, OFFSET>(zalsa) }.ingredient()
-        }
-
-        /// [`Self::get_or_create`], with the storage the ingredient is of.
-        ///
-        /// # Safety
-        ///
-        /// Ingredient `OFFSET` in `J` must have type `I`.
-        #[inline(always)]
-        pub unsafe fn get_or_create_bound<'db, J: Jar, const OFFSET: usize>(
             &self,
             zalsa: &'db Zalsa,
         ) -> Bound<'db, I> {

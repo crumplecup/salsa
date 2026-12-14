@@ -214,6 +214,7 @@ macro_rules! setup_interned_struct {
                     unsafe {
                         CACHE.get_or_create::<$zalsa_struct::JarImpl<$Configuration>, 0>(zalsa)
                     }
+                    .ingredient()
                 }
             }
 

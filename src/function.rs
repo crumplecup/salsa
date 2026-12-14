@@ -23,7 +23,7 @@ use crate::memo_ingredient_indices::MemoIndex;
 use crate::plumbing;
 use crate::salsa_struct::SalsaStructInDb;
 use crate::table::Table;
-use crate::table::memo::{MemoSlot, MemoTableTypes};
+use crate::table::memo::{MemoSlot, MemoTableTypes, MemoTableWithTypes};
 use crate::views::DatabaseDownCaster;
 #[cfg(feature = "persistence")]
 use crate::zalsa::MemoIngredientIndex;
@@ -698,7 +698,23 @@ where
             self.eviction_capacity = capacity;
         }
     }
+}
 
+impl<C: Configuration> crate::table::memo::RegisteredMemos<Memo<C>> for IngredientImpl<C> {
+    #[inline(always)]
+    fn registered_slot<'z>(
+        &self,
+        zalsa: &'z Zalsa,
+        id: Id,
+    ) -> (MemoTableWithTypes<'z>, MemoIndex<Memo<C>>) {
+        (
+            zalsa.memo_table_for::<C::SalsaStruct<'_>>(id),
+            self.memo_ingredient_index(zalsa, id),
+        )
+    }
+}
+
+impl<C: Configuration> IngredientImpl<C> {
     #[cfg(feature = "persistence")]
     fn insert_memo<'db>(
         &'db self,
