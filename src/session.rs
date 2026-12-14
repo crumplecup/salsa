@@ -16,10 +16,9 @@ use std::marker::PhantomData;
 use crate::function::{Configuration, IngredientImpl};
 use crate::id::AsId;
 use crate::ingredient_cache::Bound;
-use crate::input::{self, Value};
-use crate::salsa_struct::SalsaStructInDb;
+use crate::input;
+use crate::salsa_struct::{SalsaStructInDb, SlotStruct};
 use crate::table::memo::MemoTableWithTypes;
-use crate::zalsa::IngredientIndex;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::ZalsaLocal;
 use crate::{Database, Id};
@@ -102,29 +101,46 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
     }
 }
 
-/// An input struct that a session found the slot of, which holds its fields: made by
-/// [`Session::adopt_input`]. Reading a field is the slot's own, and not looked for.
-pub struct Slotted<'s, 'b, S: input::Struct> {
+/// A salsa struct that a session found the slot of, and keeps it: made by [`Session::adopt_slot`], or
+/// by making the struct in the session. Reading a field is the slot's own, and not looked for.
+pub struct Slotted<'s, 'b, S: SlotStruct> {
     key: Branded<'s, 'b, S>,
-    ingredient: IngredientIndex,
-    value: &'s Value<S::Configuration>,
+    resolved: S::Resolved<'s>,
 }
 
-impl<S: input::Struct> Clone for Slotted<'_, '_, S> {
+impl<S: SlotStruct> Clone for Slotted<'_, '_, S> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<S: input::Struct> Copy for Slotted<'_, '_, S> {}
+impl<S: SlotStruct> Copy for Slotted<'_, '_, S> {}
 
-impl<'s, 'b, S: input::Struct> Slotted<'s, 'b, S> {
+impl<'s, 'b, S: SlotStruct> Slotted<'s, 'b, S> {
     /// The key, for the queries that take one.
     #[inline(always)]
     pub fn key(self) -> Branded<'s, 'b, S> {
         self.key
     }
 
+    /// What was found of the slot, which the getters of the struct read from.
+    #[inline(always)]
+    pub fn resolved(self) -> S::Resolved<'s> {
+        self.resolved
+    }
+
+    /// The id of the struct.
+    #[inline(always)]
+    pub fn id(self) -> Id {
+        self.key.id
+    }
+}
+
+impl<'s, 'b, S> Slotted<'s, 'b, S>
+where
+    S: input::Struct
+        + SlotStruct<Resolved<'s> = input::Resolved<'s, <S as input::Struct>::Configuration>>,
+{
     /// The fields of the input as of this revision, as `field_index` is read: the read is recorded
     /// as a dependency of the query that is running, if any.
     #[inline]
@@ -132,15 +148,11 @@ impl<'s, 'b, S: input::Struct> Slotted<'s, 'b, S> {
         self,
         session: &Session<'s, 'b, Db>,
         field_index: usize,
-    ) -> &'s <S::Configuration as input::Configuration>::Fields
-    where
-        S: crate::salsa_struct::SalsaStructInDb,
-    {
-        input::IngredientImpl::<S::Configuration>::read_field(
+    ) -> &'s <S::Configuration as input::Configuration>::Fields {
+        input::IngredientImpl::<S::Configuration>::field_in(
             session.zalsa_local,
-            self.ingredient,
             self.key.id,
-            self.value,
+            self.resolved,
             field_index,
         )
     }
@@ -185,7 +197,8 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
     ) -> Slotted<'s, 'b, C::Struct>
     where
         C: input::Configuration,
-        C::Struct: input::Struct<Configuration = C> + SalsaStructInDb,
+        C::Struct:
+            input::Struct<Configuration = C> + SlotStruct<Resolved<'s> = input::Resolved<'s, C>>,
     {
         let ingredient = ingredient(self.zalsa);
         let (key, value) = ingredient.new_input_slot(
@@ -198,8 +211,10 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
         let id = key.as_id();
         Slotted {
             key: self.adopt_known(id),
-            ingredient: crate::ingredient::Ingredient::ingredient_index(ingredient),
-            value,
+            resolved: input::Resolved::new(
+                crate::ingredient::Ingredient::ingredient_index(ingredient),
+                value,
+            ),
         }
     }
 
@@ -214,18 +229,19 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
         }
     }
 
-    /// [`Self::adopt`] for an input, which keeps the slot too.
+    /// [`Self::adopt`] for a struct whose slot is kept too, which what is read of it is read from.
     #[inline]
-    pub fn adopt_input<S: input::Struct + SalsaStructInDb>(&self, key: S) -> Slotted<'s, 'b, S> {
+    pub fn adopt_slot<S: SlotStruct>(&self, key: S) -> Slotted<'s, 'b, S> {
         let id = key.as_id();
-        let (ingredient, value) = self
-            .zalsa
-            .table()
-            .get_with_ingredient_index::<Value<S::Configuration>>(id);
         Slotted {
             key: self.adopt(key),
-            ingredient,
-            value,
+            resolved: S::resolve(self.zalsa, id),
         }
+    }
+
+    /// The access to the thread's state, for what is read in the session.
+    #[inline(always)]
+    pub fn zalsa_local(&self) -> &'s ZalsaLocal {
+        self.zalsa_local
     }
 }

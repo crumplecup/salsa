@@ -202,6 +202,15 @@ macro_rules! setup_input_struct {
                 type Configuration = $Configuration;
             }
 
+            impl $zalsa::SlotStruct for $Struct {
+                type Resolved<'s> = $zalsa_struct::Resolved<'s, $Configuration>;
+
+                #[inline]
+                fn resolve(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> Self::Resolved<'_> {
+                    $zalsa_struct::IngredientImpl::<$Configuration>::resolve(zalsa, id)
+                }
+            }
+
             impl $zalsa::SalsaStructInDb for $Struct {
                 type MemoIngredientMap = $zalsa::MemoIngredientSingletonIndex;
                 const LEAF_TYPE_IDS: &'static [$zalsa::TypeId] = &[$zalsa::TypeId::of::<$Struct>()];

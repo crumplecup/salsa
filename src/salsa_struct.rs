@@ -5,6 +5,16 @@ use crate::table::memo::MemoTableWithTypes;
 use crate::zalsa::Zalsa;
 use crate::{DatabaseKeyIndex, Id};
 
+/// A salsa struct whose slot a session can find once and read from: what that is is the kind's own (an
+/// input's slot with its ingredient, an interned value that was validated, a tracked struct that was
+/// read-locked), and it is held for as long as the session is, which the revision does not outlast.
+pub trait SlotStruct: SalsaStructInDb + crate::id::AsId {
+    type Resolved<'s>: Copy;
+
+    /// Finds the slot of `id`, which panics as a read of the struct would if it is not one.
+    fn resolve(zalsa: &Zalsa, id: Id) -> Self::Resolved<'_>;
+}
+
 pub trait SalsaStructInDb: Sized {
     type MemoIngredientMap: MemoIngredientMap;
 

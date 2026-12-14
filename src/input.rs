@@ -286,6 +286,30 @@ impl<C: Configuration> IngredientImpl<C> {
         Self::read_field(zalsa_local, ingredient_index, id, value, field_index)
     }
 
+    /// Finds the slot of `id` and the ingredient it belongs to, for a session to keep.
+    #[inline]
+    pub fn resolve(zalsa: &Zalsa, id: Id) -> Resolved<'_, C> {
+        let (ingredient, value) = zalsa.table().get_with_ingredient_index::<Value<C>>(id);
+        Resolved { ingredient, value }
+    }
+
+    /// [`Self::field`] for a session that found the slot of `id`.
+    #[inline(always)]
+    pub fn field_in<'db>(
+        zalsa_local: &ZalsaLocal,
+        id: Id,
+        resolved: Resolved<'db, C>,
+        field_index: usize,
+    ) -> &'db C::Fields {
+        Self::read_field(
+            zalsa_local,
+            resolved.ingredient,
+            id,
+            resolved.value,
+            field_index,
+        )
+    }
+
     /// [`Self::field`] for a caller that has the slot of `id` and the ingredient it belongs to.
     #[inline(always)]
     pub(crate) fn read_field<'db>(
@@ -517,6 +541,26 @@ impl<C: Configuration> std::fmt::Debug for IngredientImpl<C> {
             .finish()
     }
 }
+
+/// The slot of an input and the ingredient it belongs to, found once.
+pub struct Resolved<'db, C: Configuration> {
+    ingredient: IngredientIndex,
+    value: &'db Value<C>,
+}
+
+impl<'db, C: Configuration> Resolved<'db, C> {
+    pub(crate) fn new(ingredient: IngredientIndex, value: &'db Value<C>) -> Self {
+        Self { ingredient, value }
+    }
+}
+
+impl<C: Configuration> Clone for Resolved<'_, C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: Configuration> Copy for Resolved<'_, C> {}
 
 #[derive(Debug)]
 pub struct Value<C>

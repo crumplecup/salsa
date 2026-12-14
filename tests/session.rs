@@ -74,7 +74,7 @@ fn an_input_adopted_in_a_session_is_read_from_its_slot() {
     let cell = Cell::new(&db, 10, "ten".to_string());
 
     salsa::with_session(&db as &dyn Database, |session| {
-        let slot = session.adopt_input(cell);
+        let slot = session.adopt_slot(cell);
         assert_eq!(slot.field(session, 0).0, 10);
         // The getter that is named for the field gives what the plain getter gives, in its return mode.
         assert_eq!(*Cell::value_in(slot, session), *cell.value(&db));
@@ -87,7 +87,7 @@ fn an_input_adopted_in_a_session_is_read_from_its_slot() {
     // A write is seen by the next session, as it is by a plain read.
     cell.set_value(&mut db).to(11);
     salsa::with_session(&db as &dyn Database, |session| {
-        let slot = session.adopt_input(cell);
+        let slot = session.adopt_slot(cell);
         assert_eq!(slot.field(session, 0).0, 11);
         assert_eq!(double::in_session(session, slot.key()), 22);
     });

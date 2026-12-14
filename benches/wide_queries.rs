@@ -432,7 +432,7 @@ fn field_reads_in(bencher: divan::Bencher) {
             salsa::with_session(db, |session| {
                 for _ in 0..FIELD_PASSES {
                     for &cell in cells.iter() {
-                        let slot = session.adopt_input(black_box(cell));
+                        let slot = session.adopt_slot(black_box(cell));
                         for _ in 0..READS {
                             sum = sum.wrapping_add(Cell::value_in(slot, session));
                         }

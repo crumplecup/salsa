@@ -479,7 +479,7 @@ pub mod plumbing {
     };
     pub use crate::revision::{AtomicRevision, Revision};
     pub use crate::runtime::{Runtime, Stamp, stamp};
-    pub use crate::salsa_struct::{SalsaStructInDb, assert_supertype_no_overlap};
+    pub use crate::salsa_struct::{SalsaStructInDb, SlotStruct, assert_supertype_no_overlap};
     pub use crate::salsa_value::helper::{
         Dispatch as SalsaValueDispatch, Fallback as SalsaValueFallback, assert_salsa_value,
     };
@@ -534,7 +534,9 @@ pub mod plumbing {
         pub use crate::input::input_field::FieldIngredientImpl;
         pub use crate::input::setter::SetterImpl;
         pub use crate::input::singleton::{NotSingleton, Singleton};
-        pub use crate::input::{Configuration, HasBuilder, IngredientImpl, JarImpl, Struct, Value};
+        pub use crate::input::{
+            Configuration, HasBuilder, IngredientImpl, JarImpl, Resolved, Struct, Value,
+        };
     }
 
     pub mod interned {
