@@ -308,6 +308,31 @@ macro_rules! setup_tracked_fn {
                 }
             }
 
+            $zalsa::macro_if! {
+                if $needs_interner {
+                } else {
+                    impl $fn_name {
+                        /// The query for a key that a session has adopted: it is of the session's
+                        /// database, which its type says, so the database is not asked.
+                        #[allow(clippy::needless_lifetimes)]
+                        pub fn in_session<$db_lt, '__salsa_b>(
+                            session: &$zalsa::Session<$db_lt, '__salsa_b, dyn $Db>,
+                            $($input_id: $zalsa::Branded<
+                                $db_lt,
+                                '__salsa_b,
+                                <$Configuration as $zalsa::function::Configuration>::SalsaStruct<$db_lt>,
+                            >,)*
+                        ) -> $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty) {
+                            let result = session.fetch::<$Configuration>(
+                                $Configuration::fn_ingredient_,
+                                $($input_id),*
+                            );
+                            $zalsa::return_mode_expression!(($return_mode, __), $output_ty, result,)
+                        }
+                    }
+                }
+            }
+
             $($assert_output_is_salsa_value_or_static)*
 
             // SAFETY: The generated assertion above proves the output is either

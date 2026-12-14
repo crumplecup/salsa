@@ -25,15 +25,53 @@ where
         zalsa_local: &'db ZalsaLocal,
         id: Id,
     ) -> &'db C::Output<'db> {
-        let this = self.ingredient();
-        let zalsa = self.zalsa();
-        zalsa.unwind_if_revision_cancelled(zalsa_local);
+        self.zalsa().unwind_if_revision_cancelled(zalsa_local);
 
         #[cfg(feature = "detailed-trace")]
-        let _span =
-            crate::tracing::debug_span!("fetch", query = ?this.database_key_index(id)).entered();
+        let _span = crate::tracing::debug_span!(
+            "fetch",
+            query = ?self.ingredient().database_key_index(id)
+        )
+        .entered();
 
         let slot = TypedSlot::new(self, id);
+        self.read_slot(db, zalsa_local, id, slot)
+    }
+
+    /// [`Self::fetch`] for a key that was found in this storage by a session, whose table is then
+    /// not looked for again.
+    #[inline]
+    pub fn fetch_in(
+        self,
+        db: &'db C::DbView,
+        zalsa_local: &'db ZalsaLocal,
+        id: Id,
+        table: crate::table::memo::MemoTableWithTypes<'db>,
+    ) -> &'db C::Output<'db> {
+        self.zalsa().unwind_if_revision_cancelled(zalsa_local);
+
+        #[cfg(feature = "detailed-trace")]
+        let _span = crate::tracing::debug_span!(
+            "fetch",
+            query = ?self.ingredient().database_key_index(id)
+        )
+        .entered();
+
+        let slot = TypedSlot::at(self, table, id);
+        self.read_slot(db, zalsa_local, id, slot)
+    }
+
+    /// What a fetch does once it knows the slot.
+    #[inline(always)]
+    fn read_slot(
+        self,
+        db: &'db C::DbView,
+        zalsa_local: &'db ZalsaLocal,
+        id: Id,
+        slot: TypedSlot<'db, Memo<C>>,
+    ) -> &'db C::Output<'db> {
+        let this = self.ingredient();
+        let zalsa = self.zalsa();
 
         // A hit, which most fetches are, is one call that is the same for every query: the rest of
         // the fetch is only what depends on the query's type.

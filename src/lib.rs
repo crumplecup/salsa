@@ -320,6 +320,7 @@ pub mod rows;
 mod runtime;
 mod salsa_struct;
 mod salsa_value;
+mod session;
 #[cfg(feature = "persistence")]
 mod set_table;
 #[cfg(feature = "persistence")]
@@ -416,6 +417,7 @@ pub use self::runtime::Runtime;
 pub use self::salsa_value::SalsaValue;
 #[cfg(feature = "persistence")]
 pub use self::save::{SaveError, SaveErrorKind};
+pub use self::session::{Branded, Session, with_session};
 pub use self::storage::{Storage, StorageHandle};
 #[cfg(feature = "persistence")]
 pub use self::variants::{KeptResults, kept_results};
@@ -483,6 +485,7 @@ pub mod plumbing {
     };
     #[cfg(feature = "persistence")]
     pub use crate::save::SaveContext;
+    pub use crate::session::{Branded, Session};
     pub use crate::storage::{HasStorage, Storage};
     pub use crate::table::memo::MemoTableWithTypes;
     pub use crate::tracked_struct::{TrackedStructInDb, update_field};

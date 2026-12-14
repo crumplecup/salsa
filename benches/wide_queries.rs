@@ -68,6 +68,12 @@ macro_rules! wide {
 
         /// Every tracked function, which are all different types.
         const QUERIES: &[fn(&dyn Database, Cell) -> u32] = &[$($name),*];
+
+        /// The same, as a session runs them.
+        const QUERIES_IN: &[for<'s, 'b> fn(
+            &salsa::Session<'s, 'b, dyn Database>,
+            salsa::Branded<'s, 'b, Cell>,
+        ) -> u32] = &[$($name::in_session),*];
     };
 }
 
@@ -263,6 +269,37 @@ fn verified(bencher: divan::Bencher, types: usize) {
         })
         .bench_local_refs(|(db, cells, expected)| {
             assert_eq!(black_box(run_all(db, cells, types)), *expected);
+        });
+}
+
+/// [`run_all`] in a session: each cell is adopted once, and every query is run for what was found.
+fn run_all_in(db: &dyn Database, cells: &[Cell], types: usize) -> u32 {
+    salsa::with_session(db, |session| {
+        let mut sum = 0_u32;
+        for &cell in cells {
+            let cell = session.adopt(black_box(cell));
+            for query in &QUERIES_IN[..types] {
+                sum = sum.wrapping_add(query(session, cell));
+            }
+        }
+        sum
+    })
+}
+
+/// [`cached`], with the queries run in a session.
+#[divan::bench(args = TYPES)]
+fn cached_in(bencher: divan::Bencher, types: usize) {
+    bencher
+        .with_inputs(|| {
+            let db = salsa::DatabaseImpl::default();
+            let cells = cells(&db);
+            let expected = run_all(&db, &cells, types);
+            (db, cells, expected)
+        })
+        .bench_local_refs(|(db, cells, expected)| {
+            for _ in 0..PASSES {
+                assert_eq!(black_box(run_all_in(db, cells, types)), *expected);
+            }
         });
 }
 

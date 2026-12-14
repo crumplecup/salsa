@@ -1,0 +1,101 @@
+//! A session: a database for the length of one job, with a brand that nothing outside it can have.
+//!
+//! The database that is held for long, and handed to the threads that serve requests, is not
+//! branded: it is `'static` and moves wherever its owner sends it. A job opens a session on it, and
+//! for as long as the session is open the handles made in it are of it and no other, which the types
+//! say: `'b` is made fresh by [`with_session`] and is invariant, so a [`Branded`] of one session is not
+//! accepted by another, cannot be kept past the session, and cannot be sent to a thread that
+//! outlives it.
+//!
+//! What a name must be checked for is where it comes from: a salsa struct that was made elsewhere says
+//! nothing of the database it is of. [`Session::adopt`] is that one check, and what it finds out is
+//! kept in the [`Branded`] it returns, so that a query run with it is not asked again.
+
+use std::marker::PhantomData;
+
+use crate::function::{Configuration, IngredientImpl};
+use crate::id::AsId;
+use crate::ingredient_cache::Bound;
+use crate::salsa_struct::SalsaStructInDb;
+use crate::table::memo::MemoTableWithTypes;
+use crate::zalsa::Zalsa;
+use crate::zalsa_local::ZalsaLocal;
+use crate::{Database, Id};
+
+/// Invariant in `'b`: it can be neither shortened nor lengthened, so it is exactly one session's.
+#[derive(Clone, Copy)]
+struct Brand<'b>(PhantomData<fn(&'b ()) -> &'b ()>);
+
+/// The database of a job.
+///
+/// `'s` is the borrow of the storage, as `'db` is; `'b` is the identity of this session.
+pub struct Session<'s, 'b, Db: ?Sized> {
+    db: &'s Db,
+    zalsa: &'s Zalsa,
+    zalsa_local: &'s ZalsaLocal,
+    _brand: Brand<'b>,
+}
+
+/// A salsa struct that was found to be a live slot of the storage of a session, and the memos of
+/// that slot: made by [`Session::adopt`] and nothing else.
+pub struct Branded<'s, 'b, S> {
+    id: Id,
+    table: MemoTableWithTypes<'s>,
+    _brand: Brand<'b>,
+    _of: PhantomData<fn() -> S>,
+}
+
+impl<S> Clone for Branded<'_, '_, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S> Copy for Branded<'_, '_, S> {}
+
+/// Runs `job` with a session on `db`: the database is attached to the thread for as long.
+pub fn with_session<'s, Db, R>(db: &'s Db, job: impl for<'b> FnOnce(&Session<'s, 'b, Db>) -> R) -> R
+where
+    Db: ?Sized + Database,
+{
+    crate::attach::attach_query(db, |zalsa, zalsa_local| {
+        job(&Session {
+            db,
+            zalsa,
+            zalsa_local,
+            _brand: Brand(PhantomData),
+        })
+    })
+}
+
+impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
+    /// The door: what is known of a name made elsewhere is that it is a name. The slot is looked up
+    /// in this session's storage, which panics, as a query would, when it is not of it; and what is
+    /// found there is kept.
+    #[inline]
+    pub fn adopt<S: SalsaStructInDb + AsId>(&self, key: S) -> Branded<'s, 'b, S> {
+        let id = key.as_id();
+        Branded {
+            id,
+            table: self.zalsa.memo_table_for::<S>(id),
+            _brand: Brand(PhantomData),
+            _of: PhantomData,
+        }
+    }
+
+    /// The value of the query of `C` for `key`.
+    ///
+    /// `ingredient` finds the query's ingredient in a storage; it is given this session's, so what it
+    /// finds is bound to the storage that `key` was found in.
+    #[inline]
+    pub fn fetch<C>(
+        &self,
+        ingredient: fn(&Db, &'s Zalsa) -> Bound<'s, IngredientImpl<C>>,
+        key: Branded<'s, 'b, C::SalsaStruct<'s>>,
+    ) -> &'s C::Output<'s>
+    where
+        C: Configuration<DbView = Db>,
+    {
+        ingredient(self.db, self.zalsa).fetch_in(self.db, self.zalsa_local, key.id, key.table)
+    }
+}

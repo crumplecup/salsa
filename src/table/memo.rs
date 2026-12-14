@@ -281,6 +281,9 @@ pub(crate) trait RegisteredMemos<M: Memo> {
         zalsa: &'z Zalsa,
         id: Id,
     ) -> (MemoTableWithTypes<'z>, MemoIndex<M>);
+
+    /// The index alone, for a caller that has the table.
+    fn registered_index(&self, zalsa: &Zalsa, id: Id) -> MemoIndex<M>;
 }
 
 /// A [`MemoSlot`] that is read as the memo type its index was registered with: no type is looked up
@@ -297,6 +300,25 @@ impl<'a, M: Memo> TypedSlot<'a, M> {
     #[inline(always)]
     pub(crate) fn new<I: RegisteredMemos<M>>(ingredient: Bound<'a, I>, id: Id) -> Self {
         let (table, index) = ingredient.registered_slot(ingredient.zalsa(), id);
+        Self {
+            slot: MemoSlot {
+                table,
+                memo_ingredient_index: index.untyped(),
+            },
+            index,
+        }
+    }
+
+    /// [`Self::new`] for a caller that has the table of the slot, which a [`crate::Branded`] of the
+    /// session of `ingredient` is the only holder of: the table was found in the storage the
+    /// ingredient is bound to.
+    #[inline(always)]
+    pub(crate) fn at<I: RegisteredMemos<M>>(
+        ingredient: Bound<'a, I>,
+        table: MemoTableWithTypes<'a>,
+        id: Id,
+    ) -> Self {
+        let index = ingredient.registered_index(ingredient.zalsa(), id);
         Self {
             slot: MemoSlot {
                 table,

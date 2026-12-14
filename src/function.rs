@@ -715,6 +715,11 @@ impl<C: Configuration> crate::table::memo::RegisteredMemos<Memo<C>> for Ingredie
             self.memo_ingredient_index(zalsa, id),
         )
     }
+
+    #[inline(always)]
+    fn registered_index(&self, zalsa: &Zalsa, id: Id) -> MemoIndex<Memo<C>> {
+        self.memo_ingredient_index(zalsa, id)
+    }
 }
 
 impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>> {
