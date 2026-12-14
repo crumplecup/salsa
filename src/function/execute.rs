@@ -14,6 +14,142 @@ use crate::zalsa_local::{ActiveQueryGuard, QueryEdge, QueryEdgeKind, QueryRevisi
 use crate::{Cancelled, Cycle, tracing};
 use crate::{DatabaseKeyIndex, Event, EventKind, Id};
 
+/// A kept result is given back as current: what it read is what its header says it read, and the
+/// summary of what it accumulated is as the search found it. Only its header is changed, so this is
+/// not compiled for each query.
+#[cfg(feature = "persistence")]
+#[cold]
+#[inline(never)]
+fn adopt_read(
+    header: &mut MemoHeader,
+    read: &crate::variants::Read,
+    zalsa: &Zalsa,
+    searched: Searched,
+    saved: &mut Option<std::sync::Arc<[u8]>>,
+) {
+    #[cfg(feature = "accumulator")]
+    let Searched {
+        mut accumulated_inputs,
+        matched_snapshot,
+        ..
+    } = searched;
+    #[cfg(not(feature = "accumulator"))]
+    let _ = (searched, &saved);
+    if zalsa.has_accumulators() {
+        #[cfg(feature = "accumulator")]
+        {
+            let had_snapshot = header.revisions.contribution_snapshot().is_some();
+            // A scalar match can refresh diagnostics through its original
+            // contributors even when the historical snapshot no longer matches.
+            header.revisions.set_contribution_snapshot(None);
+            if let Some(snapshot) = matched_snapshot {
+                // Ordinary scalar boundaries must remain boundaries: changes
+                // below an equal-valued child need not execute this parent.
+                // Historical tracked keys, however, cannot be dereferenced
+                // until their creators have reconstructed their live slots.
+                let scalar_keys_are_live = read
+                    .keys()
+                    .all(|key| !zalsa.is_field_of_tracked_struct(key));
+                let contributors = scalar_keys_are_live
+                    .then(|| {
+                        read.contributor_edges(zalsa)
+                            .or_else(|| header.revisions.contributors().map(Box::from))
+                    })
+                    .flatten();
+                let reads: Vec<_> = if scalar_keys_are_live {
+                    read.keys().collect()
+                } else {
+                    snapshot
+                        .native_keys()
+                        .iter()
+                        .copied()
+                        .chain(snapshot.reads().map(|(key, _)| key))
+                        .collect()
+                };
+                header
+                    .revisions
+                    .set_reads_preserving_extra(reads.into_iter());
+                header.revisions.set_contributors(if scalar_keys_are_live {
+                    contributors.map(std::sync::Arc::from)
+                } else {
+                    Some(std::sync::Arc::from([]))
+                });
+                header.revisions.set_contribution_snapshot(Some(snapshot));
+                *saved = None;
+                accumulated_inputs =
+                    crate::accumulator::accumulated_map::InputAccumulatedValues::Any;
+            } else if let Some(edges) = read.contributor_edges(zalsa) {
+                // The comparisons above validate the value lane; publish
+                // the captured order without consulting live forwarding
+                // memos that may describe another branch by now.
+                if read.is_persistable() {
+                    let reads: Vec<_> = read
+                        .keys()
+                        .filter(|key| {
+                            !zalsa
+                                .lookup_ingredient(key.ingredient_index())
+                                .is_tracked_struct()
+                        })
+                        .collect();
+                    header
+                        .revisions
+                        .set_reads_preserving_extra(reads.into_iter());
+                    header
+                        .revisions
+                        .set_contributors(Some(std::sync::Arc::from(edges)));
+                } else {
+                    // Live output owners still belong in native validation:
+                    // their creator must refresh before any output is read.
+                    header
+                        .revisions
+                        .set_reads_preserving_extra(edges.into_iter().map(|edge| edge.key()));
+                    header.revisions.set_contributors(None);
+                }
+            }
+            if had_snapshot && header.revisions.contribution_snapshot().is_none() {
+                *saved = None;
+            }
+            let accumulated_inputs = if header
+                .revisions
+                .contributors()
+                .is_some_and(|edges| !edges.is_empty())
+            {
+                crate::accumulator::accumulated_map::InputAccumulatedValues::Any
+            } else {
+                accumulated_inputs
+            };
+            if header.revisions.accumulated_inputs.load() != accumulated_inputs {
+                // Cached bytes describe the previous summary. If kept
+                // again, this memo must encode its refreshed summary.
+                *saved = None;
+            }
+            header
+                .revisions
+                .accumulated_inputs
+                .store(accumulated_inputs);
+        }
+        // A kept memo's previous publication was superseded. Its canonical
+        // ownership declaration still applies, but needs fresh reverse links.
+        let ownership = header
+            .revisions
+            .ownership()
+            .map(|owner| owner.copy_declaration());
+        header.revisions.set_ownership(ownership);
+    } else {
+        // Without accumulator graphs, depend on the compared keys: unsaved
+        // queries in the original graph may no longer have memos.
+        let reads: Vec<_> = read
+            .keys()
+            .filter(|key| {
+                !zalsa
+                    .lookup_ingredient(key.ingredient_index())
+                    .is_tracked_struct()
+            })
+            .collect();
+        header.revisions.set_reads(reads.into_iter());
+    }
+}
+
 /// What the search for a kept result looks at of each: not its type, which nothing the search does
 /// depends on, so the search is not compiled for each query.
 #[cfg(feature = "persistence")]
@@ -427,10 +563,6 @@ where
         );
         drop(views);
         let found = searched.index;
-        #[cfg(feature = "accumulator")]
-        let mut accumulated_inputs = searched.accumulated_inputs;
-        #[cfg(feature = "accumulator")]
-        let matched_snapshot = searched.matched_snapshot;
         if found.is_none() {
             // Validation logs mismatches as it encounters them. Probing
             // rejected variants again for debugging could execute a child on
@@ -453,9 +585,7 @@ where
             }
         };
         drop(kept);
-        let saved = taken.saved;
-        #[cfg(feature = "accumulator")]
-        let mut saved = saved;
+        let mut saved = taken.saved;
         self.touched.touch();
         let mut memo = *boxed;
         if !C::PERSIST {
@@ -463,125 +593,7 @@ where
             // let a subsequent scalar fetch observe it through the hot path.
             memo.value = None;
         }
-        if zalsa.has_accumulators() {
-            #[cfg(feature = "accumulator")]
-            {
-                let had_snapshot = memo.header.revisions.contribution_snapshot().is_some();
-                // A scalar match can refresh diagnostics through its original
-                // contributors even when the historical snapshot no longer matches.
-                memo.header.revisions.set_contribution_snapshot(None);
-                if let Some(snapshot) = matched_snapshot {
-                    // Ordinary scalar boundaries must remain boundaries: changes
-                    // below an equal-valued child need not execute this parent.
-                    // Historical tracked keys, however, cannot be dereferenced
-                    // until their creators have reconstructed their live slots.
-                    let scalar_keys_are_live = read
-                        .keys()
-                        .all(|key| !zalsa.is_field_of_tracked_struct(key));
-                    let contributors = scalar_keys_are_live
-                        .then(|| {
-                            read.contributor_edges(zalsa)
-                                .or_else(|| memo.header.revisions.contributors().map(Box::from))
-                        })
-                        .flatten();
-                    let reads: Vec<_> = if scalar_keys_are_live {
-                        read.keys().collect()
-                    } else {
-                        snapshot
-                            .native_keys()
-                            .iter()
-                            .copied()
-                            .chain(snapshot.reads().map(|(key, _)| key))
-                            .collect()
-                    };
-                    memo.header
-                        .revisions
-                        .set_reads_preserving_extra(reads.into_iter());
-                    memo.header
-                        .revisions
-                        .set_contributors(if scalar_keys_are_live {
-                            contributors.map(std::sync::Arc::from)
-                        } else {
-                            Some(std::sync::Arc::from([]))
-                        });
-                    memo.header
-                        .revisions
-                        .set_contribution_snapshot(Some(snapshot));
-                    saved = None;
-                    accumulated_inputs =
-                        crate::accumulator::accumulated_map::InputAccumulatedValues::Any;
-                } else if let Some(edges) = read.contributor_edges(zalsa) {
-                    // The comparisons above validate the value lane; publish
-                    // the captured order without consulting live forwarding
-                    // memos that may describe another branch by now.
-                    if read.is_persistable() {
-                        let reads: Vec<_> = read
-                            .keys()
-                            .filter(|key| {
-                                !zalsa
-                                    .lookup_ingredient(key.ingredient_index())
-                                    .is_tracked_struct()
-                            })
-                            .collect();
-                        memo.header
-                            .revisions
-                            .set_reads_preserving_extra(reads.into_iter());
-                        memo.header
-                            .revisions
-                            .set_contributors(Some(std::sync::Arc::from(edges)));
-                    } else {
-                        // Live output owners still belong in native validation:
-                        // their creator must refresh before any output is read.
-                        memo.header
-                            .revisions
-                            .set_reads_preserving_extra(edges.into_iter().map(|edge| edge.key()));
-                        memo.header.revisions.set_contributors(None);
-                    }
-                }
-                if had_snapshot && memo.header.revisions.contribution_snapshot().is_none() {
-                    saved = None;
-                }
-                let accumulated_inputs = if memo
-                    .header
-                    .revisions
-                    .contributors()
-                    .is_some_and(|edges| !edges.is_empty())
-                {
-                    crate::accumulator::accumulated_map::InputAccumulatedValues::Any
-                } else {
-                    accumulated_inputs
-                };
-                if memo.header.revisions.accumulated_inputs.load() != accumulated_inputs {
-                    // Cached bytes describe the previous summary. If kept
-                    // again, this memo must encode its refreshed summary.
-                    saved = None;
-                }
-                memo.header
-                    .revisions
-                    .accumulated_inputs
-                    .store(accumulated_inputs);
-            }
-            // A kept memo's previous publication was superseded. Its canonical
-            // ownership declaration still applies, but needs fresh reverse links.
-            let ownership = memo
-                .header
-                .revisions
-                .ownership()
-                .map(|owner| owner.copy_declaration());
-            memo.header.revisions.set_ownership(ownership);
-        } else {
-            // Without accumulator graphs, depend on the compared keys: unsaved
-            // queries in the original graph may no longer have memos.
-            let reads: Vec<_> = read
-                .keys()
-                .filter(|key| {
-                    !zalsa
-                        .lookup_ingredient(key.ingredient_index())
-                        .is_tracked_struct()
-                })
-                .collect();
-            memo.header.revisions.set_reads(reads.into_iter());
-        }
+        adopt_read(&mut memo.header, &read, zalsa, searched, &mut saved);
         {
             let mut given_back = self
                 .layers
