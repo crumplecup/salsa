@@ -397,6 +397,21 @@ impl<T> SharedBox<T> {
     }
 }
 
+/// The allocation of an [`OwnedMemo`] given up to be published, with the type it was made as: made by
+/// no one but the owner, so that what is published is what the owner was.
+#[cfg(feature = "persistence")]
+pub(crate) struct Leaked {
+    memo: NonNull<crate::table::memo::DummyMemo>,
+    type_id: TypeId,
+}
+
+#[cfg(feature = "persistence")]
+impl Leaked {
+    pub(crate) fn into_parts(self) -> (NonNull<crate::table::memo::DummyMemo>, TypeId) {
+        (self.memo, self.type_id)
+    }
+}
+
 /// What an [`OwnedMemo`] does with the type it has forgotten. Each of these is the function of
 /// the type that was erased, which can only be given an allocation of that type: it is checked.
 #[cfg(feature = "persistence")]
@@ -519,9 +534,13 @@ impl OwnedMemo {
         let vtable = self.vtable;
         let value = self.into_raw();
         let new = value.cast();
-        // SAFETY: `value` is the allocation of the `Box<T>` this owner held alone, which `into_raw`
-        // released without freeing, and the vtable's type id is `T`'s, as `erase` made it.
-        let unpublished = unsafe { crate::table::memo::Unpublished::new(new, vtable.type_id) };
+        // `value` is the allocation of the `Box<T>` this owner held alone, which `into_raw` released
+        // without freeing, and the vtable's type id is `T`'s, as `erase` made it: this is the only place
+        // that says so.
+        let unpublished = crate::table::memo::Unpublished::from_leaked(Leaked {
+            memo: new,
+            type_id: vtable.type_id,
+        });
         // A type mismatch panics here, with `value` not yet owned by the table: it is leaked, not
         // freed, which is the safe side for a bug that cannot happen.
         let old = table.insert_erased(index, unpublished);
@@ -531,11 +550,6 @@ impl OwnedMemo {
             publication: Some((zalsa.nonce(), zalsa.current_revision())),
         });
         (new, old)
-    }
-
-    /// The allocation, to read what is the same for every type of memo.
-    pub(super) fn as_ptr(&self) -> NonNull<crate::table::memo::DummyMemo> {
-        self.value.get().cast()
     }
 
     /// The allocation, without dropping the owner.
@@ -651,11 +665,11 @@ impl<'a> RetireErasedOnDrop<'a> {
         }
     }
 
-    pub(super) fn as_ptr(&self) -> NonNull<crate::table::memo::DummyMemo> {
+    pub(super) fn header(&self) -> &super::memo::MemoHeader {
         self.memo
             .as_ref()
             .expect("memo ownership is transferred once")
-            .as_ptr()
+            .header()
     }
 
     pub(super) fn into_inner(mut self) -> OwnedMemo {

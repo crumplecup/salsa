@@ -476,15 +476,7 @@ mod tests {
 
         /// Leaks `memo` as an allocation a table can take, and says where it is.
         fn leak<M: Memo>(memo: M) -> (NonNull<M>, Unpublished) {
-            let pointer = NonNull::from(Box::leak(Box::new(memo)));
-            // SAFETY: A fresh leaked `Box<M>` that this fixture alone owns, with the type id of `M`.
-            let token = unsafe {
-                Unpublished::new(
-                    MemoEntryType::to_dummy(pointer),
-                    std::any::TypeId::of::<M>(),
-                )
-            };
-            (pointer, token)
+            Unpublished::from_box(Box::new(memo))
         }
 
         let index = MemoIngredientIndex::from_usize(0);

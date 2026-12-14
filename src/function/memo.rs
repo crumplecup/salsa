@@ -316,19 +316,18 @@ pub(super) fn publish_memo<'db>(
         layers,
     } = ingredient;
     touched.touch();
+    // Before the table holds it: what it owns is a member of the owners of its payload from the moment it can be read, and
+    // the memo it displaces is each its own.
+    if has_ram_payload && let Some(ownership) = memo.header().revisions.ownership() {
+        ownership.attach(&zalsa.owner_index, key);
+    }
     let (new, old) = memo.publish(zalsa, table, index);
     // The guard queues the displaced allocation, including on unwinding.
     let old = old.map(|old| super::delete::RetireErasedOnDrop::new(deleted, old));
-    // SAFETY: Both point to the base address of a `Memo` allocation that the table keeps valid, whose
-    // header has offset zero, and are only read for their headers.
-    let header_of = |ptr: NonNull<DummyMemo>| unsafe { ptr.cast::<MemoHeader>().as_ref() };
     if let Some(old) = &old
-        && let Some(ownership) = header_of(old.as_ptr()).revisions.ownership()
+        && let Some(ownership) = old.header().revisions.ownership()
     {
         ownership.supersede();
-    }
-    if has_ram_payload && let Some(ownership) = header_of(new).revisions.ownership() {
-        ownership.attach(&zalsa.owner_index, key);
     }
     if !layers.recording.load(Ordering::Acquire)
         && !layers.has_pending_variants.load(Ordering::Acquire)

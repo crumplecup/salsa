@@ -404,7 +404,8 @@ impl<'a> MemoTableWithTypes<'a> {
 
 /// A memo allocation that a table can take: leaked from a `Box`, owned by nothing else, and of the
 /// type that `type_id` names. What the table is given is read later as that type, so this is what
-/// makes taking it safe.
+/// makes taking it safe, and it is only made from what has that guarantee: a `Box<M>` it leaks itself,
+/// or an owner that is one.
 #[cfg(feature = "persistence")]
 pub(crate) struct Unpublished {
     memo: NonNull<DummyMemo>,
@@ -413,13 +414,22 @@ pub(crate) struct Unpublished {
 
 #[cfg(feature = "persistence")]
 impl Unpublished {
-    /// # Safety
-    ///
-    /// `memo` must be the base address of an allocation leaked from a `Box<M>`, where `type_id` is
-    /// `TypeId::of::<M>()` and `M` is a memo type, and which no other owner will free: readers of an
-    /// earlier publication of it can only hold shared references, which the table outlives by freeing
-    /// only through exclusive access.
-    pub(crate) unsafe fn new(memo: NonNull<DummyMemo>, type_id: TypeId) -> Self {
+    /// The allocation of `memo`, which nothing but the table owns from here on, and where it is.
+    #[cfg(test)]
+    pub(crate) fn from_box<M: Memo>(memo: Box<M>) -> (NonNull<M>, Self) {
+        let memo = NonNull::from(Box::leak(memo));
+        (
+            memo,
+            Self {
+                memo: MemoEntryType::to_dummy(memo),
+                type_id: TypeId::of::<M>(),
+            },
+        )
+    }
+
+    /// The allocation of an owner that has given it up to be published.
+    pub(crate) fn from_leaked(leaked: crate::function::delete::Leaked) -> Self {
+        let (memo, type_id) = leaked.into_parts();
         Self { memo, type_id }
     }
 }

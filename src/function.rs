@@ -35,7 +35,7 @@ pub(crate) mod accumulator_graph;
 mod backdate;
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
 pub(crate) mod contribution_snapshot;
-mod delete;
+pub(crate) mod delete;
 mod diff_outputs;
 mod eviction;
 mod execute;
