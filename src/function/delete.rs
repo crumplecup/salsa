@@ -357,12 +357,26 @@ impl<T> SharedBox<T> {
     #[cfg(feature = "persistence")]
     pub(super) fn erase(self) -> OwnedMemo
     where
-        T: Send + Sync + 'static,
+        T: Headed + Send + Sync + 'static,
     {
         let publication = self.publication;
         OwnedMemo {
             value: Owned::new(self.into_raw().cast()),
             vtable: &OwnedVTableOf::<T>::VTABLE,
+            publication,
+        }
+    }
+
+    /// [`Self::erase`] for what has no header, which tests of ownership are made with.
+    #[cfg(all(test, feature = "persistence"))]
+    fn erase_unheaded(self) -> OwnedMemo
+    where
+        T: Send + Sync + 'static,
+    {
+        let publication = self.publication;
+        OwnedMemo {
+            value: Owned::new(self.into_raw().cast()),
+            vtable: &OwnedVTableOf::<T>::UNHEADED,
             publication,
         }
     }
@@ -392,6 +406,14 @@ struct OwnedVTable {
     free: fn(&Expired, ErasedRetiring),
     /// Gives the allocation as a `Box<dyn Any>`.
     into_any: fn(&Expired, ErasedRetiring) -> Box<dyn std::any::Any + Send>,
+    /// The header of the memo, which every memo has and which is all that does not depend on its query's types.
+    header: fn(&OwnedMemo) -> &super::memo::MemoHeader,
+}
+
+/// What has the header of a memo.
+#[cfg(feature = "persistence")]
+pub(super) trait Headed {
+    fn header(&self) -> &super::memo::MemoHeader;
 }
 
 #[cfg(feature = "persistence")]
@@ -399,10 +421,23 @@ struct OwnedVTableOf<T>(std::marker::PhantomData<T>);
 
 #[cfg(feature = "persistence")]
 impl<T: Send + Sync + 'static> OwnedVTableOf<T> {
+    /// What an owner of something that has no header is given, for tests of the ownership.
+    #[cfg(all(test, feature = "persistence"))]
+    const UNHEADED: OwnedVTable = OwnedVTable {
+        type_id: TypeId::of::<T>(),
+        free: |expired, allocation| expired.free(allocation.typed::<T>()),
+        into_any: |expired, allocation| expired.reclaim(allocation.typed::<T>()),
+        header: |_| panic!("an owned value of a test has no header"),
+    };
+}
+
+#[cfg(feature = "persistence")]
+impl<T: Headed + Send + Sync + 'static> OwnedVTableOf<T> {
     const VTABLE: OwnedVTable = OwnedVTable {
         type_id: TypeId::of::<T>(),
         free: |expired, allocation| expired.free(allocation.typed::<T>()),
         into_any: |expired, allocation| expired.reclaim(allocation.typed::<T>()),
+        header: |memo| memo.downcast_ref::<T>().header(),
     };
 }
 
@@ -421,6 +456,11 @@ pub(super) struct OwnedMemo {
 
 #[cfg(feature = "persistence")]
 impl OwnedMemo {
+    /// The header of the memo, whatever the type that was erased.
+    pub(super) fn header(&self) -> &super::memo::MemoHeader {
+        (self.vtable.header)(self)
+    }
+
     /// The memo, which must be a `T`: the type that was erased.
     pub(super) fn downcast_ref<T: 'static>(&self) -> &T {
         assert_eq!(
@@ -661,7 +701,7 @@ mod tests {
         let owner = {
             let mut memos = foreign.exclusive_memos();
             owner
-                .erase()
+                .erase_unheaded()
                 .try_reclaim_exclusive(&memos.reclamation())
                 .expect_err("foreign storage cannot reclaim this allocation")
         };
@@ -782,7 +822,7 @@ mod tests {
     #[test]
     fn dropping_an_unpublished_erased_owner_frees_its_allocation() {
         let drops = Arc::new(AtomicUsize::new(0));
-        let owner = SharedBox::from_box(Box::new(CountDrop(drops.clone()))).erase();
+        let owner = SharedBox::from_box(Box::new(CountDrop(drops.clone()))).erase_unheaded();
         assert_eq!(
             owner.downcast_ref::<CountDrop>().0.load(Ordering::SeqCst),
             0
@@ -798,7 +838,7 @@ mod tests {
     #[test]
     fn an_erased_owner_is_read_only_as_its_own_type() {
         let drops = Arc::new(AtomicUsize::new(0));
-        let owner = SharedBox::from_box(Box::new(CountDrop(drops.clone()))).erase();
+        let owner = SharedBox::from_box(Box::new(CountDrop(drops.clone()))).erase_unheaded();
         let wrong = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             owner.downcast_ref::<String>().len()
         }));
@@ -819,7 +859,7 @@ mod tests {
             "the unwinding owner freed it once"
         );
 
-        let owner = SharedBox::from_box(Box::new(CountDrop(drops.clone()))).erase();
+        let owner = SharedBox::from_box(Box::new(CountDrop(drops.clone()))).erase_unheaded();
         let typed = owner.into_shared::<CountDrop>();
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         drop(typed);

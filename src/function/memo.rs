@@ -1625,3 +1625,10 @@ mod validity_tests {
         );
     }
 }
+
+#[cfg(feature = "persistence")]
+impl<C: Configuration> super::delete::Headed for Memo<C> {
+    fn header(&self) -> &MemoHeader {
+        &self.header
+    }
+}
