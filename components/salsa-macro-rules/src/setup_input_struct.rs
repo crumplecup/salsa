@@ -369,6 +369,17 @@ macro_rules! setup_input_struct {
                     let (fields, revision, durabilities) = builder::builder_into_inner(self, current_revision);
                     ingredient.new_input(zalsa, zalsa_local, fields, revision, durabilities)
                 }
+
+                /// [`Self::new`] in a session: what is made is of the session's storage, which its type
+                /// says, so it is not adopted before it is read.
+                pub fn new_in<'s, 'b, $Db>(self, session: &$zalsa::Session<'s, 'b, $Db>) -> $zalsa::Slotted<'s, 'b, $Struct>
+                where
+                    $Db: ?Sized + ::salsa::Database
+                {
+                    let current_revision = session.zalsa().current_revision();
+                    let (fields, revision, durabilities) = builder::builder_into_inner(self, current_revision);
+                    session.create_input::<$Configuration>($Configuration::ingredient_, fields, revision, durabilities)
+                }
             }
 
             mod builder {

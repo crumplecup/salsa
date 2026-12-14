@@ -87,3 +87,20 @@ fn an_input_adopted_in_a_session_is_read_from_its_slot() {
         assert_eq!(double::in_session(session, slot.key()), 22);
     });
 }
+
+#[test]
+fn an_input_made_in_a_session_is_of_it_and_is_not_adopted() {
+    let mut db = salsa::DatabaseImpl::default();
+    let made = salsa::with_session(&db as &dyn Database, |session| {
+        let slot = Cell::builder(7).new_in(session);
+        assert_eq!(slot.field(session, 0).0, 7);
+        assert_eq!(double::in_session(session, slot.key()), 14);
+        slot.field(session, 0).0
+    });
+    assert_eq!(made, 7);
+
+    // What was made in a session is an input like any other, which is written and read.
+    let cell = Cell::new(&db, 1);
+    cell.set_value(&mut db).to(2);
+    assert_eq!(*cell.value(&db), 2);
+}

@@ -147,6 +147,55 @@ impl<'s, 'b, S: input::Struct> Slotted<'s, 'b, S> {
 }
 
 impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
+    /// The state of the session's storage, for what is made in it.
+    #[inline(always)]
+    pub fn zalsa(&self) -> &'s Zalsa {
+        self.zalsa
+    }
+
+    /// Makes an input in the storage of this session: what is made is of it and no other, so it is
+    /// not adopted, and its slot is the one it was allocated in.
+    ///
+    /// `ingredient` finds the input's ingredient in a storage; it is given this session's.
+    #[inline]
+    pub fn create_input<C>(
+        &self,
+        ingredient: fn(&'s Zalsa) -> &'s input::IngredientImpl<C>,
+        fields: C::Fields,
+        revisions: C::Revisions,
+        durabilities: C::Durabilities,
+    ) -> Slotted<'s, 'b, C::Struct>
+    where
+        C: input::Configuration,
+        C::Struct: input::Struct<Configuration = C> + SalsaStructInDb,
+    {
+        let ingredient = ingredient(self.zalsa);
+        let (key, value) = ingredient.new_input_slot(
+            self.zalsa,
+            self.zalsa_local,
+            fields,
+            revisions,
+            durabilities,
+        );
+        let id = key.as_id();
+        Slotted {
+            key: self.adopt_known(id),
+            ingredient: crate::ingredient::Ingredient::ingredient_index(ingredient),
+            value,
+        }
+    }
+
+    /// The key of a slot that was made in this session's storage, whose table is looked for once.
+    #[inline(always)]
+    fn adopt_known<S: SalsaStructInDb>(&self, id: Id) -> Branded<'s, 'b, S> {
+        Branded {
+            id,
+            table: self.zalsa.memo_table_for::<S>(id),
+            _brand: Brand(PhantomData),
+            _of: PhantomData,
+        }
+    }
+
     /// [`Self::adopt`] for an input, which keeps the slot too.
     #[inline]
     pub fn adopt_input<S: input::Struct + SalsaStructInDb>(&self, key: S) -> Slotted<'s, 'b, S> {

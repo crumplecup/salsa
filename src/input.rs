@@ -173,19 +173,31 @@ impl<C: Configuration> IngredientImpl<C> {
         revisions: C::Revisions,
         durabilities: C::Durabilities,
     ) -> C::Struct {
+        self.new_input_slot(zalsa, zalsa_local, fields, revisions, durabilities)
+            .0
+    }
+
+    /// [`Self::new_input`], and the slot it made.
+    #[inline(always)]
+    pub(crate) fn new_input_slot<'db>(
+        &self,
+        zalsa: &'db Zalsa,
+        zalsa_local: &ZalsaLocal,
+        fields: C::Fields,
+        revisions: C::Revisions,
+        durabilities: C::Durabilities,
+    ) -> (C::Struct, &'db Value<C>) {
         self.touched.touch();
-        let id = self.singleton.with_scope(|| {
-            zalsa_local
-                .allocate(zalsa, self.ingredient_index, |_| Value::<C> {
-                    fields,
-                    revisions,
-                    durabilities,
-                    memos: MemoTable::default(),
-                })
-                .0
+        let (id, value) = self.singleton.with_scope(|| {
+            zalsa_local.allocate(zalsa, self.ingredient_index, |_| Value::<C> {
+                fields,
+                revisions,
+                durabilities,
+                memos: MemoTable::default(),
+            })
         });
 
-        FromIdWithDb::from_id(id, zalsa)
+        (FromIdWithDb::from_id(id, zalsa), value)
     }
 
     /// Change the value of the field `field_index` to a new value.
@@ -786,8 +798,8 @@ mod persistence {
                 };
 
                 // Initialize the slot, and the page that holds it if it is the first.
-                let allocated_id = ingredient.singleton.with_scope(|| {
-                    zalsa
+                let (allocated_id, ()) = ingredient.singleton.with_scope(|| {
+                    let id = zalsa
                         .table_mut()
                         .allocate_restored::<Value<C>>(
                             id,
@@ -796,7 +808,8 @@ mod persistence {
                             value,
                         )
                         .unwrap_or_else(|_| panic!("serialized an invalid `Id`: {id:?}"))
-                        .0
+                        .0;
+                    (id, ())
                 });
 
                 assert_eq!(

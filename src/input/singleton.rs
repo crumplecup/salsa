@@ -6,7 +6,8 @@ mod sealed {
 }
 
 pub trait SingletonChoice: sealed::Sealed + Default {
-    fn with_scope(&self, cb: impl FnOnce() -> Id) -> Id;
+    /// Runs `cb`, which makes the one input, and gives what it made with the id.
+    fn with_scope<T>(&self, cb: impl FnOnce() -> (Id, T)) -> (Id, T);
     fn index(&self) -> Option<Id>;
 }
 
@@ -15,11 +16,11 @@ pub struct Singleton {
 }
 impl sealed::Sealed for Singleton {}
 impl SingletonChoice for Singleton {
-    fn with_scope(&self, cb: impl FnOnce() -> Id) -> Id {
+    fn with_scope<T>(&self, cb: impl FnOnce() -> (Id, T)) -> (Id, T) {
         if self.index.load(Ordering::Acquire) != 0 {
             panic!("singleton struct may not be duplicated");
         }
-        let id = cb();
+        let (id, made) = cb();
         if self
             .index
             .compare_exchange(0, id.as_bits(), Ordering::AcqRel, Ordering::Acquire)
@@ -27,7 +28,7 @@ impl SingletonChoice for Singleton {
         {
             panic!("singleton struct may not be duplicated");
         }
-        id
+        (id, made)
     }
 
     fn index(&self) -> Option<Id> {
@@ -46,7 +47,7 @@ impl Default for Singleton {
 pub struct NotSingleton;
 impl sealed::Sealed for NotSingleton {}
 impl SingletonChoice for NotSingleton {
-    fn with_scope(&self, cb: impl FnOnce() -> Id) -> Id {
+    fn with_scope<T>(&self, cb: impl FnOnce() -> (Id, T)) -> (Id, T) {
         cb()
     }
     fn index(&self) -> Option<Id> {
