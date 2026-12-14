@@ -23,6 +23,9 @@ macro_rules! setup_input_struct {
         // Names for field getter methods (typically `foo`)
         field_getters: [$($field_getter_vis:vis $field_getter_id:ident),*],
 
+        // Names for the getters that read a field in a session (typically `foo_in`)
+        field_getters_in: [$($field_getter_in_id:ident),*],
+
         // Names for field setter methods (typically `set_foo`)
         field_setters: [$($field_setter_vis:vis $field_setter_id:ident),*],
 
@@ -278,6 +281,26 @@ macro_rules! setup_input_struct {
                             self,
                             $field_index,
                         );
+                        $zalsa::return_mode_expression!(
+                            $field_option,
+                            $field_ty,
+                            &fields.$field_index,
+                        )
+                    }
+                )*
+
+                $(
+                    $(#[$field_attr])*
+                    /// In a session: the input is the one the session found the slot of, so the slot is
+                    /// not looked for.
+                    $field_getter_vis fn $field_getter_in_id<'s, 'b, $Db>(
+                        slot: $zalsa::Slotted<'s, 'b, Self>,
+                        session: &$zalsa::Session<'s, 'b, $Db>,
+                    ) -> $zalsa::return_mode_ty!($field_option, 's, $field_ty)
+                    where
+                        $Db: ?Sized + $zalsa::Database,
+                    {
+                        let fields = slot.field(session, $field_index);
                         $zalsa::return_mode_expression!(
                             $field_option,
                             $field_ty,

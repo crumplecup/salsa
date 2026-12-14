@@ -434,7 +434,7 @@ fn field_reads_in(bencher: divan::Bencher) {
                     for &cell in cells.iter() {
                         let slot = session.adopt_input(black_box(cell));
                         for _ in 0..READS {
-                            sum = sum.wrapping_add(slot.field(session, 0).0);
+                            sum = sum.wrapping_add(Cell::value_in(slot, session));
                         }
                     }
                 }

@@ -106,6 +106,7 @@ impl Macro {
         let num_fields = salsa_struct.num_fields();
         let field_vis = salsa_struct.field_vis();
         let field_getter_ids = salsa_struct.field_getter_ids();
+        let field_session_getter_ids = salsa_struct.field_session_getter_ids();
         let field_setter_ids = salsa_struct.field_setter_ids();
         let required_fields = salsa_struct.required_fields();
         let field_options = salsa_struct.field_options();
@@ -138,6 +139,7 @@ impl Macro {
                     field_options: [#(#field_options),*],
                     field_ids: [#(#field_ids),*],
                     field_getters: [#(#field_vis #field_getter_ids),*],
+                    field_getters_in: [#(#field_session_getter_ids),*],
                     field_setters: [#(#field_vis #field_setter_ids),*],
                     field_tys: [#(#field_tys),*],
                     field_indices: [#(#field_indices),*],

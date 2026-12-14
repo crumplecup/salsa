@@ -325,6 +325,14 @@ where
         self.fields.iter().map(|f| &f.get_name).collect()
     }
 
+    /// The names of the getters that read a field in a session: `foo_in` for `foo`.
+    pub(crate) fn field_session_getter_ids(&self) -> Vec<syn::Ident> {
+        self.fields
+            .iter()
+            .map(|f| quote::format_ident!("{}_in", f.get_name))
+            .collect()
+    }
+
     pub(crate) fn tracked_getter_ids(&self) -> Vec<&syn::Ident> {
         self.tracked_fields_iter()
             .map(|(_, f)| &f.get_name)

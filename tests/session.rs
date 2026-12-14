@@ -9,6 +9,8 @@ static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 #[salsa::input]
 struct Cell {
     value: u32,
+    #[returns(ref)]
+    label: String,
 }
 
 #[salsa::tracked(returns(copy))]
@@ -25,7 +27,7 @@ fn label(db: &dyn Database, cell: Cell) -> String {
 #[test]
 fn a_query_run_in_a_session_is_the_same_query() {
     let mut db = salsa::DatabaseImpl::default();
-    let cell = Cell::new(&db, 10);
+    let cell = Cell::new(&db, 10, "ten".to_string());
     EXECUTED.store(0, Ordering::SeqCst);
 
     // The same memo is read through both paths, so the query runs once.
@@ -52,7 +54,7 @@ fn a_query_run_in_a_session_is_the_same_query() {
 #[test]
 fn sessions_are_for_threads_that_run_a_job() {
     let db = salsa::DatabaseImpl::default();
-    let cell = Cell::new(&db, 3);
+    let cell = Cell::new(&db, 3, "three".to_string());
     std::thread::scope(|threads| {
         for _ in 0..2 {
             let db = db.clone();
@@ -69,12 +71,15 @@ fn sessions_are_for_threads_that_run_a_job() {
 #[test]
 fn an_input_adopted_in_a_session_is_read_from_its_slot() {
     let mut db = salsa::DatabaseImpl::default();
-    let cell = Cell::new(&db, 10);
+    let cell = Cell::new(&db, 10, "ten".to_string());
 
     salsa::with_session(&db as &dyn Database, |session| {
         let slot = session.adopt_input(cell);
         assert_eq!(slot.field(session, 0).0, 10);
-        assert_eq!(slot.field(session, 0).0, *cell.value(&db));
+        // The getter that is named for the field gives what the plain getter gives, in its return mode.
+        assert_eq!(*Cell::value_in(slot, session), *cell.value(&db));
+        assert_eq!(Cell::label_in(slot, session), "ten");
+        assert_eq!(Cell::label_in(slot, session), cell.label(&db));
         // The same key, for the queries that take one.
         assert_eq!(double::in_session(session, slot.key()), 20);
     });
@@ -92,7 +97,7 @@ fn an_input_adopted_in_a_session_is_read_from_its_slot() {
 fn an_input_made_in_a_session_is_of_it_and_is_not_adopted() {
     let mut db = salsa::DatabaseImpl::default();
     let made = salsa::with_session(&db as &dyn Database, |session| {
-        let slot = Cell::builder(7).new_in(session);
+        let slot = Cell::builder(7, "seven".to_string()).new_in(session);
         assert_eq!(slot.field(session, 0).0, 7);
         assert_eq!(double::in_session(session, slot.key()), 14);
         slot.field(session, 0).0
@@ -100,7 +105,7 @@ fn an_input_made_in_a_session_is_of_it_and_is_not_adopted() {
     assert_eq!(made, 7);
 
     // What was made in a session is an input like any other, which is written and read.
-    let cell = Cell::new(&db, 1);
+    let cell = Cell::new(&db, 1, "one".to_string());
     cell.set_value(&mut db).to(2);
     assert_eq!(*cell.value(&db), 2);
 }
@@ -114,7 +119,7 @@ fn offset(db: &dyn Database, cell: Cell, by: u32) -> u32 {
 #[test]
 fn a_query_of_several_arguments_is_interned_in_the_session_and_is_the_same_query() {
     let mut db = salsa::DatabaseImpl::default();
-    let cell = Cell::new(&db, 10);
+    let cell = Cell::new(&db, 10, "ten".to_string());
     EXECUTED.store(0, Ordering::SeqCst);
 
     assert_eq!(offset(&db, cell, 1), 11);
