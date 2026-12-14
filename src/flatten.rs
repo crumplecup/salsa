@@ -197,27 +197,28 @@ fn push_joined(runs: &mut Vec<(u32, u32)>, base: usize, run: (u32, u32)) {
 /// `a` and `b`, which are each in order, as one that is, put on the end of `into`, with the runs that overlap or follow one another
 /// joined.
 ///
-/// Not inlined into [`RunBuilder::normalize`]: as its own function the merge costs a third less (measured in instructions of a save
-/// of the members of `restore_sets`: 493M against 714M), and which it was had followed what else was compiled with it.
+/// It steps through the two by position and not by iterators with a peek: what it costs in a save followed how the iterators were
+/// compiled (the same code, in a save of the members of `restore_sets`, was 493M instructions at one time and 714M at another), and a
+/// compare and an increment are not something that can be compiled two ways.
 #[cfg(feature = "persistence")]
 #[inline(never)]
 fn merge_joined(a: &[(u32, u32)], b: &[(u32, u32)], into: &mut Vec<(u32, u32)>) {
     let base = into.len();
-    let (mut a, mut b) = (a.iter().copied().peekable(), b.iter().copied().peekable());
-    loop {
-        let run = match (a.peek(), b.peek()) {
-            (Some(x), Some(y)) => {
-                if x <= y {
-                    a.next()
-                } else {
-                    b.next()
-                }
-            }
-            (Some(_), None) => a.next(),
-            (None, Some(_)) => b.next(),
-            (None, None) => break,
-        };
-        push_joined(into, base, run.expect("peeked"));
+    let (mut at, mut bt) = (0, 0);
+    while let (Some(&x), Some(&y)) = (a.get(at), b.get(bt)) {
+        if x <= y {
+            at += 1;
+            push_joined(into, base, x);
+        } else {
+            bt += 1;
+            push_joined(into, base, y);
+        }
+    }
+    for &run in &a[at..] {
+        push_joined(into, base, run);
+    }
+    for &run in &b[bt..] {
+        push_joined(into, base, run);
     }
 }
 
