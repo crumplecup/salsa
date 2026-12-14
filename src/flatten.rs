@@ -352,6 +352,9 @@ pub struct EdgeFlattener {
     restored: FxHashMap<u32, LeafSet>,
     /// The restored sets that have been made as sets, in the order they were: which restored set (by its number) each is.
     restored_log: Vec<(u32, LeafSet)>,
+    /// Where the time of `localize` and `localize_extending` went since it was last taken, in microseconds: finding the numbers the sets
+    /// have, putting them in order, ranking them, and translating the sets.
+    localize_micros: std::cell::Cell<[u64; 4]>,
     /// Bits for making a set from pieces that are not in order: all clear between uses, and as long as the edges there are need.
     scratch_bits: ScratchBits,
     /// The numbers of the edges of each list that restored sets are positions in.
@@ -418,6 +421,7 @@ impl Default for EdgeFlattener {
             #[cfg(feature = "persistence")]
             restored: FxHashMap::default(),
             restored_log: Vec::new(),
+            localize_micros: std::cell::Cell::new([0; 4]),
             scratch_bits: ScratchBits::default(),
             universes: FxHashMap::default(),
             stats: FlattenStats::default(),
@@ -789,6 +793,29 @@ impl EdgeFlattener {
         &self.restored_log
     }
 
+    /// Add the time since `since` to the part `of` of `localize_micros`, and give the time now.
+    #[cfg(feature = "persistence")]
+    fn lap(&self, of: usize, since: std::time::Instant) -> std::time::Instant {
+        let now = std::time::Instant::now();
+        let mut micros = self.localize_micros.get();
+        micros[of] += u64::try_from((now - since).as_micros()).unwrap_or(u64::MAX);
+        self.localize_micros.set(micros);
+        now
+    }
+
+    /// Where the time of localizing went since this was last asked, as a message.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn take_localize_micros(&self) -> String {
+        let [members, order, rank, translate] = self.localize_micros.replace([0; 4]);
+        format!(
+            "members {} ms, order {} ms, rank {} ms, translate {} ms",
+            members / 1000,
+            order / 1000,
+            rank / 1000,
+            translate / 1000
+        )
+    }
+
     /// What an ingredient saves of `sets` when the flattener numbers edges for every ingredient of a
     /// save: the edges they hold, and each set as runs of positions in that list. A set's runs are
     /// positions among the edges the ingredient's sets hold and not among all the edges there are, so
@@ -798,11 +825,13 @@ impl EdgeFlattener {
     /// changed saves the same bytes however the others were walked.
     #[cfg(feature = "persistence")]
     pub(crate) fn localize(&self, sets: &[LeafSet]) -> (Vec<QueryEdge>, Vec<Vec<(u32, u32)>>) {
+        let lap = std::time::Instant::now();
         let mut used = RunBuilder::default();
         for set in sets {
             used.or(set);
         }
         let used = used.build();
+        let lap = self.lap(0, lap);
         let identity = |edge: QueryEdge| -> (u8, u32, u64) {
             if edge.is_watermark() {
                 (1, 0, 0)
@@ -819,6 +848,7 @@ impl EdgeFlattener {
             .map(|number| (identity(self.edges[number as usize]), number))
             .collect();
         members.sort_unstable();
+        let lap = self.lap(1, lap);
         let universe: Vec<QueryEdge> = members
             .iter()
             .map(|(_, number)| self.edges[*number as usize])
@@ -833,10 +863,12 @@ impl EdgeFlattener {
         // as they are reached, and listed in the order of their keys, which are mostly the same order.
         let together = togetherness(&rank);
         let mut bits = ScratchBits::with_room(members.len());
+        let lap = self.lap(2, lap);
         let table = sets
             .iter()
             .map(|set| runs_of_set(set, &rank, &together, &mut bits))
             .collect();
+        self.lap(3, lap);
         (universe, table)
     }
 
@@ -853,6 +885,7 @@ impl EdgeFlattener {
         base: &[QueryEdge],
         sets: &[LeafSet],
     ) -> (Vec<QueryEdge>, Vec<Vec<(u32, u32)>>) {
+        let lap = std::time::Instant::now();
         let mut position = vec![u32::MAX; self.edges.len()];
         let mut placed = 0usize;
         for (at, edge) in base.iter().enumerate() {
@@ -872,6 +905,7 @@ impl EdgeFlattener {
                 )
             }
         };
+        let lap = self.lap(0, lap);
         // The numbers that `base` has no place for. A set is a few runs of many numbers and nearly all of them are in `base`, so
         // what is asked of a long run is which of the unplaced numbers it holds, which is two searches and not a look at each of
         // its numbers; a short run is looked at as it is. Where there are none (a save of what did not change) the sets are not
@@ -906,6 +940,7 @@ impl EdgeFlattener {
             }
         }
         added.sort_unstable();
+        let lap = self.lap(1, lap);
         let extension: Vec<QueryEdge> = added
             .iter()
             .map(|(_, number)| self.edges[*number as usize])
@@ -915,10 +950,12 @@ impl EdgeFlattener {
         }
         let together = togetherness(&position);
         let mut bits = ScratchBits::with_room(base.len() + extension.len());
+        let lap = self.lap(2, lap);
         let table = sets
             .iter()
             .map(|set| runs_of_set(set, &position, &together, &mut bits))
             .collect();
+        self.lap(3, lap);
         (extension, table)
     }
 

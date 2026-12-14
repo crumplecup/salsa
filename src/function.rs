@@ -2503,6 +2503,8 @@ mod persistence {
             let mut by_kind: std::collections::BTreeMap<&'static str, u64> = Default::default();
             let mut own_edges: u64 = 0;
             let mut count = 0_usize;
+            // Flattening the memos, and asking what they replay, in the loop that looks at each.
+            let mut looking = [std::time::Duration::ZERO; 2];
             let mut accumulator_payload_replays = 0u64;
             let mut accumulator_graph_replays = 0u64;
             // How much of what was restored is used before it is saved again: (restored and held, decoded, verified or run in
@@ -2538,7 +2540,9 @@ mod persistence {
                     }
                 }
                 // A memo as the state held it keeps its bytes whatever else changed: not flattened.
+                let lap = std::time::Instant::now();
                 let replay = memo.accumulator_replay_for_save(&reader, &mut flattener);
+                looking[1] += lap.elapsed();
                 if let Some(reason) = replay {
                     match reason {
                         crate::function::memo::persistence::AccumulatorReplay::Payloads => {
@@ -2580,7 +2584,9 @@ mod persistence {
                 if clean {
                     continue;
                 }
+                let lap = std::time::Instant::now();
                 let flat = flat_of(memo, &mut flattener);
+                looking[0] += lap.elapsed();
                 let (Flat::Derived(sets, own) | Flat::DerivedUntracked(sets, own)) = &flat else {
                     continue;
                 };
@@ -2657,6 +2663,7 @@ mod persistence {
             // Each memo is saved next to the memos it reads, so that a tool that cuts the entries into chunks as they
             // come keeps together what is read together (see `chunks::dependency_order`). What a memo reads of
             // other queries' memos is not part of that: only its own query's are entries of this map.
+            let after_looking = started.elapsed();
             let items = {
                 let order = crate::chunks::dependency_order(
                     items.len(),
@@ -2678,6 +2685,7 @@ mod persistence {
                     .collect::<Vec<_>>()
             };
             let after_memos = started.elapsed();
+            let ordering = after_memos - after_looking;
             if counting_use {
                 crate::tracing::diag!(INFO, target: "salsa::restored_use",
                     ingredient = C::DEBUG_NAME,
@@ -2880,6 +2888,8 @@ mod persistence {
                 .as_ref()
                 .map_or(0, |(chunks, _)| chunks.len() as u64);
             let mut reused_memos = table_taken.as_ref().map_or(0, |(_, memos)| *memos as u64);
+            // Flattening a memo that is written, making its origin, and encoding and writing the entry.
+            let mut writing = [std::time::Duration::ZERO; 3];
             let mut write = |map: &mut S::SerializeMap,
                              key: &str,
                              memo: &Memo<C>,
@@ -2895,7 +2905,9 @@ mod persistence {
                 let origin = match kept {
                     Some(origin) => origin,
                     None => {
+                        let lap = std::time::Instant::now();
                         let flat = flat_of(memo, &mut flattener);
+                        writing[0] += lap.elapsed();
                         // A memo that was restored and is written again with the ones near it refers to a set the last table had, which
                         // is made as a set by this, if it was not before.
                         if let Some(saved) = keeping {
@@ -2922,6 +2934,7 @@ mod persistence {
                         }
                     }
                 };
+                let lap = std::time::Instant::now();
                 let replay = memo.accumulator_replay_for_save(&reader, &mut flattener);
                 let mapped = memo.with_origin(
                     origin,
@@ -2955,7 +2968,9 @@ mod persistence {
                     });
                     mapped.with_contributors(contributors)
                 };
-                crate::blob::serialize_entry(map, blobs, key, &mapped, |source| {
+                writing[1] += lap.elapsed();
+                let lap = std::time::Instant::now();
+                let written = crate::blob::serialize_entry(map, blobs, key, &mapped, |source| {
                     crate::save::encode_error(
                         *errors,
                         crate::SaveErrorKind::Memo {
@@ -2963,7 +2978,9 @@ mod persistence {
                         },
                         source,
                     )
-                })
+                });
+                writing[2] += lap.elapsed();
+                written
             };
             if let Some(plan) = plan.as_ref().filter(|_| keeping.is_some()) {
                 let first: FxHashMap<&str, (usize, &crate::chunks::PlannedChunk)> = plan
@@ -3141,12 +3158,19 @@ mod persistence {
                 crate::statistics::note_save_phases(
                     C::DEBUG_NAME,
                     format!(
-                        "restored sets {}, flattening memos {}, localizing {}, table {}, writing memos {}, kept {} ms",
+                        "restored sets {}, flattening memos {} (flattening {}, replays {}, ordering them {}), localizing {} ({}), table {}, writing memos {} (flattening {}, origins {}, entries {}), kept {} ms",
                         after_restored_sets.as_millis(),
                         (after_memos - after_restored_sets).as_millis(),
+                        looking[0].as_millis(),
+                        looking[1].as_millis(),
+                        ordering.as_millis(),
                         (after_localize - after_memos).as_millis(),
+                        flattener.take_localize_micros(),
                         (after_table - after_localize).as_millis(),
                         (after_written - after_table).as_millis(),
+                        writing[0].as_millis(),
+                        writing[1].as_millis(),
+                        writing[2].as_millis(),
                         (after_kept - after_written).as_millis(),
                     ),
                 );
@@ -3359,6 +3383,7 @@ mod persistence {
         // And of the edges of the sets, which are in many.
         let mut known = crate::flatten::UnchangedSince::default();
         let (mut memos, mut by_closure) = (0u64, 0u64);
+        let (mut walking, mut checking) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
         for key in reader.keys(ingredient.index) {
             let Some(memo) = reader.get(ingredient.database_key_index(key)) else {
                 continue;
@@ -3378,10 +3403,13 @@ mod persistence {
             let QueryOriginRef::Derived(edges) = memo.header.origin() else {
                 continue;
             };
+            let lap = std::time::Instant::now();
             let (sets, own, closure) = flatten_memo(&reader, edges, &mut flattener, false);
+            walking += lap.elapsed();
             if !closure.trusted || closure.changed > verified_at {
                 continue;
             }
+            let lap = std::time::Instant::now();
             if !own
                 .iter()
                 .all(|edge| crate::flatten::edge_unchanged(database, *edge, verified_at))
@@ -3397,12 +3425,22 @@ mod persistence {
                         })
                     })
             });
+            checking += lap.elapsed();
             if sets_unchanged {
                 memo.header.mark_verified_now(zalsa);
                 by_closure += 1;
             }
         }
         if memos > 0 {
+            crate::statistics::note_save_phases(
+                format!("{} certify", C::DEBUG_NAME),
+                format!(
+                    "{} ms: {memos} memos, {by_closure} verified by their sets; flattening {} ms, asking of their edges {} ms",
+                    started.elapsed().as_millis(),
+                    walking.as_millis(),
+                    checking.as_millis(),
+                ),
+            );
             crate::tracing::diag!(INFO, target: "salsa::persistence",
                 ingredient = C::DEBUG_NAME,
                 memos,

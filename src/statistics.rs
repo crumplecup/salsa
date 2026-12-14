@@ -323,7 +323,7 @@ pub(crate) fn note_breadth(ingredient: &'static str, breadth: String) {
 }
 
 #[cfg(feature = "persistence")]
-static LAST_SAVE_PHASES: std::sync::Mutex<Vec<(&'static str, String)>> =
+static LAST_SAVE_PHASES: std::sync::Mutex<Vec<(String, String)>> =
     std::sync::Mutex::new(Vec::new());
 
 /// Where the time went when `ingredient` was last saved, in the order the save does it: the restored sets it refers to made as sets,
@@ -334,13 +334,14 @@ pub fn save_phases(ingredient: &str) -> Option<String> {
         .lock()
         .ok()?
         .iter()
-        .find(|(name, _)| *name == ingredient)
+        .find(|(name, _)| name == ingredient)
         .map(|(_, phases)| phases.clone())
 }
 
 #[cfg(feature = "persistence")]
 #[inline]
-pub(crate) fn note_save_phases(ingredient: &'static str, phases: String) {
+pub(crate) fn note_save_phases(ingredient: impl Into<String>, phases: String) {
+    let ingredient = ingredient.into();
     if let Ok(mut all) = LAST_SAVE_PHASES.lock() {
         all.retain(|(name, _)| *name != ingredient);
         all.push((ingredient, phases));
