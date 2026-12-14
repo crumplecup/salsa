@@ -157,13 +157,64 @@ impl Closure {
 /// A set being built: the runs of the numbers put in it and of the sets joined to it, in no order and
 /// possibly overlapping, put in order and merged when the set is asked for and now and then while it
 /// grows, so that joining the same large set many times does not hold it many times.
+/// How many runs a set that is being put together may hold, put in as they come, before they are put in order and merged (and then
+/// whenever there are twice as many as there were then). The sets that a query reaches are mostly the same runs, so what is put in
+/// is a few hundred runs that are a few dozen once merged, and putting them in order each time it doubles is most of what putting
+/// them together costs: the pile is put in order once, at the end, unless it grows past this.
+#[cfg(feature = "persistence")]
+const NORMALIZE_ABOVE: usize = 4096;
+
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
 #[derive(Default)]
 pub struct RunBuilder {
     runs: Vec<(u32, u32)>,
+    /// Where each stretch of `runs` that is in order ends (the sets that were put in are each one, and the numbers put in one at a
+    /// time between them are sorted into one), so that putting them in order is merging the stretches, which are mostly the same
+    /// runs, and not sorting what is known to be nearly so.
+    ends: Vec<usize>,
     /// How many runs there were when they were last put in order.
     ordered: usize,
+}
+
+/// Put `run` after the last of `runs` that is at `base` or later (what is before `base` is of another merge), joined to it if it
+/// overlaps or follows it. `run` must not start before that one does.
+#[cfg(feature = "persistence")]
+#[inline]
+fn push_joined(runs: &mut Vec<(u32, u32)>, base: usize, run: (u32, u32)) {
+    let (first, length) = run;
+    if runs.len() > base
+        && let Some((before, span)) = runs.last_mut()
+        && u64::from(first) <= u64::from(*before) + u64::from(*span)
+    {
+        let end = (u64::from(first) + u64::from(length)).max(u64::from(*before) + u64::from(*span));
+        *span = u32::try_from(end - u64::from(*before)).expect("fewer than 2^32 edges");
+        return;
+    }
+    runs.push(run);
+}
+
+/// `a` and `b`, which are each in order, as one that is, put on the end of `into`, with the runs that overlap or follow one another
+/// joined.
+#[cfg(feature = "persistence")]
+fn merge_joined(a: &[(u32, u32)], b: &[(u32, u32)], into: &mut Vec<(u32, u32)>) {
+    let base = into.len();
+    let (mut a, mut b) = (a.iter().copied().peekable(), b.iter().copied().peekable());
+    loop {
+        let run = match (a.peek(), b.peek()) {
+            (Some(x), Some(y)) => {
+                if x <= y {
+                    a.next()
+                } else {
+                    b.next()
+                }
+            }
+            (Some(_), None) => a.next(),
+            (None, Some(_)) => b.next(),
+            (None, None) => break,
+        };
+        push_joined(into, base, run.expect("peeked"));
+    }
 }
 
 #[cfg(feature = "persistence")]
@@ -178,30 +229,62 @@ impl RunBuilder {
 
     /// Put every number of `other` in the set.
     pub fn or(&mut self, other: &Runs) {
+        self.end_stretch();
         self.runs.extend_from_slice(&other.0);
-        if self.runs.len() > 64 && self.runs.len() > 2 * self.ordered {
+        self.ends.push(self.runs.len());
+        if self.runs.len() > NORMALIZE_ABOVE && self.runs.len() > 2 * self.ordered {
             self.normalize();
         }
     }
 
-    /// The runs in order, overlapping and adjacent ones merged.
+    /// What was put in one number at a time since the last stretch ended is a stretch, put in order.
+    fn end_stretch(&mut self) {
+        let from = self.ends.last().copied().unwrap_or(0);
+        if from < self.runs.len() {
+            self.runs[from..].sort_unstable();
+            self.ends.push(self.runs.len());
+        }
+    }
+
+    /// The runs in order, overlapping and adjacent ones merged: the stretches are merged two by two, which is a few comparisons for
+    /// each run, and what the sets share is joined as it is met, so there are fewer each time.
     fn normalize(&mut self) {
-        self.runs.sort_unstable();
-        let mut merged: Vec<(u32, u32)> = Vec::with_capacity(self.runs.len());
-        for &(first, length) in &self.runs {
-            match merged.last_mut() {
-                Some((before, span))
-                    if u64::from(first) <= u64::from(*before) + u64::from(*span) =>
-                {
-                    let end = (u64::from(first) + u64::from(length))
-                        .max(u64::from(*before) + u64::from(*span));
-                    *span = u32::try_from(end - u64::from(*before)).expect("fewer than 2^32 edges");
+        self.end_stretch();
+        let mut source = std::mem::take(&mut self.runs);
+        let mut ends = std::mem::take(&mut self.ends);
+        let mut into: Vec<(u32, u32)> = Vec::with_capacity(source.len());
+        let mut next_ends = Vec::with_capacity(ends.len() / 2 + 1);
+        // A stretch on its own (a set that was put in, or the numbers that were put in one at a time) may overlap and be adjacent.
+        loop {
+            into.clear();
+            next_ends.clear();
+            let mut from = 0;
+            for pair in ends.chunks(2) {
+                match pair {
+                    [first, second] => {
+                        merge_joined(&source[from..*first], &source[*first..*second], &mut into);
+                        from = *second;
+                    }
+                    [only] => {
+                        merge_joined(&source[from..*only], &[], &mut into);
+                        from = *only;
+                    }
+                    _ => unreachable!("chunks of two"),
                 }
-                _ => merged.push((first, length)),
+                next_ends.push(into.len());
+            }
+            std::mem::swap(&mut source, &mut into);
+            std::mem::swap(&mut ends, &mut next_ends);
+            if ends.len() <= 1 {
+                break;
             }
         }
-        self.ordered = merged.len();
-        self.runs = merged;
+        self.ordered = source.len();
+        self.ends.clear();
+        if !source.is_empty() {
+            self.ends.push(source.len());
+        }
+        self.runs = source;
     }
 
     /// The set of exactly the numbers put in.
@@ -2495,6 +2578,165 @@ mod tests {
             phase_by_each(&flattener, &sets),
             phase_by_words(&flattener, &sets)
         );
+    }
+
+    /// For callgrind (`--toggle-collect='*phase_*'`): the sets that the queries a query reads reach, put together as `leaves_of`
+    /// does, a walked query's worth at a time (a score of sets of a score of runs, that share most of them). Run with
+    /// `--ignored --exact flatten::tests::building_profile`.
+    #[cfg(feature = "persistence")]
+    #[inline(never)]
+    fn phase_by_sorting_all(walks: &[Vec<&super::Runs>]) -> usize {
+        // As it was: the whole of what is put in is sorted again each time it has doubled.
+        walks
+            .iter()
+            .map(|children| {
+                let mut runs: Vec<(u32, u32)> = Vec::new();
+                let mut ordered = 0;
+                for child in children {
+                    runs.extend_from_slice(child.runs());
+                    if runs.len() > 64 && runs.len() > 2 * ordered {
+                        runs = merged_by_sorting(&runs);
+                        ordered = runs.len();
+                    }
+                }
+                merged_by_sorting(&runs).len()
+            })
+            .sum()
+    }
+
+    #[cfg(feature = "persistence")]
+    fn merged_by_sorting(runs: &[(u32, u32)]) -> Vec<(u32, u32)> {
+        let mut sorted = runs.to_vec();
+        sorted.sort_unstable();
+        let mut merged: Vec<(u32, u32)> = Vec::with_capacity(sorted.len());
+        for &(first, length) in &sorted {
+            match merged.last_mut() {
+                Some((before, span)) if first <= *before + *span => {
+                    *span = (first + length).max(*before + *span) - *before;
+                }
+                _ => merged.push((first, length)),
+            }
+        }
+        merged
+    }
+
+    #[cfg(feature = "persistence")]
+    #[inline(never)]
+    fn phase_by_merging_the_new(walks: &[Vec<&super::Runs>]) -> usize {
+        walks
+            .iter()
+            .map(|children| {
+                let mut builder = super::RunBuilder::default();
+                for child in children {
+                    builder.or(child);
+                }
+                builder.build().runs().len()
+            })
+            .sum()
+    }
+
+    #[cfg(feature = "persistence")]
+    #[test]
+    #[ignore = "meant for callgrind: see the docs of phase_by_sorting_all"]
+    fn building_profile() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % u64::from(below)) as u32
+        };
+        // A pool of sets: a few runs of a crate's own and most of the runs that the whole workspace shares.
+        let shared: Vec<(u32, u32)> = (0..40)
+            .map(|at| (at * 3_000 + next(500), 200 + next(1_500)))
+            .collect();
+        let pool: Vec<super::Runs> = (0..2_000)
+            .map(|_| {
+                let mut runs: Vec<(u32, u32)> =
+                    shared.iter().copied().filter(|_| next(4) != 0).collect();
+                for _ in 0..4 {
+                    runs.push((130_000 + next(40_000), 1 + next(300)));
+                }
+                runs.sort_unstable();
+                // Disjoint, as the runs of a set are.
+                let mut disjoint: Vec<(u32, u32)> = Vec::new();
+                for (first, length) in runs {
+                    match disjoint.last_mut() {
+                        Some((before, span)) if first <= *before + *span => {
+                            *span = (first + length).max(*before + *span) - *before;
+                        }
+                        _ => disjoint.push((first, length)),
+                    }
+                }
+                super::Runs(disjoint.into_boxed_slice())
+            })
+            .collect();
+        let walks: Vec<Vec<&super::Runs>> = (0..3_000)
+            .map(|_| {
+                (0..1 + next(40))
+                    .map(|_| &pool[next(2_000) as usize])
+                    .collect()
+            })
+            .collect();
+        assert_eq!(
+            phase_by_sorting_all(&walks),
+            phase_by_merging_the_new(&walks)
+        );
+    }
+
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn what_is_put_in_a_builder_by_number_and_by_set_is_the_union_of_it_whatever_the_order() {
+        use super::{RunBuilder, Runs};
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % u64::from(below)) as u32
+        };
+        // Few and many sets, over a small range (they overlap and follow one another) and a wide one (they do not), and so many that the
+        // pile is put in order along the way.
+        for (steps, range, width) in [
+            (5, 60, 10),
+            (40, 400, 30),
+            (400, 100_000, 40),
+            (3_000, 3_000_000, 500),
+            (300, 80, 20),
+        ] {
+            for _ in 0..8 {
+                let mut builder = RunBuilder::default();
+                let mut wanted = std::collections::BTreeSet::new();
+                for _ in 0..steps {
+                    if next(3) == 0 {
+                        let number = next(range);
+                        builder.set(number);
+                        wanted.insert(number);
+                    } else {
+                        let mut child = RunBuilder::default();
+                        let mut first = next(range / 4 + 1);
+                        for _ in 0..next(30) {
+                            let length = 1 + next(width);
+                            for number in first..first + length {
+                                child.set(number);
+                                wanted.insert(number);
+                            }
+                            first += length + next(width * 2) + 1;
+                        }
+                        builder.or(&child.build());
+                    }
+                }
+                let got: Runs = builder.build();
+                let numbers: Vec<u32> = got.numbers().collect();
+                assert_eq!(numbers, wanted.iter().copied().collect::<Vec<_>>());
+                assert!(
+                    got.runs()
+                        .windows(2)
+                        .all(|pair| pair[0].0 + pair[0].1 < pair[1].0),
+                    "the runs are in order and apart"
+                );
+            }
+        }
     }
 
     #[cfg(feature = "persistence")]
