@@ -928,17 +928,72 @@ where
         active_query: ActiveQueryGuard<'db>,
         again: bool,
     ) -> (C::Output<'db>, ActiveQueryGuard<'db>) {
+        let run = TimedRun::begin();
+        let new_value = C::execute(
+            db,
+            C::id_to_input(zalsa, active_query.database_key_index.key_index()),
+        );
+        run.say(
+            zalsa,
+            crate::plumbing::ZalsaDatabase::zalsa_local(db),
+            C::DEBUG_NAME,
+            active_query.database_key_index,
+            again,
+        );
+
+        (new_value, active_query)
+    }
+}
+
+/// A query that is being timed: what the thread's running totals were when it started, which it sets
+/// to its own so that the queries it starts add to them, and the times at which it started.
+///
+/// Taking the time and saying it do not depend on the query, so they are not compiled for each
+/// one: the query is run between [`TimedRun::begin`] and [`TimedRun::say`], and only that is its own.
+struct TimedRun {
+    outer: u64,
+    outer_run: u64,
+    outer_cpu: u64,
+    cpu_started: u64,
+    started: std::time::Instant,
+}
+
+impl TimedRun {
+    #[cold]
+    #[inline(never)]
+    fn begin() -> Self {
         // What this query took on its own: the time it ran less the time of the queries it
         // started, which are told to it through the thread's running total.
         let outer = CHILDREN_NANOS.with(|children| children.replace(0));
         let outer_run = CHILDREN_RUN.with(|run| run.replace(0));
         let outer_cpu = CHILDREN_CPU_NANOS.with(|children| children.replace(0));
-        let cpu_started = thread_cpu_nanos();
-        let started = std::time::Instant::now();
-        let new_value = C::execute(
-            db,
-            C::id_to_input(zalsa, active_query.database_key_index.key_index()),
-        );
+        Self {
+            outer,
+            outer_run,
+            outer_cpu,
+            cpu_started: thread_cpu_nanos(),
+            started: std::time::Instant::now(),
+        }
+    }
+
+    /// Says how long the query took, and what it did.
+    #[cold]
+    #[inline(never)]
+    fn say(
+        self,
+        zalsa: &Zalsa,
+        zalsa_local: &crate::zalsa_local::ZalsaLocal,
+        ingredient: &'static str,
+        key: DatabaseKeyIndex,
+        again: bool,
+    ) {
+        let Self {
+            outer,
+            outer_run,
+            outer_cpu,
+            cpu_started,
+            started,
+        } = self;
         let total = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         let children =
             CHILDREN_NANOS.with(|children| children.replace(outer.saturating_add(total)));
@@ -950,11 +1005,11 @@ where
         // How many queries this one started that ran, and (for the one that started it) that this one ran too.
         let run = CHILDREN_RUN.with(|run| run.replace(outer_run.saturating_add(1)));
         // How many distinct dependencies and outputs it has, as far as it got: what it will be saved with.
-        let edges = crate::plumbing::ZalsaDatabase::zalsa_local(db)
+        let edges = zalsa_local
             .try_with_query_stack(|stack| stack.last().map_or(0, |query| query.edge_count()))
             .unwrap_or(0);
         // Which query asked for this one: the one below it on the stack, or none, when what asked is not a query (the host, or a verification running it again).
-        let asked_by = crate::plumbing::ZalsaDatabase::zalsa_local(db)
+        let asked_by = zalsa_local
             .try_with_query_stack(|stack| {
                 stack.iter().rev().nth(1).map(|query| {
                     zalsa
@@ -966,19 +1021,17 @@ where
             .unwrap_or("none");
         crate::tracing::diag!(INFO, target: "salsa::execution",
             asked_by,
-            ingredient = C::DEBUG_NAME,
+            ingredient,
             nanos = total.saturating_sub(children),
             cpu_nanos = cpu_total.saturating_sub(cpu_children),
             children_nanos = children,
             children_run = run,
             edges = edges as u64,
             again = u64::from(again),
-            key = active_query.database_key_index.key_index().as_bits(),
+            key = key.key_index().as_bits(),
             revision = ?zalsa.current_revision(),
             "a query executed"
         );
-
-        (new_value, active_query)
     }
 }
 
