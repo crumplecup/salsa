@@ -2743,7 +2743,7 @@ mod persistence {
                 let Some(saved) = result.saved.as_deref() else {
                     return false;
                 };
-                match rmp_serde::from_slice::<SavedVariant<C>>(saved) {
+                match SavedVariant::<C>::decode(saved) {
                     Ok(SavedVariant {
                         said,
                         memo,
@@ -2773,15 +2773,56 @@ mod persistence {
         }
     }
 
-    /// The default third field accepts the original two-element MessagePack
-    /// sequence without reinterpreting a failed memo decode as another format.
-    #[derive(serde::Deserialize)]
-    #[serde(bound(deserialize = "Memo<C>: serde::Deserialize<'de>"))]
+    /// What a kept result is saved as: what it read, its memo and, for one that made structs, the fingerprints of what it made. The third is not there in what was
+    /// saved with only the first two.
     struct SavedVariant<C: Configuration> {
         said: Vec<(u32, u64, u64)>,
         memo: Memo<C>,
-        #[serde(default)]
         output_fingerprints: Option<Box<[u64]>>,
+    }
+
+    /// The number of elements of the MessagePack array that `bytes` begins with, and the bytes after its header.
+    ///
+    /// Read here and not by a visitor of the type, which would be compiled for each query by the deserializer it is given to.
+    fn array_header(bytes: &[u8]) -> Option<(usize, &[u8])> {
+        let (&marker, rest) = bytes.split_first()?;
+        match marker {
+            0x90..=0x9f => Some((usize::from(marker & 0x0f), rest)),
+            0xdc => {
+                let (len, rest) = rest.split_first_chunk::<2>()?;
+                Some((usize::from(u16::from_be_bytes(*len)), rest))
+            }
+            0xdd => {
+                let (len, rest) = rest.split_first_chunk::<4>()?;
+                Some((usize::try_from(u32::from_be_bytes(*len)).ok()?, rest))
+            }
+            _ => None,
+        }
+    }
+
+    impl<C: Configuration> SavedVariant<C> {
+        /// Read a kept result as it is saved: an array of two or three elements, each read in turn.
+        fn decode(saved: &[u8]) -> Result<Self, rmp_serde::decode::Error> {
+            use serde::Deserialize as _;
+            let Some((len @ (2 | 3), elements)) = array_header(saved) else {
+                return Err(de::Error::custom(
+                    "a kept result is an array of two or three elements",
+                ));
+            };
+            let mut de = rmp_serde::Deserializer::from_read_ref(elements);
+            let said = Vec::deserialize(&mut de)?;
+            let memo = Memo::deserialize(&mut de)?;
+            let output_fingerprints = if len == 3 {
+                Option::deserialize(&mut de)?
+            } else {
+                None
+            };
+            Ok(Self {
+                said,
+                memo,
+                output_fingerprints,
+            })
+        }
     }
 
     // Slice deserializers can lend a key; reader deserializers reuse their input buffers. The key is
