@@ -1072,14 +1072,6 @@ pub(crate) mod persistence {
             self.header.accumulator_replay_for_save(reader, flattener)
         }
 
-        /// [`MemoHeader::accumulator_replay_reason`].
-        pub(crate) fn accumulator_replay_reason(
-            &self,
-            zalsa: &crate::zalsa::Zalsa,
-        ) -> Option<AccumulatorReplay> {
-            self.header.accumulator_replay_reason(zalsa)
-        }
-
         pub(crate) fn with_origin<'memo>(
             &'memo self,
             serialized_origin: PersistentQueryOrigin,
