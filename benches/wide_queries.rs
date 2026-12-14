@@ -287,6 +287,64 @@ fn run_all_in(db: &dyn Database, cells: &[Cell], types: usize) -> u32 {
     .unwrap()
 }
 
+/// [`run_all_in`] for cells that were detached, which a session attaches instead of adopting.
+fn run_attached(db: &dyn Database, kept: &[salsa::Detached<Cell>], types: usize) -> u32 {
+    salsa::with_session(db, |session| {
+        let mut sum = 0_u32;
+        for &detached in kept {
+            let cell = session.attach::<Cell>(black_box(detached));
+            for query in &QUERIES_IN[..types] {
+                sum = sum.wrapping_add(query(session, cell));
+            }
+        }
+        sum
+    })
+    .unwrap()
+}
+
+/// A session that adopts each cell it was given, as the one to compare [`attach_cells`] with.
+#[divan::bench]
+fn adopt_cells(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let db = salsa::DatabaseImpl::default();
+            let cells = cells(&db);
+            let expected = run_all(&db, &cells, PLAYER_TYPES);
+            (db, cells, expected)
+        })
+        .bench_local_refs(|(db, cells, expected)| {
+            for _ in 0..PASSES {
+                assert_eq!(black_box(run_all_in(db, cells, PLAYER_TYPES)), *expected);
+            }
+        });
+}
+
+/// [`adopt_cells`] for cells that were detached and are attached: the same, and one look at the
+/// identity of the storage more.
+#[divan::bench]
+fn attach_cells(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let db = salsa::DatabaseImpl::default();
+            let cells = cells(&db);
+            let expected = run_all(&db, &cells, PLAYER_TYPES);
+            let kept: Vec<salsa::Detached<Cell>> =
+                salsa::with_session(&db as &dyn Database, |session| {
+                    cells
+                        .iter()
+                        .map(|&cell| session.detach(session.adopt(cell)))
+                        .collect()
+                })
+                .unwrap();
+            (db, kept, expected)
+        })
+        .bench_local_refs(|(db, kept, expected)| {
+            for _ in 0..PASSES {
+                assert_eq!(black_box(run_attached(db, kept, PLAYER_TYPES)), *expected);
+            }
+        });
+}
+
 /// How many handlers run over the same cells, and how many queries each runs for a cell.
 const PLAYERS: usize = 8;
 const PLAYER_TYPES: usize = 8;

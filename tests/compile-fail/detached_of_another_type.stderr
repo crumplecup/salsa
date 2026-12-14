@@ -1,0 +1,25 @@
+error[E0308]: mismatched types
+  --> tests/compile-fail/detached_of_another_type.rs:22:41
+   |
+22 |         let _ = session.attach::<Other>(kept);
+   |                         --------------- ^^^^ expected `Detached<Other>`, found `Detached<Cell>`
+   |                         |
+   |                         arguments to this method are incorrect
+   |
+   = note: expected struct `Detached<Other>`
+              found struct `Detached<Cell>`
+note: method defined here
+  --> src/session.rs
+   |
+   |     pub fn attach<S: Detachable>(&self, detached: Detached<S::Static>) -> Branded<'s, 'b, S> {
+   |            ^^^^^^
+note: the `attach` call is resolved to the method in `salsa::Session<'s, 'b, Db>`, shadowing the method of the same name on trait `salsa::Database`
+  --> tests/compile-fail/detached_of_another_type.rs:22:25
+   |
+22 |         let _ = session.attach::<Other>(kept);
+   |                         ^^^^^^ refers to `salsa::Session::<'s, 'b, Db>::attach`
+help: you might have meant to call the other method; you can use the fully-qualified path to call it explicitly
+   |
+22 -         let _ = session.attach::<Other>(kept);
+22 +         let _ = <_ as salsa::Database>::attach::<_, _>(&session, kept);
+   |

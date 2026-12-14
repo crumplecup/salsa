@@ -20,9 +20,10 @@ use crate::function::{Configuration, IngredientImpl};
 use crate::id::AsId;
 use crate::ingredient_cache::Bound;
 use crate::input;
-use crate::salsa_struct::{SalsaStructInDb, SlotStruct};
+use crate::nonce::Nonce;
+use crate::salsa_struct::{Detachable, SalsaStructInDb, SlotStruct};
 use crate::table::memo::MemoTableWithTypes;
-use crate::zalsa::Zalsa;
+use crate::zalsa::{StorageNonce, Zalsa};
 use crate::zalsa_local::ZalsaLocal;
 use crate::{Database, Id};
 
@@ -56,6 +57,55 @@ impl<S> Clone for Branded<'_, '_, S> {
 }
 
 impl<S> Copy for Branded<'_, '_, S> {}
+
+/// A salsa struct named with no session and no borrow: `'static`, `Copy` and `Send`, so it can be kept
+/// in a memo, sent to a thread, or kept until a later revision. It says which storage it is of, and
+/// where, and nothing else; what is found at that slot is for the session that [`Session::attach`]es it.
+///
+/// It is made by [`Session::detach`] and [`Movement::detach`] from a key that was found to be live, and
+/// by nothing else, so its id was a real slot of the storage it names. A session of another storage does
+/// not take it, and one that finds the slot gone does not either.
+pub struct Detached<D> {
+    id: Id,
+    storage: Nonce<StorageNonce>,
+    _of: PhantomData<fn() -> D>,
+}
+
+impl<D> Clone for Detached<D> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<D> Copy for Detached<D> {}
+
+impl<D> PartialEq for Detached<D> {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.storage == other.storage
+    }
+}
+
+impl<D> Eq for Detached<D> {}
+
+impl<D> std::hash::Hash for Detached<D> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+        self.storage.hash(state);
+    }
+}
+
+impl<D> std::fmt::Debug for Detached<D> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Detached").field(&self.id).finish()
+    }
+}
+
+impl<D> Detached<D> {
+    /// The id, for a key that is kept as a number.
+    pub fn id(self) -> Id {
+        self.id
+    }
+}
 
 /// Runs `job` with a session on `db`: the database is attached to the thread for as long.
 ///
@@ -136,6 +186,25 @@ where
     }
 }
 
+/// The door of a detached handle, which is the same for a session and a movement: it is of this storage,
+/// and what is at its slot is looked at once.
+#[inline]
+fn attach_to<'s, 'b, S: Detachable>(
+    zalsa: &'s Zalsa,
+    detached: Detached<S::Static>,
+) -> Branded<'s, 'b, S> {
+    assert!(
+        detached.storage == zalsa.nonce(),
+        "a detached handle is of another storage than the session that was asked to attach it"
+    );
+    Branded {
+        id: detached.id,
+        table: zalsa.memo_table_for::<S>(detached.id),
+        _brand: Brand(PhantomData),
+        _of: PhantomData,
+    }
+}
+
 /// What a job gave back, and what was raised on its thread while it ran.
 #[inline(always)]
 fn conclude<R>(ran: Result<R, Cancelled>, mark: u64) -> Result<R, Cancelled> {
@@ -168,6 +237,23 @@ impl<'s, 'b> Movement<'s, 'b> {
             key: self.adopt(key),
             resolved: S::resolve(self.zalsa, id),
         }
+    }
+
+    /// Names a key of this movement with no borrow, to keep or to send.
+    #[inline]
+    pub fn detach<S: Detachable>(&self, key: Branded<'s, 'b, S>) -> Detached<S::Static> {
+        Detached {
+            id: key.id,
+            storage: self.zalsa.nonce(),
+            _of: PhantomData,
+        }
+    }
+
+    /// The door for what was detached: it is found again in this movement's storage, and what is not of
+    /// it is not let in. As [`Self::adopt`], it is looked at once for every player.
+    #[inline]
+    pub fn attach<S: Detachable>(&self, detached: Detached<S::Static>) -> Branded<'s, 'b, S> {
+        attach_to(self.zalsa, detached)
     }
 
     /// Runs `player` in a session on `handle`, which is attached to the thread for as long, with the
@@ -395,6 +481,23 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
             key: self.adopt(key),
             resolved: S::resolve(self.zalsa, id),
         }
+    }
+
+    /// Names a key of this session with no borrow, to keep or to send.
+    #[inline]
+    pub fn detach<S: Detachable>(&self, key: Branded<'s, 'b, S>) -> Detached<S::Static> {
+        Detached {
+            id: key.id,
+            storage: self.zalsa.nonce(),
+            _of: PhantomData,
+        }
+    }
+
+    /// The door for what was detached, in this session's storage: it panics, as [`Self::adopt`] does,
+    /// when what is asked for is not of it, and when it is no longer a live slot.
+    #[inline]
+    pub fn attach<S: Detachable>(&self, detached: Detached<S::Static>) -> Branded<'s, 'b, S> {
+        attach_to(self.zalsa, detached)
     }
 
     /// The slot of a struct that was admitted already, by this session or by the movement it is a

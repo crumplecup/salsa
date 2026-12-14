@@ -337,7 +337,6 @@ mod views;
 mod zalsa;
 mod zalsa_local;
 
-#[cfg(any(feature = "persistence", not(feature = "inventory")))]
 mod nonce;
 
 #[cfg(feature = "macros")]
@@ -417,7 +416,9 @@ pub use self::runtime::Runtime;
 pub use self::salsa_value::SalsaValue;
 #[cfg(feature = "persistence")]
 pub use self::save::{SaveError, SaveErrorKind};
-pub use self::session::{Branded, Movement, Session, Slotted, with_movement, with_session};
+pub use self::session::{
+    Branded, Detached, Movement, Session, Slotted, with_movement, with_session,
+};
 pub use self::storage::{Storage, StorageHandle};
 #[cfg(feature = "persistence")]
 pub use self::variants::{KeptResults, kept_results};
@@ -479,7 +480,9 @@ pub mod plumbing {
     };
     pub use crate::revision::{AtomicRevision, Revision};
     pub use crate::runtime::{Runtime, Stamp, stamp};
-    pub use crate::salsa_struct::{SalsaStructInDb, SlotStruct, assert_supertype_no_overlap};
+    pub use crate::salsa_struct::{
+        Detachable, SalsaStructInDb, SlotStruct, assert_supertype_no_overlap,
+    };
     pub use crate::salsa_value::helper::{
         Dispatch as SalsaValueDispatch, Fallback as SalsaValueFallback, assert_salsa_value,
     };

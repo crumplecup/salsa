@@ -309,6 +309,10 @@ macro_rules! setup_tracked_struct {
                 }
             }
 
+            impl $zalsa::Detachable for $Struct<'_> {
+                type Static = $Struct<'static>;
+            }
+
             impl $zalsa::TrackedStructInDb for $Struct<'_> {
                 fn database_key_index(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::DatabaseKeyIndex {
                     $Configuration::ingredient_(zalsa).database_key_index(id)

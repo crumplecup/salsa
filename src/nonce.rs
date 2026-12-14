@@ -44,6 +44,12 @@ impl<T> NonceGenerator<T> {
     }
 }
 
+impl<T> std::hash::Hash for Nonce<T> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
 impl<T> Nonce<T> {
     #[cfg(not(feature = "inventory"))]
     pub(crate) fn into_u32(self) -> NonZeroU32 {

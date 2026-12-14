@@ -15,6 +15,13 @@ pub trait SlotStruct: SalsaStructInDb + crate::id::AsId {
     fn resolve(zalsa: &Zalsa, id: Id) -> Self::Resolved<'_>;
 }
 
+/// A salsa struct that can be named with no session and no borrow, as a [`Detached`](crate::Detached)
+/// handle, and be found again in a session of the same storage.
+pub trait Detachable: SalsaStructInDb + crate::id::AsId {
+    /// The same struct with no lifetime, which is what a detached handle names.
+    type Static: 'static;
+}
+
 pub trait SalsaStructInDb: Sized {
     type MemoIngredientMap: MemoIngredientMap;
 

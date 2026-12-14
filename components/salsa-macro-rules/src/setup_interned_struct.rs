@@ -280,6 +280,18 @@ macro_rules! setup_interned_struct {
                 }
             }
 
+            $zalsa::macro_if! {
+                iftt ($($db_lt_arg)?) {
+                    impl $zalsa::Detachable for $Struct<'_> {
+                        type Static = $Struct<'static>;
+                    }
+                } else {
+                    impl $zalsa::Detachable for $Struct {
+                        type Static = $Struct;
+                    }
+                }
+            }
+
             impl<$($db_lt_arg)?> $zalsa::SlotStruct for $Struct<$($db_lt_arg)?> {
                 type Resolved<'s> = $zalsa_struct::Resolved<'s, $Configuration>;
 
