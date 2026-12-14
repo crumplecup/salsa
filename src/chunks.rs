@@ -59,6 +59,18 @@ pub(crate) fn number_key(number: u64) -> String {
     key
 }
 
+/// `ids` in the order of their numbers. These sorts name no query, and are not compiled for each.
+#[inline(never)]
+pub(crate) fn sort_ids(ids: &mut [crate::Id]) {
+    ids.sort_unstable_by_key(|id| id.as_bits());
+}
+
+/// `made` in the order of the ingredient that made each, then the number.
+#[inline(never)]
+pub(crate) fn sort_made(made: &mut [(crate::zalsa::IngredientIndex, crate::Id)]) {
+    made.sort_unstable_by_key(|(index, id)| (index.as_u32(), id.as_bits()));
+}
+
 /// What each entry reads, by name, for [`dependency_order`]: the entries are told in order, and each name an entry reads
 /// is made a position as it is told, so that it is kept as the walk wants it. It is not made for each query: what
 /// is generic is the caller, which names the reads.

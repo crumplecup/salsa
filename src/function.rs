@@ -963,7 +963,7 @@ where
                 .iter()
                 .map(|&(identity, id)| (identity.ingredient_index(), id))
                 .collect();
-            made.sort_unstable_by_key(|(index, id)| (index.as_u32(), id.as_bits()));
+            crate::chunks::sort_made(&mut made);
             made
         };
         let (mut put_back, mut stale) = (Vec::new(), Vec::new());
@@ -980,7 +980,7 @@ where
                     .get(self.database_key_index(id))
                     .map(|memo| memo.header().tracked_outputs().collect())
                     .unwrap_or_default();
-                now.sort_unstable_by_key(|(index, id)| (index.as_u32(), id.as_bits()));
+                crate::chunks::sort_made(&mut now);
                 // Said, so that why a maker is not put back, and runs again at every swap, is read: by what it made that it did not make before, or by the kind of struct.
                 if now != before {
                     let of = |made: &[(IngredientIndex, Id)],
@@ -3014,7 +3014,7 @@ mod persistence {
             // The kept results (see `crate::variants`), an entry for each key and in the order of the keys, so that they are cut and taken from the last state as the
             // memos are. Each result is the bytes it has, and is encoded only when it has none.
             let mut keys: Vec<Id> = kept.keys().copied().collect();
-            keys.sort_unstable_by_key(|id| id.as_bits());
+            crate::chunks::sort_ids(&mut keys);
             let mut native_only_variants = 0u64;
             for id in keys {
                 let Some(of_key) = kept.get_mut(&id) else {
@@ -3121,15 +3121,15 @@ mod persistence {
                             .map(|saved| (result.idle_since, AsBytes(saved)))
                     })
                     .collect();
-                results.sort_unstable_by_key(|result| result.1.0);
+                sort_by_bytes(&mut results);
                 map.serialize_entry(&format!("{KEPT}{}", id.as_bits()), &results)?;
             }
 
             // The held structs (see `held`), an entry for each key in the order of the keys.
-            let mut keys: Vec<&Id> = held.keys().collect();
-            keys.sort_unstable_by_key(|id| id.as_bits());
+            let mut keys: Vec<Id> = held.keys().copied().collect();
+            crate::chunks::sort_ids(&mut keys);
             for id in keys {
-                let of_key: Vec<(&crate::tracked_struct::Identity, u64)> = held[id]
+                let of_key: Vec<(&crate::tracked_struct::Identity, u64)> = held[&id]
                     .iter()
                     .map(|(identity, made)| (identity, made.as_bits()))
                     .collect();
@@ -3450,6 +3450,12 @@ mod persistence {
 
     /// Bytes written as a byte string.
     struct AsBytes<'a>(&'a [u8]);
+
+    /// `results` in the order of their bytes: not compiled for each query.
+    #[inline(never)]
+    fn sort_by_bytes(results: &mut [(Option<u64>, AsBytes<'_>)]) {
+        results.sort_unstable_by_key(|result| result.1.0);
+    }
 
     impl serde::Serialize for AsBytes<'_> {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
