@@ -306,6 +306,9 @@ fn cached_in(bencher: divan::Bencher, types: usize) {
 /// Field reads of an input per cell and pass: a handler reads a few fields of what it was given.
 const READS: usize = 4;
 
+/// Passes of `field_reads`, which is much cheaper than a query and so is run for longer.
+const FIELD_PASSES: usize = 4096;
+
 /// Reads the field of every cell, as a handler does.
 #[divan::bench]
 fn field_reads(bencher: divan::Bencher) {
@@ -318,7 +321,7 @@ fn field_reads(bencher: divan::Bencher) {
         .bench_local_refs(|(db, cells)| {
             let db: &dyn Database = db;
             let mut sum = 0_u32;
-            for _ in 0..PASSES {
+            for _ in 0..FIELD_PASSES {
                 for &cell in cells.iter() {
                     for _ in 0..READS {
                         sum = sum.wrapping_add(black_box(cell).value(db));
@@ -342,7 +345,7 @@ fn field_reads_in(bencher: divan::Bencher) {
             let db: &dyn Database = db;
             let mut sum = 0_u32;
             salsa::with_session(db, |session| {
-                for _ in 0..PASSES {
+                for _ in 0..FIELD_PASSES {
                     for &cell in cells.iter() {
                         let slot = session.adopt_input(black_box(cell));
                         for _ in 0..READS {
