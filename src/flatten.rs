@@ -196,7 +196,11 @@ fn push_joined(runs: &mut Vec<(u32, u32)>, base: usize, run: (u32, u32)) {
 
 /// `a` and `b`, which are each in order, as one that is, put on the end of `into`, with the runs that overlap or follow one another
 /// joined.
+///
+/// Not inlined into [`RunBuilder::normalize`]: as its own function the merge costs a third less (measured in instructions of a save
+/// of the members of `restore_sets`: 493M against 714M), and which it was had followed what else was compiled with it.
 #[cfg(feature = "persistence")]
+#[inline(never)]
 fn merge_joined(a: &[(u32, u32)], b: &[(u32, u32)], into: &mut Vec<(u32, u32)>) {
     let base = into.len();
     let (mut a, mut b) = (a.iter().copied().peekable(), b.iter().copied().peekable());
