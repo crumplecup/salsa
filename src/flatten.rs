@@ -2346,8 +2346,7 @@ mod tests {
             for round in 0..20 {
                 let mut flattener = EdgeFlattener::default();
                 let edge = |n: usize| {
-                    // SAFETY: a small index is an index.
-                    let id = unsafe { Id::from_index(n as u32 % 1_000) };
+                    let id = Id::from_bits(u64::from(n as u32 % 1_000) + 1);
                     QueryEdge::input(DatabaseKeyIndex::new(
                         IngredientIndex::new(n as u32 / 1_000),
                         id,
@@ -2566,8 +2565,7 @@ mod tests {
             let mut flattener = EdgeFlattener::default();
             let all: Vec<QueryEdge> = (0..edges)
                 .map(|n| {
-                    // SAFETY: a small index is an index.
-                    let id = unsafe { Id::from_index(n as u32 % 1_000) };
+                    let id = Id::from_bits(u64::from(n as u32 % 1_000) + 1);
                     QueryEdge::input(DatabaseKeyIndex::new(
                         IngredientIndex::new(n as u32 / 1_000),
                         id,
@@ -2663,8 +2661,7 @@ mod tests {
         let count = 120_000u32;
         let mut flattener = EdgeFlattener::default();
         for n in 0..count {
-            // SAFETY: a small index is an index.
-            let id = unsafe { Id::from_index(n % 1_000) };
+            let id = Id::from_bits(u64::from(n % 1_000) + 1);
             flattener.number(QueryEdge::input(DatabaseKeyIndex::new(
                 IngredientIndex::new(n / 1_000),
                 id,
