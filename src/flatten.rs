@@ -317,6 +317,9 @@ pub struct EdgeFlattener {
     /// The ingredient whose memos are being flattened, which a fingerprint's own dependencies do
     /// not stop short of the query it fingerprints for.
     pub(crate) owner: Option<crate::IngredientIndex>,
+    /// Whether what a walk says of the kinds of query it passed through is kept (`breadth`, `direct`, `direct_kinds`, `widest_mix`): it
+    /// is for the event that a save reports, which is asked for, and costs a hash for each leaf that a query reads.
+    diagnostics: bool,
     /// For each kind of query the walk passed through: how many were walked, the edges their sets
     /// reached added up, and the most any one reached. Which kinds make the memos that read them
     /// depend on a great deal, and whether it is all of them or one.
@@ -398,6 +401,7 @@ impl Default for EdgeFlattener {
             edges: Vec::new(),
             interned: FxHashSet::default(),
             done: FxHashMap::default(),
+            diagnostics: crate::tracing::diag_enabled!(INFO, target: "salsa::persistence"),
             met_no_memo: false,
             carried: Closure::nothing(),
             owner: None,
@@ -1102,7 +1106,9 @@ pub(crate) fn leaves_of(
                 let number = flattener.number(member);
                 found.set(number);
                 direct += 1;
-                direct_leaves.push(member);
+                if flattener.diagnostics {
+                    direct_leaves.push(member);
+                }
             }
             continue;
         }
@@ -1110,7 +1116,9 @@ pub(crate) fn leaves_of(
             let number = flattener.number(dependency_edge);
             found.set(number);
             direct += 1;
-            direct_leaves.push(dependency_edge);
+            if flattener.diagnostics {
+                direct_leaves.push(dependency_edge);
+            }
             continue;
         }
         let dependency = zalsa.lookup_ingredient(dependency_edge.key().ingredient_index());
@@ -1122,7 +1130,9 @@ pub(crate) fn leaves_of(
                 let number = flattener.number(dependency_edge);
                 found.set(number);
                 direct += 1;
-                direct_leaves.push(dependency_edge);
+                if flattener.diagnostics {
+                    direct_leaves.push(dependency_edge);
+                }
             } else if let Some((set, below)) = leaves_of(reader, dependency_edge, flattener) {
                 found.or(&set);
                 closure.merge(below);
@@ -1136,7 +1146,9 @@ pub(crate) fn leaves_of(
             let number = flattener.number(leaf);
             found.set(number);
             direct += 1;
-            direct_leaves.push(leaf);
+            if flattener.diagnostics {
+                direct_leaves.push(leaf);
+            }
         }
         flattener.scratch = added;
         closure.merge(std::mem::replace(
@@ -1146,7 +1158,7 @@ pub(crate) fn leaves_of(
     }
 
     let result = flattener.intern(found);
-    {
+    if flattener.diagnostics {
         let size = u32::try_from(result.len()).unwrap_or(u32::MAX);
         if flattener
             .widest_mix
