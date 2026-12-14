@@ -1052,6 +1052,79 @@ pub(crate) mod persistence {
     }
 
     impl<C: Configuration> Memo<C> {
+        /// [`MemoHeader::accumulator_replay_for_variant`].
+        pub(crate) fn accumulator_replay_for_variant(
+            &self,
+            zalsa: &crate::zalsa::Zalsa,
+            read: &crate::variants::Read,
+        ) -> Option<AccumulatorReplay> {
+            self.header.accumulator_replay_for_variant(zalsa, read)
+        }
+
+        /// Saves can bypass transparent unsaved queries while retaining ordered
+        /// persisted contributors beside the flattened value dependency sets.
+        /// Variants capture those links separately while their inputs are current.
+        ///
+        pub(crate) fn accumulator_replay_for_save(
+            &self,
+            reader: &crate::zalsa::MemoReader<'_>,
+            _flattener: &mut crate::flatten::EdgeFlattener,
+        ) -> Option<AccumulatorReplay> {
+            let replay = self.accumulator_replay_reason(reader.storage());
+            #[cfg(feature = "accumulator")]
+            if matches!(replay, Some(AccumulatorReplay::ContributorGraph))
+                && _flattener
+                    .accumulator_graph
+                    .snapshot_inputs(reader, &self.header)
+                    .is_some()
+            {
+                return None;
+            }
+            replay
+        }
+
+        /// [`MemoHeader::accumulator_replay_reason`].
+        pub(crate) fn accumulator_replay_reason(
+            &self,
+            zalsa: &crate::zalsa::Zalsa,
+        ) -> Option<AccumulatorReplay> {
+            self.header.accumulator_replay_reason(zalsa)
+        }
+
+        pub(crate) fn with_origin<'memo>(
+            &'memo self,
+            serialized_origin: PersistentQueryOrigin,
+            at_current: bool,
+            reexecute: bool,
+            errors: Option<&'memo crate::save::SaveContext>,
+            rows: Option<&'memo std::sync::Arc<crate::rows::RowTable>>,
+        ) -> MappedMemo<'memo, C> {
+            let Memo { ref header, .. } = *self;
+            let MemoHeader {
+                ref verified_at,
+                ref revisions,
+            } = *header;
+
+            MappedMemo {
+                memo: self,
+                verified_at: if reexecute
+                    || revisions.out_of_date(std::sync::atomic::Ordering::Acquire)
+                {
+                    OUT_OF_DATE
+                } else if at_current {
+                    0
+                } else {
+                    verified_at.load().as_usize()
+                },
+                revisions: revisions.with_origin(serialized_origin, errors),
+                errors,
+                rows,
+            }
+        }
+    }
+
+    /// What a memo says of the accumulators, which only its header tells: it is the same for every query.
+    impl MemoHeader {
         /// A variant's captured links describe the graph when it was kept,
         /// independently of subsequently replaced forwarding memos. Native
         /// variants retain their own payloads even without a codec; snapshots
@@ -1084,28 +1157,6 @@ pub(crate) mod persistence {
             replay
         }
 
-        /// Saves can bypass transparent unsaved queries while retaining ordered
-        /// persisted contributors beside the flattened value dependency sets.
-        /// Variants capture those links separately while their inputs are current.
-        ///
-        pub(crate) fn accumulator_replay_for_save(
-            &self,
-            reader: &crate::zalsa::MemoReader<'_>,
-            _flattener: &mut crate::flatten::EdgeFlattener,
-        ) -> Option<AccumulatorReplay> {
-            let replay = self.accumulator_replay_reason(reader.storage());
-            #[cfg(feature = "accumulator")]
-            if matches!(replay, Some(AccumulatorReplay::ContributorGraph))
-                && _flattener
-                    .accumulator_graph
-                    .snapshot_inputs(reader, &self.header)
-                    .is_some()
-            {
-                return None;
-            }
-            replay
-        }
-
         /// Payloads without an opt-in codec need replay. Edges to unsaved queries
         /// and unordered dependency sets also require replay unless a save can
         /// preserve their contributor links (see `accumulator_replay_for_save`).
@@ -1117,19 +1168,18 @@ pub(crate) mod persistence {
         ) -> Option<AccumulatorReplay> {
             #[cfg(feature = "accumulator")]
             if zalsa.has_accumulators() {
-                if let Some(snapshot) = self.header.revisions.contribution_snapshot() {
+                if let Some(snapshot) = self.revisions.contribution_snapshot() {
                     return (!snapshot.is_persistable()).then_some(AccumulatorReplay::Payloads);
                 }
                 if self
-                    .header
                     .revisions
                     .accumulated()
                     .is_some_and(|map| !map.is_persistable())
                 {
                     return Some(AccumulatorReplay::Payloads);
                 }
-                if self.header.revisions.contributors().is_none()
-                    && self.header.origin().edges().iter().any(|edge| {
+                if self.revisions.contributors().is_none()
+                    && self.origin().edges().iter().any(|edge| {
                         edge.is_set()
                             || (!edge.is_watermark()
                                 && !zalsa
@@ -1143,37 +1193,6 @@ pub(crate) mod persistence {
             #[cfg(not(feature = "accumulator"))]
             let _ = zalsa;
             None
-        }
-
-        pub(crate) fn with_origin<'memo>(
-            &'memo self,
-            serialized_origin: PersistentQueryOrigin,
-            at_current: bool,
-            reexecute: bool,
-            errors: Option<&'memo crate::save::SaveContext>,
-            rows: Option<&'memo std::sync::Arc<crate::rows::RowTable>>,
-        ) -> MappedMemo<'memo, C> {
-            let Memo { ref header, .. } = *self;
-            let MemoHeader {
-                ref verified_at,
-                ref revisions,
-            } = *header;
-
-            MappedMemo {
-                memo: self,
-                verified_at: if reexecute
-                    || revisions.out_of_date(std::sync::atomic::Ordering::Acquire)
-                {
-                    OUT_OF_DATE
-                } else if at_current {
-                    0
-                } else {
-                    verified_at.load().as_usize()
-                },
-                revisions: revisions.with_origin(serialized_origin, errors),
-                errors,
-                rows,
-            }
         }
     }
 

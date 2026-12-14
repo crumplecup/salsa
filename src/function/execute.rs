@@ -14,6 +14,265 @@ use crate::zalsa_local::{ActiveQueryGuard, QueryEdge, QueryEdgeKind, QueryRevisi
 use crate::{Cancelled, Cycle, tracing};
 use crate::{DatabaseKeyIndex, Event, EventKind, Id};
 
+/// What the search for a kept result looks at of each: not its type, which nothing the search does
+/// depends on, so the search is not compiled for each query.
+#[cfg(feature = "persistence")]
+struct KeptView<'a> {
+    read: &'a crate::variants::Read,
+    header: &'a MemoHeader,
+    holds_value: bool,
+    reclaimable: bool,
+    has_saved: bool,
+}
+
+/// What the search is for, and what it is told of the query that asks.
+#[cfg(feature = "persistence")]
+struct Search<'a, 'db> {
+    zalsa: &'a Zalsa,
+    db: &'a dyn crate::Database,
+    claim: &'a ClaimGuard<'db>,
+    query_name: &'static str,
+    id: Id,
+    persist: bool,
+    needs_value: bool,
+    old_has_outputs: bool,
+}
+
+/// What the search found: which kept result is to be used, and what it found out on the way.
+#[cfg(feature = "persistence")]
+struct Searched {
+    index: Option<usize>,
+    #[cfg(feature = "accumulator")]
+    accumulated_inputs: crate::accumulator::accumulated_map::InputAccumulatedValues,
+    #[cfg(feature = "accumulator")]
+    matched_snapshot:
+        Option<std::sync::Arc<crate::function::contribution_snapshot::ContributionSnapshot>>,
+}
+
+/// The index of the first kept result whose dependencies each hold what they held.
+#[cfg(feature = "persistence")]
+#[cold]
+#[inline(never)]
+fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Searched {
+    let Search {
+        zalsa,
+        db,
+        claim,
+        query_name,
+        id,
+        persist,
+        needs_value,
+        old_has_outputs,
+    } = *search;
+    #[cfg(feature = "accumulator")]
+    let mut accumulated_inputs = crate::accumulator::accumulated_map::InputAccumulatedValues::Empty;
+    #[cfg(feature = "accumulator")]
+    let mut matched_snapshot = None;
+    let value_matches = |&(key, held): &(DatabaseKeyIndex, u64)| {
+        let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+        let current = ingredient.fingerprint(db, key.key_index());
+        if current != Some(held) {
+            crate::tracing::diag!(DEBUG, target: "salsa::variants",
+                query = query_name,
+                key = id.as_bits(),
+                differs = ingredient.debug_name(),
+                differs_key = key.key_index().as_bits(),
+                told = current.is_some(),
+                "a kept result's dependency does not hold what it held"
+            );
+            return false;
+        }
+        true
+    };
+    let found = kept.iter().position(|result| {
+            result.as_ref().is_some_and(|view| {
+                let read = view.read;
+                // What it read is keyed by ingredient indices, which a state written by another run or build can
+                // have wrong. Looking one up that this database does not have would panic: the result is not used.
+                if let Some(key) = read
+                    .iter()
+                    .map(|(key, _)| key)
+                    .chain(read.native_keys.iter())
+                    .find(|key| zalsa.try_lookup_ingredient(key.ingredient_index()).is_none())
+                {
+                    crate::tracing::diag!(WARN, target: "salsa::variants",
+                        query = query_name,
+                        key = id.as_bits(),
+                        ingredient = key.ingredient_index().as_u32(),
+                        dependency = key.key_index().as_bits(),
+                        saved = view.has_saved,
+                        "a kept result reads an ingredient this database does not have: it is not used"
+                    );
+                    return false;
+                }
+                // A displaced memo can still have readers in this revision.
+                // Do not move its payload or header until those borrows expire.
+                if !view.reclaimable {
+                    return false;
+                }
+                // Native variants retain contribution headers without guarding
+                // arbitrary return values. Only metadata readers may use them.
+                if needs_value && (!persist || !view.holds_value) {
+                    return false;
+                }
+                if view.header.revisions.out_of_date(std::sync::atomic::Ordering::Acquire)
+                    || view.header.accumulator_replay_for_variant(zalsa, read).is_some()
+                {
+                    crate::tracing::diag!(DEBUG, target: "salsa::variants", query = query_name, "a kept result requires reexecution to reconstruct side outputs");
+                    return false;
+                }
+                if read.outputs.is_none()
+                    && (view.header.tracked_output_ids().next().is_some()
+                        || old_has_outputs)
+                {
+                    return false;
+                }
+                let outputs_match = || read.outputs.as_ref().is_none_or(|outputs| {
+                    let matched = outputs.matches(claim);
+                    if !matched {
+                        crate::tracing::diag!(DEBUG, target: "salsa::variants", query = query_name, "a kept creator requires replay: its output guards no longer match");
+                    }
+                    matched
+                });
+                // Reject changed outputs before any child can read-lock their
+                // fields in this revision and prevent the creator's fallback update.
+                if !outputs_match() {
+                    return false;
+                }
+                #[cfg(feature = "accumulator")]
+                if let Some(snapshot) = read
+                    .contribution_snapshot
+                    .as_ref()
+                    .filter(|snapshot| snapshot.matches(db))
+                {
+                    matched_snapshot = Some(snapshot.clone());
+                    return true;
+                }
+                // Native interned dependencies have no value codec. Validate
+                // their generations before any query can access their slots.
+                if !read.native_keys.iter().all(|key| {
+                    zalsa.lookup_ingredient(key.ingredient_index()).as_persist().key_is_there(
+                        zalsa, key.key_index(),
+                    )
+                }) {
+                    return false;
+                }
+                // Reject changed external inputs before refreshing creators or
+                // letting a query fingerprint lock any of their old fields.
+                // What is read by a key that is not a slot (a keyed dependency) is of no struct: it is checked as an external
+                // input is. A slot-keyed dependency whose key is no slot of any struct is a state that is wrong: the result is not used.
+                let mut not_a_slot = None;
+                if !read.iter().filter(|(key, _)| {
+                    let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+                    if ingredient.as_function().is_some() {
+                        return false;
+                    }
+                    if !ingredient.keys_are_slots() {
+                        return true;
+                    }
+                    match zalsa.table().initialized_ingredient_index(key.key_index()) {
+                        Some(of_struct) => !zalsa.lookup_ingredient(of_struct).is_tracked_struct(),
+                        None => {
+                            not_a_slot.get_or_insert(*key);
+                            false
+                        }
+                    }
+                }).all(&value_matches) {
+                    return false;
+                }
+                if let Some(key) = not_a_slot {
+                    crate::tracing::diag!(WARN, target: "salsa::variants",
+                        query = query_name,
+                        key = id.as_bits(),
+                        ingredient = zalsa.lookup_ingredient(key.ingredient_index()).debug_name(),
+                        dependency = key.key_index().as_bits(),
+                        saved = view.has_saved,
+                        "a kept result reads a key that is not a slot of any struct: it is not used"
+                    );
+                    return false;
+                }
+                #[cfg(feature = "accumulator")]
+                if zalsa.has_accumulators() {
+                    let captured = read.contributor_edges(zalsa);
+                    let origin = match captured.as_deref() {
+                        Some(edges) => crate::zalsa_local::QueryOriginRef::Derived(
+                            crate::zalsa_local::QueryEdges::wide(edges),
+                        ),
+                        None => view.header.revisions.accumulator_origin(),
+                    };
+                    for key in origin.inputs() {
+                        let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+                        if ingredient.is_persistable() || ingredient.as_function().is_none() {
+                            continue;
+                        }
+                        if !crate::function::accumulator_graph::AccumulatorGraph::validate_key(db, key) {
+                            return false;
+                        }
+                        // Refresh native output owners before any scalar child
+                        // can read-lock their fields. Header variants may supply
+                        // contributions without reconstructing return values.
+                        ingredient.accumulated_in(
+                            db,
+                            key.key_index(),
+                        );
+                    }
+                }
+                if !read.iter().all(&value_matches) {
+                    return false;
+                }
+                // Fingerprinting refreshes the values of child queries. Their
+                // side outputs may have changed even when those values match.
+                // Rebuild the summary from current children before publishing
+                // the retained contributor graph as verified.
+                #[cfg(feature = "accumulator")]
+                if zalsa.has_accumulators() {
+                    use crate::accumulator::accumulated_map::InputAccumulatedValues;
+                    let mut inputs = InputAccumulatedValues::Empty;
+                    let captured = read.contributor_edges(zalsa);
+                    let origin = match captured.as_deref() {
+                        Some(edges) => crate::zalsa_local::QueryOriginRef::Derived(
+                            crate::zalsa_local::QueryEdges::wide(edges),
+                        ),
+                        None => view.header.revisions.accumulator_origin(),
+                    };
+                    for key in origin.inputs() {
+                        let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+                        let Some(function) = ingredient.as_function() else {
+                            continue;
+                        };
+                        if !crate::function::accumulator_graph::AccumulatorGraph::validate_key(db, key) {
+                            return false;
+                        }
+                        let Some(child) = function.memo(zalsa, key.key_index()) else {
+                            return false;
+                        };
+                        let header = child.header();
+                        if !header.is_verified_at(zalsa.current_revision()) {
+                            return false;
+                        }
+                        inputs |= if header.revisions.accumulated().is_some() {
+                            InputAccumulatedValues::Any
+                        } else {
+                            header.revisions.accumulated_inputs.load()
+                        };
+                    }
+                    accumulated_inputs = inputs;
+                }
+                // Child refreshes can affect outputs, so check the creator's
+                // ownership and field guards last. Layer restoration
+                // can rewind revisions: an older stamp is not an equal stamp.
+                outputs_match()
+            })
+        });
+    Searched {
+        index: found,
+        #[cfg(feature = "accumulator")]
+        accumulated_inputs,
+        #[cfg(feature = "accumulator")]
+        matched_snapshot,
+    }
+}
+
 /// Restore retained entries even if dependency validation or a user codec
 /// unwinds. Dropping them here could free still-borrowed published memos.
 #[cfg(feature = "persistence")]
@@ -139,210 +398,39 @@ where
             return None;
         };
         self.decode_kept(id, &mut kept.entries);
-        #[cfg(feature = "accumulator")]
-        let mut accumulated_inputs =
-            crate::accumulator::accumulated_map::InputAccumulatedValues::Empty;
-        #[cfg(feature = "accumulator")]
-        let mut matched_snapshot = None;
-        let value_matches = |&(key, held): &(DatabaseKeyIndex, u64)| {
-            let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-            let current = ingredient.fingerprint(
-                crate::database::AsDynDatabase::as_dyn_database(db),
-                key.key_index(),
-            );
-            if current != Some(held) {
-                crate::tracing::diag!(DEBUG, target: "salsa::variants",
-                    query = C::DEBUG_NAME,
-                    key = id.as_bits(),
-                    differs = ingredient.debug_name(),
-                    differs_key = key.key_index().as_bits(),
-                    told = current.is_some(),
-                    "a kept result's dependency does not hold what it held"
-                );
-                return false;
-            }
-            true
-        };
-        let found = kept.entries.iter().position(|result| {
-            result.held.as_ref().is_some_and(|(read, memo)| {
-                // What it read is keyed by ingredient indices, which a state written by another run or build can
-                // have wrong. Looking one up that this database does not have would panic: the result is not used.
-                if let Some(key) = read
-                    .iter()
-                    .map(|(key, _)| key)
-                    .chain(read.native_keys.iter())
-                    .find(|key| zalsa.try_lookup_ingredient(key.ingredient_index()).is_none())
-                {
-                    crate::tracing::diag!(WARN, target: "salsa::variants",
-                        query = C::DEBUG_NAME,
-                        key = id.as_bits(),
-                        ingredient = key.ingredient_index().as_u32(),
-                        dependency = key.key_index().as_bits(),
-                        saved = result.saved.is_some(),
-                        "a kept result reads an ingredient this database does not have: it is not used"
-                    );
-                    return false;
-                }
-                // A displaced memo can still have readers in this revision.
-                // Do not move its payload or header until those borrows expire.
-                if !memo.can_reclaim(zalsa) {
-                    return false;
-                }
-                let memo = memo.as_ref();
-                // Native variants retain contribution headers without guarding
-                // arbitrary return values. Only metadata readers may use them.
-                if NEEDS_VALUE && (!C::PERSIST || !memo.holds_value()) {
-                    return false;
-                }
-                if memo.header.revisions.out_of_date(std::sync::atomic::Ordering::Acquire)
-                    || memo.accumulator_replay_for_variant(zalsa, read).is_some()
-                {
-                    crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, "a kept result requires reexecution to reconstruct side outputs");
-                    return false;
-                }
-                if read.outputs.is_none()
-                    && (memo.header.tracked_output_ids().next().is_some()
-                        || opt_old_memo.is_some_and(|old| old.header.tracked_output_ids().next().is_some()))
-                {
-                    return false;
-                }
-                let outputs_match = || read.outputs.as_ref().is_none_or(|outputs| {
-                    let matched = outputs.matches(claim);
-                    if !matched {
-                        crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, "a kept creator requires replay: its output guards no longer match");
-                    }
-                    matched
-                });
-                // Reject changed outputs before any child can read-lock their
-                // fields in this revision and prevent the creator's fallback update.
-                if !outputs_match() {
-                    return false;
-                }
-                #[cfg(feature = "accumulator")]
-                if let Some(snapshot) = read
-                    .contribution_snapshot
-                    .as_ref()
-                    .filter(|snapshot| snapshot.matches(crate::database::AsDynDatabase::as_dyn_database(db)))
-                {
-                    matched_snapshot = Some(snapshot.clone());
-                    return true;
-                }
-                // Native interned dependencies have no value codec. Validate
-                // their generations before any query can access their slots.
-                if !read.native_keys.iter().all(|key| {
-                    zalsa.lookup_ingredient(key.ingredient_index()).as_persist().key_is_there(
-                        zalsa, key.key_index(),
-                    )
-                }) {
-                    return false;
-                }
-                // Reject changed external inputs before refreshing creators or
-                // letting a query fingerprint lock any of their old fields.
-                // What is read by a key that is not a slot (a keyed dependency) is of no struct: it is checked as an external
-                // input is. A slot-keyed dependency whose key is no slot of any struct is a state that is wrong: the result is not used.
-                let mut not_a_slot = None;
-                if !read.iter().filter(|(key, _)| {
-                    let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-                    if ingredient.as_function().is_some() {
-                        return false;
-                    }
-                    if !ingredient.keys_are_slots() {
-                        return true;
-                    }
-                    match zalsa.table().initialized_ingredient_index(key.key_index()) {
-                        Some(of_struct) => !zalsa.lookup_ingredient(of_struct).is_tracked_struct(),
-                        None => {
-                            not_a_slot.get_or_insert(*key);
-                            false
-                        }
-                    }
-                }).all(&value_matches) {
-                    return false;
-                }
-                if let Some(key) = not_a_slot {
-                    crate::tracing::diag!(WARN, target: "salsa::variants",
-                        query = C::DEBUG_NAME,
-                        key = id.as_bits(),
-                        ingredient = zalsa.lookup_ingredient(key.ingredient_index()).debug_name(),
-                        dependency = key.key_index().as_bits(),
-                        saved = result.saved.is_some(),
-                        "a kept result reads a key that is not a slot of any struct: it is not used"
-                    );
-                    return false;
-                }
-                #[cfg(feature = "accumulator")]
-                if zalsa.has_accumulators() {
-                    let captured = read.contributor_edges(zalsa);
-                    let origin = match captured.as_deref() {
-                        Some(edges) => crate::zalsa_local::QueryOriginRef::Derived(
-                            crate::zalsa_local::QueryEdges::wide(edges),
-                        ),
-                        None => memo.header.revisions.accumulator_origin(),
-                    };
-                    for key in origin.inputs() {
-                        let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-                        if ingredient.is_persistable() || ingredient.as_function().is_none() {
-                            continue;
-                        }
-                        if !crate::function::accumulator_graph::AccumulatorGraph::validate_key(crate::database::AsDynDatabase::as_dyn_database(db), key) {
-                            return false;
-                        }
-                        // Refresh native output owners before any scalar child
-                        // can read-lock their fields. Header variants may supply
-                        // contributions without reconstructing return values.
-                        ingredient.accumulated_in(
-                            crate::database::AsDynDatabase::as_dyn_database(db),
-                            key.key_index(),
-                        );
-                    }
-                }
-                if !read.iter().all(&value_matches) {
-                    return false;
-                }
-                // Fingerprinting refreshes the values of child queries. Their
-                // side outputs may have changed even when those values match.
-                // Rebuild the summary from current children before publishing
-                // the retained contributor graph as verified.
-                #[cfg(feature = "accumulator")]
-                if zalsa.has_accumulators() {
-                    use crate::accumulator::accumulated_map::InputAccumulatedValues;
-                    let mut inputs = InputAccumulatedValues::Empty;
-                    let captured = read.contributor_edges(zalsa);
-                    let origin = match captured.as_deref() {
-                        Some(edges) => crate::zalsa_local::QueryOriginRef::Derived(
-                            crate::zalsa_local::QueryEdges::wide(edges),
-                        ),
-                        None => memo.header.revisions.accumulator_origin(),
-                    };
-                    for key in origin.inputs() {
-                        let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-                        let Some(function) = ingredient.as_function() else {
-                            continue;
-                        };
-                        if !crate::function::accumulator_graph::AccumulatorGraph::validate_key(crate::database::AsDynDatabase::as_dyn_database(db), key) {
-                            return false;
-                        }
-                        let Some(child) = function.memo(zalsa, key.key_index()) else {
-                            return false;
-                        };
-                        let header = child.header();
-                        if !header.is_verified_at(zalsa.current_revision()) {
-                            return false;
-                        }
-                        inputs |= if header.revisions.accumulated().is_some() {
-                            InputAccumulatedValues::Any
-                        } else {
-                            header.revisions.accumulated_inputs.load()
-                        };
-                    }
-                    accumulated_inputs = inputs;
-                }
-                // Child refreshes can affect outputs, so check the creator's
-                // ownership and field guards last. Layer restoration
-                // can rewind revisions: an older stamp is not an equal stamp.
-                outputs_match()
+        let views: Vec<Option<KeptView<'_>>> = kept
+            .entries
+            .iter()
+            .map(|result| {
+                result.held.as_ref().map(|(read, memo)| KeptView {
+                    read,
+                    header: &memo.as_ref().header,
+                    holds_value: memo.as_ref().holds_value(),
+                    reclaimable: memo.can_reclaim(zalsa),
+                    has_saved: result.saved.is_some(),
+                })
             })
-        });
+            .collect();
+        let searched = search_kept(
+            &Search {
+                zalsa,
+                db: crate::database::AsDynDatabase::as_dyn_database(db),
+                claim,
+                query_name: C::DEBUG_NAME,
+                id,
+                persist: C::PERSIST,
+                needs_value: NEEDS_VALUE,
+                old_has_outputs: opt_old_memo
+                    .is_some_and(|old| old.header.tracked_output_ids().next().is_some()),
+            },
+            &views,
+        );
+        drop(views);
+        let found = searched.index;
+        #[cfg(feature = "accumulator")]
+        let mut accumulated_inputs = searched.accumulated_inputs;
+        #[cfg(feature = "accumulator")]
+        let matched_snapshot = searched.matched_snapshot;
         if found.is_none() {
             // Validation logs mismatches as it encounters them. Probing
             // rejected variants again for debugging could execute a child on
