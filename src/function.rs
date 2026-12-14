@@ -3137,82 +3137,202 @@ mod persistence {
             }
             let after_kept = started.elapsed();
             if count > 0 {
-                let stats = flattener.stats();
-                // Of what is written: none when the table is taken.
-                let held_runs: u64 = table
-                    .iter()
-                    .flat_map(|(_, table)| table.iter())
-                    .map(|set| set.len() as u64)
-                    .sum();
-                crate::statistics::note_breadth(C::DEBUG_NAME, flattener.breadth(12));
-                crate::statistics::note_save_phases(
-                    C::DEBUG_NAME,
-                    format!(
-                        "restored sets {}, flattening memos {} (flattening {}, replays {}, ordering them {}), localizing {} ({}), table {}, writing memos {} (flattening {}, origins {}, entries {}), kept {} ms",
-                        after_restored_sets.as_millis(),
-                        (after_memos - after_restored_sets).as_millis(),
-                        looking[0].as_millis(),
-                        looking[1].as_millis(),
-                        ordering.as_millis(),
-                        (after_localize - after_memos).as_millis(),
-                        flattener.take_localize_micros(),
-                        (after_table - after_localize).as_millis(),
-                        (after_written - after_table).as_millis(),
-                        writing[0].as_millis(),
-                        writing[1].as_millis(),
-                        writing[2].as_millis(),
-                        (after_kept - after_written).as_millis(),
-                    ),
-                );
-                crate::tracing::diag!(INFO, target: "salsa::persistence",
-                    ingredient = C::DEBUG_NAME,
-                    memos = count,
-                    // These memos must reconstruct native accumulator side outputs
-                    // on restore, even if their return values are unchanged.
+                let (mut clean_memos, mut not_clean_in_memory, mut not_clean_other) = (0, 0, 0);
+                for (_, memo, clean) in &items {
+                    if *clean {
+                        clean_memos += 1;
+                    } else if memo.in_memory() {
+                        not_clean_in_memory += 1;
+                    } else {
+                        not_clean_other += 1;
+                    }
+                }
+                SaveReport {
+                    ingredient: C::DEBUG_NAME,
+                    memos: count,
                     accumulator_payload_replays,
                     accumulator_graph_replays,
                     native_only_variants,
-                    sets = restored_count + added.len(),
-                    table_taken = table_taken.is_some(),
+                    restored_count,
+                    added: added.len(),
+                    table_taken: table_taken.is_some(),
                     set_edges,
-                    set_runs = held_runs,
                     own_edges,
-                    walked = stats.walked - before.walked,
-                    reused = stats.reused - before.reused,
-                    incomplete = stats.incomplete - before.incomplete,
-                    universe = table.as_ref().map_or(0, |(universe, _)| universe.len() as u64),
-                    distinct_sets = restored_count + added.len(),
-                    held_runs,
-                    held_bytes = held_runs * 8,
-                    widest_set_runs = table.iter().flat_map(|(_, table)| table.iter()).map(|set| set.len() as u64).max().unwrap_or(0),
-                    kept_results = flattener.kept(),
+                    before,
+                    flattener: &flattener,
+                    table: table.as_ref(),
                     reused_chunks,
                     reused_memos,
-                    planned_chunks = plan.as_ref().map_or(0, |plan| plan.len() as u64),
-                    keeping = keeping.is_some(),
-                    clean_memos = items.iter().filter(|item| item.2).count() as u64,
-                    // Not as the state had them, and why: they ran again (the value is in memory, even when it is what it was), or
-                    // they are not what a restore made of them for another reason, such as having been spilled.
-                    not_clean_in_memory = items.iter().filter(|item| !item.2 && item.1.in_memory()).count() as u64,
-                    not_clean_other = items.iter().filter(|item| !item.2 && !item.1.in_memory()).count() as u64,
-                    breadth = flattener.breadth(8),
-                    reads_themselves = flattener.direct(8),
-                    kinds = ?by_kind,
-                    micros_restored_sets = u64::try_from(after_restored_sets.as_micros()).unwrap_or(u64::MAX),
-                    micros_flattening_memos = u64::try_from((after_memos - after_restored_sets).as_micros()).unwrap_or(u64::MAX),
-                    micros_localizing = u64::try_from((after_localize - after_memos).as_micros()).unwrap_or(u64::MAX),
-                    micros_table = u64::try_from((after_table - after_localize).as_micros()).unwrap_or(u64::MAX),
-                    micros_writing_memos = u64::try_from((after_written - after_table).as_micros()).unwrap_or(u64::MAX),
-                    micros_writing_kept = u64::try_from((after_kept - after_written).as_micros()).unwrap_or(u64::MAX),
-                    micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
-                    "flattened the dependencies of the persisted memos"
-                );
+                    planned_chunks: plan.as_ref().map_or(0, |plan| plan.len() as u64),
+                    keeping: keeping.is_some(),
+                    clean_memos,
+                    not_clean_in_memory,
+                    not_clean_other,
+                    by_kind: &by_kind,
+                    started,
+                    after_restored_sets,
+                    after_memos,
+                    after_localize,
+                    after_table,
+                    after_written,
+                    after_kept,
+                    looking,
+                    ordering,
+                    writing,
+                }
+                .say();
             }
             if shares {
                 zalsa.return_save_flattener(flattener);
             }
 
             map.end()
+        }
+    }
+
+    /// What a save of the memos of one ingredient did, for the messages that say so: data only, so that saying it is not
+    /// compiled for each query.
+    struct SaveReport<'a> {
+        ingredient: &'static str,
+        memos: usize,
+        accumulator_payload_replays: u64,
+        accumulator_graph_replays: u64,
+        native_only_variants: u64,
+        restored_count: usize,
+        added: usize,
+        table_taken: bool,
+        set_edges: u64,
+        own_edges: u64,
+        before: crate::flatten::FlattenStats,
+        flattener: &'a EdgeFlattener,
+        table: Option<&'a crate::flatten::LocalSets>,
+        reused_chunks: u64,
+        reused_memos: u64,
+        planned_chunks: u64,
+        keeping: bool,
+        clean_memos: u64,
+        not_clean_in_memory: u64,
+        not_clean_other: u64,
+        by_kind: &'a std::collections::BTreeMap<&'static str, u64>,
+        started: std::time::Instant,
+        after_restored_sets: std::time::Duration,
+        after_memos: std::time::Duration,
+        after_localize: std::time::Duration,
+        after_table: std::time::Duration,
+        after_written: std::time::Duration,
+        after_kept: std::time::Duration,
+        looking: [std::time::Duration; 2],
+        ordering: std::time::Duration,
+        writing: [std::time::Duration; 3],
+    }
+
+    impl SaveReport<'_> {
+        #[cold]
+        #[inline(never)]
+        fn say(&self) {
+            let &Self {
+                ingredient,
+                memos: count,
+                accumulator_payload_replays,
+                accumulator_graph_replays,
+                native_only_variants,
+                restored_count,
+                added,
+                table_taken,
+                set_edges,
+                own_edges,
+                before,
+                flattener,
+                table,
+                reused_chunks,
+                reused_memos,
+                planned_chunks,
+                keeping,
+                clean_memos,
+                not_clean_in_memory,
+                not_clean_other,
+                by_kind,
+                started,
+                after_restored_sets,
+                after_memos,
+                after_localize,
+                after_table,
+                after_written,
+                after_kept,
+                looking,
+                ordering,
+                writing,
+            } = self;
+            let stats = flattener.stats();
+            // Of what is written: none when the table is taken.
+            let held_runs: u64 = table
+                .iter()
+                .flat_map(|(_, table)| table.iter())
+                .map(|set| set.len() as u64)
+                .sum();
+            crate::statistics::note_breadth(ingredient, flattener.breadth(12));
+            crate::statistics::note_save_phases(
+                ingredient,
+                format!(
+                    "restored sets {}, flattening memos {} (flattening {}, replays {}, ordering them {}), localizing {} ({}), table {}, writing memos {} (flattening {}, origins {}, entries {}), kept {} ms",
+                    after_restored_sets.as_millis(),
+                    (after_memos - after_restored_sets).as_millis(),
+                    looking[0].as_millis(),
+                    looking[1].as_millis(),
+                    ordering.as_millis(),
+                    (after_localize - after_memos).as_millis(),
+                    flattener.take_localize_micros(),
+                    (after_table - after_localize).as_millis(),
+                    (after_written - after_table).as_millis(),
+                    writing[0].as_millis(),
+                    writing[1].as_millis(),
+                    writing[2].as_millis(),
+                    (after_kept - after_written).as_millis(),
+                ),
+            );
+            crate::tracing::diag!(INFO, target: "salsa::persistence",
+                ingredient = ingredient,
+                memos = count,
+                // These memos must reconstruct native accumulator side outputs
+                // on restore, even if their return values are unchanged.
+                accumulator_payload_replays,
+                accumulator_graph_replays,
+                native_only_variants,
+                sets = restored_count + added,
+                table_taken,
+                set_edges,
+                set_runs = held_runs,
+                own_edges,
+                walked = stats.walked - before.walked,
+                reused = stats.reused - before.reused,
+                incomplete = stats.incomplete - before.incomplete,
+                universe = table.as_ref().map_or(0, |(universe, _)| universe.len() as u64),
+                distinct_sets = restored_count + added,
+                held_runs,
+                held_bytes = held_runs * 8,
+                widest_set_runs = table.iter().flat_map(|(_, table)| table.iter()).map(|set| set.len() as u64).max().unwrap_or(0),
+                kept_results = flattener.kept(),
+                reused_chunks,
+                reused_memos,
+                planned_chunks,
+                keeping,
+                clean_memos,
+                // Not as the state had them, and why: they ran again (the value is in memory, even when it is what it was), or
+                // they are not what a restore made of them for another reason, such as having been spilled.
+                not_clean_in_memory,
+                not_clean_other,
+                breadth = flattener.breadth(8),
+                reads_themselves = flattener.direct(8),
+                kinds = ?by_kind,
+                micros_restored_sets = u64::try_from(after_restored_sets.as_micros()).unwrap_or(u64::MAX),
+                micros_flattening_memos = u64::try_from((after_memos - after_restored_sets).as_micros()).unwrap_or(u64::MAX),
+                micros_localizing = u64::try_from((after_localize - after_memos).as_micros()).unwrap_or(u64::MAX),
+                micros_table = u64::try_from((after_table - after_localize).as_micros()).unwrap_or(u64::MAX),
+                micros_writing_memos = u64::try_from((after_written - after_table).as_micros()).unwrap_or(u64::MAX),
+                micros_writing_kept = u64::try_from((after_kept - after_written).as_micros()).unwrap_or(u64::MAX),
+                micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                "flattened the dependencies of the persisted memos"
+            );
         }
     }
 

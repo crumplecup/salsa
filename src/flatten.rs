@@ -385,6 +385,10 @@ pub struct Footprint {
     pub kept: u64,
 }
 
+/// The list of edges the sets are positions in, and the sets, each as runs of it.
+#[cfg(feature = "persistence")]
+pub(crate) type LocalSets = (Vec<QueryEdge>, Vec<Vec<(u32, u32)>>);
+
 /// What a flattening did, for the log.
 #[cfg(feature = "persistence")]
 #[derive(Debug, Default, Clone, Copy)]
@@ -880,7 +884,7 @@ impl EdgeFlattener {
     /// which is the order other ingredients' walks happened to leave: an ingredient whose sets have not
     /// changed saves the same bytes however the others were walked.
     #[cfg(feature = "persistence")]
-    pub(crate) fn localize(&self, sets: &[LeafSet]) -> (Vec<QueryEdge>, Vec<Vec<(u32, u32)>>) {
+    pub(crate) fn localize(&self, sets: &[LeafSet]) -> LocalSets {
         let lap = std::time::Instant::now();
         let mut used = RunBuilder::default();
         for set in sets {
