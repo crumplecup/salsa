@@ -39,6 +39,7 @@ fn out_of_order<E: de::Error>(field: &'static str) -> E {
     crate::restore::dependency_error(DependencyRestoreError::InvalidFieldOrder { field })
 }
 
+#[inline]
 fn key_of<E: de::Error>(text: &str, what: &'static str) -> Result<Id, E> {
     Id::try_from_bits(text.parse::<u64>().map_err(de::Error::custom)?)
         .ok_or_else(|| de::Error::custom(what))
@@ -171,6 +172,7 @@ impl<'a> Restoring<'a> {
 }
 
 /// The ingredient and the key a memo is saved under.
+#[inline]
 pub(super) fn memo_key<E: de::Error>(key: &str) -> Result<(u32, Id), E> {
     let (ingredient_index, id) = key
         .split_once(':')
