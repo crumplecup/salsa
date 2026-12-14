@@ -5,6 +5,7 @@ use std::ptr::{self, NonNull};
 
 use crate::DatabaseKeyIndex;
 use crate::function::ErasedMemo;
+use crate::memo_ingredient_indices::MemoIndex;
 use crate::sync::atomic::AtomicPtr;
 use crate::zalsa::MemoIngredientIndex;
 use crate::zalsa::Zalsa;
@@ -250,10 +251,6 @@ impl<'a> MemoSlot<'a> {
         }
     }
 
-    pub(crate) fn index(&self) -> MemoIngredientIndex {
-        self.memo_ingredient_index
-    }
-
     /// The table of the slot, for what is done to it once the slot is known.
     #[cfg(feature = "persistence")]
     #[inline]
@@ -275,6 +272,51 @@ impl<'a> MemoSlot<'a> {
     pub(crate) fn get_erased(&self) -> Option<ErasedMemo<'a>> {
         // SAFETY: Guaranteed by the caller of `MemoSlot::new`.
         unsafe { self.table.get_erased(self.memo_ingredient_index) }
+    }
+}
+
+/// A [`MemoSlot`] that is read as the memo type its index was registered with: no type is looked up
+/// or checked, because the index is of that type (see [`MemoIndex`]).
+pub(crate) struct TypedSlot<'a, M> {
+    slot: MemoSlot<'a>,
+    index: MemoIndex<M>,
+}
+
+impl<'a, M: Memo> TypedSlot<'a, M> {
+    /// Creates a slot that is read as `M`.
+    ///
+    /// # Safety
+    ///
+    /// - Any allocation observed in this slot must remain at the same address and valid for shared
+    ///   access for `'a`.
+    /// - `table` is the memo table of a salsa struct of the storage that registered `index`: it is the
+    ///   position of a memo of type `M` in the tables of that storage. An ingredient that is bound to a
+    ///   storage (see [`crate::plumbing::Bound`]) registered its indices with it.
+    #[inline(always)]
+    pub(crate) unsafe fn new(table: MemoTableWithTypes<'a>, index: MemoIndex<M>) -> Self {
+        Self {
+            slot: MemoSlot {
+                table,
+                memo_ingredient_index: index.untyped(),
+            },
+            index,
+        }
+    }
+
+    /// The memo, if one has been inserted.
+    #[inline(always)]
+    pub(crate) fn get(&self) -> Option<&'a M> {
+        // SAFETY: `new` guarantees the type at the index is `M`.
+        let memo = unsafe { self.slot.table.get_registered(self.index) }?;
+        // SAFETY: `new` guarantees that the allocation remains valid for `'a`, even when the slot is
+        // replaced.
+        Some(unsafe { memo.as_ref() })
+    }
+
+    /// The slot, for what is done to it that does not know the type.
+    #[inline(always)]
+    pub(crate) fn untyped(&self) -> &MemoSlot<'a> {
+        &self.slot
     }
 }
 
@@ -349,6 +391,19 @@ impl<'a> MemoTableWithTypes<'a> {
         }
 
         // SAFETY: We asserted that the type is correct above.
+        Some(unsafe { MemoEntryType::from_dummy(memo) })
+    }
+
+    /// The memo at an index that was registered with its type, as that type: nothing is looked up
+    /// but the memo.
+    ///
+    /// # Safety
+    ///
+    /// The index is the position of a memo of type `M` in the types this table was made with.
+    #[inline(always)]
+    unsafe fn get_registered<M: Memo>(&self, index: MemoIndex<M>) -> Option<NonNull<M>> {
+        let memo = self.entries().get(index.untyped().as_usize())?;
+        // SAFETY: `memo` was stored at that index, and the caller guarantees the type there is `M`.
         Some(unsafe { MemoEntryType::from_dummy(memo) })
     }
 

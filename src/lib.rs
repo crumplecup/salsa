@@ -468,12 +468,12 @@ pub mod plumbing {
     #[cfg(feature = "persistence")]
     pub use crate::ingredient::PersistIngredient;
     pub use crate::ingredient::{Ingredient, Jar, Location};
-    pub use crate::ingredient_cache::IngredientCache;
+    pub use crate::ingredient_cache::{Bound, IngredientCache};
     pub use crate::interned::{HashEqLike, Lookup};
     pub use crate::key::DatabaseKeyIndex;
     pub use crate::memo_ingredient_indices::{
         IngredientIndices, MemoIngredientIndices, MemoIngredientMap, MemoIngredientSingletonIndex,
-        NewMemoIngredientIndices,
+        NewMemoIngredientIndices, TypedMemoMap,
     };
     pub use crate::revision::{AtomicRevision, Revision};
     pub use crate::runtime::{Runtime, Stamp, stamp};

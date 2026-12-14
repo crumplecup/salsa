@@ -1,7 +1,53 @@
 pub use imp::IngredientCache;
 
+use crate::zalsa::Zalsa;
+
+/// An ingredient with the storage it was found in: the ingredient is one of that storage's own.
+///
+/// It is only made by looking an ingredient up in a storage (see [`IngredientCache`]), so whatever
+/// the ingredient registered with its storage when it was created, such as the type of the memo
+/// at each of its memo indices, is what that storage holds. Code given a `Bound` does not check that
+/// the ingredient and the storage belong together; it cannot be given one that does not.
+pub struct Bound<'z, I: ?Sized> {
+    zalsa: &'z Zalsa,
+    ingredient: &'z I,
+}
+
+impl<I: ?Sized> Clone for Bound<'_, I> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<I: ?Sized> Copy for Bound<'_, I> {}
+
+impl<'z, I: ?Sized> Bound<'z, I> {
+    /// The storage that has the ingredient.
+    #[inline(always)]
+    pub fn zalsa(self) -> &'z Zalsa {
+        self.zalsa
+    }
+
+    /// The ingredient, without the storage.
+    #[inline(always)]
+    pub fn ingredient(self) -> &'z I {
+        self.ingredient
+    }
+}
+
+impl<I: ?Sized> std::ops::Deref for Bound<'_, I> {
+    type Target = I;
+
+    #[inline(always)]
+    fn deref(&self) -> &I {
+        self.ingredient
+    }
+}
+
 #[cfg(feature = "inventory")]
 mod imp {
+    use super::Bound;
     use crate::IngredientIndex;
     use crate::plumbing::{Ingredient, Jar};
     use crate::sync::atomic::{self, AtomicU32, Ordering};
@@ -56,6 +102,20 @@ mod imp {
             &self,
             zalsa: &'db Zalsa,
         ) -> &'db I {
+            // SAFETY: Guaranteed by the caller.
+            unsafe { self.get_or_create_bound::<J, OFFSET>(zalsa) }.ingredient()
+        }
+
+        /// [`Self::get_or_create`], with the storage the ingredient is of.
+        ///
+        /// # Safety
+        ///
+        /// Ingredient `OFFSET` in `J` must have type `I`.
+        #[inline(always)]
+        pub unsafe fn get_or_create_bound<'db, J: Jar, const OFFSET: usize>(
+            &self,
+            zalsa: &'db Zalsa,
+        ) -> Bound<'db, I> {
             let mut ingredient_index = self.ingredient_index.load(Ordering::Acquire);
             if ingredient_index == Self::UNINITIALIZED {
                 ingredient_index = get_or_create_index_slow(
@@ -78,11 +138,12 @@ mod imp {
             //   the ingredient was initially loaded from, the `inventory` feature is enabled, so
             //   ingredient indices are stable across databases. Thus the index is still in-bounds
             //   and has the correct type.
-            unsafe {
+            let ingredient = unsafe {
                 zalsa
                     .lookup_ingredient_unchecked(ingredient_index)
                     .assert_type_unchecked()
-            }
+            };
+            Bound { zalsa, ingredient }
         }
     }
 
@@ -109,6 +170,7 @@ mod imp {
 
 #[cfg(not(feature = "inventory"))]
 mod imp {
+    use super::Bound;
     use crate::IngredientIndex;
     use crate::nonce::Nonce;
     use crate::plumbing::{Ingredient, Jar};
@@ -171,6 +233,20 @@ mod imp {
             &self,
             zalsa: &'db Zalsa,
         ) -> &'db I {
+            // SAFETY: Guaranteed by the caller.
+            unsafe { self.get_or_create_bound::<J, OFFSET>(zalsa) }.ingredient()
+        }
+
+        /// [`Self::get_or_create`], with the storage the ingredient is of.
+        ///
+        /// # Safety
+        ///
+        /// Ingredient `OFFSET` in `J` must have type `I`.
+        #[inline(always)]
+        pub unsafe fn get_or_create_bound<'db, J: Jar, const OFFSET: usize>(
+            &self,
+            zalsa: &'db Zalsa,
+        ) -> Bound<'db, I> {
             let index = self.get_or_create_index::<J, OFFSET>(zalsa);
 
             // SAFETY: There are a two cases here:
@@ -179,11 +255,12 @@ mod imp {
             //   type.
             // - We verified the index was cached for the same database, by the nonce check.
             //   Thus the initial safety argument still applies.
-            unsafe {
+            let ingredient = unsafe {
                 zalsa
                     .lookup_ingredient_unchecked(index)
                     .assert_type_unchecked::<I>()
-            }
+            };
+            Bound { zalsa, ingredient }
         }
 
         fn get_or_create_index<J: Jar, const OFFSET: usize>(

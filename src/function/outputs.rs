@@ -131,7 +131,7 @@ mod tests {
     }
 
     fn claim(db: &crate::DatabaseImpl, source: Source) -> ClaimGuard<'_> {
-        let function = make::fn_ingredient_(db, db.zalsa());
+        let function = make::fn_ingredient_(db, db.zalsa()).ingredient();
         let ClaimResult::Claimed(claim) = function.sync_table.try_claim(
             db.zalsa(),
             db.zalsa_local(),

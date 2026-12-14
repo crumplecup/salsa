@@ -1,5 +1,7 @@
+use crate::table::memo::{Memo, MemoEntryType};
 use crate::zalsa::{MemoIngredientIndex, Zalsa};
 use crate::{Id, IngredientIndex};
+use std::marker::PhantomData;
 
 /// An ingredient has an [ingredient index][IngredientIndex]. However, Salsa also supports
 /// enums of salsa structs (and other salsa enums), and those don't have a constant ingredient index,
@@ -47,10 +49,13 @@ impl IngredientIndices {
 }
 
 pub trait NewMemoIngredientIndices {
+    /// Registers the memo of `ingredient` for each of the structs, as a memo of the type `entry`
+    /// says: the type of what is stored at each index is what is registered with it.
     fn create(
         zalsa: &mut Zalsa,
         struct_indices: IngredientIndices,
         ingredient: IngredientIndex,
+        entry: MemoEntryType,
     ) -> Self;
 }
 
@@ -59,6 +64,7 @@ impl NewMemoIngredientIndices for MemoIngredientIndices {
         zalsa: &mut Zalsa,
         struct_indices: IngredientIndices,
         ingredient: IngredientIndex,
+        entry: MemoEntryType,
     ) -> Self {
         let Some(&last) = struct_indices.indices.last() else {
             unreachable!("Attempting to construct struct memo mapping for non tracked function?")
@@ -72,7 +78,7 @@ impl NewMemoIngredientIndices for MemoIngredientIndices {
 
         for &struct_ingredient in &struct_indices.indices {
             let memo_ingredient_index =
-                zalsa.next_memo_ingredient_index(struct_ingredient, ingredient);
+                zalsa.next_memo_ingredient_index(struct_ingredient, ingredient, entry);
             indices[struct_ingredient.as_u32() as usize] = memo_ingredient_index;
         }
 
@@ -131,12 +137,18 @@ impl MemoIngredientMap for MemoIngredientSingletonIndex {
 
 impl NewMemoIngredientIndices for MemoIngredientSingletonIndex {
     #[inline]
-    fn create(zalsa: &mut Zalsa, indices: IngredientIndices, ingredient: IngredientIndex) -> Self {
+    fn create(
+        zalsa: &mut Zalsa,
+        indices: IngredientIndices,
+        ingredient: IngredientIndex,
+        entry: MemoEntryType,
+    ) -> Self {
         let &[struct_ingredient] = &*indices.indices else {
             unreachable!("Attempting to construct struct memo mapping from enum?")
         };
 
-        let memo_ingredient_index = zalsa.next_memo_ingredient_index(struct_ingredient, ingredient);
+        let memo_ingredient_index =
+            zalsa.next_memo_ingredient_index(struct_ingredient, ingredient, entry);
         Self(memo_ingredient_index)
     }
 }
@@ -144,4 +156,61 @@ impl NewMemoIngredientIndices for MemoIngredientSingletonIndex {
 pub trait MemoIngredientMap: Send + Sync {
     fn get_zalsa_id(&self, zalsa: &Zalsa, id: Id) -> MemoIngredientIndex;
     fn get(&self, index: IngredientIndex) -> MemoIngredientIndex;
+}
+
+/// The position of a memo of type `M` in the memo table of a salsa struct.
+///
+/// It is made only with the registration of the memo, which says the type of what is stored there
+/// (see [`TypedMemoMap`]), so a table that is read at it holds an `M` or nothing.
+#[derive(Debug)]
+pub struct MemoIndex<M>(MemoIngredientIndex, PhantomData<fn() -> M>);
+
+impl<M> Clone for MemoIndex<M> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M> Copy for MemoIndex<M> {}
+
+impl<M> MemoIndex<M> {
+    /// The position, without what it is the position of.
+    #[inline(always)]
+    pub(crate) fn untyped(self) -> MemoIngredientIndex {
+        self.0
+    }
+}
+
+/// A [`MemoIngredientMap`] whose indices are of the memo type `M`: it makes them by registering `M`, and
+/// has no other way to make one.
+pub struct TypedMemoMap<Map, M> {
+    map: Map,
+    memo: PhantomData<fn() -> M>,
+}
+
+impl<Map: MemoIngredientMap + NewMemoIngredientIndices, M: Memo> TypedMemoMap<Map, M> {
+    /// Register the memo `M` of `ingredient` for each of the structs.
+    pub fn create(
+        zalsa: &mut Zalsa,
+        struct_indices: IngredientIndices,
+        ingredient: IngredientIndex,
+    ) -> Self {
+        Self {
+            map: Map::create(zalsa, struct_indices, ingredient, MemoEntryType::of::<M>()),
+            memo: PhantomData,
+        }
+    }
+}
+
+impl<Map: MemoIngredientMap, M> TypedMemoMap<Map, M> {
+    #[inline(always)]
+    pub(crate) fn get_zalsa_id(&self, zalsa: &Zalsa, id: Id) -> MemoIndex<M> {
+        MemoIndex(self.map.get_zalsa_id(zalsa, id), PhantomData)
+    }
+
+    #[inline(always)]
+    pub(crate) fn get(&self, index: IngredientIndex) -> MemoIndex<M> {
+        MemoIndex(self.map.get(index), PhantomData)
+    }
 }

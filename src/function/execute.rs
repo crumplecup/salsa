@@ -6,10 +6,11 @@ use crate::function::memo::{Memo, MemoHeader};
 use crate::function::sync::ReleaseMode;
 use crate::function::{ClaimGuard, ClaimResult, Configuration, IngredientImpl, Reentrancy};
 use crate::hash::{FxHashSet, FxIndexMap, FxIndexSet};
+use crate::memo_ingredient_indices::MemoIndex;
 use crate::plumbing::ZalsaLocal;
 use crate::sync::thread;
 use crate::tracked_struct::Identity;
-use crate::zalsa::{MemoIngredientIndex, Zalsa};
+use crate::zalsa::Zalsa;
 use crate::zalsa_local::{ActiveQueryGuard, QueryEdge, QueryEdgeKind, QueryRevisions};
 use crate::{Cancelled, Cycle, tracing};
 use crate::{DatabaseKeyIndex, Event, EventKind, Id};
@@ -657,11 +658,7 @@ where
             return Some(memo);
         }
 
-        #[cfg(not(feature = "persistence"))]
         let id = database_key_index.key_index();
-        #[cfg(feature = "persistence")]
-        let memo_ingredient_index = slot.index();
-        #[cfg(not(feature = "persistence"))]
         let memo_ingredient_index = self.memo_ingredient_index(zalsa, id);
 
         crate::tracing::info!(
@@ -766,7 +763,7 @@ where
         db: &'db C::DbView,
         opt_old_memo: Option<&'db Memo<C>>,
         claim_guard: &mut ClaimGuard<'db>,
-        memo_ingredient_index: MemoIngredientIndex,
+        memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> (C::Output<'db>, CompletedQuery) {
         claim_guard.set_release_mode(ReleaseMode::Default);
 
@@ -1360,7 +1357,7 @@ struct PoisonProvisionalIfPanicking<'a, C: Configuration> {
     ingredient: &'a IngredientImpl<C>,
     zalsa: &'a Zalsa,
     id: Id,
-    memo_ingredient_index: MemoIngredientIndex,
+    memo_ingredient_index: MemoIndex<Memo<C>>,
 }
 
 impl<'a, C: Configuration> PoisonProvisionalIfPanicking<'a, C> {
@@ -1368,7 +1365,7 @@ impl<'a, C: Configuration> PoisonProvisionalIfPanicking<'a, C> {
         ingredient: &'a IngredientImpl<C>,
         zalsa: &'a Zalsa,
         id: Id,
-        memo_ingredient_index: MemoIngredientIndex,
+        memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> Self {
         Self {
             ingredient,

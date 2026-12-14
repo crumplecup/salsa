@@ -30,7 +30,7 @@ use crate::ingredient::{Ingredient, Jar};
 use crate::plumbing::SalsaStructInDb;
 use crate::runtime::Runtime;
 use crate::table::Table;
-use crate::table::memo::{MemoTableTypes, MemoTableWithTypes};
+use crate::table::memo::{MemoEntryType, MemoTableTypes, MemoTableWithTypes};
 use crate::views::Views;
 use crate::zalsa_local::ZalsaLocal;
 use crate::{Database, Durability, Id, Revision};
@@ -204,6 +204,10 @@ pub struct Zalsa {
     /// as input.
     memo_ingredient_indices: Vec<Vec<IngredientIndex>>,
 
+    /// What is stored at each of those indices, as it was registered with it: the type of a memo table's slot
+    /// is this, and nothing else says it.
+    memo_types: Vec<Vec<MemoEntryType>>,
+
     /// The revision a memo layer began recording in.
     #[cfg(feature = "persistence")]
     layer_started: Revision,
@@ -335,6 +339,7 @@ impl Zalsa {
             spill_storage: SPILL_STORAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             runtime: Runtime::default(),
             memo_ingredient_indices: Default::default(),
+            memo_types: Default::default(),
             #[cfg(feature = "persistence")]
             layer_started: Revision::start(),
             #[cfg(feature = "persistence")]
@@ -370,17 +375,11 @@ impl Zalsa {
 
         // The function indices for each key are already in memo-slot order.
         // Build a single immutable slice, shared with every page for that key.
-        for (key, functions) in zalsa.memo_ingredient_indices.iter().enumerate() {
-            if functions.is_empty() {
+        for (key, types) in zalsa.memo_types.iter().enumerate() {
+            if types.is_empty() {
                 continue;
             }
-            let types = MemoTableTypes::new(functions.iter().map(|&function| {
-                zalsa
-                    .lookup_ingredient(function)
-                    .as_function()
-                    .expect("memo slots belong to function ingredients")
-                    .memo_entry_type()
-            }));
+            let types = MemoTableTypes::new(types.iter().copied());
             zalsa.ingredients_vec[key].initialize_memo_types(types);
         }
 
@@ -764,17 +763,17 @@ impl Zalsa {
         &mut self,
         struct_ingredient_index: IngredientIndex,
         ingredient_index: IngredientIndex,
+        entry: MemoEntryType,
     ) -> MemoIngredientIndex {
-        let memo_ingredients = &mut self.memo_ingredient_indices;
         let idx = struct_ingredient_index.as_u32() as usize;
-        let memo_ingredients = if let Some(memo_ingredients) = memo_ingredients.get_mut(idx) {
-            memo_ingredients
-        } else {
-            memo_ingredients.resize_with(idx + 1, Vec::new);
-            memo_ingredients.get_mut(idx).unwrap()
-        };
+        if self.memo_ingredient_indices.len() <= idx {
+            self.memo_ingredient_indices.resize_with(idx + 1, Vec::new);
+            self.memo_types.resize_with(idx + 1, Vec::new);
+        }
+        let memo_ingredients = &mut self.memo_ingredient_indices[idx];
         let mi = MemoIngredientIndex::from_usize(memo_ingredients.len());
         memo_ingredients.push(ingredient_index);
+        self.memo_types[idx].push(entry);
 
         mi
     }

@@ -103,11 +103,11 @@ macro_rules! setup_tracked_fn {
                     if $needs_interner {
                         {
                             let key = $fn_name::intern_ingredient_(zalsa).intern_id(zalsa, zalsa_local, ($($input_id),*));
-                            $fn_name::fn_ingredient_($db, zalsa).fetch($db, zalsa, zalsa_local, key)
+                            $fn_name::fn_ingredient_($db, zalsa).fetch($db, zalsa_local, key)
                         }
                     } else {
                         {
-                            $fn_name::fn_ingredient_($db, zalsa).fetch($db, zalsa, zalsa_local, $zalsa::AsId::as_id(&($($input_id),*)))
+                            $fn_name::fn_ingredient_($db, zalsa).fetch($db, zalsa_local, $zalsa::AsId::as_id(&($($input_id),*)))
                         }
                     }
                 };
@@ -263,17 +263,18 @@ macro_rules! setup_tracked_fn {
             impl $Configuration {
                 fn fn_ingredient(db: &dyn $Db) -> &$zalsa::function::IngredientImpl<$Configuration> {
                     let zalsa = db.zalsa();
-                    Self::fn_ingredient_(db, zalsa)
+                    Self::fn_ingredient_(db, zalsa).ingredient()
                 }
 
                 #[inline]
-                fn fn_ingredient_<'z>(db: &dyn $Db, zalsa: &'z $zalsa::Zalsa) -> &'z $zalsa::function::IngredientImpl<$Configuration> {
+                fn fn_ingredient_<'z>(db: &dyn $Db, zalsa: &'z $zalsa::Zalsa) -> $zalsa::Bound<'z, $zalsa::function::IngredientImpl<$Configuration>> {
                     // SAFETY: The ingredient at offset 0 in `$fn_name` has type
                     // `function::IngredientImpl<$Configuration>`.
-                    unsafe {
-                        $FN_CACHE.get_or_create::<$fn_name, 0>(zalsa)
-                    }
-                    .get_or_init(|| *<dyn $Db as $Db>::zalsa_register_downcaster(db))
+                    let ingredient = unsafe {
+                        $FN_CACHE.get_or_create_bound::<$fn_name, 0>(zalsa)
+                    };
+                    ingredient.get_or_init(|| *<dyn $Db as $Db>::zalsa_register_downcaster(db));
+                    ingredient
                 }
 
                 pub fn fn_ingredient_mut(db: &mut dyn $Db) -> &mut $zalsa::function::IngredientImpl<Self> {
@@ -425,7 +426,7 @@ macro_rules! setup_tracked_fn {
                         );
                     }
 
-                    let memo_ingredient_indices = $zalsa::NewMemoIngredientIndices::create(
+                    let memo_ingredient_indices = $zalsa::TypedMemoMap::create(
                         zalsa,
                         struct_index,
                         first_index,
@@ -539,7 +540,7 @@ macro_rules! setup_tracked_fn {
                 }
 
                 #[inline]
-                fn fn_ingredient_<'z>(db: &dyn $Db, zalsa: &'z $zalsa::Zalsa) -> &'z $zalsa::function::IngredientImpl<$Configuration> {
+                fn fn_ingredient_<'z>(db: &dyn $Db, zalsa: &'z $zalsa::Zalsa) -> $zalsa::Bound<'z, $zalsa::function::IngredientImpl<$Configuration>> {
                     $Configuration::fn_ingredient_(db, zalsa)
                 }
             }

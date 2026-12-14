@@ -8,10 +8,13 @@ use crate::cycle::{CycleHeads, empty_cycle_heads};
 use crate::function::maybe_changed_after::ShallowUpdate;
 use crate::function::{Configuration, IngredientImpl};
 use crate::key::DatabaseKeyIndex;
+use crate::memo_ingredient_indices::MemoIndex;
 use crate::revision::AtomicRevision;
 use crate::sync::atomic::Ordering;
 use crate::table::memo::{DummyMemo, MemoSlot, MemoTableWithTypesMut, ToDynMemo};
-use crate::zalsa::{MemoIngredientIndex, Zalsa};
+#[cfg(feature = "persistence")]
+use crate::zalsa::MemoIngredientIndex;
+use crate::zalsa::Zalsa;
 use crate::zalsa_local::{QueryOriginRef, QueryRevisions};
 use crate::{Event, EventKind, Id, Revision};
 
@@ -25,7 +28,7 @@ impl<C: Configuration> IngredientImpl<C> {
         zalsa: &'db Zalsa,
         id: Id,
         memo: Box<Memo<C>>,
-        memo_ingredient_index: MemoIngredientIndex,
+        memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> (
         &'db Memo<C>,
         Option<super::delete::RetireOnDrop<'db, Memo<C>>>,
@@ -34,7 +37,7 @@ impl<C: Configuration> IngredientImpl<C> {
         self.touched.touch();
         let (new, old) = zalsa
             .memo_table_for::<C::SalsaStruct<'_>>(id)
-            .insert(memo_ingredient_index, memo);
+            .insert(memo_ingredient_index.untyped(), memo);
         // The guard immediately queues the displaced allocation, including on unwinding.
         let old = old.map(|old| {
             let old = super::delete::SharedBox::displaced(old, zalsa);
@@ -62,7 +65,7 @@ impl<C: Configuration> IngredientImpl<C> {
         &'db self,
         zalsa: &'db Zalsa,
         id: Id,
-        memo_ingredient_index: MemoIngredientIndex,
+        memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> Option<&'db Memo<C>> {
         self.memo_slot(zalsa, id, memo_ingredient_index).get()
     }
@@ -72,14 +75,14 @@ impl<C: Configuration> IngredientImpl<C> {
         &self,
         zalsa: &'db Zalsa,
         id: Id,
-        memo_ingredient_index: MemoIngredientIndex,
+        memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> MemoSlot<'db> {
         // SAFETY: The table stores 'static memos (to support `Any`), but the memos remain valid
         // for `'db` because dropping them is delayed until the end of the revision.
         unsafe {
             MemoSlot::new(
                 zalsa.memo_table_for::<C::SalsaStruct<'_>>(id),
-                memo_ingredient_index,
+                memo_ingredient_index.untyped(),
             )
         }
     }
@@ -89,7 +92,7 @@ impl<C: Configuration> IngredientImpl<C> {
     /// or has values assigned as output of another query, this has no effect.
     pub(super) fn evict_value_from_memo_for(
         table: MemoTableWithTypesMut<'_>,
-        memo_ingredient_index: MemoIngredientIndex,
+        memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> Eviction {
         let mut outcome = Eviction::Refused;
         let map = |memo: &mut Memo<C>| {
@@ -105,7 +108,7 @@ impl<C: Configuration> IngredientImpl<C> {
             memo.detach_if_no_ram_payload();
         };
 
-        table.map_memo(memo_ingredient_index, map);
+        table.map_memo(memo_ingredient_index.untyped(), map);
         outcome
     }
 }
@@ -213,29 +216,11 @@ pub(super) fn verified_memo<'db>(
     verify_in_slot(zalsa, slot, type_id, key).map(|erased| erased.data)
 }
 
-/// [`verified_memo`] that also records that the running query read the memo, in one call.
-///
-/// A memo that has no value is recorded as read here, and again by the fetch that goes on to compute
-/// it: a read recorded twice is the same read.
-#[cfg(feature = "persistence")]
-#[inline(never)]
-pub(super) fn verified_memo_and_read<'db>(
-    zalsa: &'db Zalsa,
-    zalsa_local: &crate::zalsa_local::ZalsaLocal,
-    slot: &MemoSlot<'db>,
-    type_id: TypeId,
-    key: DatabaseKeyIndex,
-) -> Option<NonNull<DummyMemo>> {
-    let erased = verify_in_slot(zalsa, slot, type_id, key)?;
-    erased.header().record_read_inline(zalsa_local, key);
-    Some(erased.data)
-}
-
-/// The memo that [`verified_memo`] or [`verified_memo_and_read`] found, as the memo of `C`.
+/// The memo that [`verified_memo`] found, as the memo of `C`.
 ///
 /// # Safety
 ///
-/// `memo` must have come from one of them, called with the type id of `Memo<C>`, for a slot whose
+/// `memo` must have come from it, called with the type id of `Memo<C>`, for a slot whose
 /// allocation remains valid for shared access for `'db`.
 #[cfg(feature = "persistence")]
 #[inline(always)]
@@ -257,20 +242,6 @@ pub(super) fn verified_typed<'db, C: Configuration>(
     let memo = verified_memo(zalsa, slot, TypeId::of::<Memo<C>>(), key)?;
     // SAFETY: It checked the memo against the type id of `Memo<C>`, and `MemoSlot` guarantees that
     // what the slot holds is valid for `'db`.
-    Some(unsafe { verified_as::<C>(memo) })
-}
-
-/// [`verified_memo_and_read`] for the memo of `C`: see [`verified_typed`].
-#[cfg(feature = "persistence")]
-#[inline(always)]
-pub(super) fn verified_and_read_typed<'db, C: Configuration>(
-    zalsa: &'db Zalsa,
-    zalsa_local: &crate::zalsa_local::ZalsaLocal,
-    slot: &MemoSlot<'db>,
-    key: DatabaseKeyIndex,
-) -> Option<&'db Memo<C>> {
-    let memo = verified_memo_and_read(zalsa, zalsa_local, slot, TypeId::of::<Memo<C>>(), key)?;
-    // SAFETY: As in `verified_typed`.
     Some(unsafe { verified_as::<C>(memo) })
 }
 
@@ -340,7 +311,7 @@ pub(super) fn publish_memo<'db>(
 pub(super) fn publish_typed<'db, C: Configuration>(
     zalsa: &'db Zalsa,
     table: crate::table::memo::MemoTableWithTypes<'db>,
-    index: MemoIngredientIndex,
+    index: MemoIndex<Memo<C>>,
     memo: Memo<C>,
     key: DatabaseKeyIndex,
     ingredient: Retention<'db>,
@@ -354,7 +325,7 @@ pub(super) fn publish_typed<'db, C: Configuration>(
         ownership.attach(&zalsa.owner_index, key);
     }
     let owned = super::delete::SharedBox::from_box(Box::new(memo)).erase();
-    let (new, replaced) = publish_memo(zalsa, table, index, owned, ingredient);
+    let (new, replaced) = publish_memo(zalsa, table, index.untyped(), owned, ingredient);
     // SAFETY: `new` is the base address of the `Box<Memo<C>>` made above, which the table holds and
     // keeps valid for `'db`: a memo it displaces is retired in the queue of `ingredient`, which
     // frees it only under exclusive access, and the table is borrowed for `'db`.
@@ -374,7 +345,13 @@ fn verify_in_slot<'db>(
         erased.type_id == type_id,
         "inconsistent type-id for a memo slot"
     );
-    let header = erased.header();
+    verify_header(zalsa, erased.header(), key).then_some(erased)
+}
+
+/// Whether `header` is the header of a current answer, which is then as recent as can be said.
+#[cfg(feature = "persistence")]
+#[inline(always)]
+fn verify_header(zalsa: &Zalsa, header: &MemoHeader, key: DatabaseKeyIndex) -> bool {
     let update = header.shallow_verify_memo(
         zalsa,
         #[cfg(feature = "detailed-trace")]
@@ -386,10 +363,29 @@ fn verify_in_slot<'db>(
         if update != ShallowUpdate::Verified {
             header.update_shallow(zalsa, key, update);
         }
-        Some(erased)
+        true
     } else {
-        None
+        false
     }
+}
+
+/// The cached-hit path of a fetch for every query, for a memo that is known by its header: whether it
+/// is current, and if it is, the running query has read it. The one copy is shared by all queries
+/// (see [`verified_memo`]), and what it is given is the header, not the memo, so it does not depend
+/// on the type of the query.
+#[cfg(feature = "persistence")]
+#[inline(never)]
+pub(super) fn verified_and_read(
+    zalsa: &Zalsa,
+    zalsa_local: &crate::zalsa_local::ZalsaLocal,
+    header: &MemoHeader,
+    key: DatabaseKeyIndex,
+) -> bool {
+    if !verify_header(zalsa, header, key) {
+        return false;
+    }
+    header.record_read_inline(zalsa_local, key);
+    true
 }
 
 #[cfg(feature = "persistence")]

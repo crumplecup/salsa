@@ -4,56 +4,71 @@ use crate::function::execute::complete_cycle_query;
 use crate::function::memo::Memo;
 use crate::function::sync::ClaimResult;
 use crate::function::{Configuration, IngredientImpl, Reentrancy};
-use crate::table::memo::MemoSlot;
-use crate::zalsa::{MemoIngredientIndex, Zalsa};
+use crate::ingredient_cache::Bound;
+use crate::memo_ingredient_indices::MemoIndex;
+use crate::table::memo::{MemoSlot, TypedSlot};
+use crate::zalsa::Zalsa;
 use crate::zalsa_local::ZalsaLocal;
 use crate::{Cancelled, DatabaseKeyIndex, Id};
 
-impl<C> IngredientImpl<C>
+impl<'db, C> Bound<'db, IngredientImpl<C>>
 where
     C: Configuration,
 {
+    /// The value of the query for `id`. The ingredient is one of the storage it is bound to, so what
+    /// it registered in that storage is what the storage holds: the memo is read as its type without
+    /// looking up what that is.
     #[inline]
-    pub fn fetch<'db>(
-        &'db self,
+    pub fn fetch(
+        self,
         db: &'db C::DbView,
-        zalsa: &'db Zalsa,
         zalsa_local: &'db ZalsaLocal,
         id: Id,
     ) -> &'db C::Output<'db> {
+        let this = self.ingredient();
+        let zalsa = self.zalsa();
         zalsa.unwind_if_revision_cancelled(zalsa_local);
 
         #[cfg(feature = "detailed-trace")]
         let _span =
-            crate::tracing::debug_span!("fetch", query = ?self.database_key_index(id)).entered();
+            crate::tracing::debug_span!("fetch", query = ?this.database_key_index(id)).entered();
+
+        let slot = self.memo_slot_typed(id);
 
         // A hit, which most fetches are, is one call that is the same for every query: the rest of
         // the fetch is only what depends on the query's type.
         #[cfg(feature = "persistence")]
-        let key = self.database_key_index(id);
+        let key = this.database_key_index(id);
         #[cfg(feature = "persistence")]
         let memo = {
-            let slot = self.memo_slot(zalsa, id, self.memo_ingredient_index(zalsa, id));
-            let hit = super::memo::verified_and_read_typed::<C>(zalsa, zalsa_local, &slot, key)
+            let hit = slot
+                .get()
+                .filter(|memo| {
+                    super::memo::verified_and_read(zalsa, zalsa_local, &memo.header, key)
+                })
                 .filter(|memo| memo.holds_value());
             match hit {
                 // The read is recorded.
                 Some(memo) => {
-                    self.eviction.record_use(id);
+                    this.eviction.record_use(id);
                     memo
                 }
                 // That the memo is not current is known, and so is its slot: go on from there, and
                 // not by looking again.
                 None => {
-                    let memo = self.refresh_memo_cold::<true>(db, zalsa, zalsa_local, id, &slot);
-                    self.eviction.record_use(id);
+                    let memo =
+                        this.refresh_memo_cold::<true>(db, zalsa, zalsa_local, id, slot.untyped());
+                    this.eviction.record_use(id);
                     memo.header.record_read(zalsa_local, key);
                     memo
                 }
             }
         };
         #[cfg(not(feature = "persistence"))]
-        let memo = self.refresh_memo(db, zalsa, zalsa_local, id);
+        let memo = match this.verify_hit::<true>(zalsa, id, slot.get()) {
+            Some(memo) => memo,
+            None => this.refresh_memo_cold::<true>(db, zalsa, zalsa_local, id, slot.untyped()),
+        };
 
         // SAFETY: We just refreshed the memo so it is guaranteed to contain a value now.
         let memo_value = unsafe { memo.value().unwrap_unchecked() };
@@ -65,11 +80,29 @@ where
         }
 
         #[cfg(not(feature = "persistence"))]
-        self.record_memo_read(zalsa_local, id, memo);
+        this.record_memo_read(zalsa_local, id, memo);
 
         memo_value
     }
 
+    /// The slot of the memo of the query for `id`, read as the memo type it was registered with.
+    #[inline(always)]
+    fn memo_slot_typed(self, id: Id) -> TypedSlot<'db, Memo<C>> {
+        let zalsa = self.zalsa();
+        let table = zalsa.memo_table_for::<C::SalsaStruct<'_>>(id);
+        let index = self.ingredient().memo_ingredient_index(zalsa, id);
+        // SAFETY: The table is of the storage `self` is bound to, which holds the memos of the
+        // ingredient as it registered them, and `index` is the ingredient's. The table stores
+        // 'static memos (to support `Any`), but the memos remain valid for `'db` because dropping
+        // them is delayed until the end of the revision.
+        unsafe { TypedSlot::new(table, index) }
+    }
+}
+
+impl<C> IngredientImpl<C>
+where
+    C: Configuration,
+{
     /// Record the native query edge even when the caller only reads side outputs.
     /// This must not require decoding the memo's return value.
     #[inline]
@@ -83,18 +116,6 @@ where
         {
             zalsa_local.report_tracked_read(self.database_key_index(id), &memo.header.revisions);
         }
-    }
-
-    #[cfg(not(feature = "persistence"))]
-    #[inline(always)]
-    pub(super) fn refresh_memo<'db>(
-        &'db self,
-        db: &'db C::DbView,
-        zalsa: &'db Zalsa,
-        zalsa_local: &'db ZalsaLocal,
-        id: Id,
-    ) -> &'db Memo<C> {
-        self.refresh_memo_for::<true>(db, zalsa, zalsa_local, id)
     }
 
     /// Accumulators live in the memo header, independently of an evicted value.
@@ -171,7 +192,19 @@ where
         id: Id,
         slot: &MemoSlot<'db>,
     ) -> Option<&'db Memo<C>> {
-        let memo = slot.get::<Memo<C>>()?;
+        self.verify_hit::<NEEDS_VALUE>(zalsa, id, slot.get::<Memo<C>>())
+    }
+
+    /// `memo`, the one a slot holds, if it is a current answer.
+    #[cfg(not(feature = "persistence"))]
+    #[inline(always)]
+    fn verify_hit<'db, const NEEDS_VALUE: bool>(
+        &'db self,
+        zalsa: &'db Zalsa,
+        id: Id,
+        memo: Option<&'db Memo<C>>,
+    ) -> Option<&'db Memo<C>> {
+        let memo = memo?;
 
         if NEEDS_VALUE && !memo.holds_value() {
             return None;
@@ -213,7 +246,7 @@ where
                     db,
                     id,
                     database_key_index,
-                    slot.index(),
+                    self.memo_ingredient_index(zalsa, id),
                 ));
             }
         };
@@ -256,7 +289,7 @@ where
         db: &'db C::DbView,
         id: Id,
         database_key_index: DatabaseKeyIndex,
-        memo_ingredient_index: MemoIngredientIndex,
+        memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> &'db Memo<C> {
         // no provisional value; create/insert/return initial provisional value
         match C::CYCLE_STRATEGY {

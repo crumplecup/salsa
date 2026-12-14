@@ -19,12 +19,15 @@ use crate::function::delete::DeletedEntries;
 use crate::hash::{FxHashSet, FxIndexSet};
 use crate::ingredient::Ingredient;
 use crate::key::DatabaseKeyIndex;
-use crate::plumbing::{self, MemoIngredientMap};
+use crate::memo_ingredient_indices::MemoIndex;
+use crate::plumbing;
 use crate::salsa_struct::SalsaStructInDb;
 use crate::table::Table;
-use crate::table::memo::{MemoEntryType, MemoSlot, MemoTableTypes};
+use crate::table::memo::{MemoSlot, MemoTableTypes};
 use crate::views::DatabaseDownCaster;
-use crate::zalsa::{IngredientIndex, JarKind, MemoIngredientIndex, Zalsa};
+#[cfg(feature = "persistence")]
+use crate::zalsa::MemoIngredientIndex;
+use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{Cycle, Id, Revision};
 
@@ -289,10 +292,6 @@ impl<'db> FunctionIngredientRef<'db> {
         self.ingredient.memo(zalsa, input)
     }
 
-    pub(crate) fn memo_entry_type(&self) -> MemoEntryType {
-        self.ingredient.memo_entry_type()
-    }
-
     pub(crate) fn sync_table(&self) -> &'db SyncTable {
         self.ingredient.sync_table()
     }
@@ -386,8 +385,6 @@ pub(crate) trait FunctionIngredient: Send + Sync {
         inspection: &crate::zalsa::MemoInspection<'db>,
         input: Id,
     ) -> Option<ErasedMemo<'db>>;
-
-    fn memo_entry_type(&self) -> MemoEntryType;
 
     fn sync_table(&self) -> &SyncTable;
 
@@ -486,7 +483,10 @@ pub struct IngredientImpl<C: Configuration> {
     /// This may be a [`crate::memo_ingredient_indices::MemoIngredientSingletonIndex`] or a
     /// [`crate::memo_ingredient_indices::MemoIngredientIndices`], depending on whether the
     /// tracked function's struct is a plain salsa struct or an enum `#[derive(Supertype)]`.
-    memo_ingredient_indices: <C::SalsaStruct<'static> as SalsaStructInDb>::MemoIngredientMap,
+    memo_ingredient_indices: crate::memo_ingredient_indices::TypedMemoMap<
+        <C::SalsaStruct<'static> as SalsaStructInDb>::MemoIngredientMap,
+        Memo<C>,
+    >,
 
     /// The capacity the eviction policy was built with, for a save that keeps it. Kept out of the group above, so
     /// that a persistence build reads the same cache line a build without it does on a memo hit.
@@ -642,7 +642,10 @@ where
 
     pub fn new(
         index: IngredientIndex,
-        memo_ingredient_indices: <C::SalsaStruct<'static> as SalsaStructInDb>::MemoIngredientMap,
+        memo_ingredient_indices: crate::memo_ingredient_indices::TypedMemoMap<
+            <C::SalsaStruct<'static> as SalsaStructInDb>::MemoIngredientMap,
+            Memo<C>,
+        >,
         eviction_capacity: usize,
     ) -> Self {
         Self {
@@ -702,7 +705,7 @@ where
         zalsa: &'db Zalsa,
         id: Id,
         memo: memo::Memo<C>,
-        memo_ingredient_index: MemoIngredientIndex,
+        memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> &'db memo::Memo<C> {
         let table = zalsa.memo_table_for::<C::SalsaStruct<'_>>(id);
         let key = self.database_key_index(id);
@@ -721,7 +724,7 @@ where
         key: DatabaseKeyIndex,
         mut memo: memo::Memo<C>,
         table: crate::table::memo::MemoTableWithTypes<'db>,
-        memo_ingredient_index: MemoIngredientIndex,
+        memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> &'db memo::Memo<C> {
         memo.header.revisions.shrink_tracked_struct_ids();
         zalsa.assert_ingredient(self);
@@ -749,7 +752,7 @@ where
         zalsa: &'db Zalsa,
         id: Id,
         mut memo: memo::Memo<C>,
-        memo_ingredient_index: MemoIngredientIndex,
+        memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> &'db memo::Memo<C> {
         if let Some(tracked_struct_ids) = memo.header.revisions.tracked_struct_ids_mut() {
             tracked_struct_ids.shrink_to_fit();
@@ -803,7 +806,7 @@ where
     }
 
     #[inline]
-    fn memo_ingredient_index(&self, zalsa: &Zalsa, id: Id) -> MemoIngredientIndex {
+    fn memo_ingredient_index(&self, zalsa: &Zalsa, id: Id) -> MemoIndex<Memo<C>> {
         self.memo_ingredient_indices.get_zalsa_id(zalsa, id)
     }
 
@@ -856,17 +859,13 @@ where
         self.touched.touch();
     }
 
-    fn memo_entry_type(&self) -> MemoEntryType {
-        MemoEntryType::of::<Memo<C>>()
-    }
-
     fn memo<'db>(&'db self, zalsa: &'db Zalsa, input: Id) -> Option<ErasedMemo<'db>> {
         // SAFETY: `self` is borrowed for `'db`, so `deleted_entries` retains every allocation
         // observed in this slot for that lifetime.
         let memo_slot = unsafe {
             MemoSlot::new(
                 zalsa.memo_table_for::<C::SalsaStruct<'_>>(input),
-                self.memo_ingredient_index(zalsa, input),
+                self.memo_ingredient_index(zalsa, input).untyped(),
             )
         };
 
@@ -886,7 +885,7 @@ where
         let memo_slot = unsafe {
             MemoSlot::new(
                 Table::inspected_memos(inspection, input),
-                self.memo_ingredient_index(zalsa, input),
+                self.memo_ingredient_index(zalsa, input).untyped(),
             )
         };
 
@@ -899,7 +898,7 @@ where
 
     #[cfg(feature = "persistence")]
     fn memo_index_for(&self, zalsa: &Zalsa, input: Id) -> MemoIngredientIndex {
-        self.memo_ingredient_index(zalsa, input)
+        self.memo_ingredient_index(zalsa, input).untyped()
     }
 
     #[cfg(feature = "persistence")]
@@ -1916,7 +1915,7 @@ mod persistence {
     use crate::Id;
     use crate::flatten::{EdgeFlattener, LeafSet, Runs};
     use crate::hash::FxHashMap;
-    use crate::plumbing::{MemoIngredientMap, SalsaStructInDb};
+    use crate::plumbing::SalsaStructInDb;
     use crate::sync::Arc;
     use crate::zalsa::Zalsa;
     use crate::zalsa_local::persistence::PersistentQueryOrigin;
