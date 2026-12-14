@@ -65,3 +65,25 @@ fn sessions_are_for_threads_that_run_a_job() {
         }
     });
 }
+
+#[test]
+fn an_input_adopted_in_a_session_is_read_from_its_slot() {
+    let mut db = salsa::DatabaseImpl::default();
+    let cell = Cell::new(&db, 10);
+
+    salsa::with_session(&db as &dyn Database, |session| {
+        let slot = session.adopt_input(cell);
+        assert_eq!(slot.field(session, 0).0, 10);
+        assert_eq!(slot.field(session, 0).0, *cell.value(&db));
+        // The same key, for the queries that take one.
+        assert_eq!(double::in_session(session, slot.key()), 20);
+    });
+
+    // A write is seen by the next session, as it is by a plain read.
+    cell.set_value(&mut db).to(11);
+    salsa::with_session(&db as &dyn Database, |session| {
+        let slot = session.adopt_input(cell);
+        assert_eq!(slot.field(session, 0).0, 11);
+        assert_eq!(double::in_session(session, slot.key()), 22);
+    });
+}
