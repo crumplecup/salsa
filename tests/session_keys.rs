@@ -1,3 +1,5 @@
+#![cfg(feature = "inventory")]
+
 //! Sessions with the other kinds of salsa struct as keys: tracked, interned, and a supertype of them.
 
 use salsa::Database;

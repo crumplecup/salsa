@@ -1,3 +1,5 @@
+#![cfg(feature = "inventory")]
+
 //! A session adopts a salsa struct once, and the queries run for it are the same queries.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
