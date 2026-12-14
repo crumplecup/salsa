@@ -63,11 +63,73 @@ impl Expired {
         Self(())
     }
 
-    /// Frees an allocation of the queue.
-    fn free<T>(&self, allocation: Retiring<T>) {
+    /// The allocation as the `Box` it was made as. This is the one place an allocation of a queue
+    /// or an owner is made a `Box` again.
+    fn reclaim<T>(&self, allocation: Retiring<T>) -> Box<T> {
         // SAFETY: `Retiring` is the allocation of a `Box<T>`, handed over by its only owner, and
         // `self` is the proof that no alias of it is alive.
-        drop(unsafe { Box::from_raw(allocation.0.as_ptr()) });
+        unsafe { Box::from_raw(allocation.0.as_ptr()) }
+    }
+
+    /// Frees an allocation.
+    fn free<T>(&self, allocation: Retiring<T>) {
+        drop(self.reclaim(allocation));
+    }
+}
+
+/// When a memo was published: in which storage, and in which revision. Nothing if it never was.
+#[cfg(feature = "persistence")]
+type Published = Option<(
+    crate::nonce::Nonce<crate::zalsa::StorageNonce>,
+    crate::Revision,
+)>;
+
+/// What each way an allocation can be known to have no aliases says, as the proof.
+#[cfg(feature = "persistence")]
+impl Expired {
+    /// A published allocation has none after an exclusive revision boundary in its storage.
+    fn by_revision(published: Published, zalsa: &crate::zalsa::Zalsa) -> Option<Self> {
+        published
+            .is_none_or(|(storage, revision)| {
+                storage == zalsa.nonce() && revision < zalsa.current_revision()
+            })
+            .then_some(Self(()))
+    }
+
+    /// Exclusive access to the storage that published an allocation excludes its readers, those
+    /// borrowed from the access itself included.
+    fn by_exclusive_access(
+        published: Published,
+        access: &crate::zalsa::MemoReclamation<'_>,
+    ) -> Option<Self> {
+        published
+            .is_none_or(|(storage, _)| storage == access.storage().nonce())
+            .then_some(Self(()))
+    }
+
+    /// An allocation that was never published has no aliases.
+    fn by_never_published(published: Published) -> Option<Self> {
+        published.is_none().then_some(Self(()))
+    }
+}
+
+/// An allocation that is known by its type id only: what an [`OwnedMemo`] holds. It is a
+/// [`Retiring`] of the type that it is made again, which is checked.
+#[cfg(feature = "persistence")]
+struct ErasedRetiring {
+    allocation: NonNull<()>,
+    type_id: TypeId,
+}
+
+#[cfg(feature = "persistence")]
+impl ErasedRetiring {
+    fn typed<T: 'static>(self) -> Retiring<T> {
+        assert_eq!(
+            self.type_id,
+            TypeId::of::<T>(),
+            "an owned memo is of another type"
+        );
+        Retiring(self.allocation.cast())
     }
 }
 
@@ -181,15 +243,40 @@ impl ErasedQueue {
     ///
     /// If the owner is not of the type the queue holds.
     #[cfg(feature = "persistence")]
+    #[inline]
     pub(super) fn push_erased(&self, memo: OwnedMemo) {
         assert_eq!(
             memo.vtable.type_id, self.type_id,
             "an owned memo is of another type than its queue"
         );
-        let (value, _) = memo.into_parts();
-        self.push_ptr(value);
+        self.push_ptr(memo.into_raw().cast());
     }
 }
+
+/// The pointer of an allocation made as a `Box<T>`, held as a `Box<T>` holds it for what may be sent and
+/// shared.
+struct Owned<T>(NonNull<T>);
+
+// SAFETY: This owner has the same thread transfer requirements as `Box<T>`.
+unsafe impl<T: Send> Send for Owned<T> {}
+// SAFETY: Shared access exposes only `&T`, as with `Box<T>`.
+unsafe impl<T: Sync> Sync for Owned<T> {}
+
+impl<T> Owned<T> {
+    #[inline(always)]
+    fn new(pointer: NonNull<T>) -> Self {
+        Self(pointer)
+    }
+
+    #[inline(always)]
+    fn get(&self) -> NonNull<T> {
+        self.0
+    }
+}
+
+/// What an [`OwnedMemo`] holds a pointer to, whatever its type is: nothing is read as it.
+#[cfg(feature = "persistence")]
+struct Erased;
 
 /// Owns an allocation while allowing aliases created by memo publication.
 ///
@@ -198,7 +285,7 @@ impl ErasedQueue {
 /// have expired: an exclusive capability, a revision boundary, or exclusive access
 /// to its storage's deletion queue. Dropping the owner without such proof leaks it.
 pub(super) struct SharedBox<T> {
-    value: NonNull<T>,
+    value: Owned<T>,
     /// A shared publication can have aliases throughout its retirement revision. Without
     /// persistence every owner is of a published allocation, and nothing asks when it was published.
     #[cfg(feature = "persistence")]
@@ -208,27 +295,11 @@ pub(super) struct SharedBox<T> {
     )>,
 }
 
-// SAFETY: This owner has the same thread transfer requirements as `Box<T>`.
-unsafe impl<T: Send> Send for SharedBox<T> {}
-// SAFETY: Shared access exposes only `&T`, as with `Box<T>`.
-unsafe impl<T: Sync> Sync for SharedBox<T> {}
-
-/// Frees an allocation made as a `Box<T>`.
-///
-/// # Safety
-///
-/// `memo` must have come from a `Box<T>` that nothing else owns or will free.
-#[cfg(feature = "persistence")]
-unsafe fn free_box<T>(memo: NonNull<()>) {
-    // SAFETY: Guaranteed by the caller.
-    drop(unsafe { Box::from_raw(memo.cast::<T>().as_ptr()) });
-}
-
 impl<T> SharedBox<T> {
     #[cfg(feature = "persistence")]
     pub(super) fn from_box(value: Box<T>) -> Self {
         Self {
-            value: NonNull::from(Box::leak(value)),
+            value: Owned::new(NonNull::from(Box::leak(value))),
             publication: None,
         }
     }
@@ -243,7 +314,7 @@ impl<T> SharedBox<T> {
         #[cfg(not(feature = "persistence"))]
         let _ = zalsa;
         Self {
-            value: value.into_raw(),
+            value: Owned::new(value.into_raw()),
             #[cfg(feature = "persistence")]
             publication: Some((zalsa.nonce(), zalsa.current_revision())),
         }
@@ -256,7 +327,7 @@ impl<T> SharedBox<T> {
         #[cfg(not(feature = "persistence"))]
         let _ = zalsa;
         Self {
-            value: NonNull::from(Box::leak(value)),
+            value: Owned::new(NonNull::from(Box::leak(value))),
             #[cfg(feature = "persistence")]
             publication: Some((zalsa.nonce(), zalsa.current_revision())),
         }
@@ -265,18 +336,18 @@ impl<T> SharedBox<T> {
     /// Where the allocation is, for a test to read it as a published reader does.
     #[cfg(all(test, not(feature = "shuttle")))]
     pub(super) fn pointer(&self) -> NonNull<T> {
-        self.value
+        self.value.get()
     }
 
     #[cfg(feature = "persistence")]
     pub(super) fn as_ref(&self) -> &T {
         // SAFETY: This owner keeps the allocation alive and exposes shared access only.
-        unsafe { self.value.as_ref() }
+        unsafe { self.value.get().as_ref() }
     }
 
     /// Transfer ownership without asserting exclusive access to the allocation.
     fn into_raw(self) -> NonNull<T> {
-        let value = self.value;
+        let value = self.value.get();
         std::mem::forget(self);
         value
     }
@@ -290,7 +361,7 @@ impl<T> SharedBox<T> {
     {
         let publication = self.publication;
         OwnedMemo {
-            value: self.into_raw().cast(),
+            value: Owned::new(self.into_raw().cast()),
             vtable: &OwnedVTableOf::<T>::VTABLE,
             publication,
         }
@@ -300,31 +371,27 @@ impl<T> SharedBox<T> {
     /// an exclusive revision boundary in the storage that published it.
     #[cfg(feature = "persistence")]
     pub(super) fn can_reclaim(&self, zalsa: &crate::zalsa::Zalsa) -> bool {
-        self.publication.is_none_or(|(storage, revision)| {
-            storage == zalsa.nonce() && revision < zalsa.current_revision()
-        })
+        Expired::by_revision(self.publication, zalsa).is_some()
     }
 
     #[cfg(feature = "persistence")]
     pub(super) fn try_into_box(self, zalsa: &crate::zalsa::Zalsa) -> Result<Box<T>, Self> {
-        if !self.can_reclaim(zalsa) {
-            return Err(self);
+        match Expired::by_revision(self.publication, zalsa) {
+            Some(expired) => Ok(expired.reclaim(Retiring(self.into_raw()))),
+            None => Err(self),
         }
-        // SAFETY: The owner transfers the allocation exactly once. Publication aliases cannot
-        // outlive the checked exclusive revision boundary, and fresh allocations have never
-        // been published.
-        Ok(unsafe { Box::from_raw(self.into_raw().as_ptr()) })
     }
 }
 
-/// What an [`OwnedMemo`] does with the type it has forgotten.
+/// What an [`OwnedMemo`] does with the type it has forgotten. Each of these is the function of
+/// the type that was erased, which can only be given an allocation of that type: it is checked.
 #[cfg(feature = "persistence")]
 struct OwnedVTable {
-    type_id: std::any::TypeId,
-    /// Frees the allocation, as the `Box<T>` it was made as.
-    free: unsafe fn(NonNull<()>),
-    /// Gives the allocation as a unique `Box<T>`, as a `Box<dyn Any>`.
-    into_any: unsafe fn(NonNull<()>) -> Box<dyn std::any::Any + Send>,
+    type_id: TypeId,
+    /// Frees the allocation.
+    free: fn(&Expired, ErasedRetiring),
+    /// Gives the allocation as a `Box<dyn Any>`.
+    into_any: fn(&Expired, ErasedRetiring) -> Box<dyn std::any::Any + Send>,
 }
 
 #[cfg(feature = "persistence")]
@@ -333,19 +400,10 @@ struct OwnedVTableOf<T>(std::marker::PhantomData<T>);
 #[cfg(feature = "persistence")]
 impl<T: Send + Sync + 'static> OwnedVTableOf<T> {
     const VTABLE: OwnedVTable = OwnedVTable {
-        type_id: std::any::TypeId::of::<T>(),
-        free: free_box::<T>,
-        into_any: into_any::<T>,
+        type_id: TypeId::of::<T>(),
+        free: |expired, allocation| expired.free(allocation.typed::<T>()),
+        into_any: |expired, allocation| expired.reclaim(allocation.typed::<T>()),
     };
-}
-
-/// # Safety
-///
-/// As [`free_box`].
-#[cfg(feature = "persistence")]
-unsafe fn into_any<T: Send + 'static>(memo: NonNull<()>) -> Box<dyn std::any::Any + Send> {
-    // SAFETY: Guaranteed by the caller.
-    unsafe { Box::from_raw(memo.cast::<T>().as_ptr()) }
 }
 
 /// A [`SharedBox`] that does not know its type, for the state of memo layers, which is then
@@ -353,7 +411,7 @@ unsafe fn into_any<T: Send + 'static>(memo: NonNull<()>) -> Box<dyn std::any::An
 /// and asks for it by that, which is checked.
 #[cfg(feature = "persistence")]
 pub(super) struct OwnedMemo {
-    value: NonNull<()>,
+    value: Owned<Erased>,
     vtable: &'static OwnedVTable,
     publication: Option<(
         crate::nonce::Nonce<crate::zalsa::StorageNonce>,
@@ -372,7 +430,7 @@ impl OwnedMemo {
         );
         // SAFETY: The type was checked, and this owner keeps the allocation alive and exposes
         // shared access only.
-        unsafe { self.value.cast::<T>().as_ref() }
+        unsafe { self.value.get().cast::<T>().as_ref() }
     }
 
     /// The same ownership as a [`SharedBox`] of its type, which must be `T`.
@@ -384,7 +442,7 @@ impl OwnedMemo {
         );
         let publication = self.publication;
         SharedBox {
-            value: self.into_parts().0.cast(),
+            value: Owned::new(self.into_raw().cast()),
             publication,
         }
     }
@@ -396,18 +454,11 @@ impl OwnedMemo {
         self,
         access: &crate::zalsa::MemoReclamation<'_>,
     ) -> Result<Box<dyn std::any::Any + Send>, Self> {
-        if self
-            .publication
-            .is_some_and(|(storage, _)| storage != access.storage().nonce())
-        {
+        let Some(expired) = Expired::by_exclusive_access(self.publication, access) else {
             return Err(self);
-        }
+        };
         let into_any = self.vtable.into_any;
-        // SAFETY: The owner transfers the allocation exactly once. The capability excludes all
-        // publication aliases in this storage, including references borrowed from its exclusive
-        // memo guard, so creating a unique box does not invalidate live aliases. `into_any` is the function
-        // for the type it was made as.
-        Ok(unsafe { into_any(self.into_parts().0) })
+        Ok(into_any(&expired, self.into_retiring()))
     }
 
     /// Free now through the owning storage's exclusive capability. A foreign owner is leaked
@@ -426,16 +477,16 @@ impl OwnedMemo {
         index: crate::zalsa::MemoIngredientIndex,
     ) -> (NonNull<crate::table::memo::DummyMemo>, Option<OwnedMemo>) {
         let vtable = self.vtable;
-        let (value, _) = self.into_parts();
+        let value = self.into_raw();
         let new = value.cast();
-        // SAFETY: `value` is the allocation of the `Box<T>` this owner held alone, which `into_parts`
+        // SAFETY: `value` is the allocation of the `Box<T>` this owner held alone, which `into_raw`
         // released without freeing, and the vtable's type id is `T`'s, as `erase` made it.
         let unpublished = unsafe { crate::table::memo::Unpublished::new(new, vtable.type_id) };
         // A type mismatch panics here, with `value` not yet owned by the table: it is leaked, not
         // freed, which is the safe side for a bug that cannot happen.
         let old = table.insert_erased(index, unpublished);
         let old = old.map(|old| OwnedMemo {
-            value: old.cast(),
+            value: Owned::new(old.cast()),
             vtable,
             publication: Some((zalsa.nonce(), zalsa.current_revision())),
         });
@@ -444,59 +495,61 @@ impl OwnedMemo {
 
     /// The allocation, to read what is the same for every type of memo.
     pub(super) fn as_ptr(&self) -> NonNull<crate::table::memo::DummyMemo> {
-        self.value.cast()
+        self.value.get().cast()
     }
 
-    /// The allocation and the function that frees it, without dropping the owner.
-    fn into_parts(self) -> (NonNull<()>, unsafe fn(NonNull<()>)) {
-        let parts = (self.value, self.vtable.free);
+    /// The allocation, without dropping the owner.
+    fn into_raw(self) -> NonNull<Erased> {
+        let value = self.value.get();
         std::mem::forget(self);
-        parts
+        value
+    }
+
+    /// The allocation, to be freed as the type it was made as, without dropping the owner.
+    fn into_retiring(self) -> ErasedRetiring {
+        let retiring = ErasedRetiring {
+            allocation: self.value.get().cast(),
+            type_id: self.vtable.type_id,
+        };
+        std::mem::forget(self);
+        retiring
     }
 }
-
-// SAFETY: `erase` only accepts types that are `Send`, as `Box<T>` requires of its owner.
-#[cfg(feature = "persistence")]
-unsafe impl Send for OwnedMemo {}
-// SAFETY: Shared access exposes only `&T` of a `Sync` type, as with `Box<T>`.
-#[cfg(feature = "persistence")]
-unsafe impl Sync for OwnedMemo {}
 
 #[cfg(feature = "persistence")]
 impl Drop for OwnedMemo {
     fn drop(&mut self) {
         // As `SharedBox`: a published allocation is freed only with proof that its aliases expired.
-        if self.publication.is_some() {
+        let Some(expired) = Expired::by_never_published(self.publication) else {
             LEAKED_PUBLICATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             crate::tracing::diag!(WARN, target: "salsa::leak",
                 "a published memo was dropped outside retirement and is leaked"
             );
             return;
-        }
-        // SAFETY: An allocation that was never published has no aliases, and this owner
-        // transfers it exactly once.
-        unsafe { (self.vtable.free)(self.value) };
+        };
+        (self.vtable.free)(
+            &expired,
+            ErasedRetiring {
+                allocation: self.value.get().cast(),
+                type_id: self.vtable.type_id,
+            },
+        );
     }
 }
 
 impl<T> Drop for SharedBox<T> {
     fn drop(&mut self) {
-        #[cfg(feature = "persistence")]
-        let published = self.publication.is_some();
         // Without persistence every owner is of a published allocation.
-        #[cfg(not(feature = "persistence"))]
-        let published = true;
-        if published {
-            // Without proof that its aliases expired, freeing could invalidate a live reader.
-            LEAKED_PUBLICATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            crate::tracing::diag!(WARN, target: "salsa::leak",
-                "a published memo was dropped outside retirement and is leaked"
-            );
+        #[cfg(feature = "persistence")]
+        if let Some(expired) = Expired::by_never_published(self.publication) {
+            expired.free(Retiring(self.value.get()));
             return;
         }
-        // SAFETY: An allocation that was never published has no aliases, and this owner
-        // transfers it exactly once.
-        unsafe { drop(Box::from_raw(self.value.as_ptr())) };
+        // Without proof that its aliases expired, freeing could invalidate a live reader.
+        LEAKED_PUBLICATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        crate::tracing::diag!(WARN, target: "salsa::leak",
+            "a published memo was dropped outside retirement and is leaked"
+        );
     }
 }
 
