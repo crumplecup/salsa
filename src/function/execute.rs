@@ -512,7 +512,7 @@ where
         {
             return None;
         }
-        self.find_matching_variant::<NEEDS_VALUE>(db, claim, opt_old_memo)
+        self.find_matching_variant(db, claim, opt_old_memo, NEEDS_VALUE)
     }
 
     /// [`Self::matching_variant`] once a result is kept: out of line, so that executing a query
@@ -520,11 +520,12 @@ where
     #[cfg(feature = "persistence")]
     #[cold]
     #[inline(never)]
-    fn find_matching_variant<'db, const NEEDS_VALUE: bool>(
+    fn find_matching_variant<'db>(
         &'db self,
         db: &'db C::DbView,
         claim: &ClaimGuard<'db>,
         opt_old_memo: Option<&'db Memo<C>>,
+        needs_value: bool,
     ) -> Option<&'db Memo<C>> {
         let zalsa = claim.zalsa();
         let id = claim.database_key_index().key_index();
@@ -555,7 +556,7 @@ where
                 query_name: C::DEBUG_NAME,
                 id,
                 persist: C::PERSIST,
-                needs_value: NEEDS_VALUE,
+                needs_value,
                 old_has_outputs: opt_old_memo
                     .is_some_and(|old| old.header.tracked_output_ids().next().is_some()),
             },
