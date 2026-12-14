@@ -1,3 +1,4 @@
+#[cfg(feature = "persistence")]
 use std::any::TypeId;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
@@ -20,31 +21,32 @@ pub(super) struct DeletedEntries<T: 'static> {
     queue: ErasedQueue,
     /// Every entry of the queue is the allocation of a `Box<T>`, and the queue owns it: it is
     /// `Send` and `Sync` as a `Box<T>` is.
-    memo: PhantomData<Box<T>>,
+    holds: Holds<T>,
 }
 
 /// What [`DeletedEntries`] does without knowing the type of its entries.
 pub(super) struct ErasedQueue {
     /// Allocations made as a `Box` of the type `type_id` is of, which only the queue's owner frees.
     memos: boxcar::Vec<AtomicPtr<()>>,
-    /// The type of every entry.
+    /// The type of every entry, which what is put in without its type is checked against.
+    #[cfg(feature = "persistence")]
     type_id: TypeId,
 }
 
-/// An allocation of a queue that is to be freed: what a `Box<T>` made, that nothing else owns.
+/// Proof that what a queue holds are allocations of `Box<T>`.
 ///
-/// It is made from an owner that gave the allocation to the queue, or from an entry of a queue
-/// whose type was checked, so what holds one has the type of what it frees.
+/// The queue is made with it (`DeletedEntries::default`) and is the only one to hold it, and what
+/// is put in the queue is a [`SharedBox<T>`] or an owner whose type was checked against `T`
+/// (`push_erased`), so what comes out is checked by having been let in: nothing is asked of an
+/// entry as it is freed.
+struct Holds<T>(PhantomData<Box<T>>);
+
+/// An allocation of a queue that is to be freed: what a `Box<T>` made, that nothing else owns.
 struct Retiring<T>(NonNull<T>);
 
-impl<T: 'static> Retiring<T> {
-    /// The allocation an entry of a queue of `of` points to, which must be a queue of `T`.
-    fn of_entry(entry: NonNull<()>, of: TypeId) -> Self {
-        assert_eq!(
-            of,
-            TypeId::of::<T>(),
-            "an entry of the queue is of another type"
-        );
+impl<T> Retiring<T> {
+    /// An entry of the queue that `holds` says is of `T`.
+    fn of_entry(entry: NonNull<()>, _holds: &Holds<T>) -> Self {
         Self(entry.cast())
     }
 }
@@ -74,9 +76,10 @@ impl<T: 'static> Default for DeletedEntries<T> {
         Self {
             queue: ErasedQueue {
                 memos: Default::default(),
+                #[cfg(feature = "persistence")]
                 type_id: TypeId::of::<T>(),
             },
-            memo: PhantomData,
+            holds: Holds(PhantomData),
         }
     }
 }
@@ -135,12 +138,11 @@ impl<T: 'static> DeletedEntries<T> {
             return 0;
         }
         let expired = Expired::of(self);
-        let type_id = self.queue.type_id;
         let guard = ForgetOnDrop(&mut self.queue.memos);
         for (_, entry) in guard.0.iter() {
             // Each entry is read once, and the guard forgets them all after, or on unwinding.
             if let Some(entry) = NonNull::new(entry.load(Ordering::Relaxed)) {
-                expired.free(Retiring::<T>::of_entry(entry, type_id));
+                expired.free(Retiring::of_entry(entry, &self.holds));
             }
         }
         drop(guard);
