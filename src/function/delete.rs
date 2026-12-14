@@ -1,151 +1,86 @@
+use std::any::TypeId;
+use std::marker::PhantomData;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicPtr, Ordering};
 
 /// Stores the list of memos that have been deleted so they can be freed
 /// once the next revision starts. See the comment on the field
 /// `deleted_entries` of [`IngredientImpl`](super::IngredientImpl) for more details.
 ///
-/// With persistence the queue does not know the type of what it holds: [`ErasedQueue`] keeps the
-/// function that frees its entries, once, and each entry is the allocation's pointer alone. Its code is
-/// then compiled once, whatever the number of queries, so the push that every re-executed query ends
-/// with is one shared function that stays warm in the cache, and an entry is as small as upstream's:
-/// the buckets that hold them are freed and allocated again each revision, large and late, at the top of
-/// the heap, and their size decides how much of it is returned to the system and faulted in again.
-#[cfg(feature = "persistence")]
-pub(super) struct DeletedEntries<T> {
+/// What the queue holds is kept by [`ErasedQueue`], which does not know the type of its entries:
+/// each is the allocation's pointer alone, as in upstream, so the buckets that hold them are as
+/// small as upstream's. They are freed and allocated again each revision, large and late, at the
+/// top of the heap, and their size decides how much of it is returned to the system and faulted in
+/// again. With persistence the push that every re-executed query ends with is one shared function
+/// that stays warm in the cache, whatever the number of queries.
+///
+/// The type is known where it is needed: what goes in is a [`SharedBox<T>`], and what comes out is
+/// freed as a `Box<T>`, with the [`Expired`] proof that only the queue's exclusive borrow makes.
+pub(super) struct DeletedEntries<T: 'static> {
     queue: ErasedQueue,
-    memo: std::marker::PhantomData<fn(T)>,
+    /// Every entry of the queue is the allocation of a `Box<T>`, and the queue owns it: it is
+    /// `Send` and `Sync` as a `Box<T>` is.
+    memo: PhantomData<Box<T>>,
 }
 
 /// What [`DeletedEntries`] does without knowing the type of its entries.
-#[cfg(feature = "persistence")]
 pub(super) struct ErasedQueue {
-    memos: boxcar::Vec<Retired>,
-    /// Frees an entry as the type it was a `Box` of.
-    free: unsafe fn(NonNull<()>),
+    /// Allocations made as a `Box` of the type `type_id` is of, which only the queue's owner frees.
+    memos: boxcar::Vec<AtomicPtr<()>>,
     /// The type of every entry.
-    type_id: std::any::TypeId,
+    type_id: TypeId,
 }
 
-/// Without persistence nothing is retired but the memos of one query, so the queue is typed: an entry
-/// is the allocation's pointer alone, as in upstream, and not a pointer and the function that frees it,
-/// which makes every bucket of the queue half as large again. The buckets are freed and allocated again
-/// each revision, large and late, at the top of the heap: their size decides how much of it is
-/// returned to the system and faulted in again.
-#[cfg(not(feature = "persistence"))]
-pub(super) struct DeletedEntries<T> {
-    memos: boxcar::Vec<Retired<T>>,
-}
-
-#[cfg(not(feature = "persistence"))]
-impl<T> Default for DeletedEntries<T> {
-    fn default() -> Self {
-        Self {
-            memos: Default::default(),
-        }
-    }
-}
-
-/// An allocation the queue owns: queued, it is freed when the queue is cleared, which an exclusive
-/// borrow of the queue's storage proves its aliases have expired by.
-#[cfg(feature = "persistence")]
-struct Retired(NonNull<()>);
-
-/// The typed entry: the allocation, freed when the entry is dropped.
+/// An allocation of a queue that is to be freed: what a `Box<T>` made, that nothing else owns.
 ///
-/// It holds the same owner that everything else which holds a memo's allocation holds, so what it
-/// may be sent and shared with is what that owner says (`T: Send`, `T: Sync`), and is not a
-/// second claim made here. It is `None` only while it is being dropped.
-#[cfg(not(feature = "persistence"))]
-struct Retired<T>(Option<SharedBox<T>>);
+/// It is made from an owner that gave the allocation to the queue, or from an entry of a queue
+/// whose type was checked, so what holds one has the type of what it frees.
+struct Retiring<T>(NonNull<T>);
 
-#[cfg(not(feature = "persistence"))]
-const _: () = assert!(
-    std::mem::size_of::<Retired<u64>>() == std::mem::size_of::<NonNull<u64>>(),
-    "an entry of the queue is the allocation's pointer alone"
-);
-
-#[cfg(feature = "persistence")]
-// SAFETY: `push_owned` only accepts types that are `Send`, as `Box<T>` requires of its owner.
-unsafe impl Send for Retired {}
-#[cfg(feature = "persistence")]
-// SAFETY: The queue exposes no access to the allocation, and `push_owned` only accepts types
-// that are `Sync`.
-unsafe impl Sync for Retired {}
-
-#[cfg(not(feature = "persistence"))]
-impl<T> Drop for Retired<T> {
-    fn drop(&mut self) {
-        let Some(owner) = self.0.take() else { return };
-        // SAFETY: The owner transferred the allocation to the queue exactly once, and only the queue's
-        // `clear`, through an exclusive borrow of the publishing storage, or its own drop drops it. The
-        // allocation was made as a `Box<T>`.
-        unsafe { drop(Box::from_raw(owner.into_raw().as_ptr())) };
+impl<T: 'static> Retiring<T> {
+    /// The allocation an entry of a queue of `of` points to, which must be a queue of `T`.
+    fn of_entry(entry: NonNull<()>, of: TypeId) -> Self {
+        assert_eq!(
+            of,
+            TypeId::of::<T>(),
+            "an entry of the queue is of another type"
+        );
+        Self(entry.cast())
     }
 }
 
-/// Frees an allocation made as a `Box<T>`.
+/// Proof that the aliases of what a queue holds have expired.
 ///
-/// # Safety
-///
-/// `memo` must have come from a `Box<T>` that nothing else owns or will free.
-#[cfg(feature = "persistence")]
-unsafe fn free_box<T>(memo: NonNull<()>) {
-    // SAFETY: Guaranteed by the caller.
-    drop(unsafe { Box::from_raw(memo.cast::<T>().as_ptr()) });
-}
+/// A queue belongs to an ingredient of the storage that published its allocations, and their
+/// readers borrow that storage, so an exclusive borrow of the queue, or its drop, is the end of
+/// them. The only way to have the proof is to have that borrow: this has no other constructor.
+struct Expired(());
 
-// SAFETY: This owner has the same thread transfer requirements as `Box<T>`.
-unsafe impl<T: Send> Send for SharedBox<T> {}
-// SAFETY: Shared access exposes only `&T`, as with `Box<T>`.
-unsafe impl<T: Sync> Sync for SharedBox<T> {}
+impl Expired {
+    fn of<T: 'static>(_queue: &mut DeletedEntries<T>) -> Self {
+        Self(())
+    }
 
-/// Forgets the entries of a queue when dropped. Entries own nothing by themselves, so forgetting them
-/// frees nothing: after a panic while freeing, the entries not yet freed leak, and none is freed twice.
-#[cfg(feature = "persistence")]
-struct ForgetOnDrop<'a>(&'a mut boxcar::Vec<Retired>);
-
-#[cfg(feature = "persistence")]
-impl Drop for ForgetOnDrop<'_> {
-    fn drop(&mut self) {
-        // Clearing in place keeps the queue's buckets for the next revision's retirements.
-        self.0.clear();
+    /// Frees an allocation of the queue.
+    fn free<T>(&self, allocation: Retiring<T>) {
+        // SAFETY: `Retiring` is the allocation of a `Box<T>`, handed over by its only owner, and
+        // `self` is the proof that no alias of it is alive.
+        drop(unsafe { Box::from_raw(allocation.0.as_ptr()) });
     }
 }
 
-#[cfg(not(feature = "persistence"))]
-impl<T: Send + Sync + 'static> DeletedEntries<T> {
-    /// Transfer an owned memo to the queue without reconstructing its pointer.
-    #[inline]
-    pub(super) fn push_owned(&self, memo: SharedBox<T>) {
-        self.memos.push(Retired(Some(memo)));
-    }
-
-    /// Free all deleted memos, keeping the list available for reuse.
-    ///
-    /// The queue belongs to an ingredient of the storage that published its allocations, so
-    /// a mutable borrow excludes their readers, which borrow that storage.
-    pub(super) fn clear(&mut self) -> usize {
-        let count = self.memos.count();
-        self.memos.clear();
-        count
-    }
-}
-
-#[cfg(feature = "persistence")]
-impl<T: Send + Sync + 'static> Default for DeletedEntries<T> {
+impl<T: 'static> Default for DeletedEntries<T> {
     fn default() -> Self {
         Self {
             queue: ErasedQueue {
                 memos: Default::default(),
-                free: free_box::<T>,
-                type_id: std::any::TypeId::of::<T>(),
+                type_id: TypeId::of::<T>(),
             },
-            memo: std::marker::PhantomData,
+            memo: PhantomData,
         }
     }
 }
 
-#[cfg(feature = "persistence")]
 impl<T: Send + Sync + 'static> DeletedEntries<T> {
     /// Transfer an owned memo to the queue without reconstructing its pointer.
     #[inline]
@@ -154,6 +89,7 @@ impl<T: Send + Sync + 'static> DeletedEntries<T> {
     }
 
     /// The queue without the type of its entries, for what does not know it.
+    #[cfg(feature = "persistence")]
     #[inline]
     pub(super) fn erased(&self) -> &ErasedQueue {
         &self.queue
@@ -164,10 +100,11 @@ impl<T: Send + Sync + 'static> DeletedEntries<T> {
     /// The queue belongs to an ingredient of the storage that published its allocations, so
     /// a mutable borrow excludes their readers, which borrow that storage.
     pub(super) fn clear(&mut self) -> usize {
-        self.queue.clear()
+        self.free_all()
     }
 
     /// Deduplication must retire displaced allocations just like publication.
+    #[cfg(feature = "persistence")]
     pub(super) fn retire_matching_variants(
         &self,
         variants: &mut Vec<crate::variants::Kept<SharedBox<T>>>,
@@ -189,12 +126,51 @@ impl<T: Send + Sync + 'static> DeletedEntries<T> {
     }
 }
 
-#[cfg(feature = "persistence")]
+impl<T: 'static> DeletedEntries<T> {
+    fn free_all(&mut self) -> usize {
+        let count = self.queue.memos.count();
+        // Every revision clears every function's queue and most are empty: iterating one would scan all
+        // of its bucket slots to find nothing.
+        if count == 0 {
+            return 0;
+        }
+        let expired = Expired::of(self);
+        let type_id = self.queue.type_id;
+        let guard = ForgetOnDrop(&mut self.queue.memos);
+        for (_, entry) in guard.0.iter() {
+            // Each entry is read once, and the guard forgets them all after, or on unwinding.
+            if let Some(entry) = NonNull::new(entry.load(Ordering::Relaxed)) {
+                expired.free(Retiring::<T>::of_entry(entry, type_id));
+            }
+        }
+        drop(guard);
+        count
+    }
+}
+
+impl<T: 'static> Drop for DeletedEntries<T> {
+    fn drop(&mut self) {
+        self.free_all();
+    }
+}
+
+/// Forgets the entries of a queue when dropped. Entries own nothing by themselves, so forgetting them
+/// frees nothing: after a panic while freeing, the entries not yet freed leak, and none is freed twice.
+struct ForgetOnDrop<'a>(&'a mut boxcar::Vec<AtomicPtr<()>>);
+
+impl Drop for ForgetOnDrop<'_> {
+    fn drop(&mut self) {
+        // Clearing in place keeps the queue's buckets for the next revision's retirements.
+        self.0.clear();
+    }
+}
+
 impl ErasedQueue {
     /// The one copy of the push, whatever is retired.
-    #[inline(never)]
+    #[cfg_attr(feature = "persistence", inline(never))]
+    #[cfg_attr(not(feature = "persistence"), inline)]
     fn push_ptr(&self, memo: NonNull<()>) {
-        self.memos.push(Retired(memo));
+        self.memos.push(AtomicPtr::new(memo.as_ptr()));
     }
 
     /// Transfer an owner that no longer knows its type to the queue.
@@ -202,6 +178,7 @@ impl ErasedQueue {
     /// # Panics
     ///
     /// If the owner is not of the type the queue holds.
+    #[cfg(feature = "persistence")]
     pub(super) fn push_erased(&self, memo: OwnedMemo) {
         assert_eq!(
             memo.vtable.type_id, self.type_id,
@@ -209,33 +186,6 @@ impl ErasedQueue {
         );
         let (value, _) = memo.into_parts();
         self.push_ptr(value);
-    }
-
-    fn clear(&mut self) -> usize {
-        let count = self.memos.count();
-        // Every revision clears every function's queue and most are empty: iterating one would scan all
-        // of its bucket slots to find nothing.
-        if count == 0 {
-            return 0;
-        }
-        let free = self.free;
-        let guard = ForgetOnDrop(&mut self.memos);
-        for (_, retired) in guard.0.iter() {
-            // SAFETY: The owner transferred the allocation to the queue exactly once, and only this
-            // clear, through an exclusive borrow of the publishing storage, or the queue's drop frees it,
-            // after which the guard forgets the entry. `free` is the function for the type the
-            // allocation was made as.
-            unsafe { free(retired.0) };
-        }
-        drop(guard);
-        count
-    }
-}
-
-#[cfg(feature = "persistence")]
-impl Drop for ErasedQueue {
-    fn drop(&mut self) {
-        self.clear();
     }
 }
 
@@ -254,6 +204,22 @@ pub(super) struct SharedBox<T> {
         crate::nonce::Nonce<crate::zalsa::StorageNonce>,
         crate::Revision,
     )>,
+}
+
+// SAFETY: This owner has the same thread transfer requirements as `Box<T>`.
+unsafe impl<T: Send> Send for SharedBox<T> {}
+// SAFETY: Shared access exposes only `&T`, as with `Box<T>`.
+unsafe impl<T: Sync> Sync for SharedBox<T> {}
+
+/// Frees an allocation made as a `Box<T>`.
+///
+/// # Safety
+///
+/// `memo` must have come from a `Box<T>` that nothing else owns or will free.
+#[cfg(feature = "persistence")]
+unsafe fn free_box<T>(memo: NonNull<()>) {
+    // SAFETY: Guaranteed by the caller.
+    drop(unsafe { Box::from_raw(memo.cast::<T>().as_ptr()) });
 }
 
 impl<T> SharedBox<T> {
@@ -281,21 +247,23 @@ impl<T> SharedBox<T> {
         }
     }
 
-    /// Adopt an allocation as if published in `zalsa`, so tests can hold aliases to it.
-    ///
-    /// # Safety
-    ///
-    /// `value` must come from `Box::into_raw` (or an equivalent leak) and have no
-    /// other owner. Aliases must not outlive `zalsa`'s next exclusive revision change.
+    /// A fresh allocation as if published in `zalsa`, so tests can hold aliases to it. A published
+    /// owner is only ever less able to free than one that is not.
     #[cfg(all(test, not(feature = "shuttle")))]
-    pub(super) unsafe fn from_raw(value: NonNull<T>, zalsa: &crate::zalsa::Zalsa) -> Self {
+    pub(super) fn published(value: Box<T>, zalsa: &crate::zalsa::Zalsa) -> Self {
         #[cfg(not(feature = "persistence"))]
         let _ = zalsa;
         Self {
-            value,
+            value: NonNull::from(Box::leak(value)),
             #[cfg(feature = "persistence")]
             publication: Some((zalsa.nonce(), zalsa.current_revision())),
         }
+    }
+
+    /// Where the allocation is, for a test to read it as a published reader does.
+    #[cfg(all(test, not(feature = "shuttle")))]
+    pub(super) fn pointer(&self) -> NonNull<T> {
+        self.value
     }
 
     #[cfg(feature = "persistence")]
@@ -631,11 +599,10 @@ mod tests {
         let mut zalsa = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
         let mut foreign = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
         let drops = Arc::new(AtomicUsize::new(0));
-        let pointer = NonNull::from(Box::leak(Box::new(CountDrop(drops.clone()))));
+        let owner = SharedBox::published(Box::new(CountDrop(drops.clone())), &zalsa);
+        let pointer = owner.pointer();
         // SAFETY: The reader expires before borrowing the owning storage exclusively.
         let reader = unsafe { pointer.as_ref() };
-        // SAFETY: The sole owner is retained on rejection, then reclaimed after the reader expires.
-        let owner = unsafe { SharedBox::from_raw(pointer, &zalsa) };
         let owner = {
             let mut memos = foreign.exclusive_memos();
             owner
@@ -678,13 +645,12 @@ mod tests {
     fn unwinding_retires_published_allocations_without_invalidating_readers() {
         let zalsa = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
         let drops = Arc::new(AtomicUsize::new(0));
-        let pointer = NonNull::from(Box::leak(Box::new(CountDrop(drops.clone()))));
+        let owner = SharedBox::published(Box::new(CountDrop(drops.clone())), &zalsa);
+        let pointer = owner.pointer();
         // SAFETY: The allocation remains in the queue until after this reader's last use.
         let reader = unsafe { pointer.as_ref() };
         let mut queue = DeletedEntries::default();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            // SAFETY: This is the sole owner, and the guard retains it through unwinding.
-            let owner = unsafe { SharedBox::from_raw(pointer, &zalsa) };
             let _guard = RetireOnDrop::new(&queue, owner);
             panic!("a codec or dependency validation panicked");
         }));
@@ -699,11 +665,10 @@ mod tests {
     fn replacing_duplicate_variants_preserves_readers_until_exclusive_cleanup() {
         let zalsa = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
         let drops = Arc::new(AtomicUsize::new(0));
-        let pointer = NonNull::from(Box::leak(Box::new(CountDrop(drops.clone()))));
+        let owner = SharedBox::published(Box::new(CountDrop(drops.clone())), &zalsa);
+        let pointer = owner.pointer();
         // SAFETY: The reader's last use precedes exclusive queue cleanup.
         let reader = unsafe { pointer.as_ref() };
-        // SAFETY: Ownership moves from the variant into the deletion queue below.
-        let owner = unsafe { SharedBox::from_raw(pointer, &zalsa) };
         let mut variants = vec![crate::variants::Kept {
             held: Some((crate::variants::Read::default(), owner)),
             saved: None,
@@ -722,11 +687,10 @@ mod tests {
     fn dropping_a_published_owner_outside_retirement_leaks_instead_of_freeing() {
         let zalsa = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
         let drops = Arc::new(AtomicUsize::new(0));
-        let pointer = NonNull::from(Box::leak(Box::new(CountDrop(drops.clone()))));
+        let owner = SharedBox::published(Box::new(CountDrop(drops.clone())), &zalsa);
+        let pointer = owner.pointer();
         // SAFETY: The leaked allocation stays valid, so this reader outlives its owner.
         let reader = unsafe { pointer.as_ref() };
-        // SAFETY: This is the sole owner, and the test frees the allocation only once below.
-        let owner = unsafe { SharedBox::from_raw(pointer, &zalsa) };
         let leaked = LEAKED_PUBLICATIONS.load(Ordering::Relaxed);
         drop(owner);
         assert!(LEAKED_PUBLICATIONS.load(Ordering::Relaxed) > leaked);
@@ -740,9 +704,7 @@ mod tests {
     fn dropping_a_queue_frees_its_retired_allocations() {
         let zalsa = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
         let drops = Arc::new(AtomicUsize::new(0));
-        let pointer = NonNull::from(Box::leak(Box::new(CountDrop(drops.clone()))));
-        // SAFETY: This is the sole owner, and no reader is created.
-        let owner = unsafe { SharedBox::from_raw(pointer, &zalsa) };
+        let owner = SharedBox::published(Box::new(CountDrop(drops.clone())), &zalsa);
         let queue = DeletedEntries::default();
         queue.push_owned(owner);
         drop(queue);
@@ -814,11 +776,10 @@ mod tests {
     fn published_allocations_require_a_revision_boundary_in_their_own_storage() {
         let mut zalsa = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
         let mut foreign = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
-        let pointer = NonNull::from(Box::leak(Box::new(String::from("still borrowed"))));
+        let owner = SharedBox::published(Box::new(String::from("still borrowed")), &zalsa);
+        let pointer = owner.pointer();
         // SAFETY: This reader's last use precedes the owning storage's revision change.
         let reader = unsafe { pointer.as_ref() };
-        // SAFETY: The only published reader expires before reclamation below.
-        let owner = unsafe { SharedBox::from_raw(pointer, &zalsa) };
         let owner = owner.try_into_box(&zalsa).expect_err("same revision");
         assert_eq!(reader, "still borrowed");
         foreign.new_revision();
@@ -844,9 +805,10 @@ mod tests {
         let zalsa = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
         let drops = Arc::new(AtomicUsize::new(0));
         let push = |queue: &DeletedEntries<CountDrop>| {
-            let pointer = NonNull::from(Box::leak(Box::new(CountDrop(drops.clone()))));
-            // SAFETY: The only owner is given to the queue, and nothing reads it.
-            queue.push_owned(unsafe { SharedBox::from_raw(pointer, &zalsa) });
+            queue.push_owned(SharedBox::published(
+                Box::new(CountDrop(drops.clone())),
+                &zalsa,
+            ));
         };
 
         let mut queue = DeletedEntries::<CountDrop>::default();

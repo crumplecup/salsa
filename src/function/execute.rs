@@ -1687,16 +1687,14 @@ fn flatten_cycle_dependencies(
 mod variant_search_tests {
     use super::VariantSearch;
     use crate::function::delete::SharedBox;
-    use std::ptr::NonNull;
 
     #[test]
     fn validation_unwinding_returns_published_memos_without_freeing_them() {
         let zalsa = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
-        let pointer = NonNull::from(Box::leak(Box::new(String::from("published value"))));
+        let owner = SharedBox::published(Box::new(String::from("published value")), &zalsa);
+        let pointer = owner.pointer();
         // SAFETY: The retained map keeps this allocation alive until after the last read below.
         let reader = unsafe { pointer.as_ref() };
-        // SAFETY: The map is the sole owner; its allocation outlives the published reader.
-        let owner = unsafe { SharedBox::from_raw(pointer, &zalsa) };
         // SAFETY: Zero is a representable ID; the map does not access database slots.
         let id = unsafe { crate::Id::from_index(0) };
         let variants = std::sync::Mutex::new(crate::hash::FxHashMap::default());
