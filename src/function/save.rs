@@ -814,3 +814,87 @@ pub(super) fn write_held<M: serde::ser::SerializeMap>(
     }
     Ok(())
 }
+
+/// A kept memo as writing the kept results sees it: its header, and its encoding as it is saved.
+pub(super) trait VariantMemo: super::delete::Headed {
+    fn encode(
+        &self,
+        zalsa: &Zalsa,
+        errors: Option<&crate::save::SaveContext>,
+        read: &crate::variants::Read,
+        parts: VariantParts,
+    ) -> Result<Vec<u8>, rmp_serde::encode::Error>;
+}
+
+/// One kept result as it is written: what it read and its memo if it is in memory, and the bytes it has saved, which are made when it has none.
+pub(super) struct KeptRef<'a> {
+    pub(super) held: Option<(&'a crate::variants::Read, &'a dyn VariantMemo)>,
+    pub(super) saved: &'a mut Option<Arc<[u8]>>,
+    pub(super) idle_since: Option<u64>,
+}
+
+/// Bytes written as a byte string.
+struct AsBytes<'a>(&'a [u8]);
+
+impl serde::Serialize for AsBytes<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(self.0)
+    }
+}
+
+/// The kept results (see `crate::variants`), an entry for each key and in the order of the keys, so that they are cut and taken from the last state as the
+/// memos are. Each result is the bytes it has, and is encoded only when it has none. Gives how many are kept in memory only.
+pub(super) fn write_kept<M: serde::ser::SerializeMap>(
+    map: &mut M,
+    errors: Option<&crate::save::SaveContext>,
+    name: &'static str,
+    zalsa: &Zalsa,
+    kept: &mut [(crate::Id, Vec<KeptRef<'_>>)],
+) -> Result<u64, M::Error> {
+    kept.sort_unstable_by_key(|(id, _)| id.as_bits());
+    let mut native_only_variants = 0u64;
+    for (id, of_key) in kept.iter_mut() {
+        for result in of_key.iter_mut().filter(|result| result.saved.is_none()) {
+            let Some((read, memo)) = result.held else {
+                continue;
+            };
+            // These variants retain native payloads or unsaved producer identities.
+            // Keep them usable in memory; a restart uses native replay.
+            if !read.is_persistable() {
+                native_only_variants += 1;
+                continue;
+            }
+            let parts = variant_parts(zalsa, read, memo.header());
+            let bytes = memo.encode(zalsa, errors, read, parts).map_err(|source| {
+                crate::save::encode_error(
+                    errors,
+                    crate::SaveErrorKind::Variant { query: name },
+                    source,
+                )
+            })?;
+            crate::variants::ENCODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            *result.saved = Some(Arc::from(bytes));
+        }
+        let mut results: Vec<(Option<u64>, AsBytes<'_>)> = of_key
+            .iter()
+            .filter_map(|result| {
+                result
+                    .saved
+                    .as_deref()
+                    .map(|saved| (result.idle_since, AsBytes(saved)))
+            })
+            .collect();
+        sort_by_bytes(&mut results);
+        map.serialize_entry(
+            &format!("{}{}", super::persistence::KEPT, id.as_bits()),
+            &results,
+        )?;
+    }
+    Ok(native_only_variants)
+}
+
+/// `results` in the order of their bytes: not compiled for each query.
+#[inline(never)]
+fn sort_by_bytes(results: &mut [(Option<u64>, AsBytes<'_>)]) {
+    results.sort_unstable_by_key(|result| result.1.0);
+}

@@ -2206,75 +2206,25 @@ mod persistence {
 
             // The kept results (see `crate::variants`), an entry for each key and in the order of the keys, so that they are cut and taken from the last state as the
             // memos are. Each result is the bytes it has, and is encoded only when it has none.
-            let mut keys: Vec<Id> = kept.keys().copied().collect();
-            crate::chunks::sort_ids(&mut keys);
-            let mut native_only_variants = 0u64;
-            for id in keys {
-                let Some(of_key) = kept.get_mut(&id) else {
-                    continue;
-                };
-                for result in of_key.iter_mut().filter(|result| result.saved.is_none()) {
-                    let Some((read, memo)) = result.held.as_ref() else {
-                        continue;
-                    };
-                    // These variants retain native payloads or unsaved producer identities.
-                    // Keep them usable in memory; a restart uses native replay.
-                    if !read.is_persistable() {
-                        native_only_variants += 1;
-                        continue;
-                    }
-                    let memo = memo.as_ref();
-                    let super::save::VariantParts {
-                        said,
-                        edges,
-                        #[cfg(feature = "accumulator")]
-                        contributors,
-                        replays,
-                    } = super::save::variant_parts(zalsa, read, &memo.header);
-                    // A kept variant is decoded when its key is looked at, apart from the table: it is written in full.
-                    let memo = memo.with_origin(
-                        PersistentQueryOrigin::shared_derived(Vec::new(), edges),
-                        memo.counts_as_current(zalsa),
-                        replays,
-                        *errors,
-                        None,
-                    );
-                    #[cfg(feature = "accumulator")]
-                    let memo = memo.with_contributors(contributors);
-                    #[cfg(feature = "accumulator")]
-                    let memo = memo.with_contribution_snapshot(read.contribution_snapshot.clone());
-                    // Old variants use a two-element tuple. Append value guards
-                    // only for creators; revision stamps must not cross a restart.
-                    let bytes = match &read.outputs {
-                        Some(outputs) => {
-                            rmp_serde::to_vec(&(said, memo, outputs.saved_fingerprints()))
-                        }
-                        None => rmp_serde::to_vec(&(said, memo)),
-                    }
-                    .map_err(|source| {
-                        crate::save::encode_error(
-                            *errors,
-                            crate::SaveErrorKind::Variant {
-                                query: C::DEBUG_NAME,
-                            },
-                            source,
-                        )
-                    })?;
-                    crate::variants::ENCODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    result.saved = Some(Arc::from(bytes));
-                }
-                let mut results: Vec<(Option<u64>, AsBytes<'_>)> = of_key
-                    .iter()
-                    .filter_map(|result| {
-                        result
-                            .saved
-                            .as_deref()
-                            .map(|saved| (result.idle_since, AsBytes(saved)))
-                    })
-                    .collect();
-                sort_by_bytes(&mut results);
-                map.serialize_entry(&format!("{KEPT}{}", id.as_bits()), &results)?;
-            }
+            let mut results: Vec<(Id, Vec<super::save::KeptRef<'_>>)> = kept
+                .iter_mut()
+                .map(|(&id, of_key)| {
+                    let refs = of_key
+                        .iter_mut()
+                        .map(|result| super::save::KeptRef {
+                            held: result.held.as_ref().map(|(read, memo)| {
+                                (read, memo.as_ref() as &dyn super::save::VariantMemo)
+                            }),
+                            saved: &mut result.saved,
+                            idle_since: result.idle_since,
+                        })
+                        .collect();
+                    (id, refs)
+                })
+                .collect();
+            let native_only_variants =
+                super::save::write_kept(&mut map, *errors, C::DEBUG_NAME, zalsa, &mut results)?;
+            drop(results);
 
             // The held structs (see `held`), an entry for each key in the order of the keys.
             super::save::write_held(&mut map, &held)?;
@@ -2321,6 +2271,42 @@ mod persistence {
             }
 
             map.end()
+        }
+    }
+
+    impl<C: Configuration> super::save::VariantMemo for Memo<C> {
+        fn encode(
+            &self,
+            zalsa: &Zalsa,
+            errors: Option<&crate::save::SaveContext>,
+            read: &crate::variants::Read,
+            parts: super::save::VariantParts,
+        ) -> Result<Vec<u8>, rmp_serde::encode::Error> {
+            let super::save::VariantParts {
+                said,
+                edges,
+                #[cfg(feature = "accumulator")]
+                contributors,
+                replays,
+            } = parts;
+            // A kept variant is decoded when its key is looked at, apart from the table: it is written in full.
+            let memo = self.with_origin(
+                PersistentQueryOrigin::shared_derived(Vec::new(), edges),
+                self.counts_as_current(zalsa),
+                replays,
+                errors,
+                None,
+            );
+            #[cfg(feature = "accumulator")]
+            let memo = memo.with_contributors(contributors);
+            #[cfg(feature = "accumulator")]
+            let memo = memo.with_contribution_snapshot(read.contribution_snapshot.clone());
+            // Old variants use a two-element tuple. Append value guards
+            // only for creators; revision stamps must not cross a restart.
+            match &read.outputs {
+                Some(outputs) => rmp_serde::to_vec(&(said, memo, outputs.saved_fingerprints())),
+                None => rmp_serde::to_vec(&(said, memo)),
+            }
         }
     }
 
@@ -2702,22 +2688,7 @@ mod persistence {
     pub(super) const HELD: &str = "held:";
 
     /// The start of the key of an entry that holds the kept results of a key.
-    const KEPT: &str = "kept:";
-
-    /// Bytes written as a byte string.
-    struct AsBytes<'a>(&'a [u8]);
-
-    /// `results` in the order of their bytes: not compiled for each query.
-    #[inline(never)]
-    fn sort_by_bytes(results: &mut [(Option<u64>, AsBytes<'_>)]) {
-        results.sort_unstable_by_key(|result| result.1.0);
-    }
-
-    impl serde::Serialize for AsBytes<'_> {
-        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-            serializer.serialize_bytes(self.0)
-        }
-    }
+    pub(super) const KEPT: &str = "kept:";
 
     /// A byte string read back.
     struct FromBytes(Vec<u8>);
