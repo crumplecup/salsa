@@ -1911,6 +1911,7 @@ mod save;
 #[cfg(feature = "persistence")]
 mod persistence {
     use super::{Configuration, IngredientImpl, Memo};
+    use crate::Id;
     use crate::flatten::{EdgeFlattener, LeafSet, Runs};
     use crate::hash::FxHashMap;
     use crate::plumbing::{MemoIngredientMap, SalsaStructInDb};
@@ -1918,7 +1919,6 @@ mod persistence {
     use crate::zalsa::Zalsa;
     use crate::zalsa_local::persistence::PersistentQueryOrigin;
     use crate::zalsa_local::{QueryEdge, QueryOriginRef};
-    use crate::{Id, IngredientIndex};
 
     use serde::de;
     use serde::ser::SerializeMap;
@@ -2828,48 +2828,15 @@ mod persistence {
                         memo,
                         output_fingerprints,
                     }) => {
-                        #[cfg(feature = "accumulator")]
-                        if let Some(snapshot) = memo.header.revisions.contribution_snapshot()
-                            && let Err(error) = snapshot.validate_root(self.database_key_index(id))
-                        {
-                            crate::tracing::diag!(WARN, target: "salsa::variants", query = C::DEBUG_NAME, %error, "a kept contribution graph has the wrong root");
+                        let Some(read) = crate::function::keep::read_of_saved(
+                            C::DEBUG_NAME,
+                            self.database_key_index(id),
+                            &memo.header,
+                            said,
+                            output_fingerprints,
+                        ) else {
                             return false;
-                        }
-                        let mut read: crate::variants::Read = said
-                            .into_iter()
-                            .map(|(ingredient, id, held)| {
-                                (
-                                    crate::key::DatabaseKeyIndex::new(
-                                        IngredientIndex::new(ingredient),
-                                        Id::from_bits(id),
-                                    ),
-                                    held,
-                                )
-                            })
-                            .collect();
-                        #[cfg(feature = "accumulator")]
-                        {
-                            read.contribution_snapshot =
-                                memo.header.revisions.contribution_snapshot().cloned();
-                            read.contributors =
-                                memo.header.revisions.contributors().map(|edges| {
-                                    crate::function::accumulator_graph::ContributorLinks::Persisted(
-                                        std::sync::Arc::from(edges),
-                                    )
-                                });
-                        }
-                        if let Some(fingerprints) = output_fingerprints {
-                            let Some(outputs) = crate::variants::TrackedOutputs::from_saved(
-                                self.database_key_index(id),
-                                memo.header.revisions.tracked_struct_ids(),
-                                fingerprints,
-                            ) else {
-                                crate::tracing::diag!(WARN, target: "salsa::variants", query = C::DEBUG_NAME, "a kept result has an invalid output guard count");
-                                return false;
-                            };
-                            read.outputs = Some(outputs);
-                        }
-                        crate::variants::DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        };
                         result.held = Some((
                             read,
                             crate::function::delete::SharedBox::from_box(Box::new(memo)),

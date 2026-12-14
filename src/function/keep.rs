@@ -405,3 +405,51 @@ impl<C: super::Configuration> KeepSource for super::IngredientImpl<C> {
         Some(memo)
     }
 }
+
+/// What a kept result that was saved read, as it is read when it is kept in memory: from what it said, and what its memo says of the structs it made.
+/// `None`, and said, if what was saved cannot be what was kept.
+#[cold]
+pub(super) fn read_of_saved(
+    name: &'static str,
+    key: DatabaseKeyIndex,
+    header: &MemoHeader,
+    said: Vec<(u32, u64, u64)>,
+    output_fingerprints: Option<Box<[u64]>>,
+) -> Option<crate::variants::Read> {
+    #[cfg(feature = "accumulator")]
+    if let Some(snapshot) = header.revisions.contribution_snapshot()
+        && let Err(error) = snapshot.validate_root(key)
+    {
+        crate::tracing::diag!(WARN, target: "salsa::variants", query = name, %error, "a kept contribution graph has the wrong root");
+        return None;
+    }
+    let mut read: crate::variants::Read = said
+        .into_iter()
+        .map(|(ingredient, id, held)| {
+            (
+                DatabaseKeyIndex::new(IngredientIndex::new(ingredient), Id::from_bits(id)),
+                held,
+            )
+        })
+        .collect();
+    #[cfg(feature = "accumulator")]
+    {
+        read.contribution_snapshot = header.revisions.contribution_snapshot().cloned();
+        read.contributors = header.revisions.contributors().map(|edges| {
+            accumulator_graph::ContributorLinks::Persisted(std::sync::Arc::from(edges))
+        });
+    }
+    if let Some(fingerprints) = output_fingerprints {
+        let Some(outputs) = crate::variants::TrackedOutputs::from_saved(
+            key,
+            header.revisions.tracked_struct_ids(),
+            fingerprints,
+        ) else {
+            crate::tracing::diag!(WARN, target: "salsa::variants", query = name, "a kept result has an invalid output guard count");
+            return None;
+        };
+        read.outputs = Some(outputs);
+    }
+    crate::variants::DECODED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Some(read)
+}
