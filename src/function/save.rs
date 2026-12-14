@@ -735,3 +735,82 @@ pub(super) fn variant_parts(
         replays: header.accumulator_replay_for_variant(zalsa, read).is_some(),
     }
 }
+
+/// The list of edges the sets are positions in, and the sets: both, when they were made; else the chunks of the last state they are in, and what was added to those.
+pub(super) fn write_table<M: serde::ser::SerializeMap>(
+    map: &mut M,
+    blobs: bool,
+    table: Option<&crate::flatten::LocalSets>,
+    table_taken: Option<&(Vec<usize>, usize)>,
+    appended: Option<&crate::flatten::LocalSets>,
+) -> Result<(), M::Error> {
+    match (table, table_taken) {
+        (Some((universe, table)), _) => {
+            // As bytes of their own, as the memos are: read from them with the format, and not an element at a time
+            // through the erasure of the restore.
+            crate::blob::serialize_entry(
+                map,
+                blobs,
+                "universe",
+                universe,
+                serde::ser::Error::custom,
+            )?;
+            crate::blob::serialize_entry(
+                map,
+                blobs,
+                "sets",
+                &crate::set_table::Table {
+                    sets: table,
+                    packed: blobs,
+                },
+                serde::ser::Error::custom,
+            )?;
+        }
+        (None, Some((chunks, _))) => {
+            for index in chunks {
+                map.serialize_entry(&format!("{}{index}", crate::chunks::REUSED_PREFIX), &())?;
+            }
+            if let Some((universe, table)) = appended {
+                crate::blob::serialize_entry(
+                    map,
+                    blobs,
+                    &format!("universe+{}", chunks.len()),
+                    universe,
+                    serde::ser::Error::custom,
+                )?;
+                crate::blob::serialize_entry(
+                    map,
+                    blobs,
+                    &format!("sets+{}", chunks.len()),
+                    &crate::set_table::Table {
+                        sets: table,
+                        packed: blobs,
+                    },
+                    serde::ser::Error::custom,
+                )?;
+            }
+        }
+        (None, None) => {}
+    }
+    Ok(())
+}
+
+/// The held structs, an entry for each key in the order of the keys.
+pub(super) fn write_held<M: serde::ser::SerializeMap>(
+    map: &mut M,
+    held: &super::layers::HeldStructs,
+) -> Result<(), M::Error> {
+    let mut keys: Vec<crate::Id> = held.keys().copied().collect();
+    crate::chunks::sort_ids(&mut keys);
+    for id in keys {
+        let of_key: Vec<(&crate::tracked_struct::Identity, u64)> = held[&id]
+            .iter()
+            .map(|(identity, made)| (identity, made.as_bits()))
+            .collect();
+        map.serialize_entry(
+            &format!("{}{}", super::persistence::HELD, id.as_bits()),
+            &of_key,
+        )?;
+    }
+    Ok(())
+}

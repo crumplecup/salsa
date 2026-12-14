@@ -2108,57 +2108,13 @@ mod persistence {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut map = serializer.serialize_map(Some(count + 2 + kept.len() + held.len()))?;
             // The list of edges the sets are positions in, then the sets.
-            match (&table, &table_taken) {
-                (Some((universe, table)), _) => {
-                    // As bytes of their own, as the memos are: read from them with the format, and not an element at a time
-                    // through the erasure of the restore.
-                    crate::blob::serialize_entry(
-                        &mut map,
-                        blobs,
-                        "universe",
-                        universe,
-                        serde::ser::Error::custom,
-                    )?;
-                    crate::blob::serialize_entry(
-                        &mut map,
-                        blobs,
-                        "sets",
-                        &crate::set_table::Table {
-                            sets: table,
-                            packed: blobs,
-                        },
-                        serde::ser::Error::custom,
-                    )?;
-                }
-                (None, Some((chunks, _))) => {
-                    for index in chunks {
-                        map.serialize_entry(
-                            &format!("{}{index}", crate::chunks::REUSED_PREFIX),
-                            &(),
-                        )?;
-                    }
-                    if let Some((universe, table)) = &appended {
-                        crate::blob::serialize_entry(
-                            &mut map,
-                            blobs,
-                            &format!("universe+{}", chunks.len()),
-                            universe,
-                            serde::ser::Error::custom,
-                        )?;
-                        crate::blob::serialize_entry(
-                            &mut map,
-                            blobs,
-                            &format!("sets+{}", chunks.len()),
-                            &crate::set_table::Table {
-                                sets: table,
-                                packed: blobs,
-                            },
-                            serde::ser::Error::custom,
-                        )?;
-                    }
-                }
-                (None, None) => {}
-            }
+            super::save::write_table(
+                &mut map,
+                blobs,
+                table.as_ref(),
+                table_taken.as_ref(),
+                appended.as_ref(),
+            )?;
             let after_table = started.elapsed();
             // Second pass: each memo, with its origin as the sets are numbered, and for each run of
             // memos that is a chunk of the last state and as it was, the chunk and not the memos.
@@ -2321,15 +2277,7 @@ mod persistence {
             }
 
             // The held structs (see `held`), an entry for each key in the order of the keys.
-            let mut keys: Vec<Id> = held.keys().copied().collect();
-            crate::chunks::sort_ids(&mut keys);
-            for id in keys {
-                let of_key: Vec<(&crate::tracked_struct::Identity, u64)> = held[&id]
-                    .iter()
-                    .map(|(identity, made)| (identity, made.as_bits()))
-                    .collect();
-                map.serialize_entry(&format!("{HELD}{}", id.as_bits()), &of_key)?;
-            }
+            super::save::write_held(&mut map, &held)?;
             let after_kept = started.elapsed();
             if count > 0 {
                 let [clean_memos, not_clean_in_memory, not_clean_other] = counts;
@@ -2751,7 +2699,7 @@ mod persistence {
     }
 
     /// The start of the key of an entry that holds the held structs of a key.
-    const HELD: &str = "held:";
+    pub(super) const HELD: &str = "held:";
 
     /// The start of the key of an entry that holds the kept results of a key.
     const KEPT: &str = "kept:";
