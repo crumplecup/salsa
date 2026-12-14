@@ -12,6 +12,7 @@ use crate::hash::FxHashMap;
 use crate::key::DatabaseKeyIndex;
 use crate::sync::Arc;
 use crate::zalsa::{MemoReader, Zalsa};
+use crate::zalsa_local::QueryEdge;
 
 /// What a save asks of a memo that is its value's, and not its header's.
 #[derive(Clone, Copy)]
@@ -342,6 +343,164 @@ impl<'a> Looking<'a> {
             ordering,
         }
     }
+}
+
+impl Looked {
+    /// The table of sets the memos refer to: the last state's, taken as it is, when no set is new and the memos that share its chunk are as
+    /// they were, and else made again of all the sets there are.
+    pub(super) fn tabled(mut self, name: &'static str) -> Tabled {
+        let Self {
+            ref keys,
+            ref clean,
+            ref plan,
+            keeping,
+            ref mut numbers,
+            restored_count,
+            ref added,
+            made_seen,
+            ref mut flattener,
+            count,
+            not_kept,
+            started,
+            ..
+        } = self;
+        let mut table_why = "taken";
+        let (mut sharing_memos, mut sharing_not_kept) = (0u64, 0u64);
+        // The chunks of the last file that are its table of sets, and the memos the first has with it: `universe` and `sets`
+        // at first, and each time sets were added since, a piece with the list of edges they added and the sets.
+        let table_taken: Option<(Vec<usize>, usize)> = 'table: {
+            let Some(plan) = plan.as_ref() else {
+                table_why = "the last file did not have this ingredient cut";
+                break 'table None;
+            };
+            let Some(restored) = keeping else {
+                table_why = "the ingredient restored no sets";
+                break 'table None;
+            };
+            if restored.count() == 0 && !added.is_empty() {
+                table_why = "the last table had no sets to add to";
+                break 'table None;
+            }
+            let chunks: Vec<usize> = plan
+                .iter()
+                .enumerate()
+                .filter(|(_, chunk)| crate::chunks::is_table_key(&chunk.first_key))
+                .map(|(index, _)| index)
+                .collect();
+            let Some(&first) = chunks.first() else {
+                table_why = "the plan has no chunk of sets";
+                break 'table None;
+            };
+            let chunk = &plan[first];
+            if chunk.first_key != "universe" {
+                table_why = "the table of the last file does not begin with the list of edges";
+                break 'table None;
+            }
+            // What was added is a piece of a list of edges and the sets, and nothing else.
+            if chunks[1..].iter().enumerate().any(|(piece, &index)| {
+                plan[index].first_key != format!("universe+{}", piece + 1)
+                    || plan[index].entries != 2
+            }) {
+                table_why = "a piece added to the table is not as it was made";
+                break 'table None;
+            }
+            let Some(memos) = chunk
+                .entries
+                .checked_sub(2)
+                .and_then(|memos| usize::try_from(memos).ok())
+            else {
+                table_why = "the chunk of sets is cut short";
+                break 'table None;
+            };
+            let (Some(sharing_keys), Some(sharing_clean)) = (keys.get(..memos), clean.get(..memos))
+            else {
+                table_why = "the chunk of sets has more memos than there are";
+                break 'table None;
+            };
+            sharing_memos = memos as u64;
+            sharing_not_kept = sharing_clean.iter().filter(|clean| !**clean).count() as u64;
+            if sharing_not_kept > 0 {
+                table_why = "a memo in the chunk of the sets is not as it was";
+                break 'table None;
+            }
+            if crate::chunks::key_digest(
+                ["universe", "sets"]
+                    .into_iter()
+                    .chain(sharing_keys.iter().map(String::as_str)),
+            ) != chunk.keys
+            {
+                table_why = "the memos in the chunk of the sets are not those the last file had";
+                break 'table None;
+            }
+            Some((chunks, memos))
+        };
+        // The sets there are now that the last table did not have are added to it, as a piece.
+        let appended = table_taken.as_ref().filter(|_| !added.is_empty()).map(|_| {
+            let base: Vec<QueryEdge> = keeping
+                .and_then(|sets| sets.ids().next())
+                .map(|id| crate::flatten::shared_set(id).listed().to_vec())
+                .unwrap_or_default();
+            flattener.localize_extending(&base, added)
+        });
+        crate::tracing::diag!(INFO, target: "salsa::save_reuse",
+            ingredient = name,
+            memos = count as u64,
+            kept = count as u64 - not_kept.iter().sum::<u64>(),
+            not_kept_no_sets = not_kept[0],
+            not_kept_replay = not_kept[1],
+            not_kept_not_the_restored_bytes = not_kept[2],
+            not_kept_out_of_date = not_kept[3],
+            not_kept_bytes_of_another_revision = not_kept[4],
+            restored_sets = keeping.map_or(0, |sets| u64::from(sets.count())),
+            sets = (restored_count + added.len()) as u64,
+            table = table_why,
+            sets_added = added.len() as u64,
+            memos_with_the_table = sharing_memos,
+            of_them_not_kept = sharing_not_kept,
+            "why a save of the memos of an ingredient encodes what it does"
+        );
+        // A table that is made again is made of all the sets there are: the restored ones, which are made as sets now, and the new.
+        let table = table_taken.is_none().then(|| {
+            let mut distinct: Vec<LeafSet> = Vec::with_capacity(restored_count + added.len());
+            if let Some(saved) = keeping {
+                distinct.extend(saved.ids().map(|id| flattener.restored_set(id)));
+                for (number, set) in &flattener.restored_made()[made_seen..] {
+                    if let Some(local) = saved.local(*number) {
+                        numbers.entry(Arc::as_ptr(set)).or_insert(local);
+                    }
+                }
+            }
+            distinct.extend(added.iter().cloned());
+            flattener.localize(&distinct)
+        });
+        let after_localize = started.elapsed();
+        let set_edges: u64 = table
+            .iter()
+            .flat_map(|(_, table)| table.iter().flatten())
+            .map(|(_, length)| u64::from(*length))
+            .sum();
+        Tabled {
+            looked: self,
+            table_taken,
+            appended,
+            table,
+            set_edges,
+            after_localize,
+        }
+    }
+}
+
+/// The memos as they are saved, and the table of the sets they refer to.
+pub(super) struct Tabled {
+    pub(super) looked: Looked,
+    /// The chunks of the last file that are its table, and how many memos share the first, when it is taken as it is.
+    pub(super) table_taken: Option<(Vec<usize>, usize)>,
+    /// What was added to the table that was taken: the list of edges it added, and the sets.
+    pub(super) appended: Option<crate::flatten::LocalSets>,
+    /// The table, when it is made again.
+    pub(super) table: Option<crate::flatten::LocalSets>,
+    pub(super) set_edges: u64,
+    pub(super) after_localize: std::time::Duration,
 }
 
 /// The memos of an ingredient as they are saved: in the order they are saved in, each with the key it is saved under and whether its bytes
