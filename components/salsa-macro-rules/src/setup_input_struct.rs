@@ -195,6 +195,10 @@ macro_rules! setup_input_struct {
                 }
             }
 
+            impl $zalsa_struct::Struct for $Struct {
+                type Configuration = $Configuration;
+            }
+
             impl $zalsa::SalsaStructInDb for $Struct {
                 type MemoIngredientMap = $zalsa::MemoIngredientSingletonIndex;
                 const LEAF_TYPE_IDS: &'static [$zalsa::TypeId] = &[$zalsa::TypeId::of::<$Struct>()];

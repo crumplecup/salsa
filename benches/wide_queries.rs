@@ -303,6 +303,58 @@ fn cached_in(bencher: divan::Bencher, types: usize) {
         });
 }
 
+/// Field reads of an input per cell and pass: a handler reads a few fields of what it was given.
+const READS: usize = 4;
+
+/// Reads the field of every cell, as a handler does.
+#[divan::bench]
+fn field_reads(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let db = salsa::DatabaseImpl::default();
+            let cells = cells(&db);
+            (db, cells)
+        })
+        .bench_local_refs(|(db, cells)| {
+            let db: &dyn Database = db;
+            let mut sum = 0_u32;
+            for _ in 0..PASSES {
+                for &cell in cells.iter() {
+                    for _ in 0..READS {
+                        sum = sum.wrapping_add(black_box(cell).value(db));
+                    }
+                }
+            }
+            black_box(sum);
+        });
+}
+
+/// [`field_reads`] in a session: each cell is adopted once, and its fields are read from the slot.
+#[divan::bench]
+fn field_reads_in(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let db = salsa::DatabaseImpl::default();
+            let cells = cells(&db);
+            (db, cells)
+        })
+        .bench_local_refs(|(db, cells)| {
+            let db: &dyn Database = db;
+            let mut sum = 0_u32;
+            salsa::with_session(db, |session| {
+                for _ in 0..PASSES {
+                    for &cell in cells.iter() {
+                        let slot = session.adopt_input(black_box(cell));
+                        for _ in 0..READS {
+                            sum = sum.wrapping_add(slot.field(session, 0).0);
+                        }
+                    }
+                }
+            });
+            black_box(sum);
+        });
+}
+
 /// Runs every query again because its input changed.
 ///
 /// ```text

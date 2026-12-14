@@ -16,8 +16,10 @@ use std::marker::PhantomData;
 use crate::function::{Configuration, IngredientImpl};
 use crate::id::AsId;
 use crate::ingredient_cache::Bound;
+use crate::input::{self, Value};
 use crate::salsa_struct::SalsaStructInDb;
 use crate::table::memo::MemoTableWithTypes;
+use crate::zalsa::IngredientIndex;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::ZalsaLocal;
 use crate::{Database, Id};
@@ -97,5 +99,66 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
         C: Configuration<DbView = Db>,
     {
         ingredient(self.db, self.zalsa).fetch_in(self.db, self.zalsa_local, key.id, key.table)
+    }
+}
+
+/// An input struct that a session found the slot of, which holds its fields: made by
+/// [`Session::adopt_input`]. Reading a field is the slot's own, and not looked for.
+pub struct Slotted<'s, 'b, S: input::Struct> {
+    key: Branded<'s, 'b, S>,
+    ingredient: IngredientIndex,
+    value: &'s Value<S::Configuration>,
+}
+
+impl<S: input::Struct> Clone for Slotted<'_, '_, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: input::Struct> Copy for Slotted<'_, '_, S> {}
+
+impl<'s, 'b, S: input::Struct> Slotted<'s, 'b, S> {
+    /// The key, for the queries that take one.
+    #[inline(always)]
+    pub fn key(self) -> Branded<'s, 'b, S> {
+        self.key
+    }
+
+    /// The fields of the input as of this revision, as `field_index` is read: the read is recorded
+    /// as a dependency of the query that is running, if any.
+    #[inline]
+    pub fn field<Db: ?Sized + Database>(
+        self,
+        session: &Session<'s, 'b, Db>,
+        field_index: usize,
+    ) -> &'s <S::Configuration as input::Configuration>::Fields
+    where
+        S: crate::salsa_struct::SalsaStructInDb,
+    {
+        input::IngredientImpl::<S::Configuration>::read_field(
+            session.zalsa_local,
+            self.ingredient,
+            self.key.id,
+            self.value,
+            field_index,
+        )
+    }
+}
+
+impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
+    /// [`Self::adopt`] for an input, which keeps the slot too.
+    #[inline]
+    pub fn adopt_input<S: input::Struct + SalsaStructInDb>(&self, key: S) -> Slotted<'s, 'b, S> {
+        let id = key.as_id();
+        let (ingredient, value) = self
+            .zalsa
+            .table()
+            .get_with_ingredient_index::<Value<S::Configuration>>(id);
+        Slotted {
+            key: self.adopt(key),
+            ingredient,
+            value,
+        }
     }
 }

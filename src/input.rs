@@ -21,6 +21,11 @@ use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{Durability, Id, Revision, Runtime};
 
+/// An input struct, and the configuration of the ingredient that holds its fields.
+pub trait Struct: AsId + Sized + 'static {
+    type Configuration: Configuration<Struct = Self>;
+}
+
 pub trait Configuration: Any {
     const DEBUG_NAME: &'static str;
     const FIELD_DEBUG_NAMES: &'static [&'static str];
@@ -266,6 +271,18 @@ impl<C: Configuration> IngredientImpl<C> {
     ) -> &'db C::Fields {
         let id = id.as_id();
         let (ingredient_index, value) = zalsa.table().get_with_ingredient_index::<Value<C>>(id);
+        Self::read_field(zalsa_local, ingredient_index, id, value, field_index)
+    }
+
+    /// [`Self::field`] for a caller that has the slot of `id` and the ingredient it belongs to.
+    #[inline(always)]
+    pub(crate) fn read_field<'db>(
+        zalsa_local: &ZalsaLocal,
+        ingredient_index: IngredientIndex,
+        id: Id,
+        value: &'db Value<C>,
+        field_index: usize,
+    ) -> &'db C::Fields {
         let field_ingredient_index = ingredient_index.successor(field_index);
         let durability = value.durabilities[field_index];
         let revision = value.revisions[field_index];

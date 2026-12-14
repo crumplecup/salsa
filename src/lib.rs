@@ -417,7 +417,7 @@ pub use self::runtime::Runtime;
 pub use self::salsa_value::SalsaValue;
 #[cfg(feature = "persistence")]
 pub use self::save::{SaveError, SaveErrorKind};
-pub use self::session::{Branded, Session, with_session};
+pub use self::session::{Branded, Session, Slotted, with_session};
 pub use self::storage::{Storage, StorageHandle};
 #[cfg(feature = "persistence")]
 pub use self::variants::{KeptResults, kept_results};
@@ -485,7 +485,7 @@ pub mod plumbing {
     };
     #[cfg(feature = "persistence")]
     pub use crate::save::SaveContext;
-    pub use crate::session::{Branded, Session};
+    pub use crate::session::{Branded, Session, Slotted};
     pub use crate::storage::{HasStorage, Storage};
     pub use crate::table::memo::MemoTableWithTypes;
     pub use crate::tracked_struct::{TrackedStructInDb, update_field};
@@ -534,7 +534,7 @@ pub mod plumbing {
         pub use crate::input::input_field::FieldIngredientImpl;
         pub use crate::input::setter::SetterImpl;
         pub use crate::input::singleton::{NotSingleton, Singleton};
-        pub use crate::input::{Configuration, HasBuilder, IngredientImpl, JarImpl, Value};
+        pub use crate::input::{Configuration, HasBuilder, IngredientImpl, JarImpl, Struct, Value};
     }
 
     pub mod interned {
