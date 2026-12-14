@@ -229,8 +229,13 @@ impl RunBuilder {
 
     /// Put every number of `other` in the set.
     pub fn or(&mut self, other: &Runs) {
+        self.or_runs(&other.0);
+    }
+
+    /// Put every number of `runs`, which are in order, in the set.
+    fn or_runs(&mut self, runs: &[(u32, u32)]) {
         self.end_stretch();
-        self.runs.extend_from_slice(&other.0);
+        self.runs.extend_from_slice(runs);
         self.ends.push(self.runs.len());
         if self.runs.len() > NORMALIZE_ABOVE && self.runs.len() > 2 * self.ordered {
             self.normalize();
@@ -494,6 +499,30 @@ fn unplaced_in_run<'a>(
 #[cfg(feature = "persistence")]
 const SHORT_RUN: u32 = 24;
 
+/// A run: the first number and how many there are.
+#[cfg(feature = "persistence")]
+type Run = (u32, u32);
+
+/// The runs of the list that each run of numbers is at, for the runs that were translated already in this save: the sets of a crate's
+/// queries are made of the same runs (the files of a crate), and the places of the numbers of a run are in no order that the run is
+/// in, so each is translated once, and a set is the runs of the places of its runs put together.
+#[cfg(feature = "persistence")]
+#[derive(Default)]
+struct Translated {
+    by_run: FxHashMap<Run, Box<[Run]>>,
+    /// How many runs of the list the translations hold.
+    held: usize,
+}
+
+/// A run of this many numbers or fewer is translated with the others of its set, and not on its own: it is not worth a place in
+/// what is kept.
+#[cfg(feature = "persistence")]
+const SHORT_NUMBER_RUN: u32 = 16;
+
+/// How many runs of the list the translations are kept for: the most that is held (8 bytes each) is 64 MiB.
+#[cfg(feature = "persistence")]
+const HELD_TRANSLATED_RUNS: usize = 1 << 23;
+
 #[cfg(feature = "persistence")]
 /// The runs of the list that the numbers of `set` are at, in order. See [`ScratchBits::translate`].
 fn runs_of_set(
@@ -501,8 +530,35 @@ fn runs_of_set(
     place: &[u32],
     together: &[u32],
     bits: &mut ScratchBits,
+    translated: &mut Translated,
 ) -> Vec<(u32, u32)> {
-    bits.translate(set.runs(), place, together)
+    let runs = set.runs();
+    let (mut short, mut put_together) = (Vec::new(), RunBuilder::default());
+    let mut long = 0;
+    for &run in runs {
+        if run.1 <= SHORT_NUMBER_RUN {
+            short.push(run);
+            continue;
+        }
+        long += 1;
+        if let Some(places) = translated.by_run.get(&run) {
+            put_together.or_runs(places);
+            continue;
+        }
+        let places = bits.translate(&[run], place, together);
+        put_together.or_runs(&places);
+        if translated.held + places.len() <= HELD_TRANSLATED_RUNS {
+            translated.held += places.len();
+            translated.by_run.insert(run, places.into_boxed_slice());
+        }
+    }
+    if long == 0 {
+        return bits.translate(runs, place, together);
+    }
+    if !short.is_empty() {
+        put_together.or_runs(&bits.translate(&short, place, together));
+    }
+    put_together.build().0.into_vec()
 }
 
 /// How many pieces a set may be in for them to be sorted: a set is a few runs of many numbers (the files of a crate), and where
@@ -863,10 +919,11 @@ impl EdgeFlattener {
         // as they are reached, and listed in the order of their keys, which are mostly the same order.
         let together = togetherness(&rank);
         let mut bits = ScratchBits::with_room(members.len());
+        let mut translated = Translated::default();
         let lap = self.lap(2, lap);
         let table = sets
             .iter()
-            .map(|set| runs_of_set(set, &rank, &together, &mut bits))
+            .map(|set| runs_of_set(set, &rank, &together, &mut bits, &mut translated))
             .collect();
         self.lap(3, lap);
         (universe, table)
@@ -950,10 +1007,11 @@ impl EdgeFlattener {
         }
         let together = togetherness(&position);
         let mut bits = ScratchBits::with_room(base.len() + extension.len());
+        let mut translated = Translated::default();
         let lap = self.lap(2, lap);
         let table = sets
             .iter()
-            .map(|set| runs_of_set(set, &position, &together, &mut bits))
+            .map(|set| runs_of_set(set, &position, &together, &mut bits, &mut translated))
             .collect();
         self.lap(3, lap);
         (extension, table)
@@ -2786,6 +2844,153 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A list in which the numbers of each group of `group` are listed in no order, over the places that the group has, and the groups
+    /// are where they were put: what a run of numbers that is the files of a crate looks like to the list that is in the order of
+    /// the keys.
+    #[cfg(feature = "persistence")]
+    fn placed_in_groups(
+        count: u32,
+        group: u32,
+        next: &mut impl FnMut(u32) -> u32,
+    ) -> (Vec<u32>, Vec<u32>) {
+        let groups = count.div_ceil(group);
+        let mut order: Vec<u32> = (0..groups).collect();
+        for at in (1..order.len()).rev() {
+            order.swap(at, next(at as u32 + 1) as usize);
+        }
+        let mut place = vec![0u32; count as usize];
+        let mut at = 0;
+        for &which in &order {
+            let (from, to) = (which * group, ((which + 1) * group).min(count));
+            let mut within: Vec<u32> = (at..at + (to - from)).collect();
+            for index in (1..within.len()).rev() {
+                within.swap(index, next(index as u32 + 1) as usize);
+            }
+            for (number, &here) in (from..to).zip(&within) {
+                place[number as usize] = here;
+            }
+            at += to - from;
+        }
+        let together = super::togetherness(&place);
+        (place, together)
+    }
+
+    /// Sets of some of the groups, as runs of numbers (groups that follow one another are one run).
+    #[cfg(feature = "persistence")]
+    fn sets_of_groups(
+        count: u32,
+        group: u32,
+        sets: usize,
+        next: &mut impl FnMut(u32) -> u32,
+    ) -> Vec<crate::flatten::LeafSet> {
+        (0..sets)
+            .map(|_| {
+                let mut builder = super::RunBuilder::default();
+                for which in 0..count.div_ceil(group) {
+                    if next(6) == 0 {
+                        for number in which * group..((which + 1) * group).min(count) {
+                            builder.set(number);
+                        }
+                    }
+                }
+                // A few numbers that are on their own.
+                for _ in 0..next(4) {
+                    builder.set(next(count));
+                }
+                std::sync::Arc::new(builder.build())
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn the_places_of_a_set_are_the_same_with_the_places_of_its_runs_kept_as_without_them() {
+        use super::{ScratchBits, Translated};
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % u64::from(below)) as u32
+        };
+        for (count, group) in [
+            (2_000, 100),
+            (6_000, 500),
+            (3_000, 1),
+            (900, 17),
+            (40_000, 3_000),
+        ] {
+            let (place, together) = placed_in_groups(count, group, &mut next);
+            let sets = sets_of_groups(count, group, 60, &mut next);
+            let mut bits = ScratchBits::with_room(count as usize);
+            let mut translated = Translated::default();
+            for set in &sets {
+                let got = super::runs_of_set(set, &place, &together, &mut bits, &mut translated);
+                assert_eq!(
+                    got,
+                    naive_runs(&place, set.runs()),
+                    "{count} in groups of {group}"
+                );
+                assert!(
+                    bits.bits.iter().all(|word| *word == 0),
+                    "the bits are cleared"
+                );
+            }
+        }
+    }
+
+    /// For callgrind (`--toggle-collect='*phase_*'`): sets that are some of the groups of a crate's files, over a list in which the
+    /// numbers of a group are in no order. Run with `--ignored --exact flatten::tests::grouped_translation_profile`.
+    #[cfg(feature = "persistence")]
+    #[inline(never)]
+    fn phase_by_each_set(
+        sets: &[crate::flatten::LeafSet],
+        place: &[u32],
+        together: &[u32],
+    ) -> usize {
+        let mut bits = super::ScratchBits::with_room(place.len());
+        sets.iter()
+            .map(|set| bits.translate(set.runs(), place, together).len())
+            .sum()
+    }
+
+    #[cfg(feature = "persistence")]
+    #[inline(never)]
+    fn phase_by_each_run(
+        sets: &[crate::flatten::LeafSet],
+        place: &[u32],
+        together: &[u32],
+    ) -> usize {
+        let mut bits = super::ScratchBits::with_room(place.len());
+        let mut translated = super::Translated::default();
+        sets.iter()
+            .map(|set| super::runs_of_set(set, place, together, &mut bits, &mut translated).len())
+            .sum()
+    }
+
+    #[cfg(feature = "persistence")]
+    #[test]
+    #[ignore = "meant for callgrind: see the docs of phase_by_each_set"]
+    fn grouped_translation_profile() {
+        let group: u32 = std::env::var("GROUP")
+            .ok()
+            .and_then(|it| it.parse().ok())
+            .unwrap_or(500);
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % u64::from(below)) as u32
+        };
+        let count = 120_000;
+        let (place, together) = placed_in_groups(count, group, &mut next);
+        let sets = sets_of_groups(count, group, 3_000, &mut next);
+        let by_set = phase_by_each_set(&sets, &place, &together);
+        let by_run = phase_by_each_run(&sets, &place, &together);
+        assert_eq!(by_set, by_run);
     }
 
     #[cfg(feature = "persistence")]
