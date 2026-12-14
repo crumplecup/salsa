@@ -2658,19 +2658,16 @@ mod persistence {
             // other queries' memos is not part of that: only its own query's are entries of this map.
             let after_looking = started.elapsed();
             let items = {
-                let order = crate::chunks::dependency_order(
-                    items.len(),
-                    |entry| names[entry],
-                    |entry, read| {
-                        for edge in items[entry].1.header.origin().edges() {
-                            if !edge.is_summary()
-                                && edge.key().ingredient_index() == ingredient.index
-                            {
-                                read(edge.key().key_index().as_bits());
-                            }
+                let mut reads = crate::chunks::Reads::new(&names);
+                for (_, memo, _) in &items {
+                    reads.next_entry();
+                    for edge in memo.header.origin().edges() {
+                        if !edge.is_summary() && edge.key().ingredient_index() == ingredient.index {
+                            reads.reads(edge.key().key_index().as_bits());
                         }
-                    },
-                );
+                    }
+                }
+                let order = crate::chunks::dependency_order(reads);
                 let mut items: Vec<Option<_>> = items.into_iter().map(Some).collect();
                 order
                     .into_iter()
