@@ -60,7 +60,7 @@ impl Cancelled {
     }
 
     /// What the latch keeps of the reason, which is all of it.
-    fn code(&self) -> u8 {
+    pub(crate) fn code(&self) -> u8 {
         match self {
             Cancelled::Local => 0,
             Cancelled::PendingWrite => 1,
@@ -68,7 +68,7 @@ impl Cancelled {
         }
     }
 
-    fn from_code(code: u8) -> Cancelled {
+    pub(crate) fn from_code(code: u8) -> Cancelled {
         match code {
             0 => Cancelled::Local,
             1 => Cancelled::PendingWrite,

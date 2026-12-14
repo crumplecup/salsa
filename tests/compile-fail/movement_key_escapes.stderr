@@ -1,0 +1,12 @@
+error: lifetime may not live long enough
+  --> tests/compile-fail/movement_key_escapes.rs:12:70
+   |
+12 |     let kept = salsa::with_movement(&db as &dyn Database, |movement| movement.adopt(cell)).unwrap();
+   |                                                            --------- ^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
+   |                                                            |       |
+   |                                                            |       return type of closure is Branded<'_, '2, Cell>
+   |                                                            has type `&Movement<'_, '1>`
+   |
+   = note: requirement occurs because of the type `Branded<'_, '_, Cell>`, which makes the generic argument `'_` invariant
+   = note: the struct `Branded<'s, 'b, S>` is invariant over the parameter `'b`
+   = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance

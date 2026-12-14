@@ -13,6 +13,7 @@
 
 use std::marker::PhantomData;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::Cancelled;
 use crate::function::{Configuration, IngredientImpl};
@@ -88,6 +89,121 @@ where
         (Ok(result), None) => Ok(result),
         (Ok(_), Some(swallowed)) => Err(swallowed),
         (Err(cancelled), _) => Err(cancelled),
+    }
+}
+
+/// A revision's worth of work, shared by the jobs that run for it: the conductor of its players.
+///
+/// A session has an identity of its own, and what is found in one is not accepted by another. A
+/// movement has one identity for all of the sessions of its players, so what the conductor admits with
+/// [`Movement::adopt`] is accepted by each of them with no further look. The storage is the one thing
+/// that has to be the same, which is looked at once for each player, when it comes in
+/// ([`Movement::player`]).
+///
+/// A key made in a player's session is of that player's borrow of its handle and does not go to another
+/// player; keys go from the conductor to the players, and what the players give back is plain data.
+pub struct Movement<'s, 'b> {
+    zalsa: &'s Zalsa,
+    /// The reason that a player was cancelled, plus one, or 0: the thread that opened the movement
+    /// does not see what is raised on the threads of its players, and this is how it is told.
+    raised: AtomicU8,
+    _brand: Brand<'b>,
+}
+
+/// Runs `conductor` for a movement on the storage of `db`.
+///
+/// What is given back is as for [`with_session`], and as much for the players: `Ok` says that neither
+/// the conductor nor any player that ran in the movement was cancelled, whatever became of the results
+/// that the conductor was given of them.
+pub fn with_movement<'s, Db, R>(
+    db: &'s Db,
+    conductor: impl for<'b> FnOnce(&Movement<'s, 'b>) -> R,
+) -> Result<R, Cancelled>
+where
+    Db: ?Sized + Database,
+{
+    let mark = Cancelled::mark();
+    let movement = Movement {
+        zalsa: db.zalsa(),
+        raised: AtomicU8::new(0),
+        _brand: Brand(PhantomData),
+    };
+    let ran = Cancelled::catch(AssertUnwindSafe(|| conductor(&movement)));
+    let ran = conclude(ran, mark);
+    match (ran, movement.raised.load(Ordering::Relaxed)) {
+        (Ok(_), code) if code != 0 => Err(Cancelled::from_code(code - 1)),
+        (ran, _) => ran,
+    }
+}
+
+/// What a job gave back, and what was raised on its thread while it ran.
+#[inline(always)]
+fn conclude<R>(ran: Result<R, Cancelled>, mark: u64) -> Result<R, Cancelled> {
+    match (ran, Cancelled::raised_since(mark)) {
+        (Ok(result), None) => Ok(result),
+        (Ok(_), Some(swallowed)) => Err(swallowed),
+        (Err(cancelled), _) => Err(cancelled),
+    }
+}
+
+impl<'s, 'b> Movement<'s, 'b> {
+    /// The door, for the whole movement: as [`Session::adopt`], and what is found is accepted by every
+    /// player's session.
+    #[inline]
+    pub fn adopt<S: SalsaStructInDb + AsId>(&self, key: S) -> Branded<'s, 'b, S> {
+        let id = key.as_id();
+        Branded {
+            id,
+            table: self.zalsa.memo_table_for::<S>(id),
+            _brand: Brand(PhantomData),
+            _of: PhantomData,
+        }
+    }
+
+    /// [`Self::adopt`] for a struct whose slot is kept too, as [`Session::adopt_slot`].
+    #[inline]
+    pub fn adopt_slot<S: SlotStruct>(&self, key: S) -> Slotted<'s, 'b, S> {
+        let id = key.as_id();
+        Slotted {
+            key: self.adopt(key),
+            resolved: S::resolve(self.zalsa, id),
+        }
+    }
+
+    /// Runs `player` in a session on `handle`, which is attached to the thread for as long, with the
+    /// identity of the movement. The handle is the one of the thread that runs the player, as a clone of
+    /// the database is; it must be of the storage of the movement, which is looked at here and not again.
+    ///
+    /// What is given back is as for [`with_session`]. A player that was cancelled is noted in the
+    /// movement, which is given back as cancelled too.
+    pub fn player<'h, Db, R>(
+        &self,
+        handle: &'h Db,
+        player: impl FnOnce(&Session<'h, 'b, Db>) -> R,
+    ) -> Result<R, Cancelled>
+    where
+        Db: ?Sized + Database,
+    {
+        let mark = Cancelled::mark();
+        let ran = Cancelled::catch(AssertUnwindSafe(|| {
+            crate::attach::attach_query(handle, |zalsa, zalsa_local| {
+                assert!(
+                    std::ptr::eq(zalsa, self.zalsa),
+                    "the handle of a player is not of the storage of its movement"
+                );
+                player(&Session {
+                    db: handle,
+                    zalsa,
+                    zalsa_local,
+                    _brand: Brand(PhantomData),
+                })
+            })
+        }));
+        let ran = conclude(ran, mark);
+        if let Err(cancelled) = &ran {
+            self.raised.store(cancelled.code() + 1, Ordering::Relaxed);
+        }
+        ran
     }
 }
 
@@ -278,6 +394,16 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
         Slotted {
             key: self.adopt(key),
             resolved: S::resolve(self.zalsa, id),
+        }
+    }
+
+    /// The slot of a struct that was admitted already, by this session or by the movement it is a
+    /// player of: it is not looked up again to see that it is of the storage, which it says it is.
+    #[inline]
+    pub fn slotted<S: SlotStruct>(&self, key: Branded<'s, 'b, S>) -> Slotted<'s, 'b, S> {
+        Slotted {
+            key,
+            resolved: S::resolve(self.zalsa, key.id),
         }
     }
 

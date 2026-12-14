@@ -287,6 +287,80 @@ fn run_all_in(db: &dyn Database, cells: &[Cell], types: usize) -> u32 {
     .unwrap()
 }
 
+/// How many handlers run over the same cells, and how many queries each runs for a cell.
+const PLAYERS: usize = 8;
+const PLAYER_TYPES: usize = 8;
+
+/// Each handler opens a session of its own, which admits every cell again.
+fn run_players_sessions(db: &dyn Database, cells: &[Cell]) -> u32 {
+    let mut sum = 0_u32;
+    for _ in 0..PLAYERS {
+        sum = sum.wrapping_add(run_all_in(db, cells, PLAYER_TYPES));
+    }
+    sum
+}
+
+/// The handlers are the players of one movement, whose conductor admits every cell once.
+fn run_players_movement(db: &dyn Database, cells: &[Cell]) -> u32 {
+    salsa::with_movement(db, |movement| {
+        let keys: Vec<_> = cells
+            .iter()
+            .map(|&cell| movement.adopt(black_box(cell)))
+            .collect();
+        let mut sum = 0_u32;
+        for _ in 0..PLAYERS {
+            let played = movement
+                .player(db, |session| {
+                    let mut sum = 0_u32;
+                    for &key in &keys {
+                        for query in &QUERIES_IN[..PLAYER_TYPES] {
+                            sum = sum.wrapping_add(query(session, key));
+                        }
+                    }
+                    sum
+                })
+                .unwrap();
+            sum = sum.wrapping_add(played);
+        }
+        sum
+    })
+    .unwrap()
+}
+
+/// Handlers that each open a session over the same cells: every one admits them again.
+#[divan::bench]
+fn players_sessions(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let db = salsa::DatabaseImpl::default();
+            let cells = cells(&db);
+            let expected = run_all(&db, &cells, PLAYER_TYPES).wrapping_mul(PLAYERS as u32);
+            (db, cells, expected)
+        })
+        .bench_local_refs(|(db, cells, expected)| {
+            for _ in 0..PASSES {
+                assert_eq!(black_box(run_players_sessions(db, cells)), *expected);
+            }
+        });
+}
+
+/// [`players_sessions`] as the players of a movement: the cells are admitted once.
+#[divan::bench]
+fn players_movement(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let db = salsa::DatabaseImpl::default();
+            let cells = cells(&db);
+            let expected = run_all(&db, &cells, PLAYER_TYPES).wrapping_mul(PLAYERS as u32);
+            (db, cells, expected)
+        })
+        .bench_local_refs(|(db, cells, expected)| {
+            for _ in 0..PASSES {
+                assert_eq!(black_box(run_players_movement(db, cells)), *expected);
+            }
+        });
+}
+
 /// [`cached`], with the queries run in a session.
 #[divan::bench(args = TYPES)]
 fn cached_in(bencher: divan::Bencher, types: usize) {

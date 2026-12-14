@@ -417,7 +417,7 @@ pub use self::runtime::Runtime;
 pub use self::salsa_value::SalsaValue;
 #[cfg(feature = "persistence")]
 pub use self::save::{SaveError, SaveErrorKind};
-pub use self::session::{Branded, Session, Slotted, with_session};
+pub use self::session::{Branded, Movement, Session, Slotted, with_movement, with_session};
 pub use self::storage::{Storage, StorageHandle};
 #[cfg(feature = "persistence")]
 pub use self::variants::{KeptResults, kept_results};

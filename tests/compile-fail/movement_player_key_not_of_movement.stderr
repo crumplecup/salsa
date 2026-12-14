@@ -1,0 +1,28 @@
+error[E0521]: borrowed data escapes outside of closure
+  --> tests/compile-fail/movement_player_key_not_of_movement.rs:20:13
+   |
+17 |       salsa::with_session(&db as &dyn Database, |session| {
+   |                                                  -------
+   |                                                  |
+   |                                                  `session` is only valid in the closure body
+   |                                                  has type `&Session<'_, '1, dyn Database>`
+...
+20 | /             movement
+21 | |                 .player(&db as &dyn Database, |player| {
+22 | |                     double::in_session(player, key);
+23 | |                 })
+   | |                  ^
+   | |                  |
+   | |__________________`session` escapes the closure body here
+   |                    argument requires that `'1` must outlive `'static`
+
+error[E0521]: borrowed data escapes outside of closure
+  --> tests/compile-fail/movement_player_key_not_of_movement.rs:22:21
+   |
+18 |         let key = session.adopt(cell);
+   |             --- `key` declared here, outside of the closure body
+19 |         salsa::with_movement(&db as &dyn Database, |movement| {
+   |                                                     -------- `movement` is only valid in the closure body
+...
+22 |                     double::in_session(player, key);
+   |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `movement` escapes the closure body here
