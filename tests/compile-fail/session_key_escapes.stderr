@@ -1,0 +1,12 @@
+error: lifetime may not live long enough
+  --> tests/compile-fail/session_key_escapes.rs:17:68
+   |
+17 |     let kept = salsa::with_session(&db as &dyn Database, |session| session.adopt(cell));
+   |                                                           -------- ^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
+   |                                                           |      |
+   |                                                           |      return type of closure is Branded<'_, '2, Cell>
+   |                                                           has type `&Session<'_, '1, dyn Database>`
+   |
+   = note: requirement occurs because of the type `Branded<'_, '_, Cell>`, which makes the generic argument `'_` invariant
+   = note: the struct `Branded<'s, 'b, S>` is invariant over the parameter `'b`
+   = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance

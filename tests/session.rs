@@ -1,0 +1,67 @@
+//! A session adopts a salsa struct once, and the queries run for it are the same queries.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use salsa::{Database, Setter};
+
+static EXECUTED: AtomicUsize = AtomicUsize::new(0);
+
+#[salsa::input]
+struct Cell {
+    value: u32,
+}
+
+#[salsa::tracked(returns(copy))]
+fn double(db: &dyn Database, cell: Cell) -> u32 {
+    EXECUTED.fetch_add(1, Ordering::SeqCst);
+    cell.value(db) * 2
+}
+
+#[salsa::tracked(returns(ref))]
+fn label(db: &dyn Database, cell: Cell) -> String {
+    format!("cell {}", cell.value(db))
+}
+
+#[test]
+fn a_query_run_in_a_session_is_the_same_query() {
+    let mut db = salsa::DatabaseImpl::default();
+    let cell = Cell::new(&db, 10);
+    EXECUTED.store(0, Ordering::SeqCst);
+
+    // The same memo is read through both paths, so the query runs once.
+    assert_eq!(double(&db, cell), 20);
+    salsa::with_session(&db as &dyn Database, |session| {
+        let cell = session.adopt(cell);
+        assert_eq!(double::in_session(session, cell), 20);
+        assert_eq!(double::in_session(session, cell), 20);
+        assert_eq!(label::in_session(session, cell), "cell 10");
+    });
+    assert_eq!(EXECUTED.load(Ordering::SeqCst), 1);
+
+    // After a write the session finds the query stale, as a plain call does.
+    cell.set_value(&mut db).to(11);
+    salsa::with_session(&db as &dyn Database, |session| {
+        let cell = session.adopt(cell);
+        assert_eq!(double::in_session(session, cell), 22);
+    });
+    assert_eq!(EXECUTED.load(Ordering::SeqCst), 2);
+    assert_eq!(double(&db, cell), 22);
+    assert_eq!(EXECUTED.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn sessions_are_for_threads_that_run_a_job() {
+    let db = salsa::DatabaseImpl::default();
+    let cell = Cell::new(&db, 3);
+    std::thread::scope(|threads| {
+        for _ in 0..2 {
+            let db = db.clone();
+            threads.spawn(move || {
+                salsa::with_session(&db as &dyn Database, |session| {
+                    let cell = session.adopt(cell);
+                    assert_eq!(double::in_session(session, cell), 6);
+                });
+            });
+        }
+    });
+}

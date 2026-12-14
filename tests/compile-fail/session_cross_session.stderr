@@ -1,0 +1,29 @@
+error[E0521]: borrowed data escapes outside of closure
+  --> tests/compile-fail/session_cross_session.rs:21:13
+   |
+18 |         let cell = session_a.adopt(cell);
+   |             ---- `cell` declared here, outside of the closure body
+19 |         // A key adopted by one session is not accepted by another.
+20 |         salsa::with_session(&b as &dyn Database, |session_b| {
+   |                                                   --------- `session_b` is only valid in the closure body
+21 |             double::in_session(session_b, cell);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `session_b` escapes the closure body here
+   |
+   = note: requirement occurs because of the type `Branded<'_, '_, Cell>`, which makes the generic argument `'_` invariant
+   = note: the struct `Branded<'s, 'b, S>` is invariant over the parameter `'b`
+   = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance
+
+error[E0521]: borrowed data escapes outside of closure
+  --> tests/compile-fail/session_cross_session.rs:21:13
+   |
+17 |     salsa::with_session(&a as &dyn Database, |session_a| {
+   |                                               ---------
+   |                                               |
+   |                                               `session_a` is only valid in the closure body
+   |                                               has type `&Session<'_, '1, dyn Database>`
+...
+21 |             double::in_session(session_b, cell);
+   |             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |             |
+   |             `session_a` escapes the closure body here
+   |             argument requires that `'1` must outlive `'static`
