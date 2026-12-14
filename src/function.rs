@@ -3178,7 +3178,9 @@ mod persistence {
         if std::mem::take(&mut flattener.met_no_memo) {
             closure.trusted = false;
         }
-        let edges = own.drain(..).collect();
+        // Read, and then emptied: `drain(..)` of the set works out how to take out a part of its table, and this is all of it.
+        let edges = own.iter().copied().collect();
+        own.clear();
         flattener.own = own;
         (sets, edges, closure)
     }

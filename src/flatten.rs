@@ -1246,7 +1246,8 @@ pub(crate) fn leaves_of(
 
         let mut added = std::mem::take(&mut flattener.scratch);
         dependency.collect_minimum_serialized_edges(reader, dependency_edge, &mut added, flattener);
-        for leaf in added.drain(..) {
+        // Read, and then emptied: `drain(..)` of the set works out how to take out a part of its table, and this is all of it.
+        for &leaf in &added {
             let number = flattener.number(leaf);
             found.set(number);
             direct += 1;
@@ -1254,6 +1255,7 @@ pub(crate) fn leaves_of(
                 direct_leaves.push(leaf);
             }
         }
+        added.clear();
         flattener.scratch = added;
         closure.merge(std::mem::replace(
             &mut flattener.carried,
