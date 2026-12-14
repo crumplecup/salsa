@@ -6,9 +6,11 @@ use crate::function::memo::{Memo, MemoHeader};
 use crate::function::sync::ReleaseMode;
 use crate::function::{ClaimGuard, ClaimResult, Configuration, IngredientImpl, Reentrancy};
 use crate::hash::{FxHashSet, FxIndexMap, FxIndexSet};
+use crate::ingredient_cache::Bound;
 use crate::memo_ingredient_indices::MemoIndex;
 use crate::plumbing::ZalsaLocal;
 use crate::sync::thread;
+use crate::table::memo::TypedSlot;
 use crate::tracked_struct::Identity;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::{ActiveQueryGuard, QueryEdge, QueryEdgeKind, QueryRevisions};
@@ -622,9 +624,18 @@ where
             memo.header.revisions.changed_at = old.header.revisions.changed_at;
         }
         crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "a kept result is given back: everything it read holds what it held");
-        Some(self.insert_memo(zalsa, id, memo, self.memo_ingredient_index(zalsa, id)))
+        Some(Bound::checked(zalsa, self).insert_memo(
+            id,
+            memo,
+            self.memo_ingredient_index(zalsa, id),
+        ))
     }
+}
 
+impl<'db, C> Bound<'db, IngredientImpl<C>>
+where
+    C: Configuration,
+{
     /// Executes the query function for the given `active_query`. Creates and stores
     /// a new memo with the result, backdated if possible. Once this completes,
     /// the query will have been popped off the active query stack.
@@ -640,26 +651,26 @@ where
     /// and `execute` blocked on a cycle head running on another thread. In this case,
     /// the memo is potentially outdated and needs to be refetched.
     #[inline(never)]
-    pub(super) fn execute<'db>(
-        &'db self,
+    pub(super) fn execute(
+        self,
         db: &'db C::DbView,
         mut claim_guard: ClaimGuard<'db>,
         opt_old_memo: Option<&'db Memo<C>>,
-        #[cfg(feature = "persistence")] slot: &crate::table::memo::MemoSlot<'db>,
+        slot: &TypedSlot<'db, Memo<C>>,
     ) -> Option<&'db Memo<C>> {
+        let this = self.ingredient();
         let database_key_index = claim_guard.database_key_index();
-        let zalsa = claim_guard.zalsa();
+        let zalsa = self.zalsa();
         #[cfg(feature = "persistence")]
         crate::keyed::said_if_describing(C::DEBUG_NAME);
 
         // A kept result whose dependencies all hold what they held is the answer, and is not computed again.
         #[cfg(feature = "persistence")]
-        if let Some(memo) = self.matching_variant::<true>(db, &claim_guard, opt_old_memo) {
+        if let Some(memo) = this.matching_variant::<true>(db, &claim_guard, opt_old_memo) {
             return Some(memo);
         }
 
-        let id = database_key_index.key_index();
-        let memo_ingredient_index = self.memo_ingredient_index(zalsa, id);
+        let memo_ingredient_index = slot.index();
 
         crate::tracing::info!(
             "{:?}: executing query (depth {})",
@@ -680,8 +691,8 @@ where
             CycleRecoveryStrategy::Panic => {
                 let active_query = claim_guard.zalsa_local().push_query(database_key_index);
                 #[cfg(feature = "persistence")]
-                self.seed_held(zalsa, database_key_index.key_index(), &active_query);
-                let (new_value, active_query) = Self::execute_query(
+                this.seed_held(zalsa, database_key_index.key_index(), &active_query);
+                let (new_value, active_query) = IngredientImpl::<C>::execute_query(
                     db,
                     zalsa,
                     active_query,
@@ -707,7 +718,7 @@ where
 
         // A struct a flip is why this run did not make is held and not deleted.
         #[cfg(feature = "persistence")]
-        self.delete_of_stale(
+        this.delete_of_stale(
             zalsa,
             database_key_index.key_index(),
             &mut completed_query.stale_tracked_structs,
@@ -718,7 +729,7 @@ where
             // really change, even if some of its inputs have. So we can
             // "backdate" its `changed_at` revision to be the same as the
             // old value.
-            self.backdate_if_appropriate(
+            this.backdate_if_appropriate(
                 old_memo,
                 database_key_index,
                 &mut completed_query.revisions,
@@ -742,14 +753,17 @@ where
         );
         #[cfg(feature = "persistence")]
         let memo = self.insert_memo_at(
-            zalsa,
             database_key_index,
             new_memo,
-            slot.table(),
+            slot.untyped().table(),
             memo_ingredient_index,
         );
         #[cfg(not(feature = "persistence"))]
-        let memo = self.insert_memo(zalsa, id, new_memo, memo_ingredient_index);
+        let memo = self.insert_memo(
+            database_key_index.key_index(),
+            new_memo,
+            memo_ingredient_index,
+        );
 
         if claim_guard.complete() {
             None
@@ -758,8 +772,8 @@ where
         }
     }
 
-    fn execute_maybe_iterate<'db>(
-        &'db self,
+    fn execute_maybe_iterate(
+        self,
         db: &'db C::DbView,
         opt_old_memo: Option<&'db Memo<C>>,
         claim_guard: &mut ClaimGuard<'db>,
@@ -767,8 +781,9 @@ where
     ) -> (C::Output<'db>, CompletedQuery) {
         claim_guard.set_release_mode(ReleaseMode::Default);
 
+        let this = self.ingredient();
         let database_key_index = claim_guard.database_key_index();
-        let zalsa = claim_guard.zalsa();
+        let zalsa = self.zalsa();
 
         let id = database_key_index.key_index();
 
@@ -805,8 +820,7 @@ where
             }
         }
 
-        let _poison_guard =
-            PoisonProvisionalIfPanicking::new(self, zalsa, id, memo_ingredient_index);
+        let _poison_guard = PoisonProvisionalIfPanicking::new(self, id, memo_ingredient_index);
 
         let (new_value, completed_query) = loop {
             let active_query = claim_guard.zalsa_local().push_query(database_key_index);
@@ -819,7 +833,7 @@ where
             // if they aren't recreated when reaching the final iteration.
             active_query.seed_tracked_struct_ids(&last_stale_tracked_ids);
 
-            let (mut new_value, active_query) = Self::execute_query(
+            let (mut new_value, active_query) = IngredientImpl::<C>::execute_query(
                 db,
                 zalsa,
                 active_query,
@@ -877,7 +891,7 @@ where
                 // This is our first time around the loop; a provisional value must have been
                 // inserted into the memo table when the cycle was hit, so let's pull our
                 // initial provisional value from there.
-                let memo = self
+                let memo = this
                     .get_memo_from_table_for(zalsa, id, memo_ingredient_index)
                     .unwrap_or_else(|| {
                         unreachable!(
@@ -954,7 +968,6 @@ where
             };
 
             let new_memo = self.insert_memo(
-                zalsa,
                 id,
                 Memo::new(Some(new_value), current_revision, completed_query.revisions),
                 memo_ingredient_index,
@@ -974,7 +987,12 @@ where
 
         (new_value, completed_query)
     }
+}
 
+impl<C> IngredientImpl<C>
+where
+    C: Configuration,
+{
     #[inline]
     fn execute_query<'db>(
         db: &'db C::DbView,
@@ -1354,22 +1372,19 @@ impl Drop for DisableLocalCancellationGuard<'_> {
 ///
 /// We could insert a fixpoint initial value here, but it seems unnecessary.
 struct PoisonProvisionalIfPanicking<'a, C: Configuration> {
-    ingredient: &'a IngredientImpl<C>,
-    zalsa: &'a Zalsa,
+    ingredient: Bound<'a, IngredientImpl<C>>,
     id: Id,
     memo_ingredient_index: MemoIndex<Memo<C>>,
 }
 
 impl<'a, C: Configuration> PoisonProvisionalIfPanicking<'a, C> {
     fn new(
-        ingredient: &'a IngredientImpl<C>,
-        zalsa: &'a Zalsa,
+        ingredient: Bound<'a, IngredientImpl<C>>,
         id: Id,
         memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> Self {
         Self {
             ingredient,
-            zalsa,
             id,
             memo_ingredient_index,
         }
@@ -1386,12 +1401,12 @@ impl<C: Configuration> Drop for PoisonProvisionalIfPanicking<'_, C> {
             );
             let revisions = QueryRevisions::empty().into_fixpoint_initial(
                 self.ingredient.database_key_index(self.id),
-                IterationStamp::initial(self.zalsa.runtime().cancellation_count()),
+                IterationStamp::initial(self.ingredient.zalsa().runtime().cancellation_count()),
             );
 
-            let memo = Memo::new(None, self.zalsa.current_revision(), revisions);
+            let memo = Memo::new(None, self.ingredient.zalsa().current_revision(), revisions);
             self.ingredient
-                .insert_memo(self.zalsa, self.id, memo, self.memo_ingredient_index);
+                .insert_memo(self.id, memo, self.memo_ingredient_index);
         }
     }
 }

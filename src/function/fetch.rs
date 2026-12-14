@@ -6,7 +6,7 @@ use crate::function::sync::ClaimResult;
 use crate::function::{Configuration, IngredientImpl, Reentrancy};
 use crate::ingredient_cache::Bound;
 use crate::memo_ingredient_indices::MemoIndex;
-use crate::table::memo::{MemoSlot, TypedSlot};
+use crate::table::memo::TypedSlot;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::ZalsaLocal;
 use crate::{Cancelled, DatabaseKeyIndex, Id};
@@ -56,8 +56,7 @@ where
                 // That the memo is not current is known, and so is its slot: go on from there, and
                 // not by looking again.
                 None => {
-                    let memo =
-                        this.refresh_memo_cold::<true>(db, zalsa, zalsa_local, id, slot.untyped());
+                    let memo = self.refresh_memo_cold::<true>(db, zalsa_local, id, &slot);
                     this.eviction.record_use(id);
                     memo.header.record_read(zalsa_local, key);
                     memo
@@ -67,7 +66,7 @@ where
         #[cfg(not(feature = "persistence"))]
         let memo = match this.verify_hit::<true>(zalsa, id, slot.get()) {
             Some(memo) => memo,
-            None => this.refresh_memo_cold::<true>(db, zalsa, zalsa_local, id, slot.untyped()),
+            None => self.refresh_memo_cold::<true>(db, zalsa_local, id, &slot),
         };
 
         // SAFETY: We just refreshed the memo so it is guaranteed to contain a value now.
@@ -127,33 +126,13 @@ where
     ) -> &'db Memo<C> {
         // Resolve the table once, but reload the pointer after acquiring the claim.
         // Keep retries out of the first probe so a hit can return directly.
-        let slot = self.memo_slot(zalsa, id, self.memo_ingredient_index(zalsa, id));
+        let this = Bound::checked(zalsa, self);
+        let slot = TypedSlot::new(this, id);
 
         if let Some(memo) = self.fetch_hot::<NEEDS_VALUE>(zalsa, id, &slot) {
             return memo;
         }
-        self.refresh_memo_cold::<NEEDS_VALUE>(db, zalsa, zalsa_local, id, &slot)
-    }
-
-    #[cold]
-    fn refresh_memo_cold<'db, const NEEDS_VALUE: bool>(
-        &'db self,
-        db: &'db C::DbView,
-        zalsa: &'db Zalsa,
-        zalsa_local: &'db ZalsaLocal,
-        id: Id,
-        slot: &MemoSlot<'db>,
-    ) -> &'db Memo<C> {
-        loop {
-            if let Some(memo) = self.fetch_cold::<NEEDS_VALUE>(zalsa, zalsa_local, db, id, slot) {
-                return memo;
-            }
-
-            // A different thread may have finished the query while we waited.
-            if let Some(memo) = self.fetch_hot::<NEEDS_VALUE>(zalsa, id, slot) {
-                return memo;
-            }
-        }
+        this.refresh_memo_cold::<NEEDS_VALUE>(db, zalsa_local, id, &slot)
     }
 
     #[cfg(feature = "persistence")]
@@ -162,9 +141,12 @@ where
         &'db self,
         zalsa: &'db Zalsa,
         id: Id,
-        slot: &MemoSlot<'db>,
+        slot: &TypedSlot<'db, Memo<C>>,
     ) -> Option<&'db Memo<C>> {
-        let memo = super::memo::verified_typed::<C>(zalsa, slot, self.database_key_index(id))?;
+        let memo = slot.get()?;
+        if !super::memo::verified(zalsa, &memo.header, self.database_key_index(id)) {
+            return None;
+        }
         if NEEDS_VALUE && !memo.holds_value() {
             return None;
         }
@@ -177,9 +159,9 @@ where
         &'db self,
         zalsa: &'db Zalsa,
         id: Id,
-        slot: &MemoSlot<'db>,
+        slot: &TypedSlot<'db, Memo<C>>,
     ) -> Option<&'db Memo<C>> {
-        self.verify_hit::<NEEDS_VALUE>(zalsa, id, slot.get::<Memo<C>>())
+        self.verify_hit::<NEEDS_VALUE>(zalsa, id, slot.get())
     }
 
     /// `memo`, the one a slot holds, if it is a current answer.
@@ -206,18 +188,46 @@ where
         )
         .then_some(memo)
     }
+}
 
-    fn fetch_cold<'db, const NEEDS_VALUE: bool>(
-        &'db self,
-        zalsa: &'db Zalsa,
+impl<'db, C> Bound<'db, IngredientImpl<C>>
+where
+    C: Configuration,
+{
+    #[cold]
+    fn refresh_memo_cold<const NEEDS_VALUE: bool>(
+        self,
+        db: &'db C::DbView,
+        zalsa_local: &'db ZalsaLocal,
+        id: Id,
+        slot: &TypedSlot<'db, Memo<C>>,
+    ) -> &'db Memo<C> {
+        let this = self.ingredient();
+        let zalsa = self.zalsa();
+        loop {
+            if let Some(memo) = self.fetch_cold::<NEEDS_VALUE>(zalsa_local, db, id, slot) {
+                return memo;
+            }
+
+            // A different thread may have finished the query while we waited.
+            if let Some(memo) = this.fetch_hot::<NEEDS_VALUE>(zalsa, id, slot) {
+                return memo;
+            }
+        }
+    }
+
+    fn fetch_cold<const NEEDS_VALUE: bool>(
+        self,
         zalsa_local: &'db ZalsaLocal,
         db: &'db C::DbView,
         id: Id,
-        slot: &MemoSlot<'db>,
+        slot: &TypedSlot<'db, Memo<C>>,
     ) -> Option<&'db Memo<C>> {
-        let database_key_index = self.database_key_index(id);
+        let this = self.ingredient();
+        let zalsa = self.zalsa();
+        let database_key_index = this.database_key_index(id);
         // Try to claim this query: if someone else has claimed it already, go back and start again.
-        let claim_guard = match self
+        let claim_guard = match this
             .sync_table
             .try_claim(zalsa, zalsa_local, id, Reentrancy::Allow)
         {
@@ -228,18 +238,17 @@ where
             }
             ClaimResult::Cycle { .. } => {
                 return Some(self.fetch_cold_cycle(
-                    zalsa,
                     zalsa_local,
                     db,
                     id,
                     database_key_index,
-                    self.memo_ingredient_index(zalsa, id),
+                    slot.index(),
                 ));
             }
         };
 
         // Now that we've claimed the item, check again to see if there's a "hot" value.
-        let opt_old_memo = slot.get::<Memo<C>>();
+        let opt_old_memo = slot.get();
 
         if let Some(old_memo) = opt_old_memo
             && (!NEEDS_VALUE || old_memo.holds_value())
@@ -256,7 +265,7 @@ where
 
         #[cfg(all(feature = "persistence", feature = "accumulator"))]
         if !NEEDS_VALUE
-            && let Some(memo) = self.matching_variant::<false>(db, &claim_guard, opt_old_memo)
+            && let Some(memo) = this.matching_variant::<false>(db, &claim_guard, opt_old_memo)
         {
             return Some(memo);
         }
@@ -264,20 +273,21 @@ where
         #[cfg(feature = "persistence")]
         return self.execute(db, claim_guard, opt_old_memo, slot);
         #[cfg(not(feature = "persistence"))]
-        self.execute(db, claim_guard, opt_old_memo)
+        self.execute(db, claim_guard, opt_old_memo, slot)
     }
 
     #[cold]
     #[inline(never)]
-    fn fetch_cold_cycle<'db>(
-        &'db self,
-        zalsa: &'db Zalsa,
+    fn fetch_cold_cycle(
+        self,
         zalsa_local: &'db ZalsaLocal,
         db: &'db C::DbView,
         id: Id,
         database_key_index: DatabaseKeyIndex,
         memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> &'db Memo<C> {
+        let zalsa = self.zalsa();
+        let this = self.ingredient();
         // no provisional value; create/insert/return initial provisional value
         match C::CYCLE_STRATEGY {
             CycleRecoveryStrategy::Panic => {
@@ -293,7 +303,7 @@ where
                 // check if there's a provisional value for this query
                 // Note we don't `validate_may_be_provisional` the memo here as we want to reuse an
                 // existing provisional memo if it exists
-                let last_provisional_memo = self
+                let last_provisional_memo = this
                     .get_memo_from_table_for(zalsa, id, memo_ingredient_index)
                     .filter(|memo| {
                         memo.header.verified_at.load() == zalsa.current_revision()
@@ -364,7 +374,6 @@ where
                     "cycle initializers cannot directly create tracked structs; call another tracked query instead"
                 );
                 self.insert_memo(
-                    zalsa,
                     id,
                     Memo::new(Some(initial_value), zalsa.current_revision(), revisions),
                     memo_ingredient_index,

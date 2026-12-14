@@ -4,6 +4,7 @@ use crate::active_query::CompletedQuery;
 use crate::function::memo::Memo;
 use crate::function::sync::{ClaimResult, Reentrancy};
 use crate::function::{Configuration, IngredientImpl};
+use crate::ingredient_cache::Bound;
 use crate::table::memo::MemoSlot;
 use crate::tracked_struct::TrackedStructInDb;
 use crate::zalsa::{Zalsa, ZalsaDatabase};
@@ -146,7 +147,7 @@ where
             memo.tracing_debug(),
             key
         );
-        self.insert_memo(zalsa, key, memo, memo_ingredient_index);
+        Bound::checked(zalsa, self).insert_memo(key, memo, memo_ingredient_index);
 
         // Record that the current query *specified* a value for this cell.
         zalsa_local.add_output(database_key_index);

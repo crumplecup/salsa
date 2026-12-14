@@ -18,14 +18,13 @@ use crate::zalsa::Zalsa;
 use crate::zalsa_local::{QueryOriginRef, QueryRevisions};
 use crate::{Event, EventKind, Id, Revision};
 
-impl<C: Configuration> IngredientImpl<C> {
+impl<'db, C: Configuration> crate::ingredient_cache::Bound<'db, IngredientImpl<C>> {
     /// Publish an owned allocation and retain a displaced memo on every unwind path.
     /// The returned guard can transfer ownership to another retention path; simply
     /// dropping it keeps the old allocation alive until exclusive cleanup.
     #[cfg(any(not(feature = "persistence"), test))]
-    pub(super) fn insert_memo_into_table_for<'db>(
-        &'db self,
-        zalsa: &'db Zalsa,
+    pub(super) fn insert_memo_into_table_for(
+        self,
         id: Id,
         memo: Box<Memo<C>>,
         memo_ingredient_index: MemoIndex<Memo<C>>,
@@ -33,15 +32,16 @@ impl<C: Configuration> IngredientImpl<C> {
         &'db Memo<C>,
         Option<super::delete::RetireOnDrop<'db, Memo<C>>>,
     ) {
-        zalsa.assert_ingredient(self);
-        self.touched.touch();
+        let zalsa = self.zalsa();
+        let this = self.ingredient();
+        this.touched.touch();
         let (new, old) = zalsa
             .memo_table_for::<C::SalsaStruct<'_>>(id)
             .insert(memo_ingredient_index.untyped(), memo);
         // The guard immediately queues the displaced allocation, including on unwinding.
         let old = old.map(|old| {
             let old = super::delete::SharedBox::displaced(old, zalsa);
-            super::delete::RetireOnDrop::new(&self.deleted_entries, old)
+            super::delete::RetireOnDrop::new(&this.deleted_entries, old)
         });
         #[cfg(feature = "persistence")]
         if let Some(old) = &old
@@ -53,11 +53,13 @@ impl<C: Configuration> IngredientImpl<C> {
         if new.has_ram_payload()
             && let Some(ownership) = new.header.revisions.ownership()
         {
-            ownership.attach(&zalsa.owner_index, self.database_key_index(id));
+            ownership.attach(&zalsa.owner_index, this.database_key_index(id));
         }
         (new, old)
     }
+}
 
+impl<C: Configuration> IngredientImpl<C> {
     /// Loads the current memo for `key_index`. This does not hold any sort of
     /// lock on the `memo_map` once it returns, so this memo could immediately
     /// become outdated if other threads store into the `memo_map`.
@@ -196,26 +198,13 @@ pub(crate) struct ErasedMemo<'db> {
     _lifetime: PhantomData<&'db ()>,
 }
 
-/// The memo in `slot`, if it is a current answer: it is read as its type, which the table checks,
-/// and verified by its header, in the one copy that every query shares (see [`verified`]).
-#[cfg(feature = "persistence")]
-#[inline(always)]
-pub(super) fn verified_typed<'db, C: Configuration>(
-    zalsa: &'db Zalsa,
-    slot: &MemoSlot<'db>,
-    key: DatabaseKeyIndex,
-) -> Option<&'db Memo<C>> {
-    let memo = slot.get::<Memo<C>>()?;
-    verified(zalsa, &memo.header, key).then_some(memo)
-}
-
 /// [`verify_header`], in one copy for every query: each query has its own fetch, and everything a fetch
 /// inlines is copied into each. A header does not depend on the type of the query, so what is given is
 /// the header, and one copy stays in the instruction cache for all of them, which is more than the
 /// cache holds with a few dozen queries.
 #[cfg(feature = "persistence")]
 #[inline(never)]
-fn verified(zalsa: &Zalsa, header: &MemoHeader, key: DatabaseKeyIndex) -> bool {
+pub(super) fn verified(zalsa: &Zalsa, header: &MemoHeader, key: DatabaseKeyIndex) -> bool {
     verify_header(zalsa, header, key)
 }
 
@@ -1395,7 +1384,7 @@ mod publication_tests {
             QueryRevisions::empty(),
         ));
         let (replacement, retired) =
-            ingredient.insert_memo_into_table_for(zalsa, key.as_id(), memo, index);
+            ingredient.insert_memo_into_table_for(key.as_id(), memo, index);
         let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _retired = retired;
             panic!("interrupted before choosing a retention path");
@@ -1408,8 +1397,7 @@ mod publication_tests {
             zalsa.current_revision(),
             QueryRevisions::empty(),
         ));
-        let (latest, retired) =
-            ingredient.insert_memo_into_table_for(zalsa, key.as_id(), memo, index);
+        let (latest, retired) = ingredient.insert_memo_into_table_for(key.as_id(), memo, index);
         drop(retired);
         assert_eq!(original, "original");
         assert_eq!(replacement.value().unwrap(), "replacement");
@@ -1432,7 +1420,9 @@ mod publication_tests {
             QueryRevisions::empty(),
         ));
         let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ingredient.insert_memo_into_table_for(other.zalsa(), other_key.as_id(), memo, index)
+            // The ingredient is another storage's: it cannot be shown to be this one's.
+            crate::ingredient_cache::Bound::checked(other.zalsa(), ingredient.ingredient())
+                .insert_memo_into_table_for(other_key.as_id(), memo, index)
         }));
         assert!(rejected.is_err());
         assert_eq!(original, "original");

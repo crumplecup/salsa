@@ -18,6 +18,7 @@ use crate::flatten::EdgeFlattener;
 use crate::function::delete::DeletedEntries;
 use crate::hash::{FxHashSet, FxIndexSet};
 use crate::ingredient::Ingredient;
+use crate::ingredient_cache::Bound;
 use crate::key::DatabaseKeyIndex;
 use crate::memo_ingredient_indices::MemoIndex;
 use crate::plumbing;
@@ -714,18 +715,18 @@ impl<C: Configuration> crate::table::memo::RegisteredMemos<Memo<C>> for Ingredie
     }
 }
 
-impl<C: Configuration> IngredientImpl<C> {
+impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>> {
     #[cfg(feature = "persistence")]
-    fn insert_memo<'db>(
-        &'db self,
-        zalsa: &'db Zalsa,
+    fn insert_memo(
+        self,
         id: Id,
         memo: memo::Memo<C>,
         memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> &'db memo::Memo<C> {
+        let zalsa = self.zalsa();
         let table = zalsa.memo_table_for::<C::SalsaStruct<'_>>(id);
         let key = self.database_key_index(id);
-        self.insert_memo_at(zalsa, key, memo, table, memo_ingredient_index)
+        self.insert_memo_at(key, memo, table, memo_ingredient_index)
     }
 
     /// [`Self::insert_memo`] into the table of `id`, for a caller that has it already.
@@ -734,16 +735,16 @@ impl<C: Configuration> IngredientImpl<C> {
     /// allocation: see `publish_memo`.
     #[cfg(feature = "persistence")]
     #[inline]
-    fn insert_memo_at<'db>(
-        &'db self,
-        zalsa: &'db Zalsa,
+    fn insert_memo_at(
+        self,
         key: DatabaseKeyIndex,
         mut memo: memo::Memo<C>,
         table: crate::table::memo::MemoTableWithTypes<'db>,
         memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> &'db memo::Memo<C> {
+        let zalsa = self.zalsa();
+        let this = self.ingredient();
         memo.header.revisions.shrink_tracked_struct_ids();
-        zalsa.assert_ingredient(self);
         let (new, replaced) = memo::publish_typed::<C>(
             zalsa,
             table,
@@ -751,36 +752,38 @@ impl<C: Configuration> IngredientImpl<C> {
             memo,
             key,
             memo::Retention {
-                touched: &self.touched,
-                deleted: self.deleted_entries.erased(),
-                layers: &self.layers,
+                touched: &this.touched,
+                deleted: this.deleted_entries.erased(),
+                layers: &this.layers,
             },
         );
         if let memo::Replaced::ToLayers(replaced) = replaced {
-            self.retain_replaced_in_layers(key.key_index(), replaced);
+            this.retain_replaced_in_layers(key.key_index(), replaced);
         }
         new
     }
 
     #[cfg(not(feature = "persistence"))]
-    fn insert_memo<'db>(
-        &'db self,
-        zalsa: &'db Zalsa,
+    fn insert_memo(
+        self,
         id: Id,
         mut memo: memo::Memo<C>,
         memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> &'db memo::Memo<C> {
+        let this = self.ingredient();
         if let Some(tracked_struct_ids) = memo.header.revisions.tracked_struct_ids_mut() {
             tracked_struct_ids.shrink_to_fit();
         }
         let (memo, replaced) =
-            self.insert_memo_into_table_for(zalsa, id, Box::new(memo), memo_ingredient_index);
+            self.insert_memo_into_table_for(id, Box::new(memo), memo_ingredient_index);
         if let Some(old_value) = replaced {
-            self.deleted_entries.push_owned(old_value.into_inner());
+            this.deleted_entries.push_owned(old_value.into_inner());
         }
         memo
     }
+}
 
+impl<C: Configuration> IngredientImpl<C> {
     /// Where a memo that a newer one replaced goes, when a layer is recorded or a kept result waits for its memo: to the
     /// layer being recorded, to the kept results when the layer that is in force read it, and otherwise to be freed.
     #[cfg(feature = "persistence")]

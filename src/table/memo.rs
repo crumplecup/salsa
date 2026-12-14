@@ -329,7 +329,14 @@ impl<'a, M: Memo> TypedSlot<'a, M> {
         Some(unsafe { memo.as_ref() })
     }
 
+    /// The index the memo is at, with its type.
+    #[inline(always)]
+    pub(crate) fn index(&self) -> MemoIndex<M> {
+        self.index
+    }
+
     /// The slot, for what is done to it that does not know the type.
+    #[cfg(feature = "persistence")]
     #[inline(always)]
     pub(crate) fn untyped(&self) -> &MemoSlot<'a> {
         &self.slot

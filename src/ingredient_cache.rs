@@ -22,6 +22,19 @@ impl<I: ?Sized> Clone for Bound<'_, I> {
 
 impl<I: ?Sized> Copy for Bound<'_, I> {}
 
+impl<'z, I: crate::ingredient::Ingredient + ?Sized> Bound<'z, I> {
+    /// The ingredient with the storage it is shown to be of: for a caller that is given both and no proof.
+    ///
+    /// # Panics
+    ///
+    /// If the ingredient is not one of the storage's own.
+    #[inline]
+    pub(crate) fn checked(zalsa: &'z Zalsa, ingredient: &'z I) -> Self {
+        zalsa.assert_ingredient(ingredient);
+        Self { zalsa, ingredient }
+    }
+}
+
 impl<'z, I: ?Sized> Bound<'z, I> {
     /// The storage that has the ingredient.
     #[inline(always)]

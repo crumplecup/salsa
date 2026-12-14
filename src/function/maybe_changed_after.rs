@@ -4,7 +4,8 @@ use crate::cycle::{CycleHeads, CycleRecoveryStrategy, ProvisionalStatus};
 use crate::function::memo::{ErasedMemo, MemoHeader};
 use crate::function::sync::{ClaimGuard, ClaimResult};
 use crate::function::{Configuration, IngredientImpl, Reentrancy, SyncTable};
-use crate::table::memo::MemoSlot;
+use crate::ingredient_cache::Bound;
+use crate::table::memo::{MemoSlot, TypedSlot};
 use std::sync::atomic::Ordering;
 
 use crate::key::DatabaseKeyIndex;
@@ -283,10 +284,11 @@ where
                     return Some(VerifyResult::changed());
                 }
 
-                #[cfg(feature = "persistence")]
-                let memo = self.execute(db, claim_guard, Some(old_memo), memo_slot)?;
-                #[cfg(not(feature = "persistence"))]
-                let memo = self.execute(db, claim_guard, Some(old_memo))?;
+                // Re-executing is the cold end of verifying, and the ingredient is not given
+                // with the storage, so what is shown here is checked once, before the query runs.
+                let this = Bound::checked(zalsa, self);
+                let slot = TypedSlot::new(this, database_key_index.key_index());
+                let memo = this.execute(db, claim_guard, Some(old_memo), &slot)?;
                 let changed_at = memo.header.revisions.changed_at;
 
                 // Always assume that a provisional value has changed.
