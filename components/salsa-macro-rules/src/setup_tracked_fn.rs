@@ -310,6 +310,22 @@ macro_rules! setup_tracked_fn {
 
             $zalsa::macro_if! {
                 if $needs_interner {
+                    impl $fn_name {
+                        /// The query for arguments that a session interns: they are interned in the
+                        /// session's own storage, so the key they make is of it, which its type says.
+                        #[allow(clippy::needless_lifetimes)]
+                        pub fn in_session<$db_lt, '__salsa_b>(
+                            session: &$zalsa::Session<$db_lt, '__salsa_b, dyn $Db>,
+                            $($input_id: $input_ty,)*
+                        ) -> $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty) {
+                            let key = session.intern::<$Configuration, _>(
+                                $Configuration::intern_ingredient_,
+                                ($($input_id),*),
+                            );
+                            let result = session.fetch::<$Configuration>($Configuration::fn_ingredient_, key);
+                            $zalsa::return_mode_expression!(($return_mode, __), $output_ty, result,)
+                        }
+                    }
                 } else {
                     impl $fn_name {
                         /// The query for a key that a session has adopted: it is of the session's

@@ -147,6 +147,24 @@ impl<'s, 'b, S: input::Struct> Slotted<'s, 'b, S> {
 }
 
 impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
+    /// Interns `key` in the storage of this session, which the key it gives is of, so it is not
+    /// adopted: the interner is the one that was found in the session's own storage.
+    #[inline]
+    pub fn intern<C, Key>(
+        &self,
+        ingredient: fn(&'s Zalsa) -> &'s crate::interned::IngredientImpl<C>,
+        key: Key,
+    ) -> Branded<'s, 'b, C::Struct<'s>>
+    where
+        C: crate::interned::Configuration,
+        C::Struct<'s>: SalsaStructInDb,
+        Key: std::hash::Hash + crate::interned::Lookup<C::Fields<'s>>,
+        C::Fields<'s>: crate::interned::HashEqLike<Key>,
+    {
+        let id = ingredient(self.zalsa).intern_id(self.zalsa, self.zalsa_local, key);
+        self.adopt_known(id)
+    }
+
     /// The state of the session's storage, for what is made in it.
     #[inline(always)]
     pub fn zalsa(&self) -> &'s Zalsa {

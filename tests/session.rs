@@ -104,3 +104,30 @@ fn an_input_made_in_a_session_is_of_it_and_is_not_adopted() {
     cell.set_value(&mut db).to(2);
     assert_eq!(*cell.value(&db), 2);
 }
+
+#[salsa::tracked(returns(copy))]
+fn offset(db: &dyn Database, cell: Cell, by: u32) -> u32 {
+    EXECUTED.fetch_add(1, Ordering::SeqCst);
+    cell.value(db) + by
+}
+
+#[test]
+fn a_query_of_several_arguments_is_interned_in_the_session_and_is_the_same_query() {
+    let mut db = salsa::DatabaseImpl::default();
+    let cell = Cell::new(&db, 10);
+    EXECUTED.store(0, Ordering::SeqCst);
+
+    assert_eq!(offset(&db, cell, 1), 11);
+    salsa::with_session(&db as &dyn Database, |session| {
+        // The arguments intern to the key the plain call made, so the memo is the same.
+        assert_eq!(offset::in_session(session, cell, 1), 11);
+        assert_eq!(offset::in_session(session, cell, 2), 12);
+    });
+    assert_eq!(EXECUTED.load(Ordering::SeqCst), 2);
+
+    cell.set_value(&mut db).to(20);
+    salsa::with_session(&db as &dyn Database, |session| {
+        assert_eq!(offset::in_session(session, cell, 1), 21);
+    });
+    assert_eq!(offset(&db, cell, 2), 22);
+}

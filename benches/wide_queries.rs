@@ -303,6 +303,91 @@ fn cached_in(bencher: divan::Bencher, types: usize) {
         });
 }
 
+macro_rules! pairs {
+    ($($name:ident = $n:literal,)*) => {
+        $(
+            #[salsa::tracked(returns(copy))]
+            fn $name(db: &dyn Database, cell: Cell, by: u32) -> u32 {
+                cell.value(db).wrapping_add(by).wrapping_add($n)
+            }
+        )*
+
+        /// Every query of two arguments.
+        const PAIRS: &[fn(&dyn Database, Cell, u32) -> u32] = &[$($name),*];
+
+        /// The same, as a session runs them.
+        const PAIRS_IN: &[for<'s, 'b> fn(&salsa::Session<'s, 'b, dyn Database>, Cell, u32) -> u32] =
+            &[$($name::in_session),*];
+    };
+}
+
+pairs! {
+    p00 = 0, p01 = 1, p02 = 2, p03 = 3, p04 = 4, p05 = 5, p06 = 6, p07 = 7,
+    p08 = 8, p09 = 9, p10 = 10, p11 = 11, p12 = 12, p13 = 13, p14 = 14, p15 = 15,
+}
+
+/// Queries of two arguments, whose key is interned for each call.
+#[divan::bench]
+fn pairs_cached(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let db = salsa::DatabaseImpl::default();
+            let cells = cells(&db);
+            let db_ref: &dyn Database = &db;
+            let mut expected = 0_u32;
+            for &cell in &cells {
+                for query in PAIRS {
+                    expected = expected.wrapping_add(query(db_ref, cell, 7));
+                }
+            }
+            (db, cells, expected)
+        })
+        .bench_local_refs(|(db, cells, expected)| {
+            let db: &dyn Database = db;
+            for _ in 0..PASSES {
+                let mut sum = 0_u32;
+                for &cell in cells.iter() {
+                    for query in PAIRS {
+                        sum = sum.wrapping_add(query(db, black_box(cell), 7));
+                    }
+                }
+                assert_eq!(black_box(sum), *expected);
+            }
+        });
+}
+
+/// [`pairs_cached`] in a session.
+#[divan::bench]
+fn pairs_cached_in(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let db = salsa::DatabaseImpl::default();
+            let cells = cells(&db);
+            let db_ref: &dyn Database = &db;
+            let mut expected = 0_u32;
+            for &cell in &cells {
+                for query in PAIRS {
+                    expected = expected.wrapping_add(query(db_ref, cell, 7));
+                }
+            }
+            (db, cells, expected)
+        })
+        .bench_local_refs(|(db, cells, expected)| {
+            let db: &dyn Database = db;
+            salsa::with_session(db, |session| {
+                for _ in 0..PASSES {
+                    let mut sum = 0_u32;
+                    for &cell in cells.iter() {
+                        for query in PAIRS_IN {
+                            sum = sum.wrapping_add(query(session, black_box(cell), 7));
+                        }
+                    }
+                    assert_eq!(black_box(sum), *expected);
+                }
+            });
+        });
+}
+
 /// Field reads of an input per cell and pass: a handler reads a few fields of what it was given.
 const READS: usize = 4;
 
