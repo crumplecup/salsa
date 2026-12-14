@@ -306,8 +306,6 @@ pub(super) fn publish_memo<'db>(
     table: crate::table::memo::MemoTableWithTypes<'db>,
     index: MemoIngredientIndex,
     memo: super::delete::OwnedMemo,
-    has_ram_payload: bool,
-    key: DatabaseKeyIndex,
     ingredient: Retention<'_>,
 ) -> (NonNull<DummyMemo>, Replaced) {
     let Retention {
@@ -316,11 +314,6 @@ pub(super) fn publish_memo<'db>(
         layers,
     } = ingredient;
     touched.touch();
-    // Before the table holds it: what it owns is a member of the owners of its payload from the moment it can be read, and
-    // the memo it displaces is each its own.
-    if has_ram_payload && let Some(ownership) = memo.header().revisions.ownership() {
-        ownership.attach(&zalsa.owner_index, key);
-    }
     let (new, old) = memo.publish(zalsa, table, index);
     // The guard queues the displaced allocation, including on unwinding.
     let old = old.map(|old| super::delete::RetireErasedOnDrop::new(deleted, old));
@@ -352,10 +345,16 @@ pub(super) fn publish_typed<'db, C: Configuration>(
     key: DatabaseKeyIndex,
     ingredient: Retention<'db>,
 ) -> (&'db Memo<C>, Replaced) {
-    let has_ram_payload = memo.has_ram_payload();
+    // Before the table holds it: what it owns is a member of the owners of its payload from the moment it can be read, and
+    // the memo it displaces is each its own. Said here, where the memo is of its type, and not through the owner that has
+    // forgotten it.
+    if memo.has_ram_payload()
+        && let Some(ownership) = memo.header.revisions.ownership()
+    {
+        ownership.attach(&zalsa.owner_index, key);
+    }
     let owned = super::delete::SharedBox::from_box(Box::new(memo)).erase();
-    let (new, replaced) =
-        publish_memo(zalsa, table, index, owned, has_ram_payload, key, ingredient);
+    let (new, replaced) = publish_memo(zalsa, table, index, owned, ingredient);
     // SAFETY: `new` is the base address of the `Box<Memo<C>>` made above, which the table holds and
     // keeps valid for `'db`: a memo it displaces is retired in the queue of `ingredient`, which
     // frees it only under exclusive access, and the table is borrowed for `'db`.
