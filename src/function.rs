@@ -50,6 +50,8 @@ mod memo;
 pub(crate) mod outputs;
 #[cfg(feature = "persistence")]
 mod replaced;
+#[cfg(feature = "persistence")]
+mod restore;
 mod specify;
 mod sync;
 
@@ -2691,7 +2693,7 @@ mod persistence {
     pub(super) const KEPT: &str = "kept:";
 
     /// A byte string read back.
-    struct FromBytes(Vec<u8>);
+    pub(super) struct FromBytes(pub(super) Vec<u8>);
 
     impl<'de> serde::Deserialize<'de> for FromBytes {
         fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -2870,159 +2872,51 @@ mod persistence {
                 blobs,
             } = self;
 
-            // The sets the memos' dependencies are saved as, until the last memo is read.
-            let _sets = crate::flatten::RestoringSets::enter();
-            let mut restored_sets = None;
-            // The table: the list of edges and the sets, then what was added to them each time a save added sets to the table of
-            // the one before. It is installed when the first thing that is not of it is read, or the map ends.
-            let mut universe: Option<Vec<QueryEdge>> = None;
-            let mut sets: Option<Vec<Vec<(u32, u32)>>> = None;
-            let mut saw_memo = false;
-
+            let mut restoring = super::restore::Restoring::new(zalsa, blobs);
             let mut key = std::borrow::Cow::Borrowed("");
             while access.next_key_seed(IngredientKey(&mut key))?.is_some() {
-                if !crate::chunks::is_table_key(&key) && restored_sets.is_none() && sets.is_some() {
-                    restored_sets = Some(
-                        crate::flatten::SavedSets::install(
-                            universe.take().unwrap_or_default(),
-                            sets.take().unwrap_or_default(),
-                            &mut zalsa.restored_dependency_sets,
-                        )
-                        .map_err(crate::restore::dependency_error)?,
-                    );
-                }
-                if key == "universe" {
-                    if universe.is_some() || restored_sets.is_some() || saw_memo {
-                        return Err(crate::restore::dependency_error(
-                            crate::DependencyRestoreError::InvalidFieldOrder { field: "universe" },
-                        ));
+                match restoring.entry(&ingredient.layers, &mut access, &key)? {
+                    super::restore::Entry::Done => {}
+                    super::restore::Entry::Kept(id, results) => {
+                        let of_key = results
+                            .into_iter()
+                            .map(|(idle_since, result)| crate::variants::Kept {
+                                held: None,
+                                saved: Some(Arc::from(result)),
+                                idle_since,
+                                used: false,
+                            })
+                            .collect();
+                        ingredient
+                            .variants
+                            .get_mut()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .insert(id, of_key);
+                        ingredient
+                            .layers
+                            .has_variants
+                            .store(true, std::sync::atomic::Ordering::Release);
                     }
-                    universe = Some(crate::blob::next_value(&mut access, blobs)?);
-                    continue;
-                }
-                if key.starts_with("universe+") {
-                    let Some(universe) = universe
-                        .as_mut()
-                        .filter(|_| sets.is_some() && restored_sets.is_none() && !saw_memo)
-                    else {
-                        return Err(crate::restore::dependency_error(
-                            crate::DependencyRestoreError::InvalidFieldOrder { field: "universe+" },
-                        ));
-                    };
-                    let added: Vec<QueryEdge> = crate::blob::next_value(&mut access, blobs)?;
-                    universe.extend(added);
-                    continue;
-                }
-                if key.starts_with("sets+") {
-                    let Some(sets) = sets
-                        .as_mut()
-                        .filter(|_| restored_sets.is_none() && !saw_memo)
-                    else {
-                        return Err(crate::restore::dependency_error(
-                            crate::DependencyRestoreError::InvalidFieldOrder { field: "sets+" },
-                        ));
-                    };
-                    let added = crate::blob::next_runs(&mut access, blobs)?;
-                    sets.extend(added);
-                    continue;
-                }
-                if let Some(id) = key.strip_prefix(HELD) {
-                    let id = Id::try_from_bits(id.parse::<u64>().map_err(de::Error::custom)?)
-                        .ok_or_else(|| de::Error::custom("invalid held memo ID"))?;
-                    let of_key: Vec<(crate::tracked_struct::Identity, u64)> =
-                        access.next_value()?;
-                    let of_key = of_key
-                        .into_iter()
-                        .map(|(identity, made)| {
-                            Id::try_from_bits(made)
-                                .map(|made| (identity, made))
-                                .ok_or_else(|| de::Error::custom("invalid held output ID"))
-                        })
-                        .collect::<Result<_, M::Error>>()?;
-                    ingredient
-                        .layers
-                        .cold
-                        .held
-                        .get_mut()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(id, of_key);
-                    ingredient
-                        .layers
-                        .has_held
-                        .store(true, std::sync::atomic::Ordering::Release);
-                    continue;
-                }
-                if let Some(id) = key.strip_prefix(KEPT) {
-                    // Left as it is saved: decoded when its key is looked at.
-                    let id = Id::try_from_bits(id.parse::<u64>().map_err(de::Error::custom)?)
-                        .ok_or_else(|| de::Error::custom("invalid kept memo ID"))?;
-                    let results: Vec<(Option<u64>, FromBytes)> = access.next_value()?;
-                    let of_key = results
-                        .into_iter()
-                        .map(|(idle_since, result)| crate::variants::Kept {
-                            held: None,
-                            saved: Some(Arc::from(result.0)),
-                            idle_since,
-                            used: false,
-                        })
-                        .collect();
-                    ingredient
-                        .variants
-                        .get_mut()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .insert(id, of_key);
-                    ingredient
-                        .layers
-                        .has_variants
-                        .store(true, std::sync::atomic::Ordering::Release);
-                    continue;
-                }
-                if key == "sets" {
-                    if sets.is_some() || restored_sets.is_some() || saw_memo {
-                        return Err(crate::restore::dependency_error(
-                            crate::DependencyRestoreError::InvalidFieldOrder { field: "sets" },
-                        ));
+                    super::restore::Entry::Memo => {
+                        let memo: Memo<C> = crate::blob::next_value(&mut access, blobs)?;
+                        let (ingredient_index, id) = super::restore::memo_key(&key)?;
+
+                        #[cfg(feature = "accumulator")]
+                        if let Some(snapshot) = memo.header.revisions.contribution_snapshot() {
+                            snapshot
+                                .validate_root(ingredient.database_key_index(id))
+                                .map_err(crate::restore::dependency_error)?;
+                        }
+
+                        restoring
+                            .zalsa()
+                            .exclusive_memos()
+                            .restore_memo(ingredient, ingredient_index, id, memo)
+                            .map_err(crate::restore::state_error)?;
                     }
-                    sets = Some(crate::blob::next_runs(&mut access, blobs)?);
-                    continue;
                 }
-                saw_memo = true;
-                let memo: Memo<C> = crate::blob::next_value(&mut access, blobs)?;
-                let (ingredient_index, id) = key
-                    .split_once(':')
-                    .ok_or_else(|| de::Error::custom("invalid database key"))?;
-
-                let ingredient_index =
-                    ingredient_index.parse::<u32>().map_err(de::Error::custom)?;
-
-                let id = Id::try_from_bits(id.parse::<u64>().map_err(de::Error::custom)?)
-                    .ok_or_else(|| de::Error::custom("invalid memo ID"))?;
-
-                #[cfg(feature = "accumulator")]
-                if let Some(snapshot) = memo.header.revisions.contribution_snapshot() {
-                    snapshot
-                        .validate_root(ingredient.database_key_index(id))
-                        .map_err(crate::restore::dependency_error)?;
-                }
-
-                zalsa
-                    .exclusive_memos()
-                    .restore_memo(ingredient, ingredient_index, id, memo)
-                    .map_err(crate::restore::state_error)?;
             }
-
-            // A map with a table and nothing after it.
-            if restored_sets.is_none() && sets.is_some() {
-                restored_sets = Some(
-                    crate::flatten::SavedSets::install(
-                        universe.take().unwrap_or_default(),
-                        sets.take().unwrap_or_default(),
-                        &mut zalsa.restored_dependency_sets,
-                    )
-                    .map_err(crate::restore::dependency_error)?,
-                );
-            }
-            ingredient.restored_sets = restored_sets;
+            ingredient.restored_sets = restoring.finish()?;
             Ok(())
         }
     }
