@@ -177,6 +177,26 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
         self.adopt_known(id)
     }
 
+    /// [`Self::intern`], which keeps the slot of what was interned too.
+    #[inline]
+    pub fn intern_slotted<C, Key>(
+        &self,
+        ingredient: fn(&'s Zalsa) -> &'s crate::interned::IngredientImpl<C>,
+        key: Key,
+    ) -> Slotted<'s, 'b, C::Struct<'s>>
+    where
+        C: crate::interned::Configuration,
+        C::Struct<'s>: SlotStruct,
+        Key: std::hash::Hash + crate::interned::Lookup<C::Fields<'s>>,
+        C::Fields<'s>: crate::interned::HashEqLike<Key>,
+    {
+        let id = ingredient(self.zalsa).intern_id(self.zalsa, self.zalsa_local, key);
+        Slotted {
+            key: self.adopt_known(id),
+            resolved: <C::Struct<'s> as SlotStruct>::resolve(self.zalsa, id),
+        }
+    }
+
     /// The state of the session's storage, for what is made in it.
     #[inline(always)]
     pub fn zalsa(&self) -> &'s Zalsa {
@@ -237,6 +257,13 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
             key: self.adopt(key),
             resolved: S::resolve(self.zalsa, id),
         }
+    }
+
+    /// The database of the session, for what has no way in the session of its own (a tracked method,
+    /// for one): it is the database the session was opened on, and is attached for as long.
+    #[inline(always)]
+    pub fn db(&self) -> &'s Db {
+        self.db
     }
 
     /// The access to the thread's state, for what is read in the session.

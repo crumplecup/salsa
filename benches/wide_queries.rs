@@ -443,6 +443,131 @@ fn field_reads_in(bencher: divan::Bencher) {
         });
 }
 
+#[salsa::tracked]
+struct Node<'db> {
+    weight: u32,
+}
+
+#[salsa::tracked(returns(copy))]
+fn node_of<'db>(db: &'db dyn Database, cell: Cell) -> Node<'db> {
+    Node::new(db, cell.value(db))
+}
+
+#[salsa::interned]
+struct Name<'db> {
+    #[returns(ref)]
+    text: String,
+}
+
+/// Reads the field of a tracked struct, as a handler does. The structs are made in the timed part, for the
+/// session's and the plain one alike, which is a small part of what is counted.
+#[divan::bench]
+fn tracked_reads(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let db = salsa::DatabaseImpl::default();
+            let cells = cells(&db);
+            (db, cells)
+        })
+        .bench_local_refs(|(db, cells)| {
+            let db: &dyn Database = db;
+            let nodes: Vec<Node<'_>> = cells.iter().map(|&cell| node_of(db, cell)).collect();
+            let mut sum = 0_u32;
+            for _ in 0..FIELD_PASSES {
+                for &node in &nodes {
+                    for _ in 0..READS {
+                        sum = sum.wrapping_add(*black_box(node).weight(db));
+                    }
+                }
+            }
+            black_box(sum);
+        });
+}
+
+/// [`tracked_reads`] in a session: each struct is adopted once per pass, and its field read from the slot.
+#[divan::bench]
+fn tracked_reads_in(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let db = salsa::DatabaseImpl::default();
+            let cells = cells(&db);
+            (db, cells)
+        })
+        .bench_local_refs(|(db, cells)| {
+            let db: &dyn Database = db;
+            let nodes: Vec<Node<'_>> = cells.iter().map(|&cell| node_of(db, cell)).collect();
+            let mut sum = 0_u32;
+            salsa::with_session(db, |session| {
+                for _ in 0..FIELD_PASSES {
+                    for &node in &nodes {
+                        let slot = session.adopt_slot(black_box(node));
+                        for _ in 0..READS {
+                            sum = sum.wrapping_add(*Node::weight_in(slot, session));
+                        }
+                    }
+                }
+            });
+            black_box(sum);
+        });
+}
+
+/// Reads the field of an interned struct.
+#[divan::bench]
+fn interned_reads(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let db = salsa::DatabaseImpl::default();
+            let names: Vec<u32> = (0..ROWS as u32).collect();
+            (db, names)
+        })
+        .bench_local_refs(|(db, names)| {
+            let db: &dyn Database = db;
+            let names: Vec<Name<'_>> = names
+                .iter()
+                .map(|n| Name::new(db, format!("name {n}")))
+                .collect();
+            let mut sum = 0_usize;
+            for _ in 0..FIELD_PASSES {
+                for &name in &names {
+                    for _ in 0..READS {
+                        sum = sum.wrapping_add(black_box(name).text(db).len());
+                    }
+                }
+            }
+            black_box(sum);
+        });
+}
+
+/// [`interned_reads`] in a session.
+#[divan::bench]
+fn interned_reads_in(bencher: divan::Bencher) {
+    bencher
+        .with_inputs(|| {
+            let db = salsa::DatabaseImpl::default();
+            let names: Vec<u32> = (0..ROWS as u32).collect();
+            (db, names)
+        })
+        .bench_local_refs(|(db, names)| {
+            let db: &dyn Database = db;
+            let names: Vec<Name<'_>> = names
+                .iter()
+                .map(|n| Name::new(db, format!("name {n}")))
+                .collect();
+            let mut sum = 0_usize;
+            salsa::with_session(db, |session| {
+                for _ in 0..FIELD_PASSES {
+                    for &name in &names {
+                        let slot = session.adopt_slot(black_box(name));
+                        for _ in 0..READS {
+                            sum = sum.wrapping_add(Name::text_in(slot, session).len());
+                        }
+                    }
+                }
+            });
+            black_box(sum);
+        });
+}
+
 /// Runs every query again because its input changed.
 ///
 /// ```text

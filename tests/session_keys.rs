@@ -77,3 +77,53 @@ fn queries_keyed_by_tracked_interned_and_supertype_keys_run_in_a_session() {
     });
     assert_eq!(plain, (210, 5, 5, 5, 105));
 }
+
+#[salsa::tracked]
+impl<'db> Node<'db> {
+    #[salsa::tracked(returns(copy))]
+    fn tripled(self, db: &'db dyn Database) -> u32 {
+        *self.weight(db) * 3
+    }
+}
+
+#[test]
+fn fields_of_interned_and_tracked_structs_are_read_from_the_slot_a_session_kept() {
+    let db = salsa::DatabaseImpl::default();
+    let cell = Cell::new(&db, 5);
+    let node = make(&db, cell);
+    let name = Name::new(&db, "hello".to_string());
+
+    salsa::with_session(&db as &dyn Database, |session| {
+        // An interned struct that was made elsewhere is adopted, and one made in the session is not.
+        let adopted = session.adopt_slot(name);
+        assert_eq!(Name::text_in(adopted, session), name.text(&db));
+        let made = Name::new_in(session, "hello".to_string());
+        assert_eq!(Name::text_in(made, session), "hello");
+        // The same value interns to the same key, so the queries share their memos.
+        assert_eq!(made.id(), adopted.id());
+        assert_eq!(length_of::in_session(session, made.key()), 5);
+        let other = Name::new_in(session, "hi".to_string());
+        assert_eq!(Name::text_in(other, session), "hi");
+        assert_ne!(other.id(), made.id());
+
+        // A tracked struct's fields, tracked and not.
+        let slot = session.adopt_slot(node);
+        assert_eq!(*Node::weight_in(slot, session), *node.weight(&db));
+        assert_eq!(*Node::weight_in(slot, session), 105);
+        assert_eq!(weight_of::in_session(session, slot.key()), 210);
+    });
+}
+
+/// A tracked method has no way in a session of its own: it is called on the session's database, which is
+/// attached, and is the same query as outside it.
+#[test]
+fn a_tracked_method_is_called_on_the_database_of_a_session() {
+    let db = salsa::DatabaseImpl::default();
+    let cell = Cell::new(&db, 5);
+    let node = make(&db, cell);
+    let plain = node.tripled(&db);
+    salsa::with_session(&db as &dyn Database, |session| {
+        assert_eq!(node.tripled(session.db()), plain);
+        assert_eq!(plain, 315);
+    });
+}

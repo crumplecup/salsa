@@ -502,6 +502,18 @@ struct TrackedEntry {
     active: bool,
 }
 
+/// A tracked struct that was read-locked for the revision, which the database borrow does not let end: it is not
+/// deleted or replaced for as long as it is held, and its fields can be read.
+pub struct Resolved<'db, C: Configuration>(ReadSlot<'db, C>);
+
+impl<C: Configuration> Clone for Resolved<'_, C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: Configuration> Copy for Resolved<'_, C> {}
+
 // ANCHOR: ValueStruct
 pub struct Value<C>
 where
@@ -1053,6 +1065,27 @@ where
     ) -> &'db C::Fields<'db> {
         let id = AsId::as_id(&s);
         let slot = Self::read_slot(zalsa, id);
+        Self::read_tracked_field(zalsa_local, id, slot, relative_tracked_index)
+    }
+
+    /// [`Self::tracked_field`] for a session that read-locked the slot of `id`.
+    #[inline(always)]
+    pub fn tracked_field_in<'db>(
+        zalsa_local: &ZalsaLocal,
+        id: Id,
+        resolved: Resolved<'db, C>,
+        relative_tracked_index: usize,
+    ) -> &'db C::Fields<'db> {
+        Self::read_tracked_field(zalsa_local, id, resolved.0, relative_tracked_index)
+    }
+
+    #[inline(always)]
+    fn read_tracked_field<'db>(
+        zalsa_local: &ZalsaLocal,
+        id: Id,
+        slot: ReadSlot<'db, C>,
+        relative_tracked_index: usize,
+    ) -> &'db C::Fields<'db> {
         let field_ingredient_index = slot.ingredient_index.successor(relative_tracked_index);
         let field_changed_at = slot.revisions[relative_tracked_index].load();
         zalsa_local.report_tracked_read_simple(
@@ -1062,6 +1095,18 @@ where
         );
 
         slot.fields
+    }
+
+    /// Read-locks the slot of `id` for the revision, for a session to keep.
+    #[inline]
+    pub fn resolve(zalsa: &Zalsa, id: Id) -> Resolved<'_, C> {
+        Resolved(Self::read_slot(zalsa, id))
+    }
+
+    /// [`Self::untracked_field`] for a session that read-locked the slot.
+    #[inline(always)]
+    pub fn untracked_field_in<'db>(resolved: Resolved<'db, C>) -> &'db C::Fields<'db> {
+        resolved.0.fields
     }
 
     /// Access to this untracked field.

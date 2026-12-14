@@ -39,6 +39,9 @@ macro_rules! setup_interned_struct {
         // Name user gave for `new`
         new_fn: $new_fn:ident,
 
+        // The name of the constructor in a session
+        new_fn_in: $new_fn_in:ident,
+
         // A series of option tuples; see `setup_tracked_struct` macro
         field_options: [$($field_option:tt),*],
 
@@ -47,6 +50,9 @@ macro_rules! setup_interned_struct {
 
         // Names for field setter methods (typically `set_foo`)
         field_getters: [$($field_getter_vis:vis $field_getter_id:ident),*],
+
+        // Names for the getters that read a field in a session (typically `foo_in`)
+        field_getters_in: [$($field_getter_in_id:ident),*],
 
         // Field types
         field_tys: [$($field_ty:ty),*],
@@ -274,6 +280,15 @@ macro_rules! setup_interned_struct {
                 }
             }
 
+            impl<$($db_lt_arg)?> $zalsa::SlotStruct for $Struct<$($db_lt_arg)?> {
+                type Resolved<'s> = $zalsa_struct::Resolved<'s, $Configuration>;
+
+                #[inline]
+                fn resolve(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> Self::Resolved<'_> {
+                    $zalsa_struct::IngredientImpl::<$Configuration>::resolve(zalsa, id)
+                }
+            }
+
             $zalsa::macro_if! { $persist =>
                 impl<$($db_lt_arg)?> $zalsa::serde::Serialize for $Struct<$($db_lt_arg)?> {
                     fn serialize<S>(&self, serializer: S) -> ::std::result::Result<S::Ok, S::Error>
@@ -311,6 +326,43 @@ macro_rules! setup_interned_struct {
                     $Configuration::ingredient(zalsa).intern(zalsa, zalsa_local,
                         StructKey::<$db_lt>($($field_id,)* ::std::marker::PhantomData::default()))
                 }
+
+                /// [`Self::new`] in a session: what is interned is of the session's storage, which its type
+                /// says, so it is not adopted before it is read.
+                pub fn $new_fn_in<'b, $Db, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(
+                    session: &$zalsa::Session<$db_lt, 'b, $Db>,
+                    $($field_id: $indexed_ty),*
+                ) -> $zalsa::Slotted<$db_lt, 'b, Self>
+                where
+                    $Db: ?Sized + ::salsa::Database,
+                    $(
+                        $field_ty: $zalsa::HashEqLike<$indexed_ty>,
+                    )*
+                {
+                    session.intern_slotted::<$Configuration, _>(
+                        $Configuration::ingredient,
+                        StructKey::<$db_lt>($($field_id,)* ::std::marker::PhantomData::default()),
+                    )
+                }
+
+                $(
+                    $(#[$field_attr])*
+                    /// In a session: the value is the one the session validated, so its slot is not looked for.
+                    $field_getter_vis fn $field_getter_in_id<'b, $Db>(
+                        slot: $zalsa::Slotted<$db_lt, 'b, Self>,
+                        _session: &$zalsa::Session<$db_lt, 'b, $Db>,
+                    ) -> $zalsa::return_mode_ty!($field_option, $db_lt, $field_ty)
+                    where
+                        $Db: ?Sized + $zalsa::Database,
+                    {
+                        let fields = slot.resolved().fields();
+                        $zalsa::return_mode_expression!(
+                            $field_option,
+                            $field_ty,
+                            &fields.$field_index,
+                        )
+                    }
+                )*
 
                 $(
                     $(#[$field_attr])*

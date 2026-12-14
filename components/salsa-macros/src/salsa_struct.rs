@@ -333,6 +333,20 @@ where
             .collect()
     }
 
+    /// The names of the getters of tracked fields that read in a session: `foo_in` for `foo`.
+    pub(crate) fn tracked_session_getter_ids(&self) -> Vec<syn::Ident> {
+        self.tracked_fields_iter()
+            .map(|(_, f)| quote::format_ident!("{}_in", f.get_name))
+            .collect()
+    }
+
+    /// The same for untracked fields.
+    pub(crate) fn untracked_session_getter_ids(&self) -> Vec<syn::Ident> {
+        self.untracked_fields_iter()
+            .map(|(_, f)| quote::format_ident!("{}_in", f.get_name))
+            .collect()
+    }
+
     pub(crate) fn tracked_getter_ids(&self) -> Vec<&syn::Ident> {
         self.tracked_fields_iter()
             .map(|(_, f)| &f.get_name)

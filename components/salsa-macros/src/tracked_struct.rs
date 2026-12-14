@@ -107,6 +107,8 @@ impl Macro {
         let untracked_vis = salsa_struct.untracked_vis();
 
         let tracked_getter_ids = salsa_struct.tracked_getter_ids();
+        let tracked_session_getter_ids = salsa_struct.tracked_session_getter_ids();
+        let untracked_session_getter_ids = salsa_struct.untracked_session_getter_ids();
         let untracked_getter_ids = salsa_struct.untracked_getter_ids();
 
         let field_indices = salsa_struct.field_indices();
@@ -179,7 +181,9 @@ impl Macro {
                     tracked_ids: [#(#tracked_ids),*],
 
                     tracked_getters: [#(#tracked_vis #tracked_getter_ids),*],
+                    tracked_getters_in: [#(#tracked_session_getter_ids),*],
                     untracked_getters: [#(#untracked_vis #untracked_getter_ids),*],
+                    untracked_getters_in: [#(#untracked_session_getter_ids),*],
 
                     field_tys: [#(#field_tys),*],
                     assert_fields_are_salsa_values: {#assert_fields_are_salsa_values},

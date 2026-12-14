@@ -26,8 +26,14 @@ macro_rules! setup_tracked_struct {
         // Visibility and names of tracked fields.
         tracked_getters: [$($tracked_getter_vis:vis $tracked_getter_id:ident),*],
 
+        // Names for the getters of tracked fields that read in a session (typically `foo_in`)
+        tracked_getters_in: [$($tracked_getter_in_id:ident),*],
+
         // Visibility and names of untracked fields.
         untracked_getters: [$($untracked_getter_vis:vis $untracked_getter_id:ident),*],
+
+        // Names for the getters of untracked fields that read in a session (typically `foo_in`)
+        untracked_getters_in: [$($untracked_getter_in_id:ident),*],
 
         // Field types, may reference `db_lt`.
         field_tys: [$($field_ty:ty),*],
@@ -294,6 +300,15 @@ macro_rules! setup_tracked_struct {
                 }
             }
 
+            impl $zalsa::SlotStruct for $Struct<'_> {
+                type Resolved<'s> = $zalsa_struct::Resolved<'s, $Configuration>;
+
+                #[inline]
+                fn resolve(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> Self::Resolved<'_> {
+                    $zalsa_struct::IngredientImpl::<$Configuration>::resolve(zalsa, id)
+                }
+            }
+
             impl $zalsa::TrackedStructInDb for $Struct<'_> {
                 fn database_key_index(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::DatabaseKeyIndex {
                     $Configuration::ingredient_(zalsa).database_key_index(id)
@@ -344,6 +359,49 @@ macro_rules! setup_tracked_struct {
                         ($($field_id,)*)
                     )
                 }
+
+                $(
+                    $(#[$tracked_field_attr])*
+                    /// In a session: the struct is the one the session read-locked, so its slot is not looked for.
+                    $tracked_getter_vis fn $tracked_getter_in_id<'b, $Db>(
+                        slot: $zalsa::Slotted<$db_lt, 'b, Self>,
+                        session: &$zalsa::Session<$db_lt, 'b, $Db>,
+                    ) -> $crate::return_mode_ty!($tracked_option, $db_lt, $tracked_ty)
+                    where
+                        $Db: ?Sized + $zalsa::Database,
+                    {
+                        let fields = $zalsa_struct::IngredientImpl::<$Configuration>::tracked_field_in(
+                            session.zalsa_local(),
+                            slot.id(),
+                            slot.resolved(),
+                            $relative_tracked_index,
+                        );
+                        $crate::return_mode_expression!(
+                            $tracked_option,
+                            $tracked_ty,
+                            &fields.$absolute_tracked_index,
+                        )
+                    }
+                )*
+
+                $(
+                    $(#[$untracked_field_attr])*
+                    /// In a session: the struct is the one the session read-locked, so its slot is not looked for.
+                    $untracked_getter_vis fn $untracked_getter_in_id<'b, $Db>(
+                        slot: $zalsa::Slotted<$db_lt, 'b, Self>,
+                        _session: &$zalsa::Session<$db_lt, 'b, $Db>,
+                    ) -> $crate::return_mode_ty!($untracked_option, $db_lt, $untracked_ty)
+                    where
+                        $Db: ?Sized + $zalsa::Database,
+                    {
+                        let fields = $zalsa_struct::IngredientImpl::<$Configuration>::untracked_field_in(slot.resolved());
+                        $crate::return_mode_expression!(
+                            $untracked_option,
+                            $untracked_ty,
+                            &fields.$absolute_untracked_index,
+                        )
+                    }
+                )*
 
                 $(
                     $(#[$tracked_field_attr])*

@@ -103,11 +103,13 @@ impl Macro {
         let struct_data_ident = format_ident!("{}Data", struct_ident);
         let db_lt = db_lifetime::db_lifetime(&self.struct_item.generics);
         let new_fn = salsa_struct.constructor_name();
+        let new_fn_in = quote::format_ident!("{}_in", new_fn);
         let field_ids = salsa_struct.field_ids();
         let field_indices = salsa_struct.field_indices();
         let num_fields = salsa_struct.num_fields();
         let field_vis = salsa_struct.field_vis();
         let field_getter_ids = salsa_struct.field_getter_ids();
+        let field_session_getter_ids = salsa_struct.field_session_getter_ids();
         let field_options = salsa_struct.field_options();
         let field_tys = salsa_struct.field_tys();
         let field_manual_retention_proofs = salsa_struct.field_manual_retention_proofs();
@@ -180,9 +182,11 @@ impl Macro {
                     revisions: #(#revisions)*,
                     interior_lt: #interior_lt,
                     new_fn: #new_fn,
+                    new_fn_in: #new_fn_in,
                     field_options: [#(#field_options),*],
                     field_ids: [#(#field_ids),*],
                     field_getters: [#(#field_vis #field_getter_ids),*],
+                    field_getters_in: [#(#field_session_getter_ids),*],
                     field_tys: [#(#field_tys),*],
                     field_indices: [#(#field_indices),*],
                     field_indexed_tys: [#(#field_indexed_tys),*],

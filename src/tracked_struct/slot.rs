@@ -107,6 +107,14 @@ pub(super) struct ReadSlot<'db, C: Configuration> {
     dormant: &'db AtomicBool,
 }
 
+impl<C: Configuration> Clone for ReadSlot<'_, C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: Configuration> Copy for ReadSlot<'_, C> {}
+
 impl<'db, C: Configuration> ReadSlot<'db, C> {
     #[inline]
     pub fn new(zalsa: &'db Zalsa, id: Id) -> Option<Self> {

@@ -154,6 +154,29 @@ unsafe impl<C: Configuration> Sync for Value<C> {}
 
 intrusive_adapter!(LruEntryAdapter = UnsafeRef<LruEntry>: LruEntry { link => LinkedListLink });
 
+/// The slot of an interned value that was validated in the current revision, which the database borrow
+/// does not let end: it is not reused for as long as it is held, and its fields can be read.
+pub struct Resolved<'db, C: Configuration>(&'db Value<C>);
+
+impl<C: Configuration> Clone for Resolved<'_, C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: Configuration> Copy for Resolved<'_, C> {}
+
+impl<'db, C: Configuration> Resolved<'db, C> {
+    /// The fields of the value.
+    #[inline(always)]
+    pub fn fields(self) -> &'db C::Fields<'db> {
+        // SAFETY: Reusable interned values are only exposed if they have been validated
+        // in the current revision, which `resolve`, the only maker of a `Resolved`, does, so that
+        // they are not reused while being accessed. Non-reusable values are never reused.
+        unsafe { IngredientImpl::<C>::from_internal_data(&*self.0.fields.get()) }
+    }
+}
+
 /// Struct storing the interned fields.
 pub struct Value<C>
 where
@@ -983,6 +1006,12 @@ where
 
     #[inline]
     fn fields_by_id(zalsa: &Zalsa, id: Id) -> &C::Fields<'_> {
+        Self::resolve(zalsa, id).fields()
+    }
+
+    /// Finds the slot of `id`, which is validated in the current revision, for what reads its fields.
+    #[inline]
+    pub fn resolve(zalsa: &Zalsa, id: Id) -> Resolved<'_, C> {
         let value = zalsa.table().get::<Value<C>>(id);
         value.assert_validated(zalsa.current_revision());
 
@@ -994,10 +1023,7 @@ where
             C::DEBUG_NAME,
         );
 
-        // SAFETY: Reusable interned values are only exposed if they have been validated
-        // in the current revision, as checked by the assertion above, which ensures that
-        // they are not reused while being accessed. Non-reusable values are never reused.
-        unsafe { Self::from_internal_data(&*value.fields.get()) }
+        Resolved(value)
     }
 
     pub fn reset(&mut self, zalsa_mut: &mut Zalsa) {
