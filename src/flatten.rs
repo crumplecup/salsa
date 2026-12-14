@@ -1524,6 +1524,65 @@ pub(crate) fn edge_unchanged(
     )
 }
 
+/// What a check found of the edges, for one revision: which have been looked at, and of those which did not change after it.
+#[cfg(feature = "persistence")]
+#[derive(Default)]
+struct Checked {
+    known: Vec<u64>,
+    unchanged: Vec<u64>,
+}
+
+/// What is known of the edges of a flattener, by the revision they are asked about: an edge is looked at once for each, however
+/// many sets it is in, and a set that is asked about is read by the word.
+#[cfg(feature = "persistence")]
+#[derive(Default)]
+pub(crate) struct UnchangedSince {
+    by_revision: FxHashMap<crate::Revision, Checked>,
+}
+
+#[cfg(feature = "persistence")]
+impl EdgeFlattener {
+    /// Whether `check` is true of every edge in `set`, where `check` is a question about an edge and the revision `since` (whether it
+    /// is unchanged after it, say): it is asked of an edge once for each revision, and a run of numbers whose answers are known is
+    /// read sixty-four at a time. A set that has an edge that was not looked at and fails is not looked at past it.
+    pub(crate) fn all_hold_since(
+        &self,
+        set: &Runs,
+        since: crate::Revision,
+        known: &mut UnchangedSince,
+        mut check: impl FnMut(QueryEdge) -> bool,
+    ) -> bool {
+        let checked = known.by_revision.entry(since).or_default();
+        let words = self.edges.len().div_ceil(64);
+        if checked.known.len() < words {
+            checked.known.resize(words, 0);
+            checked.unchanged.resize(words, 0);
+        }
+        for &(first, length) in set.runs() {
+            let (mut at, end) = (first as usize, (first + length) as usize);
+            while at < end {
+                let (word, from) = (at / 64, at % 64);
+                let upto = (end - word * 64).min(64);
+                let mask = (!0u64 << from) & (!0u64 >> (64 - upto));
+                let mut unknown = mask & !checked.known[word];
+                while unknown != 0 {
+                    let bit = unknown.trailing_zeros() as usize;
+                    unknown &= unknown - 1;
+                    if check(self.edges[word * 64 + bit]) {
+                        checked.unchanged[word] |= 1 << bit;
+                    }
+                }
+                checked.known[word] |= mask;
+                if mask & !checked.unchanged[word] != 0 {
+                    return false;
+                }
+                at = word * 64 + upto;
+            }
+        }
+        true
+    }
+}
+
 #[cfg(feature = "persistence")]
 /// The edge of the restored set `number` that changed after `since`, if one did.
 ///
@@ -2295,6 +2354,147 @@ mod tests {
         }
         let together = super::togetherness(&place);
         (place, together)
+    }
+
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn a_set_is_found_unchanged_as_each_of_its_edges_is_and_each_edge_is_asked_about_once_for_a_revision()
+     {
+        use super::{EdgeFlattener, QueryEdge, RunBuilder, UnchangedSince};
+        use crate::key::DatabaseKeyIndex;
+        use crate::zalsa::IngredientIndex;
+        use crate::{Id, Revision};
+
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % below as u64) as usize
+        };
+        for edges in [1usize, 63, 64, 65, 200, 3_000] {
+            let mut flattener = EdgeFlattener::default();
+            let all: Vec<QueryEdge> = (0..edges)
+                .map(|n| {
+                    // SAFETY: a small index is an index.
+                    let id = unsafe { Id::from_index(n as u32 % 1_000) };
+                    QueryEdge::input(DatabaseKeyIndex::new(
+                        IngredientIndex::new(n as u32 / 1_000),
+                        id,
+                    ))
+                })
+                .collect();
+            for &edge in &all {
+                flattener.number(edge);
+            }
+            // When each edge changed: late for a few, and long ago for most.
+            let changed: Vec<usize> = (0..edges)
+                .map(|_| if next(25) == 0 { 2 + next(4) } else { 0 })
+                .collect();
+            let index_of: std::collections::HashMap<QueryEdge, usize> =
+                all.iter().enumerate().map(|(n, edge)| (*edge, n)).collect();
+            let mut known = UnchangedSince::default();
+            let mut asked = std::collections::HashSet::new();
+            for _ in 0..300 {
+                let mut builder = RunBuilder::default();
+                for _ in 0..next(5) + 1 {
+                    let first = next(edges);
+                    for number in first..(first + next(150) + 1).min(edges) {
+                        builder.set(number as u32);
+                    }
+                }
+                let set = flattener.intern(builder);
+                let since = Revision::from(1 + next(5));
+                let wanted = flattener
+                    .edges_of(&set)
+                    .all(|edge| changed[index_of[&edge]] <= since.as_usize());
+                let found = flattener.all_hold_since(&set, since, &mut known, |edge| {
+                    assert!(
+                        asked.insert((edge, since.as_usize())),
+                        "an edge is asked about once for a revision"
+                    );
+                    changed[index_of[&edge]] <= since.as_usize()
+                });
+                assert_eq!(found, wanted, "{edges} edges");
+            }
+        }
+    }
+
+    /// For callgrind (`--toggle-collect='*phase_*'`): whether the edges of sets of a crate's queries are unchanged, asked of each
+    /// number of each set, as it was, and by the words. The question is made to cost what an input's takes to ask, which is a few
+    /// dozen instructions at the least. Run with `--ignored --exact flatten::tests::unchanged_profile`.
+    #[cfg(feature = "persistence")]
+    #[inline(never)]
+    fn phase_by_each(flattener: &super::EdgeFlattener, sets: &[super::LeafSet]) -> usize {
+        sets.iter()
+            .filter(|set| flattener.edges_of(set).all(asked_of))
+            .count()
+    }
+
+    #[cfg(feature = "persistence")]
+    #[inline(never)]
+    fn phase_by_words(flattener: &super::EdgeFlattener, sets: &[super::LeafSet]) -> usize {
+        let mut known = super::UnchangedSince::default();
+        sets.iter()
+            .filter(|set| {
+                flattener.all_hold_since(set, crate::Revision::start(), &mut known, |edge| {
+                    asked_of(edge)
+                })
+            })
+            .count()
+    }
+
+    #[cfg(feature = "persistence")]
+    #[inline(never)]
+    fn asked_of(edge: super::QueryEdge) -> bool {
+        let mut hash = std::hint::black_box(edge.key().key_index().as_bits());
+        for _ in 0..8 {
+            hash = hash.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (hash >> 29);
+        }
+        !hash.is_multiple_of(1_000_003)
+    }
+
+    #[cfg(feature = "persistence")]
+    #[test]
+    #[ignore = "meant for callgrind: see the docs of phase_by_each"]
+    fn unchanged_profile() {
+        use super::{EdgeFlattener, QueryEdge, RunBuilder};
+        use crate::Id;
+        use crate::key::DatabaseKeyIndex;
+        use crate::zalsa::IngredientIndex;
+
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % u64::from(below)) as u32
+        };
+        let count = 120_000u32;
+        let mut flattener = EdgeFlattener::default();
+        for n in 0..count {
+            // SAFETY: a small index is an index.
+            let id = unsafe { Id::from_index(n % 1_000) };
+            flattener.number(QueryEdge::input(DatabaseKeyIndex::new(
+                IngredientIndex::new(n / 1_000),
+                id,
+            )));
+        }
+        let sets: Vec<_> = (0..5_000)
+            .map(|_| {
+                let mut builder = RunBuilder::default();
+                for (first, length) in some_runs(count, 28, &mut next) {
+                    for number in first..first + length {
+                        builder.set(number);
+                    }
+                }
+                flattener.intern(builder)
+            })
+            .collect();
+        assert_eq!(
+            phase_by_each(&flattener, &sets),
+            phase_by_words(&flattener, &sets)
+        );
     }
 
     #[cfg(feature = "persistence")]

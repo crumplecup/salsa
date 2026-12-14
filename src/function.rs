@@ -3344,6 +3344,8 @@ mod persistence {
         // Whether each set has an edge that may have changed after a revision: found once for all
         // the memos that share the set.
         let mut unchanged: FxHashMap<(*const Runs, crate::Revision), bool> = FxHashMap::default();
+        // And of the edges of the sets, which are in many.
+        let mut known = crate::flatten::UnchangedSince::default();
         let (mut memos, mut by_closure) = (0u64, 0u64);
         for key in reader.keys(ingredient.index) {
             let Some(memo) = reader.get(ingredient.database_key_index(key)) else {
@@ -3378,9 +3380,9 @@ mod persistence {
                 *unchanged
                     .entry((Arc::as_ptr(set), verified_at))
                     .or_insert_with(|| {
-                        flattener
-                            .edges_of(set)
-                            .all(|edge| crate::flatten::edge_unchanged(database, edge, verified_at))
+                        flattener.all_hold_since(set, verified_at, &mut known, |edge| {
+                            crate::flatten::edge_unchanged(database, edge, verified_at)
+                        })
                     })
             });
             if sets_unchanged {
