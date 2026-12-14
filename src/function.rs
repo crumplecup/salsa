@@ -3138,6 +3138,18 @@ mod persistence {
                     .map(|set| set.len() as u64)
                     .sum();
                 crate::statistics::note_breadth(C::DEBUG_NAME, flattener.breadth(12));
+                crate::statistics::note_save_phases(
+                    C::DEBUG_NAME,
+                    format!(
+                        "restored sets {}, flattening memos {}, localizing {}, table {}, writing memos {}, kept {} ms",
+                        after_restored_sets.as_millis(),
+                        (after_memos - after_restored_sets).as_millis(),
+                        (after_localize - after_memos).as_millis(),
+                        (after_table - after_localize).as_millis(),
+                        (after_written - after_table).as_millis(),
+                        (after_kept - after_written).as_millis(),
+                    ),
+                );
                 crate::tracing::diag!(INFO, target: "salsa::persistence",
                     ingredient = C::DEBUG_NAME,
                     memos = count,

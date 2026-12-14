@@ -323,6 +323,36 @@ pub(crate) fn note_breadth(ingredient: &'static str, breadth: String) {
 }
 
 #[cfg(feature = "statistics")]
+static LAST_SAVE_PHASES: std::sync::Mutex<Vec<(&'static str, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Where the time went when `ingredient` was last saved, in the order the save does it: the restored sets it refers to made as sets,
+/// flattening its memos, putting the sets in the list of the table, writing the table, and writing the memos.
+#[cfg(feature = "statistics")]
+pub fn save_phases(ingredient: &str) -> Option<String> {
+    LAST_SAVE_PHASES
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(name, _)| *name == ingredient)
+        .map(|(_, phases)| phases.clone())
+}
+
+#[cfg(feature = "persistence")]
+#[inline]
+pub(crate) fn note_save_phases(ingredient: &'static str, phases: String) {
+    #[cfg(feature = "statistics")]
+    {
+        if let Ok(mut all) = LAST_SAVE_PHASES.lock() {
+            all.retain(|(name, _)| *name != ingredient);
+            all.push((ingredient, phases));
+        }
+    }
+    #[cfg(not(feature = "statistics"))]
+    let _ = (ingredient, phases);
+}
+
+#[cfg(feature = "statistics")]
 static SET_CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 #[cfg(feature = "statistics")]
 static SET_COMPUTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
