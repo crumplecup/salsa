@@ -411,7 +411,7 @@ fn runs_of_set(
     together: &[u32],
     bits: &mut ScratchBits,
 ) -> Vec<(u32, u32)> {
-    bits.translate(set.runs().iter().copied(), place, together)
+    bits.translate(set.runs(), place, together)
 }
 
 /// How many pieces a set may be in for them to be sorted: a set is a few runs of many numbers (the files of a crate), and where
@@ -453,44 +453,28 @@ impl ScratchBits {
     /// where there are more. The bits must be clear, and are left so.
     fn translate(
         &mut self,
-        runs: impl IntoIterator<Item = (u32, u32)>,
+        runs: &[(u32, u32)],
         place: &[u32],
         together: &[u32],
     ) -> Vec<(u32, u32)> {
         let mut pieces = std::mem::take(&mut self.pieces);
         pieces.clear();
-        // Set when there are more pieces than are sorted: those that were put aside are marked, and the rest are marked as they come.
-        let mut marking = false;
-        let (mut low, mut high) = (usize::MAX, 0);
-        for (first, length) in runs {
+        // The pieces are put aside until there are more than are sorted.
+        let mut aside = true;
+        'aside: for &(first, length) in runs {
             let mut done = 0;
             while done < length {
                 let number = (first + done) as usize;
                 let take = together[number].min(length - done);
-                let start = place[number] as usize;
-                if marking {
-                    self.mark(start, take as usize);
-                    low = low.min(start);
-                    high = high.max(start + take as usize - 1);
-                } else {
-                    pieces.push((start as u32, take));
-                    if pieces.len() > SORTED_PIECES {
-                        marking = true;
-                        for &(start, take) in &pieces {
-                            let (start, take) = (start as usize, take as usize);
-                            self.mark(start, take);
-                            low = low.min(start);
-                            high = high.max(start + take - 1);
-                        }
-                        pieces.clear();
-                    }
-                }
+                pieces.push((place[number], take));
                 done += take;
+                if pieces.len() > SORTED_PIECES {
+                    aside = false;
+                    break 'aside;
+                }
             }
         }
-        let runs = if marking {
-            self.take_runs(low, high)
-        } else {
+        let runs = if aside {
             pieces.sort_unstable();
             let mut runs: Vec<(u32, u32)> = Vec::with_capacity(pieces.len());
             for &(start, length) in &pieces {
@@ -502,9 +486,39 @@ impl ScratchBits {
                 }
             }
             runs
+        } else {
+            self.translate_by_bits(runs, place, together)
         };
         self.pieces = pieces;
         runs
+    }
+
+    /// The same runs, for a set in many pieces: each is marked in the bits, which are read back in order.
+    #[inline(never)]
+    fn translate_by_bits(
+        &mut self,
+        runs: &[(u32, u32)],
+        place: &[u32],
+        together: &[u32],
+    ) -> Vec<(u32, u32)> {
+        let mut low = usize::MAX;
+        let mut high = 0;
+        for &(first, length) in runs {
+            let mut done = 0;
+            while done < length {
+                let number = (first + done) as usize;
+                let take = together[number].min(length - done);
+                let start = place[number] as usize;
+                self.mark(start, take as usize);
+                low = low.min(start);
+                high = high.max(start + take as usize - 1);
+                done += take;
+            }
+        }
+        if low > high {
+            return Vec::new();
+        }
+        self.take_runs(low, high)
     }
 
     fn make_room(&mut self, length: usize) {
@@ -673,11 +687,9 @@ impl EdgeFlattener {
         };
         // The runs of the list are runs of positions, and the numbers there are not in order: see `ScratchBits::translate`.
         self.scratch_bits.make_room(self.edges.len());
-        let runs = self.scratch_bits.translate(
-            shared.runs().iter().copied(),
-            &numbered.numbers,
-            &numbered.together,
-        );
+        let runs =
+            self.scratch_bits
+                .translate(shared.runs(), &numbered.numbers, &numbered.together);
         let set = self.intern_runs(Runs(runs.into_boxed_slice()));
         self.restored.insert(number, Arc::clone(&set));
         self.restored_log.push((number, Arc::clone(&set)));
@@ -2334,7 +2346,7 @@ mod tests {
             let mut bits = ScratchBits::with_room(count as usize);
             for _ in 0..40 {
                 let runs = some_runs(count, runs, &mut next);
-                let got = bits.translate(runs.iter().copied(), &place, &together);
+                let got = bits.translate(&runs, &place, &together);
                 assert_eq!(
                     got,
                     naive_runs(&place, &runs),
@@ -2381,7 +2393,7 @@ mod tests {
     fn phase_by_pieces(sets: &[Vec<(u32, u32)>], place: &[u32], together: &[u32]) -> usize {
         let mut bits = ScratchBits::with_room(place.len());
         sets.iter()
-            .map(|set| bits.translate(set.iter().copied(), place, together).len())
+            .map(|set| bits.translate(set, place, together).len())
             .sum()
     }
 
