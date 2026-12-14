@@ -708,6 +708,17 @@ impl<C: Configuration> Memo<C> {
                 && zalsa.last_changed_revision(self.header.revisions.durability) <= verified_at)
     }
 
+    /// What a save asks of this memo's value, for the stages of a save that look at nothing else of its type.
+    #[cfg(feature = "persistence")]
+    pub(super) fn save_facts(&self, zalsa: &Zalsa) -> super::save::Facts {
+        super::save::Facts {
+            from_state: self.is_from_state(),
+            holds_decoded: self.holds_decoded(),
+            bytes_hold: self.bytes_hold_at(zalsa),
+            in_memory: self.in_memory(),
+        }
+    }
+
     #[cfg(feature = "persistence")]
     pub(super) fn is_from_state(&self) -> bool {
         self.value.is_none()
@@ -1061,26 +1072,13 @@ pub(crate) mod persistence {
             self.header.accumulator_replay_for_variant(zalsa, read)
         }
 
-        /// Saves can bypass transparent unsaved queries while retaining ordered
-        /// persisted contributors beside the flattened value dependency sets.
-        /// Variants capture those links separately while their inputs are current.
-        ///
+        /// [`MemoHeader::accumulator_replay_for_save`].
         pub(crate) fn accumulator_replay_for_save(
             &self,
             reader: &crate::zalsa::MemoReader<'_>,
-            _flattener: &mut crate::flatten::EdgeFlattener,
+            flattener: &mut crate::flatten::EdgeFlattener,
         ) -> Option<AccumulatorReplay> {
-            let replay = self.accumulator_replay_reason(reader.storage());
-            #[cfg(feature = "accumulator")]
-            if matches!(replay, Some(AccumulatorReplay::ContributorGraph))
-                && _flattener
-                    .accumulator_graph
-                    .snapshot_inputs(reader, &self.header)
-                    .is_some()
-            {
-                return None;
-            }
-            replay
+            self.header.accumulator_replay_for_save(reader, flattener)
         }
 
         /// [`MemoHeader::accumulator_replay_reason`].
@@ -1125,6 +1123,28 @@ pub(crate) mod persistence {
 
     /// What a memo says of the accumulators, which only its header tells: it is the same for every query.
     impl MemoHeader {
+        /// Saves can bypass transparent unsaved queries while retaining ordered
+        /// persisted contributors beside the flattened value dependency sets.
+        /// Variants capture those links separately while their inputs are current.
+        ///
+        pub(crate) fn accumulator_replay_for_save(
+            &self,
+            reader: &crate::zalsa::MemoReader<'_>,
+            _flattener: &mut crate::flatten::EdgeFlattener,
+        ) -> Option<AccumulatorReplay> {
+            let replay = self.accumulator_replay_reason(reader.storage());
+            #[cfg(feature = "accumulator")]
+            if matches!(replay, Some(AccumulatorReplay::ContributorGraph))
+                && _flattener
+                    .accumulator_graph
+                    .snapshot_inputs(reader, self)
+                    .is_some()
+            {
+                return None;
+            }
+            replay
+        }
+
         /// A variant's captured links describe the graph when it was kept,
         /// independently of subsequently replaced forwarding memos. Native
         /// variants retain their own payloads even without a codec; snapshots

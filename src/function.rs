@@ -2339,6 +2339,8 @@ where
 }
 
 #[cfg(feature = "persistence")]
+mod save;
+#[cfg(feature = "persistence")]
 mod persistence {
     use super::{Configuration, IngredientImpl, Memo};
     use crate::flatten::{EdgeFlattener, LeafSet, Runs};
@@ -2391,10 +2393,38 @@ mod persistence {
 
     /// What a memo's origin is saved as: the sets its non-persisted dependencies reach (each
     /// kept once, whoever refers to it) and the edges of its own.
-    enum Flat {
+    pub(super) enum Flat {
         Assigned(crate::key::DatabaseKeyIndex),
         Derived(Vec<LeafSet>, Box<[QueryEdge]>),
         DerivedUntracked(Vec<LeafSet>, Box<[QueryEdge]>),
+    }
+
+    /// The dependencies of a query, flattened down to the base inputs.
+    pub(super) fn flat_of(
+        zalsa: &Zalsa,
+        reader: &crate::zalsa::MemoReader<'_>,
+        header: &super::memo::MemoHeader,
+        flattener: &mut EdgeFlattener,
+    ) -> Flat {
+        match header.origin() {
+            QueryOriginRef::Derived(edges) => {
+                let (sets, own, _) = flatten_memo(reader, edges, flattener, true);
+                Flat::Derived(sets, own)
+            }
+            QueryOriginRef::DerivedUntracked(edges) => {
+                let (sets, own, _) = flatten_memo(reader, edges, flattener, true);
+                Flat::DerivedUntracked(sets, own)
+            }
+            QueryOriginRef::Assigned(key) => {
+                let dependency = zalsa.lookup_ingredient(key.ingredient_index());
+                assert!(
+                    dependency.is_persistable(),
+                    "specified query `{}` must be persistable",
+                    dependency.debug_name()
+                );
+                Flat::Assigned(key)
+            }
+        }
     }
 
     impl<C> serde::Serialize for SerializeIngredient<'_, C>
@@ -2413,19 +2443,6 @@ mod persistence {
             let blobs = crate::blob::writing();
             let reader = crate::zalsa::MemoReader::snapshot(inspection);
             let zalsa = reader.storage();
-
-            // What a query reaches does not depend on which ingredient asks, except for a fingerprint,
-            // whose walk goes through the query it fingerprints: every other ingredient of the save shares
-            // one flattener, and its numbering, and walks each query once.
-            let shares = !zalsa.is_fingerprint(ingredient.index);
-            let mut flattener = if shares {
-                zalsa.take_save_flattener()
-            } else {
-                EdgeFlattener::default()
-            };
-            flattener.owner = if shares { None } else { Some(ingredient.index) };
-            let started = std::time::Instant::now();
-            let before = flattener.stats();
 
             // The memos that are saved, as the key each is saved under.
             let memo_of = |entry: &crate::key::DatabaseKeyIndex| {
@@ -2453,240 +2470,52 @@ mod persistence {
                         }
                     })
             };
-            // Flatten the dependencies of a query down to the base inputs.
-            let flat_of = |memo: &Memo<C>, flattener: &mut EdgeFlattener| match memo.header.origin()
-            {
-                QueryOriginRef::Derived(edges) => {
-                    let (sets, own, _) = flatten_memo(&reader, edges, flattener, true);
-                    Flat::Derived(sets, own)
-                }
-                QueryOriginRef::DerivedUntracked(edges) => {
-                    let (sets, own, _) = flatten_memo(&reader, edges, flattener, true);
-                    Flat::DerivedUntracked(sets, own)
-                }
-                QueryOriginRef::Assigned(key) => {
-                    let dependency = zalsa.lookup_ingredient(key.ingredient_index());
-                    assert!(
-                        dependency.is_persistable(),
-                        "specified query `{}` must be persistable",
-                        dependency.debug_name()
-                    );
-                    Flat::Assigned(key)
-                }
-            };
-
-            // How the last state cut this ingredient, when it said. The memos it saved are written with set
-            // numbers that are positions in its table of sets, so a table that starts with the sets it had,
-            // in the order it had them, leaves those memos' bytes as they were.
-            let plan = zalsa.chunk_plan_of(ingredient.index);
-            let keeping = plan.as_ref().and(ingredient.restored_sets);
-
-            // The sets the memos are saved as referring to: those of the table the last state had are positions in it, and a set
-            // that is not one of them is added to the end. The restored sets are not made as sets here: only those a memo that is
-            // saved again refers to are (and they are a restored memo's, so are found as the memos are flattened), which is a few of
-            // them, and the table the last state had is taken as it is.
-            let mut numbers: FxHashMap<*const Runs, u32> = FxHashMap::default();
-            let restored_count = keeping.map_or(0, |sets| sets.count() as usize);
-            let mut added: Vec<LeafSet> = Vec::new();
-            let mut made_seen = 0;
-            let after_restored_sets = started.elapsed();
-            // What the edges of the sets are, by ingredient: for a message only, and a visit of every edge of every set (billions, in a workspace),
-            // so it is made when the message is asked for.
-            let tally_kinds = crate::tracing::diag_enabled!(INFO, target: "salsa::persistence");
-            let mut by_kind: std::collections::BTreeMap<&'static str, u64> = Default::default();
-            let mut own_edges: u64 = 0;
-            let mut count = 0_usize;
-            // Flattening the memos, and asking what they replay, in the loop that looks at each.
-            let mut looking = [std::time::Duration::ZERO; 2];
-            let mut accumulator_payload_replays = 0u64;
-            let mut accumulator_graph_replays = 0u64;
-            // How much of what was restored is used before it is saved again: (restored and held, decoded, verified or run in
-            // this revision, made since). What a memo costs to restore is paid for all of them, and what it saves for these.
-            let counting_use = crate::tracing::diag_enabled!(INFO, target: "salsa::restored_use");
-            let mut used = [0u64; 4];
-            // Why a memo is not kept as the last state had it, which is what makes the save encode it again: there are no
-            // sets restored to keep its numbers by, it replays accumulated values, it is not the bytes a restore left (its value was
-            // computed, or it is new), it was flagged out of date, or its bytes were written as of another revision.
-            let mut not_kept = [0u64; 5];
-            // The memos as they are saved, and what each is called by the memos that read it: in the order they
-            // are saved (see below), and in the plan, to find the runs of them that are a chunk of it.
-            let mut items: Vec<(String, &Memo<C>, bool)> = Vec::new();
-            let mut names: Vec<u64> = Vec::new();
-            // Asked for by the `salsa::explain` target: for the first few memos that depend on a
-            // crate the tool added, the chain of queries that leads there. The memos of the lowest
-            // keys are the ones made first.
-            let mut explain = crate::tracing::diag_enabled!(DEBUG, target: "salsa::explain");
-            let mut shown = 0;
+            let mut looking = super::save::Looking::new(
+                &reader,
+                C::DEBUG_NAME,
+                ingredient.index,
+                ingredient.restored_sets,
+            );
+            let mut met: Vec<&Memo<C>> = Vec::new();
             for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
                 let Some(memo) = memo_of(&entry) else {
                     continue;
                 };
-                count += 1;
-                if counting_use {
-                    if memo.is_from_state() {
-                        used[0] += 1;
-                        used[1] += u64::from(memo.holds_decoded());
-                        used[2] +=
-                            u64::from(memo.header.verified_at.load() == zalsa.current_revision());
-                    } else {
-                        used[3] += 1;
-                    }
-                }
-                // A memo as the state held it keeps its bytes whatever else changed: not flattened.
-                let lap = std::time::Instant::now();
-                let replay = memo.accumulator_replay_for_save(&reader, &mut flattener);
-                looking[1] += lap.elapsed();
-                if let Some(reason) = replay {
-                    match reason {
-                        crate::function::memo::persistence::AccumulatorReplay::Payloads => {
-                            accumulator_payload_replays += 1
-                        }
-                        crate::function::memo::persistence::AccumulatorReplay::ContributorGraph => {
-                            accumulator_graph_replays += 1
-                        }
-                    }
-                }
-                let clean = keeping.is_some() && replay.is_none() && memo.bytes_hold_at(zalsa);
-                if !clean {
-                    let why = if keeping.is_none() {
-                        0
-                    } else if replay.is_some() {
-                        1
-                    } else if !memo.is_from_state() {
-                        2
-                    } else if memo
-                        .header
-                        .revisions
-                        .out_of_date(std::sync::atomic::Ordering::Acquire)
-                    {
-                        3
-                    } else {
-                        4
-                    };
-                    not_kept[why] += 1;
-                }
-                items.push((
-                    entry_key(
-                        entry.ingredient_index().as_u32(),
-                        entry.key_index().as_bits(),
-                    ),
-                    memo,
-                    clean,
-                ));
-                names.push(entry.key_index().as_bits());
-                if clean {
-                    continue;
-                }
-                let lap = std::time::Instant::now();
-                let flat = flat_of(memo, &mut flattener);
-                looking[0] += lap.elapsed();
-                let (Flat::Derived(sets, own) | Flat::DerivedUntracked(sets, own)) = &flat else {
-                    continue;
-                };
-                if let Some(saved) = keeping {
-                    for (number, set) in &flattener.restored_made()[made_seen..] {
-                        if let Some(local) = saved.local(*number) {
-                            numbers.entry(Arc::as_ptr(set)).or_insert(local);
-                        }
-                    }
-                    made_seen = flattener.restored_made().len();
-                }
-                own_edges += own.len() as u64;
-                if own.len() > 12
-                    && crate::tracing::diag_enabled!(DEBUG, target: "salsa::own_edges")
-                {
-                    let mut by: std::collections::BTreeMap<&'static str, u64> =
-                        std::collections::BTreeMap::new();
-                    for edge in own.iter() {
-                        let name = if edge.is_watermark() {
-                            "<watermark>"
-                        } else {
-                            zalsa
-                                .lookup_ingredient(edge.key().ingredient_index())
-                                .debug_name()
-                        };
-                        *by.entry(name).or_default() += 1;
-                    }
-                    crate::tracing::diag!(DEBUG, target: "salsa::own_edges", ingredient = C::DEBUG_NAME, edges = own.len() as u64, by = ?by, "what a saved memo keeps of its own, by ingredient");
-                }
-                for set in sets {
-                    numbers.entry(Arc::as_ptr(set)).or_insert_with(|| {
-                        if tally_kinds {
-                            for edge in flattener.edges_of(set) {
-                                let name = if edge.is_watermark() {
-                                    "<watermark>"
-                                } else {
-                                    zalsa
-                                        .lookup_ingredient(edge.key().ingredient_index())
-                                        .debug_name()
-                                };
-                                *by_kind.entry(name).or_default() += 1;
-                            }
-                        }
-                        added.push(Arc::clone(set));
-                        u32::try_from(restored_count + added.len() - 1)
-                            .expect("fewer than 2^32 sets")
-                    });
-                }
-                if explain {
-                    let reaches = sets
-                        .iter()
-                        .flat_map(|set| flattener.edges_of(set))
-                        .chain(own.iter().copied())
-                        .any(|edge| crate::flatten::is_low_crate_data(zalsa, edge));
-                    if reaches
-                        && let Some(path) = crate::flatten::explain_low_crate_data(
-                            &reader,
-                            memo.header.origin().edges(),
-                        )
-                    {
-                        crate::tracing::diag!(DEBUG, target: "salsa::explain",
-                            ingredient = C::DEBUG_NAME,
-                            memo = format!("{}:{}", entry.ingredient_index().as_u32(), entry.key_index().as_bits()).as_str(),
-                            path = path.as_str(),
-                            "a memo depends on a crate the tool added through"
-                        );
-                        shown += 1;
-                        if shown >= 5 {
-                            explain = false;
-                        }
-                    }
-                }
+                looking.look(entry, &memo.header, memo.save_facts(zalsa));
+                met.push(memo);
             }
-            // Each memo is saved next to the memos it reads, so that a tool that cuts the entries into chunks as they
-            // come keeps together what is read together (see `chunks::dependency_order`). What a memo reads of
-            // other queries' memos is not part of that: only its own query's are entries of this map.
-            let after_looking = started.elapsed();
-            let items = {
-                let mut reads = crate::chunks::Reads::new(&names);
-                for (_, memo, _) in &items {
-                    reads.next_entry();
-                    for edge in memo.header.origin().edges() {
-                        if !edge.is_summary() && edge.key().ingredient_index() == ingredient.index {
-                            reads.reads(edge.key().key_index().as_bits());
-                        }
-                    }
-                }
-                let order = crate::chunks::dependency_order(reads);
-                let mut items: Vec<Option<_>> = items.into_iter().map(Some).collect();
-                order
-                    .into_iter()
-                    .map(|entry| items[entry].take().expect("each entry is placed once"))
-                    .collect::<Vec<_>>()
-            };
-            let after_memos = started.elapsed();
-            let ordering = after_memos - after_looking;
-            if counting_use {
-                crate::tracing::diag!(INFO, target: "salsa::restored_use",
-                    ingredient = C::DEBUG_NAME,
-                    saved = count as u64,
-                    restored = used[0],
-                    decoded = used[1],
-                    verified = used[2],
-                    made = used[3],
-                    "what of the memos a state restored this run used"
-                );
-            }
+            let super::save::Looked {
+                order,
+                keys,
+                clean,
+                shares,
+                mut flattener,
+                started,
+                before,
+                plan,
+                keeping,
+                mut numbers,
+                restored_count,
+                added,
+                mut made_seen,
+                after_restored_sets,
+                by_kind,
+                own_edges,
+                count,
+                looking,
+                accumulator_payload_replays,
+                accumulator_graph_replays,
+                not_kept,
+                counts,
+                after_memos,
+                ordering,
+            } = looking.finish();
+            let items: Vec<(String, &Memo<C>, bool)> = order
+                .iter()
+                .zip(keys)
+                .zip(clean)
+                .map(|((&entry, key), clean)| (key, met[entry], clean))
+                .collect();
             // The table of sets is the last state's when no set is new: the sets it had, in the order it had them, are what its universe was made from. It is taken
             // with the chunk it is in, and not made and written again, when that chunk is the plan's first and the memos that share it hold.
             let mut table_why = "taken";
@@ -2896,7 +2725,7 @@ mod persistence {
                     Some(origin) => origin,
                     None => {
                         let lap = std::time::Instant::now();
-                        let flat = flat_of(memo, &mut flattener);
+                        let flat = flat_of(zalsa, &reader, &memo.header, &mut flattener);
                         writing[0] += lap.elapsed();
                         // A memo that was restored and is written again with the ones near it refers to a set the last table had, which
                         // is made as a set by this, if it was not before.
@@ -3137,16 +2966,7 @@ mod persistence {
             }
             let after_kept = started.elapsed();
             if count > 0 {
-                let (mut clean_memos, mut not_clean_in_memory, mut not_clean_other) = (0, 0, 0);
-                for (_, memo, clean) in &items {
-                    if *clean {
-                        clean_memos += 1;
-                    } else if memo.in_memory() {
-                        not_clean_in_memory += 1;
-                    } else {
-                        not_clean_other += 1;
-                    }
-                }
+                let [clean_memos, not_clean_in_memory, not_clean_other] = counts;
                 SaveReport {
                     ingredient: C::DEBUG_NAME,
                     memos: count,
