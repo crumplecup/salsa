@@ -376,7 +376,6 @@ where
                 self.insert_memo(
                     id,
                     Memo::new(Some(initial_value), zalsa.current_revision(), revisions),
-                    memo_ingredient_index,
                 )
             }
         }

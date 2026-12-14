@@ -253,13 +253,6 @@ impl<'a> MemoSlot<'a> {
         }
     }
 
-    /// The table of the slot, for what is done to it once the slot is known.
-    #[cfg(feature = "persistence")]
-    #[inline]
-    pub(crate) fn table(&self) -> MemoTableWithTypes<'a> {
-        self.table
-    }
-
     /// Loads the current memo and checks its registered type.
     #[inline]
     pub(crate) fn get<M: Memo>(&self) -> Option<&'a M> {
@@ -334,12 +327,37 @@ impl<'a, M: Memo> TypedSlot<'a, M> {
     pub(crate) fn index(&self) -> MemoIndex<M> {
         self.index
     }
+}
 
-    /// The slot, for what is done to it that does not know the type.
-    #[cfg(feature = "persistence")]
+/// The position of a memo of one type in the table of its storage, which an [`Unpublished`] of that type
+/// is published at: made only from a [`TypedSlot`], and an `Unpublished` only from an owner that gave up
+/// its allocation, which a [`crate::function::delete::Publication`] pairs by the type of the slot.
+#[cfg(feature = "persistence")]
+pub(crate) struct Registered<'a> {
+    table: MemoTableWithTypes<'a>,
+    index: MemoIngredientIndex,
+}
+
+#[cfg(feature = "persistence")]
+impl Registered<'_> {
+    /// Publish the memo, and give the memo it displaced, if any, which is of the same type.
+    ///
+    /// Nothing is checked: the memo is of the type registered at the position. The table owns the
+    /// memo from here on.
+    pub(crate) fn publish(self, memo: Unpublished) -> Option<NonNull<DummyMemo>> {
+        NonNull::new(self.table.store(self.index.as_usize(), memo.memo))
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<'a, M: Memo> TypedSlot<'a, M> {
+    /// Where a memo of type `M` is published in this slot's table.
     #[inline(always)]
-    pub(crate) fn untyped(&self) -> &MemoSlot<'a> {
-        &self.slot
+    pub(crate) fn registered(&self) -> Registered<'a> {
+        Registered {
+            table: self.slot.table,
+            index: self.index.untyped(),
+        }
     }
 }
 
@@ -375,23 +393,6 @@ impl<'a> MemoTableWithTypes<'a> {
             memo: unsafe { MemoEntryType::from_dummy(old_memo) },
         });
         (new, old)
-    }
-
-    /// [`Self::insert`] for a memo that does not know its type, which is checked against the type the
-    /// table registered for the slot: what it displaced, if anything, is as the memo was, of the same type.
-    ///
-    /// The table owns the memo from here on.
-    #[cfg(feature = "persistence")]
-    pub(crate) fn insert_erased(
-        self,
-        memo_ingredient_index: MemoIngredientIndex,
-        memo: Unpublished,
-    ) -> Option<NonNull<DummyMemo>> {
-        let index = memo_ingredient_index.as_usize();
-        if self.types.types[index].type_id != memo.type_id {
-            type_assert_failed(memo_ingredient_index);
-        }
-        NonNull::new(self.store(index, memo.memo))
     }
 
     /// Returns a pointer to the memo at the given index, if one has been inserted.
@@ -467,35 +468,20 @@ impl<'a> MemoTableWithTypes<'a> {
     }
 }
 
-/// A memo allocation that a table can take: leaked from a `Box`, owned by nothing else, and of the
-/// type that `type_id` names. What the table is given is read later as that type, so this is what
-/// makes taking it safe, and it is only made from what has that guarantee: a `Box<M>` it leaks itself,
-/// or an owner that is one.
+/// A memo allocation that a table can take: leaked from an owner, owned by nothing else. It is only
+/// made from what has that guarantee, an owner that gave it up.
 #[cfg(feature = "persistence")]
 pub(crate) struct Unpublished {
     memo: NonNull<DummyMemo>,
-    type_id: TypeId,
 }
 
 #[cfg(feature = "persistence")]
 impl Unpublished {
-    /// The allocation of `memo`, which nothing but the table owns from here on, and where it is.
-    #[cfg(test)]
-    pub(crate) fn from_box<M: Memo>(memo: Box<M>) -> (NonNull<M>, Self) {
-        let memo = NonNull::from(Box::leak(memo));
-        (
-            memo,
-            Self {
-                memo: MemoEntryType::to_dummy(memo),
-                type_id: TypeId::of::<M>(),
-            },
-        )
-    }
-
     /// The allocation of an owner that has given it up to be published.
     pub(crate) fn from_leaked(leaked: crate::function::delete::Leaked) -> Self {
-        let (memo, type_id) = leaked.into_parts();
-        Self { memo, type_id }
+        Self {
+            memo: leaked.into_memo(),
+        }
     }
 }
 

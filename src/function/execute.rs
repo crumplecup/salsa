@@ -624,11 +624,7 @@ where
             memo.header.revisions.changed_at = old.header.revisions.changed_at;
         }
         crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "a kept result is given back: everything it read holds what it held");
-        Some(Bound::checked(zalsa, self).insert_memo(
-            id,
-            memo,
-            self.memo_ingredient_index(zalsa, id),
-        ))
+        Some(Bound::checked(zalsa, self).insert_memo(id, memo))
     }
 }
 
@@ -752,18 +748,9 @@ where
             completed_query.revisions,
         );
         #[cfg(feature = "persistence")]
-        let memo = self.insert_memo_at(
-            database_key_index,
-            new_memo,
-            slot.untyped().table(),
-            memo_ingredient_index,
-        );
+        let memo = self.insert_memo_at(database_key_index, new_memo, slot);
         #[cfg(not(feature = "persistence"))]
-        let memo = self.insert_memo(
-            database_key_index.key_index(),
-            new_memo,
-            memo_ingredient_index,
-        );
+        let memo = self.insert_memo(database_key_index.key_index(), new_memo);
 
         if claim_guard.complete() {
             None
@@ -820,7 +807,7 @@ where
             }
         }
 
-        let _poison_guard = PoisonProvisionalIfPanicking::new(self, id, memo_ingredient_index);
+        let _poison_guard = PoisonProvisionalIfPanicking::new(self, id);
 
         let (new_value, completed_query) = loop {
             let active_query = claim_guard.zalsa_local().push_query(database_key_index);
@@ -970,7 +957,6 @@ where
             let new_memo = self.insert_memo(
                 id,
                 Memo::new(Some(new_value), current_revision, completed_query.revisions),
-                memo_ingredient_index,
             );
 
             last_provisional_memo_opt = Some(new_memo);
@@ -1374,20 +1360,11 @@ impl Drop for DisableLocalCancellationGuard<'_> {
 struct PoisonProvisionalIfPanicking<'a, C: Configuration> {
     ingredient: Bound<'a, IngredientImpl<C>>,
     id: Id,
-    memo_ingredient_index: MemoIndex<Memo<C>>,
 }
 
 impl<'a, C: Configuration> PoisonProvisionalIfPanicking<'a, C> {
-    fn new(
-        ingredient: Bound<'a, IngredientImpl<C>>,
-        id: Id,
-        memo_ingredient_index: MemoIndex<Memo<C>>,
-    ) -> Self {
-        Self {
-            ingredient,
-            id,
-            memo_ingredient_index,
-        }
+    fn new(ingredient: Bound<'a, IngredientImpl<C>>, id: Id) -> Self {
+        Self { ingredient, id }
     }
 }
 
@@ -1405,8 +1382,7 @@ impl<C: Configuration> Drop for PoisonProvisionalIfPanicking<'_, C> {
             );
 
             let memo = Memo::new(None, self.ingredient.zalsa().current_revision(), revisions);
-            self.ingredient
-                .insert_memo(self.id, memo, self.memo_ingredient_index);
+            self.ingredient.insert_memo(self.id, memo);
         }
     }
 }

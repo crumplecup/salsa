@@ -147,7 +147,7 @@ where
             memo.tracing_debug(),
             key
         );
-        Bound::checked(zalsa, self).insert_memo(key, memo, memo_ingredient_index);
+        Bound::checked(zalsa, self).insert_memo(key, memo);
 
         // Record that the current query *specified* a value for this cell.
         zalsa_local.add_output(database_key_index);

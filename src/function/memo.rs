@@ -12,8 +12,6 @@ use crate::memo_ingredient_indices::MemoIndex;
 use crate::revision::AtomicRevision;
 use crate::sync::atomic::Ordering;
 use crate::table::memo::{DummyMemo, MemoSlot, MemoTableWithTypesMut, ToDynMemo};
-#[cfg(feature = "persistence")]
-use crate::zalsa::MemoIngredientIndex;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::{QueryOriginRef, QueryRevisions};
 use crate::{Event, EventKind, Id, Revision};
@@ -237,9 +235,7 @@ pub(super) enum Replaced {
 #[inline(never)]
 pub(super) fn publish_memo<'db>(
     zalsa: &'db Zalsa,
-    table: crate::table::memo::MemoTableWithTypes<'db>,
-    index: MemoIngredientIndex,
-    memo: super::delete::OwnedMemo,
+    memo: super::delete::Publication<'db>,
     ingredient: Retention<'_>,
 ) -> (NonNull<DummyMemo>, Replaced) {
     let Retention {
@@ -248,7 +244,7 @@ pub(super) fn publish_memo<'db>(
         layers,
     } = ingredient;
     touched.touch();
-    let (new, old) = memo.publish(zalsa, table, index);
+    let (new, old) = memo.publish(zalsa);
     // The guard queues the displaced allocation, including on unwinding.
     let old = old.map(|old| super::delete::RetireErasedOnDrop::new(deleted, old));
     if let Some(old) = &old
@@ -273,8 +269,7 @@ pub(super) fn publish_memo<'db>(
 #[inline(always)]
 pub(super) fn publish_typed<'db, C: Configuration>(
     zalsa: &'db Zalsa,
-    table: crate::table::memo::MemoTableWithTypes<'db>,
-    index: MemoIndex<Memo<C>>,
+    slot: &crate::table::memo::TypedSlot<'db, Memo<C>>,
     memo: Memo<C>,
     key: DatabaseKeyIndex,
     ingredient: Retention<'db>,
@@ -287,8 +282,8 @@ pub(super) fn publish_typed<'db, C: Configuration>(
     {
         ownership.attach(&zalsa.owner_index, key);
     }
-    let owned = super::delete::SharedBox::from_box(Box::new(memo)).erase();
-    let (new, replaced) = publish_memo(zalsa, table, index.untyped(), owned, ingredient);
+    let owned = super::delete::SharedBox::from_box(Box::new(memo)).erase_as();
+    let (new, replaced) = publish_memo(zalsa, owned.at(slot), ingredient);
     // SAFETY: `new` is the base address of the `Box<Memo<C>>` made above, which the table holds and
     // keeps valid for `'db`: a memo it displaces is retired in the queue of `ingredient`, which
     // frees it only under exclusive access, and the table is borrowed for `'db`.

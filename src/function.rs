@@ -24,6 +24,8 @@ use crate::memo_ingredient_indices::MemoIndex;
 use crate::plumbing;
 use crate::salsa_struct::SalsaStructInDb;
 use crate::table::Table;
+#[cfg(feature = "persistence")]
+use crate::table::memo::TypedSlot;
 use crate::table::memo::{MemoSlot, MemoTableTypes, MemoTableWithTypes};
 use crate::views::DatabaseDownCaster;
 #[cfg(feature = "persistence")]
@@ -717,16 +719,9 @@ impl<C: Configuration> crate::table::memo::RegisteredMemos<Memo<C>> for Ingredie
 
 impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>> {
     #[cfg(feature = "persistence")]
-    fn insert_memo(
-        self,
-        id: Id,
-        memo: memo::Memo<C>,
-        memo_ingredient_index: MemoIndex<Memo<C>>,
-    ) -> &'db memo::Memo<C> {
-        let zalsa = self.zalsa();
-        let table = zalsa.memo_table_for::<C::SalsaStruct<'_>>(id);
-        let key = self.database_key_index(id);
-        self.insert_memo_at(key, memo, table, memo_ingredient_index)
+    fn insert_memo(self, id: Id, memo: memo::Memo<C>) -> &'db memo::Memo<C> {
+        let slot = TypedSlot::new(self, id);
+        self.insert_memo_at(self.database_key_index(id), memo, &slot)
     }
 
     /// [`Self::insert_memo`] into the table of `id`, for a caller that has it already.
@@ -739,16 +734,14 @@ impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>> {
         self,
         key: DatabaseKeyIndex,
         mut memo: memo::Memo<C>,
-        table: crate::table::memo::MemoTableWithTypes<'db>,
-        memo_ingredient_index: MemoIndex<Memo<C>>,
+        slot: &TypedSlot<'db, Memo<C>>,
     ) -> &'db memo::Memo<C> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
         memo.header.revisions.shrink_tracked_struct_ids();
         let (new, replaced) = memo::publish_typed::<C>(
             zalsa,
-            table,
-            memo_ingredient_index,
+            slot,
             memo,
             key,
             memo::Retention {
@@ -764,13 +757,9 @@ impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>> {
     }
 
     #[cfg(not(feature = "persistence"))]
-    fn insert_memo(
-        self,
-        id: Id,
-        mut memo: memo::Memo<C>,
-        memo_ingredient_index: MemoIndex<Memo<C>>,
-    ) -> &'db memo::Memo<C> {
+    fn insert_memo(self, id: Id, mut memo: memo::Memo<C>) -> &'db memo::Memo<C> {
         let this = self.ingredient();
+        let memo_ingredient_index = this.memo_ingredient_index(self.zalsa(), id);
         if let Some(tracked_struct_ids) = memo.header.revisions.tracked_struct_ids_mut() {
             tracked_struct_ids.shrink_to_fit();
         }
