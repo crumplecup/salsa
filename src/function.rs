@@ -2502,10 +2502,10 @@ mod persistence {
                 before,
                 plan,
                 keeping,
-                mut numbers,
+                numbers,
                 restored_count,
                 added,
-                mut made_seen,
+                made_seen,
                 after_restored_sets,
                 by_kind,
                 own_edges,
@@ -2596,56 +2596,23 @@ mod persistence {
             // memos that is a chunk of the last state and as it was, the chunk and not the memos.
             // The rows the values of these memos may name parts as: the database's, which is saved after them.
             let rows = crate::rows::RowsIngredient::table_of(zalsa);
-            let mut reused_chunks = table_taken
-                .as_ref()
-                .map_or(0, |(chunks, _)| chunks.len() as u64);
-            let mut reused_memos = table_taken.as_ref().map_or(0, |(_, memos)| *memos as u64);
+            let steps = super::save::steps(
+                plan.as_deref().filter(|_| keeping.is_some()),
+                table_taken.as_ref(),
+                &items
+                    .iter()
+                    .map(|item| (item.0.as_str(), item.2))
+                    .collect::<Vec<_>>(),
+            );
             // Flattening a memo that is written, making its origin, and encoding and writing the entry.
+            let mut writer = super::save::Writer::new(numbers, made_seen, keeping);
             let mut writing = [std::time::Duration::ZERO; 3];
             let mut write = |map: &mut S::SerializeMap,
                              key: &str,
                              memo: &Memo<C>,
                              clean: bool|
              -> Result<(), S::Error> {
-                // A memo as the last state had it is written with the numbers of the sets it refers to, which are what its
-                // edges say: it is not flattened, which would make each of those sets as a set to find them again.
-                let kept = if clean {
-                    keeping.and_then(|saved| kept_origin(zalsa, memo, saved))
-                } else {
-                    None
-                };
-                let origin = match kept {
-                    Some(origin) => origin,
-                    None => {
-                        let lap = std::time::Instant::now();
-                        let flat = flat_of(zalsa, &reader, &memo.header, &mut flattener);
-                        writing[0] += lap.elapsed();
-                        // A memo that was restored and is written again with the ones near it refers to a set the last table had, which
-                        // is made as a set by this, if it was not before.
-                        if let Some(saved) = keeping {
-                            for (number, set) in &flattener.restored_made()[made_seen..] {
-                                if let Some(local) = saved.local(*number) {
-                                    numbers.entry(Arc::as_ptr(set)).or_insert(local);
-                                }
-                            }
-                            made_seen = flattener.restored_made().len();
-                        }
-                        let number = |set: &LeafSet| numbers[&Arc::as_ptr(set)];
-                        match flat {
-                            Flat::Assigned(key) => PersistentQueryOrigin::assigned(key),
-                            Flat::Derived(sets, own) => PersistentQueryOrigin::shared_derived(
-                                sets.iter().map(number).collect(),
-                                own,
-                            ),
-                            Flat::DerivedUntracked(sets, own) => {
-                                PersistentQueryOrigin::shared_derived_untracked(
-                                    sets.iter().map(number).collect(),
-                                    own,
-                                )
-                            }
-                        }
-                    }
-                };
+                let origin = writer.origin(zalsa, &reader, &mut flattener, &memo.header, clean);
                 let lap = std::time::Instant::now();
                 let replay = memo.accumulator_replay_for_save(&reader, &mut flattener);
                 let mapped = memo.with_origin(
@@ -2694,42 +2661,22 @@ mod persistence {
                 writing[2] += lap.elapsed();
                 written
             };
-            if let Some(plan) = plan.as_ref().filter(|_| keeping.is_some()) {
-                let first: FxHashMap<&str, (usize, &crate::chunks::PlannedChunk)> = plan
-                    .iter()
-                    .enumerate()
-                    .map(|(index, chunk)| (chunk.first_key.as_str(), (index, chunk)))
-                    .collect();
-                let mut at = table_taken.as_ref().map_or(0, |(_, memos)| *memos);
-                while at < items.len() {
-                    let (key, memo, clean) = &items[at];
-                    if *clean && let Some((index, chunk)) = first.get(key.as_str()) {
-                        let end =
-                            at.saturating_add(usize::try_from(chunk.entries).unwrap_or(usize::MAX));
-                        if end <= items.len()
-                            && items[at..end].iter().all(|item| item.2)
-                            && crate::chunks::key_digest(
-                                items[at..end].iter().map(|item| item.0.as_str()),
-                            ) == chunk.keys
-                        {
-                            map.serialize_entry(
-                                &format!("{}{index}", crate::chunks::REUSED_PREFIX),
-                                &(),
-                            )?;
-                            reused_chunks += 1;
-                            reused_memos += chunk.entries;
-                            at = end;
-                            continue;
-                        }
+            for step in &steps.list {
+                match *step {
+                    super::save::Step::Write(at) => {
+                        let (key, memo, clean) = &items[at];
+                        write(&mut map, key, memo, *clean)?;
                     }
-                    write(&mut map, key, memo, *clean)?;
-                    at += 1;
-                }
-            } else {
-                for (key, memo, clean) in &items {
-                    write(&mut map, key, memo, *clean)?;
+                    super::save::Step::Reuse(index) => {
+                        map.serialize_entry(
+                            &format!("{}{index}", crate::chunks::REUSED_PREFIX),
+                            &(),
+                        )?;
+                    }
                 }
             }
+            writing[0] = writer.flattening;
+            let (reused_chunks, reused_memos) = (steps.reused_chunks, steps.reused_memos);
 
             let after_written = started.elapsed();
 
@@ -3052,12 +2999,12 @@ mod persistence {
     /// The origin a memo is saved with when it is as the last state had it: the sets it refers to are the positions in the table that
     /// the last state had, which its edges say, and the rest of its edges are the persisted ones it had (a watermark where the
     /// input rarely changes). `None` if an edge is something else, which a restored memo has not, and is flattened as any is.
-    fn kept_origin<C: Configuration>(
+    pub(super) fn kept_origin(
         zalsa: &Zalsa,
-        memo: &Memo<C>,
+        header: &super::memo::MemoHeader,
         saved: crate::flatten::SavedSets,
     ) -> Option<PersistentQueryOrigin> {
-        let (edges, untracked) = match memo.header.origin() {
+        let (edges, untracked) = match header.origin() {
             QueryOriginRef::Derived(edges) => (edges, false),
             QueryOriginRef::DerivedUntracked(edges) => (edges, true),
             QueryOriginRef::Assigned(_) => return None,

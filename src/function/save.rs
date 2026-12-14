@@ -5,7 +5,7 @@
 //! order.
 
 use super::memo::MemoHeader;
-use super::persistence::{Flat, entry_key, flat_of};
+use super::persistence::{Flat, entry_key, flat_of, kept_origin};
 use crate::IngredientIndex;
 use crate::flatten::{EdgeFlattener, FlattenStats, LeafSet, Runs, SavedSets};
 use crate::hash::FxHashMap;
@@ -13,6 +13,7 @@ use crate::key::DatabaseKeyIndex;
 use crate::sync::Arc;
 use crate::zalsa::{MemoReader, Zalsa};
 use crate::zalsa_local::QueryEdge;
+use crate::zalsa_local::persistence::PersistentQueryOrigin;
 
 /// What a save asks of a memo that is its value's, and not its header's.
 #[derive(Clone, Copy)]
@@ -531,4 +532,136 @@ pub(super) struct Looked {
     pub(super) counts: [u64; 3],
     pub(super) after_memos: std::time::Duration,
     pub(super) ordering: std::time::Duration,
+}
+
+/// The origins memos are saved with: each memo as the last state had it keeps the numbers of the sets it refers to, and each of the others
+/// is flattened, and refers to the sets as they are numbered in the table.
+pub(super) struct Writer {
+    numbers: FxHashMap<*const Runs, u32>,
+    made_seen: usize,
+    keeping: Option<SavedSets>,
+    /// How long flattening the memos that are written took.
+    pub(super) flattening: std::time::Duration,
+}
+
+impl Writer {
+    pub(super) fn new(
+        numbers: FxHashMap<*const Runs, u32>,
+        made_seen: usize,
+        keeping: Option<SavedSets>,
+    ) -> Self {
+        Self {
+            numbers,
+            made_seen,
+            keeping,
+            flattening: std::time::Duration::ZERO,
+        }
+    }
+
+    /// The origin the memo whose header is `header` is saved with.
+    pub(super) fn origin(
+        &mut self,
+        zalsa: &Zalsa,
+        reader: &MemoReader<'_>,
+        flattener: &mut EdgeFlattener,
+        header: &MemoHeader,
+        clean: bool,
+    ) -> PersistentQueryOrigin {
+        // A memo as the last state had it is written with the numbers of the sets it refers to, which are what its
+        // edges say: it is not flattened, which would make each of those sets as a set to find them again.
+        if clean
+            && let Some(origin) = self
+                .keeping
+                .and_then(|saved| kept_origin(zalsa, header, saved))
+        {
+            return origin;
+        }
+        let lap = std::time::Instant::now();
+        let flat = flat_of(zalsa, reader, header, flattener);
+        self.flattening += lap.elapsed();
+        // A memo that was restored and is written again with the ones near it refers to a set the last table had, which
+        // is made as a set by this, if it was not before.
+        if let Some(saved) = self.keeping {
+            for (number, set) in &flattener.restored_made()[self.made_seen..] {
+                if let Some(local) = saved.local(*number) {
+                    self.numbers.entry(Arc::as_ptr(set)).or_insert(local);
+                }
+            }
+            self.made_seen = flattener.restored_made().len();
+        }
+        let numbers = &self.numbers;
+        let number = |set: &LeafSet| numbers[&Arc::as_ptr(set)];
+        match flat {
+            Flat::Assigned(key) => PersistentQueryOrigin::assigned(key),
+            Flat::Derived(sets, own) => {
+                PersistentQueryOrigin::shared_derived(sets.iter().map(number).collect(), own)
+            }
+            Flat::DerivedUntracked(sets, own) => PersistentQueryOrigin::shared_derived_untracked(
+                sets.iter().map(number).collect(),
+                own,
+            ),
+        }
+    }
+}
+
+/// What the save of the memos does next, in the order they are saved in.
+#[derive(Clone, Copy)]
+pub(super) enum Step {
+    /// Write the memo at this position.
+    Write(usize),
+    /// Write that the chunk of the last file at this position in its plan is used as it was, in place of the memos in it.
+    Reuse(usize),
+}
+
+/// The steps a save takes, and how much of the last file it uses as it was.
+pub(super) struct Steps {
+    pub(super) list: Vec<Step>,
+    pub(super) reused_chunks: u64,
+    pub(super) reused_memos: u64,
+}
+
+/// The steps of a save of memos, each with the key it is saved under and whether its bytes are as the last state had them: a run of memos
+/// that is a chunk of the last file's plan, all as it was and with the keys it had, is the chunk and not the memos.
+pub(super) fn steps(
+    plan: Option<&Vec<crate::chunks::PlannedChunk>>,
+    table_taken: Option<&(Vec<usize>, usize)>,
+    memos: &[(&str, bool)],
+) -> Steps {
+    let mut reused_chunks = table_taken.map_or(0, |(chunks, _)| chunks.len() as u64);
+    let mut reused_memos = table_taken.map_or(0, |(_, memos)| *memos as u64);
+    let mut list = Vec::with_capacity(memos.len());
+    if let Some(plan) = plan {
+        let first: FxHashMap<&str, (usize, &crate::chunks::PlannedChunk)> = plan
+            .iter()
+            .enumerate()
+            .map(|(index, chunk)| (chunk.first_key.as_str(), (index, chunk)))
+            .collect();
+        let mut at = table_taken.map_or(0, |(_, memos)| *memos);
+        while at < memos.len() {
+            let (key, clean) = memos[at];
+            if clean && let Some((index, chunk)) = first.get(key) {
+                let end = at.saturating_add(usize::try_from(chunk.entries).unwrap_or(usize::MAX));
+                if end <= memos.len()
+                    && memos[at..end].iter().all(|memo| memo.1)
+                    && crate::chunks::key_digest(memos[at..end].iter().map(|memo| memo.0))
+                        == chunk.keys
+                {
+                    list.push(Step::Reuse(*index));
+                    reused_chunks += 1;
+                    reused_memos += chunk.entries;
+                    at = end;
+                    continue;
+                }
+            }
+            list.push(Step::Write(at));
+            at += 1;
+        }
+    } else {
+        list.extend((0..memos.len()).map(Step::Write));
+    }
+    Steps {
+        list,
+        reused_chunks,
+        reused_memos,
+    }
 }
