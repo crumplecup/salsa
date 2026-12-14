@@ -284,6 +284,7 @@ fn run_all_in(db: &dyn Database, cells: &[Cell], types: usize) -> u32 {
         }
         sum
     })
+    .unwrap()
 }
 
 /// [`cached`], with the queries run in a session.
@@ -384,7 +385,8 @@ fn pairs_cached_in(bencher: divan::Bencher) {
                     }
                     assert_eq!(black_box(sum), *expected);
                 }
-            });
+            })
+            .unwrap();
         });
 }
 
@@ -438,7 +440,8 @@ fn field_reads_in(bencher: divan::Bencher) {
                         }
                     }
                 }
-            });
+            })
+            .unwrap();
             black_box(sum);
         });
 }
@@ -506,7 +509,8 @@ fn tracked_reads_in(bencher: divan::Bencher) {
                         }
                     }
                 }
-            });
+            })
+            .unwrap();
             black_box(sum);
         });
 }
@@ -563,7 +567,8 @@ fn interned_reads_in(bencher: divan::Bencher) {
                         }
                     }
                 }
-            });
+            })
+            .unwrap();
             black_box(sum);
         });
 }

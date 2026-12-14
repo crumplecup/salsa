@@ -20,5 +20,5 @@ fn main() {
         salsa::with_session(&b as &dyn Database, |session_b| {
             double::in_session(session_b, cell);
         });
-    });
+    }).unwrap();
 }

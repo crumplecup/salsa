@@ -14,6 +14,6 @@ fn main() {
     let db = salsa::DatabaseImpl::default();
     let cell = Cell::new(&db, 1);
     // A key adopted in a session cannot be kept after it.
-    let kept = salsa::with_session(&db as &dyn Database, |session| session.adopt(cell));
+    let kept = salsa::with_session(&db as &dyn Database, |session| session.adopt(cell)).unwrap();
     let _ = kept;
 }

@@ -12,7 +12,9 @@
 //! kept in the [`Branded`] it returns, so that a query run with it is not asked again.
 
 use std::marker::PhantomData;
+use std::panic::AssertUnwindSafe;
 
+use crate::Cancelled;
 use crate::function::{Configuration, IngredientImpl};
 use crate::id::AsId;
 use crate::ingredient_cache::Bound;
@@ -55,18 +57,38 @@ impl<S> Clone for Branded<'_, '_, S> {
 impl<S> Copy for Branded<'_, '_, S> {}
 
 /// Runs `job` with a session on `db`: the database is attached to the thread for as long.
-pub fn with_session<'s, Db, R>(db: &'s Db, job: impl for<'b> FnOnce(&Session<'s, 'b, Db>) -> R) -> R
+///
+/// What is given back is the result of the job, or the cancellation that ended it, and it is one or the
+/// other: `Ok` says no cancellation was raised on this thread while the job ran. That is so even when
+/// the job caught an unwind of its own and went on, because the cancellation is noted where it is raised,
+/// and not only where it is caught; a job that swallows one is given back as cancelled all the same.
+/// Whatever the job captured by mutable reference may be half-updated when this is `Err`, as after any
+/// caught unwind. A panic that is not a cancellation is not caught.
+///
+/// Cancellation is an unwind, so this cannot be had with `panic = "abort"`.
+pub fn with_session<'s, Db, R>(
+    db: &'s Db,
+    job: impl for<'b> FnOnce(&Session<'s, 'b, Db>) -> R,
+) -> Result<R, Cancelled>
 where
     Db: ?Sized + Database,
 {
-    crate::attach::attach_query(db, |zalsa, zalsa_local| {
-        job(&Session {
-            db,
-            zalsa,
-            zalsa_local,
-            _brand: Brand(PhantomData),
+    let mark = Cancelled::mark();
+    let ran = Cancelled::catch(AssertUnwindSafe(|| {
+        crate::attach::attach_query(db, |zalsa, zalsa_local| {
+            job(&Session {
+                db,
+                zalsa,
+                zalsa_local,
+                _brand: Brand(PhantomData),
+            })
         })
-    })
+    }));
+    match (ran, Cancelled::raised_since(mark)) {
+        (Ok(result), None) => Ok(result),
+        (Ok(_), Some(swallowed)) => Err(swallowed),
+        (Err(cancelled), _) => Err(cancelled),
+    }
 }
 
 impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {

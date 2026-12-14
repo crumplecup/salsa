@@ -76,7 +76,8 @@ fn queries_keyed_by_tracked_interned_and_supertype_keys_run_in_a_session() {
             describe::in_session(session, session.adopt(Thing::Node(node))),
         );
         assert_eq!(in_session, plain);
-    });
+    })
+    .unwrap();
     assert_eq!(plain, (210, 5, 5, 5, 105));
 }
 
@@ -113,7 +114,8 @@ fn fields_of_interned_and_tracked_structs_are_read_from_the_slot_a_session_kept(
         assert_eq!(*Node::weight_in(slot, session), *node.weight(&db));
         assert_eq!(*Node::weight_in(slot, session), 105);
         assert_eq!(weight_of::in_session(session, slot.key()), 210);
-    });
+    })
+    .unwrap();
 }
 
 /// A tracked method has no way in a session of its own: it is called on the session's database, which is
@@ -127,5 +129,6 @@ fn a_tracked_method_is_called_on_the_database_of_a_session() {
     salsa::with_session(&db as &dyn Database, |session| {
         assert_eq!(node.tripled(session.db()), plain);
         assert_eq!(plain, 315);
-    });
+    })
+    .unwrap();
 }

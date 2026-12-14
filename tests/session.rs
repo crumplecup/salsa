@@ -39,7 +39,8 @@ fn a_query_run_in_a_session_is_the_same_query() {
         assert_eq!(double::in_session(session, cell), 20);
         assert_eq!(double::in_session(session, cell), 20);
         assert_eq!(label::in_session(session, cell), "cell 10");
-    });
+    })
+    .unwrap();
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 1);
 
     // After a write the session finds the query stale, as a plain call does.
@@ -47,7 +48,8 @@ fn a_query_run_in_a_session_is_the_same_query() {
     salsa::with_session(&db as &dyn Database, |session| {
         let cell = session.adopt(cell);
         assert_eq!(double::in_session(session, cell), 22);
-    });
+    })
+    .unwrap();
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 2);
     assert_eq!(double(&db, cell), 22);
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 2);
@@ -64,7 +66,8 @@ fn sessions_are_for_threads_that_run_a_job() {
                 salsa::with_session(&db as &dyn Database, |session| {
                     let cell = session.adopt(cell);
                     assert_eq!(double::in_session(session, cell), 6);
-                });
+                })
+                .unwrap();
             });
         }
     });
@@ -84,7 +87,8 @@ fn an_input_adopted_in_a_session_is_read_from_its_slot() {
         assert_eq!(Cell::label_in(slot, session), cell.label(&db));
         // The same key, for the queries that take one.
         assert_eq!(double::in_session(session, slot.key()), 20);
-    });
+    })
+    .unwrap();
 
     // A write is seen by the next session, as it is by a plain read.
     cell.set_value(&mut db).to(11);
@@ -92,7 +96,8 @@ fn an_input_adopted_in_a_session_is_read_from_its_slot() {
         let slot = session.adopt_slot(cell);
         assert_eq!(slot.field(session, 0).0, 11);
         assert_eq!(double::in_session(session, slot.key()), 22);
-    });
+    })
+    .unwrap();
 }
 
 #[test]
@@ -103,7 +108,8 @@ fn an_input_made_in_a_session_is_of_it_and_is_not_adopted() {
         assert_eq!(slot.field(session, 0).0, 7);
         assert_eq!(double::in_session(session, slot.key()), 14);
         slot.field(session, 0).0
-    });
+    })
+    .unwrap();
     assert_eq!(made, 7);
 
     // What was made in a session is an input like any other, which is written and read.
@@ -129,12 +135,14 @@ fn a_query_of_several_arguments_is_interned_in_the_session_and_is_the_same_query
         // The arguments intern to the key the plain call made, so the memo is the same.
         assert_eq!(offset::in_session(session, cell, 1), 11);
         assert_eq!(offset::in_session(session, cell, 2), 12);
-    });
+    })
+    .unwrap();
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 2);
 
     cell.set_value(&mut db).to(20);
     salsa::with_session(&db as &dyn Database, |session| {
         assert_eq!(offset::in_session(session, cell, 1), 21);
-    });
+    })
+    .unwrap();
     assert_eq!(offset(&db, cell, 2), 22);
 }
