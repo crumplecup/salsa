@@ -619,7 +619,10 @@ impl Zalsa {
     ///
     /// The index must be in-bounds.
     #[inline]
-    pub unsafe fn lookup_ingredient_unchecked(&self, index: IngredientIndex) -> &dyn Ingredient {
+    pub(crate) unsafe fn lookup_ingredient_unchecked(
+        &self,
+        index: IngredientIndex,
+    ) -> &dyn Ingredient {
         // SAFETY: Guaranteed by caller.
         unsafe {
             self.store
@@ -1584,7 +1587,7 @@ pub use crate::register_jar;
 /// # Safety
 ///
 /// `U` must be correct type for the data pointer.
-pub unsafe fn transmute_data_ptr<T: ?Sized, U>(t: &T) -> &U {
+pub(crate) unsafe fn transmute_data_ptr<T: ?Sized, U>(t: &T) -> &U {
     let t: *const T = t;
     let u: *const U = t as *const U;
     // SAFETY: the caller must guarantee that `T` is a wide pointer for `U`

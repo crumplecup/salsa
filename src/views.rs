@@ -186,7 +186,7 @@ impl<DbView: ?Sized + Any> DatabaseDownCaster<DbView> {
     ///
     /// The caller must ensure that `db` is of the correct type.
     #[inline]
-    pub unsafe fn downcast_unchecked<'db>(&self, db: RawDatabase<'db>) -> &'db DbView {
+    pub(crate) unsafe fn downcast_unchecked<'db>(&self, db: RawDatabase<'db>) -> &'db DbView {
         // SAFETY: The caller must ensure that `db` is of the correct type.
         // The returned pointer is live for `'db` due to construction of the downcaster functions.
         unsafe { (self.unerased_downcaster())(db).as_ref() }

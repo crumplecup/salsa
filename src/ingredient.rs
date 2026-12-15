@@ -701,7 +701,7 @@ impl dyn Ingredient {
     /// # Safety
     ///
     /// The contained value must be of type `T`.
-    pub unsafe fn assert_type_unchecked<T: Any>(&self) -> &T {
+    pub(crate) unsafe fn assert_type_unchecked<T: Any>(&self) -> &T {
         debug_assert_eq!(
             self.type_id(),
             TypeId::of::<T>(),
