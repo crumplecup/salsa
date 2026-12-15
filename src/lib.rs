@@ -342,7 +342,9 @@ mod zalsa_local;
 mod nonce;
 
 #[cfg(feature = "macros")]
-pub use salsa_macros::{SalsaValue, Supertype, accumulator, db, input, interned, tracked};
+pub use salsa_macros::{
+    Retained, SalsaValue, Supertype, accumulator, db, input, interned, tracked,
+};
 
 #[cfg(feature = "salsa_unstable")]
 pub use self::database::{IngredientInfo, PageInfo};
@@ -415,7 +417,7 @@ pub use self::return_mode::SalsaAsDeref;
 pub use self::return_mode::SalsaAsRef;
 pub use self::revision::Revision;
 pub use self::runtime::Runtime;
-pub use self::salsa_value::SalsaValue;
+pub use self::salsa_value::{Retained, SalsaValue};
 #[cfg(feature = "persistence")]
 pub use self::save::{SaveError, SaveErrorKind};
 pub use self::session::{
@@ -423,7 +425,7 @@ pub use self::session::{
     with_session,
 };
 pub use self::storage::{Storage, StorageHandle};
-pub use self::trace::{Trace, Tracer};
+pub use self::trace::{Handle, Trace, Tracer};
 #[cfg(feature = "persistence")]
 pub use self::variants::{KeptResults, kept_results};
 pub use self::zalsa::IngredientIndex;
@@ -489,6 +491,7 @@ pub mod plumbing {
     pub use crate::salsa_struct::{
         Detachable, SalsaStructInDb, SlotStruct, assert_supertype_no_overlap,
     };
+    pub use crate::salsa_value::Retained;
     pub use crate::salsa_value::helper::{
         Dispatch as SalsaValueDispatch, Fallback as SalsaValueFallback, assert_salsa_value,
     };

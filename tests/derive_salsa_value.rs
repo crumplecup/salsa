@@ -52,6 +52,9 @@ impl<T> salsa::Trace for Invariant<T> {
     fn trace(&self, _tracer: &mut dyn salsa::Tracer) {}
 }
 
+// SAFETY: As for `SalsaValue`; it traces nothing.
+unsafe impl<T> salsa::Retained for Invariant<T> where T: salsa::SalsaValue {}
+
 unsafe impl<T> salsa::SalsaValue for Invariant<T> where T: salsa::SalsaValue {}
 
 #[derive(salsa::SalsaValue)]

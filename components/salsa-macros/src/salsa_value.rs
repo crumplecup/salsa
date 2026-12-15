@@ -68,6 +68,10 @@ pub(crate) fn salsa_value_derive(input: syn::DeriveInput) -> syn::Result<TokenSt
         }
 
         #[automatically_derived]
+        // SAFETY: A retained value holds nothing for a collection to find, so `trace` leaves nothing out.
+        unsafe impl #impl_generics ::salsa::Retained for #derived_type #where_clause {}
+
+        #[automatically_derived]
         // SAFETY: The generated bounds and assertions verify every field without
         // an explicit manual retention proof.
         unsafe impl #impl_generics ::salsa::SalsaValue for #derived_type #where_clause {}

@@ -48,6 +48,7 @@ mod hygiene;
 mod input;
 mod interned;
 mod options;
+mod retained;
 mod salsa_struct;
 mod salsa_value;
 mod supertype;
@@ -588,6 +589,22 @@ pub fn tracked(args: TokenStream, input: TokenStream) -> TokenStream {
 /// ```
 ///
 /// [`salsa::SalsaValue`]: https://docs.rs/salsa/latest/salsa/trait.SalsaValue.html
+/// Derives [`salsa::Retained`] and [`salsa::Trace`] for a type that holds handles a collection traces.
+///
+/// Every field type must be `Retained`, and the generated `trace` traces every field: neither can be
+/// left out. The handles themselves are made with `salsa::handle!`.
+///
+/// [`salsa::Retained`]: https://docs.rs/salsa/latest/salsa/trait.Retained.html
+/// [`salsa::Trace`]: https://docs.rs/salsa/latest/salsa/trait.Trace.html
+#[proc_macro_derive(Retained)]
+pub fn derive_retained(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+    match retained::retained_derive(input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.into_compile_error().into(),
+    }
+}
+
 #[proc_macro_derive(SalsaValue, attributes(salsa_value))]
 pub fn salsa_value(input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as syn::DeriveInput);

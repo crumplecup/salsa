@@ -33,7 +33,25 @@ use crate::sync::Arc;
     message = "`{Self}` doesn't implement `SalsaValue`",
     note = "add `#[derive(salsa::SalsaValue)]` to `{Self}`"
 )]
-pub unsafe trait SalsaValue: crate::Trace {}
+pub unsafe trait SalsaValue: Retained {}
+
+/// A value Salsa can keep across revisions: one that holds nothing that can go stale ([`SalsaValue`]), or one
+/// that holds handles which the collection that frees them can find.
+///
+/// Every [`SalsaValue`] is `Retained`, and says nothing to a tracer. A type that holds handles to what a
+/// collection frees derives `Retained` (the handles themselves are made with [`handle!`](crate::handle)).
+///
+/// # Safety
+///
+/// Implementing this trait asserts that an instance produced in an older revision remains safe to keep and use
+/// in a newer one, because each handle it holds is said to a [`Tracer`](crate::Tracer) by [`Trace::trace`], and
+/// the collection that frees what the handles name frees only what it was not told of while it walked the
+/// values the database keeps. A handle that `trace` leaves out can be freed while it is held.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be kept across revisions",
+    note = "add `#[derive(salsa::SalsaValue)]` if it holds no database-lifetime reference, or implement `Retained` if it holds handles that a collection traces"
+)]
+pub unsafe trait Retained: crate::Trace {}
 
 /// Selects an explicit [`SalsaValue`] implementation or an unchanged `'static` value.
 #[doc(hidden)]
@@ -56,7 +74,7 @@ pub mod helper {
         fn assert_salsa_value() {}
     }
 
-    pub const fn assert_salsa_value<T: SalsaValue>() {}
+    pub const fn assert_salsa_value<T: super::Retained>() {}
 }
 
 macro_rules! salsa_values {

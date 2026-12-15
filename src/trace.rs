@@ -7,23 +7,52 @@
 //! type that holds a field has to say it by tracing the field: the impls here are for the containers of the
 //! standard library, and a derive does the same for a struct.
 
-use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
+use crate::Retained;
 use crate::sync::Arc;
 
-/// What a [`Trace`] says its handles to. It is the collection's: salsa does not know what is collected,
-/// so the handle gives the tracer as [`Any`] and the collection's own types are what a handle looks for.
+/// What a [`Trace`] says its handles to. It is the collection's: salsa does not know what is collected, so
+/// a handle is said by where it is, which the collection knows its own handles by.
 pub trait Tracer {
-    /// This tracer, as the type that the handles that are traced to it know.
-    fn as_any_mut(&mut self) -> &mut dyn Any;
+    /// The handle that is at `address` is held.
+    fn mark(&mut self, address: usize);
 }
 
 /// A value that says which handles it holds, to a [`Tracer`].
 pub trait Trace {
     /// Says each handle that `self` holds to `tracer`, and traces what `self` holds that holds handles.
     fn trace(&self, tracer: &mut dyn Tracer);
+}
+
+/// A handle to something that a collection frees.
+///
+/// All a handle can say is where it is: [`handle!`](crate::handle) makes it a [`Trace`] and a
+/// [`Retained`](crate::Retained) that says exactly that, so a type cannot be one and leave itself out.
+pub trait Handle {
+    /// Where the collection finds what this handle names.
+    fn address(&self) -> usize;
+}
+
+/// Makes the handle types `Trace` and `Retained`, which says the handle: the one `unsafe impl` a handle needs,
+/// here and checked, so that the types of a collection hold no `unsafe` for it.
+#[macro_export]
+macro_rules! handle {
+    ($(impl<$($lt:lifetime),*> $ty:ty;)+) => {
+        $(
+            impl<$($lt),*> $crate::Trace for $ty {
+                #[inline(always)]
+                fn trace(&self, tracer: &mut dyn $crate::Tracer) {
+                    tracer.mark($crate::Handle::address(self));
+                }
+            }
+
+            // SAFETY: `trace` says the handle's address, which is all that `Handle` lets it be, so a
+            // collection that frees only what was not said never frees what is held.
+            unsafe impl<$($lt),*> $crate::Retained for $ty {}
+        )+
+    };
 }
 
 /// Values that hold no handle: nothing to say.
@@ -34,6 +63,9 @@ macro_rules! trace_nothing {
                 #[inline(always)]
                 fn trace(&self, _tracer: &mut dyn Tracer) {}
             }
+
+            // SAFETY: A value of this type holds no handle, so there is nothing for `trace` to leave out.
+            unsafe impl Retained for $ty {}
         )*
     };
 }
@@ -168,6 +200,9 @@ impl<T: Trace> Trace for std::ops::RangeInclusive<T> {
     }
 }
 
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<A: smallvec::Array> Retained for smallvec::SmallVec<A> where A::Item: Retained {}
+
 impl<A: smallvec::Array> Trace for smallvec::SmallVec<A>
 where
     A::Item: Trace,
@@ -241,8 +276,93 @@ impl<T: ?Sized + Trace> Trace for triomphe::Arc<T> {
     }
 }
 
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<T> Retained for std::hash::BuildHasherDefault<T> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<T: ?Sized> Retained for std::marker::PhantomData<T> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<T: ?Sized> Retained for &'static T {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<T: Retained> Retained for [T] {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<T: Retained, const N: usize> Retained for [T; N] {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<T: Retained> Retained for Vec<T> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<T: Retained> Retained for Option<T> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<T: Retained, E: Retained> Retained for Result<T, E> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<T: ?Sized + Retained> Retained for Box<T> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<T: ?Sized + Retained> Retained for Arc<T> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<T: ?Sized + Retained> Retained for Rc<T> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<K: Retained, V: Retained, S> Retained for HashMap<K, V, S> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<K: Retained, S> Retained for HashSet<K, S> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<K: Retained, V: Retained> Retained for BTreeMap<K, V> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<K: Retained> Retained for BTreeSet<K> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<T: Retained> Retained for thin_vec::ThinVec<T> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<T: Retained> Retained for std::ops::Range<T> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<T: Retained> Retained for std::ops::RangeInclusive<T> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<K: Retained, V: Retained, S> Retained for hashbrown::HashMap<K, V, S> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<K: Retained, S> Retained for hashbrown::HashSet<K, S> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<K: Retained, V: Retained, S> Retained for indexmap::IndexMap<K, V, S> {}
+
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<K: Retained, S> Retained for indexmap::IndexSet<K, S> {}
+
+#[cfg(feature = "ordermap")]
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<K: Retained, V: Retained, S> Retained for ordermap::OrderMap<K, V, S> {}
+
+#[cfg(feature = "ordermap")]
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<K: Retained, S> Retained for ordermap::OrderSet<K, S> {}
+
+#[cfg(feature = "rayon")]
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<L: Retained, R: Retained> Retained for rayon::iter::Either<L, R> {}
+
+#[cfg(feature = "triomphe")]
+// SAFETY: What it holds is `Retained`, and `trace` traces all of it.
+unsafe impl<T: ?Sized + Retained> Retained for triomphe::Arc<T> {}
+
 macro_rules! trace_tuple {
     ($($t:ident),+) => {
+        // SAFETY: Every element is `Retained`, and `trace` traces every element.
+        unsafe impl<$($t: Retained),+> Retained for ($($t,)+) {}
+
         impl<$($t: Trace),+> Trace for ($($t,)+) {
             #[allow(non_snake_case)]
             fn trace(&self, tracer: &mut dyn Tracer) {
@@ -270,46 +390,46 @@ trace_tuple!(A, B, C, D, E, F, G, H, I, J, K, L);
 mod tests {
     use super::*;
 
-    /// A tracer that counts the handles it is told of.
+    /// A tracer that records the addresses it is told of.
     #[derive(Default)]
-    struct Count(usize);
+    struct Seen(Vec<usize>);
 
-    impl Tracer for Count {
-        fn as_any_mut(&mut self) -> &mut dyn Any {
-            self
+    impl Tracer for Seen {
+        fn mark(&mut self, address: usize) {
+            self.0.push(address);
         }
     }
 
-    /// A handle, which says itself to the tracer, as a collection's handles do.
-    struct Handle;
+    struct Thing(usize);
 
-    impl Trace for Handle {
-        fn trace(&self, tracer: &mut dyn Tracer) {
-            tracer
-                .as_any_mut()
-                .downcast_mut::<Count>()
-                .expect("the tracer is the collection's")
-                .0 += 1;
+    impl Handle for Thing {
+        fn address(&self) -> usize {
+            self.0
         }
+    }
+
+    handle! {
+        impl<> Thing;
     }
 
     #[test]
     fn a_container_says_every_handle_it_holds() {
-        let mut count = Count::default();
+        let mut seen = Seen::default();
         let held = (
-            vec![Handle, Handle],
-            Some(Box::new(Handle)),
-            HashMap::from([(1_u32, [Handle, Handle])]),
+            vec![Thing(1), Thing(2)],
+            Some(Box::new(Thing(3))),
+            HashMap::from([(1_u32, [Thing(4), Thing(5)])]),
             7_usize,
         );
-        held.trace(&mut count);
-        assert_eq!(count.0, 5);
+        held.trace(&mut seen);
+        seen.0.sort_unstable();
+        assert_eq!(seen.0, [1, 2, 3, 4, 5]);
     }
 
     #[test]
     fn a_value_with_no_handle_says_nothing() {
-        let mut count = Count::default();
-        (String::from("a"), 1_u8, Some(2_i32)).trace(&mut count);
-        assert_eq!(count.0, 0);
+        let mut seen = Seen::default();
+        (String::from("a"), 1_u8, Some(2_i32)).trace(&mut seen);
+        assert!(seen.0.is_empty());
     }
 }

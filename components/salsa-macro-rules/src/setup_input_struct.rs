@@ -191,6 +191,9 @@ macro_rules! setup_input_struct {
                 fn trace(&self, _tracer: &mut dyn $zalsa::Tracer) {}
             }
 
+            // SAFETY: An id holds no handle.
+            unsafe impl $zalsa::Retained for $Struct {}
+
             unsafe impl $zalsa::SalsaValue for $Struct {}
 
             $zalsa::macro_if! { $generate_debug_impl =>

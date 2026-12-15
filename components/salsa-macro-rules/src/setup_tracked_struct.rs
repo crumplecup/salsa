@@ -356,6 +356,9 @@ macro_rules! setup_tracked_struct {
                 fn trace(&self, _tracer: &mut dyn $zalsa::Tracer) {}
             }
 
+            // SAFETY: An id holds no handle.
+            unsafe impl $zalsa::Retained for $Struct<'_> {}
+
             unsafe impl $zalsa::SalsaValue for $Struct<'_> {}
 
             impl<$db_lt> $Struct<$db_lt> {
