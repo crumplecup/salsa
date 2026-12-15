@@ -1,5 +1,5 @@
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::fmt::Formatter;
 use std::marker::PhantomData;
@@ -49,7 +49,13 @@ pub struct ZalsaLocal {
     most_recent_pages: RefCell<FxHashMap<IngredientIndex, PageWriter>>,
 
     /// What the users of this handle keep for a stretch of the database, by type (see [`Scratch`]).
-    scratch: RefCell<FxHashMap<std::any::TypeId, ScratchSlot>>,
+    // Boxed on purpose: a slot must stay where it is while another kind is added (see `scratch_hot`).
+    #[allow(clippy::vec_box)]
+    scratch: RefCell<Vec<Box<ScratchSlot>>>,
+
+    /// The slot that was asked for last, which is most often the one that is asked for next. Slots are
+    /// boxed and live as long as `self`, so it stays valid.
+    scratch_hot: Cell<Option<SlotRef>>,
 
     cancelled: CancellationToken,
 
@@ -79,10 +85,21 @@ pub trait Scratch: 'static {
     type At<'db>: Default + Send;
 }
 
+/// A pointer to a slot of the handle that holds it.
+#[derive(Clone, Copy)]
+struct SlotRef(NonNull<ScratchSlot>);
+
+// SAFETY: it points into a box that the handle owns, which moves with the handle, and a slot is `Send`.
+unsafe impl Send for SlotRef {}
+
+/// One kind of scratch of a handle. It is boxed, so that it stays where it is while other kinds are added.
 struct ScratchSlot {
-    epoch: u64,
-    /// A `S::At<'static>`, for the `S` that is the slot's key.
-    value: Box<dyn std::any::Any + Send>,
+    key: std::any::TypeId,
+    epoch: Cell<u64>,
+    /// Whether a call of `with_scratch` has the value (it is borrowed mutably, and a second call cannot).
+    busy: Cell<bool>,
+    /// A `S::At<'static>`, for the `S` that is the key.
+    value: std::cell::UnsafeCell<Box<dyn std::any::Any + Send>>,
 }
 
 #[cfg(feature = "persistence")]
@@ -140,7 +157,8 @@ impl ZalsaLocal {
         ZalsaLocal {
             query_stack: RefCell::new(QueryStack::default()),
             most_recent_pages: RefCell::new(FxHashMap::default()),
-            scratch: RefCell::new(FxHashMap::default()),
+            scratch: RefCell::new(Vec::new()),
+            scratch_hot: Cell::new(None),
             cancelled: CancellationToken::default(),
             #[cfg(feature = "persistence")]
             unrecorded: std::cell::Cell::new(0),
@@ -155,6 +173,11 @@ impl ZalsaLocal {
     ///
     /// What was kept is the same until the database is reached by mutable access, which cannot happen
     /// while `'db` is: it is a new value after.
+    ///
+    /// # Panics
+    ///
+    /// If `f` asks for the same kind of scratch again.
+    #[inline]
     pub fn with_scratch<'db, S: Scratch, R>(
         &self,
         zalsa: &'db Zalsa,
@@ -162,27 +185,76 @@ impl ZalsaLocal {
     ) -> R {
         let epoch = zalsa.scratch_epoch();
         let key = std::any::TypeId::of::<S>();
-        // Taken out, so `f` can use another kind of scratch, and so that one lost to a panic is made anew.
-        let kept = self.scratch.borrow_mut().remove(&key);
-        let mut slot = match kept {
-            Some(slot) if slot.epoch == epoch => slot,
-            _ => ScratchSlot {
-                epoch,
-                value: Box::new(S::At::<'static>::default()),
-            },
+        let slot = match self.find_scratch(key, epoch) {
+            Some(slot) => slot,
+            None => self.make_scratch::<S>(key, epoch),
         };
-        let value = slot
-            .value
-            .downcast_mut::<S::At<'static>>()
-            .expect("a slot holds the type of its key");
-        // SAFETY: `value` is only lengthened or shortened between `'static` and `'db` in what it refers
-        // to, which are values whose lifetime is the borrow of the database. It was kept in the epoch of
-        // `zalsa`, and the epoch ends when the database is reached by mutable access, which `'db` (a
-        // borrow of it) excludes; so what it holds is of this stretch, and is valid for `'db`.
-        let value = unsafe { &mut *std::ptr::from_mut(value).cast::<S::At<'db>>() };
-        let result = f(value);
-        self.scratch.borrow_mut().insert(key, slot);
-        result
+        // SAFETY: slots are boxed and only dropped with `self`, which `&self` outlives; a slot of a
+        // stale epoch is replaced in place, and that is not while `f` runs (see below).
+        let slot = unsafe { slot.as_ref() };
+        assert!(!slot.busy.replace(true), "this scratch is already in use");
+        struct Release<'a>(&'a Cell<bool>);
+        impl Drop for Release<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        let _release = Release(&slot.busy);
+        // SAFETY: `busy` was clear and is set until `_release` is dropped, so this is the only reference
+        // to the value. It is a `S::At<'static>` (the key is the type of `S`). It is lengthened or
+        // shortened between `'static` and `'db` in what it refers to, which are values that live as the
+        // borrow of the database: it was made, or reset, in the epoch of `zalsa`, which ends when the
+        // database is reached by mutable access, and `'db` (a borrow of it) excludes that while `f` runs.
+        let value = unsafe {
+            &mut *(&mut **slot.value.get() as *mut (dyn std::any::Any + Send)).cast::<S::At<'db>>()
+        };
+        f(value)
+    }
+
+    #[inline]
+    fn find_scratch(&self, key: std::any::TypeId, epoch: u64) -> Option<NonNull<ScratchSlot>> {
+        if let Some(SlotRef(hot)) = self.scratch_hot.get() {
+            // SAFETY: a slot is boxed and lives as long as `self`.
+            let slot = unsafe { hot.as_ref() };
+            if slot.key == key && slot.epoch.get() == epoch {
+                return Some(hot);
+            }
+        }
+        let found = self
+            .scratch
+            .borrow()
+            .iter()
+            .find(|slot| slot.key == key && slot.epoch.get() == epoch)
+            .map(|slot| NonNull::from(&**slot));
+        if found.is_some() {
+            self.scratch_hot.set(found.map(SlotRef));
+        }
+        found
+    }
+
+    /// The slot of `S` as it is made in `epoch`: new, or reset when it is of an epoch that ended.
+    #[cold]
+    #[inline(never)]
+    fn make_scratch<S: Scratch>(&self, key: std::any::TypeId, epoch: u64) -> NonNull<ScratchSlot> {
+        let mut slots = self.scratch.borrow_mut();
+        let fresh: Box<dyn std::any::Any + Send> = Box::new(S::At::<'static>::default());
+        if let Some(slot) = slots.iter_mut().find(|slot| slot.key == key) {
+            assert!(!slot.busy.get(), "this scratch is already in use");
+            *slot.value.get_mut() = fresh;
+            slot.epoch.set(epoch);
+            let made = NonNull::from(&**slot);
+            self.scratch_hot.set(Some(SlotRef(made)));
+            return made;
+        }
+        slots.push(Box::new(ScratchSlot {
+            key,
+            epoch: Cell::new(epoch),
+            busy: Cell::new(false),
+            value: std::cell::UnsafeCell::new(fresh),
+        }));
+        let made = NonNull::from(&**slots.last().expect("a slot was pushed"));
+        self.scratch_hot.set(Some(SlotRef(made)));
+        made
     }
 
     #[cfg(feature = "persistence")]

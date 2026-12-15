@@ -55,3 +55,24 @@ fn another_kind_can_be_used_inside() {
     });
     assert_eq!(n, 1);
 }
+
+#[test]
+#[should_panic(expected = "already in use")]
+fn the_same_kind_cannot_be_used_inside_itself() {
+    let db = DatabaseImpl::new();
+    let db: &dyn Database = &db;
+    db.with_scratch::<Counter, _>(|_| {
+        db.with_scratch::<Counter, _>(|_| ());
+    });
+}
+
+#[test]
+fn usable_again_after_a_panic_inside() {
+    let db = DatabaseImpl::new();
+    let db: &dyn Database = &db;
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        db.with_scratch::<Counter, _>(|_| panic!("inside"));
+    }));
+    assert!(caught.is_err());
+    assert_eq!(pushes(db, "a"), 1);
+}
