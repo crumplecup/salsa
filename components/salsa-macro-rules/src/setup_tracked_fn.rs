@@ -244,6 +244,10 @@ macro_rules! setup_tracked_fn {
 
                         type Struct<$db_lt> = $InternedData<$db_lt>;
 
+                        // The assertion above requires every argument to be a `SalsaValue`, which holds
+                        // no handle, so there is none to say.
+                        fn trace_fields<$db_lt>(_: &Self::Fields<$db_lt>, _: &mut dyn ::salsa::Tracer) {}
+
                         fn serialize<S: $zalsa::serde::Serializer>(
                             fields: &Self::Fields<'_>,
                             serializer: S,
@@ -480,6 +484,11 @@ macro_rules! setup_tracked_fn {
                 const CYCLE_STRATEGY: $zalsa::CycleRecoveryStrategy = $zalsa::CycleRecoveryStrategy::$cycle_recovery_strategy;
 
                 $($values_equal)+
+
+                fn trace_output(output: &Self::Output<'_>, tracer: &mut dyn ::salsa::Tracer) {
+                    use $zalsa::{TraceDispatch, TraceFallback as _};
+                    TraceDispatch::<Self::Output<'_>>::trace(output, tracer)
+                }
 
                 $(
                     fn heap_size(value: &Self::Output<'_>) -> Option<usize> {

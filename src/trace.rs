@@ -386,6 +386,31 @@ trace_tuple!(A, B, C, D, E, F, G, H, I, J);
 trace_tuple!(A, B, C, D, E, F, G, H, I, J, K);
 trace_tuple!(A, B, C, D, E, F, G, H, I, J, K, L);
 
+/// Picks how a query's output says its handles: an output that is [`Trace`] says them, and any other, which
+/// is `'static` or is checked not to hold any, says nothing.
+#[doc(hidden)]
+pub mod dispatch {
+    use std::marker::PhantomData;
+
+    use super::{Trace, Tracer};
+
+    pub struct Dispatch<T>(PhantomData<T>);
+
+    impl<T: Trace> Dispatch<T> {
+        pub fn trace(value: &T, tracer: &mut dyn Tracer) {
+            value.trace(tracer);
+        }
+    }
+
+    pub trait Fallback<T> {
+        fn trace(value: &T, tracer: &mut dyn Tracer);
+    }
+
+    impl<T> Fallback<T> for Dispatch<T> {
+        fn trace(_: &T, _: &mut dyn Tracer) {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -59,3 +59,16 @@ note: required by a bound in `salsa::plumbing::assert_salsa_value`
    |
    |     pub const fn assert_salsa_value<T: super::Retained>() {}
    |                                        ^^^^^^^^^^^^^^^ required by this bound in `assert_salsa_value`
+
+error[E0521]: borrowed data escapes outside of associated function
+  --> tests/compile-fail/tracked_fn_return_ref.rs:14:1
+   |
+14 | #[salsa::tracked]
+   | ^^^^^^^^^^^^^^^^^
+   | |
+   | `output` is only valid in the associated function body
+   | `output` escapes the associated function body here
+   | has type `&<tracked_fn_return_ref_Configuration_ as salsa::plumbing::function::Configuration>::Output<'1>`
+   | argument requires that `'1` must outlive `'static`
+   |
+   = note: this error originates in the macro `salsa::plumbing::setup_tracked_fn` which comes from the expansion of the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)

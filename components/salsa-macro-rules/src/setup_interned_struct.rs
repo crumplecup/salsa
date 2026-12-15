@@ -178,6 +178,12 @@ macro_rules! setup_interned_struct {
                 type Fields<'a> = $StructDataIdent<'a>;
                 type Struct<'db> = $Struct< $($db_lt_arg)? >;
 
+
+                fn trace_fields<$db_lt>(fields: &Self::Fields<$db_lt>, tracer: &mut dyn ::salsa::Tracer) {
+                    use $zalsa::{TraceDispatch, TraceFallback as _};
+                    $( TraceDispatch::<$field_ty>::trace(&fields.$field_index, tracer); )*
+                }
+
                 $(
                     fn heap_size(value: &Self::Fields<'_>) -> Option<usize> {
                         Some($heap_size_fn(value))

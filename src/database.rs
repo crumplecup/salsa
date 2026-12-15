@@ -81,6 +81,18 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
         });
     }
 
+    /// Says to `tracer` every handle that this database keeps, in the memos of its queries and in the fields of
+    /// its tracked and interned structs, so that a collection of what the handles name can keep exactly those.
+    /// Nothing is run, decoded or changed.
+    ///
+    /// **WARNING:** Cancels other database handles if any exist. With a sole handle,
+    /// inspection does not advance cancellation state or the database revision.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn trace_handles(&mut self, tracer: &mut dyn crate::Tracer) {
+        self.zalsa_mut_for_inspection().trace_handles(tracer);
+    }
+
     /// Collect these keys and the tracked identities created by queries keyed by them,
     /// transitively. Uses existing memo producer records without executing queries or
     /// decoding values. Does not follow reads, interned fields or composite arguments.

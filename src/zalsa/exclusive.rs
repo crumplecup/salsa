@@ -573,6 +573,14 @@ impl<'storage> ExclusiveMemos<'storage> {
     }
 
     #[cfg(feature = "persistence")]
+    pub(super) fn trace_handles(&self, tracer: &mut dyn crate::Tracer) {
+        let inspection = self.inspection();
+        for ingredient in self.zalsa.ingredients() {
+            ingredient.trace_values(&inspection, tracer);
+        }
+    }
+
+    #[cfg(feature = "persistence")]
     pub(super) fn drop_values_in_memory(
         &mut self,
         query: IngredientIndex,

@@ -74,3 +74,67 @@ fn a_derived_value_is_a_query_output_and_a_field_and_says_every_handle() {
     seen.0.sort_unstable();
     assert_eq!(seen.0, [20, 21, 22]);
 }
+
+#[salsa::tracked]
+fn plain(db: &dyn Database, input: Input) -> u32 {
+    u32::try_from(*input.n(db)).unwrap()
+}
+
+/// The walker says every handle that any memo holds, and only those: a memo of a query whose output
+/// holds none says nothing.
+#[cfg(feature = "persistence")]
+#[test]
+fn the_walker_says_every_handle_the_memos_hold() {
+    let mut db = salsa::DatabaseImpl::new();
+    let a = Input::new(&db, 100);
+    let b = Input::new(&db, 200);
+    pair_of(&db, a);
+    pair_of(&db, b);
+    plain(&db, a);
+
+    let mut seen = Seen::default();
+    salsa::Database::trace_handles(&mut db, &mut seen);
+    seen.0.sort_unstable();
+    assert_eq!(seen.0, [100, 101, 102, 200, 201, 202]);
+
+    // A memo that is read again after a change says its new handles, not its old.
+    a.set_n(&mut db).to(300);
+    pair_of(&db, a);
+    let mut seen = Seen::default();
+    salsa::Database::trace_handles(&mut db, &mut seen);
+    seen.0.sort_unstable();
+    assert_eq!(seen.0, [200, 201, 202, 300, 301, 302]);
+}
+
+/// The fields of tracked structs are walked too: the holder's field and the memo of the query it was cloned
+/// from each say the same handles.
+#[cfg(feature = "persistence")]
+#[test]
+fn the_walker_says_the_handles_in_struct_fields() {
+    let mut db = salsa::DatabaseImpl::new();
+    let a = Input::new(&db, 500);
+    holder_of(&db, a);
+
+    let mut seen = Seen::default();
+    salsa::Database::trace_handles(&mut db, &mut seen);
+    seen.0.sort_unstable();
+    assert_eq!(seen.0, [500, 500, 501, 501, 502, 502]);
+}
+
+#[salsa::interned]
+struct Interned<'db> {
+    thing: Thing<'db>,
+}
+
+#[cfg(feature = "persistence")]
+#[test]
+fn the_walker_says_the_handles_in_interned_fields() {
+    let mut db = salsa::DatabaseImpl::new();
+    Interned::new(&db, Thing(900, PhantomData));
+    Interned::new(&db, Thing(901, PhantomData));
+
+    let mut seen = Seen::default();
+    salsa::Database::trace_handles(&mut db, &mut seen);
+    seen.0.sort_unstable();
+    assert_eq!(seen.0, [900, 901]);
+}

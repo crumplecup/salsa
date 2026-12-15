@@ -109,6 +109,10 @@ pub unsafe trait Configuration: Any {
     /// This invokes user code in form of the `Eq` impl.
     fn values_equal<'db>(old_value: &Self::Output<'db>, new_value: &Self::Output<'db>) -> bool;
 
+    /// Says every handle that `output` holds to `tracer`. There is no default: a query that keeps handles
+    /// has to say them, and the macros generate this from the output's type, so none is left out.
+    fn trace_output(output: &Self::Output<'_>, tracer: &mut dyn crate::Tracer);
+
     /// Convert from the id used internally to the value that execute is expecting.
     /// This is a no-op if the input to the function is a salsa struct.
     fn id_to_input(zalsa: &Zalsa, key: Id) -> Self::Input<'_>;
@@ -1280,6 +1284,22 @@ where
             }
         }
         held
+    }
+
+    #[cfg(feature = "persistence")]
+    fn trace_values(
+        &self,
+        inspection: &crate::zalsa::MemoInspection<'_>,
+        tracer: &mut dyn crate::Tracer,
+    ) {
+        inspection.assert_ingredient(self);
+        for id in inspection.keys_matching(self.ingredient_index(), None) {
+            if let Some(memo) = inspection.get(self.database_key_index(id))
+                && let Some(output) = memo.downcast::<C>().value()
+            {
+                C::trace_output(output, tracer);
+            }
+        }
     }
 
     #[cfg(feature = "persistence")]

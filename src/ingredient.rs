@@ -341,6 +341,17 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         0
     }
 
+    /// Says every handle that this ingredient's memos hold to `tracer`.
+    /// The inspection capability excludes query execution and slot reuse, so none is added or freed meanwhile.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn trace_values(
+        &self,
+        _inspection: &crate::zalsa::MemoInspection<'_>,
+        _tracer: &mut dyn crate::Tracer,
+    ) {
+    }
+
     /// Drop one memo's computed or decoded value if it can be recovered later.
     /// Returns whether the memo held a value before the attempt, including values
     /// that cannot be dropped. Persisted queries are excluded unless requested.

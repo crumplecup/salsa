@@ -1015,6 +1015,16 @@ impl Zalsa {
         self.values_in_memory_matching(drop, include_persisted, only, None, after);
     }
 
+    /// **NOT SEMVER STABLE**
+    ///
+    /// Says to `tracer` every handle that this database keeps: those of every query's memo and of the fields of
+    /// every tracked and interned struct. Nothing is run, decoded or changed.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    pub fn trace_handles(&mut self, tracer: &mut dyn crate::Tracer) {
+        self.exclusive_memos().trace_handles(tracer);
+    }
+
     /// Collect exact keys and the tracked outputs of queries keyed by them, transitively.
     /// Only existing memo producer records are read; no queries execute or values decode.
     /// Does not follow read dependencies, interned fields, or composite arguments. Missing

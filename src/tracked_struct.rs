@@ -97,6 +97,10 @@ pub unsafe trait Configuration: Sized + 'static {
     ) -> bool;
 
     /// Returns the size of any heap allocations in the output value, in bytes.
+    /// Says every handle that `fields` holds to `tracer`. There is no default: the macros generate this from
+    /// the field types, so a field that holds handles is not left out.
+    fn trace_fields<'db>(fields: &Self::Fields<'db>, tracer: &mut dyn crate::Tracer);
+
     fn heap_size(_value: &Self::Fields<'_>) -> Option<usize> {
         None
     }
@@ -1222,6 +1226,21 @@ where
         self.entries(inspection.storage())
             .map(|entry| entry.key.key_index())
             .collect()
+    }
+
+    #[cfg(feature = "persistence")]
+    fn trace_values(
+        &self,
+        inspection: &crate::zalsa::MemoInspection<'_>,
+        tracer: &mut dyn crate::Tracer,
+    ) {
+        inspection.assert_ingredient(self);
+        // The inspection excludes writers and slot reuse, so no field is read while it changes.
+        for entry in self.entries(inspection.storage()) {
+            let id = entry.key.key_index();
+            let value = entry.zalsa.table().get::<Value<C>>(id);
+            C::trace_fields(value.fields(), tracer);
+        }
     }
 
     #[cfg(feature = "persistence")]

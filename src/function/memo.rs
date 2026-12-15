@@ -1499,6 +1499,8 @@ mod _memory_usage {
             unimplemented!()
         }
 
+        fn trace_output(_: &Self::Output<'_>, _: &mut dyn crate::Tracer) {}
+
         fn id_to_input(_: &Zalsa, _: Id) -> Self::Input<'_> {
             unimplemented!()
         }

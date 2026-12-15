@@ -63,6 +63,10 @@ pub unsafe trait Configuration: Sized + 'static {
     /// The end user struct
     type Struct<'db>: Copy + FromId + AsId;
 
+    /// Says every handle that `fields` holds to `tracer`. There is no default: the macros generate this from
+    /// the field types, so a field that holds handles is not left out.
+    fn trace_fields<'db>(fields: &Self::Fields<'db>, tracer: &mut dyn crate::Tracer);
+
     /// Returns the size of any heap allocations in the output value, in bytes.
     fn heap_size(_value: &Self::Fields<'_>) -> Option<usize> {
         None
@@ -1227,6 +1231,19 @@ where
     }
 
     #[cfg(feature = "persistence")]
+    fn trace_values(
+        &self,
+        inspection: &crate::zalsa::MemoInspection<'_>,
+        tracer: &mut dyn crate::Tracer,
+    ) {
+        inspection.assert_ingredient(self);
+        // Only initialized slots, whose fields the inspection keeps from being reused.
+        for (_, value) in Value::<C>::inspected(inspection) {
+            C::trace_fields(value.fields(), tracer);
+        }
+    }
+
+    #[cfg(feature = "persistence")]
     fn inspect_slot_matches(&self, inspection: &crate::zalsa::MemoInspection<'_>, id: Id) -> bool {
         inspection.assert_ingredient(self);
         if inspection
@@ -2175,6 +2192,8 @@ mod _static_assertions {
         const PERSIST: bool = false;
 
         type Fields<'db> = [u8; 1];
+
+        fn trace_fields<'db>(_: &Self::Fields<'db>, _: &mut dyn crate::Tracer) {}
         type Struct<'db> = Id;
 
         fn serialize<S>(_: &Self::Fields<'_>, _: S) -> Result<S::Ok, S::Error>
@@ -2211,6 +2230,8 @@ mod tests {
 
         type Fields<'db> = ();
         type Struct<'db> = Id;
+
+        fn trace_fields<'db>(_: &Self::Fields<'db>, _: &mut dyn crate::Tracer) {}
 
         fn serialize<S>(_value: &Self::Fields<'_>, _serializer: S) -> Result<S::Ok, S::Error>
         where
