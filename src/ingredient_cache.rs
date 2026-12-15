@@ -135,8 +135,9 @@ mod imp {
         ) -> Bound<'db, I> {
             let mut ingredient_index = self.ingredient_index.load(Ordering::Acquire);
             if ingredient_index == Self::UNINITIALIZED {
-                ingredient_index = get_or_create_index_slow::<I>(
+                ingredient_index = get_or_create_index_slow(
                     &self.ingredient_index,
+                    super::shown_to_be::<I>,
                     zalsa,
                     TypeId::of::<J>(),
                     type_name::<J>(),
@@ -167,8 +168,9 @@ mod imp {
 
     #[cold]
     #[inline(never)]
-    fn get_or_create_index_slow<I: Ingredient>(
+    fn get_or_create_index_slow(
         cached_index: &AtomicU32,
+        shown: fn(&Zalsa, IngredientIndex),
         zalsa: &Zalsa,
         jar_type_id: TypeId,
         jar_type_name: &'static str,
@@ -179,7 +181,7 @@ mod imp {
             .at_offset(ingredient_offset);
 
         // The only look at what the jar says is at the offset: nothing is cached that was not shown to be an `I`.
-        super::shown_to_be::<I>(zalsa, ingredient_index);
+        shown(zalsa, ingredient_index);
 
         // It doesn't matter if we overwrite any stores, as the jar lookup should
         // always return the same index when the `inventory` feature is enabled.
@@ -283,8 +285,9 @@ mod imp {
 
             let cached_data = self.cached_data.load(Ordering::Acquire);
             if cached_data == UNINITIALIZED {
-                return get_or_create_index_slow::<I>(
+                return get_or_create_index_slow(
                     &self.cached_data,
+                    super::shown_to_be::<I>,
                     zalsa,
                     TypeId::of::<J>(),
                     type_name::<J>(),
@@ -314,8 +317,9 @@ mod imp {
 
     #[cold]
     #[inline(never)]
-    fn get_or_create_index_slow<I: Ingredient>(
+    fn get_or_create_index_slow(
         cache: &AtomicU64,
+        shown: fn(&Zalsa, IngredientIndex),
         zalsa: &Zalsa,
         jar_type_id: TypeId,
         jar_type_name: &'static str,
@@ -326,7 +330,7 @@ mod imp {
             .at_offset(ingredient_offset);
 
         // The only look at what the jar says is at the offset: nothing is cached that was not shown to be an `I`.
-        super::shown_to_be::<I>(zalsa, index);
+        shown(zalsa, index);
         let nonce = zalsa.nonce().into_u32().get() as u64;
         let packed = (nonce << u32::BITS) | (index.as_u32() as u64);
         debug_assert_ne!(packed, UNINITIALIZED);
