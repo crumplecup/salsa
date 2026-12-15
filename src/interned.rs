@@ -312,12 +312,6 @@ fn report_tracked_read_if_reusable<C: Configuration>(
     }
 }
 
-struct ReusableSlot {
-    entry: *const LruEntry,
-    old_id: Id,
-    new_id: Id,
-}
-
 impl<C> Value<C>
 where
     C: Configuration,
@@ -427,12 +421,30 @@ where
     }
 
     /// Returns the shard for a given hash.
-    ///
-    /// Note that this value is guaranteed to be in-bounds for `self.shards`.
     #[inline]
-    fn shard(&self, hash: u64) -> usize {
+    fn shard(&self, hash: u64) -> ShardIndex {
         // https://github.com/xacrimon/dashmap/blob/366ce7e7872866a06de66eb95002fa6cf2c117a7/src/lib.rs#L421
-        ((hash as usize) << 7) >> self.shift
+        // The shift leaves a number below the number of shards, which is a power of two.
+        ShardIndex(((hash as usize) << 7) >> self.shift)
+    }
+
+    /// Runs `f` with the lock of the shard held. What `f` is given is the lock, and the only way to a value
+    /// of the shard that the lock lets it use: a value that was found, made or taken in one lock cannot be
+    /// used with another, because `'g` is a different lifetime for each, and one that nothing can name.
+    #[inline(always)]
+    fn with_shard<'db, R>(
+        &'db self,
+        shard: ShardIndex,
+        f: impl for<'g> FnOnce(Locked<'g, 'db, C>) -> R,
+    ) -> R {
+        // SAFETY: A `ShardIndex` is made only by `shard`, below the number of shards.
+        let mut guard = unsafe { self.shards.get_unchecked(shard.0) }.lock();
+        f(Locked {
+            shard: &mut guard,
+            ingredient: self,
+            index: shard.0,
+            brand: PhantomData,
+        })
     }
 
     /// # Safety
@@ -494,217 +506,175 @@ where
         // Hash the value before acquiring the lock.
         let hash = self.hasher.hash_one(&key);
 
-        let shard_index = self.shard(hash);
-        // SAFETY: `shard_index` is guaranteed to be in-bounds for `self.shards`.
-        let shard = unsafe { &mut *self.shards.get_unchecked(shard_index).lock() };
+        self.with_shard(self.shard(hash), |mut locked| {
+            // Attempt a fast-path lookup of already interned data.
+            if let Some(member) = locked.find(hash, &key) {
+                let value = member.value;
+                let id = locked.id(&member);
+                let mut durability = value.durability.load();
+                let index = self.database_key_index(id);
 
-        // SAFETY: We hold the lock for the shard containing the value.
-        let eq = |value: &ValueKey| unsafe { Self::value_eq(value.value::<C>(), &key) };
+                // Validate the value in this revision to avoid reuse.
+                if value.lru.last_interned_at.load() < current_revision {
+                    value.lru.last_interned_at.store(current_revision);
 
-        // Attempt a fast-path lookup of already interned data.
-        if let Some(value) = shard.key_map.find(hash, eq) {
-            // SAFETY: Values remain allocated for the lifetime of the database.
-            let value = unsafe { value.value::<C>() };
+                    zalsa.event(&|| {
+                        Event::new(EventKind::DidValidateInternedValue {
+                            key: index,
+                            revision: current_revision,
+                        })
+                    });
 
-            // SAFETY: We hold the lock for the shard containing the value.
-            let id = unsafe { *value.lru.id.get() };
-            let mut durability = value.durability.load();
-            let index = self.database_key_index(id);
-
-            // Validate the value in this revision to avoid reuse.
-            if value.lru.last_interned_at.load() < current_revision {
-                value.lru.last_interned_at.store(current_revision);
-
-                zalsa.event(&|| {
-                    Event::new(EventKind::DidValidateInternedValue {
-                        key: index,
-                        revision: current_revision,
-                    })
-                });
-
-                if is_reusable::<C>(durability) {
-                    // Move the value to the front of the LRU list.
-                    //
-                    // SAFETY: We hold the lock for the shard containing the value, and `value` is
-                    // a reusable value that was previously interned, so is in the list.
-                    unsafe { shard.lru.cursor_mut_from_ptr(&value.lru).remove() };
-
-                    // SAFETY: The value pointer is valid for the lifetime of the database
-                    // and never accessed mutably directly.
-                    unsafe {
-                        shard
-                            .lru
-                            .push_front(UnsafeRef::from_raw(LruEntry::ptr_from_value(value)))
-                    };
+                    if is_reusable::<C>(durability) {
+                        // Move the value to the front of the LRU list.
+                        locked.bump(&member);
+                    }
                 }
-            }
 
-            // Non-reusable slots need only contribute their revision to the active query.
-            if !is_reusable::<C>(durability) {
-                if let Some(query_durability) =
-                    zalsa_local.report_tracked_read_revision(current_revision)
-                    && query_durability > durability
+                // Non-reusable slots need only contribute their revision to the active query.
+                if !is_reusable::<C>(durability) {
+                    if let Some(query_durability) =
+                        zalsa_local.report_tracked_read_revision(current_revision)
+                        && query_durability > durability
+                    {
+                        value.durability.store(query_durability);
+                    }
+                    return id;
+                }
+
+                if let Some((_, stamp)) = zalsa_local.active_query()
+                    && stamp.durability > durability
                 {
-                    value.durability.store(query_durability);
+                    // Record the maximum durability across all queries that intern this value.
+                    durability = stamp.durability;
+
+                    // Remove the value from the LRU before publishing a non-reusable durability.
+                    if !is_reusable::<C>(durability) {
+                        locked.unlink(&member);
+                    }
+                    #[cfg(feature = "persistence")]
+                    if value.durability.load() != durability {
+                        value
+                            .changed
+                            .store(true, std::sync::atomic::Ordering::Release);
+                    }
+                    value.durability.store(durability);
                 }
+
+                // Record a dependency on the value if its slot can be reused.
+                //
+                // See `intern_id_cold` for why we need to use `current_revision` here. Note that just
+                // because this value was previously interned does not mean it was previously interned
+                // by *our query*, so the same considerations apply.
+                report_tracked_read_if_reusable::<C>(
+                    zalsa_local,
+                    index,
+                    current_revision,
+                    durability,
+                );
+
                 return id;
             }
 
-            if let Some((_, stamp)) = zalsa_local.active_query()
-                && stamp.durability > durability
-            {
-                // Record the maximum durability across all queries that intern this value.
-                durability = stamp.durability;
-
-                // Remove the value from the LRU before publishing a non-reusable durability.
-                if !is_reusable::<C>(durability) {
-                    // SAFETY: We hold the lock for the shard containing the value, and `value`
-                    // was previously reusable, so is in the list.
-                    unsafe { shard.lru.cursor_mut_from_ptr(&value.lru).remove() };
-                }
-                #[cfg(feature = "persistence")]
-                if value.durability.load() != durability {
-                    value
-                        .changed
-                        .store(true, std::sync::atomic::Ordering::Release);
-                }
-                value.durability.store(durability);
+            // Fill up the table for the first few revisions without attempting garbage collection.
+            if !self.revision_queue.is_primed() {
+                return self.intern_id_cold(key, zalsa, zalsa_local, &mut locked, hash);
             }
 
-            // Record a dependency on the value if its slot can be reused.
+            // Otherwise, try to reuse a stale slot.
+            let Some(stale) = locked.oldest_stale(&self.revision_queue, current_revision) else {
+                // If we could not find a stale slot, we are forced to allocate a new one.
+                return self.intern_id_cold(key, zalsa, zalsa_local, &mut locked, hash);
+            };
+            let value = stale.member.value;
+
+            // Record the durability of the current query on the interned value.
+            let (durability, last_interned_at) = zalsa_local
+                .active_query()
+                .map(|(_, stamp)| (stamp.durability, current_revision))
+                // If there is no active query this durability does not actually matter.
+                // `last_interned_at` needs to be `Revision::MAX`, see the `intern_access_in_different_revision` test.
+                .unwrap_or((Durability::MAX, Revision::max()));
+
+            // Assemble and hash the replacement before mutating the existing slot. Both operations
+            // can invoke user code and panic.
+            // SAFETY: We call `from_internal_data` to restore the correct lifetime before access.
+            let new_fields = unsafe { self.to_internal_data(key.into_owned()) };
+
+            let old_hash = locked.hash_of(&stale.member);
+
+            let index = self.database_key_index(stale.new_id);
+
+            // Record a dependency on the new value if its slot can be reused.
             //
-            // See `intern_id_cold` for why we need to use `current_revision` here. Note that just
-            // because this value was previously interned does not mean it was previously interned
-            // by *our query*, so the same considerations apply.
+            // See `intern_id_cold` for why we need to use `current_revision` here.
             report_tracked_read_if_reusable::<C>(zalsa_local, index, current_revision, durability);
 
-            return id;
-        }
+            // Reserve space while the old slot is still intact. Resizing can invoke user hashing, so
+            // doing it before mutating the slot leaves the old value reachable if that panics. Once
+            // capacity is available, replacing the pointer entry cannot invoke user code.
+            locked.reserve();
 
-        // Fill up the table for the first few revisions without attempting garbage collection.
-        if !self.revision_queue.is_primed() {
-            return self.intern_id_cold(key, zalsa, zalsa_local, shard, shard_index, hash);
-        }
+            // Clear the old memos before publishing either a current revision or a non-reusable
+            // durability. If a callback panics, the old fields, ID and key-map entry remain intact;
+            // `clear_memos` drops the remaining memos during unwinding.
+            locked.clear_memos(zalsa, &stale);
 
-        // Otherwise, try to reuse a stale slot.
-        // SAFETY: We hold the lock for this ingredient's shard, and `current_revision` is the
-        // database's current revision.
-        let Some((slot, value)) = (unsafe { self.find_reusable_slot(current_revision, shard) })
-        else {
-            // If we could not find a stale slot, we are forced to allocate a new one.
-            return self.intern_id_cold(key, zalsa, zalsa_local, shard, shard_index, hash);
-        };
+            // Remove the value from the LRU list.
+            locked.unlink(&stale.member);
 
-        // Record the durability of the current query on the interned value.
-        let (durability, last_interned_at) = zalsa_local
-            .active_query()
-            .map(|(_, stamp)| (stamp.durability, current_revision))
-            // If there is no active query this durability does not actually matter.
-            // `last_interned_at` needs to be `Revision::MAX`, see the `intern_access_in_different_revision` test.
-            .unwrap_or((Durability::MAX, Revision::max()));
-
-        // Assemble and hash the replacement before mutating the existing slot. Both operations
-        // can invoke user code and panic.
-        // SAFETY: We call `from_internal_data` to restore the correct lifetime before access.
-        let new_fields = unsafe { self.to_internal_data(key.into_owned()) };
-
-        // SAFETY: We hold the lock for the shard containing the value.
-        let old_hash = self.hasher.hash_one(unsafe { &*value.fields.get() });
-
-        let index = self.database_key_index(slot.new_id);
-
-        // Record a dependency on the new value if its slot can be reused.
-        //
-        // See `intern_id_cold` for why we need to use `current_revision` here.
-        report_tracked_read_if_reusable::<C>(zalsa_local, index, current_revision, durability);
-
-        // Reserve space while the old slot is still intact. Resizing can invoke user hashing, so
-        // doing it before mutating the slot leaves the old value reachable if that panics. Once
-        // capacity is available, replacing the pointer entry cannot invoke user code.
-        // SAFETY: We hold the lock for the shard containing every value passed to `hasher`.
-        let hasher = |value: &ValueKey| unsafe { self.value_hash(value.value::<C>()) };
-        shard.key_map.reserve(1, hasher);
-
-        // Clear the old memos before publishing either a current revision or a non-reusable
-        // durability. If a callback panics, the old fields, ID and key-map entry remain intact;
-        // `clear_memos` drops the remaining memos during unwinding.
-        // SAFETY: The slot is stale and we hold its shard lock. Its memos were
-        // inserted using this ingredient's type list.
-        unsafe { self.clear_memos(zalsa, &mut *value.memos.get(), slot.old_id) };
-
-        // Remove the value from the LRU list.
-        // SAFETY: We hold the shard lock and `value` is currently in the LRU.
-        unsafe { shard.lru.cursor_mut_from_ptr(&value.lru).remove() };
-
-        // Remove the previous value from the key map.
-        //
-        // The pointer stays the same when a slot is reused, but the fields and thus the hash can
-        // change, so we need to re-insert it. The old and new hashes map to the same shard, because
-        // we selected the LRU list based on the new fields.
-        let value_key = ValueKey::new(value);
-        shard
-            .key_map
-            .find_entry(old_hash, |found_value| found_value.0 == value_key.0)
-            .unwrap_or_else(|_| panic!("interned value in LRU so must be in key_map"))
-            .remove();
-
-        self.touched.touch();
-        // Replace the fields without dropping the previous value until the slot is consistent.
-        //
-        // SAFETY: `find_reusable_slot` guarantees that the value is reusable and stale, so no
-        // references to its fields remain. We still hold the shard lock.
-        let old_fields = unsafe { std::mem::replace(&mut *value.fields.get(), new_fields) };
-
-        // SAFETY: We hold the shard lock, which protects the ID.
-        unsafe { *value.lru.id.get() = slot.new_id };
-
-        shard.key_map.insert_unique(hash, value_key, hasher);
-
-        if is_reusable::<C>(durability) {
-            // Move the value to the front of the LRU list.
+            // Remove the previous value from the key map.
             //
-            // SAFETY: The value pointer is valid for the lifetime of the database
-            // and is never accessed mutably directly.
-            unsafe {
-                shard
-                    .lru
-                    .push_front(UnsafeRef::from_raw(LruEntry::ptr_from_value(value)))
-            };
-        }
+            // The pointer stays the same when a slot is reused, but the fields and thus the hash can
+            // change, so we need to re-insert it. The old and new hashes map to the same shard, because
+            // we selected the LRU list based on the new fields.
+            locked.forget(old_hash, &stale.member);
 
-        // Either atomic can allow a reader to access the slot without locking. Publish only
-        // after the new fields, empty memo table and LRU membership are consistent. Doing this
-        // before dropping the old fields also leaves a valid slot if their destructor panics.
-        #[cfg(feature = "persistence")]
-        value
-            .changed
-            .store(true, std::sync::atomic::Ordering::Release);
-        value.durability.store(durability);
-        value.lru.last_interned_at.store(last_interned_at);
+            self.touched.touch();
+            // Replace the fields without dropping the previous value until the slot is consistent.
+            let old_fields = locked.replace_fields(&stale, new_fields);
 
-        drop(old_fields);
+            locked.set_id(&stale);
 
-        zalsa.event(&|| {
-            Event::new(EventKind::DidReuseInternedValue {
-                key: index,
-                revision: current_revision,
-            })
-        });
+            locked.remember(hash, &stale.member);
 
-        slot.new_id
+            if is_reusable::<C>(durability) {
+                // Move the value to the front of the LRU list.
+                locked.push_front(&stale.member);
+            }
+
+            // Either atomic can allow a reader to access the slot without locking. Publish only
+            // after the new fields, empty memo table and LRU membership are consistent. Doing this
+            // before dropping the old fields also leaves a valid slot if their destructor panics.
+            #[cfg(feature = "persistence")]
+            value
+                .changed
+                .store(true, std::sync::atomic::Ordering::Release);
+            value.durability.store(durability);
+            value.lru.last_interned_at.store(last_interned_at);
+
+            drop(old_fields);
+
+            zalsa.event(&|| {
+                Event::new(EventKind::DidReuseInternedValue {
+                    key: index,
+                    revision: current_revision,
+                })
+            });
+
+            stale.new_id
+        })
     }
 
     /// The cold path for interning a value, allocating a new slot.
     ///
     /// Returns `true` if the current thread interned the value.
-    #[allow(clippy::too_many_arguments)]
     fn intern_id_cold<'db, Key>(
         &'db self,
         key: Key,
         zalsa: &Zalsa,
         zalsa_local: &ZalsaLocal,
-        shard: &mut IngredientShard,
-        shard_index: usize,
+        locked: &mut Locked<'_, 'db, C>,
         hash: u64,
     ) -> crate::Id
     where
@@ -727,8 +697,9 @@ where
         // a slot so that a reentrant allocation cannot select the same slot.
         let fields = key.into_owned();
 
+        let shard = locked.index();
         let (id, value) = zalsa_local.allocate(zalsa, self.ingredient_index, |id| Value::<C> {
-            shard: shard_index as u16,
+            shard,
             lru: LruEntry {
                 link: LinkedListLink::new(),
                 id: UnsafeCell::new(id),
@@ -743,9 +714,7 @@ where
         });
 
         // Insert the newly allocated value.
-        // SAFETY: We hold this ingredient's shard lock, and `value` is the live, stable value that
-        // we just allocated in that shard.
-        unsafe { self.insert_value(shard, hash, value) };
+        locked.insert(hash, value);
 
         let index = self.database_key_index(id);
 
@@ -767,142 +736,6 @@ where
         });
 
         id
-    }
-
-    /// Inserts a newly interned value into the LRU list and key map.
-    ///
-    /// # Safety
-    ///
-    /// `shard` must be a locked shard from this ingredient, and `value` must be the live, stable
-    /// `Value<C>` allocated in that shard.
-    unsafe fn insert_value(&self, shard: &mut IngredientShard, hash: u64, value: &Value<C>) {
-        /// Inserts a newly allocated value without depending on `C`.
-        ///
-        /// # Safety
-        ///
-        /// The caller must hold `shard`'s lock. `value_key` and `entry` must have been produced
-        /// from the same live value in this shard,
-        /// `reusable` must reflect whether that value is reusable, and `hasher` must hash values
-        /// while that lock is held.
-        unsafe fn inner(
-            shard: &mut IngredientShard,
-            hash: u64,
-            value_key: ValueKey,
-            entry: *const LruEntry,
-            reusable: bool,
-            hasher: &dyn Fn(&ValueKey) -> u64,
-        ) {
-            if reusable {
-                // SAFETY: The caller guarantees that `entry` points to a live `LruEntry` and was
-                // derived from its enclosing value.
-                unsafe { shard.lru.push_front(UnsafeRef::from_raw(entry)) };
-            }
-
-            insert_unique_erased(shard, hash, value_key, hasher);
-
-            debug_assert_eq!(hash, hasher(&value_key));
-        }
-
-        let durability = value.durability.load();
-        let reusable = is_reusable::<C>(durability);
-        let value_key = ValueKey::new(value);
-
-        // SAFETY: We hold the lock for the shard containing every value passed to `hasher`.
-        let hasher = |value: &ValueKey| unsafe { self.value_hash(value.value::<C>()) };
-
-        // SAFETY: We hold the lock for `shard`; `value_key` and `ptr_from_value` were derived from
-        // the same live value in that shard, and `reusable` was read from that value.
-        unsafe {
-            inner(
-                shard,
-                hash,
-                value_key,
-                LruEntry::ptr_from_value(value),
-                reusable,
-                &hasher,
-            )
-        };
-    }
-
-    /// Finds a reusable slot and reconstructs its typed value.
-    ///
-    /// # Safety
-    ///
-    /// `shard` must be a locked shard from this ingredient, and `current_revision` must be the
-    /// database's current revision. Every LRU entry pointer must have been derived from its live
-    /// enclosing `Value<C>` using `LruEntry::ptr_from_value`, so subtracting the field offset
-    /// recovers that value. Those values must remain stable for the ingredient's lifetime.
-    ///
-    /// The LRU contains only reusable values. Therefore, a slot returned as stale has no
-    /// outstanding references to its fields or memos and may be mutated while the lock is held.
-    unsafe fn find_reusable_slot(
-        &self,
-        current_revision: Revision,
-        shard: &mut IngredientShard,
-    ) -> Option<(ReusableSlot, &Value<C>)> {
-        /// Finds the least-recently-used stale slot whose generation can be incremented.
-        ///
-        /// # Safety
-        ///
-        /// The caller must hold `shard`'s lock, and every pointer in its LRU must refer to a live
-        /// `LruEntry` belonging to the shard.
-        unsafe fn inner(
-            revision_queue: &RevisionQueue,
-            current_revision: Revision,
-            shard: &mut IngredientShard,
-        ) -> Option<ReusableSlot> {
-            let mut cursor = shard.lru.back_mut();
-
-            while let Some(entry) = cursor.as_cursor().clone_pointer() {
-                let entry = UnsafeRef::into_raw(entry);
-
-                // SAFETY: The caller guarantees that `entry` points to a live value in this shard.
-                let entry_ref = unsafe { &*entry };
-                let last_interned_at = entry_ref.last_interned_at.load();
-
-                // The value must not have been read in the current revision to be collected
-                // soundly, but we also do not want to collect values that have been read recently.
-                //
-                // Note that the list is sorted by LRU, so if the tail of the list is not stale, we
-                // will not find any stale slots.
-                if !revision_queue.is_stale(last_interned_at) {
-                    return None;
-                }
-
-                // We should never reuse a value that was accessed in the current revision.
-                assert!(last_interned_at < current_revision);
-
-                // SAFETY: We hold the shard lock, which protects the ID.
-                let old_id = unsafe { *entry_ref.id.get() };
-
-                // Increment the generation of the ID, as if we allocated a new slot.
-                //
-                // If the ID is at its maximum generation, we are forced to leak the slot.
-                if let Some(new_id) = old_id.next_generation() {
-                    return Some(ReusableSlot {
-                        entry,
-                        old_id,
-                        new_id,
-                    });
-                }
-
-                // This slot can never be reused. Remove it and retry with the previous element.
-                cursor.remove().unwrap();
-                cursor = shard.lru.back_mut();
-            }
-
-            None
-        }
-
-        // SAFETY: Guaranteed by the caller.
-        let slot = unsafe { inner(&self.revision_queue, current_revision, shard) }?;
-
-        // SAFETY: The caller guarantees that this is a shard from `self`. Its LRU contains only
-        // entries produced by `LruEntry::ptr_from_value` for stable values allocated by this
-        // ingredient.
-        let value = unsafe { LruEntry::value_from_ptr::<C>(slot.entry) };
-
-        Some((slot, value))
     }
 
     /// Clears the given memo table.
@@ -957,31 +790,6 @@ where
                 id,
             )
         }
-    }
-
-    // Hashes the value by its fields.
-    //
-    // # Safety
-    //
-    // The lock must be held for the shard containing the value.
-    unsafe fn value_hash(&self, value: &Value<C>) -> u64 {
-        // SAFETY: We hold the lock for the shard containing the value.
-        unsafe { self.hasher.hash_one(&*value.fields.get()) }
-    }
-
-    // Compares the value by its fields to the given key.
-    //
-    // # Safety
-    //
-    // The lock must be held for the shard containing the value.
-    unsafe fn value_eq<'db, Key>(value: &'db Value<C>, key: &Key) -> bool
-    where
-        C::Fields<'db>: HashEqLike<Key>,
-    {
-        // SAFETY: We hold the lock for the shard containing the value.
-        let fields = unsafe { &*value.fields.get() };
-
-        HashEqLike::eq(Self::from_internal_data(fields), key)
     }
 
     /// Returns the database key index for an interned value with the given id.
@@ -1072,7 +880,7 @@ impl ValueKey {
 
     /// # Safety
     ///
-    /// The database table containing this value must still be alive.
+    /// The ingredient that has this key must still be alive, which keeps the table that it is in.
     unsafe fn value<'db, C: Configuration>(&self) -> &'db Value<C> {
         // SAFETY: Guaranteed by the caller. The erased pointer was created from a `Value<C>`.
         unsafe { &*self.0.as_ptr().cast::<Value<C>>() }
@@ -1093,6 +901,278 @@ fn insert_unique_erased(
     hasher: &dyn Fn(&ValueKey) -> u64,
 ) {
     shard.key_map.insert_unique(hash, value, hasher);
+}
+
+/// The index of a shard of an ingredient. Made only by `shard`, so it is below the number of shards.
+#[derive(Clone, Copy)]
+struct ShardIndex(usize);
+
+impl ShardIndex {
+    /// What is recorded in a value of the shard that it is in.
+    fn as_u16(self) -> u16 {
+        self.0 as u16
+    }
+}
+
+/// The type of a brand: a lifetime that nothing else has, so that what is branded with it is of one lock and no
+/// other.
+type Brand<'g> = PhantomData<fn(&'g ()) -> &'g ()>;
+
+/// A shard of an ingredient with its lock held, which is held until this is dropped.
+///
+/// A shard's lock protects the ids, the fields and the memos of the values in it, and the LRU list of those
+/// of them that can be reused. This is that: the only way to any of them, and so the only place that
+/// they are used on the assumption that the lock is held. A value is in the shard if it was found, made or
+/// taken by this lock, which is what a [`Member`] says; each is branded with `'g`, which is a
+/// different lifetime for each lock (see `with_shard`), so a `Member` of one lock cannot be used with
+/// another.
+struct Locked<'g, 'db, C: Configuration> {
+    shard: &'g mut IngredientShard,
+    ingredient: &'db IngredientImpl<C>,
+    index: usize,
+    brand: Brand<'g>,
+}
+
+/// A value that is in the shard of the lock `'g`.
+struct Member<'g, 'db, C: Configuration> {
+    value: &'db Value<C>,
+    brand: Brand<'g>,
+}
+
+impl<C: Configuration> Clone for Member<'_, '_, C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: Configuration> Copy for Member<'_, '_, C> {}
+
+/// A value that is in the shard of the lock `'g`, and was the least recently used of those that can be
+/// reused, and is stale: no one is using its fields or memos, and no one can until the lock is released.
+struct Stale<'g, 'db, C: Configuration> {
+    member: Member<'g, 'db, C>,
+    old_id: Id,
+    new_id: Id,
+}
+
+impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
+    /// The index of the shard, as a value records it.
+    fn index(&self) -> u16 {
+        ShardIndex(self.index).as_u16()
+    }
+
+    /// Hashes the value by its fields, as the key map does.
+    ///
+    /// # Safety
+    ///
+    /// The lock of the shard of `key` must be held.
+    unsafe fn hash_key(ingredient: &IngredientImpl<C>, key: &ValueKey) -> u64 {
+        // SAFETY: The keys of a shard are values of this ingredient, which are good for as long as it is.
+        // The caller holds the lock of the shard.
+        unsafe { ingredient.hasher.hash_one(&*key.value::<C>().fields.get()) }
+    }
+
+    /// The value of the shard that has these fields.
+    fn find<Key>(&self, hash: u64, key: &Key) -> Option<Member<'g, 'db, C>>
+    where
+        C::Fields<'db>: HashEqLike<Key>,
+    {
+        let found = self.shard.key_map.find(hash, |found: &ValueKey| {
+            // SAFETY: The keys of a shard are values of this ingredient, which are good for as long as it is.
+            let value = unsafe { found.value::<C>() };
+            // SAFETY: The lock of the shard of `found` is held, since `self` is it.
+            let fields = unsafe { &*value.fields.get() };
+            HashEqLike::eq(IngredientImpl::<C>::from_internal_data(fields), key)
+        })?;
+        // SAFETY: As above.
+        let value = unsafe { found.value::<C>() };
+        Some(Member {
+            value,
+            brand: PhantomData,
+        })
+    }
+
+    /// The id of the value.
+    fn id(&self, member: &Member<'g, 'db, C>) -> Id {
+        // SAFETY: The id is protected by the lock of the shard of the value, which `self` is.
+        unsafe { *member.value.lru.id.get() }
+    }
+
+    /// Hashes the fields of the value.
+    fn hash_of(&self, member: &Member<'g, 'db, C>) -> u64 {
+        // SAFETY: The fields are protected by the lock of the shard of the value, which `self` is.
+        unsafe { self.ingredient.hasher.hash_one(&*member.value.fields.get()) }
+    }
+
+    /// Takes the value out of the LRU list, if it is in it: a value that can never be reused is not.
+    fn unlink(&mut self, member: &Member<'g, 'db, C>) {
+        if member.value.lru.link.is_linked() {
+            // SAFETY: The value is in the shard of this lock, and its link is linked, so it is in this shard's list,
+            // the only list that a value of the shard is in. The lock protects the list.
+            unsafe {
+                self.shard
+                    .lru
+                    .cursor_mut_from_ptr(&member.value.lru)
+                    .remove()
+            };
+        }
+    }
+
+    /// Puts the value at the front of the LRU list.
+    fn push_front(&mut self, member: &Member<'g, 'db, C>) {
+        self.link_front(member.value);
+    }
+
+    /// Puts a value of the shard at the front of the LRU list.
+    fn link_front(&mut self, value: &Value<C>) {
+        // SAFETY: The entry was made from the value, which is good for as long as the ingredient is, which the
+        // list is part of, and it is taken out of the list before the value is taken from the table. The lock
+        // protects the list.
+        unsafe {
+            self.shard
+                .lru
+                .push_front(UnsafeRef::from_raw(LruEntry::ptr_from_value(value)))
+        };
+    }
+
+    /// Moves the value to the front of the LRU list, if it is in it.
+    fn bump(&mut self, member: &Member<'g, 'db, C>) {
+        if member.value.lru.link.is_linked() {
+            self.unlink(member);
+            self.push_front(member);
+        }
+    }
+
+    /// The least recently used value that can be reused and has not been read in the current revision, if any,
+    /// with the id that it would have if it were. A value that cannot be given another id is taken out of the
+    /// list.
+    fn oldest_stale(
+        &mut self,
+        revision_queue: &RevisionQueue,
+        current_revision: Revision,
+    ) -> Option<Stale<'g, 'db, C>> {
+        let mut cursor = self.shard.lru.back_mut();
+
+        while let Some(entry) = cursor.as_cursor().clone_pointer() {
+            let entry = UnsafeRef::into_raw(entry);
+
+            // SAFETY: Every entry of the list was made from a value of the shard, which is good for as long as the
+            // ingredient is.
+            let entry_ref = unsafe { &*entry };
+            let last_interned_at = entry_ref.last_interned_at.load();
+
+            // The value must not have been read in the current revision to be collected
+            // soundly, but we also do not want to collect values that have been read recently.
+            //
+            // Note that the list is sorted by LRU, so if the tail of the list is not stale, we
+            // will not find any stale slots.
+            if !revision_queue.is_stale(last_interned_at) {
+                return None;
+            }
+
+            // We should never reuse a value that was accessed in the current revision.
+            assert!(last_interned_at < current_revision);
+
+            // SAFETY: The id is protected by the lock of the shard, which `self` is.
+            let old_id = unsafe { *entry_ref.id.get() };
+
+            // Increment the generation of the ID, as if we allocated a new slot.
+            //
+            // If the ID is at its maximum generation, we are forced to leak the slot.
+            if let Some(new_id) = old_id.next_generation() {
+                // SAFETY: The entry was made by `ptr_from_value` from a value of this ingredient
+                // (`push_front`, `insert`), which is good for as long as it is.
+                let value = unsafe { LruEntry::value_from_ptr::<C>(entry) };
+                return Some(Stale {
+                    member: Member {
+                        value,
+                        brand: PhantomData,
+                    },
+                    old_id,
+                    new_id,
+                });
+            }
+
+            // This slot can never be reused. Remove it and retry with the previous element.
+            cursor.remove().unwrap();
+            cursor = self.shard.lru.back_mut();
+        }
+
+        None
+    }
+
+    /// Makes room for a value in the key map, which does not call user code again until it is inserted.
+    fn reserve(&mut self) {
+        let ingredient = self.ingredient;
+        // SAFETY: This is the lock of the shard of every value whose key is hashed.
+        let hasher = |key: &ValueKey| unsafe { Self::hash_key(ingredient, key) };
+        self.shard.key_map.reserve(1, hasher);
+    }
+
+    /// Clears the memos of a stale value, which no one is using.
+    fn clear_memos(&mut self, zalsa: &Zalsa, stale: &Stale<'g, 'db, C>) {
+        // SAFETY: A stale value has no references to its fields or memos remaining, and no one can make one while
+        // this lock is held, which it is protected by. Its memos were inserted using the type list of this ingredient.
+        unsafe {
+            self.ingredient
+                .clear_memos(zalsa, &mut *stale.member.value.memos.get(), stale.old_id)
+        }
+    }
+
+    /// Takes the key of a value out of the key map, where it is under the hash that its fields had.
+    fn forget(&mut self, hash: u64, member: &Member<'g, 'db, C>) {
+        let key = ValueKey::new(member.value);
+        self.shard
+            .key_map
+            .find_entry(hash, |found| found.0 == key.0)
+            .unwrap_or_else(|_| panic!("interned value in LRU so must be in key_map"))
+            .remove();
+    }
+
+    /// Puts the key of a value into the key map under this hash, which is the hash of its fields.
+    fn remember(&mut self, hash: u64, member: &Member<'g, 'db, C>) {
+        self.keep_key(hash, member.value);
+    }
+
+    /// Puts the key of a value of the shard into the key map.
+    fn keep_key(&mut self, hash: u64, value: &Value<C>) {
+        let ingredient = self.ingredient;
+        // SAFETY: This is the lock of the shard of every value whose key is hashed.
+        let hasher = |key: &ValueKey| unsafe { Self::hash_key(ingredient, key) };
+        insert_unique_erased(self.shard, hash, ValueKey::new(value), &hasher);
+    }
+
+    /// Replaces the fields of a stale value, and gives back the old.
+    fn replace_fields(
+        &mut self,
+        stale: &Stale<'g, 'db, C>,
+        fields: C::Fields<'static>,
+    ) -> C::Fields<'static> {
+        // SAFETY: A stale value has no references to its fields remaining, and no one can make one while this
+        // lock is held, which they are protected by.
+        unsafe { std::mem::replace(&mut *stale.member.value.fields.get(), fields) }
+    }
+
+    /// Gives a stale value the id that it is to have now.
+    fn set_id(&mut self, stale: &Stale<'g, 'db, C>) {
+        // SAFETY: The id is protected by the lock of the shard of the value, which `self` is.
+        unsafe { *stale.member.value.lru.id.get() = stale.new_id };
+    }
+
+    /// Puts a newly allocated value into the key map, and into the LRU list if it can be reused.
+    ///
+    /// The value must be the one made for this shard, which it says.
+    fn insert(&mut self, hash: u64, value: &Value<C>) {
+        assert_eq!(
+            usize::from(value.shard),
+            self.index,
+            "a value is put in the shard that it was made for"
+        );
+        if is_reusable::<C>(value.durability.load()) {
+            self.link_front(value);
+        }
+        self.keep_key(hash, value);
+    }
 }
 
 /// An interned struct entry.
@@ -1974,11 +2054,8 @@ mod persistence {
                 let hash = ingredient.hasher.hash_one(&value.fields.0);
                 let shard_index = ingredient.shard(hash);
 
-                // SAFETY: `shard_index` is guaranteed to be in-bounds for `self.shards`.
-                let shard = unsafe { &mut *ingredient.shards.get_unchecked(shard_index).lock() };
-
                 let value = Value::<C> {
-                    shard: shard_index as u16,
+                    shard: shard_index.as_u16(),
                     lru: LruEntry {
                         link: LinkedListLink::new(),
                         id: UnsafeCell::new(id),
@@ -2017,10 +2094,7 @@ mod persistence {
                 );
 
                 // Insert the newly allocated value into our ingredient.
-                //
-                // SAFETY: We hold this ingredient's shard lock, and `value` is the live, stable
-                // value that we just allocated in that shard.
-                unsafe { ingredient.insert_value(shard, hash, value) };
+                (*ingredient).with_shard(shard_index, |mut locked| locked.insert(hash, value));
             }
 
             Ok(())
