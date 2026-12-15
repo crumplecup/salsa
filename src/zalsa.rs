@@ -218,6 +218,17 @@ pub(crate) struct Store {
 /// The "plumbing interface" to the Salsa database. Stores all the ingredients and other data.
 ///
 /// **NOT SEMVER STABLE.**
+/// The current revision of the storage that made it, which only [`Zalsa::current_revision_of_storage`] can.
+#[derive(Clone, Copy)]
+pub(crate) struct CurrentRevision(Revision);
+
+impl CurrentRevision {
+    #[inline]
+    pub(crate) fn revision(self) -> Revision {
+        self.0
+    }
+}
+
 pub struct Zalsa {
     views_of: Views,
 
@@ -534,16 +545,16 @@ impl Zalsa {
     /// If `id` is out of bounds or the slot is not a `T`.
     #[inline]
     pub fn memos<T: crate::table::Slot>(&self, id: Id) -> MemoTableWithTypes<'_> {
-        // SAFETY: The table is this storage's own, and so is the revision.
-        unsafe { self.table().memos::<T>(id, self.current_revision()) }
+        self.table()
+            .memos::<T>(id, self.current_revision_of_storage())
     }
 
     /// The memo table of the slot `id`, of whatever type the slot is: it picks the slot's own
     /// accessor at run time, as [`Zalsa::memos`] picks it from `T`.
     #[inline]
     pub fn dyn_memos(&self, id: Id) -> MemoTableWithTypes<'_> {
-        // SAFETY: The table is this storage's own, and so is the revision.
-        unsafe { self.table().dyn_memos(id, self.current_revision()) }
+        self.table()
+            .dyn_memos(id, self.current_revision_of_storage())
     }
 
     /// Returns the ingredient at the given index, or panics if it is out-of-bounds.
@@ -920,6 +931,15 @@ impl Zalsa {
         self.store
             .ingredients_vec
             .insert(index.as_u32() as usize, ingredient);
+    }
+
+    /// This storage's current revision, as the proof that a table asks for.
+    ///
+    /// This is the only way to make one, so a table is given a revision by a storage, which says
+    /// that it is its own. A table is reached through the storage that owns it in every caller.
+    #[inline]
+    pub(crate) fn current_revision_of_storage(&self) -> CurrentRevision {
+        CurrentRevision(self.current_revision())
     }
 
     /// **NOT SEMVER STABLE**

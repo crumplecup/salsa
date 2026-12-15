@@ -12,6 +12,7 @@ use rustc_hash::FxHashMap;
 use crate::sync::Mutex;
 use crate::sync::atomic::{AtomicU32, Ordering};
 use crate::table::memo::{MemoTableTypes, MemoTableWithTypes, MemoTableWithTypesMut};
+use crate::zalsa::CurrentRevision;
 use crate::{Id, IngredientIndex, Revision};
 
 pub(crate) mod memo;
@@ -483,27 +484,25 @@ impl Table {
 
     /// Get the memo table associated with `id` for the concrete type `T`.
     ///
-    /// # Safety
-    ///
-    /// The parameter `current_revision` must be the current revision of the database
-    /// owning this table.
+    /// `current_revision` is the proof of the current revision of the database owning this table.
     ///
     /// # Panics
     ///
     /// If `page` is out of bounds or the type `T` is incorrect.
     #[inline]
-    pub(crate) unsafe fn memos<T: Slot>(
+    pub(crate) fn memos<T: Slot>(
         &self,
         id: Id,
-        current_revision: Revision,
+        current_revision: CurrentRevision,
     ) -> MemoTableWithTypes<'_> {
+        let current_revision = current_revision.revision();
         let (page, slot) = split_id(id);
         let page = self.pages[page.0].assert_type::<T>();
         // Index the initialized slots, as `get` does: a raw pointer, without a reference to the slot.
         let slot = page.page_data()[slot.0].get().cast::<T>();
 
-        // SAFETY: The page type and initialized slot were checked, and the caller
-        // supplies this database's current revision. Pass a raw slot pointer so
+        // SAFETY: The page type and initialized slot were checked, and the proof is of this database's
+        // current revision. Pass a raw slot pointer so
         // tracked structs can acquire their read lock before any whole-slot borrow.
         let memos = unsafe { &*T::memos(slot, current_revision) };
 
@@ -515,19 +514,16 @@ impl Table {
     /// Unlike `Table::memos`, this does not require a concrete type, and instead uses dynamic
     /// dispatch.
     ///
-    /// # Safety
-    ///
-    /// The parameter `current_revision` must be the current revision of the owner of database
-    /// owning this table.
-    pub(crate) unsafe fn dyn_memos(
+    /// `current_revision` is the proof of the current revision of the database owning this table.
+    pub(crate) fn dyn_memos(
         &self,
         id: Id,
-        current_revision: Revision,
+        current_revision: CurrentRevision,
     ) -> MemoTableWithTypes<'_> {
         let (page, slot) = split_id(id);
         let page = &self.pages[page.0];
-        // SAFETY: The slot is this page's, and the caller is required to pass the `current_revision`.
-        unsafe { page.memos(slot, current_revision) }
+        // SAFETY: The slot is this page's, and the proof is of the revision of the database.
+        unsafe { page.memos(slot, current_revision.revision()) }
     }
 
     /// Get the memo table of `id` without validating or locking its slot. The inspection keeps
