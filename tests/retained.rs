@@ -155,3 +155,42 @@ fn the_exclusive_proof_says_the_handles_too() {
     seen.0.sort_unstable();
     assert_eq!(seen.0, [700, 701, 702]);
 }
+
+/// A counted handle: nothing stale (it is a `SalsaValue`), and yet it says where it is, as a type that is
+/// kept by a count and traced both is while one replaces the other.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+struct Counted(usize);
+
+impl Handle for Counted {
+    fn address(&self) -> usize {
+        self.0
+    }
+}
+
+salsa::handle! {
+    impl<> Counted;
+}
+
+// SAFETY: It holds a count of what it names, which keeps it, so nothing about it goes stale.
+unsafe impl salsa::SalsaValue for Counted {}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug, salsa::SalsaValue)]
+struct Holds {
+    counted: Counted,
+    others: Vec<Counted>,
+    name: String,
+}
+
+/// Deriving `SalsaValue` does not drop what its fields say.
+#[test]
+fn a_derived_salsa_value_says_what_its_fields_say() {
+    let holds = Holds {
+        counted: Counted(1),
+        others: vec![Counted(2), Counted(3)],
+        name: "x".into(),
+    };
+    let mut seen = Seen::default();
+    holds.trace(&mut seen);
+    seen.0.sort_unstable();
+    assert_eq!(seen.0, [1, 2, 3]);
+}

@@ -377,7 +377,12 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     fn exclusive(&mut self) -> Exclusive<'_> {
         let zalsa = self.zalsa_mut();
         zalsa.end_scratch_epoch();
-        Exclusive(zalsa)
+        Exclusive {
+            #[cfg(feature = "persistence")]
+            zalsa,
+            #[cfg(not(feature = "persistence"))]
+            _borrow: std::marker::PhantomData,
+        }
     }
 
     /// Retrieves a [`CancellationToken`] for the current database handle.
@@ -1936,10 +1941,14 @@ impl dyn Database + '_ {
 /// db.synthetic_write(salsa::Durability::LOW);
 /// drop(proof);
 /// ```
-pub struct Exclusive<'db>(
-    // Without persistence it is only the borrow that makes the proof; with it, the access the walker needs.
-    #[cfg_attr(not(feature = "persistence"), allow(dead_code))] &'db mut crate::zalsa::Zalsa,
-);
+pub struct Exclusive<'db> {
+    /// The borrow the proof is of, which the walker reads through.
+    #[cfg(feature = "persistence")]
+    zalsa: &'db mut crate::zalsa::Zalsa,
+    /// Without persistence there is no walker, so the proof is the borrow and nothing more.
+    #[cfg(not(feature = "persistence"))]
+    _borrow: std::marker::PhantomData<&'db mut ()>,
+}
 
 impl std::fmt::Debug for Exclusive<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1979,7 +1988,7 @@ impl Exclusive<'_> {
     /// since neither the database nor any other can be used in between.
     #[cfg(feature = "persistence")]
     pub fn trace_handles(&mut self, tracer: &mut dyn crate::Tracer) {
-        self.0.trace_handles(tracer);
+        self.zalsa.trace_handles(tracer);
     }
 
     /// The proof that this is the only database in the process, which no other can join for as long as it is held.
@@ -1995,15 +2004,18 @@ impl Exclusive<'_> {
             Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return None,
         };
-        (DATABASES.load(std::sync::atomic::Ordering::SeqCst) == 1)
-            .then_some(Sole(gate, std::marker::PhantomData))
+        (DATABASES.load(std::sync::atomic::Ordering::SeqCst) == 1).then_some(Sole {
+            _gate: gate,
+            _borrow: std::marker::PhantomData,
+        })
     }
 }
 
 /// The proof that the database that [`Exclusive`] is of is the only one in the process, made by
 /// [`Exclusive::sole`]. While it is held, no database can be made.
 #[must_use]
-pub struct Sole<'a>(
-    #[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>,
-    std::marker::PhantomData<&'a ()>,
-);
+pub struct Sole<'a> {
+    /// Held for as long as the proof is: while it is, no database can be made.
+    _gate: std::sync::RwLockWriteGuard<'static, ()>,
+    _borrow: std::marker::PhantomData<&'a ()>,
+}

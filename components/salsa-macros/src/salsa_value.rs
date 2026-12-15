@@ -59,16 +59,35 @@ pub(crate) fn salsa_value_derive(input: syn::DeriveInput) -> syn::Result<TokenSt
     let generics = add_field_bounds(input.generics.clone(), &checked_fields, &derived_type);
     let (impl_generics, _, where_clause) = generics.split_for_impl();
 
+    let trace_body = crate::retained::trace_body(
+        &input.data,
+        &|field| {
+            field
+                .attrs
+                .iter()
+                .any(|attr| attr.path().is_ident("salsa_value"))
+        },
+        &|ty, field| {
+            let ty = replace_self_type(ty, &derived_type);
+            quote! { TraceDispatch::<#ty>::trace(#field, tracer); }
+        },
+    );
+
     let implementation = quote! {
-        // A value that can be retained holds no handle for a collection to find.
+        // A value that can be retained holds nothing that goes stale. What it holds that a collection finds by
+        // being told, such as a counted handle, it says: each field is traced, by what its type is, and a field
+        // with a manual proof is the one thing left out, which its proof is for.
         #[automatically_derived]
         impl #impl_generics ::salsa::Trace for #derived_type #where_clause {
-            #[inline(always)]
-            fn trace(&self, _tracer: &mut dyn ::salsa::Tracer) {}
+            fn trace(&self, tracer: &mut dyn ::salsa::Tracer) {
+                use ::salsa::plumbing::{TraceDispatch, TraceFallback as _};
+                let _ = &tracer;
+                #trace_body
+            }
         }
 
         #[automatically_derived]
-        // SAFETY: A retained value holds nothing for a collection to find, so `trace` leaves nothing out.
+        // SAFETY: A retained value holds nothing that goes stale, and `trace` says what it holds that is counted.
         unsafe impl #impl_generics ::salsa::Retained for #derived_type #where_clause {}
 
         #[automatically_derived]
