@@ -33,7 +33,7 @@ use crate::sync::Arc;
     message = "`{Self}` doesn't implement `SalsaValue`",
     note = "add `#[derive(salsa::SalsaValue)]` to `{Self}`"
 )]
-pub unsafe trait SalsaValue {}
+pub unsafe trait SalsaValue: crate::Trace {}
 
 /// Selects an explicit [`SalsaValue`] implementation or an unchanged `'static` value.
 #[doc(hidden)]

@@ -48,6 +48,10 @@ struct Invariant<T>(std::marker::PhantomData<fn(T) -> T>);
 
 // SAFETY: `Invariant` stores no values and only transfers the lifetime
 // relationship guaranteed by `T`.
+impl<T> salsa::Trace for Invariant<T> {
+    fn trace(&self, _tracer: &mut dyn salsa::Tracer) {}
+}
+
 unsafe impl<T> salsa::SalsaValue for Invariant<T> where T: salsa::SalsaValue {}
 
 #[derive(salsa::SalsaValue)]

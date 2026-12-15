@@ -60,6 +60,13 @@ pub(crate) fn salsa_value_derive(input: syn::DeriveInput) -> syn::Result<TokenSt
     let (impl_generics, _, where_clause) = generics.split_for_impl();
 
     let implementation = quote! {
+        // A value that can be retained holds no handle for a collection to find.
+        #[automatically_derived]
+        impl #impl_generics ::salsa::Trace for #derived_type #where_clause {
+            #[inline(always)]
+            fn trace(&self, _tracer: &mut dyn ::salsa::Tracer) {}
+        }
+
         #[automatically_derived]
         // SAFETY: The generated bounds and assertions verify every field without
         // an explicit manual retention proof.

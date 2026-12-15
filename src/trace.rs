@@ -44,8 +44,16 @@ trace_nothing! {
     std::num::NonZeroI8, std::num::NonZeroI16, std::num::NonZeroI32, std::num::NonZeroI64,
     std::num::NonZeroI128, std::num::NonZeroIsize, std::num::NonZeroU8, std::num::NonZeroU16,
     std::num::NonZeroU32, std::num::NonZeroU64, std::num::NonZeroU128, std::num::NonZeroUsize,
-    crate::Id,
+    crate::Id, std::collections::hash_map::RandomState, std::convert::Infallible, rustc_hash::FxBuildHasher,
 }
+
+impl<T> Trace for std::hash::BuildHasherDefault<T> {
+    #[inline(always)]
+    fn trace(&self, _tracer: &mut dyn Tracer) {}
+}
+
+#[cfg(feature = "compact_str")]
+trace_nothing!(compact_str::CompactString);
 
 impl<T: ?Sized> Trace for std::marker::PhantomData<T> {
     #[inline(always)]
@@ -140,6 +148,99 @@ impl<K: Trace> Trace for BTreeSet<K> {
     }
 }
 
+impl<T: Trace> Trace for thin_vec::ThinVec<T> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        self.as_slice().trace(tracer);
+    }
+}
+
+impl<T: Trace> Trace for std::ops::Range<T> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        self.start.trace(tracer);
+        self.end.trace(tracer);
+    }
+}
+
+impl<T: Trace> Trace for std::ops::RangeInclusive<T> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        self.start().trace(tracer);
+        self.end().trace(tracer);
+    }
+}
+
+impl<A: smallvec::Array> Trace for smallvec::SmallVec<A>
+where
+    A::Item: Trace,
+{
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        self.as_slice().trace(tracer);
+    }
+}
+
+impl<K: Trace, V: Trace, S> Trace for hashbrown::HashMap<K, V, S> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        for (key, value) in self {
+            key.trace(tracer);
+            value.trace(tracer);
+        }
+    }
+}
+
+impl<K: Trace, S> Trace for hashbrown::HashSet<K, S> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        self.iter().for_each(|it| it.trace(tracer));
+    }
+}
+
+impl<K: Trace, V: Trace, S> Trace for indexmap::IndexMap<K, V, S> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        for (key, value) in self {
+            key.trace(tracer);
+            value.trace(tracer);
+        }
+    }
+}
+
+impl<K: Trace, S> Trace for indexmap::IndexSet<K, S> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        self.iter().for_each(|it| it.trace(tracer));
+    }
+}
+
+#[cfg(feature = "ordermap")]
+impl<K: Trace, V: Trace, S> Trace for ordermap::OrderMap<K, V, S> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        for (key, value) in self {
+            key.trace(tracer);
+            value.trace(tracer);
+        }
+    }
+}
+
+#[cfg(feature = "ordermap")]
+impl<K: Trace, S> Trace for ordermap::OrderSet<K, S> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        self.iter().for_each(|it| it.trace(tracer));
+    }
+}
+
+#[cfg(feature = "rayon")]
+impl<L: Trace, R: Trace> Trace for rayon::iter::Either<L, R> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        match self {
+            rayon::iter::Either::Left(it) => it.trace(tracer),
+            rayon::iter::Either::Right(it) => it.trace(tracer),
+        }
+    }
+}
+
+#[cfg(feature = "triomphe")]
+impl<T: ?Sized + Trace> Trace for triomphe::Arc<T> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        (**self).trace(tracer);
+    }
+}
+
 macro_rules! trace_tuple {
     ($($t:ident),+) => {
         impl<$($t: Trace),+> Trace for ($($t,)+) {
@@ -160,6 +261,10 @@ trace_tuple!(A, B, C, D, E);
 trace_tuple!(A, B, C, D, E, F);
 trace_tuple!(A, B, C, D, E, F, G);
 trace_tuple!(A, B, C, D, E, F, G, H);
+trace_tuple!(A, B, C, D, E, F, G, H, I);
+trace_tuple!(A, B, C, D, E, F, G, H, I, J);
+trace_tuple!(A, B, C, D, E, F, G, H, I, J, K);
+trace_tuple!(A, B, C, D, E, F, G, H, I, J, K, L);
 
 #[cfg(test)]
 mod tests {

@@ -323,6 +323,11 @@ macro_rules! setup_interned_struct {
             }
 
 
+            impl< $($db_lt_arg)? > $zalsa::Trace for $Struct< $($db_lt_arg)? > {
+                #[inline(always)]
+                fn trace(&self, _tracer: &mut dyn $zalsa::Tracer) {}
+            }
+
             unsafe impl< $($db_lt_arg)? > $zalsa::SalsaValue for $Struct< $($db_lt_arg)? > {}
 
             impl<$db_lt> $Struct< $($db_lt_arg)? >  {

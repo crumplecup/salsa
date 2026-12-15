@@ -186,6 +186,11 @@ macro_rules! setup_input_struct {
                 }
             }
 
+            impl $zalsa::Trace for $Struct {
+                #[inline(always)]
+                fn trace(&self, _tracer: &mut dyn $zalsa::Tracer) {}
+            }
+
             unsafe impl $zalsa::SalsaValue for $Struct {}
 
             $zalsa::macro_if! { $generate_debug_impl =>

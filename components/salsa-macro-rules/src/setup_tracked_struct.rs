@@ -351,6 +351,11 @@ macro_rules! setup_tracked_struct {
                 }
             }
 
+            impl $zalsa::Trace for $Struct<'_> {
+                #[inline(always)]
+                fn trace(&self, _tracer: &mut dyn $zalsa::Tracer) {}
+            }
+
             unsafe impl $zalsa::SalsaValue for $Struct<'_> {}
 
             impl<$db_lt> $Struct<$db_lt> {
