@@ -306,7 +306,7 @@ impl<T> SharedBox<T> {
 
     /// Take ownership of an allocation displaced from one of `zalsa`'s memo slots. Its
     /// published aliases borrow `zalsa` and cannot survive its next exclusive revision change.
-    #[cfg(any(not(feature = "persistence"), test))]
+    #[cfg(any(not(feature = "persistence"), all(test, not(feature = "shuttle"))))]
     pub(super) fn displaced(
         value: crate::table::memo::Displaced<T>,
         zalsa: &crate::zalsa::Zalsa,
@@ -377,7 +377,7 @@ impl<T> SharedBox<T> {
     }
 
     /// [`Self::erase`] for what has no header, which tests of ownership are made with.
-    #[cfg(all(test, feature = "persistence"))]
+    #[cfg(all(test, feature = "persistence", not(feature = "shuttle")))]
     fn erase_unheaded(self) -> OwnedMemo
     where
         T: Send + Sync + 'static,
@@ -497,7 +497,7 @@ struct OwnedVTableOf<T>(std::marker::PhantomData<T>);
 #[cfg(feature = "persistence")]
 impl<T: Send + Sync + 'static> OwnedVTableOf<T> {
     /// What an owner of something that has no header is given, for tests of the ownership.
-    #[cfg(all(test, feature = "persistence"))]
+    #[cfg(all(test, feature = "persistence", not(feature = "shuttle")))]
     const UNHEADED: OwnedVTable = OwnedVTable {
         type_id: TypeId::of::<T>(),
         free: |expired, allocation| expired.free(allocation.typed::<T>()),

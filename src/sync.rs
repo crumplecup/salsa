@@ -63,6 +63,14 @@ pub mod shim {
     }
 }
 
+// Shuttle supplies its own atomics, so this dependency is only used without it.
+#[cfg(feature = "shuttle")]
+use portable_atomic as _;
+
+// Under shuttle, parking-lot is used only by the persistence code.
+#[cfg(all(feature = "shuttle", not(feature = "persistence")))]
+use parking_lot as _;
+
 #[cfg(not(feature = "shuttle"))]
 pub mod shim {
     pub use std::sync::*;

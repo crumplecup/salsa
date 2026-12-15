@@ -199,7 +199,7 @@ impl Entries<'_> {
 }
 
 impl MemoTableWithTypesMut<'_> {
-    #[cfg(any(test, feature = "persistence"))]
+    #[cfg(any(all(test, not(feature = "shuttle")), feature = "persistence"))]
     /// Detach one memo while retaining the other entries and their storage.
     pub(crate) fn take_memo(
         self,

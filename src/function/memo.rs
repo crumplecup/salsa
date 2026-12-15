@@ -20,7 +20,7 @@ impl<'db, C: Configuration> crate::ingredient_cache::Bound<'db, IngredientImpl<C
     /// Publish an owned allocation and retain a displaced memo on every unwind path.
     /// The returned guard can transfer ownership to another retention path; simply
     /// dropping it keeps the old allocation alive until exclusive cleanup.
-    #[cfg(any(not(feature = "persistence"), test))]
+    #[cfg(any(not(feature = "persistence"), all(test, not(feature = "shuttle"))))]
     pub(super) fn insert_memo_into_table_for(
         self,
         id: Id,
