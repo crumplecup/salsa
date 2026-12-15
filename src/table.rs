@@ -2,7 +2,7 @@ use std::alloc::Layout;
 use std::any::{Any, TypeId};
 use std::cell::UnsafeCell;
 use std::marker::PhantomData;
-use std::mem::{self, MaybeUninit};
+use std::mem::MaybeUninit;
 use std::ptr::{self, NonNull};
 use std::slice;
 
@@ -72,12 +72,29 @@ pub unsafe trait Slot: Any + Send + Sync {
 
 /// [Slot::memos]
 type SlotMemosFnErased = unsafe fn(*const (), current_revision: Revision) -> *const MemoTable;
-/// [Slot::memos]
-type SlotMemosFn<T> = unsafe fn(*const T, current_revision: Revision) -> *const MemoTable;
 /// [Slot::memos_unchecked]
 type SlotMemosUncheckedFnErased = unsafe fn(*const ()) -> *const MemoTable;
-/// [Slot::memos_unchecked]
-type SlotMemosUncheckedFn<T> = unsafe fn(*const T) -> *const MemoTable;
+
+/// [`Slot::memos`] for a slot that is erased: what [`SlotVTable`] holds, in place of a cast of the
+/// function's type.
+///
+/// # Safety
+///
+/// `slot` points to a `T`, and `current_revision` is that of the database that owns it.
+unsafe fn memos_of<T: Slot>(slot: *const (), current_revision: Revision) -> *const MemoTable {
+    // SAFETY: The caller says that `slot` is a `T` and gives the revision.
+    unsafe { T::memos(slot.cast::<T>(), current_revision) }
+}
+
+/// [`Slot::memos_unchecked`] for a slot that is erased.
+///
+/// # Safety
+///
+/// `slot` points to an initialized `T`, with the conditions of [`Slot::memos_unchecked`].
+unsafe fn memos_unchecked_of<T: Slot>(slot: *const ()) -> *const MemoTable {
+    // SAFETY: The caller says that `slot` is an initialized `T`, and the rest.
+    unsafe { T::memos_unchecked(slot.cast::<T>()) }
+}
 
 struct SlotVTable {
     layout: Layout,
@@ -111,14 +128,8 @@ impl SlotVTable {
                 },
                 layout: Layout::new::<T>(),
                 type_name: std::any::type_name::<T>,
-                // SAFETY: The signatures are ABI-compatible.
-                memos: unsafe { mem::transmute::<SlotMemosFn<T>, SlotMemosFnErased>(T::memos) },
-                // SAFETY: The signatures are ABI-compatible.
-                memos_unchecked: unsafe {
-                    mem::transmute::<SlotMemosUncheckedFn<T>, SlotMemosUncheckedFnErased>(
-                        T::memos_unchecked,
-                    )
-                },
+                memos: memos_of::<T>,
+                memos_unchecked: memos_unchecked_of::<T>,
             }
         }
     }
@@ -497,8 +508,7 @@ impl Table {
         // tracked structs can acquire their read lock before any whole-slot borrow.
         let memos = unsafe { &*T::memos(slot, current_revision) };
 
-        // SAFETY: The `Page` keeps the correct memo types.
-        unsafe { page.0.memo_types.attach_memos(memos) }
+        page.0.with_memo_types(memos)
     }
 
     /// Get the memo table associated with `id`.
@@ -517,10 +527,8 @@ impl Table {
     ) -> MemoTableWithTypes<'_> {
         let (page, slot) = split_id(id);
         let page = &self.pages[page.0];
-        // SAFETY: We supply a proper slot pointer and the caller is required to pass the `current_revision`.
-        let memos = unsafe { &*(page.slot_vtable.memos)(page.get(slot), current_revision) };
-        // SAFETY: The `Page` keeps the correct memo types.
-        unsafe { page.memo_types.attach_memos(memos) }
+        // SAFETY: The slot is this page's, and the caller is required to pass the `current_revision`.
+        unsafe { page.memos(slot, current_revision) }
     }
 
     /// Get the memo table of `id` without validating or locking its slot. The inspection keeps
@@ -532,11 +540,9 @@ impl Table {
     ) -> MemoTableWithTypes<'storage> {
         let (page, slot) = split_id(id);
         let page = &inspection.storage().table().pages[page.0];
-        // SAFETY: `Page::get` checks initialization. The inspection borrows the storage's
-        // exclusive guard, which excludes slot reuse and destruction for `'storage`.
-        let memos = unsafe { &*(page.slot_vtable.memos_unchecked)(page.get(slot)) };
-        // SAFETY: The `Page` keeps the correct memo types.
-        unsafe { page.memo_types.attach_memos(memos) }
+        // SAFETY: The inspection borrows the storage's exclusive guard, which excludes slot reuse and
+        // destruction for `'storage`.
+        unsafe { page.memos_unchecked(slot) }
     }
 
     /// Get the ingredient index and memo table associated with `id`.
@@ -551,16 +557,9 @@ impl Table {
             .get_mut(page_index)
             .unwrap_or_else(|| panic!("index `{page_index}` is uninitialized"));
         let ingredient = page.ingredient;
-        // SAFETY: The slot is initialized. Memo readers borrow the storage that owns this
-        // table, so exclusive table access excludes them for the returned view's lifetime.
-        // Project only its memo storage, preserving pointers the ingredient retains to other
-        // fields (e.g. the interner's hash map and LRU). A whole-slot `&mut` would invalidate them.
-        let memos = unsafe { &mut *(page.slot_vtable.memos_unchecked)(page.get(slot)).cast_mut() };
-        // SAFETY: The `Page` keeps the correct memo types, and the exclusive table borrow
-        // excludes memo readers as described above.
-        (ingredient, unsafe {
-            page.memo_types.attach_memos_mut(memos)
-        })
+        // SAFETY: Memo readers borrow the storage that owns this table, so exclusive table access
+        // excludes them for the returned view's lifetime.
+        (ingredient, unsafe { page.memos_mut(slot) })
     }
 
     /// Restore a saved slot: initialize the page that the saved `id` is in for `T` if it is not already,
@@ -771,6 +770,68 @@ impl Page {
                 .as_ptr()
                 .byte_add(slot.0 * self.slot_vtable.layout.size())
         }
+    }
+
+    /// The memo table of `slot`, with the list of memo types that this page was made with.
+    ///
+    /// The two are of one page: the table is read from this page's own slot, and the list is the
+    /// page's own, so a table is never shown with the types of another.
+    ///
+    /// # Safety
+    ///
+    /// `current_revision` must be the current revision of the database that owns this table.
+    ///
+    /// # Panics
+    ///
+    /// If `slot` is not an initialized slot of this page.
+    #[inline]
+    unsafe fn memos(&self, slot: SlotIndex, current_revision: Revision) -> MemoTableWithTypes<'_> {
+        // SAFETY: `get` checks that the slot is an initialized one of this page, which is a `slot_vtable`
+        // slot, and the caller gives the revision.
+        let memos = unsafe { &*(self.slot_vtable.memos)(self.get(slot), current_revision) };
+        self.with_memo_types(memos)
+    }
+
+    /// As [`Self::memos`], without validating or locking the slot.
+    ///
+    /// # Safety
+    ///
+    /// As [`Slot::memos_unchecked`]: the slot remains alive, and its memo storage is not reused or
+    /// destroyed, for the lifetime of any reference that is got through the table.
+    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
+    #[inline]
+    unsafe fn memos_unchecked(&self, slot: SlotIndex) -> MemoTableWithTypes<'_> {
+        // SAFETY: `get` checks that the slot is an initialized one of this page; the rest is the caller's.
+        let memos = unsafe { &*(self.slot_vtable.memos_unchecked)(self.get(slot)) };
+        self.with_memo_types(memos)
+    }
+
+    /// As [`Self::memos_unchecked`], to change.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::memos_unchecked`], and no reference to a memo in the table is live, or made
+    /// other than through the view, while it is: an exclusive borrow of the page does not
+    /// exclude them, because memos are separate allocations that readers borrow through the storage.
+    #[inline]
+    unsafe fn memos_mut(&mut self, slot: SlotIndex) -> MemoTableWithTypesMut<'_> {
+        // Project only the memo storage, preserving pointers that the ingredient retains to other
+        // fields (e.g. the interner's hash map and LRU): a whole-slot `&mut` would invalidate them.
+        // SAFETY: `get` checks that the slot is an initialized one of this page; the rest is the caller's.
+        let memos = unsafe { &mut *(self.slot_vtable.memos_unchecked)(self.get(slot)).cast_mut() };
+        // SAFETY: `memos` is the memo table of a slot of this page, whose list this is; the caller
+        // excludes the references that the view could invalidate.
+        unsafe { self.memo_types.attach_memos_mut(memos) }
+    }
+
+    /// `memos`, which is the memo table of a slot of this page, shown with this page's list of types.
+    #[inline]
+    fn with_memo_types<'a>(&'a self, memos: &'a MemoTable) -> MemoTableWithTypes<'a> {
+        // SAFETY: Every caller reads `memos` from a slot of this page, and the page's slots are made
+        // with this list, which is never replaced, so every access of the table uses the same list. `'a`
+        // is the borrow of the page, which is a borrow of the table that is of one storage: memos
+        // displaced through the view are retired against that storage.
+        unsafe { self.memo_types.attach_memos(memos) }
     }
 
     #[inline]
