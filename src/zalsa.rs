@@ -232,6 +232,9 @@ impl CurrentRevision {
 pub struct Zalsa {
     views_of: Views,
 
+    /// This storage, counted among the databases that exist (see [`crate::Sole`]).
+    _exists: crate::database::Exists,
+
     /// Registered accumulator types can emit values on a later execution even
     /// when every currently cached query has an empty accumulator map.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
@@ -353,6 +356,7 @@ impl Zalsa {
         jars: Vec<ErasedJar>,
     ) -> Self {
         let mut zalsa = Self {
+            _exists: crate::database::Exists::new(),
             views_of,
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
             has_accumulators: false,

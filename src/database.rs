@@ -1922,3 +1922,54 @@ impl dyn Database + '_ {
 /// ```
 #[derive(Debug)]
 pub struct Exclusive<'db>(std::marker::PhantomData<&'db mut ()>);
+
+/// The databases that exist in the process, and the gate that creating one passes.
+static DATABASES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static GATE: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// One database's place in the count of those that exist: made with its storage, and ends with it.
+pub(crate) struct Exists(());
+
+impl Exists {
+    pub(crate) fn new() -> Self {
+        // Creating a database waits while a [`Sole`] is held, and counts itself where it cannot be missed.
+        let _gate = GATE
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        DATABASES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self(())
+    }
+}
+
+impl Drop for Exists {
+    fn drop(&mut self) {
+        DATABASES.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl Exclusive<'_> {
+    /// The proof that this is the only database in the process, which no other can join for as long as it is held.
+    ///
+    /// [`Exclusive`] says that nothing else uses this database. It does not say that nothing else
+    /// holds what this database does not own, like a global store that every database interns into:
+    /// another database's thread could hold a value of it that is not counted, and what is freed on the
+    /// strength of exclusive access to this one would be freed under it. `None` says that there is
+    /// another database, or one is being made, and a caller that frees what is shared leaves it.
+    pub fn sole(&self) -> Option<Sole<'_>> {
+        let gate = match GATE.try_write() {
+            Ok(gate) => gate,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        (DATABASES.load(std::sync::atomic::Ordering::SeqCst) == 1)
+            .then_some(Sole(gate, std::marker::PhantomData))
+    }
+}
+
+/// The proof that the database that [`Exclusive`] is of is the only one in the process, made by
+/// [`Exclusive::sole`]. While it is held, no database can be made.
+#[must_use]
+pub struct Sole<'a>(
+    #[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>,
+    std::marker::PhantomData<&'a ()>,
+);
