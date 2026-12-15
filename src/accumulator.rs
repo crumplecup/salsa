@@ -80,6 +80,9 @@ pub use error::AccumulatorReadError;
 /// Persisted field-value guards also permit this reuse after restart; saved
 /// revision stamps never establish equality. Changed or replaced outputs and
 /// specified query results are reconstructed by executing their creator.
+///
+/// A contribution is `Any`, so it is `'static` and holds no handle that is tied to the database lifetime: there
+/// is nothing of it for [`Database::trace_handles`](crate::Database::trace_handles) to say.
 pub trait Accumulator: Send + Sync + Any + Sized + UnwindSafe {
     const DEBUG_NAME: &'static str;
 

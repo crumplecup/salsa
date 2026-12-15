@@ -85,6 +85,9 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// its tracked and interned structs, so that a collection of what the handles name can keep exactly those.
     /// Nothing is run, decoded or changed.
     ///
+    /// That is every place a handle tied to the database lifetime can be held: an input's fields and an
+    /// accumulator's contributions are `'static`, and the arguments of a query are `SalsaValue`s.
+    ///
     /// **WARNING:** Cancels other database handles if any exist. With a sole handle,
     /// inspection does not advance cancellation state or the database revision.
     #[cfg(feature = "persistence")]
