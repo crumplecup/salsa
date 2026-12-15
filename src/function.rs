@@ -12,8 +12,6 @@ use std::sync::atomic::Ordering;
 #[cfg(feature = "persistence")]
 use crate::Database;
 use crate::cycle::{CycleRecoveryStrategy, IterationStamp, ProvisionalStatus};
-#[cfg(feature = "accumulator")]
-use crate::database::RawDatabase;
 #[cfg(feature = "persistence")]
 use crate::flatten::EdgeFlattener;
 use crate::function::delete::DeletedEntries;
@@ -824,14 +822,6 @@ impl<C: Configuration> IngredientImpl<C> {
         self.memo_ingredient_indices.get_zalsa_id(zalsa, id)
     }
 
-    /// The view caster, for paths that cannot reach the storage to initialize it.
-    #[cfg(feature = "accumulator")]
-    fn view_caster(&self) -> &DatabaseDownCaster<C::DbView> {
-        self.view_caster
-            .get()
-            .unwrap_or_else(|| Self::view_unregistered())
-    }
-
     /// The view caster, taken from `zalsa`'s registered views if nothing has called this query
     /// yet: a restored memo can be verified, or its contributions walked, before then.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
@@ -853,7 +843,7 @@ impl<C: Configuration> IngredientImpl<C> {
         }
     }
 
-    #[cfg(any(feature = "accumulator", feature = "persistence"))]
+    #[cfg(feature = "persistence")]
     #[cold]
     #[inline(never)]
     fn view_unregistered() -> ! {
@@ -1251,16 +1241,15 @@ where
     }
 
     #[cfg(feature = "accumulator")]
-    unsafe fn accumulated<'db>(
+    fn accumulated<'db>(
         &'db self,
-        db: RawDatabase<'db>,
+        db: crate::key::DbAndStorage<'db>,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
-        // SAFETY: The `db` belongs to the ingredient as per caller invariant
-        let db = unsafe { self.view_caster().downcast_unchecked(db) };
+        let db = db.view::<C::DbView>();
         self.accumulated_map(db, key_index)
     }
 

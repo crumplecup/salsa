@@ -2,8 +2,6 @@ use std::any::{Any, TypeId};
 use std::fmt;
 
 use crate::Database;
-#[cfg(feature = "accumulator")]
-use crate::database::RawDatabase;
 use crate::function::{FunctionIngredientRef, VerifyResult};
 use crate::hash::{FxHashSet, FxIndexSet};
 use crate::table::Table;
@@ -251,9 +249,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
         db.zalsa().assert_ingredient(self);
-        // SAFETY: The ownership check establishes the erased API's database
-        // invariant. Keep this fallback for ingredients implementing that API.
-        unsafe { self.accumulated(db.into(), key_index) }
+        self.accumulated(crate::key::DbAndStorage::new(db), key_index)
     }
 
     /// The revisions of the memo of `key_index` once it is refreshed as [`Self::accumulated_in`] does, which is
@@ -278,13 +274,12 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// (if any).
     /// Prefer [`Self::accumulated_in`] when a database borrow is available.
     ///
-    /// # Safety
-    ///
-    /// The passed in database needs to be the same one that the ingredient was created with.
+    /// The database comes with its storage, which only this crate makes, so it is not a database that
+    /// can be of a type that this ingredient has no view of.
     #[cfg(feature = "accumulator")]
-    unsafe fn accumulated<'db>(
+    fn accumulated<'db>(
         &'db self,
-        db: RawDatabase<'db>,
+        db: crate::key::DbAndStorage<'db>,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,

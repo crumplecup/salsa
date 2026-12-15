@@ -74,6 +74,11 @@ where
         let memo = self.refresh_accumulated_memo(db, zalsa, zalsa_local, key);
         self.record_memo_read(zalsa_local, key, memo);
 
+        // The database with its storage, made once for the whole walk.
+        #[cfg(not(feature = "persistence"))]
+        let db_storage =
+            crate::key::DbAndStorage::new(crate::database::AsDynDatabase::as_dyn_database(db));
+
         let db_key = self.database_key_index(key);
         let mut visited: FxHashSet<DatabaseKeyIndex> = FxHashSet::default();
         let mut stack: Vec<DatabaseKeyIndex> = vec![db_key];
@@ -111,12 +116,8 @@ where
             #[cfg(feature = "persistence")]
             let (accumulated_map, input) =
                 (revisions.accumulated(), revisions.accumulated_inputs.load());
-            // SAFETY: `db` is the database whose storage holds this ingredient, as upstream
-            // requires: restoration, which can move ingredients between storages, needs
-            // `persistence`.
             #[cfg(not(feature = "persistence"))]
-            let (accumulated_map, input) =
-                unsafe { ingredient.accumulated(db.into(), k.key_index()) };
+            let (accumulated_map, input) = ingredient.accumulated(db_storage, k.key_index());
             #[cfg(feature = "persistence")]
             if let Some(snapshot) = revisions.contribution_snapshot() {
                 snapshot.extend(accumulator.index(), &mut visited, &mut output)?;
