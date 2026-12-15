@@ -58,6 +58,20 @@ impl<I: ?Sized> std::ops::Deref for Bound<'_, I> {
     }
 }
 
+/// What a jar says is at `index` is looked at here, the one place it is: the ingredient is of type `I`.
+///
+/// A cache holds an index only after it has been through this, so the lookup that follows the cache needs
+/// no promise from whoever asks for the ingredient: it cannot be given a position that is not an `I`.
+///
+/// # Panics
+///
+/// If `index` is not in this storage, or what is there is not an `I`: the jar and the type that was asked
+/// for disagree, which is a bug of the macros that wrote them.
+#[inline]
+fn shown_to_be<I: crate::ingredient::Ingredient>(zalsa: &Zalsa, index: crate::IngredientIndex) {
+    let _: &I = zalsa.lookup_ingredient(index).assert_type::<I>();
+}
+
 #[cfg(feature = "inventory")]
 mod imp {
     use super::Bound;
@@ -108,17 +122,20 @@ mod imp {
         ///
         /// If the ingredient is not already in the cache, it will be created.
         ///
-        /// # Safety
+        /// That ingredient `OFFSET` in `J` has type `I` is not promised by the caller: it is looked at when
+        /// the index is first cached, and a cache holds no other.
         ///
-        /// Ingredient `OFFSET` in `J` must have type `I`.
+        /// # Panics
+        ///
+        /// If ingredient `OFFSET` in `J` does not have type `I`.
         #[inline(always)]
-        pub unsafe fn get_or_create<'db, J: Jar, const OFFSET: usize>(
+        pub fn get_or_create<'db, J: Jar, const OFFSET: usize>(
             &self,
             zalsa: &'db Zalsa,
         ) -> Bound<'db, I> {
             let mut ingredient_index = self.ingredient_index.load(Ordering::Acquire);
             if ingredient_index == Self::UNINITIALIZED {
-                ingredient_index = get_or_create_index_slow(
+                ingredient_index = get_or_create_index_slow::<I>(
                     &self.ingredient_index,
                     zalsa,
                     TypeId::of::<J>(),
@@ -132,12 +149,13 @@ mod imp {
             let ingredient_index = unsafe { IngredientIndex::new_unchecked(ingredient_index) };
 
             // SAFETY: There are a two cases here:
-            // - The jar was looked up because the data was uncached. In this case, the caller
-            //   guarantees the index is in-bounds and has the correct type.
-            // - The index was cached. While the current database might not be the same database
-            //   the ingredient was initially loaded from, the `inventory` feature is enabled, so
-            //   ingredient indices are stable across databases. Thus the index is still in-bounds
-            //   and has the correct type.
+            // - The jar was looked up because the data was uncached. In this case,
+            //   `get_or_create_index_slow` showed the index is in-bounds and has the correct type
+            //   before it was given back, and before it was cached.
+            // - The index was cached, so it was shown the same way. While the current database might
+            //   not be the same database the ingredient was initially loaded from, the `inventory`
+            //   feature is enabled, so ingredient indices are stable across databases. Thus the
+            //   index is still in-bounds and has the correct type.
             let ingredient = unsafe {
                 zalsa
                     .lookup_ingredient_unchecked(ingredient_index)
@@ -149,7 +167,7 @@ mod imp {
 
     #[cold]
     #[inline(never)]
-    fn get_or_create_index_slow(
+    fn get_or_create_index_slow<I: Ingredient>(
         cached_index: &AtomicU32,
         zalsa: &Zalsa,
         jar_type_id: TypeId,
@@ -159,6 +177,9 @@ mod imp {
         let ingredient_index = zalsa
             .lookup_jar_by_type_id(jar_type_id, jar_type_name)
             .at_offset(ingredient_offset);
+
+        // The only look at what the jar says is at the offset: nothing is cached that was not shown to be an `I`.
+        super::shown_to_be::<I>(zalsa, ingredient_index);
 
         // It doesn't matter if we overwrite any stores, as the jar lookup should
         // always return the same index when the `inventory` feature is enabled.
@@ -225,11 +246,14 @@ mod imp {
         ///
         /// If the ingredient is not already in the cache, it will be created.
         ///
-        /// # Safety
+        /// That ingredient `OFFSET` in `J` has type `I` is not promised by the caller: it is looked at each
+        /// time an index is made from the jar, and a cache holds no other.
         ///
-        /// Ingredient `OFFSET` in `J` must have type `I`.
+        /// # Panics
+        ///
+        /// If ingredient `OFFSET` in `J` does not have type `I`.
         #[inline(always)]
-        pub unsafe fn get_or_create<'db, J: Jar, const OFFSET: usize>(
+        pub fn get_or_create<'db, J: Jar, const OFFSET: usize>(
             &self,
             zalsa: &'db Zalsa,
         ) -> Bound<'db, I> {
@@ -237,8 +261,8 @@ mod imp {
 
             // SAFETY: There are a two cases here:
             // - The jar was looked up because the data was uncached for the provided database.
-            //   In this case, the caller guarantees the index is in-bounds and has the correct
-            //   type.
+            //   In this case, the index was shown to be in-bounds and of the correct type where
+            //   it was made.
             // - We verified the index was cached for the same database, by the nonce check.
             //   Thus the initial safety argument still applies.
             let ingredient = unsafe {
@@ -259,7 +283,7 @@ mod imp {
 
             let cached_data = self.cached_data.load(Ordering::Acquire);
             if cached_data == UNINITIALIZED {
-                return get_or_create_index_slow(
+                return get_or_create_index_slow::<I>(
                     &self.cached_data,
                     zalsa,
                     TypeId::of::<J>(),
@@ -279,7 +303,9 @@ mod imp {
             // created in ours. Keep this call statically dispatched because this is the hot path
             // for programs that use multiple databases.
             if zalsa.nonce().into_u32().get() != nonce {
-                return zalsa.lookup_jar_by_type::<J>().at_offset(OFFSET);
+                let index = zalsa.lookup_jar_by_type::<J>().at_offset(OFFSET);
+                super::shown_to_be::<I>(zalsa, index);
+                return index;
             }
 
             index
@@ -288,7 +314,7 @@ mod imp {
 
     #[cold]
     #[inline(never)]
-    fn get_or_create_index_slow(
+    fn get_or_create_index_slow<I: Ingredient>(
         cache: &AtomicU64,
         zalsa: &Zalsa,
         jar_type_id: TypeId,
@@ -298,6 +324,9 @@ mod imp {
         let index = zalsa
             .lookup_jar_by_type_id(jar_type_id, jar_type_name)
             .at_offset(ingredient_offset);
+
+        // The only look at what the jar says is at the offset: nothing is cached that was not shown to be an `I`.
+        super::shown_to_be::<I>(zalsa, index);
         let nonce = zalsa.nonce().into_u32().get() as u64;
         let packed = (nonce << u32::BITS) | (index.as_u32() as u64);
         debug_assert_ne!(packed, UNINITIALIZED);

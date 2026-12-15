@@ -295,11 +295,10 @@ macro_rules! setup_tracked_fn {
 
                 #[inline]
                 fn fn_ingredient_<'z>(db: &dyn $Db, zalsa: &'z $zalsa::Zalsa) -> $zalsa::Bound<'z, $zalsa::function::IngredientImpl<$Configuration>> {
-                    // SAFETY: The ingredient at offset 0 in `$fn_name` has type
-                    // `function::IngredientImpl<$Configuration>`.
-                    let ingredient = unsafe {
-                        $FN_CACHE.get_or_create::<$fn_name, 0>(zalsa)
-                    };
+                    // The ingredient at offset 0 in `$fn_name` is said to have type
+                    // `function::IngredientImpl<$Configuration>`, which the cache looks at before it
+                    // keeps it.
+                    let ingredient = $FN_CACHE.get_or_create::<$fn_name, 0>(zalsa);
                     ingredient.get_or_init(|| *<dyn $Db as $Db>::zalsa_register_downcaster(db));
                     ingredient
                 }
@@ -325,12 +324,10 @@ macro_rules! setup_tracked_fn {
                     fn intern_ingredient_<'z>(
                         zalsa: &'z $zalsa::Zalsa
                     ) -> &'z $zalsa::interned::IngredientImpl<$Configuration> {
-                        // SAFETY: When an interner is needed, the ingredient at offset 1 in
-                        // `$fn_name` has type `interned::IngredientImpl<$Configuration>`.
-                        unsafe {
-                            $INTERN_CACHE.get_or_create::<$fn_name, 1>(zalsa)
-                        }
-                        .ingredient()
+                        // When an interner is needed, the ingredient at offset 1 in `$fn_name` is
+                        // said to have type `interned::IngredientImpl<$Configuration>`, which the
+                        // cache looks at before it keeps it.
+                        $INTERN_CACHE.get_or_create::<$fn_name, 1>(zalsa).ingredient()
                     }
                 }
             }

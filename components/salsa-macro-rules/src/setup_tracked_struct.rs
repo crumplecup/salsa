@@ -250,12 +250,10 @@ macro_rules! setup_tracked_struct {
                     static CACHE: $zalsa::IngredientCache<$zalsa_struct::IngredientImpl<$Configuration>> =
                         $zalsa::IngredientCache::new();
 
-                    // SAFETY: The ingredient at offset 0 in `JarImpl<$Configuration>` has type
-                    // `IngredientImpl<$Configuration>`.
-                    unsafe {
-                        CACHE.get_or_create::<$zalsa_struct::JarImpl<$Configuration>, 0>(zalsa)
-                    }
-                    .ingredient()
+                    // The ingredient at offset 0 in `JarImpl<$Configuration>` is said to have type
+                    // `IngredientImpl<$Configuration>`, which the cache looks at before it keeps it.
+                    CACHE.get_or_create::<$zalsa_struct::JarImpl<$Configuration>, 0>(zalsa)
+                        .ingredient()
                 }
             }
 

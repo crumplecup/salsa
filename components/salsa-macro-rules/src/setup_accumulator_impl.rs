@@ -39,9 +39,9 @@ macro_rules! setup_accumulator_impl {
                 static $CACHE: $zalsa::IngredientCache<$zalsa_struct::IngredientImpl<$Struct>> =
                     $zalsa::IngredientCache::new();
 
-                // SAFETY: The ingredient at offset 0 in `JarImpl<$Struct>` has type
-                // `IngredientImpl<$Struct>`.
-                unsafe { $CACHE.get_or_create::<$zalsa_struct::JarImpl<$Struct>, 0>(zalsa) }.ingredient()
+                // The ingredient at offset 0 in `JarImpl<$Struct>` is said to have type
+                // `IngredientImpl<$Struct>`, which the cache looks at before it keeps it.
+                $CACHE.get_or_create::<$zalsa_struct::JarImpl<$Struct>, 0>(zalsa).ingredient()
             }
 
             $zalsa::macro_if! {
