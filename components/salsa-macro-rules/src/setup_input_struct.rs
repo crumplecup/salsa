@@ -468,6 +468,7 @@ macro_rules! setup_input_struct {
                     $(
                         /// Sets the durability for the field `$field_id`.
                         #[must_use]
+                        #[allow(non_snake_case)]
                         pub fn $field_durability_id(mut self, durability: ::salsa::Durability) -> Self
                         {
                             self.durabilities[$field_index] = durability;
