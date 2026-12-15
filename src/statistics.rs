@@ -260,6 +260,87 @@ pub fn deep_verifications_by_ingredient() -> std::collections::HashMap<&'static 
 }
 
 #[cfg(feature = "statistics")]
+static FETCH_HITS_BY_INGREDIENT: [std::sync::atomic::AtomicU64; INGREDIENTS_COUNTED] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; INGREDIENTS_COUNTED];
+#[cfg(feature = "statistics")]
+static FETCH_COLD_BY_INGREDIENT: [std::sync::atomic::AtomicU64; INGREDIENTS_COUNTED] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; INGREDIENTS_COUNTED];
+#[cfg(feature = "statistics")]
+static EXECUTED_BY_INGREDIENT: [std::sync::atomic::AtomicU64; INGREDIENTS_COUNTED] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; INGREDIENTS_COUNTED];
+
+/// What a fetch of a query's value did, counted by query.
+#[cfg(feature = "statistics")]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FetchCounts {
+    /// Fetches that found the memo current and returned its value: the hit, which is most of them.
+    pub hits: u64,
+    /// Fetches that did not: the memo was missing, out of date, or had no value, and the fetch went
+    /// on to verify it, restore it or run the query.
+    pub cold: u64,
+    /// Times the query ran.
+    pub executed: u64,
+}
+
+/// A fetch of the value of a query of `ingredient` found its memo current and returned it.
+#[inline(always)]
+pub(crate) fn note_fetch_hit(ingredient: crate::IngredientIndex) {
+    #[cfg(feature = "statistics")]
+    if let Some(count) = FETCH_HITS_BY_INGREDIENT.get(ingredient.as_u32() as usize) {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(not(feature = "statistics"))]
+    let _ = ingredient;
+}
+
+/// A fetch of the value of a query of `ingredient` did not find its memo current.
+#[inline(always)]
+pub(crate) fn note_fetch_cold(ingredient: crate::IngredientIndex) {
+    #[cfg(feature = "statistics")]
+    if let Some(count) = FETCH_COLD_BY_INGREDIENT.get(ingredient.as_u32() as usize) {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(not(feature = "statistics"))]
+    let _ = ingredient;
+}
+
+/// A query of `ingredient` ran.
+#[inline(always)]
+pub(crate) fn note_execution(ingredient: crate::IngredientIndex) {
+    #[cfg(feature = "statistics")]
+    if let Some(count) = EXECUTED_BY_INGREDIENT.get(ingredient.as_u32() as usize) {
+        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    #[cfg(not(feature = "statistics"))]
+    let _ = ingredient;
+}
+
+/// What the fetches of each query did in this process, by the name of the query: two readings say what
+/// a stretch of the run did, by query. A hit is most of what a fetch is, and is what a session saves on.
+#[cfg(feature = "statistics")]
+pub fn fetches_by_ingredient() -> std::collections::HashMap<&'static str, FetchCounts> {
+    let names = NAMES.lock().map(|names| names.clone()).unwrap_or_default();
+    let mut counted = std::collections::HashMap::new();
+    for (at, name) in names.iter().enumerate().take(INGREDIENTS_COUNTED) {
+        let load = |counts: &[std::sync::atomic::AtomicU64]| {
+            counts[at].load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let seen = FetchCounts {
+            hits: load(&FETCH_HITS_BY_INGREDIENT),
+            cold: load(&FETCH_COLD_BY_INGREDIENT),
+            executed: load(&EXECUTED_BY_INGREDIENT),
+        };
+        if seen != FetchCounts::default() {
+            let entry: &mut FetchCounts = counted.entry(*name).or_default();
+            entry.hits += seen.hits;
+            entry.cold += seen.cold;
+            entry.executed += seen.executed;
+        }
+    }
+    counted
+}
+
+#[cfg(feature = "statistics")]
 static STALE_BY_CAUSE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<(&'static str, &'static str), u64>>,
 > = std::sync::LazyLock::new(Default::default);

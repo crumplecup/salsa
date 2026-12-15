@@ -88,12 +88,14 @@ where
             match hit {
                 // The read is recorded.
                 Some(memo) => {
+                    crate::statistics::note_fetch_hit(this.index);
                     this.eviction.record_use(id);
                     memo
                 }
                 // That the memo is not current is known, and so is its slot: go on from there, and
                 // not by looking again.
                 None => {
+                    crate::statistics::note_fetch_cold(this.index);
                     let memo = self.refresh_memo_cold::<true>(db, zalsa_local, id, &slot);
                     this.eviction.record_use(id);
                     memo.header.record_read(zalsa_local, key);
@@ -103,8 +105,14 @@ where
         };
         #[cfg(not(feature = "persistence"))]
         let memo = match this.verify_hit::<true>(zalsa, id, slot.get()) {
-            Some(memo) => memo,
-            None => self.refresh_memo_cold::<true>(db, zalsa_local, id, &slot),
+            Some(memo) => {
+                crate::statistics::note_fetch_hit(this.index);
+                memo
+            }
+            None => {
+                crate::statistics::note_fetch_cold(this.index);
+                self.refresh_memo_cold::<true>(db, zalsa_local, id, &slot)
+            }
         };
 
         // SAFETY: We just refreshed the memo so it is guaranteed to contain a value now.
