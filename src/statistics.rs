@@ -282,15 +282,41 @@ pub struct FetchCounts {
     pub executed: u64,
 }
 
-/// A fetch of the value of a query of `ingredient` found its memo current and returned it.
+/// How many ingredients the reader-by-read counts have a place for. A reader past it is not counted.
+#[cfg(feature = "statistics")]
+const READERS_COUNTED: usize = 2048;
+
+/// Hits by the query that was running and the query that was read, one row per reader and the last for a
+/// read made with no query running. The rows are in the static data and touched only as they are counted.
+#[cfg(feature = "statistics")]
+static HITS_BY_READER: [std::sync::atomic::AtomicU64; (READERS_COUNTED + 1) * READERS_COUNTED] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; (READERS_COUNTED + 1) * READERS_COUNTED];
+
+/// A fetch of the value of a query of `ingredient` found its memo current and returned it, while the query
+/// that is running on the thread was `reader`, if any.
 #[inline(always)]
-pub(crate) fn note_fetch_hit(ingredient: crate::IngredientIndex) {
+pub(crate) fn note_fetch_hit(
+    ingredient: crate::IngredientIndex,
+    zalsa_local: &crate::zalsa_local::ZalsaLocal,
+) {
     #[cfg(feature = "statistics")]
-    if let Some(count) = FETCH_HITS_BY_INGREDIENT.get(ingredient.as_u32() as usize) {
-        count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    {
+        let read = ingredient.as_u32() as usize;
+        if let Some(count) = FETCH_HITS_BY_INGREDIENT.get(read) {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        let reader = zalsa_local
+            .active_query()
+            .map_or(READERS_COUNTED, |(key, _)| {
+                key.ingredient_index().as_u32() as usize
+            });
+        if reader <= READERS_COUNTED && read < READERS_COUNTED {
+            HITS_BY_READER[reader * READERS_COUNTED + read]
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
     }
     #[cfg(not(feature = "statistics"))]
-    let _ = ingredient;
+    let _ = (ingredient, zalsa_local);
 }
 
 /// A fetch of the value of a query of `ingredient` did not find its memo current.
@@ -337,6 +363,28 @@ pub fn fetches_by_ingredient() -> std::collections::HashMap<&'static str, FetchC
             entry.executed += seen.executed;
         }
     }
+    counted
+}
+
+/// How many hits each query got from each query that was running when it did, by the names of both, and
+/// from no query at all (`None`): which queries are the ones that read the same result over and over.
+#[cfg(feature = "statistics")]
+pub fn hits_by_reader() -> Vec<(Option<&'static str>, &'static str, u64)> {
+    let names = NAMES.lock().map(|names| names.clone()).unwrap_or_default();
+    let name = |at: usize| names.get(at).copied().unwrap_or("");
+    let mut counted = std::collections::HashMap::<(Option<&'static str>, &'static str), u64>::new();
+    for reader in 0..=READERS_COUNTED {
+        for read in 0..READERS_COUNTED {
+            let hits = HITS_BY_READER[reader * READERS_COUNTED + read]
+                .load(std::sync::atomic::Ordering::Relaxed);
+            if hits > 0 {
+                let reader = (reader < READERS_COUNTED).then(|| name(reader));
+                *counted.entry((reader, name(read))).or_default() += hits;
+            }
+        }
+    }
+    let mut counted: Vec<_> = counted.into_iter().map(|((r, q), n)| (r, q, n)).collect();
+    counted.sort_by_key(|&(_, _, hits)| std::cmp::Reverse(hits));
     counted
 }
 

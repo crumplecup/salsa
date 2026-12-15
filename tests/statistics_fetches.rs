@@ -15,6 +15,12 @@ fn double(db: &dyn Database, cell: Cell) -> u32 {
     *cell.value(db) * 2
 }
 
+#[salsa::tracked(returns(copy))]
+fn quad(db: &dyn Database, cell: Cell) -> u32 {
+    // The first read runs `double` and is not a hit, and the rest are.
+    double(db, cell) + double(db, cell) + double(db, cell) + double(db, cell)
+}
+
 fn counts() -> FetchCounts {
     salsa::fetches_by_ingredient()
         .into_iter()
@@ -63,4 +69,27 @@ fn a_fetch_is_counted_as_a_hit_or_a_cold_one_and_a_run_is_counted() {
             executed: 2
         }
     );
+}
+
+#[test]
+fn a_hit_is_counted_for_the_query_that_made_it() {
+    let db = salsa::DatabaseImpl::default();
+    let cell = Cell::new(&db, 1);
+
+    assert_eq!(quad(&db, cell), 8);
+    assert_eq!(double(&db, cell), 2);
+
+    let hits = |reader: Option<&str>, read: &str| -> u64 {
+        salsa::hits_by_reader()
+            .into_iter()
+            .filter(|(r, q, _)| {
+                q.ends_with(read) && r.map(|r| r.ends_with("quad")) == reader.map(|_| true)
+            })
+            .map(|(_, _, n)| n)
+            .sum()
+    };
+    // `quad` read `double` four times: one ran it, and three found it.
+    assert_eq!(hits(Some("quad"), "double"), 3);
+    // The read from the test, with no query running, is a hit of its own and is not `quad`'s.
+    assert_eq!(hits(None, "double"), 1);
 }

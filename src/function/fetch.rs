@@ -88,7 +88,7 @@ where
             match hit {
                 // The read is recorded.
                 Some(memo) => {
-                    crate::statistics::note_fetch_hit(this.index);
+                    crate::statistics::note_fetch_hit(this.index, zalsa_local);
                     this.eviction.record_use(id);
                     memo
                 }
@@ -106,7 +106,7 @@ where
         #[cfg(not(feature = "persistence"))]
         let memo = match this.verify_hit::<true>(zalsa, id, slot.get()) {
             Some(memo) => {
-                crate::statistics::note_fetch_hit(this.index);
+                crate::statistics::note_fetch_hit(this.index, zalsa_local);
                 memo
             }
             None => {
