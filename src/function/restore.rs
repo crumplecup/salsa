@@ -68,7 +68,7 @@ impl<'a> Restoring<'a> {
             SavedSets::install(
                 self.universe.take().unwrap_or_default(),
                 self.sets.take().unwrap_or_default(),
-                &mut self.zalsa.restored_dependency_sets,
+                &mut self.zalsa.store.restored_dependency_sets,
             )
             .map_err(crate::restore::dependency_error)?,
         );

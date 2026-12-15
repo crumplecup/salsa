@@ -333,7 +333,7 @@ fn resolve_registered_ownership(
     let declaration = if declaration
         .roots()
         .iter()
-        .all(|root| zalsa.owner_index.contains(*root))
+        .all(|root| zalsa.store.owner_index.contains(*root))
     {
         declaration
     } else {
@@ -346,17 +346,17 @@ fn resolve_registered_ownership(
 /// Register or reactivate roots before any of their queries execute.
 /// Does not change the semantic revision or run LRU eviction.
 pub fn activate_owner_roots(db: &mut impl Database, roots: &[Id]) {
-    db.zalsa_mut().owner_index.activate(roots);
+    db.zalsa_mut().store.owner_index.activate(roots);
 }
 
 /// Whether an argument identity is a registered context root (live or completed).
 pub fn is_owner_root(db: &dyn Database, root: Id) -> bool {
-    db.zalsa().owner_index.contains(root)
+    db.zalsa().store.owner_index.contains(root)
 }
 
 /// Read structural accounting without invoking queries or changing memo values.
 pub fn owner_index_stats(db: &mut impl Database) -> OwnerIndexStats {
-    db.zalsa_mut_for_inspection().owner_index.stats()
+    db.zalsa_mut_for_inspection().store.owner_index.stats()
 }
 
 pub(crate) type Resolvers = FxHashMap<IngredientIndex, Resolver>;
@@ -490,6 +490,7 @@ fn retire_owned_values_impl(
     };
     let keys = {
         let mut state = zalsa
+            .store
             .owner_index
             .0
             .lock()
@@ -525,6 +526,7 @@ fn retire_owned_values_impl(
         }
     }
     report.unclassified = zalsa
+        .store
         .owner_index
         .0
         .lock()

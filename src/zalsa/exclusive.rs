@@ -543,9 +543,9 @@ impl<'storage> ExclusiveMemos<'storage> {
 
     #[cfg(feature = "persistence")]
     pub(crate) fn exchange_fields(&mut self, index: IngredientIndex, entries: &mut OwnedMemo) {
-        let ingredient = &*self.zalsa.ingredients_vec[index.as_u32() as usize];
+        let ingredient = &*self.zalsa.store.ingredients_vec[index.as_u32() as usize];
         let access = TrackedFieldMutation {
-            table: self.zalsa.runtime.table_mut(),
+            table: self.zalsa.store.runtime.table_mut(),
             ingredient,
         };
         if let Some(layered) = ingredient.as_layered() {
@@ -605,10 +605,14 @@ impl<'storage> ExclusiveMemos<'storage> {
         // Split the storage into independent borrows. The table's safe mutation
         // API supplies the only mutable memo reference; no raw pointer is needed.
         let Zalsa {
-            runtime,
-            ingredients_vec,
-            #[cfg(feature = "persistence")]
-            owner_index,
+            store:
+                super::Store {
+                    runtime,
+                    ingredients_vec,
+                    #[cfg(feature = "persistence")]
+                    owner_index,
+                    ..
+                },
             ..
         } = &mut *self.zalsa;
         let ingredient = &*ingredients_vec[key.ingredient_index().as_u32() as usize];
@@ -655,6 +659,7 @@ impl<'storage> ExclusiveMemos<'storage> {
         let position = input.as_u32() as usize - usize::from(input.as_u32() > query.as_u32());
         let input_ingredient = self
             .zalsa
+            .store
             .ingredients_vec
             .get(position)
             .filter(|ingredient| ingredient.ingredient_index() == input);
@@ -673,8 +678,16 @@ impl<'storage> ExclusiveMemos<'storage> {
             .as_function()
             .unwrap()
             .memo_index_for(self.zalsa, id);
-        memo.attach_restored_ownership(&self.zalsa.owner_index, DatabaseKeyIndex::new(query, id));
-        let (_, mut table) = self.zalsa.runtime.table_mut().ingredient_and_memos_mut(id);
+        memo.attach_restored_ownership(
+            &self.zalsa.store.owner_index,
+            DatabaseKeyIndex::new(query, id),
+        );
+        let (_, mut table) = self
+            .zalsa
+            .store
+            .runtime
+            .table_mut()
+            .ingredient_and_memos_mut(id);
         drop(table.replace(index, Box::new(memo)));
         Ok(())
     }
@@ -861,6 +874,7 @@ impl<'storage> ExclusiveMemos<'storage> {
         let index = self.slot_index(key)?;
         // The checked function/input mapping supplies the index for this table.
         self.zalsa
+            .store
             .runtime
             .table_mut()
             .ingredient_and_memos_mut(key.key_index())
@@ -1213,11 +1227,12 @@ mod field_inspection_tests {
         let removed = storage.take_ingredient(index);
         assert!(
             storage
+                .store
                 .ingredients_vec
                 .iter()
                 .any(|ingredient| { ingredient.ingredient_index().as_u32() > index.as_u32() })
         );
-        for ingredient in &storage.ingredients_vec {
+        for ingredient in &storage.store.ingredients_vec {
             storage.assert_ingredient(&**ingredient);
         }
         for rejected in [&*removed, foreign as &dyn crate::ingredient::Ingredient] {
@@ -1229,7 +1244,7 @@ mod field_inspection_tests {
             );
         }
         storage.replace_ingredient(index, removed);
-        for ingredient in &storage.ingredients_vec {
+        for ingredient in &storage.store.ingredients_vec {
             storage.assert_ingredient(&**ingredient);
         }
     }

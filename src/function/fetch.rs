@@ -121,7 +121,7 @@ where
         // retirement cannot overlap fetch, and an unwinding decoder must not leave a link.
         #[cfg(feature = "persistence")]
         if let Some(ownership) = memo.header.revisions.ownership() {
-            ownership.attach(&zalsa.owner_index, key);
+            ownership.attach(&zalsa.store.owner_index, key);
         }
 
         #[cfg(not(feature = "persistence"))]

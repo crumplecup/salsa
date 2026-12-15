@@ -1801,6 +1801,7 @@ pub(crate) fn set_changed_after(
     let revision = zalsa.current_revision();
     {
         let mut answers = zalsa
+            .store
             .set_answers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1821,6 +1822,7 @@ pub(crate) fn set_changed_after(
     let (list, length) = set.universe();
     let known = {
         let mut answers = zalsa
+            .store
             .set_answers
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1898,6 +1900,7 @@ pub(crate) fn set_changed_after(
         }
     }
     let mut answers = zalsa
+        .store
         .set_answers
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -2232,7 +2235,7 @@ mod restoration_tests {
         let mut storage = Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
         let revision = storage.current_revision();
         {
-            let cache = storage.set_answers.get_mut().unwrap();
+            let cache = storage.store.set_answers.get_mut().unwrap();
             cache.revision = Some(revision);
             cache.answers.insert((0, revision), None);
             let known = Known::new(1);
@@ -2244,11 +2247,11 @@ mod restoration_tests {
         let address = std::ptr::from_ref(&storage);
         let previous = storage.commit_restore(staged);
         assert_eq!(std::ptr::from_ref(&storage), address);
-        let cache = storage.set_answers.get_mut().unwrap();
+        let cache = storage.store.set_answers.get_mut().unwrap();
         assert!(cache.revision.is_none());
         assert!(cache.answers.is_empty());
         assert!(cache.known.is_empty());
-        assert_eq!(previous.set_answers.lock().unwrap().answers.len(), 1);
+        assert_eq!(previous.store.set_answers.lock().unwrap().answers.len(), 1);
     }
 
     #[test]

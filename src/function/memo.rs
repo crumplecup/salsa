@@ -51,7 +51,7 @@ impl<'db, C: Configuration> crate::ingredient_cache::Bound<'db, IngredientImpl<C
         if new.has_ram_payload()
             && let Some(ownership) = new.header.revisions.ownership()
         {
-            ownership.attach(&zalsa.owner_index, this.database_key_index(id));
+            ownership.attach(&zalsa.store.owner_index, this.database_key_index(id));
         }
         (new, old)
     }
@@ -280,7 +280,7 @@ pub(super) fn publish_typed<'db, C: Configuration>(
     if memo.has_ram_payload()
         && let Some(ownership) = memo.header.revisions.ownership()
     {
-        ownership.attach(&zalsa.owner_index, key);
+        ownership.attach(&zalsa.store.owner_index, key);
     }
     let owned = super::delete::SharedBox::from_box(Box::new(memo)).erase_as();
     let (new, replaced) = publish_memo(zalsa, owned.at(slot), ingredient);

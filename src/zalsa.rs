@@ -173,6 +173,48 @@ impl MemoIngredientIndex {
     }
 }
 
+/// The ingredients of a storage and the runtime whose table they keep pointers into.
+///
+/// Interned values, tracked structs and the pages' memo types are all reached through pointers that an
+/// ingredient holds into the table, which stay valid for as long as the two are together. They are one
+/// value so that nothing can move one without the other, as a restore does when it replaces what a
+/// database holds: a field added to [`Zalsa`] cannot be forgotten in the swap, because this is what is
+/// swapped.
+///
+/// The ingredients are declared first, so that they are dropped first, before the table that they point into.
+///
+/// What a restore replaces is here too, which the table's contents are the data of: whose they are, what is
+/// known of them, and which values were spilled from them.
+pub(crate) struct Store {
+    ingredients_vec: Vec<Box<dyn Ingredient>>,
+
+    /// The runtime for this particular salsa database handle.
+    /// Each handle gets its own runtime, but the runtimes have shared state between them.
+    runtime: Runtime,
+
+    /// Storages are told apart by it: by the ingredient caches without `inventory`, as upstream, by the
+    /// memos and free slots that restoration can move between them with `persistence`, and by a
+    /// [`Detached`](crate::Detached) handle, which says whose it is.
+    nonce: crate::nonce::Nonce<StorageNonce>,
+
+    /// Tells this database's spilled values from those of the others in the process.
+    #[cfg(feature = "persistence")]
+    spill_storage: u32,
+
+    /// Strong ownership of all tables referenced by this runtime. The global
+    /// registry holds only weak entries, so discarded restores release their data.
+    #[cfg(feature = "persistence")]
+    pub(crate) restored_dependency_sets: Vec<std::sync::Arc<crate::flatten::RestoredSet>>,
+
+    /// Dependency verdicts belong to this runtime, including across moves. They
+    /// must be replaced together with the runtime and its restored sets.
+    #[cfg(feature = "persistence")]
+    pub(crate) set_answers: std::sync::Mutex<crate::flatten::SetAnswers>,
+
+    #[cfg(feature = "persistence")]
+    pub(crate) owner_index: std::sync::Arc<crate::ownership::OwnerIndex>,
+}
+
 /// The "plumbing interface" to the Salsa database. Stores all the ingredients and other data.
 ///
 /// **NOT SEMVER STABLE.**
@@ -183,15 +225,6 @@ pub struct Zalsa {
     /// when every currently cached query has an empty accumulator map.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     has_accumulators: bool,
-
-    /// Tells this database's spilled values from those of the others in the process.
-    #[cfg(feature = "persistence")]
-    spill_storage: u32,
-
-    /// Storages are told apart by it: by the ingredient caches without `inventory`, as upstream, by the
-    /// memos and free slots that restoration can move between them with `persistence`, and by a
-    /// [`Detached`](crate::Detached) handle, which says whose it is.
-    nonce: crate::nonce::Nonce<StorageNonce>,
 
     /// Values that belong to this storage and are not a query's result, by their type: made when first asked for.
     #[cfg(feature = "persistence")]
@@ -225,30 +258,14 @@ pub struct Zalsa {
     #[cfg(feature = "persistence")]
     jars: Vec<ErasedJar>,
 
-    /// Vector of ingredients.
-    ingredients_vec: Vec<Box<dyn Ingredient>>,
+    /// The ingredients and the table that they keep pointers into, which only move together.
+    pub(crate) store: Store,
 
     /// Indices of ingredients that require reset when a new revision starts.
     ingredients_requiring_reset: Vec<IngredientIndex>,
 
-    /// The runtime for this particular salsa database handle.
-    /// Each handle gets its own runtime, but the runtimes have shared state between them.
-    runtime: Runtime,
-
-    /// Strong ownership of all tables referenced by this runtime. The global
-    /// registry holds only weak entries, so discarded restores release their data.
-    #[cfg(feature = "persistence")]
-    pub(crate) restored_dependency_sets: Vec<std::sync::Arc<crate::flatten::RestoredSet>>,
-
-    /// Dependency verdicts belong to this runtime, including across moves. They
-    /// must be replaced together with the runtime and its restored sets.
-    #[cfg(feature = "persistence")]
-    pub(crate) set_answers: std::sync::Mutex<crate::flatten::SetAnswers>,
-
     event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync>>,
 
-    #[cfg(feature = "persistence")]
-    pub(crate) owner_index: std::sync::Arc<crate::ownership::OwnerIndex>,
     #[cfg(feature = "persistence")]
     pub(crate) ownership_resolvers: crate::ownership::Resolvers,
 
@@ -325,17 +342,22 @@ impl Zalsa {
             has_accumulators: false,
             jar_map: HashMap::default(),
             ingredient_to_id_struct_type_id_map: Default::default(),
-            ingredients_vec: Vec::new(),
+            store: Store {
+                ingredients_vec: Vec::new(),
+                runtime: Runtime::default(),
+                nonce: NONCE.nonce(),
+                #[cfg(feature = "persistence")]
+                spill_storage: SPILL_STORAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                #[cfg(feature = "persistence")]
+                restored_dependency_sets: Vec::new(),
+                #[cfg(feature = "persistence")]
+                set_answers: Default::default(),
+                #[cfg(feature = "persistence")]
+                owner_index: Default::default(),
+            },
             #[cfg(feature = "persistence")]
             jars: Vec::new(),
-            #[cfg(feature = "persistence")]
-            restored_dependency_sets: Vec::new(),
-            #[cfg(feature = "persistence")]
-            set_answers: Default::default(),
             ingredients_requiring_reset: Vec::new(),
-            #[cfg(feature = "persistence")]
-            spill_storage: SPILL_STORAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            runtime: Runtime::default(),
             memo_ingredient_indices: Default::default(),
             memo_types: Default::default(),
             #[cfg(feature = "persistence")]
@@ -344,8 +366,6 @@ impl Zalsa {
             layer_recording: false,
             event_callback,
             #[cfg(feature = "persistence")]
-            owner_index: Default::default(),
-            #[cfg(feature = "persistence")]
             ownership_resolvers: Default::default(),
             #[cfg(feature = "persistence")]
             cutoffs: std::sync::RwLock::new(Vec::new()),
@@ -353,7 +373,6 @@ impl Zalsa {
             save_flattener: std::sync::Mutex::new(None),
             #[cfg(feature = "persistence")]
             chunk_plan: std::sync::Mutex::new(Default::default()),
-            nonce: NONCE.nonce(),
             #[cfg(feature = "persistence")]
             extensions: std::sync::Mutex::new(FxHashMap::default()),
         };
@@ -377,7 +396,7 @@ impl Zalsa {
                 continue;
             }
             let types = MemoTableTypes::new(types.iter().copied());
-            zalsa.ingredients_vec[key].initialize_memo_types(types);
+            zalsa.store.ingredients_vec[key].initialize_memo_types(types);
         }
 
         zalsa
@@ -387,7 +406,12 @@ impl Zalsa {
     #[cfg(feature = "persistence")]
     pub(crate) fn stage_restore(&self) -> Self {
         let mut staged = Self::with_views(self.views_of.clone(), None, self.jars.clone());
-        for (source, target) in self.ingredients_vec.iter().zip(&mut staged.ingredients_vec) {
+        for (source, target) in self
+            .store
+            .ingredients_vec
+            .iter()
+            .zip(&mut staged.store.ingredients_vec)
+        {
             source
                 .as_persist()
                 .copy_restore_configuration(&mut **target);
@@ -399,16 +423,7 @@ impl Zalsa {
     /// and cutoffs remain attached to this database.
     #[cfg(feature = "persistence")]
     pub(crate) fn commit_restore(&mut self, mut staged: Self) -> Self {
-        std::mem::swap(&mut self.runtime, &mut staged.runtime);
-        std::mem::swap(&mut self.ingredients_vec, &mut staged.ingredients_vec);
-        std::mem::swap(&mut self.owner_index, &mut staged.owner_index);
-        std::mem::swap(&mut self.spill_storage, &mut staged.spill_storage);
-        std::mem::swap(&mut self.nonce, &mut staged.nonce);
-        std::mem::swap(
-            &mut self.restored_dependency_sets,
-            &mut staged.restored_dependency_sets,
-        );
-        std::mem::swap(&mut self.set_answers, &mut staged.set_answers);
+        std::mem::swap(&mut self.store, &mut staged.store);
         self.layer_started = self.current_revision();
         self.layer_recording = false;
         *self
@@ -445,19 +460,19 @@ impl Zalsa {
     }
 
     pub(crate) fn nonce(&self) -> crate::nonce::Nonce<StorageNonce> {
-        self.nonce
+        self.store.nonce
     }
 
     /// In-place restoration can replace slots even when decoding later fails.
     /// Retained layers must never reinstall allocations from before that replacement.
     #[cfg(feature = "persistence")]
     pub(crate) fn invalidate_memo_layers(&mut self) {
-        self.nonce = NONCE.nonce();
+        self.store.nonce = NONCE.nonce();
     }
 
     #[cfg(feature = "persistence")]
     pub(crate) fn spill_storage(&self) -> u32 {
-        self.spill_storage
+        self.store.spill_storage
     }
 
     #[cfg(feature = "persistence")]
@@ -473,24 +488,24 @@ impl Zalsa {
     }
 
     pub(crate) fn runtime(&self) -> &Runtime {
-        &self.runtime
+        &self.store.runtime
     }
 
     pub(crate) fn runtime_mut(&mut self) -> &mut Runtime {
-        &mut self.runtime
+        &mut self.store.runtime
     }
 
     /// Returns the [`Table`] used to store the value of salsa structs
     #[inline]
     pub fn table(&self) -> &Table {
-        self.runtime.table()
+        self.store.runtime.table()
     }
 
     /// Returns a mutable reference to the [`Table`] used to store the value of salsa structs
     #[inline]
     #[allow(dead_code)]
     pub(crate) fn table_mut(&mut self) -> &mut Table {
-        self.runtime.table_mut()
+        self.store.runtime.table_mut()
     }
 
     /// Returns the [`MemoTable`][] for the salsa struct with the given id
@@ -528,7 +543,7 @@ impl Zalsa {
     /// Returns the ingredient at the given index, or panics if it is out-of-bounds.
     #[inline]
     pub fn lookup_ingredient(&self, index: IngredientIndex) -> &dyn Ingredient {
-        self.ingredients_vec[index.as_u32() as usize].as_ref()
+        self.store.ingredients_vec[index.as_u32() as usize].as_ref()
     }
 
     /// The ingredient with this index, or `None` when this storage has no such one: of an index that
@@ -536,7 +551,8 @@ impl Zalsa {
     #[cfg(feature = "persistence")]
     #[inline]
     pub(crate) fn try_lookup_ingredient(&self, index: IngredientIndex) -> Option<&dyn Ingredient> {
-        self.ingredients_vec
+        self.store
+            .ingredients_vec
             .get(index.as_u32() as usize)
             .map(AsRef::as_ref)
     }
@@ -559,6 +575,7 @@ impl Zalsa {
         let index = ingredient.ingredient_index().as_u32() as usize;
         let ingredient = std::ptr::from_ref(ingredient).cast::<()>();
         if !self
+            .store
             .ingredients_vec
             .get(index)
             .is_some_and(|owned| std::ptr::addr_eq(&**owned, ingredient))
@@ -575,6 +592,7 @@ impl Zalsa {
     fn assert_ingredient_elsewhere(&self, ingredient: *const ()) {
         #[cfg(feature = "persistence")]
         if self
+            .store
             .ingredients_vec
             .iter()
             .any(|owned| std::ptr::addr_eq(&**owned, ingredient))
@@ -604,7 +622,8 @@ impl Zalsa {
     pub unsafe fn lookup_ingredient_unchecked(&self, index: IngredientIndex) -> &dyn Ingredient {
         // SAFETY: Guaranteed by caller.
         unsafe {
-            self.ingredients_vec
+            self.store
+                .ingredients_vec
                 .get_unchecked(index.as_u32() as usize)
                 .as_ref()
         }
@@ -723,14 +742,16 @@ impl Zalsa {
 
     #[allow(unused)]
     pub(crate) fn ingredients(&self) -> impl Iterator<Item = &dyn Ingredient> {
-        self.ingredients_vec
+        self.store
+            .ingredients_vec
             .iter()
             .map(|ingredient| ingredient.as_ref())
     }
 
     #[cfg(feature = "persistence")]
     pub(crate) fn drain_deferred_memos(&mut self) -> usize {
-        self.ingredients_vec
+        self.store
+            .ingredients_vec
             .iter_mut()
             .map(|ingredient| ingredient.drain_deferred_memos())
             .sum()
@@ -821,7 +842,7 @@ impl Zalsa {
     fn insert_jar(&mut self, jar: ErasedJar) {
         let jar_type_id = (jar.type_id)();
 
-        let index = IngredientIndex::new(self.ingredients_vec.len() as u32);
+        let index = IngredientIndex::new(self.store.ingredients_vec.len() as u32);
 
         if self.jar_map.contains_key(&jar_type_id) {
             return;
@@ -838,14 +859,14 @@ impl Zalsa {
             }
 
             crate::statistics::note_ingredient_name(expected_index, ingredient.debug_name());
-            self.ingredients_vec.push(ingredient);
+            self.store.ingredients_vec.push(ingredient);
 
-            let actual_index = self.ingredients_vec.len() - 1;
+            let actual_index = self.store.ingredients_vec.len() - 1;
             assert_eq!(
                 expected_index.as_u32() as usize,
                 actual_index,
                 "ingredient `{:?}` was predicted to have index `{:?}` but actually has index `{:?}`",
-                self.ingredients_vec[actual_index],
+                self.store.ingredients_vec[actual_index],
                 expected_index.as_u32(),
                 actual_index,
             );
@@ -865,17 +886,18 @@ impl Zalsa {
     ) -> (&mut dyn Ingredient, &mut Runtime) {
         let index = index.as_u32() as usize;
         let ingredient = self
+            .store
             .ingredients_vec
             .get_mut(index)
             .unwrap_or_else(|| panic!("index `{index}` is uninitialized"));
-        (ingredient.as_mut(), &mut self.runtime)
+        (ingredient.as_mut(), &mut self.store.runtime)
     }
 
     /// **NOT SEMVER STABLE**
     #[doc(hidden)]
     #[cfg(feature = "persistence")]
     pub(crate) fn take_ingredient(&mut self, index: IngredientIndex) -> Box<dyn Ingredient> {
-        self.ingredients_vec.remove(index.as_u32() as usize)
+        self.store.ingredients_vec.remove(index.as_u32() as usize)
     }
 
     /// **NOT SEMVER STABLE**
@@ -886,7 +908,8 @@ impl Zalsa {
         index: IngredientIndex,
         ingredient: Box<dyn Ingredient>,
     ) {
-        self.ingredients_vec
+        self.store
+            .ingredients_vec
             .insert(index.as_u32() as usize, ingredient);
     }
 
@@ -894,14 +917,14 @@ impl Zalsa {
     #[doc(hidden)]
     #[inline]
     pub fn current_revision(&self) -> Revision {
-        self.runtime.current_revision()
+        self.store.runtime.current_revision()
     }
 
     /// **NOT SEMVER STABLE**
     #[doc(hidden)]
     #[inline]
     pub fn last_changed_revision(&self, durability: Durability) -> Revision {
-        self.runtime.last_changed_revision(durability)
+        self.store.runtime.last_changed_revision(durability)
     }
 
     /// **NOT SEMVER STABLE**
@@ -918,13 +941,13 @@ impl Zalsa {
     /// Triggers a new revision.
     #[doc(hidden)]
     pub fn new_revision(&mut self) -> Revision {
-        let new_revision = self.runtime.new_revision();
+        let new_revision = self.store.runtime.new_revision();
         #[cfg(feature = "detailed-trace")]
         let _span = crate::tracing::debug_span!("new_revision", ?new_revision).entered();
 
         for ingredient in &self.ingredients_requiring_reset {
-            self.ingredients_vec[ingredient.as_u32() as usize]
-                .reset_for_new_revision(self.runtime.table_mut());
+            self.store.ingredients_vec[ingredient.as_u32() as usize]
+                .reset_for_new_revision(self.store.runtime.table_mut());
         }
 
         new_revision
@@ -1454,8 +1477,8 @@ impl Zalsa {
         #[cfg(feature = "detailed-trace")]
         let _span = crate::tracing::debug_span!("evict_lru").entered();
         for ingredient in &self.ingredients_requiring_reset {
-            self.ingredients_vec[ingredient.as_u32() as usize]
-                .reset_for_new_revision(self.runtime.table_mut());
+            self.store.ingredients_vec[ingredient.as_u32() as usize]
+                .reset_for_new_revision(self.store.runtime.table_mut());
         }
     }
 
