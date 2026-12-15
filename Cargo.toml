@@ -108,6 +108,10 @@ serde_json = "=1.0.154"
 tracing-subscriber = { version = "0.3", features = ["registry"] }
 
 [[bench]]
+name = "fetch_path"
+harness = false
+
+[[bench]]
 name = "scratch"
 harness = false
 
