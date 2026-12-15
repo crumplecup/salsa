@@ -490,7 +490,7 @@ pub mod plumbing {
     };
     #[cfg(feature = "persistence")]
     pub use crate::save::SaveContext;
-    pub use crate::session::{Branded, Query, Seared, Session, Slotted};
+    pub use crate::session::{Branded, KeyedFn, Query, Seared, Session, Slotted, TrackedFn};
     pub use crate::storage::{HasStorage, Storage};
     pub use crate::table::memo::MemoTableWithTypes;
     pub use crate::tracked_struct::{TrackedStructInDb, update_field};

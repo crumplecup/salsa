@@ -32,7 +32,7 @@ macro_rules! setup_tracked_method_body {
 
             $tracked_fn
 
-            $inner_fn_name($db, $self, $($input_id),*)
+            __salsa_fn()
         }
     };
 }

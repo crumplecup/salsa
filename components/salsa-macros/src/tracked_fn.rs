@@ -164,6 +164,9 @@ impl Macro {
             FunctionType::SalsaStruct => false,
         };
 
+        // A method's function is defined where nothing can name it, so it is handed out as a value.
+        let expose = self.args.self_ty.is_some();
+
         let (policy, capacity, setter) = match self.args.eviction {
             None => (quote!(NoopEviction), 0, quote!()),
             Some(Eviction::LruShorthand(n)) => (quote!(Lru), n, quote!(set_lru_capacity)),
@@ -235,6 +238,7 @@ impl Macro {
                 is_specifiable: #is_specifiable,
                 values_equal: {#eq},
                 needs_interner: #needs_interner,
+                expose: #expose,
                 heap_size_fn: #(#heap_size_fn)*,
                 eviction: ::salsa::plumbing::function::#policy,
                 eviction_capacity: #capacity,

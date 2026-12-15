@@ -49,3 +49,70 @@ fn a_query_depends_on_a_value_that_it_read_and_held() {
     cell.set_value(&mut db).to(5);
     assert_eq!(many_doubles(&db, cell), 10_000);
 }
+
+// A tracked method is defined inside its own body, where nothing outside can name it: it gives out a value that is it.
+
+static TRIPLED: AtomicUsize = AtomicUsize::new(0);
+
+#[salsa::tracked]
+impl Cell {
+    #[salsa::tracked(returns(copy))]
+    fn tripled(self, db: &dyn Database) -> u32 {
+        TRIPLED.fetch_add(1, Ordering::SeqCst);
+        *self.value(db) * 3
+    }
+
+    /// An associated function of one salsa struct is keyed as a method of it is.
+    #[salsa::tracked(returns(copy))]
+    fn quadrupled(db: &dyn Database, this: Cell) -> u32 {
+        *this.value(db) * 4
+    }
+
+    /// More than one input is interned, so it is called and not read by key.
+    #[salsa::tracked(returns(copy))]
+    fn scaled(self, db: &dyn Database, by: u32) -> u32 {
+        *self.value(db) * by
+    }
+}
+
+/// Reads the method once through what it gives out, and holds what it read.
+#[salsa::tracked(returns(copy))]
+fn many_triples(db: &dyn Database, cell: Cell) -> u32 {
+    use salsa::plumbing::KeyedFn;
+    salsa::with_query(db, |query| {
+        let key = query.adopt(cell);
+        let tripled = Cell::__salsa_fn_tripled().read(query, key);
+        let quadrupled = Cell::__salsa_fn_quadrupled().read(query, key);
+        (0..100).map(|_| *tripled + *quadrupled).sum()
+    })
+}
+
+#[test]
+fn a_tracked_method_is_read_through_what_it_gives_out_and_held() {
+    let db = salsa::DatabaseImpl::default();
+    let cell = Cell::new(&db, 2);
+    assert_eq!(many_triples(&db, cell), 100 * (6 + 8));
+    assert_eq!(TRIPLED.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_query_depends_on_a_method_it_read_through_what_it_gives_out() {
+    let mut db = salsa::DatabaseImpl::default();
+    let cell = Cell::new(&db, 2);
+    assert_eq!(many_triples(&db, cell), 1400);
+
+    cell.set_value(&mut db).to(3);
+    assert_eq!(many_triples(&db, cell), 100 * (9 + 12));
+}
+
+#[test]
+fn what_a_method_gives_out_calls_it_as_the_method_is_called() {
+    use salsa::plumbing::TrackedFn;
+    let db = salsa::DatabaseImpl::default();
+    let dyn_db: &dyn Database = &db;
+    let cell = Cell::new(&db, 5);
+
+    assert_eq!(Cell::__salsa_fn_scaled().call(dyn_db, (cell, 7)), 35);
+    assert_eq!(cell.scaled(dyn_db, 7), 35);
+    assert_eq!(Cell::__salsa_fn_tripled().call(dyn_db, (cell,)), 15);
+}

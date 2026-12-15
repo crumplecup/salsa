@@ -51,9 +51,11 @@ impl Macro {
                 _ => None,
             })
             .collect();
+        let mut accessors = Vec::new();
         for member_item in &mut member_items {
-            self.modify_member(&impl_item, member_item, &member_idents)?;
+            self.modify_member(&impl_item, member_item, &member_idents, &mut accessors)?;
         }
+        member_items.extend(accessors);
         impl_item.items = member_items;
         Ok(crate::debug::dump_tokens(
             format!("impl {:?}", impl_item.self_ty),
@@ -67,6 +69,7 @@ impl Macro {
         impl_item: &syn::ItemImpl,
         member_item: &mut syn::ImplItem,
         member_idents: &HashSet<syn::Ident>,
+        accessors: &mut Vec<syn::ImplItem>,
     ) -> syn::Result<()> {
         let syn::ImplItem::Fn(fn_item) = member_item else {
             return Ok(());
@@ -152,9 +155,9 @@ impl Macro {
             }
         };
 
-        // Construct the body of the method or associated function
-
-        let block = if let Some(self_token) = self_token {
+        // Construct the function: the body of the method or associated function defines it, and
+        // ends with a value that is it.
+        let setup: syn::Expr = if let Some(self_token) = self_token {
             parse_quote!({
                 salsa::plumbing::setup_tracked_method_body! {
                     salsa_tracked_attr: #salsa_tracked_attr,
@@ -203,6 +206,16 @@ impl Macro {
             })
         };
 
+        // What the function is given besides the database: the receiver, if there is one, and the rest.
+        let given: Vec<syn::Expr> = self_token
+            .map(|token| parse_quote!(#token))
+            .into_iter()
+            .chain(input_ids.iter().map(|id| parse_quote!(#id)))
+            .collect();
+
+        let has_self = self_token.is_some();
+        let db_ident = db_ident.clone();
+
         // Update the method that will actually appear in the impl to have the new body
         // and its true return type.
         let outer_db_lt = if self.return_mode_uses_db_lifetime(&args)
@@ -224,6 +237,40 @@ impl Macro {
 
         self.update_input_patterns(&mut fn_item.sig, skipped_inputs, &input_ids)?;
         self.update_return_type(&mut fn_item.sig, &args, outer_db_lt.as_ref())?;
+        let is_trait_impl = impl_item.trait_.is_some();
+        let block: syn::Block = if is_trait_impl {
+            // A trait's method cannot be given a companion, so it is called through the value its body ends with.
+            parse_quote!({
+                let __salsa_fn = #setup;
+                ::salsa::plumbing::TrackedFn::call(&__salsa_fn, #db_ident, (#(#given,)*))
+            })
+        } else {
+            let accessor_name = quote::format_ident!("__salsa_fn_{}", fn_item.sig.ident);
+            let mut all_tys: Vec<syn::Type> = Vec::new();
+            if has_self {
+                all_tys.push(body_self_ty.clone());
+            }
+            all_tys.extend(input_tys.iter().cloned());
+            let accessor = self.accessor(
+                &fn_item.vis,
+                &accessor_name,
+                &db_lt,
+                &db_ty,
+                &all_tys,
+                &output_ty,
+                &fn_item.sig.output,
+                &setup,
+            )?;
+            accessors.push(syn::ImplItem::Fn(accessor));
+            parse_quote!({
+                ::salsa::plumbing::TrackedFn::call(
+                    &Self::#accessor_name(),
+                    #db_ident,
+                    (#(#given,)*),
+                )
+            })
+        };
+
         fn_item.block = block;
 
         Ok(())
@@ -633,5 +680,85 @@ struct UsedLifetimes(HashSet<String>);
 impl<'ast> syn::visit::Visit<'ast> for UsedLifetimes {
     fn visit_lifetime(&mut self, i: &'ast syn::Lifetime) {
         self.0.insert(i.ident.to_string());
+    }
+}
+
+/// Renames a lifetime.
+struct RenameLt<'a> {
+    from: &'a syn::Lifetime,
+    to: &'a syn::Lifetime,
+}
+
+impl VisitMut for RenameLt<'_> {
+    fn visit_lifetime_mut(&mut self, lt: &mut syn::Lifetime) {
+        if lt.ident == self.from.ident {
+            *lt = self.to.clone();
+        }
+    }
+}
+
+impl Macro {
+    /// The method that holds the definition of a tracked method's function, and gives out the function: a value
+    /// that is called, and, for a function of one salsa struct, read by a session or a query. The bounds say what
+    /// is given and what comes back, for every lifetime of the database, so that the function is used without
+    /// being named.
+    #[allow(clippy::too_many_arguments)]
+    fn accessor(
+        &self,
+        vis: &syn::Visibility,
+        name: &syn::Ident,
+        db_lt: &syn::Lifetime,
+        db_ty: &syn::Type,
+        all_tys: &[syn::Type],
+        output_ty: &syn::Type,
+        returned: &syn::ReturnType,
+        setup: &syn::Expr,
+    ) -> syn::Result<syn::ImplItemFn> {
+        let syn::Type::Reference(db_ref) = db_ty else {
+            return Err(syn::Error::new_spanned(
+                db_ty,
+                "the database of a tracked method must be a reference to a trait object",
+            ));
+        };
+        let dyn_db = &*db_ref.elem;
+
+        let held: syn::Lifetime = parse_quote!('__salsa_h);
+        let rename = |ty: &syn::Type| {
+            let mut ty = ty.clone();
+            RenameLt {
+                from: db_lt,
+                to: &held,
+            }
+            .visit_type_mut(&mut ty);
+            ty
+        };
+        let given: Vec<syn::Type> = all_tys.iter().map(rename).collect();
+        let output = rename(output_ty);
+        let returned = match returned {
+            syn::ReturnType::Default => parse_quote!(()),
+            syn::ReturnType::Type(_, ty) => rename(ty),
+        };
+
+        let keyed = match given.as_slice() {
+            [key] => Some(key),
+            _ => None,
+        };
+        let keyed = keyed.map(|key| {
+            quote::quote! {
+                + for<#held> ::salsa::plumbing::KeyedFn<Key<#held> = #key, Output<#held> = #output>
+            }
+        });
+
+        Ok(parse_quote! {
+            #[doc(hidden)]
+            #[inline(always)]
+            #vis fn #name() -> impl for<#held> ::salsa::plumbing::TrackedFn<
+                Db = #dyn_db,
+                Input<#held> = (#(#given,)*),
+                Returned<#held> = #returned,
+            > #keyed {
+                #setup
+            }
+        })
     }
 }

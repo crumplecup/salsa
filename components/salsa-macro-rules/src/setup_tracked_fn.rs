@@ -55,6 +55,10 @@ macro_rules! setup_tracked_fn {
         // If true, the input needs an interner (because it has >1 argument).
         needs_interner: $needs_interner:tt,
 
+        // Whether the function is given out as a value that can be called, read by a session, or read by a query,
+        // for a function that is defined where nothing outside can name it: a tracked method.
+        expose: $expose:tt,
+
         // The function used to implement `C::heap_size`.
         heap_size_fn: $($heap_size_fn:path)?,
 
@@ -123,6 +127,21 @@ macro_rules! setup_tracked_fn {
         #[allow(non_camel_case_types)]
         $vis struct $fn_name {
             _priv: ::std::convert::Infallible,
+        }
+
+        // What a tracked method gives out in the place of a function that nothing outside can name: a value that
+        // is the function, and is nothing else. The body of a method holds one function, so the names are not shared.
+        ::salsa::plumbing::macro_if! { $expose =>
+            #[doc(hidden)]
+            #[derive(Clone, Copy)]
+            struct __SalsaFn;
+
+            #[doc(hidden)]
+            #[allow(dead_code)]
+            #[inline(always)]
+            fn __salsa_fn() -> __SalsaFn {
+                __SalsaFn
+            }
         }
 
         const _: () = {
@@ -366,6 +385,48 @@ macro_rules! setup_tracked_fn {
                                 $Configuration::fn_ingredient_,
                                 $($input_id),*
                             )
+                        }
+                    }
+                }
+            }
+
+            $zalsa::macro_if! { $expose =>
+                impl $zalsa::TrackedFn for __SalsaFn {
+                    type Db = dyn $Db;
+                    type Input<$db_lt> = ($($input_ty,)*);
+                    type Returned<$db_lt> = $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty);
+
+                    #[inline(always)]
+                    fn call<$db_lt>(&self, db: &$db_lt dyn $Db, input: Self::Input<$db_lt>) -> Self::Returned<$db_lt> {
+                        let ($($input_id,)*) = input;
+                        $fn_name(db, $($input_id),*)
+                    }
+                }
+
+                $zalsa::macro_if! {
+                    if $needs_interner {
+                    } else {
+                        impl $zalsa::KeyedFn for __SalsaFn {
+                            type Key<$db_lt> = <$Configuration as $zalsa::function::Configuration>::SalsaStruct<$db_lt>;
+                            type Output<$db_lt> = <$Configuration as $zalsa::function::Configuration>::Output<$db_lt>;
+
+                            #[inline(always)]
+                            fn fetch<'__salsa_s, '__salsa_b>(
+                                &self,
+                                session: &$zalsa::Session<'__salsa_s, '__salsa_b, dyn $Db>,
+                                key: $zalsa::Branded<'__salsa_s, '__salsa_b, Self::Key<'__salsa_s>>,
+                            ) -> &'__salsa_s Self::Output<'__salsa_s> {
+                                session.fetch::<$Configuration>($Configuration::fn_ingredient_, key)
+                            }
+
+                            #[inline(always)]
+                            fn read<'__salsa_s, '__salsa_b>(
+                                &self,
+                                query: &$zalsa::Query<'__salsa_s, '__salsa_b, dyn $Db>,
+                                key: $zalsa::Branded<'__salsa_s, '__salsa_b, Self::Key<'__salsa_s>>,
+                            ) -> $zalsa::Seared<'__salsa_s, '__salsa_b, Self::Output<'__salsa_s>> {
+                                query.read::<$Configuration>($Configuration::fn_ingredient_, key)
+                            }
                         }
                     }
                 }

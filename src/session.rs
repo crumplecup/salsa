@@ -199,6 +199,46 @@ impl<'s, 'b, Db: ?Sized + Database> Query<'s, 'b, Db> {
     }
 }
 
+/// A tracked function, as a value that can be handed out and called without being named.
+///
+/// A tracked method is defined inside the body of the method, where nothing outside can name what it is. What a
+/// method gives out instead is a value of this trait, so that what is done with the function (a call, a read by
+/// a session or a query) is done through the trait, and the types that matter are said by the bounds of the
+/// value and not by its name.
+pub trait TrackedFn {
+    /// The database the function is of, as the function says it.
+    type Db: ?Sized + Database;
+    /// What the function is given besides the database, as one value.
+    type Input<'db>;
+    /// What a call gives back, in the way that the function says it gives it.
+    type Returned<'db>;
+
+    /// A call, as the function is called: with the database that is attached, and no session.
+    fn call<'db>(&self, db: &'db Self::Db, input: Self::Input<'db>) -> Self::Returned<'db>;
+}
+
+/// A tracked function of one salsa struct, which a session or a query reads once it has the key of it.
+pub trait KeyedFn: TrackedFn {
+    /// The salsa struct the function is keyed by.
+    type Key<'db>: SalsaStructInDb;
+    /// What the function computes, which is what is read.
+    type Output<'db>;
+
+    /// The value for `key`, read by a session.
+    fn fetch<'s, 'b>(
+        &self,
+        session: &Session<'s, 'b, Self::Db>,
+        key: Branded<'s, 'b, Self::Key<'s>>,
+    ) -> &'s Self::Output<'s>;
+
+    /// The value for `key`, read by the running query, and held: see [`Seared`].
+    fn read<'s, 'b>(
+        &self,
+        query: &Query<'s, 'b, Self::Db>,
+        key: Branded<'s, 'b, Self::Key<'s>>,
+    ) -> Seared<'s, 'b, Self::Output<'s>>;
+}
+
 /// A value that the running query read, and so depends on: made by [`Query::read`] and nothing else.
 ///
 /// It is the value, borrowed for as long as it is held, and the brand of the query that read it: so it is

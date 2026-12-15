@@ -31,7 +31,7 @@ macro_rules! setup_tracked_assoc_fn_body {
 
             $tracked_fn
 
-            $inner_fn_name($db, $($input_id),*)
+            __salsa_fn()
         }
     };
 }
