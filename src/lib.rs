@@ -388,7 +388,7 @@ pub use self::cancelled::Cancelled;
 #[cfg(feature = "persistence")]
 pub use self::chunks::{PlannedChunk, REUSED_PREFIX, key_digest};
 pub use self::cycle::Cycle;
-pub use self::database::Database;
+pub use self::database::{Database, Exclusive};
 #[cfg(feature = "persistence")]
 pub use self::database::{RestoreTransaction, Segment, SegmentHeader, SegmentKind};
 pub use self::database_impl::DatabaseImpl;

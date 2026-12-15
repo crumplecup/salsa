@@ -347,6 +347,23 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
         let _ = self.zalsa_mut();
     }
 
+    /// The proof that nothing else is using this database: no other handle, no running query, and no
+    /// borrow of it, so nothing that borrowed from it is alive.
+    ///
+    /// It cancels the other handles, and waits for them, as [`Self::trigger_cancellation`] does, and
+    /// then holds the exclusive borrow of the database for as long as the proof is held. What needs
+    /// that to be so, as freeing what was interned outside the database does, takes the proof and not
+    /// a promise.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::trigger_cancellation`] can deadlock, so can this, if a snapshot of this database is
+    /// owned by the current thread.
+    fn exclusive(&mut self) -> Exclusive<'_> {
+        let _ = self.zalsa_mut();
+        Exclusive(std::marker::PhantomData)
+    }
+
     /// Retrieves a [`CancellationToken`] for the current database handle.
     fn cancellation_token(&self) -> CancellationToken {
         self.zalsa_local().cancellation_token()
@@ -1862,3 +1879,31 @@ mod memory_usage {
         }
     }
 }
+
+/// The proof that a database is used by nothing else for as long as it is held: made by
+/// [`Database::exclusive`], and by nothing else.
+///
+/// It borrows the database mutably, so anything that was borrowed from the database is gone, and it is
+/// made after the other handles were cancelled and drained, so no other thread holds one.
+///
+/// ```
+/// use salsa::Database;
+///
+/// let mut db = salsa::DatabaseImpl::new();
+/// let proof = db.exclusive();
+/// drop(proof);
+/// // The database is usable again once the proof is gone.
+/// db.synthetic_write(salsa::Durability::LOW);
+/// ```
+///
+/// ```compile_fail
+/// use salsa::Database;
+///
+/// let mut db = salsa::DatabaseImpl::new();
+/// let proof = db.exclusive();
+/// // The database is borrowed by the proof, so it cannot be used meanwhile.
+/// db.synthetic_write(salsa::Durability::LOW);
+/// drop(proof);
+/// ```
+#[derive(Debug)]
+pub struct Exclusive<'db>(std::marker::PhantomData<&'db mut ()>);
