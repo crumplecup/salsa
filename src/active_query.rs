@@ -118,7 +118,8 @@ impl ActiveQuery {
         let record_input = record_input || accumulated_inputs.is_any();
 
         if record_input {
-            self.input_outputs.insert(QueryEdge::input(input));
+            let new = self.input_outputs.insert(QueryEdge::input(input));
+            crate::statistics::note_read_edge(input.ingredient_index(), new);
         }
 
         self.cycle_heads.extend(cycle_heads);
@@ -158,7 +159,8 @@ impl ActiveQuery {
 
         if cfg!(feature = "persistence") || durability != Durability::NEVER_CHANGE {
             self.durability = self.durability.min(durability);
-            self.input_outputs.insert(QueryEdge::input(input));
+            let new = self.input_outputs.insert(QueryEdge::input(input));
+            crate::statistics::note_read_edge(input.ingredient_index(), new);
         }
     }
 

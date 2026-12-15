@@ -295,8 +295,8 @@ pub use statistics::{
     FetchCounts, deep_unchanged_by_ingredient, deep_verification_outcomes, deep_verifications,
     deep_verifications_by_durability, deep_verifications_by_ingredient, edges_expanded,
     fetches_by_ingredient, flatten_breadth, hits_by_reader, input_writes, last_forgotten,
-    persisted_executions, revisions_started, set_positions_scanned, set_verifications,
-    stale_by_cause,
+    persisted_executions, reads_by_ingredient, revisions_started, set_positions_scanned,
+    set_verifications, stale_by_cause,
 };
 pub use tracked_struct::dead_reads;
 #[cfg(feature = "persistence")]

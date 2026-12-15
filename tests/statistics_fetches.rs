@@ -93,3 +93,18 @@ fn a_hit_is_counted_for_the_query_that_made_it() {
     // The read from the test, with no query running, is a hit of its own and is not `quad`'s.
     assert_eq!(hits(None, "double"), 1);
 }
+
+#[test]
+fn a_read_is_new_the_first_time_a_query_makes_it_and_a_repeat_after() {
+    let db = salsa::DatabaseImpl::default();
+    let cell = Cell::new(&db, 1);
+
+    // `quad` reads `double` four times, which is one dependency and three repeats.
+    assert_eq!(quad(&db, cell), 8);
+
+    let (new, repeat) = salsa::reads_by_ingredient()
+        .into_iter()
+        .filter(|(name, _)| name.ends_with("double"))
+        .fold((0, 0), |(n, r), (_, (new, repeat))| (n + new, r + repeat));
+    assert_eq!((new, repeat), (1, 3));
+}

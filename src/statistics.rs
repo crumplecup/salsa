@@ -389,6 +389,51 @@ pub fn hits_by_reader() -> Vec<(Option<&'static str>, &'static str, u64)> {
 }
 
 #[cfg(feature = "statistics")]
+static NEW_READS_BY_INGREDIENT: [std::sync::atomic::AtomicU64; INGREDIENTS_COUNTED] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; INGREDIENTS_COUNTED];
+#[cfg(feature = "statistics")]
+static REPEAT_READS_BY_INGREDIENT: [std::sync::atomic::AtomicU64; INGREDIENTS_COUNTED] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; INGREDIENTS_COUNTED];
+
+/// A running query read a value of `ingredient`: `new` if it had not read that key yet in this run, so that
+/// the read is a dependency it gained, and not if it is one it had, which tells it nothing.
+#[inline(always)]
+pub(crate) fn note_read_edge(ingredient: crate::IngredientIndex, new: bool) {
+    #[cfg(feature = "statistics")]
+    {
+        let counts = if new {
+            &NEW_READS_BY_INGREDIENT
+        } else {
+            &REPEAT_READS_BY_INGREDIENT
+        };
+        if let Some(count) = counts.get(ingredient.as_u32() as usize) {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    #[cfg(not(feature = "statistics"))]
+    let _ = (ingredient, new);
+}
+
+/// For each query, how many reads of it by a running query gave the reader a dependency it did not have
+/// and how many repeated one it had, by name: the repeats are what a reader that held the value, and not
+/// the fetch, would not pay for.
+#[cfg(feature = "statistics")]
+pub fn reads_by_ingredient() -> std::collections::HashMap<&'static str, (u64, u64)> {
+    let names = NAMES.lock().map(|names| names.clone()).unwrap_or_default();
+    let mut counted = std::collections::HashMap::new();
+    for (at, name) in names.iter().enumerate().take(INGREDIENTS_COUNTED) {
+        let new = NEW_READS_BY_INGREDIENT[at].load(std::sync::atomic::Ordering::Relaxed);
+        let repeat = REPEAT_READS_BY_INGREDIENT[at].load(std::sync::atomic::Ordering::Relaxed);
+        if new + repeat > 0 {
+            let entry: &mut (u64, u64) = counted.entry(*name).or_default();
+            entry.0 += new;
+            entry.1 += repeat;
+        }
+    }
+    counted
+}
+
+#[cfg(feature = "statistics")]
 static STALE_BY_CAUSE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<(&'static str, &'static str), u64>>,
 > = std::sync::LazyLock::new(Default::default);
