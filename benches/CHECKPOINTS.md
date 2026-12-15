@@ -46,15 +46,15 @@ The rest are in `checkpoints/2026-12-14-persistence_gain.tsv`.
 
 | plain | session | session less plain |
 |---|---:|---:|
-| `field_reads` 164,888,757 | `field_reads_in` 134,679,872 | -18.3% |
-| `tracked_reads` 166,653,770 | `tracked_reads_in` 123,090,211 | -26.1% |
-| `interned_reads` 141,372,606 | `interned_reads_in` 117,203,753 | -17.1% |
-| `cached` 306,907,518 | `cached_in` 244,165,414 | -20.4% |
+| `field_reads` 164,890,142 | `field_reads_in` 134,681,718 | -18.3% |
+| `tracked_reads` 166,654,542 | `tracked_reads_in` 123,092,112 | -26.1% |
+| `interned_reads` 141,372,181 | `interned_reads_in` 117,206,294 | -17.1% |
+| `cached` 306,909,543 | `cached_in` 244,168,463 | -20.4% |
 
-`adopt_cells` 100,218,922 and `attach_cells` 100,205,123: attaching what was detached costs no more than adopting.
-`players_sessions` 134,885,875 against `players_movement` 131,936,792: one movement for the players is -2.2%.
+`adopt_cells` 100,220,575 and `attach_cells` 100,205,947: attaching what was detached costs no more than adopting.
+`players_sessions` 134,887,744 against `players_movement` 131,938,054: one movement for the players is -2.2%.
 
-With the `statistics` feature off, the counters added after `75e7666e` change none of these by more than 0.001%.
+With the `statistics` feature off, the counters change none of these by more than 0.003%: the same cases built at `75e7666e`, before the reader and read-edge counters, differ from these by at most +0.0022%.
 
 ### rust-analyzer (the fork's `analysis-stats` on the rust-analyzer repository, release)
 
