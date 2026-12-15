@@ -1,5 +1,5 @@
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
-use std::cell::{RefCell, UnsafeCell};
+use std::cell::RefCell;
 use std::fmt;
 use std::fmt::Formatter;
 use std::marker::PhantomData;
@@ -24,7 +24,7 @@ use crate::cycle::{AtomicIterationStamp, CycleHeads, IterationStamp, empty_cycle
 use crate::durability::Durability;
 use crate::key::DatabaseKeyIndex;
 use crate::runtime::Stamp;
-use crate::table::{PageIndex, Slot, Table};
+use crate::table::{PageWriter, Slot, Table};
 use crate::tracked_struct::{Identity, IdentityMap};
 use crate::zalsa::{IngredientIndex, Zalsa};
 use crate::{Cancelled, Id, Revision};
@@ -44,7 +44,9 @@ pub struct ZalsaLocal {
 
     /// Stores the most recent page for a given ingredient.
     /// This is thread-local to avoid contention.
-    most_recent_pages: UnsafeCell<FxHashMap<IngredientIndex, PageIndex>>,
+    ///
+    /// What it holds is the right to write a page, which no other thread has.
+    most_recent_pages: RefCell<FxHashMap<IngredientIndex, PageWriter>>,
 
     cancelled: CancellationToken,
 
@@ -116,7 +118,7 @@ impl ZalsaLocal {
     pub(crate) fn new() -> Self {
         ZalsaLocal {
             query_stack: RefCell::new(QueryStack::default()),
-            most_recent_pages: UnsafeCell::new(FxHashMap::default()),
+            most_recent_pages: RefCell::new(FxHashMap::default()),
             cancelled: CancellationToken::default(),
             #[cfg(feature = "persistence")]
             unrecorded: std::cell::Cell::new(0),
@@ -193,17 +195,9 @@ impl ZalsaLocal {
         ingredient: IngredientIndex,
         mut value: impl FnOnce(Id) -> T,
     ) -> (Id, &'db T) {
-        // SAFETY: `ZalsaLocal` is `!Sync`, and we never expose a reference to this field,
-        // so we have exclusive access.
-        let most_recent_pages = unsafe { &mut *self.most_recent_pages.get() };
-
         // Fast-path, we already have an unfilled page available.
-        if let Some(&page) = most_recent_pages.get(&ingredient) {
-            let page_ref = zalsa.table().page::<T>(page);
-
-            // SAFETY: `ZalsaLocal` is `!Sync`, and we only insert a page into `most_recent_pages`
-            // if it was allocated by our thread, so we are the unique writer.
-            match unsafe { page_ref.allocate(page, value) } {
+        if let Some(writer) = self.most_recent_pages.borrow_mut().get_mut(&ingredient) {
+            match zalsa.table().allocate(writer, value) {
                 Ok((id, value)) => return (id, value),
                 Err(v) => value = v,
             }
@@ -227,24 +221,18 @@ impl ZalsaLocal {
                 .shared()
         };
 
-        // SAFETY: `ZalsaLocal` is `!Sync`, and we never expose a reference to this field,
-        // so we have exclusive access.
-        let most_recent_pages = unsafe { &mut *self.most_recent_pages.get() };
+        let mut most_recent_pages = self.most_recent_pages.borrow_mut();
 
         // Find the most recent page, pushing a page if needed
-        let mut page = *most_recent_pages.entry(ingredient).or_insert_with(|| {
+        let writer = most_recent_pages.entry(ingredient).or_insert_with(|| {
             zalsa
                 .table()
-                .fetch_or_push_page::<T>(ingredient, memo_types)
+                .fetch_or_push_writer::<T>(ingredient, memo_types)
         });
 
         loop {
             // Try to allocate an entry on that page
-            let page_ref = zalsa.table().page::<T>(page);
-
-            // SAFETY: `ZalsaLocal` is `!Sync`, and we only insert a page into `most_recent_pages`
-            // if it was allocated by our thread, so we are the unique writer.
-            match unsafe { page_ref.allocate(page, value) } {
+            match zalsa.table().allocate(writer, value) {
                 // If successful, return
                 Ok((id, value)) => return (id, value),
 
@@ -254,8 +242,7 @@ impl ZalsaLocal {
                 // it is unlikely that there is a non-full one available.
                 Err(v) => {
                     value = v;
-                    page = zalsa.table().push_page::<T>(ingredient, memo_types());
-                    most_recent_pages.insert(ingredient, page);
+                    *writer = zalsa.table().push_writer::<T>(ingredient, memo_types());
                 }
             }
         }

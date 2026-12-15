@@ -38,7 +38,7 @@ pub(crate) struct PageView<'p, T: Slot>(&'p Page, PhantomData<&'p T>);
 pub struct Table {
     pages: boxcar::Vec<Page>,
     /// Map from ingredient to non-full pages that are up for grabs
-    non_full_pages: Mutex<FxHashMap<IngredientIndex, Vec<PageIndex>>>,
+    non_full_pages: Mutex<FxHashMap<IngredientIndex, Vec<PageWriter>>>,
 }
 
 /// # Safety
@@ -194,6 +194,21 @@ impl PageIndex {
     pub fn as_usize(&self) -> usize {
         self.0
     }
+}
+
+/// The right to write the next slot of one page: held by one place at a time, and so the proof that
+/// nothing else writes the page.
+///
+/// It is made when a page is pushed for allocation ([`Table::push_writer`]) and nowhere else, so
+/// there is one for each such page; it is not `Clone`, so moving it is the only way to pass it on, and
+/// the list of pages up for grabs holds it while no thread does. [`Table::allocate`] takes it by
+/// `&mut`, which is what makes a write to the page the only one.
+///
+/// It names a page of the table that made it, and is for that table: a thread's writers are dropped
+/// with the table's runtime when it is replaced.
+#[derive(Debug)]
+pub(crate) struct PageWriter {
+    page: PageIndex,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -403,9 +418,40 @@ impl Table {
         };
     }
 
+    /// Allocate a new page for the given ingredient and with slots of type `T`, and the right to write it.
+    #[inline]
+    pub(crate) fn push_writer<T: Slot>(
+        &self,
+        ingredient: IngredientIndex,
+        memo_types: MemoTableTypes,
+    ) -> PageWriter {
+        PageWriter {
+            page: self.push_page::<T>(ingredient, memo_types),
+        }
+    }
+
+    /// Put `value` in the next slot of the page that `writer` is the writer of, if it has one: the
+    /// value is given back when the page is full.
+    ///
+    /// # Panics
+    ///
+    /// If the page is not of slots of type `T`.
+    #[inline]
+    pub(crate) fn allocate<'db, T: Slot, V>(
+        &'db self,
+        writer: &mut PageWriter,
+        value: V,
+    ) -> Result<(Id, &'db T), V>
+    where
+        V: FnOnce(Id) -> T,
+    {
+        // SAFETY: A `PageWriter` is the only way to write its page, and the `&mut` is one of it.
+        unsafe { self.page::<T>(writer.page).allocate(writer.page, value) }
+    }
+
     /// Allocate a new page for the given ingredient and with slots of type `T`
     #[inline]
-    pub(crate) fn push_page<T: Slot>(
+    fn push_page<T: Slot>(
         &self,
         ingredient: IngredientIndex,
         memo_types: MemoTableTypes,
@@ -564,31 +610,31 @@ impl Table {
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn fetch_or_push_page<T: Slot>(
+    pub(crate) fn fetch_or_push_writer<T: Slot>(
         &self,
         ingredient: IngredientIndex,
         memo_types: impl FnOnce() -> MemoTableTypes,
-    ) -> PageIndex {
-        if let Some(page) = self.take_non_full_page(ingredient) {
-            return page;
+    ) -> PageWriter {
+        if let Some(writer) = self.take_non_full_page(ingredient) {
+            return writer;
         }
 
-        self.push_page::<T>(ingredient, memo_types())
+        self.push_writer::<T>(ingredient, memo_types())
     }
 
-    fn take_non_full_page(&self, ingredient: IngredientIndex) -> Option<PageIndex> {
+    fn take_non_full_page(&self, ingredient: IngredientIndex) -> Option<PageWriter> {
         self.non_full_pages
             .lock()
             .get_mut(&ingredient)
             .and_then(Vec::pop)
     }
 
-    pub(crate) fn record_unfilled_page(&self, ingredient: IngredientIndex, page: PageIndex) {
+    pub(crate) fn record_unfilled_page(&self, ingredient: IngredientIndex, writer: PageWriter) {
         self.non_full_pages
             .lock()
             .entry(ingredient)
             .or_default()
-            .push(page);
+            .push(writer);
     }
 }
 
@@ -650,7 +696,7 @@ impl<'db, T: Slot> PageView<'db, T> {
     /// The caller must be the unique writer to this page, i.e. `allocate` cannot be called
     /// concurrently by multiple threads. Concurrent readers however, are fine.
     #[inline]
-    pub(crate) unsafe fn allocate<V>(&self, page: PageIndex, value: V) -> Result<(Id, &'db T), V>
+    unsafe fn allocate<V>(&self, page: PageIndex, value: V) -> Result<(Id, &'db T), V>
     where
         V: FnOnce(Id) -> T,
     {
