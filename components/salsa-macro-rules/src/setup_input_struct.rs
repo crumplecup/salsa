@@ -307,6 +307,7 @@ macro_rules! setup_input_struct {
                     $(#[$field_attr])*
                     /// In a session: the input is the one the session found the slot of, so the slot is
                     /// not looked for.
+                    #[allow(non_snake_case)]
                     $field_getter_vis fn $field_getter_in_id<'s, 'b, $Db>(
                         slot: $zalsa::Slotted<'s, 'b, Self>,
                         session: &$zalsa::Session<'s, 'b, $Db>,

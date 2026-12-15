@@ -370,6 +370,7 @@ macro_rules! setup_tracked_struct {
 
                 /// Makes the struct in the running query that `query` is the proof of, and gives back the key of
                 /// it, which is of that query and cannot leave it.
+                #[allow(non_snake_case)]
                 pub fn $new_fn_in<'b, $Db>(
                     query: &$zalsa::Query<$db_lt, 'b, $Db>,
                     $($field_id: $field_ty),*
@@ -388,6 +389,7 @@ macro_rules! setup_tracked_struct {
                 $(
                     $(#[$tracked_field_attr])*
                     /// In a session: the struct is the one the session read-locked, so its slot is not looked for.
+                    #[allow(non_snake_case)]
                     $tracked_getter_vis fn $tracked_getter_in_id<'b, $Db>(
                         slot: $zalsa::Slotted<$db_lt, 'b, Self>,
                         session: &$zalsa::Session<$db_lt, 'b, $Db>,
@@ -412,6 +414,7 @@ macro_rules! setup_tracked_struct {
                 $(
                     $(#[$untracked_field_attr])*
                     /// In a session: the struct is the one the session read-locked, so its slot is not looked for.
+                    #[allow(non_snake_case)]
                     $untracked_getter_vis fn $untracked_getter_in_id<'b, $Db>(
                         slot: $zalsa::Slotted<$db_lt, 'b, Self>,
                         _session: &$zalsa::Session<$db_lt, 'b, $Db>,

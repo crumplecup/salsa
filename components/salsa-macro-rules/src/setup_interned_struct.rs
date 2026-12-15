@@ -343,6 +343,7 @@ macro_rules! setup_interned_struct {
 
                 /// [`Self::new`] in a session: what is interned is of the session's storage, which its type
                 /// says, so it is not adopted before it is read.
+                #[allow(non_snake_case)]
                 pub fn $new_fn_in<'b, $Db, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(
                     session: &$zalsa::Session<$db_lt, 'b, $Db>,
                     $($field_id: $indexed_ty),*
@@ -362,6 +363,7 @@ macro_rules! setup_interned_struct {
                 $(
                     $(#[$field_attr])*
                     /// In a session: the value is the one the session validated, so its slot is not looked for.
+                    #[allow(non_snake_case)]
                     $field_getter_vis fn $field_getter_in_id<'b, $Db>(
                         slot: $zalsa::Slotted<$db_lt, 'b, Self>,
                         _session: &$zalsa::Session<$db_lt, 'b, $Db>,
