@@ -213,6 +213,7 @@ macro_rules! setup_input_struct {
 
             impl $zalsa::Detachable for $Struct {
                 type Static = $Struct;
+                type At<'db> = $Struct;
             }
 
             impl $zalsa::SalsaStructInDb for $Struct {

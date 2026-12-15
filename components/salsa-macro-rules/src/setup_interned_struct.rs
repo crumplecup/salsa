@@ -284,10 +284,12 @@ macro_rules! setup_interned_struct {
                 iftt ($($db_lt_arg)?) {
                     impl $zalsa::Detachable for $Struct<'_> {
                         type Static = $Struct<'static>;
+                        type At<'db> = $Struct<'db>;
                     }
                 } else {
                     impl $zalsa::Detachable for $Struct {
                         type Static = $Struct;
+                        type At<'db> = $Struct;
                     }
                 }
             }

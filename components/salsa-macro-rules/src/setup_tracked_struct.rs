@@ -311,6 +311,7 @@ macro_rules! setup_tracked_struct {
 
             impl $zalsa::Detachable for $Struct<'_> {
                 type Static = $Struct<'static>;
+                type At<'db> = $Struct<'db>;
             }
 
             impl $zalsa::TrackedStructInDb for $Struct<'_> {

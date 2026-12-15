@@ -107,6 +107,24 @@ impl<D> Detached<D> {
     }
 }
 
+impl<D: Detachable> Detached<D> {
+    /// The struct, for as long as `db` is borrowed, when there is no session to attach it in (a query
+    /// body, for one). The storage is looked at, and what is at the slot is looked at when it is read, as
+    /// for any key.
+    ///
+    /// # Panics
+    ///
+    /// If the handle is of another storage than `db`'s.
+    #[inline]
+    pub fn to_db<'db, Db: ?Sized + Database>(self, db: &'db Db) -> D::At<'db> {
+        assert!(
+            self.storage == db.zalsa().nonce(),
+            "a detached handle is of another storage than the database it was asked to be found in"
+        );
+        <D::At<'db> as crate::id::FromId>::from_id(self.id)
+    }
+}
+
 /// Runs `job` with a session on `db`: the database is attached to the thread for as long.
 ///
 /// What is given back is the result of the job, or the cancellation that ended it, and it is one or the

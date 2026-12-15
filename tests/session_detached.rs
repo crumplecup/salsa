@@ -166,3 +166,40 @@ fn a_handle_of_a_tracked_struct_that_no_longer_exists_is_not_attached() {
         let _ = session.attach::<Node<'_>>(kept);
     });
 }
+
+#[test]
+fn a_handle_is_found_again_for_a_database_with_no_session() {
+    let db = salsa::DatabaseImpl::default();
+    let cell = Cell::new(&db, 5);
+    let node = node_of(&db, cell).unwrap();
+    let name = Name::new(&db, "hello".to_string());
+    let (node_kept, name_kept, cell_kept) = salsa::with_session(&db as &dyn Database, |session| {
+        (
+            session.detach(session.adopt(node)),
+            session.detach(session.adopt(name)),
+            session.detach(session.adopt(cell)),
+        )
+    })
+    .unwrap();
+
+    // As a query body has it: a database, and no session.
+    let dyn_db: &dyn Database = &db;
+    let node = node_kept.to_db(dyn_db);
+    assert_eq!(*node.weight(dyn_db), 105);
+    assert_eq!(name_kept.to_db(dyn_db).text(dyn_db), "hello");
+    assert_eq!(*cell_kept.to_db(dyn_db).value(dyn_db), 5);
+}
+
+#[test]
+#[should_panic(expected = "another storage")]
+fn a_handle_is_not_found_again_for_the_database_of_another_storage() {
+    let a = salsa::DatabaseImpl::default();
+    let b = salsa::DatabaseImpl::default();
+    let cell = Cell::new(&a, 1);
+    let _same_slot = Cell::new(&b, 1);
+    let kept = salsa::with_session(&a as &dyn Database, |session| {
+        session.detach(session.adopt(cell))
+    })
+    .unwrap();
+    let _ = kept.to_db(&b as &dyn Database);
+}
