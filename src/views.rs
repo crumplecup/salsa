@@ -25,15 +25,32 @@ pub fn try_view<View: ?Sized + Any>(db: &dyn Database) -> Option<&View> {
 /// dynamically through `TypeId` magic.
 pub struct Views {
     source_type_id: TypeId,
-    view_casters: boxcar::Vec<ViewCaster>,
+    view_casters: boxcar::Vec<Registered>,
+}
+
+/// A cast, with the type that it casts to beside it: looking up a cast of a type compares that, and does not
+/// call the cast's metadata for each cast that there is, which is what verifying an edge does.
+#[derive(Copy, Clone, Debug)]
+struct Registered {
+    target_type_id: TypeId,
+    caster: ViewCaster,
+}
+
+impl Registered {
+    fn new<Concrete: 'static, DbView: ?Sized + Any>(func: ViewCoercion<Concrete, DbView>) -> Self {
+        Self {
+            target_type_id: TypeId::of::<DbView>(),
+            caster: ViewCaster::new::<Concrete, DbView>(func),
+        }
+    }
 }
 
 #[cfg(feature = "persistence")]
 impl Clone for Views {
     fn clone(&self) -> Self {
         let view_casters = boxcar::Vec::new();
-        for (_, caster) in self.view_casters.iter() {
-            view_casters.push(*caster);
+        for (_, registered) in self.view_casters.iter() {
+            view_casters.push(*registered);
         }
         Self {
             source_type_id: self.source_type_id,
@@ -50,9 +67,6 @@ struct ViewMeta {
     /// compare with. Only `persistence` downcasts a database it was not handed with its view.
     #[cfg(feature = "persistence")]
     source_type_id: TypeId,
-
-    /// The id of the target type `dyn DbView` that we can cast to.
-    target_type_id: TypeId,
 
     /// The name of the target type `dyn DbView` that we can cast to.
     type_name: &'static str,
@@ -88,7 +102,6 @@ impl ViewCaster {
             meta: || ViewMeta {
                 #[cfg(feature = "persistence")]
                 source_type_id: TypeId::of::<Concrete>(),
-                target_type_id: TypeId::of::<DbView>(),
                 type_name: std::any::type_name::<DbView>(),
             },
             // SAFETY: We are type erasing for storage, taking care of unerasing before we call
@@ -206,7 +219,7 @@ impl Views {
     pub(crate) fn new<Db: Database>() -> Self {
         let source_type_id = TypeId::of::<Db>();
         let view_casters = boxcar::Vec::new();
-        view_casters.push(ViewCaster::new::<Db, dyn Database>(|db| db));
+        view_casters.push(Registered::new::<Db, dyn Database>(|db| db));
         Self {
             source_type_id,
             view_casters,
@@ -237,20 +250,20 @@ impl Views {
             "mismatched source type"
         );
         let target_type_id = TypeId::of::<DbView>();
-        if let Some((_, caster)) = self
+        if let Some((_, registered)) = self
             .view_casters
             .iter()
-            .find(|(_, u)| (u.meta)().target_type_id == target_type_id)
+            .find(|(_, registered)| registered.target_type_id == target_type_id)
         {
             // SAFETY: The target type matches.
-            return unsafe { caster.typed::<DbView>() };
+            return unsafe { registered.caster.typed::<DbView>() };
         }
 
         let idx = self
             .view_casters
-            .push(ViewCaster::new::<Concrete, DbView>(func));
+            .push(Registered::new::<Concrete, DbView>(func));
         // SAFETY: We registered this cast for `DbView`.
-        unsafe { self.view_casters[idx].typed::<DbView>() }
+        unsafe { self.view_casters[idx].caster.typed::<DbView>() }
     }
 
     /// The downcaster to `dyn DbView` if one has been registered, and `None` if not.
@@ -258,9 +271,9 @@ impl Views {
         let view_type_id = TypeId::of::<DbView>();
         self.view_casters
             .iter()
-            .find(|(_, view)| (view.meta)().target_type_id == view_type_id)
+            .find(|(_, registered)| registered.target_type_id == view_type_id)
             // SAFETY: The target type matches.
-            .map(|(_, view)| unsafe { view.typed::<DbView>() })
+            .map(|(_, registered)| unsafe { registered.caster.typed::<DbView>() })
     }
 
     /// Retrieve an downcaster function to `dyn DbView`.
@@ -270,10 +283,10 @@ impl Views {
     /// If the underlying type of `db` is not the same as the database type this downcasts was created for.
     pub fn downcaster_for<DbView: ?Sized + Any>(&self) -> &DatabaseDownCaster<DbView> {
         let view_type_id = TypeId::of::<DbView>();
-        for (_, view) in self.view_casters.iter() {
-            if (view.meta)().target_type_id == view_type_id {
+        for (_, registered) in self.view_casters.iter() {
+            if registered.target_type_id == view_type_id {
                 // SAFETY: The target type matches.
-                return unsafe { view.typed::<DbView>() };
+                return unsafe { registered.caster.typed::<DbView>() };
             }
         }
 

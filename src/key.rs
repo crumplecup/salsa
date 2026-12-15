@@ -5,12 +5,11 @@ use crate::function::VerifyResult;
 use crate::zalsa::{IngredientIndex, Zalsa};
 
 /// A database with its storage, resolved once and passed down a chain of verifications, so that
-/// verifying each edge does not ask the database for its storage again. It is made only from the
-/// database, so the storage it carries is that database's.
+/// verifying each edge does not ask the database for its storage again.
 ///
-/// Only this crate can make one, so only this crate can verify an edge, and it does so through
-/// [`DatabaseKeyIndex::maybe_changed_after`], which finds the ingredient of the edge in this storage. That is what
-/// an ingredient that is given one relies on: that it is of the storage in it.
+/// It is made only from the database, so the storage in it is that database's. Its views are the ones
+/// that storage made, which cast the database's own type, and are asked of the proof and of nothing else:
+/// so a view of the database cannot be had from a cast that was made for another type of database.
 #[derive(Clone, Copy)]
 pub struct DbAndStorage<'db> {
     // The thin pointer, so that the two together are two words and are passed in registers.
@@ -28,13 +27,26 @@ impl<'db> DbAndStorage<'db> {
     }
 
     #[inline]
-    pub(crate) fn db(self) -> crate::database::RawDatabase<'db> {
-        self.db
-    }
-
-    #[inline]
     pub(crate) fn zalsa(self) -> &'db Zalsa {
         self.zalsa
+    }
+
+    /// The database as `V`, by the cast that its own storage registered for `V`.
+    ///
+    /// # Panics
+    ///
+    /// If its storage has no view registered for `V`.
+    #[inline]
+    pub(crate) fn view<V: ?Sized + std::any::Any>(self) -> &'db V {
+        // SAFETY: `zalsa` is the storage of `db`, and a storage registers casts only from the type of the
+        // database that it is in (`Views::add` asserts it), which `ZalsaDatabase` promises `db` is, as the
+        // `#[salsa::db]` macro writes it from that storage.
+        unsafe {
+            self.zalsa
+                .views()
+                .downcaster_for::<V>()
+                .downcast_unchecked(self.db)
+        }
     }
 }
 

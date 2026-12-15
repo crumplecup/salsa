@@ -834,6 +834,7 @@ impl<C: Configuration> IngredientImpl<C> {
 
     /// The view caster, taken from `zalsa`'s registered views if nothing has called this query
     /// yet: a restored memo can be verified, or its contributions walked, before then.
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
     #[inline]
     fn view_caster_in(&self, zalsa: &Zalsa) -> &DatabaseDownCaster<C::DbView> {
         match self.view_caster.get() {
@@ -842,6 +843,7 @@ impl<C: Configuration> IngredientImpl<C> {
         }
     }
 
+    #[cfg(feature = "persistence")]
     #[cold]
     fn init_view_caster_from(&self, zalsa: &Zalsa) -> &DatabaseDownCaster<C::DbView> {
         zalsa.assert_ingredient(self);
@@ -851,6 +853,7 @@ impl<C: Configuration> IngredientImpl<C> {
         }
     }
 
+    #[cfg(any(feature = "accumulator", feature = "persistence"))]
     #[cold]
     #[inline(never)]
     fn view_unregistered() -> ! {
@@ -1088,16 +1091,7 @@ where
         input: Id,
         revision: Revision,
     ) -> VerifyResult {
-        let zalsa = db.zalsa();
-        // Nothing outside the crate can make the `DbAndStorage` that this is given, and the one place in the crate
-        // that gives it (`DatabaseKeyIndex::maybe_changed_after`) finds this ingredient in that proof's own storage.
-        // A mismatch is looked for in the tests, and not on every edge that is verified: it was measured, and it is
-        // a few instructions on each one.
-        #[cfg(debug_assertions)]
-        zalsa.assert_ingredient(self);
-        // SAFETY: `db` is the database of the storage that has this ingredient, so it is of the type that the view
-        // was registered from.
-        let db = unsafe { self.view_caster_in(zalsa).downcast_unchecked(db.db()) };
+        let db = db.view::<C::DbView>();
         self.maybe_changed_after(db, input, revision)
     }
 
