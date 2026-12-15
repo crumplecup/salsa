@@ -324,6 +324,7 @@ mod salsa_value;
 mod session;
 #[cfg(feature = "persistence")]
 mod set_table;
+mod trace;
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
 pub use set_table::set_packing;
@@ -422,6 +423,7 @@ pub use self::session::{
     with_session,
 };
 pub use self::storage::{Storage, StorageHandle};
+pub use self::trace::{Trace, Tracer};
 #[cfg(feature = "persistence")]
 pub use self::variants::{KeptResults, kept_results};
 pub use self::zalsa::IngredientIndex;

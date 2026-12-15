@@ -1,0 +1,210 @@
+//! Values that hold handles which the owner of the handles keeps alive only because it can find them.
+//!
+//! [`SalsaValue`](crate::SalsaValue) is for a value that holds nothing that can go stale. A value that holds
+//! a handle to something that is freed by a collection, which is run when the database is changed, is not
+//! one, unless the collection can find the handle. [`Trace`] is how: the collection walks the values that
+//! the database keeps, and each says which handles it holds. What a value does not say is not found, so a
+//! type that holds a field has to say it by tracing the field: the impls here are for the containers of the
+//! standard library, and a derive does the same for a struct.
+
+use std::any::Any;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
+
+use crate::sync::Arc;
+
+/// What a [`Trace`] says its handles to. It is the collection's: salsa does not know what is collected,
+/// so the handle gives the tracer as [`Any`] and the collection's own types are what a handle looks for.
+pub trait Tracer {
+    /// This tracer, as the type that the handles that are traced to it know.
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+/// A value that says which handles it holds, to a [`Tracer`].
+pub trait Trace {
+    /// Says each handle that `self` holds to `tracer`, and traces what `self` holds that holds handles.
+    fn trace(&self, tracer: &mut dyn Tracer);
+}
+
+/// Values that hold no handle: nothing to say.
+macro_rules! trace_nothing {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl Trace for $ty {
+                #[inline(always)]
+                fn trace(&self, _tracer: &mut dyn Tracer) {}
+            }
+        )*
+    };
+}
+
+trace_nothing! {
+    (), bool, char, f32, f64, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize,
+    String, str, std::path::PathBuf, std::path::Path,
+    std::num::NonZeroI8, std::num::NonZeroI16, std::num::NonZeroI32, std::num::NonZeroI64,
+    std::num::NonZeroI128, std::num::NonZeroIsize, std::num::NonZeroU8, std::num::NonZeroU16,
+    std::num::NonZeroU32, std::num::NonZeroU64, std::num::NonZeroU128, std::num::NonZeroUsize,
+    crate::Id,
+}
+
+impl<T: ?Sized> Trace for std::marker::PhantomData<T> {
+    #[inline(always)]
+    fn trace(&self, _tracer: &mut dyn Tracer) {}
+}
+
+impl<T: ?Sized> Trace for &'static T {
+    #[inline(always)]
+    fn trace(&self, _tracer: &mut dyn Tracer) {}
+}
+
+impl<T: Trace> Trace for [T] {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        self.iter().for_each(|it| it.trace(tracer));
+    }
+}
+
+impl<T: Trace, const N: usize> Trace for [T; N] {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        self.as_slice().trace(tracer);
+    }
+}
+
+impl<T: Trace> Trace for Vec<T> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        self.as_slice().trace(tracer);
+    }
+}
+
+impl<T: Trace> Trace for Option<T> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        if let Some(it) = self {
+            it.trace(tracer);
+        }
+    }
+}
+
+impl<T: Trace, E: Trace> Trace for Result<T, E> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        match self {
+            Ok(it) => it.trace(tracer),
+            Err(it) => it.trace(tracer),
+        }
+    }
+}
+
+impl<T: ?Sized + Trace> Trace for Box<T> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        (**self).trace(tracer);
+    }
+}
+
+impl<T: ?Sized + Trace> Trace for Arc<T> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        (**self).trace(tracer);
+    }
+}
+
+impl<T: ?Sized + Trace> Trace for Rc<T> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        (**self).trace(tracer);
+    }
+}
+
+impl<K: Trace, V: Trace, S> Trace for HashMap<K, V, S> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        for (key, value) in self {
+            key.trace(tracer);
+            value.trace(tracer);
+        }
+    }
+}
+
+impl<K: Trace, S> Trace for HashSet<K, S> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        self.iter().for_each(|it| it.trace(tracer));
+    }
+}
+
+impl<K: Trace, V: Trace> Trace for BTreeMap<K, V> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        for (key, value) in self {
+            key.trace(tracer);
+            value.trace(tracer);
+        }
+    }
+}
+
+impl<K: Trace> Trace for BTreeSet<K> {
+    fn trace(&self, tracer: &mut dyn Tracer) {
+        self.iter().for_each(|it| it.trace(tracer));
+    }
+}
+
+macro_rules! trace_tuple {
+    ($($t:ident),+) => {
+        impl<$($t: Trace),+> Trace for ($($t,)+) {
+            #[allow(non_snake_case)]
+            fn trace(&self, tracer: &mut dyn Tracer) {
+                let ($($t,)+) = self;
+                $($t.trace(tracer);)+
+            }
+        }
+    };
+}
+
+trace_tuple!(A);
+trace_tuple!(A, B);
+trace_tuple!(A, B, C);
+trace_tuple!(A, B, C, D);
+trace_tuple!(A, B, C, D, E);
+trace_tuple!(A, B, C, D, E, F);
+trace_tuple!(A, B, C, D, E, F, G);
+trace_tuple!(A, B, C, D, E, F, G, H);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tracer that counts the handles it is told of.
+    #[derive(Default)]
+    struct Count(usize);
+
+    impl Tracer for Count {
+        fn as_any_mut(&mut self) -> &mut dyn Any {
+            self
+        }
+    }
+
+    /// A handle, which says itself to the tracer, as a collection's handles do.
+    struct Handle;
+
+    impl Trace for Handle {
+        fn trace(&self, tracer: &mut dyn Tracer) {
+            tracer
+                .as_any_mut()
+                .downcast_mut::<Count>()
+                .expect("the tracer is the collection's")
+                .0 += 1;
+        }
+    }
+
+    #[test]
+    fn a_container_says_every_handle_it_holds() {
+        let mut count = Count::default();
+        let held = (
+            vec![Handle, Handle],
+            Some(Box::new(Handle)),
+            HashMap::from([(1_u32, [Handle, Handle])]),
+            7_usize,
+        );
+        held.trace(&mut count);
+        assert_eq!(count.0, 5);
+    }
+
+    #[test]
+    fn a_value_with_no_handle_says_nothing() {
+        let mut count = Count::default();
+        (String::from("a"), 1_u8, Some(2_i32)).trace(&mut count);
+        assert_eq!(count.0, 0);
+    }
+}
