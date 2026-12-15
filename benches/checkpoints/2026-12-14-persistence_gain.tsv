@@ -1,0 +1,34 @@
+7476412c	scratch::0	35198326
+7476412c	restore_unchanged::0	92774693
+7476412c	save_all::0	150121751
+7476412c	scratch::1000	147259722
+7476412c	restore_unchanged::1000	92739387
+7476412c	save_all::1000	149809138
+7476412c	scratch::20000	2275261440
+7476412c	restore_unchanged::20000	92731167
+7476412c	save_all::20000	149808718
+7476412c	restore_then_edit::work 0 changed 1%	108960839
+7476412c	live_incremental::work 0 changed 1%	16233498
+7476412c	restore_then_edit::work 1000 changed 1%	110071056
+7476412c	live_incremental::work 1000 changed 1%	17354138
+7476412c	restore_then_edit::work 1000 changed 10%	132759262
+7476412c	live_incremental::work 1000 changed 10%	35372453
+7476412c	restore_then_edit::work 1000 changed 100%	261240756
+7476412c	live_incremental::work 1000 changed 100%	162558008
+9d1b1e32	scratch::0	35198326
+9d1b1e32	restore_unchanged::0	92774693
+9d1b1e32	save_all::0	150121717
+9d1b1e32	scratch::1000	147259722
+9d1b1e32	restore_unchanged::1000	92739387
+9d1b1e32	save_all::1000	149809091
+9d1b1e32	scratch::20000	2275261440
+9d1b1e32	restore_unchanged::20000	92731167
+9d1b1e32	save_all::20000	149808718
+9d1b1e32	restore_then_edit::work 0 changed 1%	108960839
+9d1b1e32	live_incremental::work 0 changed 1%	16233498
+9d1b1e32	restore_then_edit::work 1000 changed 1%	110071056
+9d1b1e32	live_incremental::work 1000 changed 1%	17354138
+9d1b1e32	restore_then_edit::work 1000 changed 10%	132759262
+9d1b1e32	live_incremental::work 1000 changed 10%	35372453
+9d1b1e32	restore_then_edit::work 1000 changed 100%	261240756
+9d1b1e32	live_incremental::work 1000 changed 100%	162558008

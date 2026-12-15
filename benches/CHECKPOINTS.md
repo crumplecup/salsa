@@ -1,0 +1,77 @@
+# Performance checkpoints
+
+A checkpoint is a set of instruction counts, taken at a named commit, that a later commit can be measured
+against. Instructions are the same from one run to the next, so a difference of any size is a change of the
+code and not of the machine; time is not, and is kept only beside them. If something is slower, the counts
+say which part of the code and which commit moved: run the same scripts at the commits in between.
+
+A count is compared only with one taken at one codegen unit (`CARGO_PROFILE_BENCH_CODEGEN_UNITS=1`). With
+more, the partitioning of the code moves counts by several percent with no change to what runs.
+
+## How to take one
+
+    CARGO_PROFILE_BENCH_CODEGEN_UNITS=1 cargo bench --features persistence --bench persistence_gain --no-run
+    CARGO_PROFILE_BENCH_CODEGEN_UNITS=1 cargo bench --features persistence --bench wide_queries --no-run
+    benches/checkpoint.sh      <persistence_gain binary> <label> > benches/checkpoints/<date>-persistence_gain.tsv
+    benches/checkpoint_wide.sh <wide_queries binary>     <label> > benches/checkpoints/<date>-wide_queries.tsv
+
+The binaries are the files `cargo bench --no-run` names. To measure an earlier commit, build with its `src/` and
+`components/` (the macros generate code that the library has to match) and the bench files of the commit measured
+against, then put the tree back.
+
+`persistence_gain` counts the timed part of each case only (set-up is not counted). `wide_queries` counts the whole
+process, so only the difference of a plain case and its session case (`X` and `X_in`) says what a read costs.
+
+## 2026-12-14: after sessions, movements, detached handles, queries and the statistics counters
+
+Measured at salsa `9d1b1e32` (branch `detached-handle`), against `7476412c`, the commit before that work.
+
+### Save, restore and edit (`persistence_gain`, instructions)
+
+Identical to the instruction, apart from a few in a hundred and fifty million in a save:
+
+| case | 7476412c | 9d1b1e32 |
+|---|---:|---:|
+| scratch, work 0 | 35,198,326 | 35,198,326 |
+| scratch, work 1000 | 147,259,722 | 147,259,722 |
+| restore, unchanged (any work) | 92.7 M | 92.7 M |
+| save, work 1000 | 149,809,138 | 149,809,091 |
+| restore then edit 1%, work 1000 | 110,071,056 | 110,071,056 |
+| restore then edit 10%, work 1000 | 132,759,262 | 132,759,262 |
+| live incremental 10%, work 1000 | 35,372,453 | 35,372,453 |
+
+The rest are in `checkpoints/2026-12-14-persistence_gain.tsv`.
+
+### Reads through a session (`wide_queries`, instructions, whole process)
+
+| plain | session | session less plain |
+|---|---:|---:|
+| `field_reads` 164,888,757 | `field_reads_in` 134,679,872 | -18.3% |
+| `tracked_reads` 166,653,770 | `tracked_reads_in` 123,090,211 | -26.1% |
+| `interned_reads` 141,372,606 | `interned_reads_in` 117,203,753 | -17.1% |
+| `cached` 306,907,518 | `cached_in` 244,165,414 | -20.4% |
+
+`adopt_cells` 100,218,922 and `attach_cells` 100,205,123: attaching what was detached costs no more than adopting.
+`players_sessions` 134,885,875 against `players_movement` 131,936,792: one movement for the players is -2.2%.
+
+With the `statistics` feature off, the counters added after `75e7666e` change none of these by more than 0.001%.
+
+### rust-analyzer (the fork's `analysis-stats` on the rust-analyzer repository, release)
+
+A is rust-analyzer `856384fcae` with salsa `7476412c`; B is `persistence` at the time with salsa `9d1b1e32`.
+
+| | A | B |
+|---|---:|---:|
+| cold: instructions | 263.069 G | 263.070 G |
+| cold: save time | 12.45 s | 12.44 s |
+| saved size | 309 MB (1014 chunks) | 309 MB (1014 chunks) |
+| warm: instructions | 44.383 G | 44.422 G |
+| warm: restore time | 2.68 s | 2.48 s |
+
+Times are one run each, and the difference between them is within what a run varies by. The counts are what to compare.
+
+### What the fetches of a cold run were (rust-analyzer, with `--features salsa-statistics`)
+
+34.7 M hits and 1.59 M runs. 72% of the reads that running queries made were repeats of one they had made, and
+72.6% of all hits were made by `InferenceResult::for_body`. The per-query breakdown is printed by `analysis-stats` as
+`METRIC:` lines. A build with that feature is not for comparing instruction counts: the counters take locks.
