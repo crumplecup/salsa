@@ -308,10 +308,9 @@ impl Table {
     /// Returns the owning ingredient index together with the result of [`Self::get`].
     #[inline]
     pub(crate) fn get_with_ingredient_index<T: Slot>(&self, id: Id) -> (IngredientIndex, &T) {
-        let (ingredient, slot) = self.get_raw_with_ingredient_index::<T>(id);
-        // SAFETY: `get_raw_with_ingredient_index` checks both the page's type and the slot's initialized
-        // range. Borrow only this slot; other slots may be updated concurrently.
-        (ingredient, unsafe { &*slot })
+        let (page, slot) = split_id(id);
+        let page = self.page::<T>(page);
+        (page.0.ingredient, page.slot(slot))
     }
 
     /// Get a raw pointer to the data for `id`, which must have been allocated from this table.
@@ -681,6 +680,24 @@ impl Iterator for ErasedSlots<'_> {
 }
 
 impl<'db, T: Slot> PageView<'db, T> {
+    /// The initialized slot `slot` of this page.
+    ///
+    /// The page's type is `T` because this is a `PageView<T>`, and `page_data` is the initialized
+    /// part of the page, so indexing it is the check that the slot is initialized. Only this slot is
+    /// borrowed: others may be updated concurrently.
+    ///
+    /// # Panics
+    ///
+    /// If `slot` is not an initialized slot of this page.
+    #[inline]
+    fn slot(&self, slot: SlotIndex) -> &'db T {
+        let entry = self.page_data()[slot.0].get().cast::<T>();
+        // SAFETY: The entry is within the initialized length, read with `Acquire`, which is after the
+        // `Release` store that follows its initialization; slots are never uninitialized again while
+        // the page is borrowed.
+        unsafe { &*entry }
+    }
+
     #[inline]
     fn page_data(&self) -> &'db [PageDataEntry<T>] {
         let len = self.0.allocated.load(Ordering::Acquire) as usize;
