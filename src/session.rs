@@ -176,6 +176,65 @@ impl<'s, 'b, Db: ?Sized> std::ops::Deref for Query<'s, 'b, Db> {
     }
 }
 
+impl<'s, 'b, Db: ?Sized + Database> Query<'s, 'b, Db> {
+    /// The value of the query of `C` for `key`, seared: kept with the proof that this query read it.
+    ///
+    /// A read of a value is what gives the running query a dependency on it, and a value that was read
+    /// by another query, or by none, and is used here gives it none: it would not run again when that value
+    /// changes. A [`Seared`] cannot be made by anything but this, so one in hand was read by this query, and
+    /// is used any number of times without being read again, which is what a loop over it needs.
+    #[inline]
+    pub fn read<C>(
+        &self,
+        ingredient: fn(&Db, &'s Zalsa) -> Bound<'s, IngredientImpl<C>>,
+        key: Branded<'s, 'b, C::SalsaStruct<'s>>,
+    ) -> Seared<'s, 'b, C::Output<'s>>
+    where
+        C: Configuration<DbView = Db>,
+    {
+        Seared {
+            value: self.0.fetch::<C>(ingredient, key),
+            _brand: Brand(PhantomData),
+        }
+    }
+}
+
+/// A value that the running query read, and so depends on: made by [`Query::read`] and nothing else.
+///
+/// It is the value, borrowed for as long as it is held, and the brand of the query that read it: so it is
+/// not accepted where another query's is wanted, and cannot be kept past the query, as a [`Branded`] key
+/// cannot. What it stands for is that the dependency is recorded: a function that takes one asks for that, and
+/// a value read in a loop is read once and held.
+pub struct Seared<'s, 'b, T: ?Sized> {
+    value: &'s T,
+    _brand: Brand<'b>,
+}
+
+impl<T: ?Sized> Clone for Seared<'_, '_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T: ?Sized> Copy for Seared<'_, '_, T> {}
+
+impl<T: ?Sized> std::ops::Deref for Seared<'_, '_, T> {
+    type Target = T;
+
+    /// The value is lent for as long as the `Seared` is borrowed, and not for as long as the database is:
+    /// to use it past that is to hold the `Seared`.
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        self.value
+    }
+}
+
+impl<T: ?Sized + std::fmt::Debug> std::fmt::Debug for Seared<'_, '_, T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.value.fmt(f)
+    }
+}
+
 /// Runs `body`, which is the body of a tracked function, with the proof that it is one, and an identity
 /// of its own for the keys it makes: they are not given back, and what a query gives back is data, as
 /// a [`Detached`] handle is.

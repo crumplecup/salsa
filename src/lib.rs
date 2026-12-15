@@ -418,7 +418,8 @@ pub use self::salsa_value::SalsaValue;
 #[cfg(feature = "persistence")]
 pub use self::save::{SaveError, SaveErrorKind};
 pub use self::session::{
-    Branded, Detached, Movement, Query, Session, Slotted, with_movement, with_query, with_session,
+    Branded, Detached, Movement, Query, Seared, Session, Slotted, with_movement, with_query,
+    with_session,
 };
 pub use self::storage::{Storage, StorageHandle};
 #[cfg(feature = "persistence")]
@@ -489,7 +490,7 @@ pub mod plumbing {
     };
     #[cfg(feature = "persistence")]
     pub use crate::save::SaveContext;
-    pub use crate::session::{Branded, Query, Session, Slotted};
+    pub use crate::session::{Branded, Query, Seared, Session, Slotted};
     pub use crate::storage::{HasStorage, Storage};
     pub use crate::table::memo::MemoTableWithTypes;
     pub use crate::tracked_struct::{TrackedStructInDb, update_field};

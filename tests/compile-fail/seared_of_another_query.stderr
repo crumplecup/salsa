@@ -1,0 +1,29 @@
+error[E0521]: borrowed data escapes outside of closure
+  --> tests/compile-fail/seared_of_another_query.rs:24:13
+   |
+21 |         let read = double::in_query(first, first.adopt(cell));
+   |             ---- `read` declared here, outside of the closure body
+22 |         salsa::with_query(db, |second| {
+   |                                ------ `second` is only valid in the closure body
+23 |             // It was read by the first query, which is not this one.
+24 |             uses(second, read);
+   |             ^^^^^^^^^^^^^^^^^^ `second` escapes the closure body here
+   |
+   = note: requirement occurs because of the type `Seared<'_, '_, u32>`, which makes the generic argument `'_` invariant
+   = note: the struct `Seared<'s, 'b, T>` is invariant over the parameter `'b`
+   = help: see <https://doc.rust-lang.org/nomicon/subtyping.html> for more information about variance
+
+error[E0521]: borrowed data escapes outside of closure
+  --> tests/compile-fail/seared_of_another_query.rs:24:13
+   |
+20 |     salsa::with_query(db, |first| {
+   |                            -----
+   |                            |
+   |                            `first` is only valid in the closure body
+   |                            has type `&Query<'_, '1, dyn Database>`
+...
+24 |             uses(second, read);
+   |             ^^^^^^^^^^^^^^^^^^
+   |             |
+   |             `first` escapes the closure body here
+   |             argument requires that `'1` must outlive `'static`

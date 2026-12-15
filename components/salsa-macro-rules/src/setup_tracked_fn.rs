@@ -310,6 +310,8 @@ macro_rules! setup_tracked_fn {
 
             $zalsa::macro_if! {
                 if $needs_interner {
+                    // There is no `in_query` for a query with arguments to intern: what it gives back would have to live
+                    // no longer than each of them, which their lifetimes, when they are elided, cannot be named for.
                     impl $fn_name {
                         /// The query for arguments that a session interns: they are interned in the
                         /// session's own storage, so the key they make is of it, which its type says.
@@ -344,6 +346,26 @@ macro_rules! setup_tracked_fn {
                                 $($input_id),*
                             );
                             $zalsa::return_mode_expression!(($return_mode, __), $output_ty, result,)
+                        }
+
+                        /// The same, read by the query that is running, and held: see [`Seared`].
+                        #[allow(clippy::needless_lifetimes)]
+                        pub fn in_query<$db_lt, '__salsa_b>(
+                            query: &$zalsa::Query<$db_lt, '__salsa_b, dyn $Db>,
+                            $($input_id: $zalsa::Branded<
+                                $db_lt,
+                                '__salsa_b,
+                                <$Configuration as $zalsa::function::Configuration>::SalsaStruct<$db_lt>,
+                            >,)*
+                        ) -> $zalsa::Seared<
+                            $db_lt,
+                            '__salsa_b,
+                            <$Configuration as $zalsa::function::Configuration>::Output<$db_lt>,
+                        > {
+                            query.read::<$Configuration>(
+                                $Configuration::fn_ingredient_,
+                                $($input_id),*
+                            )
                         }
                     }
                 }
