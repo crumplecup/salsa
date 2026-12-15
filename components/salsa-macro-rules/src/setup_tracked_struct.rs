@@ -17,6 +17,9 @@ macro_rules! setup_tracked_struct {
         // Name user gave for `new`.
         new_fn: $new_fn:ident,
 
+        // The constructor for a query that is running and has its token (typically `new_in`)
+        new_fn_in: $new_fn_in:ident,
+
         // Field names.
         field_ids: [$($field_id:ident),*],
 
@@ -363,6 +366,23 @@ macro_rules! setup_tracked_struct {
                         zalsa,zalsa_local,
                         ($($field_id,)*)
                     )
+                }
+
+                /// Makes the struct in the running query that `query` is the proof of, and gives back the key of
+                /// it, which is of that query and cannot leave it.
+                pub fn $new_fn_in<'b, $Db>(
+                    query: &$zalsa::Query<$db_lt, 'b, $Db>,
+                    $($field_id: $field_ty),*
+                ) -> $zalsa::Slotted<$db_lt, 'b, Self>
+                where
+                    $Db: ?Sized + $zalsa::Database,
+                {
+                    let this = $Configuration::ingredient_(query.zalsa()).new_struct(
+                        query.zalsa(),
+                        query.zalsa_local(),
+                        ($($field_id,)*)
+                    );
+                    query.adopt_slot(this)
                 }
 
                 $(

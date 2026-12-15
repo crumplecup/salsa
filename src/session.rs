@@ -160,6 +160,50 @@ where
     }
 }
 
+/// A session inside a running query: it is the proof that one is running, which making a tracked struct
+/// needs, and has the identity of its own, so what is made in it is a key that cannot leave it.
+///
+/// It is made by [`with_query`]. Everything a [`Session`] does it does, and it is the one that makes
+/// tracked structs, which are made by the query that is running and no other.
+pub struct Query<'s, 'b, Db: ?Sized>(Session<'s, 'b, Db>);
+
+impl<'s, 'b, Db: ?Sized> std::ops::Deref for Query<'s, 'b, Db> {
+    type Target = Session<'s, 'b, Db>;
+
+    #[inline(always)]
+    fn deref(&self) -> &Session<'s, 'b, Db> {
+        &self.0
+    }
+}
+
+/// Runs `body`, which is the body of a tracked function, with the proof that it is one, and an identity
+/// of its own for the keys it makes: they are not given back, and what a query gives back is data, as
+/// a [`Detached`] handle is.
+///
+/// Unlike [`with_session`], this does not catch a cancellation, which is what a query does: it unwinds,
+/// to the boundary of the job that is running it.
+///
+/// # Panics
+///
+/// If no query is running on this thread, which is the one thing looked at here.
+pub fn with_query<'s, Db, R>(db: &'s Db, body: impl for<'b> FnOnce(&Query<'s, 'b, Db>) -> R) -> R
+where
+    Db: ?Sized + Database,
+{
+    crate::attach::attach_query(db, |zalsa, zalsa_local| {
+        assert!(
+            zalsa_local.try_with_query_stack(|stack| !stack.is_empty()) == Some(true),
+            "a query's keys were asked for outside of a tracked function"
+        );
+        body(&Query(Session {
+            db,
+            zalsa,
+            zalsa_local,
+            _brand: Brand(PhantomData),
+        }))
+    })
+}
+
 /// A revision's worth of work, shared by the jobs that run for it: the conductor of its players.
 ///
 /// A session has an identity of its own, and what is found in one is not accepted by another. A
