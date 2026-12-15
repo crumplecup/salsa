@@ -347,10 +347,9 @@ impl Ingredient for KeyedIngredient {
         self.index
     }
 
-    unsafe fn maybe_changed_after(
+    fn maybe_changed_after(
         &self,
-        _zalsa: &Zalsa,
-        _db: crate::database::RawDatabase<'_>,
+        _db: crate::key::DbAndStorage<'_>,
         input: Id,
         revision: Revision,
     ) -> VerifyResult {

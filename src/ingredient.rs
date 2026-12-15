@@ -2,6 +2,7 @@ use std::any::{Any, TypeId};
 use std::fmt;
 
 use crate::Database;
+#[cfg(feature = "accumulator")]
 use crate::database::RawDatabase;
 use crate::function::{FunctionIngredientRef, VerifyResult};
 use crate::hash::{FxHashSet, FxIndexSet};
@@ -66,13 +67,12 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
 
     /// Has the value for `input` in this ingredient changed after `revision`?
     ///
-    /// # Safety
-    ///
-    /// The passed in database needs to be the same one that the ingredient was created with.
-    unsafe fn maybe_changed_after(
+    /// `db` is a database with its storage, which is of one database and no other, so what an ingredient does with
+    /// it, which is to use the storage and to see the database as the view it was registered with, is as sound as
+    /// the ingredient's being of that storage. An ingredient that sees the database as a view checks that it is.
+    fn maybe_changed_after(
         &self,
-        zalsa: &Zalsa,
-        db: RawDatabase<'_>,
+        db: crate::key::DbAndStorage<'_>,
         input: Id,
         revision: Revision,
     ) -> VerifyResult;

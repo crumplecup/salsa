@@ -66,13 +66,13 @@ where
         self.ingredient_index
     }
 
-    unsafe fn maybe_changed_after(
+    fn maybe_changed_after(
         &self,
-        zalsa: &crate::zalsa::Zalsa,
-        _db: crate::database::RawDatabase<'_>,
+        db: crate::key::DbAndStorage<'_>,
         input: Id,
         revision: crate::Revision,
     ) -> VerifyResult {
+        let zalsa = db.zalsa();
         let metadata = super::SlotMetadata::<C>::new(zalsa.table(), input);
         VerifyResult::changed_if(
             !metadata.is_present(input) || metadata.revisions[self.field_index].load() > revision,

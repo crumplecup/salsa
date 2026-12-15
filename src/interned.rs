@@ -1181,13 +1181,13 @@ where
         self.ingredient_index
     }
 
-    unsafe fn maybe_changed_after(
+    fn maybe_changed_after(
         &self,
-        zalsa: &crate::zalsa::Zalsa,
-        _db: crate::database::RawDatabase<'_>,
+        db: crate::key::DbAndStorage<'_>,
         input: Id,
         _revision: Revision,
     ) -> VerifyResult {
+        let zalsa = db.zalsa();
         self.validate_interned_key(zalsa, input)
     }
 

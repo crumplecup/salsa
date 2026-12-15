@@ -164,10 +164,9 @@ impl<A: Accumulator> Ingredient for IngredientImpl<A> {
         self.index
     }
 
-    unsafe fn maybe_changed_after(
+    fn maybe_changed_after(
         &self,
-        _zalsa: &crate::zalsa::Zalsa,
-        _db: crate::database::RawDatabase<'_>,
+        _db: crate::key::DbAndStorage<'_>,
         _input: Id,
         _revision: Revision,
     ) -> VerifyResult {

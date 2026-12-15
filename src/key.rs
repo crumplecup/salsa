@@ -7,9 +7,14 @@ use crate::zalsa::{IngredientIndex, Zalsa};
 /// A database with its storage, resolved once and passed down a chain of verifications, so that
 /// verifying each edge does not ask the database for its storage again. It is made only from the
 /// database, so the storage it carries is that database's.
+///
+/// Only this crate can make one, so only this crate can verify an edge, and it does so through
+/// [`DatabaseKeyIndex::maybe_changed_after`], which finds the ingredient of the edge in this storage. That is what
+/// an ingredient that is given one relies on: that it is of the storage in it.
 #[derive(Clone, Copy)]
-pub(crate) struct DbAndStorage<'db> {
-    db: &'db dyn crate::Database,
+pub struct DbAndStorage<'db> {
+    // The thin pointer, so that the two together are two words and are passed in registers.
+    db: crate::database::RawDatabase<'db>,
     zalsa: &'db Zalsa,
 }
 
@@ -17,13 +22,13 @@ impl<'db> DbAndStorage<'db> {
     #[inline]
     pub(crate) fn new(db: &'db dyn crate::Database) -> Self {
         Self {
-            db,
+            db: db.into(),
             zalsa: crate::zalsa::ZalsaDatabase::zalsa(db),
         }
     }
 
     #[inline]
-    pub(crate) fn db(self) -> &'db dyn crate::Database {
+    pub(crate) fn db(self) -> crate::database::RawDatabase<'db> {
         self.db
     }
 
@@ -67,14 +72,9 @@ impl DatabaseKeyIndex {
         db: DbAndStorage<'_>,
         last_verified_at: crate::Revision,
     ) -> VerifyResult {
-        let zalsa = db.zalsa();
-        // SAFETY: The ingredient and erased pointer come from the same database
-        // borrow: `DbAndStorage` is made only from the database whose storage it carries.
-        unsafe {
-            zalsa
-                .lookup_ingredient(self.ingredient_index())
-                .maybe_changed_after(zalsa, db.db().into(), self.key_index(), last_verified_at)
-        }
+        db.zalsa()
+            .lookup_ingredient(self.ingredient_index())
+            .maybe_changed_after(db, self.key_index(), last_verified_at)
     }
 
     pub(crate) fn remove_stale_output(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex) {

@@ -12,6 +12,7 @@ use std::sync::atomic::Ordering;
 #[cfg(feature = "persistence")]
 use crate::Database;
 use crate::cycle::{CycleRecoveryStrategy, IterationStamp, ProvisionalStatus};
+#[cfg(feature = "accumulator")]
 use crate::database::RawDatabase;
 #[cfg(feature = "persistence")]
 use crate::flatten::EdgeFlattener;
@@ -1081,15 +1082,22 @@ where
         self.index
     }
 
-    unsafe fn maybe_changed_after(
+    fn maybe_changed_after(
         &self,
-        zalsa: &Zalsa,
-        db: RawDatabase<'_>,
+        db: crate::key::DbAndStorage<'_>,
         input: Id,
         revision: Revision,
     ) -> VerifyResult {
-        // SAFETY: The `db` belongs to the ingredient as per caller invariant
-        let db = unsafe { self.view_caster_in(zalsa).downcast_unchecked(db) };
+        let zalsa = db.zalsa();
+        // Nothing outside the crate can make the `DbAndStorage` that this is given, and the one place in the crate
+        // that gives it (`DatabaseKeyIndex::maybe_changed_after`) finds this ingredient in that proof's own storage.
+        // A mismatch is looked for in the tests, and not on every edge that is verified: it was measured, and it is
+        // a few instructions on each one.
+        #[cfg(debug_assertions)]
+        zalsa.assert_ingredient(self);
+        // SAFETY: `db` is the database of the storage that has this ingredient, so it is of the type that the view
+        // was registered from.
+        let db = unsafe { self.view_caster_in(zalsa).downcast_unchecked(db.db()) };
         self.maybe_changed_after(db, input, revision)
     }
 
