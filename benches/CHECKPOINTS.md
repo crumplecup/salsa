@@ -22,6 +22,12 @@ against, then put the tree back.
 `persistence_gain` counts the timed part of each case only (set-up is not counted). `wide_queries` counts the whole
 process, so only the difference of a plain case and its session case (`X` and `X_in`) says what a read costs.
 
+## Where the binaries are
+
+The binaries a checkpoint was measured with are kept in `checkpoint-bins/<date>/` (not in git: the folder is ignored),
+named by the commit they were built from, so the next checkpoint can be run against them without building the old
+commit again. A bench binary is the file `cargo bench --no-run` names; the rust-analyzer ones are release builds of the fork.
+
 ## 2026-12-14: after sessions, movements, detached handles, queries and the statistics counters
 
 Measured at salsa `9d1b1e32` (branch `detached-handle`), against `7476412c`, the commit before that work.
