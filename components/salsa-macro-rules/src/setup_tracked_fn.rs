@@ -279,6 +279,7 @@ macro_rules! setup_tracked_fn {
                         {
                         }
 
+                        #[allow(unused_lifetimes)]
                         fn assert_query_input_is_persistable<$db_lt>() {
                             query_input_is_persistable::<$($interned_input_ty),*>();
                         }
