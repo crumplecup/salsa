@@ -48,6 +48,9 @@ pub struct ZalsaLocal {
     /// What it holds is the right to write a page, which no other thread has.
     most_recent_pages: RefCell<FxHashMap<IngredientIndex, PageWriter>>,
 
+    /// What the users of this handle keep for a stretch of the database, by type (see [`Scratch`]).
+    scratch: RefCell<FxHashMap<std::any::TypeId, ScratchSlot>>,
+
     cancelled: CancellationToken,
 
     /// How many scopes are reading without recording what they read (see `keyed::unrecorded`).
@@ -62,6 +65,24 @@ pub struct ZalsaLocal {
     /// The lowest durability of what the scopes that do not record have read.
     #[cfg(feature = "persistence")]
     unrecorded_durability: std::cell::Cell<Durability>,
+}
+
+/// A kind of value that a handle keeps while the database is not reached by mutable access, and that
+/// what borrows the database may use: a cache of what is interned outside the database, say.
+///
+/// `At<'db>` is that value as it is for the borrow `'db` of the database. It is made fresh (`Default`)
+/// when the handle first asks, and again after the database was reached by mutable access (a new
+/// revision, or [`Database::exclusive`](crate::Database::exclusive)), which is when what `'db`
+/// values refer to may have been freed. [`ZalsaLocal::with_scratch`] is the only way to it.
+pub trait Scratch: 'static {
+    /// The value, for a borrow of the database that lasts `'db`.
+    type At<'db>: Default + Send;
+}
+
+struct ScratchSlot {
+    epoch: u64,
+    /// A `S::At<'static>`, for the `S` that is the slot's key.
+    value: Box<dyn std::any::Any + Send>,
 }
 
 #[cfg(feature = "persistence")]
@@ -119,6 +140,7 @@ impl ZalsaLocal {
         ZalsaLocal {
             query_stack: RefCell::new(QueryStack::default()),
             most_recent_pages: RefCell::new(FxHashMap::default()),
+            scratch: RefCell::new(FxHashMap::default()),
             cancelled: CancellationToken::default(),
             #[cfg(feature = "persistence")]
             unrecorded: std::cell::Cell::new(0),
@@ -127,6 +149,40 @@ impl ZalsaLocal {
             #[cfg(feature = "persistence")]
             unrecorded_durability: std::cell::Cell::new(Durability::NEVER_CHANGE),
         }
+    }
+
+    /// Runs `f` with this handle's `S` for the borrow `'db` of the database.
+    ///
+    /// What was kept is the same until the database is reached by mutable access, which cannot happen
+    /// while `'db` is: it is a new value after.
+    pub fn with_scratch<'db, S: Scratch, R>(
+        &self,
+        zalsa: &'db Zalsa,
+        f: impl FnOnce(&mut S::At<'db>) -> R,
+    ) -> R {
+        let epoch = zalsa.scratch_epoch();
+        let key = std::any::TypeId::of::<S>();
+        // Taken out, so `f` can use another kind of scratch, and so that one lost to a panic is made anew.
+        let kept = self.scratch.borrow_mut().remove(&key);
+        let mut slot = match kept {
+            Some(slot) if slot.epoch == epoch => slot,
+            _ => ScratchSlot {
+                epoch,
+                value: Box::new(S::At::<'static>::default()),
+            },
+        };
+        let value = slot
+            .value
+            .downcast_mut::<S::At<'static>>()
+            .expect("a slot holds the type of its key");
+        // SAFETY: `value` is only lengthened or shortened between `'static` and `'db` in what it refers
+        // to, which are values whose lifetime is the borrow of the database. It was kept in the epoch of
+        // `zalsa`, and the epoch ends when the database is reached by mutable access, which `'db` (a
+        // borrow of it) excludes; so what it holds is of this stretch, and is valid for `'db`.
+        let value = unsafe { &mut *std::ptr::from_mut(value).cast::<S::At<'db>>() };
+        let result = f(value);
+        self.scratch.borrow_mut().insert(key, slot);
+        result
     }
 
     #[cfg(feature = "persistence")]

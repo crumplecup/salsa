@@ -264,6 +264,11 @@ pub struct Zalsa {
     /// Indices of ingredients that require reset when a new revision starts.
     ingredients_requiring_reset: Vec<IngredientIndex>,
 
+    /// Counts the times that the database was reached by mutable access: a new revision, or the proof that
+    /// nothing else is using it. What a handle keeps for a stretch in which nothing can have been freed
+    /// (see [`crate::zalsa_local::Scratch`]) is of one count.
+    scratch_epoch: u64,
+
     event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync>>,
 
     #[cfg(feature = "persistence")]
@@ -358,6 +363,7 @@ impl Zalsa {
             #[cfg(feature = "persistence")]
             jars: Vec::new(),
             ingredients_requiring_reset: Vec::new(),
+            scratch_epoch: 0,
             memo_ingredient_indices: Default::default(),
             memo_types: Default::default(),
             #[cfg(feature = "persistence")]
@@ -941,9 +947,21 @@ impl Zalsa {
         ExclusiveMemos::new(self)
     }
 
+    /// What a handle's scratch was made in: it is the same only while no mutable access has been had.
+    #[inline]
+    pub(crate) fn scratch_epoch(&self) -> u64 {
+        self.scratch_epoch
+    }
+
+    /// Ends the stretch that scratch was made in, for the mutable access that is not a new revision.
+    pub(crate) fn end_scratch_epoch(&mut self) {
+        self.scratch_epoch += 1;
+    }
+
     /// Triggers a new revision.
     #[doc(hidden)]
     pub fn new_revision(&mut self) -> Revision {
+        self.scratch_epoch += 1;
         let new_revision = self.store.runtime.new_revision();
         #[cfg(feature = "detailed-trace")]
         let _span = crate::tracing::debug_span!("new_revision", ?new_revision).entered();

@@ -360,7 +360,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// As [`Self::trigger_cancellation`] can deadlock, so can this, if a snapshot of this database is
     /// owned by the current thread.
     fn exclusive(&mut self) -> Exclusive<'_> {
-        let _ = self.zalsa_mut();
+        self.zalsa_mut().end_scratch_epoch();
         Exclusive(std::marker::PhantomData)
     }
 
@@ -1877,6 +1877,21 @@ mod memory_usage {
         fn page_info_is_none_without_page_fills() {
             assert_eq!(PageInfo::from_page_fills(128, Vec::new()), None);
         }
+    }
+}
+
+impl dyn Database + '_ {
+    /// Runs `f` with this handle's [`Scratch`] of kind `S`, for the borrow of the database that `self` is.
+    ///
+    /// It is the same value on each call until the database is reached by mutable access (a new
+    /// revision, or [`Database::exclusive`]), and a fresh one after, so what `S` holds of the database
+    /// cannot outlive what it refers to.
+    pub fn with_scratch<'db, S: crate::Scratch, R>(
+        &'db self,
+        f: impl FnOnce(&mut S::At<'db>) -> R,
+    ) -> R {
+        crate::zalsa::ZalsaDatabase::zalsa_local(self)
+            .with_scratch::<S, R>(crate::zalsa::ZalsaDatabase::zalsa(self), f)
     }
 }
 

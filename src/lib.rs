@@ -427,7 +427,7 @@ pub use self::variants::{KeptResults, kept_results};
 pub use self::zalsa::IngredientIndex;
 #[cfg(feature = "persistence")]
 pub use self::zalsa::{MemoLayer, MemoLayerSwapError};
-pub use self::zalsa_local::CancellationToken;
+pub use self::zalsa_local::{CancellationToken, Scratch};
 pub use crate::attach::{attach, attach_allow_change, with_attached_database};
 pub use crate::interned::{HashEqLike, Lookup};
 
