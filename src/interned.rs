@@ -324,14 +324,17 @@ where
     #[cfg(feature = "persistence")]
     fn inspected<'a>(
         inspection: &'a crate::zalsa::MemoInspection<'_>,
-    ) -> impl Iterator<Item = (Id, &'a Value<C>)> + 'a {
+    ) -> impl Iterator<Item = (Id, persistence::Inspected<'a, C>)> + 'a {
         inspection
             .storage()
             .table()
             .slots_of::<Value<C>>()
             .map(|(_, value)| {
                 // SAFETY: As above: `value` is in the inspected storage, which cannot reuse it.
-                (unsafe { *value.lru.id.get() }, value)
+                (
+                    unsafe { *value.lru.id.get() },
+                    persistence::Inspected::of(value, inspection),
+                )
             })
     }
 
@@ -1876,7 +1879,7 @@ mod persistence {
 
             // Every slot is written, in the order they were allocated, so that restoring gives each the id it had. The key is text, as a memo's is, so that the tool
             // that cuts the entries into chunks can say which are which.
-            let slots: Vec<(String, &Value<C>)> = Value::<C>::inspected(inspection)
+            let slots: Vec<(String, Inspected<'_, C>)> = Value::<C>::inspected(inspection)
                 .map(|(id, value)| (id.as_bits().to_string(), value))
                 .collect();
 
@@ -1892,8 +1895,9 @@ mod persistence {
                         .collect()
                 })
                 .unwrap_or_default();
-            let unchanged =
-                |value: &Value<C>| !value.changed.load(std::sync::atomic::Ordering::Acquire);
+            let unchanged = |value: &Inspected<'_, C>| {
+                !value.changed.load(std::sync::atomic::Ordering::Acquire)
+            };
 
             // Each slot, and each run that stands for a chunk, is an entry; the length is not known before the runs are.
             let blobs = crate::blob::writing();
@@ -1927,7 +1931,7 @@ mod persistence {
                     &mut map,
                     blobs,
                     key,
-                    *value,
+                    value,
                     serde::ser::Error::custom,
                 )?;
                 at += 1;
@@ -1945,7 +1949,29 @@ mod persistence {
         }
     }
 
-    impl<C> serde::Serialize for Value<C>
+    /// A value of the inspected storage, which can be saved because the inspection that it was made
+    /// with is held: `Value::inspected` is the only way to have one.
+    pub(super) struct Inspected<'a, C: Configuration>(&'a Value<C>);
+
+    impl<'a, C: Configuration> Inspected<'a, C> {
+        /// `value`, which `inspection` is of the storage of.
+        pub(super) fn of(
+            value: &'a Value<C>,
+            _inspection: &'a crate::zalsa::MemoInspection<'_>,
+        ) -> Self {
+            Self(value)
+        }
+    }
+
+    impl<C: Configuration> std::ops::Deref for Inspected<'_, C> {
+        type Target = Value<C>;
+
+        fn deref(&self) -> &Value<C> {
+            self.0
+        }
+    }
+
+    impl<C> serde::Serialize for Inspected<'_, C>
     where
         C: Configuration,
     {
@@ -1962,15 +1988,15 @@ mod persistence {
                 shard: _,
                 memos: _,
                 changed: _,
-            } = self;
+            } = self.0;
             let LruEntry {
                 link: _,
                 id: _,
                 last_interned_at,
             } = lru;
 
-            // SAFETY: The safety invariant of `Ingredient::serialize` ensures we have exclusive access
-            // to the database.
+            // SAFETY: An `Inspected` is made with an inspection, which holds the storage's exclusive guard:
+            // nothing writes the fields while this is saved.
             let fields = unsafe { &*fields.get() };
 
             let durability = durability.load();
