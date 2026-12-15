@@ -26,6 +26,7 @@ pub(super) trait KeptMemo {
 pub(super) trait KeepSource {
     fn persists(&self) -> bool;
     fn name(&self) -> &'static str;
+    #[cfg(feature = "accumulator")]
     fn index(&self) -> IngredientIndex;
     fn layers(&self) -> &Layers;
     fn sync_table(&self) -> &SyncTable;
@@ -37,12 +38,10 @@ pub(super) trait KeepSource {
 }
 
 pub(super) fn keep_variants(source: &dyn KeepSource, database: &dyn Database) -> (u64, u64) {
-    let (persist, name, index, layers) = (
-        source.persists(),
-        source.name(),
-        source.index(),
-        source.layers(),
-    );
+    let (persist, name, layers) = (source.persists(), source.name(), source.layers());
+    // Only what the accumulators of a query are saved with is asked of the query by its index.
+    #[cfg(feature = "accumulator")]
+    let index = source.index();
     let zalsa = database.zalsa();
     if !layers.recording.load(std::sync::atomic::Ordering::Acquire) {
         return (0, 0);
@@ -376,6 +375,7 @@ impl<C: super::Configuration> KeepSource for super::IngredientImpl<C> {
         C::DEBUG_NAME
     }
 
+    #[cfg(feature = "accumulator")]
     fn index(&self) -> IngredientIndex {
         self.index
     }

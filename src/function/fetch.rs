@@ -137,6 +137,7 @@ where
 {
     /// Record the native query edge even when the caller only reads side outputs.
     /// This must not require decoding the memo's return value.
+    #[cfg(any(not(feature = "persistence"), feature = "accumulator"))]
     #[inline]
     pub(super) fn record_memo_read(&self, zalsa_local: &ZalsaLocal, id: Id, memo: &Memo<C>) {
         self.eviction.record_use(id);
@@ -162,6 +163,7 @@ where
         self.refresh_memo_for::<false>(db, zalsa, zalsa_local, id)
     }
 
+    #[cfg(feature = "accumulator")]
     #[inline(always)]
     fn refresh_memo_for<'db, const NEEDS_VALUE: bool>(
         &'db self,
