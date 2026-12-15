@@ -57,3 +57,54 @@ fn holding_the_value_is_one_read() {
     assert_eq!(read_once(&db, cell), 200);
     assert_eq!(reads_of_double(), (1, 0));
 }
+
+#[salsa::tracked]
+impl Cell {
+    #[salsa::tracked(returns(copy))]
+    fn tripled(self, db: &dyn Database) -> u32 {
+        *self.value(db) * 3
+    }
+}
+
+/// The hits of `name`, by the line they were called from, with the lines that made them.
+fn hits_of(name: &str) -> Vec<u64> {
+    let mut lines: Vec<_> = salsa::hits_by_site()
+        .into_iter()
+        .filter(|(query, file, _, _)| {
+            query.contains(name) && file.ends_with("session_seared_statistics.rs")
+        })
+        .map(|(_, _, line, hits)| (line, hits))
+        .collect();
+    lines.sort();
+    lines.into_iter().map(|(_, hits)| hits).collect()
+}
+
+#[test]
+fn hits_are_counted_for_the_line_that_made_them() {
+    let db = salsa::DatabaseImpl::default();
+    let cell = Cell::new(&db, 1);
+
+    // The first call runs the query, and the rest are hits: three from one line and one from the other.
+    double(&db, cell);
+    for _ in 0..3 {
+        double(&db, cell);
+    }
+    double(&db, cell);
+
+    assert_eq!(hits_of("double"), vec![3, 1]);
+}
+
+#[test]
+fn hits_of_a_method_are_counted_for_the_line_that_called_the_method() {
+    let db = salsa::DatabaseImpl::default();
+    let cell = Cell::new(&db, 1);
+
+    cell.tripled(&db);
+    for _ in 0..5 {
+        cell.tripled(&db);
+    }
+    cell.tripled(&db);
+    cell.tripled(&db);
+
+    assert_eq!(hits_of("tripled"), vec![5, 1, 1]);
+}

@@ -272,6 +272,10 @@ impl Macro {
         };
 
         fn_item.block = block;
+        if cfg!(feature = "statistics") {
+            // So that what it calls says where the method was called from.
+            fn_item.attrs.push(syn::parse_quote!(#[track_caller]));
+        }
 
         Ok(())
     }

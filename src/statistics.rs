@@ -305,6 +305,7 @@ pub(crate) fn note_fetch_hit(
         if let Some(count) = FETCH_HITS_BY_INGREDIENT.get(read) {
             count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
+        note_hit_site(ingredient);
         let reader = zalsa_local
             .active_query()
             .map_or(READERS_COUNTED, |(key, _)| {
@@ -430,6 +431,62 @@ pub fn reads_by_ingredient() -> std::collections::HashMap<&'static str, (u64, u6
             entry.1 += repeat;
         }
     }
+    counted
+}
+
+#[cfg(feature = "statistics")]
+thread_local! {
+    /// Where the tracked function that is being called was called from: set by the call, read by the fetch it makes.
+    static CALLED_FROM: std::cell::Cell<Option<&'static std::panic::Location<'static>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(feature = "statistics")]
+static HITS_BY_SITE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<(u32, &'static std::panic::Location<'static>), u64>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// A tracked function was called from `at`: the hits of the fetch it makes are counted for that place.
+#[inline(always)]
+pub fn note_site(at: &'static std::panic::Location<'static>) {
+    #[cfg(feature = "statistics")]
+    CALLED_FROM.with(|site| site.set(Some(at)));
+    #[cfg(not(feature = "statistics"))]
+    let _ = at;
+}
+
+#[cfg(feature = "statistics")]
+fn note_hit_site(ingredient: crate::IngredientIndex) {
+    if let Some(at) = CALLED_FROM.with(|site| site.get())
+        && let Ok(mut sites) = HITS_BY_SITE.lock()
+    {
+        *sites.entry((ingredient.as_u32(), at)).or_default() += 1;
+    }
+}
+
+/// How many hits each query got from each place it was called from, as the file and line, by the name of the query:
+/// which line of the program reads the same result over and over. Only the calls that the macros say where they were
+/// made from are counted, which is every tracked function and method, with the `statistics` feature on.
+#[cfg(feature = "statistics")]
+pub fn hits_by_site() -> Vec<(&'static str, &'static str, u32, u64)> {
+    let names = NAMES.lock().map(|names| names.clone()).unwrap_or_default();
+    let mut counted: Vec<_> = HITS_BY_SITE
+        .lock()
+        .map(|sites| {
+            sites
+                .iter()
+                .map(|(&(read, at), &hits)| {
+                    (
+                        names.get(read as usize).copied().unwrap_or(""),
+                        at.file(),
+                        at.line(),
+                        hits,
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    counted.sort_by_key(|&(_, _, _, hits)| std::cmp::Reverse(hits));
     counted
 }
 

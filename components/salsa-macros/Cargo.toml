@@ -19,3 +19,5 @@ syn = { version = "3.0.0", features = ["extra-traits", "full", "visit", "visit-m
 [features]
 default = []
 persistence = []
+# The functions that tracked functions are made into say where they were called from, for the counts by place.
+statistics = []

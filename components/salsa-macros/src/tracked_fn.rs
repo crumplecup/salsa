@@ -83,7 +83,15 @@ impl Macro {
     fn try_fn(&self, item: syn::ItemFn) -> syn::Result<TokenStream> {
         let ValidFn { db_ident, db_path } = self.validity_check(&item)?;
 
-        let attrs = &item.attrs;
+        // With the `statistics` feature, the function says where it was called from, for the counts of reads by place.
+        let track_sites = cfg!(feature = "statistics");
+        let attrs: Vec<syn::Attribute> = item
+            .attrs
+            .iter()
+            .cloned()
+            .chain(track_sites.then(|| syn::parse_quote!(#[track_caller])))
+            .collect();
+        let attrs = &attrs;
         let fn_name = &item.sig.ident;
         let vis = &item.vis;
         let db_lt = db_lifetime::db_lifetime(&item.sig.generics);
@@ -239,6 +247,7 @@ impl Macro {
                 values_equal: {#eq},
                 needs_interner: #needs_interner,
                 expose: #expose,
+                track_sites: #track_sites,
                 heap_size_fn: #(#heap_size_fn)*,
                 eviction: ::salsa::plumbing::function::#policy,
                 eviction_capacity: #capacity,

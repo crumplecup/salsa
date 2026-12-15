@@ -214,6 +214,7 @@ pub trait TrackedFn {
     type Returned<'db>;
 
     /// A call, as the function is called: with the database that is attached, and no session.
+    #[cfg_attr(feature = "statistics", track_caller)]
     fn call<'db>(&self, db: &'db Self::Db, input: Self::Input<'db>) -> Self::Returned<'db>;
 }
 

@@ -59,6 +59,9 @@ macro_rules! setup_tracked_fn {
         // for a function that is defined where nothing outside can name it: a tracked method.
         expose: $expose:tt,
 
+        // Whether the function says where it was called from, which is what the counts of reads by place are of.
+        track_sites: $track_sites:tt,
+
         // The function used to implement `C::heap_size`.
         heap_size_fn: $($heap_size_fn:path)?,
 
@@ -101,6 +104,10 @@ macro_rules! setup_tracked_fn {
             $($input_id: $input_ty,)*
         ) -> ::salsa::plumbing::return_mode_ty!(($return_mode, __), $db_lt, $output_ty) {
             use ::salsa::plumbing as $zalsa;
+
+            $zalsa::macro_if! { $track_sites =>
+                $zalsa::note_site(::core::panic::Location::caller());
+            }
 
             $zalsa::attach_query($db, |zalsa, zalsa_local| {
                 let result = $zalsa::macro_if! {
@@ -391,6 +398,21 @@ macro_rules! setup_tracked_fn {
             }
 
             $zalsa::macro_if! { $expose =>
+                $zalsa::macro_if! {
+                    if $track_sites {
+                impl $zalsa::TrackedFn for __SalsaFn {
+                    type Db = dyn $Db;
+                    type Input<$db_lt> = ($($input_ty,)*);
+                    type Returned<$db_lt> = $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty);
+
+                    #[inline(always)]
+                    #[track_caller]
+                    fn call<$db_lt>(&self, db: &$db_lt dyn $Db, input: Self::Input<$db_lt>) -> Self::Returned<$db_lt> {
+                        let ($($input_id,)*) = input;
+                        $fn_name(db, $($input_id),*)
+                    }
+                }
+                    } else {
                 impl $zalsa::TrackedFn for __SalsaFn {
                     type Db = dyn $Db;
                     type Input<$db_lt> = ($($input_ty,)*);
@@ -400,6 +422,8 @@ macro_rules! setup_tracked_fn {
                     fn call<$db_lt>(&self, db: &$db_lt dyn $Db, input: Self::Input<$db_lt>) -> Self::Returned<$db_lt> {
                         let ($($input_id,)*) = input;
                         $fn_name(db, $($input_id),*)
+                    }
+                }
                     }
                 }
 

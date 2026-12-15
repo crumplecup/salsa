@@ -294,9 +294,9 @@ pub use statistics::save_phases;
 pub use statistics::{
     FetchCounts, deep_unchanged_by_ingredient, deep_verification_outcomes, deep_verifications,
     deep_verifications_by_durability, deep_verifications_by_ingredient, edges_expanded,
-    fetches_by_ingredient, flatten_breadth, hits_by_reader, input_writes, last_forgotten,
-    persisted_executions, reads_by_ingredient, revisions_started, set_positions_scanned,
-    set_verifications, stale_by_cause,
+    fetches_by_ingredient, flatten_breadth, hits_by_reader, hits_by_site, input_writes,
+    last_forgotten, persisted_executions, reads_by_ingredient, revisions_started,
+    set_positions_scanned, set_verifications, stale_by_cause,
 };
 pub use tracked_struct::dead_reads;
 #[cfg(feature = "persistence")]
@@ -446,6 +446,8 @@ pub mod prelude {
 pub mod plumbing {
     pub use std::any::TypeId;
     pub use std::option::Option::{self, None, Some};
+
+    pub use crate::statistics::note_site;
 
     #[cfg(feature = "accumulator")]
     pub use salsa_macro_rules::setup_accumulator_impl;

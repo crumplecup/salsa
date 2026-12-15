@@ -78,7 +78,7 @@ macros = ["dep:salsa-macros"]
 salsa_unstable = []
 # Process-wide counts of what verification, restoration and saving did (`salsa::deep_verifications`
 # and the like). Off by default: counting is on the hot paths of fetching and verifying.
-statistics = []
+statistics = ["salsa-macros?/statistics"]
 
 # This interlocks the `salsa-macros` and `salsa` versions together
 # preventing scenarios where they could diverge in a given project
