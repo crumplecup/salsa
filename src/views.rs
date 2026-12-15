@@ -283,11 +283,13 @@ impl Views {
     /// If the underlying type of `db` is not the same as the database type this downcasts was created for.
     pub fn downcaster_for<DbView: ?Sized + Any>(&self) -> &DatabaseDownCaster<DbView> {
         let view_type_id = TypeId::of::<DbView>();
-        for (_, registered) in self.view_casters.iter() {
+        let mut index = 0;
+        while let Some(registered) = self.view_casters.get(index) {
             if registered.target_type_id == view_type_id {
                 // SAFETY: The target type matches.
                 return unsafe { registered.caster.typed::<DbView>() };
             }
+            index += 1;
         }
 
         panic!(
