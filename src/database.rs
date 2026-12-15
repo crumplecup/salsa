@@ -375,8 +375,9 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     /// As [`Self::trigger_cancellation`] can deadlock, so can this, if a snapshot of this database is
     /// owned by the current thread.
     fn exclusive(&mut self) -> Exclusive<'_> {
-        self.zalsa_mut().end_scratch_epoch();
-        Exclusive(std::marker::PhantomData)
+        let zalsa = self.zalsa_mut();
+        zalsa.end_scratch_epoch();
+        Exclusive(zalsa)
     }
 
     /// Retrieves a [`CancellationToken`] for the current database handle.
@@ -1935,8 +1936,16 @@ impl dyn Database + '_ {
 /// db.synthetic_write(salsa::Durability::LOW);
 /// drop(proof);
 /// ```
-#[derive(Debug)]
-pub struct Exclusive<'db>(std::marker::PhantomData<&'db mut ()>);
+pub struct Exclusive<'db>(
+    // Without persistence it is only the borrow that makes the proof; with it, the access the walker needs.
+    #[cfg_attr(not(feature = "persistence"), allow(dead_code))] &'db mut crate::zalsa::Zalsa,
+);
+
+impl std::fmt::Debug for Exclusive<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Exclusive").finish()
+    }
+}
 
 /// The databases that exist in the process, and the gate that creating one passes.
 static DATABASES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -1963,6 +1972,16 @@ impl Drop for Exists {
 }
 
 impl Exclusive<'_> {
+    /// Says to `tracer` every handle that the database keeps, as [`Database::trace_handles`] does, and
+    /// nothing else can run or change what it says while it does: this is the proof of that.
+    ///
+    /// Taken before [`Self::sole`], the handles it says are the ones that exist when the sole proof is held,
+    /// since neither the database nor any other can be used in between.
+    #[cfg(feature = "persistence")]
+    pub fn trace_handles(&mut self, tracer: &mut dyn crate::Tracer) {
+        self.0.trace_handles(tracer);
+    }
+
     /// The proof that this is the only database in the process, which no other can join for as long as it is held.
     ///
     /// [`Exclusive`] says that nothing else uses this database. It does not say that nothing else

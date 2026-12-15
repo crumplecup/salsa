@@ -138,3 +138,20 @@ fn the_walker_says_the_handles_in_interned_fields() {
     seen.0.sort_unstable();
     assert_eq!(seen.0, [900, 901]);
 }
+
+/// The exclusive proof says the same handles, so a caller can trace and then take the sole proof from it.
+#[cfg(feature = "persistence")]
+#[test]
+fn the_exclusive_proof_says_the_handles_too() {
+    let mut db = salsa::DatabaseImpl::new();
+    let a = Input::new(&db, 700);
+    pair_of(&db, a);
+
+    let mut seen = Seen::default();
+    {
+        let mut exclusive = salsa::Database::exclusive(&mut db);
+        exclusive.trace_handles(&mut seen);
+    }
+    seen.0.sort_unstable();
+    assert_eq!(seen.0, [700, 701, 702]);
+}
