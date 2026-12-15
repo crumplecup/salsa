@@ -43,6 +43,20 @@ impl Registered {
             caster: ViewCaster::new::<Concrete, DbView>(func),
         }
     }
+
+    /// This cast as the cast of `DbView`, when `DbView` is what it casts to.
+    ///
+    /// The type that was registered is compared here, beside the one place that relies on it, so
+    /// that no caller has anything to promise.
+    #[inline]
+    fn typed<DbView: ?Sized + Any>(&self) -> Option<&DatabaseDownCaster<DbView>> {
+        if self.target_type_id != TypeId::of::<DbView>() {
+            return None;
+        }
+        // SAFETY: `target_type_id` is that of the `DbView` that `Registered::new` was given the
+        // coercion for, and it is the only thing that sets it with the caster.
+        Some(unsafe { self.caster.typed::<DbView>() })
+    }
 }
 
 #[cfg(feature = "persistence")]
@@ -249,31 +263,23 @@ impl Views {
             TypeId::of::<Concrete>(),
             "mismatched source type"
         );
-        let target_type_id = TypeId::of::<DbView>();
-        if let Some((_, registered)) = self
-            .view_casters
-            .iter()
-            .find(|(_, registered)| registered.target_type_id == target_type_id)
-        {
-            // SAFETY: The target type matches.
-            return unsafe { registered.caster.typed::<DbView>() };
+        if let Some(caster) = self.try_downcaster_for::<DbView>() {
+            return caster;
         }
 
         let idx = self
             .view_casters
             .push(Registered::new::<Concrete, DbView>(func));
-        // SAFETY: We registered this cast for `DbView`.
-        unsafe { self.view_casters[idx].caster.typed::<DbView>() }
+        self.view_casters[idx]
+            .typed::<DbView>()
+            .expect("the cast that was just registered is of the view it was registered for")
     }
 
     /// The downcaster to `dyn DbView` if one has been registered, and `None` if not.
     pub fn try_downcaster_for<DbView: ?Sized + Any>(&self) -> Option<&DatabaseDownCaster<DbView>> {
-        let view_type_id = TypeId::of::<DbView>();
         self.view_casters
             .iter()
-            .find(|(_, registered)| registered.target_type_id == view_type_id)
-            // SAFETY: The target type matches.
-            .map(|(_, registered)| unsafe { registered.caster.typed::<DbView>() })
+            .find_map(|(_, registered)| registered.typed::<DbView>())
     }
 
     /// Retrieve an downcaster function to `dyn DbView`.
@@ -282,12 +288,10 @@ impl Views {
     ///
     /// If the underlying type of `db` is not the same as the database type this downcasts was created for.
     pub fn downcaster_for<DbView: ?Sized + Any>(&self) -> &DatabaseDownCaster<DbView> {
-        let view_type_id = TypeId::of::<DbView>();
         let mut index = 0;
         while let Some(registered) = self.view_casters.get(index) {
-            if registered.target_type_id == view_type_id {
-                // SAFETY: The target type matches.
-                return unsafe { registered.caster.typed::<DbView>() };
+            if let Some(caster) = registered.typed::<DbView>() {
+                return caster;
             }
             index += 1;
         }
