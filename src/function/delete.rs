@@ -306,7 +306,15 @@ impl<T> SharedBox<T> {
 
     /// Take ownership of an allocation displaced from one of `zalsa`'s memo slots. Its
     /// published aliases borrow `zalsa` and cannot survive its next exclusive revision change.
-    #[cfg(any(not(feature = "persistence"), all(test, not(feature = "shuttle"))))]
+    #[cfg(any(
+        not(feature = "persistence"),
+        all(
+            test,
+            feature = "macros",
+            feature = "inventory",
+            not(feature = "shuttle")
+        )
+    ))]
     pub(super) fn displaced(
         value: crate::table::memo::Displaced<T>,
         zalsa: &crate::zalsa::Zalsa,

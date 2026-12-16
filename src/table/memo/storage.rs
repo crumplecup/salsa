@@ -170,7 +170,7 @@ impl Entries<'_> {
         }
     }
 
-    #[cfg(feature = "salsa_unstable")]
+    #[cfg(any(feature = "salsa_unstable", feature = "persistence"))]
     pub(super) fn iter(&self) -> impl Iterator<Item = (usize, NonNull<DummyMemo>)> {
         let (inline, array): (_, &[MemoEntry]) = match *self {
             Self::Empty => (None, &[]),

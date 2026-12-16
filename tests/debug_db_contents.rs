@@ -1,4 +1,4 @@
-#![cfg(feature = "inventory")]
+#![cfg(all(feature = "inventory", feature = "salsa_unstable"))]
 
 #[salsa::interned(debug)]
 struct InternedStruct<'db> {

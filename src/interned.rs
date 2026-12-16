@@ -353,12 +353,18 @@ where
     }
 
     /// Fields of this interned struct.
-    #[cfg(feature = "salsa_unstable")]
-    pub fn fields<'db>(&'db self) -> &'db C::Fields<'db> {
+    #[cfg(any(feature = "salsa_unstable", feature = "persistence"))]
+    pub(crate) fn fields_ref<'db>(&'db self) -> &'db C::Fields<'db> {
         // SAFETY: The public entry API only exposes this value through a
         // ValidatedSlot, which retains its generation for the database borrow.
         let fields = unsafe { &*self.fields.get() };
         C::fields_erasure().restore(fields)
+    }
+
+    /// Fields of this interned struct.
+    #[cfg(feature = "salsa_unstable")]
+    pub fn fields<'db>(&'db self) -> &'db C::Fields<'db> {
+        self.fields_ref()
     }
 
     /// Returns memory usage information about the interned value that `self` is the slot `id` of.
@@ -1237,7 +1243,7 @@ where
         inspection.assert_ingredient(self);
         // Only initialized slots, whose fields the inspection keeps from being reused.
         for (id, value) in Value::<C>::inspected(inspection) {
-            C::trace_fields(value.fields(), tracer);
+            C::trace_fields(value.fields_ref(), tracer);
             // The memos of queries that are asked of this value are in its slot: found here, once, and not by each query.
             crate::table::Table::inspected_memos(inspection, id).trace_memos(inspection, tracer);
         }

@@ -295,13 +295,15 @@ pub use flatten::{RunBuilder, Runs};
 mod statistics;
 #[cfg(feature = "persistence")]
 pub use statistics::save_phases;
+#[cfg(all(feature = "statistics", feature = "persistence"))]
+pub use statistics::set_positions_scanned;
 #[cfg(feature = "statistics")]
 pub use statistics::{
     FetchCounts, deep_unchanged_by_ingredient, deep_verification_outcomes, deep_verifications,
     deep_verifications_by_durability, deep_verifications_by_ingredient, edges_expanded,
     fetches_by_ingredient, flatten_breadth, hits_by_reader, hits_by_site, input_writes,
     last_forgotten, persisted_executions, reads_by_ingredient, revisions_started,
-    set_positions_scanned, set_verifications, stale_by_cause,
+    set_verifications, stale_by_cause,
 };
 pub use tracked_struct::dead_reads;
 #[cfg(feature = "persistence")]
