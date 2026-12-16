@@ -22,6 +22,25 @@ against, then put the tree back.
 `persistence_gain` counts the timed part of each case only (set-up is not counted). `wide_queries` counts the whole
 process, so only the difference of a plain case and its session case (`X` and `X_in`) says what a read costs.
 
+## The census of unsafe and panic sites
+
+The type-safety work (proof tokens in place of `unsafe` and of checks that panic) is measured by a count of sites, and
+each change says what it did to it, beside its cost in instructions. It is a count of text, taken the same way each time,
+and not a measure of risk.
+
+    benches/checkpoint_safety.sh <repo> <rev> <area>=<dir>[,<dir>...] ...  >> benches/checkpoints/<date>-safety_census.tsv
+
+e.g. `benches/checkpoint_safety.sh . HEAD salsa=src,components`, and for the fork
+`benches/checkpoint_safety.sh ../rust-analyzer HEAD hir-ty=crates/hir-ty/src intern=crates/intern/src`. It counts what the
+commit holds (it archives it), so the working tree is not read. `benches/safety_census.py DIR... --files` lists the files, which is
+how to find where the sites are. Not counted: comments, strings, `#[cfg(test)]` code, `tests/`, `benches/`, `examples/`, and
+`mod _memory_usage` (compile-time size checks over a dummy that never runs).
+
+Metrics: `unsafe_block`, `unsafe_fn`, `unsafe_trait`, `unsafe_impl` (`Send`/`Sync` and others), `unsafe_marker` (an impl of
+`Retained` or `SalsaValue`: one per type, structural, and not a debt: the container impls of `trace.rs` are 30 of them), and
+`panic_explicit` (`panic!`, `unreachable!`, `unimplemented!`, `todo!`), `panic_assert` (kept in release), `panic_debug`
+(`debug_assert*`), `panic_expect`, `panic_unwrap`. The *capability* count of unsafe is everything but the markers.
+
 ## Where the binaries are
 
 The binaries a checkpoint was measured with are kept in `checkpoint-bins/<date>/` (not in git: the folder is ignored),
