@@ -271,6 +271,7 @@ mod cycle;
 mod database;
 mod database_impl;
 mod durability;
+mod erasure;
 mod event;
 mod existence;
 mod generation;
@@ -477,6 +478,8 @@ pub mod plumbing {
     pub use crate::database::live_struct_ids;
     pub use crate::database::{Database, current_revision};
     pub use crate::durability::Durability;
+    pub use crate::erasure::dispatch::{Dispatch as ErasureDispatch, Fallback as ErasureFallback};
+    pub use crate::erasure::{Erasure, InternedFieldsOf, OutputOf, TrackedFieldsOf};
     pub use crate::id::{AsId, FromId, FromIdWithDb, Id};
     #[cfg(feature = "persistence")]
     pub use crate::ingredient::LayeredIngredient;

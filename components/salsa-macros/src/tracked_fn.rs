@@ -211,6 +211,18 @@ impl Macro {
         } else {
             quote! {}
         };
+        let output_erasure = if requires_salsa_value {
+            quote! {
+                use #zalsa::{ErasureDispatch, ErasureFallback as _};
+                ErasureDispatch::<#zalsa::OutputOf<Self>>::erasure()
+            }
+        } else {
+            quote! {
+                // SAFETY: `unsafe(non_salsa_values)` makes it the caller's responsibility that the output is
+                // safe to hold across revisions.
+                unsafe { #zalsa::Erasure::<#zalsa::OutputOf<Self>>::unchecked() }
+            }
+        };
         let assert_interned_inputs_are_salsa_values = if requires_salsa_value {
             interned_input_tys
                 .iter()
@@ -257,6 +269,7 @@ impl Macro {
                 persist_arguments: #persist_arguments,
                 assert_interned_inputs_are_salsa_values: { #assert_interned_inputs_are_salsa_values },
                 assert_output_is_salsa_value_or_static: { #assert_output_is_salsa_value_or_static },
+                output_erasure: { #output_erasure },
                 #self_ty
                 unused_names: [
                     #zalsa,

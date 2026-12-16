@@ -82,6 +82,8 @@ macro_rules! setup_tracked_fn {
 
         assert_output_is_salsa_value_or_static: {$($assert_output_is_salsa_value_or_static:tt)*},
 
+        output_erasure: {$($output_erasure:tt)*},
+
         $(self_ty: $self_ty:ty,)?
 
         // Annoyingly macro-rules hygiene does not extend to items defined in the macro.
@@ -489,6 +491,10 @@ macro_rules! setup_tracked_fn {
                 const CYCLE_STRATEGY: $zalsa::CycleRecoveryStrategy = $zalsa::CycleRecoveryStrategy::$cycle_recovery_strategy;
 
                 $($values_equal)+
+
+                fn output_erasure() -> $zalsa::Erasure<$zalsa::OutputOf<Self>> {
+                    $($output_erasure)*
+                }
 
                 fn trace_output(output: &Self::Output<'_>, tracer: &mut dyn ::salsa::Tracer) {
                     use $zalsa::{TraceDispatch, TraceFallback as _};

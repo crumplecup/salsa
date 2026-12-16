@@ -95,6 +95,12 @@ pub unsafe trait Configuration: Any {
     /// The value computed by the function.
     type Output<'db>: Send + Sync;
 
+    /// The proof that what the function returns may be held by its memos at `'static`, and read at the lifetime of the
+    /// borrow of a memo (see [`Erasure`](crate::erasure::Erasure)): the macros make it, from what the output is.
+    fn output_erasure() -> crate::erasure::Erasure<crate::erasure::OutputOf<Self>>
+    where
+        Self: Sized;
+
     /// The eviction policy for this function's memoized values.
     type Eviction: EvictionPolicy;
 

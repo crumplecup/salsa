@@ -604,10 +604,7 @@ impl<C: Configuration> Memo<C> {
         revisions: QueryRevisions,
     ) -> Self {
         Self {
-            value: value.map(|value| {
-                // SAFETY: Guaranteed by `Configuration` and retained only in this memo.
-                unsafe { std::mem::transmute::<C::Output<'_>, C::Output<'static>>(value) }
-            }),
+            value: value.map(|value| C::output_erasure().erase(value)),
             header: MemoHeader::new(revision_now, revisions),
             #[cfg(feature = "persistence")]
             spilled: None,
@@ -669,9 +666,7 @@ impl<C: Configuration> Memo<C> {
             Some(value) => value,
             None => self.decoded()?,
         };
-        // SAFETY: Guaranteed by `Configuration`; the restored lifetime is
-        // bounded by the borrow of this memo.
-        Some(unsafe { std::mem::transmute::<&C::Output<'static>, &C::Output<'_>>(value) })
+        Some(C::output_erasure().restore(value))
     }
 
     #[cfg(feature = "persistence")]
@@ -1506,6 +1501,10 @@ mod _memory_usage {
 
         fn values_equal<'db>(_: &Self::Output<'db>, _: &Self::Output<'db>) -> bool {
             unimplemented!()
+        }
+
+        fn output_erasure() -> crate::erasure::Erasure<crate::erasure::OutputOf<Self>> {
+            crate::erasure::Erasure::lifetime_free()
         }
 
         fn trace_output(_: &Self::Output<'_>, _: &mut dyn crate::Tracer) {}

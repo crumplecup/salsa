@@ -8,6 +8,14 @@ error: lifetime may not live long enough
   |
   = note: this error originates in the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)
 
+error: higher-ranked lifetime error
+ --> tests/compile-fail/derive_retained_field_not_retained.rs:8:1
+  |
+8 | #[salsa::tracked]
+  | ^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)
+
 error[E0521]: borrowed data escapes outside of associated function
  --> tests/compile-fail/derive_retained_field_not_retained.rs:8:1
   |
