@@ -875,10 +875,7 @@ fn validate_same_iteration(
     cycle_heads.iter().all(|head| {
         let head_database_key = head.database_key_index;
         let head_key_index = head_database_key.key_index();
-        let function = zalsa
-            .lookup_ingredient(head_database_key.ingredient_index())
-            .as_function()
-            .expect("cycle heads must be function ingredients");
+        let function = zalsa.lookup_function(head_database_key.ingredient_index());
 
         match function
             .sync_table()

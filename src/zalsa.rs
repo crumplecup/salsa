@@ -570,6 +570,19 @@ impl Zalsa {
         self.store.ingredients_vec[index.as_u32() as usize].as_ref()
     }
 
+    /// The function ingredient at the given index. The indices of cycle heads and of lock owners are of function
+    /// ingredients: they are made from the key of a memo, which only a function has. This is the one place that says so.
+    #[inline]
+    #[track_caller]
+    pub(crate) fn lookup_function(
+        &self,
+        index: IngredientIndex,
+    ) -> crate::function::FunctionIngredientRef<'_> {
+        self.lookup_ingredient(index)
+            .as_function()
+            .expect("the key of a memo is of a function ingredient")
+    }
+
     /// The ingredient with this index, or `None` when this storage has no such one: of an index that
     /// came from a saved state, which is only as good as the state.
     #[cfg(feature = "persistence")]

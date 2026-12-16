@@ -1416,10 +1416,7 @@ fn outer_cycle(
     cycle_heads
         .iter_not_eq(current_key)
         .find(|head| {
-            let function = zalsa
-                .lookup_ingredient(head.database_key_index.ingredient_index())
-                .as_function()
-                .expect("cycle heads must be function ingredients");
+            let function = zalsa.lookup_function(head.database_key_index.ingredient_index());
 
             matches!(
                 function.sync_table().peek_claim(
@@ -1474,10 +1471,7 @@ fn collect_all_cycle_heads(
         let mut max_iteration = IterationStamp::default();
         let mut depends_on_self = false;
 
-        let function = zalsa
-            .lookup_ingredient(current_head.ingredient_index())
-            .as_function()
-            .expect("cycle heads must be function ingredients");
+        let function = zalsa.lookup_function(current_head.ingredient_index());
 
         let provisional_status = function
             .provisional_status(zalsa, current_head.key_index())
@@ -1647,10 +1641,7 @@ fn try_complete_cycle_head(
     let converged = this_converged
         && cycle_heads.iter_not_eq(me).all(|head| {
             let database_key_index = head.database_key_index;
-            let function = zalsa
-                .lookup_ingredient(database_key_index.ingredient_index())
-                .as_function()
-                .expect("cycle heads must be function ingredients");
+            let function = zalsa.lookup_function(database_key_index.ingredient_index());
 
             let converged = function
                 .memo(zalsa, database_key_index.key_index())
@@ -1672,10 +1663,7 @@ fn try_complete_cycle_head(
         // Set the nested cycles as verified. This is necessary because
         // `validate_provisional` doesn't follow cycle heads recursively (and the memos now depend on all cycle heads).
         for head in cycle_heads.iter_not_eq(me) {
-            let function = zalsa
-                .lookup_ingredient(head.database_key_index.ingredient_index())
-                .as_function()
-                .expect("cycle heads must be function ingredients");
+            let function = zalsa.lookup_function(head.database_key_index.ingredient_index());
             if let Some(memo) = function.memo(zalsa, head.database_key_index.key_index()) {
                 memo.header().finalize_cycle_head();
             }
@@ -1715,10 +1703,7 @@ fn try_complete_cycle_head(
 
     // Update the iteration count of nested cycles.
     for head in cycle_heads.iter_not_eq(me) {
-        let function = zalsa
-            .lookup_ingredient(head.database_key_index.ingredient_index())
-            .as_function()
-            .expect("cycle heads must be function ingredients");
+        let function = zalsa.lookup_function(head.database_key_index.ingredient_index());
         if let Some(memo) = function.memo(zalsa, head.database_key_index.key_index()) {
             memo.header()
                 .set_cycle_iteration_count(head.database_key_index, iteration);

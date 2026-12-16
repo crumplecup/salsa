@@ -454,9 +454,7 @@ impl<'me> ClaimGuard<'me> {
         // or `transfer_lock` will panic (at least in debug builds).
         let Some(new_owner_thread_id) = self
             .zalsa
-            .lookup_ingredient(new_owner.ingredient_index())
-            .as_function()
-            .expect("lock owners must be function ingredients")
+            .lookup_function(new_owner.ingredient_index())
             .sync_table()
             .mark_as_transfer_target(new_owner.key_index())
         else {
