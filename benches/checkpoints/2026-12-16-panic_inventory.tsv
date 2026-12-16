@@ -11,16 +11,16 @@ src/container.rs:537	external	expect	let length = u64::from_le_bytes(trailer[..8
 src/container.rs:538	external	expect	let hash = u64::from_le_bytes(trailer[8..16].try_into().expect("eight bytes"));
 src/container.rs:573	external	expect	let mut block = vec![0; usize::try_from(block_end - start).expect("a block fits")];
 src/cycle.rs:410	keep:internal	assert_eq	assert_eq!(
-src/database.rs:1388	external	expect	let serializer = serializer.take().expect(
-src/database.rs:1402	external	expect	result.expect("`Ingredient::serialize` must invoke the serialization callback")
+src/database.rs:1386	external	expect	let serializer = serializer.take().expect(
+src/database.rs:1398	external	expect	result.expect("`Ingredient::serialize` must invoke the serialization callback")
 src/flatten.rs:191	external	expect	*span = u32::try_from(end - u64::from(*before)).expect("fewer than 2^32 edges");
 src/flatten.rs:787	external	expect	let number = u32::try_from(self.edges.len()).expect("fewer than 2^32 persisted edges");
 src/flatten.rs:1464	external	panic	.unwrap_or_else(|| panic!("a live memo must own its restored set {number}"))
-src/function.rs:855	type:identity (storage brand)	panic	panic!(
-src/function.rs:939	type:identity (storage brand)	panic	panic!("recorded memo belongs to another storage");
-src/function.rs:1220	type:identity (storage brand)	expect	.expect("registered query view must match its owning database");
-src/function.rs:1236	type:identity (storage brand)	expect	.expect("registered query view must match its owning database");
-src/function.rs:1994	type:persist capability	assert	assert!(
+src/function.rs:854	type:identity (storage brand)	panic	panic!(
+src/function.rs:937	type:identity (storage brand)	panic	panic!("recorded memo belongs to another storage");
+src/function.rs:1218	type:identity (storage brand)	expect	.expect("registered query view must match its owning database");
+src/function.rs:1234	type:identity (storage brand)	expect	.expect("registered query view must match its owning database");
+src/function.rs:1987	type:persist capability	assert	assert!(
 src/hash.rs:21	keep:internal	unreachable	unreachable!("`TypeId` calls `write_u64`");
 src/id.rs:79	external	expect	Self::try_from_bits(bits).expect("attempted to create invalid `Id`")
 src/ingredient.rs:160	type:ingredient capability	unreachable	unreachable!("only tracked struct and function ingredients can have validatable outputs")
@@ -28,19 +28,19 @@ src/ingredient.rs:169	type:ingredient capability	unreachable	unreachable!("only 
 src/ingredient.rs:193	type:ingredient capability	panic	panic!(
 src/ingredient.rs:278	type:ingredient capability	unreachable	unreachable!("only a function has memos that accumulate")
 src/ingredient.rs:425	type:ingredient capability	unimplemented	unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
-src/ingredient.rs:699	type:typed ingredient index	assert_eq	assert_eq!(
-src/ingredient.rs:734	type:typed ingredient index	assert_eq	assert_eq!(
+src/ingredient.rs:703	type:typed ingredient index	assert_eq	assert_eq!(
+src/ingredient.rs:738	type:typed ingredient index	assert_eq	assert_eq!(
 src/ingredient_cache.rs:282	keep:poison	assert	const _: () = assert!(
 src/input.rs:246	keep:misuse	assert_ne	assert_ne!(
-src/input.rs:443	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an input struct directly")
-src/input.rs:454	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an input struct directly")
-src/input.rs:464	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an input struct directly")
+src/input.rs:446	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an input struct directly")
+src/input.rs:457	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an input struct directly")
+src/input.rs:467	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an input struct directly")
 src/interned.rs:54	keep:limit	unwrap	const REVISIONS: NonZeroUsize = NonZeroUsize::new(DEFAULT_REVISIONS).unwrap();
 src/interned.rs:1088	keep:internal	assert	assert!(last_interned_at < current_revision);
 src/interned.rs:1111	keep:internal	unwrap	cursor.remove().unwrap();
 src/interned.rs:1142	keep:internal	panic	.unwrap_or_else(|_| panic!("interned value in LRU so must be in key_map"))
 src/interned.rs:1180	type:shard member	assert_eq	assert_eq!(
-src/interned.rs:1523	keep:misuse	panic	panic!(
+src/interned.rs:1526	keep:misuse	panic	panic!(
 src/memo_ingredient_indices.rs:70	type:ingredient capability (memo mapping)	unreachable	unreachable!("Attempting to construct struct memo mapping for non tracked function?")
 src/memo_ingredient_indices.rs:147	type:ingredient capability (memo mapping)	unreachable	unreachable!("Attempting to construct struct memo mapping from enum?")
 src/nonce.rs:31	keep:limit	expect	let next = value.checked_add(1).expect("storage nonce exhausted");
@@ -85,24 +85,24 @@ src/tracked_struct.rs:757	type:identity (storage brand)	expect	.expect("the free
 src/tracked_struct.rs:872	keep:poison	expect	.expect("generation maximum was checked before updating");
 src/tracked_struct.rs:1155	keep:misuse	panic	panic!("tracked struct is deleted, replaced, or write-locked")
 src/tracked_struct.rs:1221	keep:misuse	expect	.expect("tracked entry is deleted, replaced, or write-locked");
-src/tracked_struct.rs:1342	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on a tracked struct directly")
-src/tracked_struct.rs:1360	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on a tracked struct directly")
-src/tracked_struct.rs:1370	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on a tracked struct directly")
+src/tracked_struct.rs:1344	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on a tracked struct directly")
+src/tracked_struct.rs:1362	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on a tracked struct directly")
+src/tracked_struct.rs:1372	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on a tracked struct directly")
 src/tracked_struct.rs:1652	keep:misuse	panic	None => panic!(
 src/views.rs:261	type:identity (storage brand)	assert_eq	assert_eq!(
 src/views.rs:275	type:identity (storage brand)	expect	.expect("the cast that was just registered is of the view it was registered for")
 src/views.rs:299	type:identity (storage brand)	panic	panic!(
-src/zalsa.rs:118	type:identity (storage brand)	assert	assert!(v <= Self::MAX_INDEX);
-src/zalsa.rs:166	type:identity (storage brand)	assert	assert!(u <= u32::MAX as usize);
-src/zalsa.rs:422	type:typed ingredient index	expect	.expect("memo types are registered on the ingredient of a struct")
-src/zalsa.rs:584	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
-src/zalsa.rs:642	type:identity (storage brand)	panic	panic!("ingredient belongs to a different database");
-src/zalsa.rs:854	type:identity (storage brand)	expect	.expect("should have the ingredient index available")
-src/zalsa.rs:864	type:identity (storage brand)	panic	panic!(
-src/zalsa.rs:880	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("ingredient `{jar_type_name}` was not registered"))
-src/zalsa.rs:906	keep:internal	assert_eq	assert_eq!(
-src/zalsa.rs:933	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{index}` is uninitialized"));
-src/zalsa.rs:1573	type:identity (storage brand)	unwrap	let event_callback = self.event_callback.as_ref().unwrap();
+src/zalsa.rs:120	type:identity (storage brand)	assert	assert!(v <= Self::MAX_INDEX);
+src/zalsa.rs:168	type:identity (storage brand)	assert	assert!(u <= u32::MAX as usize);
+src/zalsa.rs:424	type:typed ingredient index	expect	.expect("memo types are registered on the ingredient of a struct")
+src/zalsa.rs:586	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
+src/zalsa.rs:644	type:identity (storage brand)	panic	panic!("ingredient belongs to a different database");
+src/zalsa.rs:856	type:identity (storage brand)	expect	.expect("should have the ingredient index available")
+src/zalsa.rs:866	type:identity (storage brand)	panic	panic!(
+src/zalsa.rs:882	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("ingredient `{jar_type_name}` was not registered"))
+src/zalsa.rs:908	keep:internal	assert_eq	assert_eq!(
+src/zalsa.rs:935	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{index}` is uninitialized"));
+src/zalsa.rs:1575	type:identity (storage brand)	unwrap	let event_callback = self.event_callback.as_ref().unwrap();
 src/zalsa_local.rs:196	keep:misuse	assert	assert!(!slot.busy.replace(true), "this scratch is already in use");
 src/zalsa_local.rs:243	keep:misuse	assert	assert!(!slot.busy.get(), "this scratch is already in use");
 src/zalsa_local.rs:454	keep:misuse	panic	panic!("can only use `specify` inside a tracked function");
@@ -197,14 +197,14 @@ src/table/memo/storage.rs:385	type:memo types	assert	assert!(InlineMemo::encode(
 src/tracked_struct/slot.rs:245	type:ownership once	unwrap	.unwrap();
 src/tracked_struct/slot.rs:338	type:ownership once	expect	.expect("the write guard owns this slot's lock");
 src/tracked_struct/slot.rs:459	type:ownership once	expect	.expect("the free-slot owner excludes writers");
-src/zalsa/exclusive.rs:349	type:identity (storage brand)	assert	assert!(
-src/zalsa/exclusive.rs:379	type:identity (storage brand)	assert	assert!(
-src/zalsa/exclusive.rs:383	type:identity (storage brand)	assert_eq	assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
-src/zalsa/exclusive.rs:405	type:identity (storage brand)	assert	assert!(
-src/zalsa/exclusive.rs:409	type:identity (storage brand)	assert_eq	assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
-src/zalsa/exclusive.rs:432	type:identity (storage brand)	assert	assert!(
-src/zalsa/exclusive.rs:436	type:identity (storage brand)	assert_eq	assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
-src/zalsa/exclusive.rs:699	type:typed ingredient index	unwrap	.unwrap()
+src/zalsa/exclusive.rs:505	type:identity (storage brand)	assert	assert!(
+src/zalsa/exclusive.rs:535	type:identity (storage brand)	assert	assert!(
+src/zalsa/exclusive.rs:539	type:identity (storage brand)	assert_eq	assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
+src/zalsa/exclusive.rs:561	type:identity (storage brand)	assert	assert!(
+src/zalsa/exclusive.rs:565	type:identity (storage brand)	assert_eq	assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
+src/zalsa/exclusive.rs:588	type:identity (storage brand)	assert	assert!(
+src/zalsa/exclusive.rs:592	type:identity (storage brand)	assert_eq	assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
+src/zalsa/exclusive.rs:850	type:typed ingredient index	unwrap	.unwrap()
 components/salsa-macro-rules/src/setup_input_struct.rs:370	keep:misuse	unwrap	Self::try_get(db).unwrap()
 components/salsa-macro-rules/src/setup_interned_struct.rs:175	keep:limit	unwrap	const REVISIONS: ::core::num::NonZeroUsize = ::core::num::NonZeroUsize::new($revisions).unwrap();
 components/salsa-macro-rules/src/unexpected_cycle_recovery.rs:20	keep:misuse	panic	panic!("no cycle initial value")

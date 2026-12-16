@@ -371,7 +371,7 @@ where
     #[cfg(all(not(feature = "shuttle"), feature = "salsa_unstable"))]
     fn memory_usage(
         &self,
-        inspection: &crate::zalsa::MemoInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_>,
         id: Id,
     ) -> crate::database::SlotInfo {
         let heap_size = C::heap_size(self.fields());
@@ -1250,9 +1250,8 @@ where
     C: Configuration,
 {
     #[cfg(feature = "persistence")]
-    fn inspect_ids(&self, inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
-        inspection.assert_ingredient(self);
-        Value::<C>::inspected(inspection)
+    fn inspect_ids(&self, inspection: crate::zalsa::IngredientInspection<'_>) -> Vec<Id> {
+        Value::<C>::inspected(&inspection)
             .map(|(id, _)| id)
             .collect()
     }
@@ -1260,21 +1259,23 @@ where
     #[cfg(feature = "persistence")]
     fn trace_values(
         &self,
-        inspection: &crate::zalsa::MemoInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_>,
         tracer: &mut dyn crate::Tracer,
     ) {
-        inspection.assert_ingredient(self);
         // Only initialized slots, whose fields the inspection keeps from being reused.
-        for (id, value) in Value::<C>::inspected(inspection) {
+        for (id, value) in Value::<C>::inspected(&inspection) {
             C::trace_fields(value.fields_ref(), tracer);
             // The memos of queries that are asked of this value are in its slot: found here, once, and not by each query.
-            crate::table::Table::inspected_memos(inspection, id).trace_memos(inspection, tracer);
+            crate::table::Table::inspected_memos(&inspection, id).trace_memos(&inspection, tracer);
         }
     }
 
     #[cfg(feature = "persistence")]
-    fn inspect_slot_matches(&self, inspection: &crate::zalsa::MemoInspection<'_>, id: Id) -> bool {
-        inspection.assert_ingredient(self);
+    fn inspect_slot_matches(
+        &self,
+        inspection: crate::zalsa::IngredientInspection<'_>,
+        id: Id,
+    ) -> bool {
         if inspection
             .storage()
             .table()
@@ -1283,7 +1284,7 @@ where
         {
             return false;
         }
-        Value::<C>::inspected_id(inspection, id) == id
+        Value::<C>::inspected_id(&inspection, id) == id
     }
 
     /// An interned value that is never reused is what it was for as long as the state is; the slot of one that may be reused is told by what it holds, which is what
@@ -1366,9 +1367,8 @@ where
     #[cfg(all(not(feature = "shuttle"), feature = "salsa_unstable"))]
     fn memory_usage(
         &self,
-        inspection: &crate::zalsa::MemoInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
-        inspection.assert_ingredient(self);
         let memory_usage = inspection
             .storage()
             .table()
@@ -1395,10 +1395,9 @@ where
     #[cfg(feature = "persistence")]
     fn serialize<'db>(
         &'db self,
-        inspection: &'db crate::zalsa::MemoInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db>,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
-        inspection.assert_ingredient(self);
         f(&persistence::SerializeIngredient {
             inspection,
             ingredient: self,
@@ -1425,7 +1424,11 @@ where
         self
     }
     #[cfg(feature = "persistence")]
-    fn validate_interned(&self, inspection: &crate::zalsa::MemoInspection<'_>, id: Id) -> bool {
+    fn validate_interned(
+        &self,
+        inspection: crate::zalsa::IngredientInspection<'_>,
+        id: Id,
+    ) -> bool {
         self.validate_interned_key(inspection.storage(), id)
             .is_unchanged()
     }
@@ -1901,7 +1904,7 @@ mod persistence {
     where
         C: Configuration,
     {
-        pub inspection: &'db crate::zalsa::MemoInspection<'db>,
+        pub inspection: crate::zalsa::IngredientInspection<'db>,
         pub ingredient: &'db IngredientImpl<C>,
     }
 
@@ -1921,7 +1924,7 @@ mod persistence {
 
             // Every slot is written, in the order they were allocated, so that restoring gives each the id it had. The key is text, as a memo's is, so that the tool
             // that cuts the entries into chunks can say which are which.
-            let slots: Vec<(String, Inspected<'_, C>)> = Value::<C>::inspected(inspection)
+            let slots: Vec<(String, Inspected<'_, C>)> = Value::<C>::inspected(&inspection)
                 .map(|(id, value)| (id.as_bits().to_string(), value))
                 .collect();
 

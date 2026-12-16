@@ -397,7 +397,7 @@ impl Ingredient for KeyedIngredient {
     #[cfg(feature = "persistence")]
     fn serialize<'db>(
         &'db self,
-        _inspection: &'db crate::zalsa::MemoInspection<'db>,
+        _inspection: crate::zalsa::IngredientInspection<'db>,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
         // A map, as every ingredient is, sorted by its keys so that a state saved again is the same whatever order the

@@ -48,7 +48,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// The capability guarantees that slot identities cannot change during the scan.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn inspect_ids(&self, _inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
+    fn inspect_ids(&self, _inspection: crate::zalsa::IngredientInspection<'_>) -> Vec<Id> {
         Vec::new()
     }
 
@@ -57,7 +57,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     #[cfg(feature = "persistence")]
     fn inspect_slot_matches(
         &self,
-        _inspection: &crate::zalsa::MemoInspection<'_>,
+        _inspection: crate::zalsa::IngredientInspection<'_>,
         _id: Id,
     ) -> bool {
         false
@@ -139,7 +139,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     #[doc(hidden)]
     fn struct_fields_changed_after(
         &self,
-        _inspection: &crate::zalsa::MemoInspection<'_>,
+        _inspection: crate::zalsa::IngredientInspection<'_>,
         _id: Id,
         _revision: Revision,
     ) -> bool {
@@ -308,7 +308,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     #[cfg(feature = "salsa_unstable")]
     fn memory_usage(
         &self,
-        _inspection: &crate::zalsa::MemoInspection<'_>,
+        _inspection: crate::zalsa::IngredientInspection<'_>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
         None
     }
@@ -343,7 +343,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     #[cfg(feature = "persistence")]
     fn values_in_memory(
         &self,
-        _inspection: &crate::zalsa::MemoInspection<'_>,
+        _inspection: crate::zalsa::IngredientInspection<'_>,
         _inputs: Option<&FxHashSet<Id>>,
     ) -> u64 {
         0
@@ -355,7 +355,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     #[doc(hidden)]
     fn trace_values(
         &self,
-        _inspection: &crate::zalsa::MemoInspection<'_>,
+        _inspection: crate::zalsa::IngredientInspection<'_>,
         _tracer: &mut dyn crate::Tracer,
     ) {
     }
@@ -419,7 +419,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     #[cfg(feature = "persistence")]
     fn serialize<'db>(
         &'db self,
-        _inspection: &'db crate::zalsa::MemoInspection<'db>,
+        _inspection: crate::zalsa::IngredientInspection<'db>,
         _f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
         unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
@@ -446,7 +446,11 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// Other ingredient kinds conservatively decline validation.
     #[doc(hidden)]
     #[cfg(feature = "persistence")]
-    fn validate_interned(&self, _inspection: &crate::zalsa::MemoInspection<'_>, _id: Id) -> bool {
+    fn validate_interned(
+        &self,
+        _inspection: crate::zalsa::IngredientInspection<'_>,
+        _id: Id,
+    ) -> bool {
         false
     }
     /// Whether `maybe_changed_after` of a key of this ingredient answers the same whatever revision is asked about: an interned value is
@@ -601,7 +605,7 @@ pub trait PersistIngredient: Ingredient {
     /// The inspection capability excludes query execution and slot reuse.
     fn spill_persisted(
         &self,
-        _inspection: &crate::zalsa::MemoInspection<'_>,
+        _inspection: crate::zalsa::IngredientInspection<'_>,
         _batch: &mut crate::spill::SpillBatch<'_>,
         _inputs: Option<&FxHashSet<Id>>,
     ) -> Result<(), crate::SpillWriteError> {
@@ -657,7 +661,7 @@ pub trait PersistIngredient: Ingredient {
     #[cfg(feature = "accumulator")]
     fn restored_accumulator_replays(
         &self,
-        _inspection: &crate::zalsa::MemoInspection<'_>,
+        _inspection: crate::zalsa::IngredientInspection<'_>,
     ) -> Vec<Id> {
         Vec::new()
     }
@@ -680,7 +684,7 @@ pub trait PersistIngredient: Ingredient {
     /// The inspection retains exclusive storage access throughout the callback.
     fn serialize_with_errors<'db>(
         &'db self,
-        inspection: &'db crate::zalsa::MemoInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db>,
         _errors: &'db crate::save::SaveContext,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {

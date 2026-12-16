@@ -776,12 +776,13 @@ mod persistence {
             let _ends = zalsa.save_ends();
             // Measured as a binary state is, which is what the sizes are of.
             let _blobs = crate::blob::Writing::enter(true);
-            zalsa
+            inspection
                 .ingredients()
-                .filter(|ingredient| ingredient.should_serialize(zalsa))
+                .filter(|ingredient| ingredient.ingredient_ref().should_serialize(zalsa))
                 .map(|ingredient| {
-                    let saved = SerializeIngredient(ingredient, &inspection, None);
-                    (ingredient.debug_name(), encoded_size(&saved))
+                    let name = ingredient.ingredient_ref().debug_name();
+                    let saved = SerializeIngredient(ingredient, None);
+                    (name, encoded_size(&saved))
                 })
                 .collect()
         }
@@ -852,19 +853,19 @@ mod persistence {
                     "persisted memos not verified now are written with the revision they were"
                 );
             }
-            let mut ingredients = zalsa
+            let mut ingredients = inspection
                 .ingredients()
-                .filter(|ingredient| ingredient.should_serialize(zalsa))
+                .filter(|ingredient| ingredient.ingredient_ref().should_serialize(zalsa))
                 .collect::<Vec<_>>();
             // Structs before the tracked functions whose memos refer to them.
-            ingredients.sort_by_key(|ingredient| ingredient.jar_kind());
+            ingredients.sort_by_key(|ingredient| ingredient.ingredient_ref().jar_kind());
             let format = RecordedFormat::default();
             header(&SerializeHeader {
                 format: &format,
                 runtime: zalsa.runtime(),
                 ingredients: ingredients
                     .iter()
-                    .map(|i| i.ingredient_index().as_u32())
+                    .map(|i| i.ingredient_ref().ingredient_index().as_u32())
                     .collect(),
             })?;
             // The ingredients are saved as the header says, whatever serializers they are given to.
@@ -891,7 +892,8 @@ mod persistence {
                     "a write changed the durability of an input, so no ingredient of tracked functions is copied whole"
                 );
             }
-            for ingredient in ingredients {
+            for inspected in ingredients {
+                let ingredient = inspected.ingredient_ref();
                 let untouched = ingredient.as_persist().unchanged_since_restore();
                 let durable = durabilities_held || ingredient.as_function().is_none();
                 // Whether every memo is verified is a visit of every memo: it is looked at when the rest says the ingredient may be copied.
@@ -919,7 +921,7 @@ mod persistence {
                         "an ingredient is saved from what it holds, and not copied whole"
                     );
                 }
-                segment(named, &SerializeIngredient(ingredient, &inspection, errors))?;
+                segment(named, &SerializeIngredient(inspected, errors))?;
             }
             Ok(())
         }
@@ -1349,20 +1351,20 @@ mod persistence {
             // The format written before this was the one of this serializer's kind, and it is the same serializer.
             let _blobs = crate::blob::Writing::enter(!serializer.is_human_readable());
 
-            let mut ingredients = zalsa
+            let mut ingredients = inspection
                 .ingredients()
-                .filter(|ingredient| ingredient.should_serialize(zalsa))
+                .filter(|ingredient| ingredient.ingredient_ref().should_serialize(zalsa))
                 .collect::<Vec<_>>();
 
             // Ensure structs are serialized before tracked functions, as deserializing a
             // memo requires its input struct to have been deserialized.
-            ingredients.sort_by_key(|ingredient| ingredient.jar_kind());
+            ingredients.sort_by_key(|ingredient| ingredient.ingredient_ref().jar_kind());
 
             let mut map = serializer.serialize_map(Some(ingredients.len()))?;
             for ingredient in ingredients {
                 map.serialize_entry(
-                    &ingredient.ingredient_index().as_u32(),
-                    &SerializeIngredient(ingredient, inspection, *errors),
+                    &ingredient.ingredient_ref().ingredient_index().as_u32(),
+                    &SerializeIngredient(ingredient, *errors),
                 )?;
             }
 
@@ -1370,11 +1372,7 @@ mod persistence {
         }
     }
 
-    struct SerializeIngredient<'db>(
-        &'db dyn Ingredient,
-        &'db crate::zalsa::MemoInspection<'db>,
-        Option<&'db SaveContext>,
-    );
+    struct SerializeIngredient<'db>(crate::zalsa::Inspected<'db>, Option<&'db SaveContext>);
 
     impl serde::Serialize for SerializeIngredient<'_> {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -1391,12 +1389,10 @@ mod persistence {
                 result = Some(erased_serde::serialize(serialize, serializer))
             };
 
-            if let Some(errors) = self.2 {
-                self.0
-                    .as_persist()
-                    .serialize_with_errors(self.1, errors, &mut callback);
+            if let Some(errors) = self.1 {
+                self.0.serialize_with_errors(errors, &mut callback);
             } else {
-                self.0.serialize(self.1, &mut callback);
+                self.0.serialize(&mut callback);
             }
 
             result.expect("`Ingredient::serialize` must invoke the serialization callback")
@@ -1644,10 +1640,11 @@ mod memory_usage {
             let mut page_infos = zalsa.table().page_infos();
             let page_capacity = zalsa.table().page_capacity();
 
-            for input_ingredient in zalsa.ingredients() {
-                let Some(input_info) = input_ingredient.memory_usage(&inspection) else {
+            for input_ingredient in inspection.ingredients() {
+                let Some(input_info) = input_ingredient.memory_usage() else {
                     continue;
                 };
+                let input_ingredient = input_ingredient.ingredient_ref();
 
                 let mut size_of_fields = 0;
                 let mut size_of_metadata = 0;

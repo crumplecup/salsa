@@ -6,13 +6,15 @@ pub(crate) use exclusive::{LayerSlots, MemoReclamation, ReplacedMemos};
 #[cfg(feature = "persistence")]
 pub use exclusive::ExclusiveMemo;
 #[cfg(feature = "persistence")]
+pub(crate) use exclusive::Inspected;
+#[cfg(feature = "persistence")]
 pub use exclusive::MemoMutation;
 #[cfg(feature = "persistence")]
 pub use exclusive::MemoReader;
 #[cfg(feature = "persistence")]
 pub use exclusive::TrackedFieldMutation;
 #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
-pub use exclusive::{ExclusiveMemos, MemoInspection};
+pub use exclusive::{ExclusiveMemos, IngredientInspection, MemoInspection};
 
 use std::any::{Any, TypeId};
 use std::hash::BuildHasherDefault;

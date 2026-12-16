@@ -357,7 +357,7 @@ impl<'db> FunctionIngredientRef<'db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn inspected_memo(
         &self,
-        inspection: &crate::zalsa::MemoInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db>,
         input: Id,
     ) -> Option<ErasedMemo<'db>> {
         self.ingredient.inspected_memo(inspection, input)
@@ -385,11 +385,10 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     fn memo<'db>(&'db self, zalsa: &'db Zalsa, input: Id) -> Option<ErasedMemo<'db>>;
 
     /// The memo for `input` while `inspection` excludes writes to this ingredient's storage.
-    /// Panics if this ingredient belongs to another storage.
     #[cfg(feature = "persistence")]
     fn inspected_memo<'db>(
         &'db self,
-        inspection: &crate::zalsa::MemoInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db>,
         input: Id,
     ) -> Option<ErasedMemo<'db>>;
 
@@ -887,16 +886,15 @@ where
     #[cfg(feature = "persistence")]
     fn inspected_memo<'db>(
         &'db self,
-        inspection: &crate::zalsa::MemoInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db>,
         input: Id,
     ) -> Option<ErasedMemo<'db>> {
-        inspection.assert_ingredient(self);
         let zalsa = inspection.storage();
         // SAFETY: The inspection borrows this storage's exclusive guard for `'db`, so no query
         // can execute, and no slot or memo can be replaced, reused or freed for that lifetime.
         let memo_slot = unsafe {
             MemoSlot::new(
-                Table::inspected_memos(inspection, input),
+                Table::inspected_memos(&inspection, input),
                 self.memo_ingredient_index(zalsa, input).untyped(),
             )
         };
@@ -1270,10 +1268,9 @@ where
     #[cfg(feature = "persistence")]
     fn values_in_memory(
         &self,
-        inspection: &crate::zalsa::MemoInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_>,
         inputs: Option<&FxHashSet<Id>>,
     ) -> u64 {
-        inspection.assert_ingredient(self);
         let mut held = 0;
         for id in inspection.keys_matching(self.ingredient_index(), inputs) {
             if let Some(memo) = inspection.get(self.database_key_index(id)) {
@@ -1415,10 +1412,9 @@ where
     #[cfg(feature = "persistence")]
     fn serialize<'db>(
         &'db self,
-        inspection: &'db crate::zalsa::MemoInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db>,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
-        inspection.assert_ingredient(self);
         f(&persistence::SerializeIngredient {
             inspection,
             ingredient: self,
@@ -1545,9 +1541,8 @@ where
     #[cfg(feature = "accumulator")]
     fn restored_accumulator_replays(
         &self,
-        inspection: &crate::zalsa::MemoInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_>,
     ) -> Vec<Id> {
-        inspection.assert_ingredient(self);
         let zalsa = inspection.storage();
         if !zalsa.has_accumulators() || self.restored_sets.is_none_or(|sets| sets.count() == 0) {
             return Vec::new();
@@ -1573,13 +1568,12 @@ where
     }
     fn spill_persisted(
         &self,
-        inspection: &crate::zalsa::MemoInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_>,
         batch: &mut crate::spill::SpillBatch<'_>,
         inputs: Option<&FxHashSet<Id>>,
     ) -> Result<(), crate::SpillWriteError> {
         self.touched.touch();
         {
-            inspection.assert_ingredient(self);
             if !C::PERSIST {
                 return Ok(());
             }
@@ -1771,11 +1765,10 @@ where
     }
     fn serialize_with_errors<'db>(
         &'db self,
-        inspection: &'db crate::zalsa::MemoInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db>,
         errors: &'db crate::save::SaveContext,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
-        inspection.assert_ingredient(self);
         f(&persistence::SerializeIngredient {
             inspection,
             ingredient: self,
@@ -1960,7 +1953,7 @@ mod persistence {
     where
         C: Configuration,
     {
-        pub inspection: &'db crate::zalsa::MemoInspection<'db>,
+        pub inspection: crate::zalsa::IngredientInspection<'db>,
         pub ingredient: &'db IngredientImpl<C>,
         pub errors: Option<&'db crate::save::SaveContext>,
     }

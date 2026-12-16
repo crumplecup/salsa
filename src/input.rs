@@ -398,7 +398,7 @@ impl<C: Configuration> IngredientImpl<C> {
 
 impl<C: Configuration> Ingredient for IngredientImpl<C> {
     #[cfg(feature = "persistence")]
-    fn inspect_ids(&self, inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
+    fn inspect_ids(&self, inspection: crate::zalsa::IngredientInspection<'_>) -> Vec<Id> {
         self.entries(inspection.storage())
             .map(|entry| entry.key.key_index())
             .collect()
@@ -407,19 +407,22 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
     #[cfg(feature = "persistence")]
     fn trace_values(
         &self,
-        inspection: &crate::zalsa::MemoInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_>,
         tracer: &mut dyn crate::Tracer,
     ) {
-        inspection.assert_ingredient(self);
         // An input holds no handle (its fields are `'static`), and queries of it keep their memos in its slot.
         for entry in self.entries(inspection.storage()) {
-            crate::table::Table::inspected_memos(inspection, entry.key.key_index())
-                .trace_memos(inspection, tracer);
+            crate::table::Table::inspected_memos(&inspection, entry.key.key_index())
+                .trace_memos(&inspection, tracer);
         }
     }
 
     #[cfg(feature = "persistence")]
-    fn inspect_slot_matches(&self, inspection: &crate::zalsa::MemoInspection<'_>, id: Id) -> bool {
+    fn inspect_slot_matches(
+        &self,
+        inspection: crate::zalsa::IngredientInspection<'_>,
+        id: Id,
+    ) -> bool {
         let _value = inspection.storage().table().get::<Value<C>>(id);
         id.generation() == 0
     }
@@ -480,9 +483,8 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
     #[cfg(feature = "salsa_unstable")]
     fn memory_usage(
         &self,
-        inspection: &crate::zalsa::MemoInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
-        inspection.assert_ingredient(self);
         let memory_usage = self
             .entries(inspection.storage())
             .map(|entry| entry.value.memory_usage(inspection, entry.key.key_index()))
@@ -502,10 +504,9 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
     #[cfg(feature = "persistence")]
     fn serialize<'db>(
         &'db self,
-        inspection: &'db crate::zalsa::MemoInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db>,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
-        inspection.assert_ingredient(self);
         f(&persistence::SerializeIngredient {
             inspection,
             _ingredient: self,
@@ -625,7 +626,7 @@ where
     #[cfg(feature = "salsa_unstable")]
     fn memory_usage(
         &self,
-        inspection: &crate::zalsa::MemoInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_>,
         id: Id,
     ) -> crate::database::SlotInfo {
         let heap_size = C::heap_size(&self.fields);
@@ -690,7 +691,7 @@ mod persistence {
     where
         C: Configuration,
     {
-        pub inspection: &'db crate::zalsa::MemoInspection<'db>,
+        pub inspection: crate::zalsa::IngredientInspection<'db>,
         pub _ingredient: &'db IngredientImpl<C>,
     }
 

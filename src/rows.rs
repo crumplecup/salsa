@@ -935,7 +935,7 @@ impl Ingredient for RowsIngredient {
 
     fn serialize<'db>(
         &'db self,
-        inspection: &'db crate::zalsa::MemoInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db>,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
         let (pages, promoted) = self.table.pages_to_save();

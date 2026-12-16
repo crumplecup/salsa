@@ -47,8 +47,140 @@ pub struct ExclusiveMemos<'storage> {
 /// Its private field ties the proof to one storage borrow. Inspectors return owned IDs rather
 /// than borrowed fields, so enumeration does not need to keep interned keys alive this revision.
 #[doc(hidden)]
+#[derive(Clone, Copy)]
 pub struct MemoInspection<'storage> {
     zalsa: &'storage Zalsa,
+}
+
+/// A [`MemoInspection`] that was made for one ingredient of its storage, and is given to that ingredient only.
+///
+/// The ingredient methods that inspect (`serialize`, `trace_values`, ...) take this, not the inspection: they do not have to
+/// check that they are of the storage that is inspected, because nothing but [`Inspected`] makes one, and it makes it
+/// with the ingredient it holds. The ingredient is found in the storage (so it is its own), or checked once when it is
+/// given from outside ([`MemoInspection::adopt`]).
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct IngredientInspection<'db> {
+    inspection: MemoInspection<'db>,
+}
+
+impl<'db> std::ops::Deref for IngredientInspection<'db> {
+    type Target = MemoInspection<'db>;
+
+    fn deref(&self) -> &MemoInspection<'db> {
+        &self.inspection
+    }
+}
+
+/// An ingredient of an inspected storage, with the inspection that was made for it: the only way to call what
+/// inspects.
+pub(crate) struct Inspected<'a> {
+    ingredient: &'a dyn crate::ingredient::Ingredient,
+    inspection: IngredientInspection<'a>,
+}
+
+impl<'a> Inspected<'a> {
+    #[cfg(feature = "persistence")]
+    pub(crate) fn inspect_ids(&self) -> Vec<Id> {
+        self.ingredient.inspect_ids(self.inspection)
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn inspect_slot_matches(&self, id: Id) -> bool {
+        self.ingredient.inspect_slot_matches(self.inspection, id)
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn validate_interned(&self, id: Id) -> bool {
+        self.ingredient.validate_interned(self.inspection, id)
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn trace_values(&self, tracer: &mut dyn crate::Tracer) {
+        self.ingredient.trace_values(self.inspection, tracer);
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn struct_fields_changed_after(&self, id: Id, revision: Revision) -> bool {
+        self.ingredient
+            .struct_fields_changed_after(self.inspection, id, revision)
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn values_in_memory(&self, inputs: Option<&crate::hash::FxHashSet<Id>>) -> u64 {
+        self.ingredient.values_in_memory(self.inspection, inputs)
+    }
+
+    #[cfg(feature = "salsa_unstable")]
+    pub(crate) fn memory_usage(&self) -> Option<Vec<crate::database::SlotInfo>> {
+        self.ingredient.memory_usage(self.inspection)
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn serialize(&self, f: &mut dyn FnMut(&dyn erased_serde::Serialize)) {
+        self.ingredient.serialize(self.inspection, f);
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn serialize_with_errors(
+        &self,
+        errors: &'a crate::save::SaveContext,
+        f: &mut dyn FnMut(&dyn erased_serde::Serialize),
+    ) {
+        self.ingredient
+            .as_persist()
+            .serialize_with_errors(self.inspection, errors, f);
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn spill_persisted(
+        &self,
+        batch: &mut crate::spill::SpillBatch<'_>,
+        inputs: Option<&crate::hash::FxHashSet<Id>>,
+    ) -> Result<(), crate::SpillWriteError> {
+        self.ingredient
+            .as_persist()
+            .spill_persisted(self.inspection, batch, inputs)
+    }
+
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    pub(crate) fn restored_accumulator_replays(&self) -> Vec<Id> {
+        self.ingredient
+            .as_persist()
+            .restored_accumulator_replays(self.inspection)
+    }
+
+    /// The query this ingredient is, if it is one.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn as_function(&self) -> Option<InspectedFunction<'a>> {
+        Some(InspectedFunction {
+            function: self.ingredient.as_function()?,
+            inspection: self.inspection,
+        })
+    }
+
+    /// The ingredient itself, for what does not inspect (its index, its name, its kind).
+    pub(crate) fn ingredient_ref(&self) -> &'a dyn crate::ingredient::Ingredient {
+        self.ingredient
+    }
+}
+
+/// A query of an inspected storage with the inspection made for it.
+#[cfg(feature = "persistence")]
+pub(crate) struct InspectedFunction<'a> {
+    function: crate::function::FunctionIngredientRef<'a>,
+    inspection: IngredientInspection<'a>,
+}
+
+#[cfg(feature = "persistence")]
+impl<'a> InspectedFunction<'a> {
+    pub(crate) fn inspected_memo(&self, input: Id) -> Option<ErasedMemo<'a>> {
+        self.function.inspected_memo(self.inspection, input)
+    }
+
+    pub(crate) fn function_ref(&self) -> &crate::function::FunctionIngredientRef<'a> {
+        &self.function
+    }
 }
 
 /// A mutable borrow of the exclusive guard, permitting reclamation of allocations
@@ -166,6 +298,41 @@ impl<'storage> MemoInspection<'storage> {
         self.zalsa
     }
 
+    /// The ingredient at `index`: found in this storage, so it is its own.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn ingredient(&self, index: crate::IngredientIndex) -> Inspected<'storage> {
+        self.inspected(self.zalsa.lookup_ingredient(index))
+    }
+
+    /// Every ingredient of this storage.
+    pub(crate) fn ingredients(&self) -> impl Iterator<Item = Inspected<'storage>> + use<'storage> {
+        let inspection = *self;
+        self.zalsa
+            .ingredients()
+            .map(move |ingredient| inspection.inspected(ingredient))
+    }
+
+    /// An ingredient that was not found in this storage by the caller: it is checked to be one of its own, once, here.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn adopt(
+        &self,
+        ingredient: &'storage dyn crate::ingredient::Ingredient,
+    ) -> Inspected<'storage> {
+        self.zalsa.assert_ingredient(ingredient);
+        self.inspected(ingredient)
+    }
+
+    /// `ingredient` must be one of this storage's: it comes from it, or was checked.
+    fn inspected(
+        &self,
+        ingredient: &'storage dyn crate::ingredient::Ingredient,
+    ) -> Inspected<'storage> {
+        Inspected {
+            ingredient,
+            inspection: IngredientInspection { inspection: *self },
+        }
+    }
+
     /// The heap size of the entry array of the memo table of the slot `slot`, and the memory usage
     /// of each memo in it. The table is this storage's own, with the types its page was made with.
     #[cfg(feature = "salsa_unstable")]
@@ -176,26 +343,16 @@ impl<'storage> MemoInspection<'storage> {
         unsafe { memos.memory_usage() }
     }
 
-    pub(crate) fn assert_ingredient(&self, ingredient: &dyn crate::ingredient::Ingredient) {
-        self.zalsa.assert_ingredient(ingredient);
-    }
-
     #[cfg(feature = "persistence")]
     pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<ErasedMemo<'storage>> {
         self.slot_index(key)?;
-        let function = self
-            .zalsa
-            .lookup_ingredient(key.ingredient_index())
-            .as_function()?;
-        function.inspected_memo(self, key.key_index())
+        let function = self.ingredient(key.ingredient_index()).as_function()?;
+        function.inspected_memo(key.key_index())
     }
 
     #[cfg(feature = "persistence")]
     fn slot_index(&self, key: DatabaseKeyIndex) -> Option<MemoIngredientIndex> {
-        let function = self
-            .zalsa
-            .lookup_ingredient(key.ingredient_index())
-            .as_function()?;
+        let function = self.ingredient(key.ingredient_index()).as_function()?;
         let input = self.zalsa.ingredient_index(key.key_index()).as_u32() as usize;
         if !self
             .zalsa
@@ -206,22 +363,24 @@ impl<'storage> MemoInspection<'storage> {
             return None;
         }
         if !self
-            .zalsa
-            .lookup_ingredient(IngredientIndex::new(input as u32))
-            .inspect_slot_matches(self, key.key_index())
+            .ingredient(IngredientIndex::new(input as u32))
+            .inspect_slot_matches(key.key_index())
         {
             return None;
         }
-        Some(function.memo_index_for(self.zalsa, key.key_index()))
+        Some(
+            function
+                .function_ref()
+                .memo_index_for(self.zalsa, key.key_index()),
+        )
     }
 
     /// Validate an interned dependency as ordinary verification does, including keeping
     /// its live generation for this revision. Passive key enumeration does not do this.
     #[cfg(feature = "persistence")]
     pub(crate) fn validate_interned(&self, key: DatabaseKeyIndex) -> bool {
-        self.zalsa
-            .lookup_ingredient(key.ingredient_index())
-            .validate_interned(self, key.key_index())
+        self.ingredient(key.ingredient_index())
+            .validate_interned(key.key_index())
     }
 
     #[cfg(feature = "persistence")]
@@ -243,18 +402,16 @@ impl<'storage> MemoInspection<'storage> {
         query: IngredientIndex,
         mut each: impl FnMut(Id, ErasedMemo<'storage>),
     ) {
-        let Some(function) = self.zalsa.lookup_ingredient(query).as_function() else {
+        let Some(function) = self.ingredient(query).as_function() else {
             return;
         };
         for (input, queries) in self.zalsa.memo_ingredient_indices.iter().enumerate() {
             if !queries.contains(&query) {
                 continue;
             }
-            let ingredient = self
-                .zalsa
-                .lookup_ingredient(IngredientIndex::new(input as u32));
-            for id in ingredient.inspect_ids(self) {
-                if let Some(memo) = function.inspected_memo(self, id) {
+            let ingredient = self.ingredient(IngredientIndex::new(input as u32));
+            for id in ingredient.inspect_ids() {
+                if let Some(memo) = function.inspected_memo(id) {
                     each(id, memo);
                 }
             }
@@ -283,9 +440,8 @@ impl<'storage> MemoInspection<'storage> {
         for (input, queries) in self.zalsa.memo_ingredient_indices.iter().enumerate() {
             if queries.contains(&query) {
                 keys.extend(
-                    self.zalsa
-                        .lookup_ingredient(IngredientIndex::new(input as u32))
-                        .inspect_ids(self),
+                    self.ingredient(IngredientIndex::new(input as u32))
+                        .inspect_ids(),
                 );
             }
         }
@@ -463,11 +619,8 @@ impl SpillTransaction<'_, '_, '_> {
             return;
         };
         let inspection = self.memos.inspection();
-        for ingredient in inspection.storage().ingredients() {
-            if let Err(error) = ingredient
-                .as_persist()
-                .spill_persisted(&inspection, batch, inputs)
-            {
+        for ingredient in inspection.ingredients() {
+            if let Err(error) = ingredient.spill_persisted(batch, inputs) {
                 self.failure.get_or_insert(error);
                 break;
             }
@@ -579,16 +732,14 @@ impl<'storage> ExclusiveMemos<'storage> {
         query: IngredientIndex,
         inputs: Option<&crate::hash::FxHashSet<Id>>,
     ) -> u64 {
-        self.zalsa
-            .lookup_ingredient(query)
-            .values_in_memory(&self.inspection(), inputs)
+        self.inspection().ingredient(query).values_in_memory(inputs)
     }
 
     #[cfg(feature = "persistence")]
     pub(super) fn trace_handles(&self, tracer: &mut dyn crate::Tracer) {
         let inspection = self.inspection();
-        for ingredient in self.zalsa.ingredients() {
-            ingredient.trace_values(&inspection, tracer);
+        for ingredient in inspection.ingredients() {
+            ingredient.trace_values(tracer);
         }
     }
 
@@ -690,7 +841,7 @@ impl<'storage> ExclusiveMemos<'storage> {
                 .get(input.as_u32() as usize)
                 .is_some_and(|queries| queries.contains(&query))
             || !input_ingredient
-                .is_some_and(|ingredient| ingredient.inspect_slot_matches(&inspection, id))
+                .is_some_and(|ingredient| inspection.adopt(&**ingredient).inspect_slot_matches(id))
         {
             return Err(invalid_key());
         }
@@ -715,10 +866,9 @@ impl<'storage> ExclusiveMemos<'storage> {
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
     pub(crate) fn finish_restoring_accumulators(&mut self, query: IngredientIndex) {
         let ids = self
-            .zalsa
-            .lookup_ingredient(query)
-            .as_persist()
-            .restored_accumulator_replays(&self.inspection());
+            .inspection()
+            .ingredient(query)
+            .restored_accumulator_replays();
         self.invalidate(query, &ids);
     }
 
@@ -868,9 +1018,9 @@ impl<'storage> ExclusiveMemos<'storage> {
         self.get(DatabaseKeyIndex::new(index, id))
             .is_some_and(|memo| {
                 memo.header().tracked_outputs().any(|(index, id)| {
-                    self.zalsa
-                        .lookup_ingredient(index)
-                        .struct_fields_changed_after(&inspection, id, revision)
+                    inspection
+                        .ingredient(index)
+                        .struct_fields_changed_after(id, revision)
                 })
             })
     }
@@ -1184,28 +1334,22 @@ mod field_inspection_tests {
         {
             let memos = db.zalsa_mut_for_inspection().exclusive_memos();
             let inspection = memos.inspection();
-            let ingredient = inspection.storage().lookup_ingredient(index);
-            assert!(!ingredient.struct_fields_changed_after(&inspection, id, before));
-            assert!(ingredient.struct_fields_changed_after(
-                &inspection,
-                id.next_generation().unwrap(),
-                before,
-            ));
-            assert!(ingredient.struct_fields_changed_after(&inspection, setting.as_id(), before));
+            let ingredient = inspection.ingredient(index);
+            assert!(!ingredient.struct_fields_changed_after(id, before));
+            assert!(ingredient.struct_fields_changed_after(id.next_generation().unwrap(), before,));
+            assert!(ingredient.struct_fields_changed_after(setting.as_id(), before));
             let missing = crate::Id::from_bits(u64::from(u32::MAX));
-            assert!(ingredient.struct_fields_changed_after(&inspection, missing, before));
+            assert!(ingredient.struct_fields_changed_after(missing, before));
         }
         setting.set_value(&mut db).to(20);
         assert_eq!(make(&db, setting).as_id(), id);
         let memos = db.zalsa_mut_for_inspection().exclusive_memos();
         let inspection = memos.inspection();
-        let ingredient = inspection.storage().lookup_ingredient(index);
-        assert!(ingredient.struct_fields_changed_after(&inspection, id, before));
-        assert!(!ingredient.struct_fields_changed_after(
-            &inspection,
-            id,
-            inspection.storage().current_revision(),
-        ));
+        let ingredient = inspection.ingredient(index);
+        assert!(ingredient.struct_fields_changed_after(id, before));
+        assert!(
+            !ingredient.struct_fields_changed_after(id, inspection.storage().current_revision(),)
+        );
     }
 
     #[test]
@@ -1222,11 +1366,9 @@ mod field_inspection_tests {
         let memos = other.zalsa_mut_for_inspection().exclusive_memos();
         let inspection = memos.inspection();
         let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ingredient.struct_fields_changed_after(
-                &inspection,
-                id,
-                owner.zalsa().current_revision(),
-            )
+            inspection
+                .adopt(ingredient)
+                .struct_fields_changed_after(id, owner.zalsa().current_revision())
         }));
         assert!(rejected.is_err());
     }

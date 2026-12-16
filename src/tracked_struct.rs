@@ -1237,7 +1237,7 @@ where
     C: Configuration,
 {
     #[cfg(feature = "persistence")]
-    fn inspect_ids(&self, inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
+    fn inspect_ids(&self, inspection: crate::zalsa::IngredientInspection<'_>) -> Vec<Id> {
         self.entries(inspection.storage())
             .map(|entry| entry.key.key_index())
             .collect()
@@ -1246,21 +1246,24 @@ where
     #[cfg(feature = "persistence")]
     fn trace_values(
         &self,
-        inspection: &crate::zalsa::MemoInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_>,
         tracer: &mut dyn crate::Tracer,
     ) {
-        inspection.assert_ingredient(self);
         // The inspection excludes writers and slot reuse, so no field is read while it changes.
         for entry in self.entries(inspection.storage()) {
             let id = entry.key.key_index();
             let value = entry.zalsa.table().get::<Value<C>>(id);
             C::trace_fields(value.fields(), tracer);
-            crate::table::Table::inspected_memos(inspection, id).trace_memos(inspection, tracer);
+            crate::table::Table::inspected_memos(&inspection, id).trace_memos(&inspection, tracer);
         }
     }
 
     #[cfg(feature = "persistence")]
-    fn inspect_slot_matches(&self, inspection: &crate::zalsa::MemoInspection<'_>, id: Id) -> bool {
+    fn inspect_slot_matches(
+        &self,
+        inspection: crate::zalsa::IngredientInspection<'_>,
+        id: Id,
+    ) -> bool {
         let value = inspection.storage().table().get::<Value<C>>(id);
         value.generation.load(std::sync::atomic::Ordering::Acquire) == id.generation()
     }
@@ -1310,11 +1313,10 @@ where
     #[cfg(feature = "persistence")]
     fn struct_fields_changed_after(
         &self,
-        inspection: &crate::zalsa::MemoInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_>,
         id: Id,
         revision: Revision,
     ) -> bool {
-        inspection.assert_ingredient(self);
         let table = inspection.storage().table();
         if table.initialized_ingredient_index(id) != Some(self.ingredient_index) {
             return true;
@@ -1408,9 +1410,8 @@ where
     #[cfg(feature = "salsa_unstable")]
     fn memory_usage(
         &self,
-        inspection: &crate::zalsa::MemoInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
-        inspection.assert_ingredient(self);
         let memory_usage = self
             .entries(inspection.storage())
             .map(|entry| {
@@ -1461,10 +1462,9 @@ where
     #[cfg(feature = "persistence")]
     fn serialize<'db>(
         &'db self,
-        inspection: &'db crate::zalsa::MemoInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db>,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
-        inspection.assert_ingredient(self);
         f(&persistence::SerializeIngredient {
             inspection,
             ingredient: self,
@@ -1674,7 +1674,7 @@ where
     /// Returns memory usage information about the tracked struct that `self` is the slot `id` of.
     fn memory_usage(
         &self,
-        inspection: &crate::zalsa::MemoInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_>,
         id: Id,
     ) -> crate::database::SlotInfo {
         let heap_size = C::heap_size(self.fields());
@@ -2256,7 +2256,7 @@ mod persistence {
     where
         C: Configuration,
     {
-        pub inspection: &'db crate::zalsa::MemoInspection<'db>,
+        pub inspection: crate::zalsa::IngredientInspection<'db>,
         pub ingredient: &'db IngredientImpl<C>,
     }
 

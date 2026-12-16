@@ -145,7 +145,7 @@ OVERRIDES = {
     "src/tracked_struct/slot.rs:459": (".expect(\"the free-slot owner excludes", "type:ownership once"),
     "src/zalsa.rs:422": (".expect(\"memo types are registered on", "type:typed ingredient index"),
     "src/zalsa.rs:575": (".expect(\"the key of a memo is of a function ingredient\")", "type:typed ingredient index"),
-    "src/zalsa/exclusive.rs:699": (".unwrap()", "type:typed ingredient index"),
+    "src/zalsa/exclusive.rs:850": (".unwrap()", "type:typed ingredient index"),
     "src/zalsa/exclusive.rs:1037": ("let done = stack.pop().expect(", "type:restructure"),
     "components/salsa-macro-rules/src/setup_input_struct.rs:368": ("Self::try_get(db).unwrap()", "keep:misuse"),
 }
