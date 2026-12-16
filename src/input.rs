@@ -189,11 +189,13 @@ impl<C: Configuration> IngredientImpl<C> {
     ) -> (C::Struct, &'db Value<C>) {
         self.touched.touch();
         let (id, value) = self.singleton.with_scope(|| {
-            zalsa_local.allocate(zalsa, self.ingredient_index, |_| Value::<C> {
-                fields,
-                revisions,
-                durabilities,
-                memos: MemoTable::default(),
+            zalsa_local.allocate(zalsa, self.ingredient_index, &self.memo_table_types, |_| {
+                Value::<C> {
+                    fields,
+                    revisions,
+                    durabilities,
+                    memos: MemoTable::default(),
+                }
             })
         });
 
@@ -380,6 +382,20 @@ where
     }
 }
 
+impl<C: Configuration> crate::ingredient::PageOwner for IngredientImpl<C> {
+    fn initialize_memo_types(&mut self, types: MemoTableTypes) {
+        self.memo_table_types.initialize(types);
+    }
+}
+
+impl<C: Configuration> IngredientImpl<C> {
+    /// The memo types of the pages this ingredient allocates.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn memo_table_types(&self) -> &MemoTableTypes {
+        &self.memo_table_types
+    }
+}
+
 impl<C: Configuration> Ingredient for IngredientImpl<C> {
     #[cfg(feature = "persistence")]
     fn inspect_ids(&self, inspection: &crate::zalsa::MemoInspection<'_>) -> Vec<Id> {
@@ -456,12 +472,8 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
         JarKind::Struct
     }
 
-    fn memo_table_types(&self) -> &MemoTableTypes {
-        &self.memo_table_types
-    }
-
-    fn initialize_memo_types(&mut self, types: MemoTableTypes) {
-        self.memo_table_types.initialize(types);
+    fn as_page_owner_mut(&mut self) -> Option<&mut dyn crate::ingredient::PageOwner> {
+        Some(self)
     }
 
     /// Returns memory usage information about any inputs.

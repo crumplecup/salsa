@@ -5,7 +5,6 @@ use crate::function::VerifyResult;
 use crate::hash::{FxHashSet, FxIndexSet};
 use crate::ingredient::Ingredient;
 use crate::input::{Configuration, IngredientImpl, Value};
-use crate::table::memo::MemoTableTypes;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{DatabaseKeyIndex, Id, Revision};
@@ -128,10 +127,6 @@ where
 
     fn jar_kind(&self) -> JarKind {
         JarKind::Struct
-    }
-
-    fn memo_table_types(&self) -> &MemoTableTypes {
-        unreachable!("input fields do not allocate pages")
     }
 
     fn is_persistable(&self) -> bool {

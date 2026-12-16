@@ -25,7 +25,7 @@ use crate::salsa_struct::SalsaStructInDb;
 use crate::table::Table;
 #[cfg(feature = "persistence")]
 use crate::table::memo::TypedSlot;
-use crate::table::memo::{MemoSlot, MemoTableTypes, MemoTableWithTypes};
+use crate::table::memo::{MemoSlot, MemoTableWithTypes};
 use crate::views::DatabaseDownCaster;
 #[cfg(feature = "persistence")]
 use crate::zalsa::MemoIngredientIndex;
@@ -1201,10 +1201,6 @@ where
 
     fn jar_kind(&self) -> JarKind {
         JarKind::TrackedFn
-    }
-
-    fn memo_table_types(&self) -> &MemoTableTypes {
-        unreachable!("function does not allocate pages")
     }
 
     #[cfg(all(feature = "accumulator", feature = "persistence"))]

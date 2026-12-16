@@ -1,8 +1,7 @@
-src/accumulator.rs:147	keep:misuse	panic	panic!("cannot accumulate values outside of an active tracked function");
-src/accumulator.rs:176	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an accumulator directly")
-src/accumulator.rs:187	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an accumulator directly")
-src/accumulator.rs:204	type:ingredient capability (pages)	unreachable	unreachable!("accumulator does not allocate pages")
-src/accumulator.rs:214	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an accumulator directly")
+src/accumulator.rs:146	keep:misuse	panic	panic!("cannot accumulate values outside of an active tracked function");
+src/accumulator.rs:175	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an accumulator directly")
+src/accumulator.rs:186	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an accumulator directly")
+src/accumulator.rs:209	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an accumulator directly")
 src/active_query.rs:74	keep:internal	assert	assert!(self.input_outputs.is_empty());
 src/active_query.rs:564	keep:internal	assert_eq	assert_eq!(push_len, self.len(), "unbalanced push/pop");
 src/attach.rs:106	keep:misuse	panic	panic!(
@@ -20,33 +19,30 @@ src/flatten.rs:793	external	expect	let number = u32::try_from(self.edges.len()).
 src/flatten.rs:1470	external	panic	.unwrap_or_else(|| panic!("a live memo must own its restored set {number}"))
 src/function.rs:855	type:identity (storage brand)	panic	panic!(
 src/function.rs:939	type:identity (storage brand)	panic	panic!("recorded memo belongs to another storage");
-src/function.rs:1207	type:ingredient capability (pages)	unreachable	unreachable!("function does not allocate pages")
-src/function.rs:1224	type:identity (storage brand)	expect	.expect("registered query view must match its owning database");
-src/function.rs:1240	type:identity (storage brand)	expect	.expect("registered query view must match its owning database");
-src/function.rs:1998	type:persist capability	assert	assert!(
+src/function.rs:1220	type:identity (storage brand)	expect	.expect("registered query view must match its owning database");
+src/function.rs:1236	type:identity (storage brand)	expect	.expect("registered query view must match its owning database");
+src/function.rs:1994	unclassified	assert	assert!(
 src/hash.rs:21	keep:internal	unreachable	unreachable!("`TypeId` calls `write_u64`");
 src/id.rs:79	external	expect	Self::try_from_bits(bits).expect("attempted to create invalid `Id`")
-src/ingredient.rs:153	type:ingredient capability	unreachable	unreachable!("only tracked struct and function ingredients can have validatable outputs")
-src/ingredient.rs:162	type:ingredient capability	unreachable	unreachable!("only tracked struct ingredients can have stale outputs")
-src/ingredient.rs:186	type:ingredient capability	panic	panic!(
-src/ingredient.rs:197	type:ingredient capability	unreachable	unreachable!("this ingredient does not allocate pages")
-src/ingredient.rs:270	type:ingredient capability	unreachable	unreachable!("only a function has memos that accumulate")
-src/ingredient.rs:417	type:ingredient capability	unimplemented	unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
-src/ingredient.rs:427	type:ingredient capability	unimplemented	unimplemented!(
-src/ingredient.rs:691	type:typed ingredient index	assert_eq	assert_eq!(
-src/ingredient.rs:726	type:typed ingredient index	assert_eq	assert_eq!(
+src/ingredient.rs:160	type:ingredient capability	unreachable	unreachable!("only tracked struct and function ingredients can have validatable outputs")
+src/ingredient.rs:169	type:ingredient capability	unreachable	unreachable!("only tracked struct ingredients can have stale outputs")
+src/ingredient.rs:193	type:ingredient capability	panic	panic!(
+src/ingredient.rs:278	type:ingredient capability	unreachable	unreachable!("only a function has memos that accumulate")
+src/ingredient.rs:425	type:ingredient capability	unimplemented	unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
+src/ingredient.rs:435	type:ingredient capability	unimplemented	unimplemented!(
+src/ingredient.rs:699	unclassified	assert_eq	assert_eq!(
+src/ingredient.rs:734	unclassified	assert_eq	assert_eq!(
 src/ingredient_cache.rs:282	keep:poison	assert	const _: () = assert!(
-src/input.rs:244	keep:misuse	assert_ne	assert_ne!(
-src/input.rs:427	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an input struct directly")
-src/input.rs:438	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an input struct directly")
-src/input.rs:448	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an input struct directly")
+src/input.rs:246	keep:misuse	assert_ne	assert_ne!(
+src/input.rs:443	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an input struct directly")
+src/input.rs:454	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an input struct directly")
+src/input.rs:464	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an input struct directly")
 src/interned.rs:54	keep:limit	unwrap	const REVISIONS: NonZeroUsize = NonZeroUsize::new(DEFAULT_REVISIONS).unwrap();
-src/interned.rs:1085	keep:internal	assert	assert!(last_interned_at < current_revision);
-src/interned.rs:1108	keep:internal	unwrap	cursor.remove().unwrap();
-src/interned.rs:1139	keep:internal	panic	.unwrap_or_else(|_| panic!("interned value in LRU so must be in key_map"))
-src/interned.rs:1177	type:shard member	assert_eq	assert_eq!(
-src/interned.rs:1504	keep:misuse	panic	panic!(
-src/keyed.rs:487	type:ingredient capability (pages)	unreachable	unreachable!("the keyed ingredient does not allocate pages")
+src/interned.rs:1088	unclassified	assert	assert!(last_interned_at < current_revision);
+src/interned.rs:1111	unclassified	unwrap	cursor.remove().unwrap();
+src/interned.rs:1142	unclassified	panic	.unwrap_or_else(|_| panic!("interned value in LRU so must be in key_map"))
+src/interned.rs:1180	unclassified	assert_eq	assert_eq!(
+src/interned.rs:1523	unclassified	panic	panic!(
 src/memo_ingredient_indices.rs:70	type:ingredient capability (memo mapping)	unreachable	unreachable!("Attempting to construct struct memo mapping for non tracked function?")
 src/memo_ingredient_indices.rs:147	type:ingredient capability (memo mapping)	unreachable	unreachable!("Attempting to construct struct memo mapping from enum?")
 src/nonce.rs:31	keep:limit	expect	let next = value.checked_add(1).expect("storage nonce exhausted");
@@ -64,7 +60,6 @@ src/rows.rs:329	external	assert	assert!(number < NONE, "fewer than 2^32 rows are
 src/rows.rs:334	external	expect	.expect("built above")
 src/rows.rs:377	type:typed map	unreachable	.unwrap_or_else(|_| unreachable!("kept under its own type"));
 src/rows.rs:795	type:typed map	expect	.expect("kept under its own type");
-src/rows.rs:970	type:ingredient capability (pages)	unreachable	unreachable!("the table of rows does not allocate pages")
 src/runtime.rs:224	keep:misuse	assert_ne	assert_ne!(
 src/salsa_struct.rs:115	keep:misuse	assert	assert!(
 src/session.rs:120	keep:misuse	assert	assert!(
@@ -91,45 +86,46 @@ src/tracked_struct.rs:475	keep:misuse	expect	.expect("cannot create a tracked st
 src/tracked_struct.rs:489	keep:misuse	expect	.expect("identity was reserved when creating this tracked struct")
 src/tracked_struct.rs:492	keep:misuse	expect	.expect("cannot store a tracked struct ID outside of a tracked function");
 src/tracked_struct.rs:757	type:identity (storage brand)	expect	.expect("the free list owns deleted slots in this storage");
-src/tracked_struct.rs:867	keep:poison	expect	.expect("generation maximum was checked before updating");
-src/tracked_struct.rs:1150	keep:misuse	panic	panic!("tracked struct is deleted, replaced, or write-locked")
-src/tracked_struct.rs:1216	keep:misuse	expect	.expect("tracked entry is deleted, replaced, or write-locked");
-src/tracked_struct.rs:1328	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on a tracked struct directly")
-src/tracked_struct.rs:1346	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on a tracked struct directly")
-src/tracked_struct.rs:1356	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on a tracked struct directly")
-src/tracked_struct.rs:1642	keep:misuse	panic	None => panic!(
+src/tracked_struct.rs:872	keep:poison	expect	.expect("generation maximum was checked before updating");
+src/tracked_struct.rs:1155	keep:misuse	panic	panic!("tracked struct is deleted, replaced, or write-locked")
+src/tracked_struct.rs:1221	keep:misuse	expect	.expect("tracked entry is deleted, replaced, or write-locked");
+src/tracked_struct.rs:1342	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on a tracked struct directly")
+src/tracked_struct.rs:1360	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on a tracked struct directly")
+src/tracked_struct.rs:1370	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on a tracked struct directly")
+src/tracked_struct.rs:1652	unclassified	panic	None => panic!(
 src/views.rs:261	type:identity (storage brand)	assert_eq	assert_eq!(
 src/views.rs:275	type:identity (storage brand)	expect	.expect("the cast that was just registered is of the view it was registered for")
 src/views.rs:299	type:identity (storage brand)	panic	panic!(
 src/zalsa.rs:118	type:identity (storage brand)	assert	assert!(v <= Self::MAX_INDEX);
 src/zalsa.rs:166	type:identity (storage brand)	assert	assert!(u <= u32::MAX as usize);
-src/zalsa.rs:480	type:typed map	unreachable	.unwrap_or_else(|_| unreachable!("an extension is stored under its own type"))
-src/zalsa.rs:625	type:identity (storage brand)	panic	panic!("ingredient belongs to a different database");
-src/zalsa.rs:837	type:identity (storage brand)	expect	.expect("should have the ingredient index available")
-src/zalsa.rs:847	type:identity (storage brand)	panic	panic!(
-src/zalsa.rs:863	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("ingredient `{jar_type_name}` was not registered"))
-src/zalsa.rs:889	keep:internal	assert_eq	assert_eq!(
-src/zalsa.rs:916	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{index}` is uninitialized"));
-src/zalsa.rs:1556	type:identity (storage brand)	unwrap	let event_callback = self.event_callback.as_ref().unwrap();
-src/zalsa_local.rs:195	keep:misuse	assert	assert!(!slot.busy.replace(true), "this scratch is already in use");
-src/zalsa_local.rs:242	keep:misuse	assert	assert!(!slot.busy.get(), "this scratch is already in use");
-src/zalsa_local.rs:255	type:restructure	expect	let made = NonNull::from(&**slots.last().expect("a slot was pushed"));
-src/zalsa_local.rs:455	keep:misuse	panic	panic!("can only use `specify` inside a tracked function");
-src/zalsa_local.rs:459	keep:misuse	panic	panic!("can only use `specify` on salsa structs created during the current tracked fn");
-src/zalsa_local.rs:713	type:query origin shape	expect	.expect("accumulator summaries belong to function memos")
-src/zalsa_local.rs:793	type:query origin shape	expect	.expect("contribution snapshots belong to function memos")
-src/zalsa_local.rs:1465	type:query origin shape	panic	_ => panic!("invalid query origin kind"),
-src/zalsa_local.rs:1562	type:restructure	unwrap	allocation: NonNull::new(allocation).unwrap().cast(),
-src/zalsa_local.rs:1635	keep:limit	expect	.expect("exceeded more than `u32::MAX` query edges; this should never happen");
-src/zalsa_local.rs:1708	type:query origin shape	unwrap	self.extra_mut().unwrap()
-src/zalsa_local.rs:1719	type:query origin shape	panic	QueryOriginKind::Assigned => panic!("assigned query origins have no edges"),
-src/zalsa_local.rs:1797	type:query origin shape	unreachable	QueryOriginKind::Assigned => unreachable!(),
-src/zalsa_local.rs:2004	keep:limit	panic	Err(_) => panic!("slice allocation is too large"),
-src/zalsa_local.rs:2008	keep:limit	panic	Err(_) => panic!("slice-with-header allocation is too large"),
-src/zalsa_local.rs:2070	keep:internal	assert	assert!(
-src/zalsa_local.rs:2095	keep:internal	assert_eq	assert_eq!(
-src/zalsa_local.rs:2476	keep:internal	assert_eq	assert_eq!(stack.len(), self.push_len, "mismatched push and pop");
-src/zalsa_local.rs:2477	type:protocol token (claim / blocked edge)	unwrap	f(stack.last_mut().unwrap())
+src/zalsa.rs:422	unclassified	expect	.expect("memo types are registered on the ingredient of a struct")
+src/zalsa.rs:483	unclassified	unreachable	.unwrap_or_else(|_| unreachable!("an extension is stored under its own type"))
+src/zalsa.rs:628	type:identity (storage brand)	panic	panic!("ingredient belongs to a different database");
+src/zalsa.rs:840	type:identity (storage brand)	expect	.expect("should have the ingredient index available")
+src/zalsa.rs:850	type:identity (storage brand)	panic	panic!(
+src/zalsa.rs:866	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("ingredient `{jar_type_name}` was not registered"))
+src/zalsa.rs:892	unclassified	assert_eq	assert_eq!(
+src/zalsa.rs:919	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{index}` is uninitialized"));
+src/zalsa.rs:1559	type:identity (storage brand)	unwrap	let event_callback = self.event_callback.as_ref().unwrap();
+src/zalsa_local.rs:196	keep:misuse	assert	assert!(!slot.busy.replace(true), "this scratch is already in use");
+src/zalsa_local.rs:243	keep:misuse	assert	assert!(!slot.busy.get(), "this scratch is already in use");
+src/zalsa_local.rs:256	unclassified	expect	let made = NonNull::from(&**slots.last().expect("a slot was pushed"));
+src/zalsa_local.rs:453	keep:misuse	panic	panic!("can only use `specify` inside a tracked function");
+src/zalsa_local.rs:457	keep:misuse	panic	panic!("can only use `specify` on salsa structs created during the current tracked fn");
+src/zalsa_local.rs:711	type:query origin shape	expect	.expect("accumulator summaries belong to function memos")
+src/zalsa_local.rs:791	type:query origin shape	expect	.expect("contribution snapshots belong to function memos")
+src/zalsa_local.rs:1463	type:query origin shape	panic	_ => panic!("invalid query origin kind"),
+src/zalsa_local.rs:1560	unclassified	unwrap	allocation: NonNull::new(allocation).unwrap().cast(),
+src/zalsa_local.rs:1633	keep:limit	expect	.expect("exceeded more than `u32::MAX` query edges; this should never happen");
+src/zalsa_local.rs:1706	type:query origin shape	unwrap	self.extra_mut().unwrap()
+src/zalsa_local.rs:1717	type:query origin shape	panic	QueryOriginKind::Assigned => panic!("assigned query origins have no edges"),
+src/zalsa_local.rs:1795	type:query origin shape	unreachable	QueryOriginKind::Assigned => unreachable!(),
+src/zalsa_local.rs:2002	keep:limit	panic	Err(_) => panic!("slice allocation is too large"),
+src/zalsa_local.rs:2006	keep:limit	panic	Err(_) => panic!("slice-with-header allocation is too large"),
+src/zalsa_local.rs:2068	unclassified	assert	assert!(
+src/zalsa_local.rs:2093	unclassified	assert_eq	assert_eq!(
+src/zalsa_local.rs:2474	unclassified	assert_eq	assert_eq!(stack.len(), self.push_len, "mismatched push and pop");
+src/zalsa_local.rs:2475	unclassified	unwrap	f(stack.last_mut().unwrap())
 src/accumulator/accumulated.rs:86	type:typed map	unwrap	Ok(self.as_dyn_any().downcast_ref().unwrap())
 src/accumulator/accumulated.rs:92	type:typed map	unwrap	.unwrap()
 src/accumulator/accumulated.rs:147	type:typed map	unwrap	Ok(decoded.as_dyn_any().downcast_ref().unwrap())
@@ -183,8 +179,7 @@ src/function/eviction/sieve.rs:314	type:restructure	expect	.expect("non-empty re
 src/function/eviction/sieve.rs:463	keep:internal	expect	.expect("SIEVE state page should be allocated")
 src/function/eviction/sieve.rs:668	keep:limit	expect	let index = u32::try_from(index + 1).expect("pending page index should fit in u32");
 src/function/eviction/sieve.rs:731	keep:internal	expect	.expect("state-page directory should cover every page in a u32 id");
-src/input/input_field.rs:83	type:persist capability	assert	assert!(
-src/input/input_field.rs:134	type:ingredient capability (pages)	unreachable	unreachable!("input fields do not allocate pages")
+src/input/input_field.rs:82	unclassified	assert	assert!(
 src/input/singleton.rs:29	keep:misuse	panic	panic!("singleton struct may not be duplicated");
 src/input/singleton.rs:37	keep:misuse	panic	panic!("singleton struct may not be duplicated");
 src/runtime/dependency_graph.rs:108	type:protocol token (claim / blocked edge)	assert_ne	assert_ne!(from_id, to_id);
@@ -216,7 +211,6 @@ src/table/memo/storage.rs:385	type:memo types	assert	assert!(InlineMemo::encode(
 src/tracked_struct/slot.rs:245	type:ownership once	unwrap	.unwrap();
 src/tracked_struct/slot.rs:338	type:ownership once	expect	.expect("the write guard owns this slot's lock");
 src/tracked_struct/slot.rs:459	type:ownership once	expect	.expect("the free-slot owner excludes writers");
-src/tracked_struct/tracked_field.rs:126	type:ingredient capability (pages)	unreachable	unreachable!("tracked field does not allocate pages")
 src/zalsa/exclusive.rs:349	type:identity (storage brand)	assert	assert!(
 src/zalsa/exclusive.rs:379	type:identity (storage brand)	assert	assert!(
 src/zalsa/exclusive.rs:383	type:identity (storage brand)	assert_eq	assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());

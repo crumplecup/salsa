@@ -32,6 +32,13 @@ pub struct Location {
     pub line: u32,
 }
 
+/// What an ingredient that allocates pages of the table is told once all jars are registered.
+#[doc(hidden)]
+pub trait PageOwner {
+    /// Called after all jars are registered, before allocating any pages.
+    fn initialize_memo_types(&mut self, types: MemoTableTypes);
+}
+
 pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     fn debug_name(&self) -> &'static str;
     fn location(&self) -> &'static Location;
@@ -190,11 +197,12 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         );
     }
 
-    fn memo_table_types(&self) -> &MemoTableTypes;
-
-    /// Called after all jars are registered, before allocating any pages.
-    fn initialize_memo_types(&mut self, _types: MemoTableTypes) {
-        unreachable!("this ingredient does not allocate pages")
+    /// Returns the view of this ingredient that owns pages of the table, if it does: the inputs, the interned and
+    /// the tracked structs. The others (functions, fields, accumulators, the keyed and row ingredients) have none,
+    /// so nothing can ask them for the memo types of pages they never allocate.
+    #[doc(hidden)]
+    fn as_page_owner_mut(&mut self) -> Option<&mut dyn PageOwner> {
+        None
     }
 
     fn fmt_index(&self, index: Id, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {

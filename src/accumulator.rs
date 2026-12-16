@@ -11,7 +11,6 @@ use crate::function::VerifyResult;
 use crate::hash::{FxHashSet, FxIndexSet};
 use crate::ingredient::{Ingredient, Jar};
 use crate::plumbing::ZalsaLocal;
-use crate::table::memo::MemoTableTypes;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{Database, DatabaseKeyIndex, Id, Revision};
@@ -198,10 +197,6 @@ impl<A: Accumulator> Ingredient for IngredientImpl<A> {
     #[cfg(feature = "persistence")]
     fn is_accumulator(&self) -> bool {
         true
-    }
-
-    fn memo_table_types(&self) -> &MemoTableTypes {
-        unreachable!("accumulator does not allocate pages")
     }
 
     fn flatten_cycle_head_dependencies(

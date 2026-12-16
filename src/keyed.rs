@@ -17,7 +17,6 @@ use std::fmt;
 use crate::function::VerifyResult;
 use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
 use crate::ingredient::{Ingredient, Jar, Location};
-use crate::table::memo::MemoTableTypes;
 use crate::zalsa::{HasJar, IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{Database, DatabaseKeyIndex, Durability, Id, Revision};
@@ -481,10 +480,6 @@ impl Ingredient for KeyedIngredient {
     #[cfg(feature = "persistence")]
     fn keys_are_slots(&self) -> bool {
         false
-    }
-
-    fn memo_table_types(&self) -> &MemoTableTypes {
-        unreachable!("the keyed ingredient does not allocate pages")
     }
 
     #[cfg(feature = "persistence")]

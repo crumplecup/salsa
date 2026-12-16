@@ -417,7 +417,10 @@ impl Zalsa {
                 continue;
             }
             let types = MemoTableTypes::new(types.iter().copied());
-            zalsa.store.ingredients_vec[key].initialize_memo_types(types);
+            zalsa.store.ingredients_vec[key]
+                .as_page_owner_mut()
+                .expect("memo types are registered on the ingredient of a struct")
+                .initialize_memo_types(types);
         }
 
         zalsa

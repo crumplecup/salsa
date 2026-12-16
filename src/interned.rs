@@ -709,20 +709,23 @@ where
         let fields = key.into_owned();
 
         let shard = locked.index();
-        let (id, value) = zalsa_local.allocate(zalsa, self.ingredient_index, |id| Value::<C> {
-            shard,
-            lru: LruEntry {
-                link: LinkedListLink::new(),
-                id: UnsafeCell::new(id),
-                last_interned_at: AtomicRevision::new(last_interned_at),
-            },
-            // SAFETY: We call `from_internal_data` to restore the correct lifetime before access.
-            fields: UnsafeCell::new(unsafe { self.to_internal_data(fields) }),
-            memos: UnsafeCell::new(MemoTable::default()),
-            durability: AtomicDurability::new(durability),
-            #[cfg(feature = "persistence")]
-            changed: std::sync::atomic::AtomicBool::new(true),
-        });
+        let (id, value) =
+            zalsa_local.allocate(zalsa, self.ingredient_index, &self.memo_table_types, |id| {
+                Value::<C> {
+                    shard,
+                    lru: LruEntry {
+                        link: LinkedListLink::new(),
+                        id: UnsafeCell::new(id),
+                        last_interned_at: AtomicRevision::new(last_interned_at),
+                    },
+                    // SAFETY: We call `from_internal_data` to restore the correct lifetime before access.
+                    fields: UnsafeCell::new(unsafe { self.to_internal_data(fields) }),
+                    memos: UnsafeCell::new(MemoTable::default()),
+                    durability: AtomicDurability::new(durability),
+                    #[cfg(feature = "persistence")]
+                    changed: std::sync::atomic::AtomicBool::new(true),
+                }
+            });
 
         // Insert the newly allocated value.
         locked.insert(hash, value);
@@ -1222,6 +1225,26 @@ where
     }
 }
 
+impl<C> crate::ingredient::PageOwner for IngredientImpl<C>
+where
+    C: Configuration,
+{
+    fn initialize_memo_types(&mut self, types: MemoTableTypes) {
+        self.memo_table_types.initialize(types);
+    }
+}
+
+impl<C> IngredientImpl<C>
+where
+    C: Configuration,
+{
+    /// The memo types of the pages this ingredient allocates.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn memo_table_types(&self) -> &MemoTableTypes {
+        &self.memo_table_types
+    }
+}
+
 impl<C> Ingredient for IngredientImpl<C>
 where
     C: Configuration,
@@ -1335,12 +1358,8 @@ where
         JarKind::Struct
     }
 
-    fn memo_table_types(&self) -> &MemoTableTypes {
-        &self.memo_table_types
-    }
-
-    fn initialize_memo_types(&mut self, types: MemoTableTypes) {
-        self.memo_table_types.initialize(types);
+    fn as_page_owner_mut(&mut self) -> Option<&mut dyn crate::ingredient::PageOwner> {
+        Some(self)
     }
 
     /// Returns memory usage information about any interned values.

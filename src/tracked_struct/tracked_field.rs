@@ -3,7 +3,6 @@ use std::marker::PhantomData;
 use crate::function::VerifyResult;
 use crate::hash::{FxHashSet, FxIndexSet};
 use crate::ingredient::Ingredient;
-use crate::table::memo::MemoTableTypes;
 use crate::tracked_struct::{Configuration, Value};
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
@@ -120,10 +119,6 @@ where
 
     fn jar_kind(&self) -> JarKind {
         JarKind::Struct
-    }
-
-    fn memo_table_types(&self) -> &MemoTableTypes {
-        unreachable!("tracked field does not allocate pages")
     }
 
     fn is_persistable(&self) -> bool {

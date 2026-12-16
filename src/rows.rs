@@ -807,7 +807,6 @@ use std::fmt;
 use crate::function::VerifyResult;
 use crate::hash::{FxHashSet, FxIndexSet};
 use crate::ingredient::{Ingredient, Jar, Location};
-use crate::table::memo::MemoTableTypes;
 use crate::zalsa::{HasJar, IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{DatabaseKeyIndex, Id, Revision};
@@ -964,10 +963,6 @@ impl Ingredient for RowsIngredient {
 
     fn keys_are_slots(&self) -> bool {
         false
-    }
-
-    fn memo_table_types(&self) -> &MemoTableTypes {
-        unreachable!("the table of rows does not allocate pages")
     }
 
     fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {

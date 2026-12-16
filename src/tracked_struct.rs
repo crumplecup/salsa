@@ -757,7 +757,12 @@ where
                 .expect("the free list owns deleted slots in this storage");
         }
 
-        let (id, _) = zalsa_local.allocate::<Value<C>>(zalsa, self.ingredient_index, value);
+        let (id, _) = zalsa_local.allocate::<Value<C>>(
+            zalsa,
+            self.ingredient_index,
+            &self.memo_table_types,
+            value,
+        );
 
         id
     }
@@ -1218,6 +1223,15 @@ where
     }
 }
 
+impl<C> crate::ingredient::PageOwner for IngredientImpl<C>
+where
+    C: Configuration,
+{
+    fn initialize_memo_types(&mut self, types: MemoTableTypes) {
+        self.memo_table_types.initialize(types);
+    }
+}
+
 impl<C> Ingredient for IngredientImpl<C>
 where
     C: Configuration,
@@ -1386,12 +1400,8 @@ where
         JarKind::Struct
     }
 
-    fn memo_table_types(&self) -> &MemoTableTypes {
-        &self.memo_table_types
-    }
-
-    fn initialize_memo_types(&mut self, types: MemoTableTypes) {
-        self.memo_table_types.initialize(types);
+    fn as_page_owner_mut(&mut self) -> Option<&mut dyn crate::ingredient::PageOwner> {
+        Some(self)
     }
 
     /// Returns memory usage information about any tracked structs.
