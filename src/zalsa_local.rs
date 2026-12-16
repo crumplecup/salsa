@@ -247,13 +247,14 @@ impl ZalsaLocal {
             self.scratch_hot.set(Some(SlotRef(made)));
             return made;
         }
+        let at = slots.len();
         slots.push(Box::new(ScratchSlot {
             key,
             epoch: Cell::new(epoch),
             busy: Cell::new(false),
             value: std::cell::UnsafeCell::new(fresh),
         }));
-        let made = NonNull::from(&**slots.last().expect("a slot was pushed"));
+        let made = NonNull::from(&*slots[at]);
         self.scratch_hot.set(Some(SlotRef(made)));
         made
     }
@@ -1550,14 +1551,14 @@ impl OriginAndExtra {
     }
 
     fn assigned_with_extra(key: DatabaseKeyIndex, extra: QueryRevisionsExtraInner) -> Self {
-        let allocation = Box::into_raw(Box::new(AssignedOriginAndExtra {
+        let allocation = NonNull::from(Box::leak(Box::new(AssignedOriginAndExtra {
             extra,
             index: key.key_index(),
-        }));
+        })));
         Self {
             tag: OriginAndExtraTag::with_extra(QueryOriginTag::assigned()),
             payload: OriginAndExtraPayload {
-                allocation: NonNull::new(allocation).unwrap().cast(),
+                allocation: allocation.cast(),
             },
             metadata: key.ingredient_index().as_u32(),
         }

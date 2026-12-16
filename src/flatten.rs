@@ -269,18 +269,12 @@ impl RunBuilder {
             into.clear();
             next_ends.clear();
             let mut from = 0;
-            for pair in ends.chunks(2) {
-                match pair {
-                    [first, second] => {
-                        merge_joined(&source[from..*first], &source[*first..*second], &mut into);
-                        from = *second;
-                    }
-                    [only] => {
-                        merge_joined(&source[from..*only], &[], &mut into);
-                        from = *only;
-                    }
-                    _ => unreachable!("chunks of two"),
-                }
+            let mut pairs = ends.iter().copied();
+            while let Some(first) = pairs.next() {
+                // The last one of an odd number has no partner: its second half is empty.
+                let second = pairs.next().unwrap_or(first);
+                merge_joined(&source[from..first], &source[first..second], &mut into);
+                from = second;
                 next_ends.push(into.len());
             }
             std::mem::swap(&mut source, &mut into);

@@ -135,7 +135,7 @@ OVERRIDES = {
     "src/function/save.rs:304": ("ordered_keys.push(keys[entry].take().expect(", "keep:internal"),
     "src/function/specify.rs:173": ("QueryOriginRef::Assigned(by_query) => assert_eq!", "type:query origin shape"),
     "src/function/specify.rs:174": ("_ => panic!(", "type:query origin shape"),
-    "src/function/eviction/sieve.rs:314": (".expect(\"non-empty resident queue\")", "type:restructure"),
+    "src/function/eviction/sieve.rs:314": (".expect(\"non-empty resident queue\")", "keep:internal"),
     "src/function/eviction/sieve.rs:463": (".expect(\"SIEVE state page should be allocated\")", "keep:internal"),
     "src/function/eviction/sieve.rs:731": (".expect(\"state-page directory should cover", "keep:internal"),
     "src/input/input_field.rs:83": ("assert!(", "type:persist capability"),

@@ -1030,11 +1030,8 @@ impl<'storage> ExclusiveMemos<'storage> {
             return found;
         }
         loop {
-            let Some(frame) = stack.last_mut() else {
-                return false;
-            };
-            if frame.found || frame.next >= frame.reads.len() {
-                let done = stack.pop().expect("a frame is open");
+            if let Some(done) = stack.pop_if(|frame| frame.found || frame.next >= frame.reads.len())
+            {
                 known.insert(done.key, done.found);
                 match stack.last_mut() {
                     None => return done.found,
@@ -1042,6 +1039,9 @@ impl<'storage> ExclusiveMemos<'storage> {
                 }
                 continue;
             }
+            let Some(frame) = stack.last_mut() else {
+                return false;
+            };
             let read = frame.reads[frame.next];
             frame.next += 1;
             if let Some(found) = enter(read, &mut stack, known)

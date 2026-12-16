@@ -14,9 +14,8 @@ src/cycle.rs:410	keep:internal	assert_eq	assert_eq!(
 src/database.rs:1388	external	expect	let serializer = serializer.take().expect(
 src/database.rs:1402	external	expect	result.expect("`Ingredient::serialize` must invoke the serialization callback")
 src/flatten.rs:191	external	expect	*span = u32::try_from(end - u64::from(*before)).expect("fewer than 2^32 edges");
-src/flatten.rs:282	type:restructure	unreachable	_ => unreachable!("chunks of two"),
-src/flatten.rs:793	external	expect	let number = u32::try_from(self.edges.len()).expect("fewer than 2^32 persisted edges");
-src/flatten.rs:1470	external	panic	.unwrap_or_else(|| panic!("a live memo must own its restored set {number}"))
+src/flatten.rs:787	external	expect	let number = u32::try_from(self.edges.len()).expect("fewer than 2^32 persisted edges");
+src/flatten.rs:1464	external	panic	.unwrap_or_else(|| panic!("a live memo must own its restored set {number}"))
 src/function.rs:855	type:identity (storage brand)	panic	panic!(
 src/function.rs:939	type:identity (storage brand)	panic	panic!("recorded memo belongs to another storage");
 src/function.rs:1220	type:identity (storage brand)	expect	.expect("registered query view must match its owning database");
@@ -109,23 +108,21 @@ src/zalsa.rs:919	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("
 src/zalsa.rs:1559	type:identity (storage brand)	unwrap	let event_callback = self.event_callback.as_ref().unwrap();
 src/zalsa_local.rs:196	keep:misuse	assert	assert!(!slot.busy.replace(true), "this scratch is already in use");
 src/zalsa_local.rs:243	keep:misuse	assert	assert!(!slot.busy.get(), "this scratch is already in use");
-src/zalsa_local.rs:256	type:restructure	expect	let made = NonNull::from(&**slots.last().expect("a slot was pushed"));
-src/zalsa_local.rs:453	keep:misuse	panic	panic!("can only use `specify` inside a tracked function");
-src/zalsa_local.rs:457	keep:misuse	panic	panic!("can only use `specify` on salsa structs created during the current tracked fn");
-src/zalsa_local.rs:711	type:query origin shape	expect	.expect("accumulator summaries belong to function memos")
-src/zalsa_local.rs:791	type:query origin shape	expect	.expect("contribution snapshots belong to function memos")
-src/zalsa_local.rs:1463	type:query origin shape	panic	_ => panic!("invalid query origin kind"),
-src/zalsa_local.rs:1560	type:restructure	unwrap	allocation: NonNull::new(allocation).unwrap().cast(),
-src/zalsa_local.rs:1633	keep:limit	expect	.expect("exceeded more than `u32::MAX` query edges; this should never happen");
-src/zalsa_local.rs:1706	type:query origin shape	unwrap	self.extra_mut().unwrap()
-src/zalsa_local.rs:1717	type:query origin shape	panic	QueryOriginKind::Assigned => panic!("assigned query origins have no edges"),
-src/zalsa_local.rs:1795	type:query origin shape	unreachable	QueryOriginKind::Assigned => unreachable!(),
-src/zalsa_local.rs:2002	keep:limit	panic	Err(_) => panic!("slice allocation is too large"),
-src/zalsa_local.rs:2006	keep:limit	panic	Err(_) => panic!("slice-with-header allocation is too large"),
-src/zalsa_local.rs:2068	keep:internal	assert	assert!(
-src/zalsa_local.rs:2093	keep:internal	assert_eq	assert_eq!(
-src/zalsa_local.rs:2474	keep:internal	assert_eq	assert_eq!(stack.len(), self.push_len, "mismatched push and pop");
-src/zalsa_local.rs:2475	type:protocol token (claim / blocked edge)	unwrap	f(stack.last_mut().unwrap())
+src/zalsa_local.rs:454	keep:misuse	panic	panic!("can only use `specify` inside a tracked function");
+src/zalsa_local.rs:458	keep:misuse	panic	panic!("can only use `specify` on salsa structs created during the current tracked fn");
+src/zalsa_local.rs:712	type:query origin shape	expect	.expect("accumulator summaries belong to function memos")
+src/zalsa_local.rs:792	type:query origin shape	expect	.expect("contribution snapshots belong to function memos")
+src/zalsa_local.rs:1464	type:query origin shape	panic	_ => panic!("invalid query origin kind"),
+src/zalsa_local.rs:1634	keep:limit	expect	.expect("exceeded more than `u32::MAX` query edges; this should never happen");
+src/zalsa_local.rs:1707	type:query origin shape	unwrap	self.extra_mut().unwrap()
+src/zalsa_local.rs:1718	type:query origin shape	panic	QueryOriginKind::Assigned => panic!("assigned query origins have no edges"),
+src/zalsa_local.rs:1796	type:query origin shape	unreachable	QueryOriginKind::Assigned => unreachable!(),
+src/zalsa_local.rs:2003	keep:limit	panic	Err(_) => panic!("slice allocation is too large"),
+src/zalsa_local.rs:2007	keep:limit	panic	Err(_) => panic!("slice-with-header allocation is too large"),
+src/zalsa_local.rs:2069	keep:internal	assert	assert!(
+src/zalsa_local.rs:2094	keep:internal	assert_eq	assert_eq!(
+src/zalsa_local.rs:2475	keep:internal	assert_eq	assert_eq!(stack.len(), self.push_len, "mismatched push and pop");
+src/zalsa_local.rs:2476	type:protocol token (claim / blocked edge)	unwrap	f(stack.last_mut().unwrap())
 src/accumulator/accumulated.rs:86	type:typed map	unwrap	Ok(self.as_dyn_any().downcast_ref().unwrap())
 src/accumulator/accumulated.rs:92	type:typed map	unwrap	.unwrap()
 src/accumulator/accumulated.rs:147	type:typed map	unwrap	Ok(decoded.as_dyn_any().downcast_ref().unwrap())
@@ -175,7 +172,7 @@ src/function/sync.rs:468	type:protocol token (claim / blocked edge)	expect	.expe
 src/function/sync.rs:474	type:protocol token (claim / blocked edge)	panic	panic!("new owner to be a locked query")
 src/function/sync.rs:488	type:protocol token (claim / blocked edge)	expect	.expect("key should only be claimed/released once");
 src/function/sync.rs:524	type:protocol token (claim / blocked edge)	expect	.expect("key should only be claimed/released once")
-src/function/eviction/sieve.rs:314	type:restructure	expect	.expect("non-empty resident queue");
+src/function/eviction/sieve.rs:314	keep:internal	expect	.expect("non-empty resident queue");
 src/function/eviction/sieve.rs:463	keep:internal	expect	.expect("SIEVE state page should be allocated")
 src/function/eviction/sieve.rs:668	keep:limit	expect	let index = u32::try_from(index + 1).expect("pending page index should fit in u32");
 src/function/eviction/sieve.rs:731	keep:internal	expect	.expect("state-page directory should cover every page in a u32 id");
@@ -219,7 +216,6 @@ src/zalsa/exclusive.rs:409	type:identity (storage brand)	assert_eq	assert_eq!(se
 src/zalsa/exclusive.rs:432	type:identity (storage brand)	assert	assert!(
 src/zalsa/exclusive.rs:436	type:identity (storage brand)	assert_eq	assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
 src/zalsa/exclusive.rs:699	type:typed ingredient index	unwrap	.unwrap()
-src/zalsa/exclusive.rs:1037	type:restructure	expect	let done = stack.pop().expect("a frame is open");
 components/salsa-macro-rules/src/setup_input_struct.rs:134	type:persist capability	panic	panic!("attempted to serialize value not marked with `persist` attribute")
 components/salsa-macro-rules/src/setup_input_struct.rs:146	type:persist capability	panic	panic!("attempted to deserialize value not marked with `persist` attribute")
 components/salsa-macro-rules/src/setup_input_struct.rs:368	keep:misuse	unwrap	Self::try_get(db).unwrap()
