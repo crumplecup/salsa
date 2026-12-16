@@ -423,15 +423,22 @@ pub(super) fn read_of_saved(
         crate::tracing::diag!(WARN, target: "salsa::variants", query = name, %error, "a kept contribution graph has the wrong root");
         return None;
     }
-    let mut read: crate::variants::Read = said
+    let keys = said
         .into_iter()
         .map(|(ingredient, id, held)| {
-            (
-                DatabaseKeyIndex::new(IngredientIndex::new(ingredient), Id::from_bits(id)),
+            let ingredient = (ingredient <= IngredientIndex::MAX_INDEX)
+                .then(|| IngredientIndex::new(ingredient))?;
+            Some((
+                DatabaseKeyIndex::new(ingredient, Id::try_from_bits(id)?),
                 held,
-            )
+            ))
         })
-        .collect();
+        .collect::<Option<Vec<_>>>();
+    let Some(keys) = keys else {
+        crate::tracing::diag!(WARN, target: "salsa::variants", query = name, "a kept read names an ingredient or an id that cannot be one");
+        return None;
+    };
+    let mut read: crate::variants::Read = keys.into_iter().collect();
     #[cfg(feature = "accumulator")]
     {
         read.contribution_snapshot = header.revisions.contribution_snapshot().cloned();

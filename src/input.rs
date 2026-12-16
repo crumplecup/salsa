@@ -846,7 +846,7 @@ mod persistence {
 
             while let Some(id) = access.next_key::<u64>()? {
                 let value: DeserializeValue<C> = crate::blob::next_value(&mut access, blobs)?;
-                let id = Id::from_bits(id);
+                let id = crate::restore::restored_id::<M::Error>(id)?;
                 let value = Value::<C> {
                     fields: value.fields.0,
                     revisions: value.revisions,
@@ -855,24 +855,27 @@ mod persistence {
                 };
 
                 // Initialize the slot, and the page that holds it if it is the first.
-                let (allocated_id, ()) = ingredient.singleton.with_scope(|| {
-                    let id = zalsa
-                        .table_mut()
-                        .allocate_restored::<Value<C>>(
-                            id,
-                            ingredient.ingredient_index(),
-                            ingredient.memo_table_types(),
-                            value,
-                        )
-                        .unwrap_or_else(|_| panic!("serialized an invalid `Id`: {id:?}"))
-                        .0;
-                    (id, ())
-                });
+                let (allocated_id, ()) = ingredient.singleton.try_with_scope(
+                    || crate::restore::duplicate_singleton::<M::Error>(id),
+                    || {
+                        let (allocated, _) = zalsa
+                            .table_mut()
+                            .allocate_restored::<Value<C>>(
+                                id,
+                                ingredient.ingredient_index(),
+                                ingredient.memo_table_types(),
+                                value,
+                            )
+                            .map_err(|error| {
+                                crate::restore::allocation_error::<M::Error>(id, error)
+                            })?;
+                        Ok((allocated, ()))
+                    },
+                )?;
 
-                assert_eq!(
-                    allocated_id, id,
-                    "values are serialized in allocation order"
-                );
+                if allocated_id != id {
+                    return Err(crate::restore::out_of_order_slot(id, allocated_id));
+                }
             }
 
             Ok(())

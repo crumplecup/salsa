@@ -455,8 +455,10 @@ impl Ingredient for KeyedIngredient {
                     .map_err(|_| erased_serde::Error::custom(format!("a keyed entry named {name}")))
             };
             if let Some(key) = name.strip_prefix("k:") {
-                let key = Id::from_bits(bits(key)?);
-                table.scope_of.insert(key, Id::from_bits(entry.scope));
+                let key = crate::restore::restored_id(bits(key)?)?;
+                table
+                    .scope_of
+                    .insert(key, crate::restore::restored_id(entry.scope)?);
                 if entry.kind != 0 {
                     table.kind_of.insert(key, entry.kind);
                 }
@@ -466,7 +468,7 @@ impl Ingredient for KeyedIngredient {
             } else if let Some(scope) = name.strip_prefix("f:") {
                 table
                     .floors
-                    .insert(Id::from_bits(bits(scope)?), entry.revision);
+                    .insert(crate::restore::restored_id(bits(scope)?)?, entry.revision);
             }
         }
         Ok(())

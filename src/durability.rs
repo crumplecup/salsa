@@ -37,7 +37,13 @@ impl<'de> serde::Deserialize<'de> for Durability {
     where
         D: serde::Deserializer<'de>,
     {
-        u8::deserialize(deserializer).map(|value| Self(DurabilityVal::from(value)))
+        let value = u8::deserialize(deserializer)?;
+        match DurabilityVal::try_from(value) {
+            Ok(value) => Ok(Self(value)),
+            Err(InvalidDurability(value)) => Err(crate::restore::state_error(
+                crate::RestoreStateError::InvalidDurability { value },
+            )),
+        }
     }
 }
 
@@ -67,14 +73,34 @@ enum DurabilityVal {
     NeverChange = 3,
 }
 
-impl From<u8> for DurabilityVal {
-    fn from(value: u8) -> Self {
-        match value {
+impl DurabilityVal {
+    /// The durability that the low two bits of `value` are. Every byte is one, so this has no failure: what an
+    /// [`AtomicDurability`] holds is only ever a durability's two bits.
+    #[inline]
+    fn from_low_bits(value: u8) -> Self {
+        match value & 0b11 {
             0 => DurabilityVal::Low,
             1 => DurabilityVal::Medium,
             2 => DurabilityVal::High,
-            3 => DurabilityVal::NeverChange,
-            _ => panic!("invalid durability"),
+            _ => DurabilityVal::NeverChange,
+        }
+    }
+}
+
+/// The byte is not one of the four durabilities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InvalidDurability(pub(crate) u8);
+
+impl TryFrom<u8> for DurabilityVal {
+    type Error = InvalidDurability;
+
+    fn try_from(value: u8) -> Result<Self, InvalidDurability> {
+        match value {
+            0 => Ok(DurabilityVal::Low),
+            1 => Ok(DurabilityVal::Medium),
+            2 => Ok(DurabilityVal::High),
+            3 => Ok(DurabilityVal::NeverChange),
+            _ => Err(InvalidDurability(value)),
         }
     }
 }
@@ -137,7 +163,7 @@ impl AtomicDurability {
 
     #[inline]
     pub(crate) fn load(&self) -> Durability {
-        Durability(DurabilityVal::from(self.0.load(Ordering::Acquire)))
+        Durability(DurabilityVal::from_low_bits(self.0.load(Ordering::Acquire)))
     }
 
     pub(crate) fn store(&self, durability: Durability) {

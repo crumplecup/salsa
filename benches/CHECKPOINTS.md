@@ -34,7 +34,7 @@ e.g. `benches/checkpoint_safety.sh . HEAD salsa=src,components`, and for the for
 `benches/checkpoint_safety.sh ../rust-analyzer HEAD hir-ty=crates/hir-ty/src intern=crates/intern/src`. It counts what the
 commit holds (it archives it), so the working tree is not read. `benches/safety_census.py DIR... --files` lists the files, which is
 how to find where the sites are. Not counted: comments, strings, `#[cfg(test)]` code, `tests/`, `benches/`, `examples/`, and
-`mod _memory_usage` (compile-time size checks over a dummy that never runs).
+`mod _memory_usage` and `mod _static_assertions` (compile-time size checks over a dummy that never runs).
 
 Metrics: `unsafe_block`, `unsafe_fn`, `unsafe_trait`, `unsafe_impl` (`Send`/`Sync` and others), `unsafe_marker` (an impl of
 `Retained` or `SalsaValue`: one per type, structural, and not a debt: the container impls of `trace.rs` are 30 of them), and

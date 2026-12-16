@@ -1,7 +1,8 @@
 #![cfg(all(feature = "persistence", feature = "inventory"))]
 
 use salsa::{
-    Database, DependencyRestoreError as Invalid, RestoreError, RestoreErrorKind, Setter, Storage,
+    Database, DependencyRestoreError as Invalid, RestoreError, RestoreErrorKind,
+    RestoreStateError as State, Setter, Storage,
 };
 use serde::ser::{SerializeMap, SerializeTuple};
 use serde_json::{Value, json};
@@ -961,4 +962,104 @@ fn replacement_retains_host_eviction_policy_and_rebuilds_allocation_caches() {
         32
     );
     assert_eq!(first.value(&db), 41);
+}
+
+impl Snapshot {
+    /// The segment of the ingredient at `index` in the header's order of ingredients.
+    fn segment(&mut self, position: usize) -> &mut Ingredient {
+        let index = self.header["ingredients"][position].as_u64().unwrap() as u32;
+        &mut self
+            .segments
+            .iter_mut()
+            .find(|(i, _)| *i == index)
+            .unwrap()
+            .1
+    }
+
+    /// The singleton input (the first ingredient), and the first interned struct (the second).
+    fn input(&mut self) -> &mut Ingredient {
+        self.segment(0)
+    }
+
+    fn interned(&mut self) -> &mut Ingredient {
+        self.segment(1)
+    }
+}
+
+/// A snapshot that the restore refuses with `expected`, and which leaves the live database as it was.
+#[track_caller]
+fn refused_with(snapshot: &Snapshot, expected: State) {
+    let mut db = populated(7);
+    let error = snapshot.restore(&mut db).unwrap_err();
+    assert_eq!(error.kind(), RestoreErrorKind::State(expected));
+    assert_eq!(
+        error.source().unwrap().downcast_ref::<State>(),
+        Some(&expected),
+        "{error:?}"
+    );
+    // The cause is on the chain, which is what a report prints.
+    let report = format!("{:?}", eyre::Report::new(error));
+    assert!(report.contains(&expected.to_string()), "{report}");
+    assert_eq!(read(&db), 8);
+}
+
+#[test]
+fn a_saved_id_with_no_index_is_an_error_and_not_a_panic() {
+    let mut snapshot = Snapshot::new();
+    snapshot.input().0[0].0 = "0".into();
+    refused_with(&snapshot, State::InvalidId { bits: 0 });
+
+    let mut snapshot = Snapshot::new();
+    snapshot.interned().0[0].0 = "0".into();
+    refused_with(&snapshot, State::InvalidId { bits: 0 });
+}
+
+#[test]
+fn a_saved_durability_that_is_none_of_the_four_is_an_error_and_not_a_panic() {
+    let mut snapshot = Snapshot::new();
+    snapshot.input().0[0].1["durabilities"] = json!([9]);
+    refused_with(&snapshot, State::InvalidDurability { value: 9 });
+
+    let mut snapshot = Snapshot::new();
+    snapshot.interned().0[0].1["durability"] = json!(4);
+    refused_with(&snapshot, State::InvalidDurability { value: 4 });
+}
+
+#[test]
+fn a_second_saved_slot_of_a_singleton_input_is_an_error_and_not_a_panic() {
+    let mut snapshot = Snapshot::new();
+    let entry = snapshot.input().0[0].1.clone();
+    snapshot.input().0.push(("2".into(), entry));
+    refused_with(
+        &snapshot,
+        State::DuplicateSingleton {
+            id: salsa::Id::from_bits(2),
+        },
+    );
+}
+
+#[test]
+fn saved_slots_that_are_not_in_the_order_of_allocation_are_errors_and_not_panics() {
+    // The first slot of a page is allocated at the first index, whichever one the file says.
+    let mut snapshot = Snapshot::new();
+    snapshot.input().0[0].0 = "3".into();
+    refused_with(
+        &snapshot,
+        State::SlotOutOfOrder {
+            id: salsa::Id::from_bits(3),
+            allocated: salsa::Id::from_bits(1),
+        },
+    );
+
+    let mut snapshot = Snapshot::new();
+    let saved = snapshot.interned().0[0].0.clone();
+    let next = (saved.parse::<u64>().unwrap() + 1).to_string();
+    snapshot.interned().0[0].0 = next.clone();
+    refused_with(
+        &snapshot,
+        State::SlotOutOfOrder {
+            id: salsa::Id::from_bits(next.parse().unwrap()),
+            allocated: salsa::Id::from_bits(saved.parse().unwrap()),
+        },
+    );
 }

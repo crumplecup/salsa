@@ -1870,7 +1870,7 @@ mod persistence {
     use crate::plumbing::Ingredient;
     use crate::table::memo::MemoTable;
     use crate::zalsa::Zalsa;
-    use crate::{Durability, Id, Revision};
+    use crate::{Durability, Revision};
 
     pub(super) struct SerializeIngredient<'db, C>
     where
@@ -2092,7 +2092,9 @@ mod persistence {
 
             while let Some(id) = access.next_key::<String>()? {
                 let value: DeserializeValue<C> = crate::blob::next_value(&mut access, blobs)?;
-                let id = Id::from_bits(id.parse::<u64>().map_err(de::Error::custom)?);
+                let id = crate::restore::restored_id::<M::Error>(
+                    id.parse::<u64>().map_err(de::Error::custom)?,
+                )?;
                 // Determine the value shard.
                 let hash = ingredient.hasher.hash_one(&value.fields.0);
                 let shard_index = ingredient.shard(hash);
@@ -2128,13 +2130,11 @@ mod persistence {
                         ingredient.memo_table_types(),
                         value,
                     )
-                    .unwrap_or_else(|_| panic!("serialized an invalid `Id`: {id:?}"));
+                    .map_err(|error| crate::restore::allocation_error::<M::Error>(id, error))?;
 
-                assert_eq!(
-                    allocated_id.index(),
-                    id.index(),
-                    "values are serialized in allocation order"
-                );
+                if allocated_id.index() != id.index() {
+                    return Err(crate::restore::out_of_order_slot(id, allocated_id));
+                }
 
                 // Insert the newly allocated value into our ingredient.
                 (*ingredient).with_shard(shard_index, |mut locked| locked.insert(hash, value));
@@ -2186,7 +2186,6 @@ mod _static_assertions {
 
     struct DummyConfiguration;
 
-    // SAFETY: The fields are `[u8; 1]` for every database lifetime.
     impl Configuration for DummyConfiguration {
         const LOCATION: crate::ingredient::Location =
             crate::ingredient::Location { file: "", line: 0 };
@@ -2224,7 +2223,6 @@ mod tests {
 
     struct TestConfiguration;
 
-    // SAFETY: The fields are `()` for every database lifetime.
     impl Configuration for TestConfiguration {
         const LOCATION: crate::ingredient::Location = crate::ingredient::Location {
             file: file!(),

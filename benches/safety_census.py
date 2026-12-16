@@ -9,7 +9,7 @@ What is counted, by kind:
   panics:  `panic!`, `unreachable!`, `unimplemented!`, `todo!` (explicit); `.expect(`, `.unwrap()` (unwrap);
            `assert!`, `assert_eq!`, `assert_ne!` (assert, which stay in release); `debug_assert*` (debug)
 
-Not counted: comments, string and char literals, `mod _memory_usage` (compile-time size checks over a dummy), anything under `#[cfg(test)]` (or `cfg(all(test, ..))`; but
+Not counted: comments, string and char literals, `mod _memory_usage` and `mod _static_assertions` (compile-time size checks over a dummy), anything under `#[cfg(test)]` (or `cfg(all(test, ..))`; but
 not `cfg(not(test))`), and files named `tests.rs`, `test_*.rs`, or under `tests/`, `benches/`, `examples/`.
 
 It is a count of sites to compare with itself over time (same script, same directories), and not a measure of risk.
@@ -131,9 +131,10 @@ def blank_test_code(text):
         for p in range(m.start(), end):
             if out[p] != "\n":
                 out[p] = " "
-    # `mod _memory_usage { .. }` is a compile-time check of sizes, over a dummy configuration that is never run.
+    # `mod _memory_usage { .. }` and `mod _static_assertions { .. }` are compile-time checks of sizes, over a dummy
+    # configuration that is never run.
     joined = "".join(out)
-    for m in re.finditer(r"\bmod\s+_memory_usage\s*\{", joined):
+    for m in re.finditer(r"\bmod\s+(?:_memory_usage|_static_assertions)\s*\{", joined):
         end = matching_brace(joined, m.end() - 1) + 1
         for q in range(m.start(), end):
             if out[q] != "\n":
