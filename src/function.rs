@@ -1293,13 +1293,11 @@ where
         tracer: &mut dyn crate::Tracer,
     ) {
         inspection.assert_ingredient(self);
-        for id in inspection.keys_matching(self.ingredient_index(), None) {
-            if let Some(memo) = inspection.get(self.database_key_index(id))
-                && let Some(output) = memo.downcast::<C>().value()
-            {
+        inspection.for_each_memo(self.ingredient_index(), |_, memo| {
+            if let Some(output) = memo.downcast::<C>().value() {
                 C::trace_output(output, tracer);
             }
-        }
+        });
     }
 
     #[cfg(feature = "persistence")]
