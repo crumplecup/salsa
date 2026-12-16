@@ -163,8 +163,8 @@ src/function/fetch.rs:420	keep:misuse	assert	assert!(
 src/function/maybe_changed_after.rs:662	keep:misuse	panic	panic!(
 src/function/maybe_changed_after.rs:881	type:typed ingredient index	expect	.expect("cycle heads must be function ingredients");
 src/function/maybe_changed_after.rs:900	type:typed ingredient index	expect	.expect("cycle head memo to exist")
-src/function/memo.rs:418	unclassified	assert_eq	assert_eq!(
-src/function/memo.rs:1255	unclassified	panic	(None, None) => panic!(
+src/function/memo.rs:418	type:memo types	assert_eq	assert_eq!(
+src/function/memo.rs:1255	type:persist capability	panic	(None, None) => panic!(
 src/function/outputs.rs:81	type:identity (storage brand)	assert	assert!(
 src/function/replaced.rs:105	type:identity (storage brand)	panic	panic!("recorded memo belongs to another storage");
 src/function/save.rs:258	keep:limit	expect	u32::try_from(restored_count + added.len() - 1).expect("fewer than 2^32 sets")
