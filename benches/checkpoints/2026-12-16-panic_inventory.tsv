@@ -1,0 +1,257 @@
+src/accumulator.rs:147	keep:misuse	panic	panic!("cannot accumulate values outside of an active tracked function");
+src/accumulator.rs:176	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an accumulator directly")
+src/accumulator.rs:187	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an accumulator directly")
+src/accumulator.rs:204	type:ingredient capability (pages)	unreachable	unreachable!("accumulator does not allocate pages")
+src/accumulator.rs:214	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an accumulator directly")
+src/active_query.rs:74	keep:internal	assert	assert!(self.input_outputs.is_empty());
+src/active_query.rs:564	keep:internal	assert_eq	assert_eq!(push_len, self.len(), "unbalanced push/pop");
+src/attach.rs:106	keep:misuse	panic	panic!(
+src/blob.rs:68	external	expect	.expect("an ingredient is saved inside the save of a state, which says how its entries are")
+src/blob.rs:74	external	expect	READING.get().expect(
+src/container.rs:537	external	expect	let length = u64::from_le_bytes(trailer[..8].try_into().expect("eight bytes"));
+src/container.rs:538	external	expect	let hash = u64::from_le_bytes(trailer[8..16].try_into().expect("eight bytes"));
+src/container.rs:573	external	expect	let mut block = vec![0; usize::try_from(block_end - start).expect("a block fits")];
+src/cycle.rs:410	keep:internal	assert_eq	assert_eq!(
+src/database.rs:1388	external	expect	let serializer = serializer.take().expect(
+src/database.rs:1402	external	expect	result.expect("`Ingredient::serialize` must invoke the serialization callback")
+src/flatten.rs:191	external	expect	*span = u32::try_from(end - u64::from(*before)).expect("fewer than 2^32 edges");
+src/flatten.rs:282	type:restructure	unreachable	_ => unreachable!("chunks of two"),
+src/flatten.rs:793	external	expect	let number = u32::try_from(self.edges.len()).expect("fewer than 2^32 persisted edges");
+src/flatten.rs:1470	external	panic	.unwrap_or_else(|| panic!("a live memo must own its restored set {number}"))
+src/function.rs:855	type:identity (storage brand)	panic	panic!(
+src/function.rs:939	type:identity (storage brand)	panic	panic!("recorded memo belongs to another storage");
+src/function.rs:1207	type:ingredient capability (pages)	unreachable	unreachable!("function does not allocate pages")
+src/function.rs:1224	type:identity (storage brand)	expect	.expect("registered query view must match its owning database");
+src/function.rs:1240	type:identity (storage brand)	expect	.expect("registered query view must match its owning database");
+src/function.rs:1998	type:persist capability	assert	assert!(
+src/hash.rs:21	keep:internal	unreachable	unreachable!("`TypeId` calls `write_u64`");
+src/id.rs:79	external	expect	Self::try_from_bits(bits).expect("attempted to create invalid `Id`")
+src/ingredient.rs:153	type:ingredient capability	unreachable	unreachable!("only tracked struct and function ingredients can have validatable outputs")
+src/ingredient.rs:162	type:ingredient capability	unreachable	unreachable!("only tracked struct ingredients can have stale outputs")
+src/ingredient.rs:186	type:ingredient capability	panic	panic!(
+src/ingredient.rs:197	type:ingredient capability	unreachable	unreachable!("this ingredient does not allocate pages")
+src/ingredient.rs:270	type:ingredient capability	unreachable	unreachable!("only a function has memos that accumulate")
+src/ingredient.rs:417	type:ingredient capability	unimplemented	unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
+src/ingredient.rs:427	type:ingredient capability	unimplemented	unimplemented!(
+src/ingredient.rs:691	type:typed ingredient index	assert_eq	assert_eq!(
+src/ingredient.rs:726	type:typed ingredient index	assert_eq	assert_eq!(
+src/ingredient_cache.rs:282	keep:poison	assert	const _: () = assert!(
+src/input.rs:244	keep:misuse	assert_ne	assert_ne!(
+src/input.rs:427	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an input struct directly")
+src/input.rs:438	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an input struct directly")
+src/input.rs:448	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on an input struct directly")
+src/interned.rs:54	keep:limit	unwrap	const REVISIONS: NonZeroUsize = NonZeroUsize::new(DEFAULT_REVISIONS).unwrap();
+src/interned.rs:1085	keep:internal	assert	assert!(last_interned_at < current_revision);
+src/interned.rs:1108	keep:internal	unwrap	cursor.remove().unwrap();
+src/interned.rs:1139	keep:internal	panic	.unwrap_or_else(|_| panic!("interned value in LRU so must be in key_map"))
+src/interned.rs:1177	type:shard member	assert_eq	assert_eq!(
+src/interned.rs:1504	keep:misuse	panic	panic!(
+src/keyed.rs:487	type:ingredient capability (pages)	unreachable	unreachable!("the keyed ingredient does not allocate pages")
+src/memo_ingredient_indices.rs:70	type:ingredient capability (memo mapping)	unreachable	unreachable!("Attempting to construct struct memo mapping for non tracked function?")
+src/memo_ingredient_indices.rs:147	type:ingredient capability (memo mapping)	unreachable	unreachable!("Attempting to construct struct memo mapping from enum?")
+src/nonce.rs:31	keep:limit	expect	let next = value.checked_add(1).expect("storage nonce exhausted");
+src/nonce.rs:43	keep:limit	unwrap	Nonce(NonZeroU32::new(value).unwrap(), self.phantom)
+src/ownership.rs:63	type:ownership once	assert	assert!(
+src/ownership.rs:67	type:identity (storage brand)	assert	assert!(
+src/ownership.rs:75	type:identity (storage brand)	expect	.expect("ownership resolver requires a registered database view");
+src/ownership.rs:179	type:ownership once	expect	.expect("ownership publication token exhausted");
+src/restore.rs:278	external	unreachable	unreachable!("format errors are returned directly")
+src/revision.rs:30	keep:limit	unwrap	generation: const { NonZeroUsize::new(START).unwrap() },
+src/revision.rs:37	keep:limit	unwrap	generation: NonZeroUsize::new(g).unwrap(),
+src/rows.rs:141	external	expect	.push(u32::try_from(self.bytes.len()).expect("fewer than 4 GiB of rows are made"));
+src/rows.rs:258	external	expect	.expect("every number below the total is a row");
+src/rows.rs:329	external	assert	assert!(number < NONE, "fewer than 2^32 rows are made");
+src/rows.rs:334	external	expect	.expect("built above")
+src/rows.rs:377	type:typed map	unreachable	.unwrap_or_else(|_| unreachable!("kept under its own type"));
+src/rows.rs:795	type:typed map	expect	.expect("kept under its own type");
+src/rows.rs:970	type:ingredient capability (pages)	unreachable	unreachable!("the table of rows does not allocate pages")
+src/runtime.rs:224	keep:misuse	assert_ne	assert_ne!(
+src/salsa_struct.rs:115	keep:misuse	assert	assert!(
+src/session.rs:120	keep:misuse	assert	assert!(
+src/session.rs:294	keep:misuse	assert	assert!(
+src/session.rs:358	keep:misuse	assert	assert!(
+src/session.rs:438	keep:misuse	assert	assert!(
+src/storage.rs:181	keep:poison	unwrap	let zalsa = Arc::get_mut(&mut self.handle.zalsa_impl).unwrap();
+src/storage.rs:259	keep:poison	unwrap	Arc::get_mut(&mut storage.handle.zalsa_impl).unwrap()
+src/sync.rs:38	keep:poison	unwrap	self.0.lock().unwrap()
+src/sync.rs:42	keep:poison	unwrap	self.0.get_mut().unwrap()
+src/sync.rs:53	keep:poison	unwrap	self.0.wait(guard).unwrap()
+src/table.rs:33	keep:limit	assert	const _: () = assert!(PAGE_LEN <= u32::MAX as usize);
+src/table.rs:185	keep:limit	assert	assert!(idx < MAX_PAGES, "the table has no room for another page");
+src/table.rs:234	keep:poison	assert	assert!(idx < PAGE_LEN);
+src/table.rs:424	keep:internal	assert_eq	assert_eq!(
+src/table.rs:553	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{page_index}` is uninitialized"));
+src/table.rs:756	keep:poison	expect	.expect("collected exactly PAGE_LEN entries");
+src/table.rs:775	type:typed page	assert	assert!(
+src/table.rs:864	type:typed page	panic	panic!(
+src/table.rs:885	keep:internal	unreachable	unreachable!()
+src/table.rs:889	keep:internal	unreachable	unreachable!()
+src/table.rs:893	keep:internal	unreachable	unreachable!()
+src/tracked_struct.rs:475	keep:misuse	expect	.expect("cannot create a tracked struct disambiguator outside of a tracked function")
+src/tracked_struct.rs:489	keep:misuse	expect	.expect("identity was reserved when creating this tracked struct")
+src/tracked_struct.rs:492	keep:misuse	expect	.expect("cannot store a tracked struct ID outside of a tracked function");
+src/tracked_struct.rs:757	type:identity (storage brand)	expect	.expect("the free list owns deleted slots in this storage");
+src/tracked_struct.rs:867	keep:poison	expect	.expect("generation maximum was checked before updating");
+src/tracked_struct.rs:1150	keep:misuse	panic	panic!("tracked struct is deleted, replaced, or write-locked")
+src/tracked_struct.rs:1216	keep:misuse	expect	.expect("tracked entry is deleted, replaced, or write-locked");
+src/tracked_struct.rs:1328	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on a tracked struct directly")
+src/tracked_struct.rs:1346	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on a tracked struct directly")
+src/tracked_struct.rs:1356	type:ingredient capability (depended on)	panic	panic!("nothing should ever depend on a tracked struct directly")
+src/tracked_struct.rs:1642	keep:misuse	panic	None => panic!(
+src/views.rs:261	type:identity (storage brand)	assert_eq	assert_eq!(
+src/views.rs:275	type:identity (storage brand)	expect	.expect("the cast that was just registered is of the view it was registered for")
+src/views.rs:299	type:identity (storage brand)	panic	panic!(
+src/zalsa.rs:118	type:identity (storage brand)	assert	assert!(v <= Self::MAX_INDEX);
+src/zalsa.rs:166	type:identity (storage brand)	assert	assert!(u <= u32::MAX as usize);
+src/zalsa.rs:480	type:typed map	unreachable	.unwrap_or_else(|_| unreachable!("an extension is stored under its own type"))
+src/zalsa.rs:625	type:identity (storage brand)	panic	panic!("ingredient belongs to a different database");
+src/zalsa.rs:837	type:identity (storage brand)	expect	.expect("should have the ingredient index available")
+src/zalsa.rs:847	type:identity (storage brand)	panic	panic!(
+src/zalsa.rs:863	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("ingredient `{jar_type_name}` was not registered"))
+src/zalsa.rs:889	keep:internal	assert_eq	assert_eq!(
+src/zalsa.rs:916	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{index}` is uninitialized"));
+src/zalsa.rs:1556	type:identity (storage brand)	unwrap	let event_callback = self.event_callback.as_ref().unwrap();
+src/zalsa_local.rs:195	keep:misuse	assert	assert!(!slot.busy.replace(true), "this scratch is already in use");
+src/zalsa_local.rs:242	keep:misuse	assert	assert!(!slot.busy.get(), "this scratch is already in use");
+src/zalsa_local.rs:255	type:restructure	expect	let made = NonNull::from(&**slots.last().expect("a slot was pushed"));
+src/zalsa_local.rs:455	keep:misuse	panic	panic!("can only use `specify` inside a tracked function");
+src/zalsa_local.rs:459	keep:misuse	panic	panic!("can only use `specify` on salsa structs created during the current tracked fn");
+src/zalsa_local.rs:713	type:query origin shape	expect	.expect("accumulator summaries belong to function memos")
+src/zalsa_local.rs:793	type:query origin shape	expect	.expect("contribution snapshots belong to function memos")
+src/zalsa_local.rs:1465	type:query origin shape	panic	_ => panic!("invalid query origin kind"),
+src/zalsa_local.rs:1562	type:restructure	unwrap	allocation: NonNull::new(allocation).unwrap().cast(),
+src/zalsa_local.rs:1635	keep:limit	expect	.expect("exceeded more than `u32::MAX` query edges; this should never happen");
+src/zalsa_local.rs:1708	type:query origin shape	unwrap	self.extra_mut().unwrap()
+src/zalsa_local.rs:1719	type:query origin shape	panic	QueryOriginKind::Assigned => panic!("assigned query origins have no edges"),
+src/zalsa_local.rs:1797	type:query origin shape	unreachable	QueryOriginKind::Assigned => unreachable!(),
+src/zalsa_local.rs:2004	keep:limit	panic	Err(_) => panic!("slice allocation is too large"),
+src/zalsa_local.rs:2008	keep:limit	panic	Err(_) => panic!("slice-with-header allocation is too large"),
+src/zalsa_local.rs:2070	keep:internal	assert	assert!(
+src/zalsa_local.rs:2095	keep:internal	assert_eq	assert_eq!(
+src/zalsa_local.rs:2476	keep:internal	assert_eq	assert_eq!(stack.len(), self.push_len, "mismatched push and pop");
+src/zalsa_local.rs:2477	type:protocol token (claim / blocked edge)	unwrap	f(stack.last_mut().unwrap())
+src/accumulator/accumulated.rs:86	type:typed map	unwrap	Ok(self.as_dyn_any().downcast_ref().unwrap())
+src/accumulator/accumulated.rs:92	type:typed map	unwrap	.unwrap()
+src/accumulator/accumulated.rs:147	type:typed map	unwrap	Ok(decoded.as_dyn_any().downcast_ref().unwrap())
+src/function/backdate.rs:92	keep:misuse	panic	panic!("{message}");
+src/function/delete.rs:127	type:ownership once	assert_eq	assert_eq!(
+src/function/delete.rs:248	type:ownership once	assert_eq	assert_eq!(
+src/function/delete.rs:549	type:ownership once	assert_eq	assert_eq!(
+src/function/delete.rs:561	type:ownership once	assert_eq	assert_eq!(
+src/function/delete.rs:671	type:ownership once	expect	.expect("memo ownership is transferred once")
+src/function/delete.rs:678	type:ownership once	expect	.expect("memo ownership is transferred once")
+src/function/delete.rs:709	type:ownership once	expect	.expect("memo ownership is transferred once")
+src/function/delete.rs:716	type:ownership once	expect	.expect("memo ownership is transferred once")
+src/function/execute.rs:885	type:protocol token (claim / blocked edge)	unreachable	unreachable!(
+src/function/execute.rs:897	type:protocol token (claim / blocked edge)	expect	let last_provisional_value = last_provisional_value.expect(
+src/function/execute.rs:1266	keep:limit	panic	panic!("{database_key_index:?}: execute: too many cycle iterations")
+src/function/execute.rs:1287	keep:internal	panic	panic!(
+src/function/execute.rs:1422	type:typed ingredient index	expect	.expect("cycle heads must be function ingredients");
+src/function/execute.rs:1480	type:typed ingredient index	expect	.expect("cycle heads must be function ingredients");
+src/function/execute.rs:1484	type:typed ingredient index	expect	.expect("cycle head memo must have been created during the execution");
+src/function/execute.rs:1500	keep:internal	assert	assert!(provisional_status.is_provisional());
+src/function/execute.rs:1513	keep:internal	assert_eq	assert_eq!(
+src/function/execute.rs:1575	keep:limit	panic	panic!("{database_key_index:?}: execute: too many cycle iterations")
+src/function/execute.rs:1653	type:typed ingredient index	expect	.expect("cycle heads must be function ingredients");
+src/function/execute.rs:1678	type:typed ingredient index	expect	.expect("cycle heads must be function ingredients");
+src/function/execute.rs:1701	keep:limit	panic	panic!("{me:?}: execute: too many cycle iterations")
+src/function/execute.rs:1721	type:typed ingredient index	expect	.expect("cycle heads must be function ingredients");
+src/function/execute.rs:1747	keep:misuse	panic	panic!(
+src/function/execute.rs:1784	keep:internal	assert	assert!(
+src/function/fetch.rs:343	keep:misuse	panic	panic!(
+src/function/fetch.rs:420	keep:misuse	assert	assert!(
+src/function/maybe_changed_after.rs:662	keep:misuse	panic	panic!(
+src/function/maybe_changed_after.rs:881	type:typed ingredient index	expect	.expect("cycle heads must be function ingredients");
+src/function/maybe_changed_after.rs:900	type:typed ingredient index	expect	.expect("cycle head memo to exist")
+src/function/memo.rs:418	unclassified	assert_eq	assert_eq!(
+src/function/memo.rs:1255	unclassified	panic	(None, None) => panic!(
+src/function/outputs.rs:81	type:identity (storage brand)	assert	assert!(
+src/function/replaced.rs:105	type:identity (storage brand)	panic	panic!("recorded memo belongs to another storage");
+src/function/save.rs:258	keep:limit	expect	u32::try_from(restored_count + added.len() - 1).expect("fewer than 2^32 sets")
+src/function/save.rs:304	keep:internal	expect	ordered_keys.push(keys[entry].take().expect("each entry is placed once"));
+src/function/specify.rs:103	keep:misuse	panic	panic!("cannot call `specify` twice for the same key in one query execution");
+src/function/specify.rs:173	type:query origin shape	assert_eq	QueryOriginRef::Assigned(by_query) => assert_eq!(by_query, executor),
+src/function/specify.rs:174	type:query origin shape	panic	_ => panic!(
+src/function/sync.rs:387	type:protocol token (claim / blocked edge)	expect	.expect("key claimed twice?")
+src/function/sync.rs:436	type:protocol token (claim / blocked edge)	panic	panic!("key should only be claimed/released once");
+src/function/sync.rs:459	type:typed ingredient index	expect	.expect("lock owners must be function ingredients")
+src/function/sync.rs:468	type:protocol token (claim / blocked edge)	expect	.expect("key should only be claimed/released once")
+src/function/sync.rs:474	type:protocol token (claim / blocked edge)	panic	panic!("new owner to be a locked query")
+src/function/sync.rs:488	type:protocol token (claim / blocked edge)	expect	.expect("key should only be claimed/released once");
+src/function/sync.rs:524	type:protocol token (claim / blocked edge)	expect	.expect("key should only be claimed/released once")
+src/function/eviction/sieve.rs:314	type:restructure	expect	.expect("non-empty resident queue");
+src/function/eviction/sieve.rs:463	keep:internal	expect	.expect("SIEVE state page should be allocated")
+src/function/eviction/sieve.rs:668	keep:limit	expect	let index = u32::try_from(index + 1).expect("pending page index should fit in u32");
+src/function/eviction/sieve.rs:731	keep:internal	expect	.expect("state-page directory should cover every page in a u32 id");
+src/input/input_field.rs:83	type:persist capability	assert	assert!(
+src/input/input_field.rs:134	type:ingredient capability (pages)	unreachable	unreachable!("input fields do not allocate pages")
+src/input/singleton.rs:29	keep:misuse	panic	panic!("singleton struct may not be duplicated");
+src/input/singleton.rs:37	keep:misuse	panic	panic!("singleton struct may not be duplicated");
+src/runtime/dependency_graph.rs:108	type:protocol token (claim / blocked edge)	assert_ne	assert_ne!(from_id, to_id);
+src/runtime/dependency_graph.rs:141	type:protocol token (claim / blocked edge)	expect	let edge = self.edges.remove(&id).expect("not blocked");
+src/runtime/dependency_graph.rs:179	type:protocol token (claim / blocked edge)	unwrap	.unwrap()
+src/runtime/dependency_graph.rs:190	type:protocol token (claim / blocked edge)	unwrap	.unwrap()
+src/runtime/dependency_graph.rs:247	type:protocol token (claim / blocked edge)	expect	.expect("new owner should be blocked on `query`")
+src/runtime/dependency_graph.rs:275	type:protocol token (claim / blocked edge)	unwrap	.unwrap()
+src/runtime/dependency_graph.rs:306	type:protocol token (claim / blocked edge)	unwrap	.unwrap()
+src/runtime/dependency_graph.rs:318	type:protocol token (claim / blocked edge)	unwrap	.unwrap()
+src/runtime/dependency_graph.rs:399	type:protocol token (claim / blocked edge)	unwrap	let blocked_threads = self.query_dependents.get_mut(&query).unwrap();
+src/runtime/dependency_graph.rs:421	type:protocol token (claim / blocked edge)	unwrap	let edge = edges.get_mut(dependent).unwrap();
+src/table/memo.rs:134	type:memo types	unreachable	unreachable!("DummyMemo is never stored in a memo table")
+src/table/memo.rs:180	type:memo types	assert	assert!(self.types.is_empty(), "memo types already registered");
+src/table/memo.rs:436	type:memo types	expect	.expect("occupied slot must have a registered memo type");
+src/table/memo.rs:464	type:memo types	expect	.expect("occupied slot must have a registered memo type");
+src/table/memo.rs:601	type:memo types	panic	panic!("inconsistent type-id for `{memo_ingredient_index:?}`")
+src/table/memo.rs:619	type:memo types	unreachable	unreachable!("should never get here")
+src/table/memo/storage.rs:178	type:memo types	unwrap	let memo = NonNull::new(inline.memo_ptr()).unwrap();
+src/table/memo/storage.rs:243	type:memo types	unwrap	let memo = NonNull::new(inline.memo_ptr()).unwrap();
+src/table/memo/storage.rs:313	keep:poison	assert	const _: () = assert!(mem::align_of::<MemoEntry>() >= 2);
+src/table/memo/storage.rs:371	type:memo types	unwrap	let pointer = |address| NonNull::new(ptr::without_provenance_mut(address)).unwrap();
+src/table/memo/storage.rs:379	type:memo types	unwrap	let encoded = InlineMemo::encode(max_index, memo).unwrap();
+src/table/memo/storage.rs:380	type:memo types	unwrap	let inline = InlineMemo::from_storage_ptr(encoded.tagged_ptr).unwrap();
+src/table/memo/storage.rs:381	type:memo types	assert_eq	assert_eq!(inline.index(), max_index);
+src/table/memo/storage.rs:382	type:memo types	assert_eq	assert_eq!(inline.memo_ptr(), memo.as_ptr());
+src/table/memo/storage.rs:384	type:memo types	assert	assert!(InlineMemo::encode(max_index + 1, memo).is_none());
+src/table/memo/storage.rs:385	type:memo types	assert	assert!(InlineMemo::encode(0, pointer(max_address + 1)).is_none());
+src/tracked_struct/slot.rs:245	type:ownership once	unwrap	.unwrap();
+src/tracked_struct/slot.rs:338	type:ownership once	expect	.expect("the write guard owns this slot's lock");
+src/tracked_struct/slot.rs:459	type:ownership once	expect	.expect("the free-slot owner excludes writers");
+src/tracked_struct/tracked_field.rs:126	type:ingredient capability (pages)	unreachable	unreachable!("tracked field does not allocate pages")
+src/zalsa/exclusive.rs:349	type:identity (storage brand)	assert	assert!(
+src/zalsa/exclusive.rs:379	type:identity (storage brand)	assert	assert!(
+src/zalsa/exclusive.rs:383	type:identity (storage brand)	assert_eq	assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
+src/zalsa/exclusive.rs:405	type:identity (storage brand)	assert	assert!(
+src/zalsa/exclusive.rs:409	type:identity (storage brand)	assert_eq	assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
+src/zalsa/exclusive.rs:432	type:identity (storage brand)	assert	assert!(
+src/zalsa/exclusive.rs:436	type:identity (storage brand)	assert_eq	assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
+src/zalsa/exclusive.rs:699	type:typed ingredient index	unwrap	.unwrap()
+src/zalsa/exclusive.rs:1037	type:restructure	expect	let done = stack.pop().expect("a frame is open");
+components/salsa-macro-rules/src/setup_input_struct.rs:134	type:persist capability	panic	panic!("attempted to serialize value not marked with `persist` attribute")
+components/salsa-macro-rules/src/setup_input_struct.rs:146	type:persist capability	panic	panic!("attempted to deserialize value not marked with `persist` attribute")
+components/salsa-macro-rules/src/setup_input_struct.rs:368	keep:misuse	unwrap	Self::try_get(db).unwrap()
+components/salsa-macro-rules/src/setup_interned_struct.rs:175	keep:limit	unwrap	const REVISIONS: ::core::num::NonZeroUsize = ::core::num::NonZeroUsize::new($revisions).unwrap();
+components/salsa-macro-rules/src/setup_interned_struct.rs:215	type:persist capability	panic	panic!("attempted to serialize value not marked with `persist` attribute")
+components/salsa-macro-rules/src/setup_interned_struct.rs:227	type:persist capability	panic	panic!("attempted to deserialize value not marked with `persist` attribute")
+components/salsa-macro-rules/src/setup_tracked_fn.rs:283	type:persist capability	panic	panic!("attempted to serialize value not marked with `persist` attribute")
+components/salsa-macro-rules/src/setup_tracked_fn.rs:295	type:persist capability	panic	panic!("attempted to deserialize value not marked with `persist` attribute")
+components/salsa-macro-rules/src/setup_tracked_fn.rs:571	type:persist capability	panic	panic!("attempted to serialize value not marked with `persist` attribute")
+components/salsa-macro-rules/src/setup_tracked_fn.rs:583	type:persist capability	panic	panic!("attempted to deserialize value not marked with `persist` attribute")
+components/salsa-macro-rules/src/setup_tracked_struct.rs:246	type:persist capability	panic	panic!("attempted to serialize value not marked with `persist` attribute")
+components/salsa-macro-rules/src/setup_tracked_struct.rs:258	type:persist capability	panic	panic!("attempted to deserialize value not marked with `persist` attribute")
+components/salsa-macro-rules/src/unexpected_cycle_recovery.rs:20	keep:misuse	panic	panic!("no cycle initial value")
+components/salsa-macros/src/debug.rs:31	build	unwrap	.unwrap()
+components/salsa-macros/src/lib.rs:22	build	panic	panic!("failed to parse `{}` at {}:{}:{}: {}", tt, file!(), line!(), column!(), err)
+components/salsa-macros/src/retained.rs:83	build	unreachable	syn::Data::Union(_) => unreachable!(),
+components/salsa-macros/src/retained.rs:106	build	unwrap	let name = field.ident.clone().unwrap();
+components/salsa-macros/src/salsa_struct.rs:257	build	unwrap	.map(|f| f.field.ident.as_ref().unwrap())
+components/salsa-macros/src/salsa_struct.rs:263	build	unwrap	.map(|(_, f)| f.field.ident.as_ref().unwrap())
+components/salsa-macros/src/salsa_struct.rs:300	build	unwrap	let ident = f.field.ident.as_ref().unwrap();
+components/salsa-macros/src/salsa_struct.rs:369	build	unwrap	.map(|f| quote::format_ident!("{}_durability", f.field.ident.as_ref().unwrap()))
+components/salsa-macros/src/salsa_struct.rs:493	build	unwrap	let field_name = field.ident.as_ref().unwrap();
+components/salsa-macros/src/salsa_value.rs:51	build	unreachable	syn::Data::Union(_) => unreachable!(),
+components/salsa-macros/src/supertype.rs:65	build	expect	<Self as zalsa::SalsaStructInDb>::cast(__id, __type_id).expect("invalid enum variant")
+components/salsa-macros/src/tracked_fn.rs:327	build	unwrap	self.args.cycle_fn.as_ref().unwrap(),
+components/salsa-macros/src/tracked_fn.rs:341	build	unwrap	self.args.cycle_initial.as_ref().unwrap(),
+components/salsa-macros/src/tracked_fn.rs:369	keep:poison	unreachable	0 => unreachable!(
+components/salsa-macros/src/tracked_impl.rs:669	build	expect	let db_lt = db_lt.expect("the default ref return mode uses the database lifetime");
+components/salsa-macros/src/xform.rs:200	build	unwrap	syn::parse2(respanned).unwrap()
