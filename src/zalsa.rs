@@ -472,15 +472,16 @@ impl Zalsa {
             .extensions
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let found = extensions
-            .entry(TypeId::of::<T>())
-            .or_insert_with(|| {
-                std::sync::Arc::new(T::default()) as std::sync::Arc<dyn Any + Send + Sync>
-            })
-            .clone();
-        found
-            .downcast::<T>()
-            .unwrap_or_else(|_| unreachable!("an extension is stored under its own type"))
+        let kept = extensions.entry(TypeId::of::<T>()).or_insert_with(|| {
+            std::sync::Arc::new(T::default()) as std::sync::Arc<dyn Any + Send + Sync>
+        });
+        // What is kept under a `TypeId` is of that type: a value that is not is replaced, not trusted.
+        if let Ok(found) = kept.clone().downcast::<T>() {
+            return found;
+        }
+        let made = std::sync::Arc::new(T::default());
+        *kept = made.clone();
+        made
     }
 
     pub(crate) fn nonce(&self) -> crate::nonce::Nonce<StorageNonce> {

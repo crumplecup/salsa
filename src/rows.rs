@@ -371,16 +371,20 @@ impl RowTable {
     pub(crate) fn shared<T: Default + Send + Sync + 'static>(&self) -> Arc<T> {
         let id = std::any::TypeId::of::<T>();
         let mut shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some((_, found)) = shared.iter().find(|(kind, _)| *kind == id) {
-            return Arc::clone(found)
-                .downcast::<T>()
-                .unwrap_or_else(|_| unreachable!("kept under its own type"));
+        // What is kept under a `TypeId` is of that type: a value that is not is replaced, not trusted.
+        let at = shared.iter().position(|(kind, _)| *kind == id);
+        if let Some(found) = at.and_then(|at| Arc::clone(&shared[at].1).downcast::<T>().ok()) {
+            return found;
         }
         let made = Arc::new(T::default());
-        shared.push((
+        let kept = (
             id,
             Arc::clone(&made) as Arc<dyn std::any::Any + Send + Sync>,
-        ));
+        );
+        match at {
+            Some(at) => shared[at] = kept,
+            None => shared.push(kept),
+        }
         made
     }
 
@@ -789,11 +793,11 @@ pub fn with_scratch<T: Default + 'static, R>(then: impl FnOnce(&mut T) -> R) -> 
                 context.scratch.len() - 1
             }
         };
-        let scratch = context.scratch[at]
-            .1
-            .downcast_mut::<T>()
-            .expect("kept under its own type");
-        Some(then(scratch))
+        // What is kept under a `TypeId` is of that type: a value that is not is replaced, not trusted.
+        if !context.scratch[at].1.is::<T>() {
+            context.scratch[at].1 = Box::<T>::default();
+        }
+        context.scratch[at].1.downcast_mut::<T>().map(then)
     })
 }
 

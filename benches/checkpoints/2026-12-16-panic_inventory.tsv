@@ -56,8 +56,6 @@ src/rows.rs:141	external	expect	.push(u32::try_from(self.bytes.len()).expect("fe
 src/rows.rs:258	external	expect	.expect("every number below the total is a row");
 src/rows.rs:329	external	assert	assert!(number < NONE, "fewer than 2^32 rows are made");
 src/rows.rs:334	external	expect	.expect("built above")
-src/rows.rs:377	type:typed map	unreachable	.unwrap_or_else(|_| unreachable!("kept under its own type"));
-src/rows.rs:795	type:typed map	expect	.expect("kept under its own type");
 src/runtime.rs:224	keep:misuse	assert_ne	assert_ne!(
 src/salsa_struct.rs:115	keep:misuse	assert	assert!(
 src/session.rs:120	keep:misuse	assert	assert!(
@@ -97,15 +95,14 @@ src/views.rs:299	type:identity (storage brand)	panic	panic!(
 src/zalsa.rs:118	type:identity (storage brand)	assert	assert!(v <= Self::MAX_INDEX);
 src/zalsa.rs:166	type:identity (storage brand)	assert	assert!(u <= u32::MAX as usize);
 src/zalsa.rs:422	type:typed ingredient index	expect	.expect("memo types are registered on the ingredient of a struct")
-src/zalsa.rs:483	type:typed map	unreachable	.unwrap_or_else(|_| unreachable!("an extension is stored under its own type"))
-src/zalsa.rs:583	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
-src/zalsa.rs:641	type:identity (storage brand)	panic	panic!("ingredient belongs to a different database");
-src/zalsa.rs:853	type:identity (storage brand)	expect	.expect("should have the ingredient index available")
-src/zalsa.rs:863	type:identity (storage brand)	panic	panic!(
-src/zalsa.rs:879	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("ingredient `{jar_type_name}` was not registered"))
-src/zalsa.rs:905	keep:internal	assert_eq	assert_eq!(
-src/zalsa.rs:932	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{index}` is uninitialized"));
-src/zalsa.rs:1572	type:identity (storage brand)	unwrap	let event_callback = self.event_callback.as_ref().unwrap();
+src/zalsa.rs:584	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
+src/zalsa.rs:642	type:identity (storage brand)	panic	panic!("ingredient belongs to a different database");
+src/zalsa.rs:854	type:identity (storage brand)	expect	.expect("should have the ingredient index available")
+src/zalsa.rs:864	type:identity (storage brand)	panic	panic!(
+src/zalsa.rs:880	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("ingredient `{jar_type_name}` was not registered"))
+src/zalsa.rs:906	keep:internal	assert_eq	assert_eq!(
+src/zalsa.rs:933	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{index}` is uninitialized"));
+src/zalsa.rs:1573	type:identity (storage brand)	unwrap	let event_callback = self.event_callback.as_ref().unwrap();
 src/zalsa_local.rs:196	keep:misuse	assert	assert!(!slot.busy.replace(true), "this scratch is already in use");
 src/zalsa_local.rs:243	keep:misuse	assert	assert!(!slot.busy.get(), "this scratch is already in use");
 src/zalsa_local.rs:454	keep:misuse	panic	panic!("can only use `specify` inside a tracked function");
