@@ -914,6 +914,8 @@ fn restore<C: Configuration>(at: &SpilledAt) -> Result<C::Output<'static>, crate
     };
     // The value may name rows of the table of the database that is reading it.
     let _rows = crate::rows::Scope::reading_attached();
+    // What is decoded is the value of a memo, which the walk of the memos keeps the handles of.
+    let _decoding = crate::restoring::Decoding::of_a_memo();
     match C::deserialize(&mut rmp_serde::Deserializer::from_read_ref(bytes)) {
         Ok(value) => Ok(value),
         Err(source) => Err(crate::SpillError::new(

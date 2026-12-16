@@ -277,6 +277,10 @@ mod generation;
 #[cfg(feature = "persistence")]
 mod restore;
 #[cfg(feature = "persistence")]
+mod restoring;
+#[cfg(feature = "persistence")]
+pub use restoring::Restoring;
+#[cfg(feature = "persistence")]
 mod save;
 #[cfg(feature = "persistence")]
 mod variants;

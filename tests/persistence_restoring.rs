@@ -1,0 +1,65 @@
+#![cfg(all(feature = "persistence", feature = "inventory"))]
+
+//! A value that is decoded as a memo's is given the evidence of it; anywhere else there is none.
+
+use salsa::{Database, Restoring, Storage};
+
+/// A value that can be decoded only as a memo's: its decoding asks for the evidence.
+#[derive(Clone, Debug, PartialEq, Eq, salsa::SalsaValue, serde::Serialize)]
+struct Held(u32);
+
+impl<'de> serde::Deserialize<'de> for Held {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let number = u32::deserialize(deserializer)?;
+        Restoring::current()
+            .map(|_| Held(number))
+            .ok_or_else(|| serde::de::Error::custom("decoded where no memo is being restored"))
+    }
+}
+
+static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[salsa::tracked(persist, returns(clone))]
+fn held(_db: &dyn Database) -> Held {
+    RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Held(7)
+}
+
+#[salsa::db]
+#[derive(Default, Clone)]
+struct Db {
+    storage: Storage<Self>,
+}
+
+#[salsa::db]
+impl Database for Db {}
+
+#[test]
+fn the_evidence_is_given_while_a_memo_is_decoded_and_not_after() {
+    assert!(Restoring::current().is_none());
+
+    let mut db = Db::default();
+    assert_eq!(held(&db), Held(7));
+    let serialized = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
+
+    let mut restored = Db::default();
+    <dyn Database>::deserialize(
+        &mut restored,
+        &mut serde_json::Deserializer::from_str(&serialized),
+    )
+    .unwrap();
+    // Decoding is lazy: the first read decodes, and must have been given the evidence, or it is an error.
+    assert_eq!(held(&restored), Held(7));
+    assert_eq!(
+        RUNS.load(std::sync::atomic::Ordering::Relaxed),
+        1,
+        "the memo was decoded, not run again"
+    );
+
+    assert!(Restoring::current().is_none());
+}
+
+#[test]
+fn it_is_not_given_where_nothing_is_decoded() {
+    assert!(serde_json::from_str::<Held>("7").is_err());
+}

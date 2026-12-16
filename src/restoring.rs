@@ -1,0 +1,44 @@
+//! The proof that a value is being restored into a memo.
+//!
+//! A memo that holds a handle is kept right by the collection's walk of the memos, which finds the handles
+//! that each [`Trace`](crate::Trace)s. A value that is read back from what was saved builds its handles as it
+//! is decoded, and is then the value of a memo, so the walk finds them from there. [`Restoring`] is what the
+//! decoding code is given to say so: it can be made only while salsa is decoding a memo's value, so a
+//! handle that is made with it is one that a memo is about to hold.
+
+use std::cell::Cell;
+use std::marker::PhantomData;
+
+thread_local! {
+    static DECODING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Evidence that the value that is being decoded on this thread is the value of a memo.
+///
+/// It is not `Send`: it says something of the thread that made it.
+#[derive(Clone, Copy)]
+pub struct Restoring(PhantomData<*const ()>);
+
+impl Restoring {
+    /// The evidence, while a memo's value is decoded on this thread, and `None` anywhere else.
+    pub fn current() -> Option<Self> {
+        DECODING.with(Cell::get).then_some(Self(PhantomData))
+    }
+}
+
+/// For as long as it is held, [`Restoring::current`] gives the evidence.
+#[must_use = "the evidence is given for as long as this is held"]
+pub(crate) struct Decoding(bool);
+
+impl Decoding {
+    pub(crate) fn of_a_memo() -> Self {
+        Self(DECODING.with(|it| it.replace(true)))
+    }
+}
+
+impl Drop for Decoding {
+    fn drop(&mut self) {
+        // The thread may be ending: then there is nothing to put back.
+        let _ = DECODING.try_with(|it| it.set(self.0));
+    }
+}
