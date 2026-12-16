@@ -536,14 +536,26 @@ pub mod plumbing {
     // We provide dummy types to avoid detecting features during macro expansion.
     #[cfg(not(feature = "persistence"))]
     pub mod serde {
+        pub mod ser {
+            pub trait Error: Sized {
+                fn custom<T: core::fmt::Display>(message: T) -> Self;
+            }
+        }
+
+        pub mod de {
+            pub trait Error: Sized {
+                fn custom<T: core::fmt::Display>(message: T) -> Self;
+            }
+        }
+
         pub trait Serializer {
             type Ok;
-            type Error;
+            type Error: ser::Error;
         }
 
         pub trait Deserializer<'de> {
             type Ok;
-            type Error;
+            type Error: de::Error;
         }
     }
 
