@@ -1240,6 +1240,7 @@ where
             let id = entry.key.key_index();
             let value = entry.zalsa.table().get::<Value<C>>(id);
             C::trace_fields(value.fields(), tracer);
+            crate::table::Table::inspected_memos(inspection, id).trace_memos(inspection, tracer);
         }
     }
 

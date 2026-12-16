@@ -53,6 +53,10 @@ pub trait Memo: Any + Send + Sync {
     /// Returns memory usage information about the memoized value.
     #[cfg(feature = "salsa_unstable")]
     fn memory_usage(&self) -> crate::database::MemoInfo;
+
+    /// Says every handle the memoized value holds, if it holds one.
+    #[cfg(feature = "persistence")]
+    fn trace_value(&self, _tracer: &mut dyn crate::Tracer) {}
 }
 
 /// Data for a memoized entry.
@@ -464,6 +468,23 @@ impl<'a> MemoTableWithTypes<'a> {
         // acquire load observes its initialization. The caller guarantees that the allocation
         // remains valid for `'a`.
         Some(unsafe { ErasedMemo::from_raw_parts(memo, type_.to_dyn_fn, type_.type_id) })
+    }
+
+    /// Says every handle that each memo of the table holds. The inspection is the proof that no memo is replaced or freed
+    /// meanwhile: it borrows the storage's exclusive guard.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn trace_memos(
+        &self,
+        _inspection: &crate::zalsa::MemoInspection<'_>,
+        tracer: &mut dyn crate::Tracer,
+    ) {
+        for (index, memo) in self.entries().iter() {
+            let type_ = &self.types.types[index];
+            // SAFETY: The `TypeId` is asserted in `insert()`. The inspection excludes replacing or freeing a memo while
+            // it is looked at.
+            let dyn_memo: &dyn Memo = unsafe { (type_.to_dyn_fn)(memo).as_ref() };
+            dyn_memo.trace_value(tracer);
+        }
     }
 
     /// Returns the heap size of the entry array in bytes and the memory usage of each memo.

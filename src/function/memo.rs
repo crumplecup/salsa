@@ -939,6 +939,13 @@ impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
         self.header.remove_outputs(zalsa, executor);
     }
 
+    #[cfg(feature = "persistence")]
+    fn trace_value(&self, tracer: &mut dyn crate::Tracer) {
+        if let Some(output) = self.value() {
+            C::trace_output(output, tracer);
+        }
+    }
+
     #[cfg(feature = "salsa_unstable")]
     fn memory_usage(&self) -> crate::database::MemoInfo {
         let size_of = std::mem::size_of::<Memo<C>>() + self.header.revisions.allocation_size();

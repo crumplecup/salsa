@@ -389,6 +389,20 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
     }
 
     #[cfg(feature = "persistence")]
+    fn trace_values(
+        &self,
+        inspection: &crate::zalsa::MemoInspection<'_>,
+        tracer: &mut dyn crate::Tracer,
+    ) {
+        inspection.assert_ingredient(self);
+        // An input holds no handle (its fields are `'static`), and queries of it keep their memos in its slot.
+        for entry in self.entries(inspection.storage()) {
+            crate::table::Table::inspected_memos(inspection, entry.key.key_index())
+                .trace_memos(inspection, tracer);
+        }
+    }
+
+    #[cfg(feature = "persistence")]
     fn inspect_slot_matches(&self, inspection: &crate::zalsa::MemoInspection<'_>, id: Id) -> bool {
         let _value = inspection.storage().table().get::<Value<C>>(id);
         id.generation() == 0

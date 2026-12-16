@@ -1238,8 +1238,10 @@ where
     ) {
         inspection.assert_ingredient(self);
         // Only initialized slots, whose fields the inspection keeps from being reused.
-        for (_, value) in Value::<C>::inspected(inspection) {
+        for (id, value) in Value::<C>::inspected(inspection) {
             C::trace_fields(value.fields(), tracer);
+            // The memos of queries that are asked of this value are in its slot: found here, once, and not by each query.
+            crate::table::Table::inspected_memos(inspection, id).trace_memos(inspection, tracer);
         }
     }
 

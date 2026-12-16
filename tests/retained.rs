@@ -194,3 +194,56 @@ fn a_derived_salsa_value_says_what_its_fields_say() {
     seen.0.sort_unstable();
     assert_eq!(seen.0, [1, 2, 3]);
 }
+
+#[salsa::interned]
+struct Key<'db> {
+    n: usize,
+}
+
+#[salsa::tracked]
+fn pair_of_key<'db>(db: &'db dyn Database, key: Key<'db>) -> Pair<'db> {
+    let n = *key.n(db);
+    Pair {
+        first: Thing(n, PhantomData),
+        rest: vec![Thing(n + 1, PhantomData)],
+        count: 2,
+    }
+}
+
+#[salsa::tracked]
+struct Maker<'db> {
+    n: usize,
+}
+
+#[salsa::tracked]
+fn make<'db>(db: &'db dyn Database, input: Input) -> Maker<'db> {
+    Maker::new(db, *input.n(db))
+}
+
+#[salsa::tracked]
+fn pair_of_maker<'db>(db: &'db dyn Database, maker: Maker<'db>) -> Pair<'db> {
+    let n = *maker.n(db);
+    Pair {
+        first: Thing(n, PhantomData),
+        rest: vec![Thing(n + 1, PhantomData)],
+        count: 2,
+    }
+}
+
+/// A memo is found in the slot of whatever its query is asked of: an input (above), an interned value, or a tracked
+/// struct. The slot is walked once, and says every memo in it.
+#[cfg(feature = "persistence")]
+#[test]
+fn the_walker_says_the_memos_in_the_slots_of_interned_values_and_tracked_structs() {
+    let mut db = salsa::DatabaseImpl::new();
+    let key = Key::new(&db, 1000);
+    pair_of_key(&db, key);
+    let input = Input::new(&db, 2000);
+    let maker = make(&db, input);
+    pair_of_maker(&db, *maker);
+
+    let mut seen = Seen::default();
+    salsa::Database::trace_handles(&mut db, &mut seen);
+    seen.0.sort_unstable();
+    assert_eq!(seen.0, [1000, 1001, 2000, 2001]);
+}

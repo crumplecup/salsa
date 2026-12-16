@@ -1287,20 +1287,6 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn trace_values(
-        &self,
-        inspection: &crate::zalsa::MemoInspection<'_>,
-        tracer: &mut dyn crate::Tracer,
-    ) {
-        inspection.assert_ingredient(self);
-        inspection.for_each_memo(self.ingredient_index(), |_, memo| {
-            if let Some(output) = memo.downcast::<C>().value() {
-                C::trace_output(output, tracer);
-            }
-        });
-    }
-
-    #[cfg(feature = "persistence")]
     fn drop_value_in_memory(
         &self,
         access: crate::zalsa::MemoMutation<'_>,
