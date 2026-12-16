@@ -247,3 +247,22 @@ fn the_walker_says_the_memos_in_the_slots_of_interned_values_and_tracked_structs
     seen.0.sort_unstable();
     assert_eq!(seen.0, [1000, 1001, 2000, 2001]);
 }
+
+#[salsa::tracked]
+fn by_thing<'db>(db: &'db dyn Database, input: Input, thing: Thing<'db>) -> usize {
+    *input.n(db) + thing.0
+}
+
+/// A handle in the arguments of a query is held by the key the query's memo is found by, so the walk says it,
+/// though the memo's own value holds none.
+#[cfg(feature = "persistence")]
+#[test]
+fn the_walker_says_the_handles_in_the_arguments_of_a_query() {
+    let mut db = salsa::DatabaseImpl::new();
+    let input = Input::new(&db, 1);
+    assert_eq!(*by_thing(&db, input, Thing(3000, PhantomData)), 3001);
+
+    let mut seen = Seen::default();
+    salsa::Database::trace_handles(&mut db, &mut seen);
+    assert_eq!(seen.0, [3000]);
+}

@@ -244,9 +244,14 @@ macro_rules! setup_tracked_fn {
 
                         type Struct<$db_lt> = $InternedData<$db_lt>;
 
-                        // The assertion above requires every argument to be a `SalsaValue`, which holds
-                        // no handle, so there is none to say.
-                        fn trace_fields<$db_lt>(_: &Self::Fields<$db_lt>, _: &mut dyn ::salsa::Tracer) {}
+                        // The assertion above requires every argument to be `Retained`: a handle that one
+                        // holds is said here, as the fields of an interned struct are, so the walk of the
+                        // database keeps what the key names.
+                        fn trace_fields<$db_lt>(fields: &Self::Fields<$db_lt>, tracer: &mut dyn ::salsa::Tracer) {
+                            use $zalsa::{TraceDispatch, TraceFallback as _};
+                            let ($($input_id),*) = fields;
+                            $( TraceDispatch::<$interned_input_ty>::trace($input_id, tracer); )*
+                        }
 
                         fn serialize<S: $zalsa::serde::Serializer>(
                             fields: &Self::Fields<'_>,
