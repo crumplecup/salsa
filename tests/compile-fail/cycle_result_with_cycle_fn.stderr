@@ -1,0 +1,5 @@
+error: must provide either `cycle_result` or `cycle_fn` & `cycle_initial`, not both
+ --> tests/compile-fail/cycle_result_with_cycle_fn.rs:4:29
+  |
+4 | #[salsa::tracked(cycle_fn = recover, cycle_result = 0)]
+  |                             ^^^^^^^

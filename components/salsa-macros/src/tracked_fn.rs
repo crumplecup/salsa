@@ -323,8 +323,8 @@ impl Macro {
                 quote!((salsa::plumbing::unexpected_cycle_initial!)),
                 quote!(Panic),
             )),
-            (Some(_), None, None) => Err(syn::Error::new_spanned(
-                self.args.cycle_fn.as_ref().unwrap(),
+            (Some(cycle_fn), None, None) => Err(syn::Error::new_spanned(
+                cycle_fn,
                 "must provide `cycle_initial` along with `cycle_fn`",
             )),
             (None, Some(cycle_initial), None) => Ok((
@@ -337,10 +337,19 @@ impl Macro {
                 quote!(((#cycle_result))),
                 quote!(FallbackImmediate),
             )),
-            (_, _, Some(_)) => Err(syn::Error::new_spanned(
-                self.args.cycle_initial.as_ref().unwrap(),
-                "must provide either `cycle_result` or `cycle_fn` & `cycle_initial`, not both",
-            )),
+            (cycle_fn, cycle_initial, Some(cycle_result)) => {
+                // Where the first of what is given besides `cycle_result` is; `cycle_fn` alone (without `cycle_initial`) is also
+                // too much, and has no `cycle_initial` to point at.
+                let given = match (cycle_initial, cycle_fn) {
+                    (Some(cycle_initial), _) => quote!(#cycle_initial),
+                    (None, Some(cycle_fn)) => quote!(#cycle_fn),
+                    (None, None) => quote!(#cycle_result),
+                };
+                Err(syn::Error::new_spanned(
+                    given,
+                    "must provide either `cycle_result` or `cycle_fn` & `cycle_initial`, not both",
+                ))
+            }
         }
     }
 

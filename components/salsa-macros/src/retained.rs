@@ -80,7 +80,10 @@ pub(crate) fn trace_body(
             });
             quote! { match self { #(#arms)* } }
         }
-        syn::Data::Union(_) => unreachable!(),
+        // Refused by the derive before this is called; a union that got here is refused again, not guessed at.
+        syn::Data::Union(_) => {
+            quote! { ::core::compile_error!("`derive(Retained)` does not support `union`"); }
+        }
     }
 }
 
@@ -102,15 +105,16 @@ fn fields_of(
             let (patterns, calls): (Vec<_>, Vec<_>) = named
                 .named
                 .iter()
-                .map(|field| {
-                    let name = field.ident.clone().unwrap();
+                // A named field has its name; one that does not is not a field of `Fields::Named`.
+                .filter_map(|field| {
+                    let name = field.ident.clone()?;
                     let (binding, call) = bindings(name.clone(), field);
                     // Shorthand for a field that is bound, and `name: _` for one that is skipped.
-                    if skip(field) {
+                    Some(if skip(field) {
                         (quote! { #name: #binding }, call)
                     } else {
                         (binding, call)
-                    }
+                    })
                 })
                 .unzip();
             (quote! { { #(#patterns),* } }, quote! { #(#calls)* })

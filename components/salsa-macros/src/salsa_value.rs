@@ -48,7 +48,13 @@ pub(crate) fn salsa_value_derive(input: syn::DeriveInput) -> syn::Result<TokenSt
                 collect_checked_field_types(&variant.fields, &mut checked_fields)?;
             }
         }
-        syn::Data::Union(_) => unreachable!(),
+        // Refused above, before anything else is looked at.
+        syn::Data::Union(union) => {
+            return Err(syn::Error::new_spanned(
+                union.union_token,
+                "`derive(SalsaValue)` does not support `union`",
+            ));
+        }
     }
 
     let ident = &input.ident;

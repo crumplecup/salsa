@@ -1,0 +1,18 @@
+//! `cycle_result` with `cycle_fn` but no `cycle_initial` is an error that points at the attribute, not a panic of the
+//! macro.
+
+#[salsa::tracked(cycle_fn = recover, cycle_result = 0)]
+fn query(_db: &dyn salsa::Database) -> u32 {
+    0
+}
+
+fn recover(
+    _db: &dyn salsa::Database,
+    _cycle: &salsa::Cycle,
+    _last: &u32,
+    value: u32,
+) -> u32 {
+    value
+}
+
+fn main() {}

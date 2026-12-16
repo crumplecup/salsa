@@ -59,6 +59,8 @@ pub(crate) trait SalsaStructAllowedOptions: AllowedOptions {
 
 pub(crate) struct SalsaField<'s> {
     pub(crate) field: &'s syn::Field,
+    /// The name of the field as it is written, which a salsa struct requires it to have.
+    pub(crate) ident: &'s syn::Ident,
 
     pub(crate) has_tracked_attr: bool,
     pub(crate) has_default_attr: bool,
@@ -252,16 +254,11 @@ where
     }
 
     pub(crate) fn field_ids(&self) -> Vec<&syn::Ident> {
-        self.fields
-            .iter()
-            .map(|f| f.field.ident.as_ref().unwrap())
-            .collect()
+        self.fields.iter().map(|f| f.ident).collect()
     }
 
     pub(crate) fn tracked_ids(&self) -> Vec<&syn::Ident> {
-        self.tracked_fields_iter()
-            .map(|(_, f)| f.field.ident.as_ref().unwrap())
-            .collect()
+        self.tracked_fields_iter().map(|(_, f)| f.ident).collect()
     }
 
     pub(crate) fn field_indices(&self) -> Vec<Literal> {
@@ -297,7 +294,7 @@ where
                 if f.has_default_attr {
                     None
                 } else {
-                    let ident = f.field.ident.as_ref().unwrap();
+                    let ident = f.ident;
                     let ty = &f.field.ty;
                     Some(quote!(#ident #ty))
                 }
@@ -366,7 +363,7 @@ where
     pub(crate) fn field_durability_ids(&self) -> Vec<syn::Ident> {
         self.fields
             .iter()
-            .map(|f| quote::format_ident!("{}_durability", f.field.ident.as_ref().unwrap()))
+            .map(|f| quote::format_ident!("{}_durability", f.ident))
             .collect()
     }
 
@@ -490,7 +487,9 @@ where
 
 impl<'s> SalsaField<'s> {
     fn new(field: &'s syn::Field) -> syn::Result<Self> {
-        let field_name = field.ident.as_ref().unwrap();
+        let field_name = field.ident.as_ref().ok_or_else(|| {
+            syn::Error::new_spanned(field, "the fields of a salsa struct must be named")
+        })?;
         let field_name_str = field_name.to_string();
         if BANNED_FIELD_NAMES.iter().any(|n| *n == field_name_str) {
             return Err(syn::Error::new(
@@ -504,6 +503,7 @@ impl<'s> SalsaField<'s> {
         let returns = Ident::new("ref", field.span());
         let mut result = SalsaField {
             field,
+            ident: field_name,
             has_tracked_attr: false,
             returns,
             has_default_attr: false,

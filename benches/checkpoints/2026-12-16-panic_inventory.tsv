@@ -213,17 +213,7 @@ components/salsa-macro-rules/src/setup_interned_struct.rs:175	keep:limit	unwrap	
 components/salsa-macro-rules/src/unexpected_cycle_recovery.rs:20	keep:misuse	panic	panic!("no cycle initial value")
 components/salsa-macros/src/debug.rs:31	build	unwrap	.unwrap()
 components/salsa-macros/src/lib.rs:22	build	panic	panic!("failed to parse `{}` at {}:{}:{}: {}", tt, file!(), line!(), column!(), err)
-components/salsa-macros/src/retained.rs:83	build	unreachable	syn::Data::Union(_) => unreachable!(),
-components/salsa-macros/src/retained.rs:106	build	unwrap	let name = field.ident.clone().unwrap();
-components/salsa-macros/src/salsa_struct.rs:257	build	unwrap	.map(|f| f.field.ident.as_ref().unwrap())
-components/salsa-macros/src/salsa_struct.rs:263	build	unwrap	.map(|(_, f)| f.field.ident.as_ref().unwrap())
-components/salsa-macros/src/salsa_struct.rs:300	build	unwrap	let ident = f.field.ident.as_ref().unwrap();
-components/salsa-macros/src/salsa_struct.rs:369	build	unwrap	.map(|f| quote::format_ident!("{}_durability", f.field.ident.as_ref().unwrap()))
-components/salsa-macros/src/salsa_struct.rs:493	build	unwrap	let field_name = field.ident.as_ref().unwrap();
-components/salsa-macros/src/salsa_value.rs:51	build	unreachable	syn::Data::Union(_) => unreachable!(),
 components/salsa-macros/src/supertype.rs:65	build	expect	<Self as zalsa::SalsaStructInDb>::cast(__id, __type_id).expect("invalid enum variant")
-components/salsa-macros/src/tracked_fn.rs:327	build	unwrap	self.args.cycle_fn.as_ref().unwrap(),
-components/salsa-macros/src/tracked_fn.rs:341	build	unwrap	self.args.cycle_initial.as_ref().unwrap(),
-components/salsa-macros/src/tracked_fn.rs:369	keep:poison	unreachable	0 => unreachable!(
+components/salsa-macros/src/tracked_fn.rs:378	keep:poison	unreachable	0 => unreachable!(
 components/salsa-macros/src/tracked_impl.rs:669	build	expect	let db_lt = db_lt.expect("the default ref return mode uses the database lifetime");
 components/salsa-macros/src/xform.rs:200	build	unwrap	syn::parse2(respanned).unwrap()
