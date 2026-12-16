@@ -314,6 +314,24 @@ pub(crate) fn assert_salsa_value_or_static(
     }
 }
 
+/// The proof that field `index` of a struct may be held at `'static`: made by the dispatch from what the type is, unless
+/// the field carries a manual retention proof (which `assert_salsa_value_field_with_proof` checks as far as it can) or the
+/// struct asks for `unsafe(non_salsa_values)`, which are the caller's responsibility.
+pub(crate) fn field_erasure(zalsa: &syn::Ident, index: usize, unchecked: bool) -> TokenStream {
+    let family = quote! { __SalsaField<#index> };
+    if unchecked {
+        quote! {
+            // SAFETY: A manual retention proof or `unsafe(non_salsa_values)` makes this the caller's responsibility.
+            unsafe { #zalsa::Erasure::<#family>::unchecked() }
+        }
+    } else {
+        quote! {{
+            use #zalsa::{ErasureDispatch, ErasureFallback as _};
+            ErasureDispatch::<#family>::erasure()
+        }}
+    }
+}
+
 pub(crate) fn assert_salsa_value_field(
     db_lt: &syn::Lifetime,
     zalsa: &syn::Ident,

@@ -145,9 +145,7 @@ impl<'db, C: Configuration> ReadSlot<'db, C> {
         Some(unsafe {
             Self {
                 ingredient_index,
-                fields: std::mem::transmute::<&C::Fields<'static>, &C::Fields<'db>>(
-                    &(*data).fields,
-                ),
+                fields: C::fields_erasure().restore(&(*data).fields),
                 revisions: metadata.revisions,
                 durability: (*data).durability,
                 #[cfg(feature = "persistence")]
@@ -264,9 +262,7 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
         // Configuration guarantees that restoring the fields' lifetime is valid.
         unsafe {
             WriteSlotData {
-                fields: std::mem::transmute::<&mut C::Fields<'static>, &mut C::Fields<'db>>(
-                    &mut (*self.data).fields,
-                ),
+                fields: C::fields_erasure().restore_mut(&mut (*self.data).fields),
                 durability: &mut (*self.data).durability,
                 revisions: self.metadata.revisions,
             }

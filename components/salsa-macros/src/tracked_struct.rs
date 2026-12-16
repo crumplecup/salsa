@@ -127,13 +127,19 @@ impl Macro {
         let self_type = syn::parse_quote!(#struct_ident<#db_lt>);
         let assert_fields_are_salsa_values = field_tys
             .iter()
-            .zip(field_manual_retention_proofs)
+            .zip(&field_manual_retention_proofs)
             .map(|(ty, proof)| {
+                let proof = *proof;
                 crate::salsa_value::assert_salsa_value_field_with_proof(
                     &db_lt, &zalsa, ty, proof, &self_type,
                 )
             })
             .collect::<TokenStream>();
+        let field_erasures = field_manual_retention_proofs
+            .iter()
+            .enumerate()
+            .map(|(index, proof)| crate::salsa_value::field_erasure(&zalsa, index, proof.is_some()))
+            .collect::<Vec<_>>();
         let tracked_tys = salsa_struct.tracked_tys();
         let untracked_tys = salsa_struct.untracked_tys();
 
@@ -189,6 +195,7 @@ impl Macro {
 
                     field_tys: [#(#field_tys),*],
                     assert_fields_are_salsa_values: {#assert_fields_are_salsa_values},
+                    field_erasures: [#({ #field_erasures }),*],
                     tracked_tys: [#(#tracked_tys),*],
                     untracked_tys: [#(#untracked_tys),*],
 

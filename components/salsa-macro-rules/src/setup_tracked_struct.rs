@@ -43,6 +43,8 @@ macro_rules! setup_tracked_struct {
 
         assert_fields_are_salsa_values: {$($assert_fields_are_salsa_values:tt)*},
 
+        field_erasures: [$({$($field_erasure:tt)*}),*],
+
         // Tracked field types.
         tracked_tys: [$($tracked_ty:ty),*],
 
@@ -148,9 +150,7 @@ macro_rules! setup_tracked_struct {
                 $zalsa::ErasedJar::erase::<$Struct<'static>>()
             }
 
-            // SAFETY: The generated assertions above prove every field can be
-            // retained after erasing the database lifetime.
-            unsafe impl $zalsa_struct::Configuration for $Configuration {
+            impl $zalsa_struct::Configuration for $Configuration {
                 const LOCATION: $zalsa::Location = $zalsa::Location {
                     file: file!(),
                     line: line!(),
@@ -209,6 +209,20 @@ macro_rules! setup_tracked_struct {
                     )* false
                 }
 
+
+                fn fields_erasure() -> $zalsa::Erasure<$zalsa::TrackedFieldsOf<Self>> {
+                    use $zalsa::Erasures as _;
+
+                    // One family for each field, so that the proof of a field is made from the type it is.
+                    struct __SalsaField<const N: usize>;
+                    $(
+                        impl $zalsa::Family for __SalsaField<$field_index> {
+                            type At<$db_lt> = $field_ty;
+                        }
+                    )*
+
+                    ($($($field_erasure)*,)*).all().retype::<$zalsa::TrackedFieldsOf<Self>>()
+                }
 
                 fn trace_fields<$db_lt>(fields: &Self::Fields<$db_lt>, tracer: &mut dyn ::salsa::Tracer) {
                     use $zalsa::{TraceDispatch, TraceFallback as _};

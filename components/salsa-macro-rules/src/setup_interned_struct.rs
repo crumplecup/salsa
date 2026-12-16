@@ -87,6 +87,8 @@ macro_rules! setup_interned_struct {
         // Ensures that every field can be rebound to the database lifetime.
         assert_fields_are_salsa_values: {$($assert_fields_are_salsa_values:tt)*},
 
+        field_erasures: [$({$($field_erasure:tt)*}),*],
+
         // Annoyingly macro-rules hygiene does not extend to items defined in the macro.
         // We have the procedural macro generate names for those items that are
         // not used elsewhere in the user's code.
@@ -161,9 +163,7 @@ macro_rules! setup_interned_struct {
                 }
             }
 
-            // SAFETY: The generated assertions above prove every field can be
-            // retained after erasing the database lifetime.
-            unsafe impl $zalsa::interned::Configuration for $StructWithStatic {
+            impl $zalsa::interned::Configuration for $StructWithStatic {
                 const LOCATION: $zalsa::Location = $zalsa::Location {
                     file: file!(),
                     line: line!(),
@@ -178,6 +178,20 @@ macro_rules! setup_interned_struct {
                 type Fields<'a> = $StructDataIdent<'a>;
                 type Struct<'db> = $Struct< $($db_lt_arg)? >;
 
+
+                fn fields_erasure() -> $zalsa::Erasure<$zalsa::InternedFieldsOf<Self>> {
+                    use $zalsa::Erasures as _;
+
+                    // One family for each field, so that the proof of a field is made from the type it is.
+                    struct __SalsaField<const N: usize>;
+                    $(
+                        impl $zalsa::Family for __SalsaField<$field_index> {
+                            type At<$db_lt> = $field_ty;
+                        }
+                    )*
+
+                    ($($($field_erasure)*,)*).all().retype::<$zalsa::InternedFieldsOf<Self>>()
+                }
 
                 fn trace_fields<$db_lt>(fields: &Self::Fields<$db_lt>, tracer: &mut dyn ::salsa::Tracer) {
                     use $zalsa::{TraceDispatch, TraceFallback as _};

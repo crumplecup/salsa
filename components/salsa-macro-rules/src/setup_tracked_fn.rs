@@ -84,6 +84,9 @@ macro_rules! setup_tracked_fn {
 
         output_erasure: {$($output_erasure:tt)*},
 
+        interned_input_indices: [$($interned_input_index:tt),*],
+        interned_input_erasures: [$({$($interned_input_erasure:tt)*}),*],
+
         $(self_ty: $self_ty:ty,)?
 
         // Annoyingly macro-rules hygiene does not extend to items defined in the macro.
@@ -232,9 +235,7 @@ macro_rules! setup_tracked_fn {
                         }
                     }
 
-                    // SAFETY: The generated assertions above prove every field
-                    // can be retained after erasing the database lifetime.
-                    unsafe impl $zalsa::interned::Configuration for $Configuration {
+                    impl $zalsa::interned::Configuration for $Configuration {
                         const LOCATION: $zalsa::Location = $zalsa::Location {
                             file: file!(),
                             line: line!(),
@@ -249,6 +250,22 @@ macro_rules! setup_tracked_fn {
                         // The assertion above requires every argument to be `Retained`: a handle that one
                         // holds is said here, as the fields of an interned struct are, so the walk of the
                         // database keeps what the key names.
+                        fn fields_erasure() -> $zalsa::Erasure<$zalsa::InternedFieldsOf<Self>> {
+                            use $zalsa::Erasures as _;
+
+                            // One family for each argument, so that the proof of an argument is made from its type.
+                            struct __SalsaField<const N: usize>;
+                            $(
+                                impl $zalsa::Family for __SalsaField<$interned_input_index> {
+                                    type At<$db_lt> = $interned_input_ty;
+                                }
+                            )*
+
+                            ($($($interned_input_erasure)*,)*)
+                                .written()
+                                .retype::<$zalsa::InternedFieldsOf<Self>>()
+                        }
+
                         fn trace_fields<$db_lt>(fields: &Self::Fields<$db_lt>, tracer: &mut dyn ::salsa::Tracer) {
                             use $zalsa::{TraceDispatch, TraceFallback as _};
                             let ($($input_id),*) = fields;
@@ -467,10 +484,7 @@ macro_rules! setup_tracked_fn {
 
             $($assert_output_is_salsa_value_or_static)*
 
-            // SAFETY: The generated assertion above proves the output is either
-            // a `SalsaValue` or the same `'static` type for every database lifetime.
-            // `unsafe(non_salsa_values)` makes this guarantee the caller's responsibility.
-            unsafe impl $zalsa::function::Configuration for $Configuration {
+            impl $zalsa::function::Configuration for $Configuration {
                 const LOCATION: $zalsa::Location = $zalsa::Location {
                     file: file!(),
                     line: line!(),

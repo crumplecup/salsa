@@ -54,6 +54,16 @@ impl<F: Family> Erasure<F> {
         Self(PhantomData)
     }
 
+    /// The same proof for another family whose values are the same types at every lifetime.
+    ///
+    /// The compiler checks that they are: [`Is`] has one impl, for a type and itself.
+    pub fn retype<G: Family>(self) -> Erasure<G>
+    where
+        for<'a> F::At<'a>: Is<G::At<'a>>,
+    {
+        Erasure(PhantomData)
+    }
+
     /// The proof for a family whose values are [`Retained`]: what the lifetime is of in them is a handle that the
     /// collection of the database can find, and which is not freed while the database holds the value.
     pub const fn retained() -> Self
@@ -82,6 +92,14 @@ impl<F: Family> Erasure<F> {
         // SAFETY: As for `erase`; and the reference is for the borrow of what holds the value, which keeps it, so a
         // handle read through it is read while the value is held.
         unsafe { std::mem::transmute::<&'a F::At<'static>, &'a F::At<'a>>(value) }
+    }
+
+    /// What is held at `'static`, written at the lifetime of the borrow of what holds it.
+    #[inline]
+    pub fn restore_mut<'a>(self, value: &'a mut F::At<'static>) -> &'a mut F::At<'a> {
+        // SAFETY: As for `restore`; what is written through the reference is a value of the family, and so is held as
+        // one (the proof is for the values, and not for a direction in which they are read).
+        unsafe { std::mem::transmute::<&'a mut F::At<'static>, &'a mut F::At<'a>>(value) }
     }
 }
 
@@ -138,3 +156,61 @@ pub mod dispatch {
         }
     }
 }
+
+/// A type and itself: the proof that two types are the same, which is only the reflexive impl.
+pub trait Is<T> {}
+
+impl<T> Is<T> for T {}
+
+/// The proofs of the parts of a tuple, which are the proof of the tuple: it is held when each of its parts is.
+pub trait Erasures {
+    type Of: Family;
+
+    /// What the macros write for the parts of an argument list: the tuple of them, but for one part, that part.
+    type Written: Family;
+
+    fn all(self) -> Erasure<Self::Of>;
+
+    fn written(self) -> Erasure<Self::Written>;
+}
+
+macro_rules! tuple_erasures {
+    ($($t:ident),*) => {
+        tuple_erasures!(@impl Self::Of; $($t),*);
+    };
+    (@unary $t:ident) => {
+        tuple_erasures!(@impl $t; $t);
+    };
+    (@impl $written:ty; $($t:ident),*) => {
+        impl<$($t: Family),*> Family for ($($t,)*) {
+            type At<'db> = ($($t::At<'db>,)*);
+        }
+
+        impl<$($t: Family),*> Erasures for ($(Erasure<$t>,)*) {
+            type Of = ($($t,)*);
+            type Written = $written;
+
+            fn all(self) -> Erasure<Self::Of> {
+                Erasure(PhantomData)
+            }
+
+            fn written(self) -> Erasure<Self::Written> {
+                Erasure(PhantomData)
+            }
+        }
+    };
+}
+
+tuple_erasures!();
+tuple_erasures!(@unary A);
+tuple_erasures!(A, B);
+tuple_erasures!(A, B, C);
+tuple_erasures!(A, B, C, D);
+tuple_erasures!(A, B, C, D, E);
+tuple_erasures!(A, B, C, D, E, F);
+tuple_erasures!(A, B, C, D, E, F, G);
+tuple_erasures!(A, B, C, D, E, F, G, H);
+tuple_erasures!(A, B, C, D, E, F, G, H, I);
+tuple_erasures!(A, B, C, D, E, F, G, H, I, J);
+tuple_erasures!(A, B, C, D, E, F, G, H, I, J, K);
+tuple_erasures!(A, B, C, D, E, F, G, H, I, J, K, L);

@@ -39,12 +39,8 @@ use slot::{FreeSlot, ReadSlot, SlotMetadata, WriteSlot, WriteSlotError};
 /// Implemented by the `#[salsa::tracked]` macro when applied
 /// to a struct.
 ///
-/// # Safety
-///
-/// For every lifetime `'db`, `Fields<'db>` must be safe for Salsa to retain
-/// as `Fields<'static>` and later expose with the lifetime of a database
-/// borrow. Both types must have identical layouts and validity invariants.
-pub unsafe trait Configuration: Sized + 'static {
+/// What may be held at `'static` is not promised by the implementor: [`Self::fields_erasure`] is the proof of it.
+pub trait Configuration: Sized + 'static {
     const LOCATION: crate::ingredient::Location;
 
     /// The debug name of the tracked struct.
@@ -61,6 +57,12 @@ pub unsafe trait Configuration: Sized + 'static {
 
     /// A (possibly empty) tuple of the fields for this struct.
     type Fields<'db>: Send + Sync;
+
+    /// The proof that the fields may be held by the tracked value at `'static`, and read at the lifetime of the borrow of
+    /// it (see [`Erasure`](crate::erasure::Erasure)): the macros make it, from what each field is.
+    fn fields_erasure() -> crate::erasure::Erasure<crate::erasure::TrackedFieldsOf<Self>>
+    where
+        Self: Sized;
 
     /// A array of [`AtomicRevision`][] values, one per each of the tracked value fields.
     /// When a struct is re-recreated in a new revision, the corresponding
@@ -734,8 +736,7 @@ where
             durability: current_deps.durability,
             revisions: C::new_revisions(current_deps.changed_at),
 
-            // SAFETY: Guaranteed by `Configuration` and retained only in this tracked value.
-            fields: unsafe { std::mem::transmute::<C::Fields<'db>, C::Fields<'static>>(fields) },
+            fields: C::fields_erasure().erase(fields),
             memos: MemoTable::default(),
             #[cfg(feature = "persistence")]
             changed: std::sync::atomic::AtomicBool::new(true),
@@ -1623,9 +1624,7 @@ where
     /// a particular revision.
     #[cfg_attr(not(feature = "salsa_unstable"), doc(hidden))]
     pub fn fields(&self) -> &C::Fields<'_> {
-        // SAFETY: Guaranteed by `Configuration`; the restored lifetime is
-        // bounded by the borrow of this value.
-        unsafe { std::mem::transmute::<&C::Fields<'static>, &C::Fields<'_>>(&self.fields) }
+        C::fields_erasure().restore(&self.fields)
     }
 }
 

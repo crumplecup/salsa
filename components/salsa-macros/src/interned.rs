@@ -155,8 +155,9 @@ impl Macro {
         };
         let assert_fields_are_salsa_values: TokenStream = field_tys
             .iter()
-            .zip(field_manual_retention_proofs)
+            .zip(&field_manual_retention_proofs)
             .map(|(field_ty, proof)| {
+                let proof = *proof;
                 if self.args.non_salsa_values.is_some() && proof.is_none() {
                     quote! {}
                 } else {
@@ -166,6 +167,18 @@ impl Macro {
                 }
             })
             .collect();
+
+        let field_erasures = field_manual_retention_proofs
+            .iter()
+            .enumerate()
+            .map(|(index, proof)| {
+                crate::salsa_value::field_erasure(
+                    &zalsa,
+                    index,
+                    proof.is_some() || self.args.non_salsa_values.is_some(),
+                )
+            })
+            .collect::<Vec<_>>();
 
         Ok(crate::debug::dump_tokens(
             struct_ident,
@@ -198,6 +211,7 @@ impl Macro {
                     serialize_fn: #(#serialize_fn)*,
                     deserialize_fn: #(#deserialize_fn)*,
                     assert_fields_are_salsa_values: { #assert_fields_are_salsa_values },
+                    field_erasures: [#({ #field_erasures }),*],
                     unused_names: [
                         #zalsa,
                         #zalsa_struct,

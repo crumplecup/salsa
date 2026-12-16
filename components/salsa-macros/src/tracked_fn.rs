@@ -223,6 +223,10 @@ impl Macro {
                 unsafe { #zalsa::Erasure::<#zalsa::OutputOf<Self>>::unchecked() }
             }
         };
+        let interned_input_indices = (0..interned_input_tys.len()).collect::<Vec<_>>();
+        let interned_input_erasures = (0..interned_input_tys.len())
+            .map(|index| crate::salsa_value::field_erasure(&zalsa, index, !requires_salsa_value))
+            .collect::<Vec<_>>();
         let assert_interned_inputs_are_salsa_values = if requires_salsa_value {
             interned_input_tys
                 .iter()
@@ -270,6 +274,8 @@ impl Macro {
                 assert_interned_inputs_are_salsa_values: { #assert_interned_inputs_are_salsa_values },
                 assert_output_is_salsa_value_or_static: { #assert_output_is_salsa_value_or_static },
                 output_erasure: { #output_erasure },
+                interned_input_indices: [#(#interned_input_indices),*],
+                interned_input_erasures: [#({ #interned_input_erasures }),*],
                 #self_ty
                 unused_names: [
                     #zalsa,

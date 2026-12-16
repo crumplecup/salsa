@@ -42,12 +42,8 @@ const DEFAULT_REVISIONS: usize = 1;
 /// Implemented by the `#[salsa::interned]` macro when applied to
 /// a struct.
 ///
-/// # Safety
-///
-/// For every lifetime `'db`, `Fields<'db>` must be safe for Salsa to retain
-/// as `Fields<'static>` and later expose with the lifetime of a database
-/// borrow. Both types must have identical layouts and validity invariants.
-pub unsafe trait Configuration: Sized + 'static {
+/// What may be held at `'static` is not promised by the implementor: [`Self::fields_erasure`] is the proof of it.
+pub trait Configuration: Sized + 'static {
     const LOCATION: crate::ingredient::Location;
     const DEBUG_NAME: &'static str;
 
@@ -59,6 +55,12 @@ pub unsafe trait Configuration: Sized + 'static {
 
     /// The fields of the struct being interned.
     type Fields<'db>: InternedData;
+
+    /// The proof that the fields may be held by the ingredient at `'static`, and read at the lifetime of the borrow of it
+    /// (see [`Erasure`](crate::erasure::Erasure)): the macros make it, from what each field is.
+    fn fields_erasure() -> crate::erasure::Erasure<crate::erasure::InternedFieldsOf<Self>>
+    where
+        Self: Sized;
 
     /// The end user struct
     type Struct<'db>: Copy + FromId + AsId;
@@ -355,9 +357,8 @@ where
     pub fn fields<'db>(&'db self) -> &'db C::Fields<'db> {
         // SAFETY: The public entry API only exposes this value through a
         // ValidatedSlot, which retains its generation for the database borrow.
-        // SAFETY: Guaranteed by `Configuration`; the restored lifetime is
-        // bounded by the borrow of this interned value.
-        unsafe { std::mem::transmute::<&C::Fields<'static>, &C::Fields<'db>>(&*self.fields.get()) }
+        let fields = unsafe { &*self.fields.get() };
+        C::fields_erasure().restore(fields)
     }
 
     /// Returns memory usage information about the interned value that `self` is the slot `id` of.
@@ -459,14 +460,11 @@ where
     /// The `from_internal_data` function must be called to restore the correct lifetime
     /// before access.
     unsafe fn to_internal_data<'db>(&'db self, data: C::Fields<'db>) -> C::Fields<'static> {
-        // SAFETY: Guaranteed by `Configuration` and retained in this ingredient.
-        unsafe { std::mem::transmute::<C::Fields<'db>, C::Fields<'static>>(data) }
+        C::fields_erasure().erase(data)
     }
 
     fn from_internal_data<'db>(data: &'db C::Fields<'static>) -> &'db C::Fields<'db> {
-        // SAFETY: Guaranteed by `Configuration`; the restored lifetime is
-        // bounded by the borrow of the retained data.
-        unsafe { std::mem::transmute::<&'db C::Fields<'static>, &'db C::Fields<'db>>(data) }
+        C::fields_erasure().restore(data)
     }
 
     /// Intern data to a unique reference.
@@ -2189,13 +2187,17 @@ mod _static_assertions {
     struct DummyConfiguration;
 
     // SAFETY: The fields are `[u8; 1]` for every database lifetime.
-    unsafe impl Configuration for DummyConfiguration {
+    impl Configuration for DummyConfiguration {
         const LOCATION: crate::ingredient::Location =
             crate::ingredient::Location { file: "", line: 0 };
         const DEBUG_NAME: &'static str = "";
         const PERSIST: bool = false;
 
         type Fields<'db> = [u8; 1];
+
+        fn fields_erasure() -> crate::erasure::Erasure<crate::erasure::InternedFieldsOf<Self>> {
+            crate::erasure::Erasure::lifetime_free()
+        }
 
         fn trace_fields<'db>(_: &Self::Fields<'db>, _: &mut dyn crate::Tracer) {}
         type Struct<'db> = Id;
@@ -2223,7 +2225,7 @@ mod tests {
     struct TestConfiguration;
 
     // SAFETY: The fields are `()` for every database lifetime.
-    unsafe impl Configuration for TestConfiguration {
+    impl Configuration for TestConfiguration {
         const LOCATION: crate::ingredient::Location = crate::ingredient::Location {
             file: file!(),
             line: line!(),
@@ -2234,6 +2236,10 @@ mod tests {
 
         type Fields<'db> = ();
         type Struct<'db> = Id;
+
+        fn fields_erasure() -> crate::erasure::Erasure<crate::erasure::InternedFieldsOf<Self>> {
+            crate::erasure::Erasure::lifetime_free()
+        }
 
         fn trace_fields<'db>(_: &Self::Fields<'db>, _: &mut dyn crate::Tracer) {}
 
