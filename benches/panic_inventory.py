@@ -143,16 +143,30 @@ OVERRIDES = {
     "src/tracked_struct/slot.rs:245": (".unwrap();", "type:ownership once"),
     "src/tracked_struct/slot.rs:338": (".expect(\"the write guard owns", "type:ownership once"),
     "src/tracked_struct/slot.rs:459": (".expect(\"the free-slot owner excludes", "type:ownership once"),
+    "src/zalsa.rs:422": (".expect(\"memo types are registered on", "type:typed ingredient index"),
     "src/zalsa/exclusive.rs:699": (".unwrap()", "type:typed ingredient index"),
     "src/zalsa/exclusive.rs:1037": ("let done = stack.pop().expect(", "type:restructure"),
     "components/salsa-macro-rules/src/setup_input_struct.rs:368": ("Self::try_get(db).unwrap()", "keep:misuse"),
 }
 
 
+def override_for(path, line, shown):
+    """The class read for the site that is nearest to where it was read (code above it moves the line), if the
+    line still starts as it did and no nearer site of the same start has taken it."""
+    best = None
+    for key, (start, klass) in OVERRIDES.items():
+        kpath, kline = key.rsplit(":", 1)
+        distance = abs(int(kline) - line)
+        if kpath == path and shown.startswith(start) and distance <= 40:
+            if best is None or distance < best[0]:
+                best = (distance, klass)
+    return best[1] if best else None
+
+
 def classify(path, text, line=0, shown=""):
-    override = OVERRIDES.get(f"{path}:{line}")
-    if override and shown.startswith(override[0]):
-        return override[1]
+    override = override_for(path, line, shown)
+    if override:
+        return override
     for path_re, text_re, klass in RULES:
         if re.search(path_re, path) and re.search(text_re, text):
             return klass
