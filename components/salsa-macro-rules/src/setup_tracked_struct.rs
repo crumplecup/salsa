@@ -243,7 +243,8 @@ macro_rules! setup_tracked_struct {
                         if $persist {
                             $($serialize_fn(fields, serializer))?
                         } else {
-                            panic!("attempted to serialize value not marked with `persist` attribute")
+                            ::std::result::Result::Err(<S::Error as $zalsa::serde::ser::Error>::custom(
+"this value is not marked with the `persist` attribute, so it cannot be serialized"))
                         }
                     }
                 }
@@ -255,7 +256,8 @@ macro_rules! setup_tracked_struct {
                         if $persist {
                             $($deserialize_fn(deserializer))?
                         } else {
-                            panic!("attempted to deserialize value not marked with `persist` attribute")
+                            ::std::result::Result::Err(<D::Error as $zalsa::serde::de::Error>::custom(
+"this value is not marked with the `persist` attribute, so it cannot be deserialized"))
                         }
                     }
                 }

@@ -1252,9 +1252,11 @@ pub(crate) mod persistence {
                         })?;
                     &owned
                 }
-                (None, None) => panic!(
-                    "attempted to serialize memo where `Memo::should_serialize` returned `false`"
-                ),
+                (None, None) => {
+                    return Err(<S::Error as serde::ser::Error>::custom(
+                        "the memo saves nothing (`Memo::should_serialize` is `false`)",
+                    ));
+                }
             };
 
             let mut s = serializer.serialize_struct("Memo", 3)?;

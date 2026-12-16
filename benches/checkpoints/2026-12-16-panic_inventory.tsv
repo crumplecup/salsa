@@ -28,7 +28,6 @@ src/ingredient.rs:169	type:ingredient capability	unreachable	unreachable!("only 
 src/ingredient.rs:193	type:ingredient capability	panic	panic!(
 src/ingredient.rs:278	type:ingredient capability	unreachable	unreachable!("only a function has memos that accumulate")
 src/ingredient.rs:425	type:ingredient capability	unimplemented	unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
-src/ingredient.rs:435	type:ingredient capability	unimplemented	unimplemented!(
 src/ingredient.rs:699	type:typed ingredient index	assert_eq	assert_eq!(
 src/ingredient.rs:734	type:typed ingredient index	assert_eq	assert_eq!(
 src/ingredient_cache.rs:282	keep:poison	assert	const _: () = assert!(
@@ -157,7 +156,6 @@ src/function/maybe_changed_after.rs:662	keep:misuse	panic	panic!(
 src/function/maybe_changed_after.rs:881	type:typed ingredient index	expect	.expect("cycle heads must be function ingredients");
 src/function/maybe_changed_after.rs:900	type:typed ingredient index	expect	.expect("cycle head memo to exist")
 src/function/memo.rs:418	type:memo types	assert_eq	assert_eq!(
-src/function/memo.rs:1255	type:persist capability	panic	(None, None) => panic!(
 src/function/outputs.rs:81	type:identity (storage brand)	assert	assert!(
 src/function/replaced.rs:105	type:identity (storage brand)	panic	panic!("recorded memo belongs to another storage");
 src/function/save.rs:258	keep:limit	expect	u32::try_from(restored_count + added.len() - 1).expect("fewer than 2^32 sets")
@@ -216,18 +214,8 @@ src/zalsa/exclusive.rs:409	type:identity (storage brand)	assert_eq	assert_eq!(se
 src/zalsa/exclusive.rs:432	type:identity (storage brand)	assert	assert!(
 src/zalsa/exclusive.rs:436	type:identity (storage brand)	assert_eq	assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
 src/zalsa/exclusive.rs:699	type:typed ingredient index	unwrap	.unwrap()
-components/salsa-macro-rules/src/setup_input_struct.rs:134	type:persist capability	panic	panic!("attempted to serialize value not marked with `persist` attribute")
-components/salsa-macro-rules/src/setup_input_struct.rs:146	type:persist capability	panic	panic!("attempted to deserialize value not marked with `persist` attribute")
-components/salsa-macro-rules/src/setup_input_struct.rs:368	keep:misuse	unwrap	Self::try_get(db).unwrap()
+components/salsa-macro-rules/src/setup_input_struct.rs:370	keep:misuse	unwrap	Self::try_get(db).unwrap()
 components/salsa-macro-rules/src/setup_interned_struct.rs:175	keep:limit	unwrap	const REVISIONS: ::core::num::NonZeroUsize = ::core::num::NonZeroUsize::new($revisions).unwrap();
-components/salsa-macro-rules/src/setup_interned_struct.rs:215	type:persist capability	panic	panic!("attempted to serialize value not marked with `persist` attribute")
-components/salsa-macro-rules/src/setup_interned_struct.rs:227	type:persist capability	panic	panic!("attempted to deserialize value not marked with `persist` attribute")
-components/salsa-macro-rules/src/setup_tracked_fn.rs:283	type:persist capability	panic	panic!("attempted to serialize value not marked with `persist` attribute")
-components/salsa-macro-rules/src/setup_tracked_fn.rs:295	type:persist capability	panic	panic!("attempted to deserialize value not marked with `persist` attribute")
-components/salsa-macro-rules/src/setup_tracked_fn.rs:571	type:persist capability	panic	panic!("attempted to serialize value not marked with `persist` attribute")
-components/salsa-macro-rules/src/setup_tracked_fn.rs:583	type:persist capability	panic	panic!("attempted to deserialize value not marked with `persist` attribute")
-components/salsa-macro-rules/src/setup_tracked_struct.rs:246	type:persist capability	panic	panic!("attempted to serialize value not marked with `persist` attribute")
-components/salsa-macro-rules/src/setup_tracked_struct.rs:258	type:persist capability	panic	panic!("attempted to deserialize value not marked with `persist` attribute")
 components/salsa-macro-rules/src/unexpected_cycle_recovery.rs:20	keep:misuse	panic	panic!("no cycle initial value")
 components/salsa-macros/src/debug.rs:31	build	unwrap	.unwrap()
 components/salsa-macros/src/lib.rs:22	build	panic	panic!("failed to parse `{}` at {}:{}:{}: {}", tt, file!(), line!(), column!(), err)

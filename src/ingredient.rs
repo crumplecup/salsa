@@ -432,9 +432,9 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         _zalsa: &mut Zalsa,
         _deserializer: &mut dyn erased_serde::Deserializer,
     ) -> Result<(), erased_serde::Error> {
-        unimplemented!(
-            "called `deserialize` on ingredient where `should_serialize` returns `false`"
-        )
+        Err(<erased_serde::Error as serde::de::Error>::custom(
+            "this ingredient saves nothing (`should_serialize` is `false`), so there is nothing to deserialize into it",
+        ))
     }
 
     /// This ingredient's persistence interface. An ingredient that persists nothing implements
