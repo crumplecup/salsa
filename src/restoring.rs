@@ -1,4 +1,4 @@
-//! The proof that a value is being restored into a memo.
+//! The proof that a value is being restored into a memo or the fields of an interned value.
 //!
 //! A memo that holds a handle is kept right by the collection's walk of the memos, which finds the handles
 //! that each [`Trace`](crate::Trace)s. A value that is read back from what was saved builds its handles as it
@@ -13,7 +13,8 @@ thread_local! {
     static DECODING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Evidence that the value that is being decoded on this thread is the value of a memo.
+/// Evidence that the value that is being decoded on this thread is the value of a memo, or the fields of an
+/// interned value: the walk of the database says the handles of both.
 ///
 /// It is not `Send`: it says something of the thread that made it.
 #[derive(Clone, Copy)]
@@ -31,7 +32,7 @@ impl Restoring {
 pub(crate) struct Decoding(bool);
 
 impl Decoding {
-    pub(crate) fn of_a_memo() -> Self {
+    pub(crate) fn of_a_value_the_walk_keeps() -> Self {
         Self(DECODING.with(|it| it.replace(true)))
     }
 }

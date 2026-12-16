@@ -2165,6 +2165,8 @@ mod persistence {
         where
             D: serde::Deserializer<'de>,
         {
+            // The fields of an interned value are held by its slot, which the walk of the database says.
+            let _decoding = crate::restoring::Decoding::of_a_value_the_walk_keeps();
             C::deserialize(deserializer)
                 .map(DeserializeFields)
                 .map_err(de::Error::custom)

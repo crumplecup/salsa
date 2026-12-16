@@ -5,7 +5,7 @@
 use salsa::{Database, Restoring, Storage};
 
 /// A value that can be decoded only as a memo's: its decoding asks for the evidence.
-#[derive(Clone, Debug, PartialEq, Eq, salsa::SalsaValue, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, salsa::SalsaValue, serde::Serialize)]
 struct Held(u32);
 
 impl<'de> serde::Deserialize<'de> for Held {
@@ -62,4 +62,25 @@ fn the_evidence_is_given_while_a_memo_is_decoded_and_not_after() {
 #[test]
 fn it_is_not_given_where_nothing_is_decoded() {
     assert!(serde_json::from_str::<Held>("7").is_err());
+}
+
+/// The same, as a field of an interned value, which is decoded when the database is.
+#[salsa::interned(persist)]
+struct Keyed<'db> {
+    held: Held,
+}
+
+#[test]
+fn the_evidence_is_given_while_the_fields_of_an_interned_value_are_decoded() {
+    let mut db = Db::default();
+    Keyed::new(&db, Held(9));
+    let serialized = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
+
+    let mut restored = Db::default();
+    <dyn Database>::deserialize(
+        &mut restored,
+        &mut serde_json::Deserializer::from_str(&serialized),
+    )
+    .unwrap();
+    assert!(Restoring::current().is_none());
 }
