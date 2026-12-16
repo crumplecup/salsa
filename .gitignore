@@ -5,3 +5,4 @@ TAGS
 nikom
 .idea
 /checkpoint-bins
+__pycache__/
