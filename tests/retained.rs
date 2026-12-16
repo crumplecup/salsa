@@ -1,3 +1,5 @@
+#![cfg(feature = "inventory")]
+
 //! A value that holds handles a collection traces is kept across revisions without being a `SalsaValue`,
 //! and without an `unsafe impl` in the type that holds them.
 
