@@ -158,3 +158,13 @@ cb3d581402	hir-analysis::panic_unwrap	2
 63505e58d5	hir-analysis::panic_debug	0
 63505e58d5	hir-analysis::panic_expect	1
 63505e58d5	hir-analysis::panic_unwrap	2
+6e163ff871	salsa::unsafe_block	172
+6e163ff871	salsa::unsafe_fn	51
+6e163ff871	salsa::unsafe_trait	5
+6e163ff871	salsa::unsafe_impl	24
+6e163ff871	salsa::unsafe_marker	51
+6e163ff871	salsa::panic_explicit	66
+6e163ff871	salsa::panic_assert	59
+6e163ff871	salsa::panic_debug	45
+6e163ff871	salsa::panic_expect	57
+6e163ff871	salsa::panic_unwrap	34
