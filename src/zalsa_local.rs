@@ -3668,8 +3668,7 @@ mod tests {
     }
 
     fn key(ingredient: u32, index: u32, generation: u32) -> DatabaseKeyIndex {
-        // SAFETY: Test inputs are valid `Id` indices.
-        let id = unsafe { Id::from_index(index) }.with_generation(generation);
+        let id = Id::clamped(index).with_generation(generation);
 
         DatabaseKeyIndex::new(IngredientIndex::new(ingredient), id)
     }

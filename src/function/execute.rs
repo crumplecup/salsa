@@ -1820,8 +1820,7 @@ mod variant_search_tests {
         let pointer = owner.pointer();
         // SAFETY: The retained map keeps this allocation alive until after the last read below.
         let reader = unsafe { pointer.as_ref() };
-        // SAFETY: Zero is a representable ID; the map does not access database slots.
-        let id = unsafe { crate::Id::from_index(0) };
+        let id = crate::Id::clamped(0);
         let variants = std::sync::Mutex::new(crate::hash::FxHashMap::default());
         variants.lock().unwrap().insert(
             id,
