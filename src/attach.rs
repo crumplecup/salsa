@@ -180,7 +180,7 @@ where
 
 /// Attach a tracked function using the storage references needed by the query.
 #[cfg(not(feature = "persistence"))]
-#[inline]
+#[inline(always)]
 pub fn attach_query<'db, R, Db: ?Sized + Database>(
     db: &'db Db,
     op: impl FnOnce(&'db Zalsa, &'db ZalsaLocal) -> R,
@@ -195,7 +195,7 @@ pub fn attach_query<'db, R, Db: ?Sized + Database>(
 /// Within a query the database is attached already, which is all that is looked at here: the rest is
 /// out of line, so that it is not copied into every tracked function.
 #[cfg(feature = "persistence")]
-#[inline]
+#[inline(always)]
 pub fn attach_query<'db, R, Db: ?Sized + Database>(
     db: &'db Db,
     op: impl FnOnce(&'db Zalsa, &'db ZalsaLocal) -> R,
