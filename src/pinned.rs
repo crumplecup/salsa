@@ -10,8 +10,6 @@
 //! - [`retain`] is the only way to decide whether to free an entry, and it frees nothing that a [`Pinned`] holds.
 //!   A holder is a root of the collection: [`is_pinned`] says so, which is what a walk marks from.
 
-use std::ffi::c_void;
-
 use triomphe::{Arc, ThinArc};
 
 use crate::Held;
@@ -23,28 +21,16 @@ mod sealed {
 /// A shared pointer whose count a table and its holders share: [`Arc`] and [`ThinArc`]. It is sealed, so what it says of
 /// the counts is what is written here.
 pub trait Shared: sealed::Sealed + Clone {
-    /// What [`Self::from_raw`] takes back.
-    type Raw: Copy;
-
     /// How many counts there are of the value: the table's entry, and each holder.
     fn count(&self) -> usize;
 
     /// Where the value is.
     fn address(&self) -> usize;
-
-    /// The pointer of `arc` taken back.
-    ///
-    /// # Safety
-    ///
-    /// `raw` must come from `into_raw` of a count that the caller owns, which this takes over.
-    unsafe fn from_raw(raw: Self::Raw) -> Self;
 }
 
 impl<T: ?Sized> sealed::Sealed for Arc<T> {}
 
 impl<T: ?Sized> Shared for Arc<T> {
-    type Raw = *const T;
-
     #[inline]
     fn count(&self) -> usize {
         Arc::count(self)
@@ -54,19 +40,11 @@ impl<T: ?Sized> Shared for Arc<T> {
     fn address(&self) -> usize {
         Arc::as_ptr(self).addr()
     }
-
-    #[inline]
-    unsafe fn from_raw(raw: *const T) -> Self {
-        // SAFETY: By the contract.
-        unsafe { Arc::from_raw(raw) }
-    }
 }
 
 impl<H, S> sealed::Sealed for ThinArc<H, S> {}
 
 impl<H, S> Shared for ThinArc<H, S> {
-    type Raw = *const c_void;
-
     #[inline]
     fn count(&self) -> usize {
         ThinArc::strong_count(self)
@@ -75,12 +53,6 @@ impl<H, S> Shared for ThinArc<H, S> {
     #[inline]
     fn address(&self) -> usize {
         ThinArc::as_ptr(self).addr()
-    }
-
-    #[inline]
-    unsafe fn from_raw(raw: *const c_void) -> Self {
-        // SAFETY: By the contract.
-        unsafe { ThinArc::from_raw(raw) }
     }
 }
 
@@ -110,18 +82,6 @@ impl<A: Shared> Pinned<A> {
     #[inline]
     pub fn held(&self) -> Held<'_> {
         Held::pinned()
-    }
-
-    /// A holder that takes over the count that `raw` stands for.
-    ///
-    /// # Safety
-    ///
-    /// `raw` must come from `into_raw` of a count that the caller owns: a holder's, and not an entry's.
-    #[inline]
-    pub unsafe fn from_raw(raw: A::Raw) -> Self {
-        // SAFETY: By the contract: `raw` is a count that is owned, which this takes over.
-        let arc = unsafe { A::from_raw(raw) };
-        Self { arc }
     }
 }
 
