@@ -593,7 +593,8 @@ where
             }
 
             // Otherwise, try to reuse a stale slot.
-            let Some(stale) = locked.oldest_stale(&self.revision_queue, current_revision) else {
+            let Some(mut stale) = locked.oldest_stale(&self.revision_queue, current_revision)
+            else {
                 // If we could not find a stale slot, we are forced to allocate a new one.
                 return self.intern_id_cold(key, zalsa, zalsa_local, &mut locked, hash);
             };
@@ -629,7 +630,7 @@ where
             // Clear the old memos before publishing either a current revision or a non-reusable
             // durability. If a callback panics, the old fields, ID and key-map entry remain intact;
             // `clear_memos` drops the remaining memos during unwinding.
-            locked.clear_memos(zalsa, &stale);
+            locked.clear_memos(zalsa, &mut stale);
 
             // Remove the value from the LRU list.
             locked.unlink(&stale.member);
@@ -752,35 +753,22 @@ where
         id
     }
 
-    /// Clears the given memo table.
+    /// Clears the memos of the slot that `exclusion` holds, which this ingredient made.
     ///
-    /// # Safety
-    ///
-    /// The caller must have exclusive access to `memo_table`, which belongs to
-    /// this ingredient's slot at `id`, and no references to its memos may remain.
-    ///
-    /// `self.memo_table_types` must be the same immutable list used to populate
-    /// `memo_table`. Its entries determine how to drop each memo, and its length
-    /// determines the size of the allocation to free.
-    pub(crate) unsafe fn clear_memos(&self, zalsa: &Zalsa, memo_table: &mut MemoTable, id: Id) {
+    /// The table is the slot's own, read from its page with the page's list of types: its entries determine how
+    /// to drop each memo, and its length the size of the allocation to free.
+    pub(crate) fn clear_memos(
+        &self,
+        zalsa: &Zalsa,
+        exclusion: &mut impl crate::table::SlotExclusion,
+    ) {
         /// Clears the given memo table without depending on `C`.
-        ///
-        /// # Safety
-        ///
-        /// The caller must have exclusive access to `memo_table` for `id` in
-        /// `ingredient_index`, with no references to its memos remaining, and pass
-        /// the same `memo_table_types` used for insertion.
-        unsafe fn inner(
+        fn inner(
             zalsa: &Zalsa,
             ingredient_index: IngredientIndex,
-            memo_table_types: &MemoTableTypes,
-            memo_table: &mut MemoTable,
+            mut table: crate::table::memo::MemoTableWithTypesMut<'_>,
             id: Id,
         ) {
-            // SAFETY: The caller guarantees these are the types used for insertion, and that
-            // no references to these memos remain, so the view may drop them.
-            let mut table = unsafe { memo_table_types.attach_memos_mut(memo_table) };
-
             table.take_memos(|memo_ingredient_index, memo| {
                 let ingredient_index =
                     zalsa.ingredient_index_for_memo(ingredient_index, memo_ingredient_index);
@@ -793,17 +781,13 @@ where
             });
         }
 
-        // SAFETY: The caller guarantees exclusive access to this slot's memos
-        // and that they were inserted using `self.memo_table_types`.
-        unsafe {
-            inner(
-                zalsa,
-                self.ingredient_index,
-                &self.memo_table_types,
-                memo_table,
-                id,
-            )
-        }
+        let id = exclusion.slot();
+        inner(
+            zalsa,
+            self.ingredient_index,
+            zalsa.table().exclusive_memos(exclusion),
+            id,
+        )
     }
 
     /// Returns the database key index for an interned value with the given id.
@@ -969,6 +953,14 @@ struct Stale<'g, 'db, C: Configuration> {
     new_id: Id,
 }
 
+/// A stale value is held as its type says: no one is using its fields or memos, and no one can until the lock of its
+/// shard is released (it was not interned in this revision, which `Locked::oldest_stale` has checked before it makes one).
+impl<C: Configuration> crate::table::SlotExclusion for Stale<'_, '_, C> {
+    fn slot(&self) -> Id {
+        self.old_id
+    }
+}
+
 impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
     /// The index of the shard, as a value records it.
     fn index(&self) -> u16 {
@@ -1124,13 +1116,8 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
     }
 
     /// Clears the memos of a stale value, which no one is using.
-    fn clear_memos(&mut self, zalsa: &Zalsa, stale: &Stale<'g, 'db, C>) {
-        // SAFETY: A stale value has no references to its fields or memos remaining, and no one can make one while
-        // this lock is held, which it is protected by. Its memos were inserted using the type list of this ingredient.
-        unsafe {
-            self.ingredient
-                .clear_memos(zalsa, &mut *stale.member.value.memos.get(), stale.old_id)
-        }
+    fn clear_memos(&mut self, zalsa: &Zalsa, stale: &mut Stale<'g, 'db, C>) {
+        self.ingredient.clear_memos(zalsa, stale);
     }
 
     /// Takes the key of a value out of the key map, where it is under the hash that its fields had.

@@ -186,6 +186,14 @@ pub(super) struct WriteSlot<'db, C: Configuration> {
     data: *mut Value<C>,
 }
 
+/// The guard holds the write lock of the slot, which it took after checking the generation (`WriteSlot::new`): no
+/// reference to a memo of the slot is live, and none can be made, until it is published or retired.
+impl<C: Configuration> crate::table::SlotExclusion for WriteSlot<'_, C> {
+    fn slot(&self) -> Id {
+        self.id
+    }
+}
+
 pub(super) struct WriteSlotData<'guard, 'db, C: Configuration> {
     pub fields: &'guard mut C::Fields<'db>,
     pub durability: &'guard mut Durability,
@@ -307,21 +315,10 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
     pub fn clear_memos(&mut self) {
         let ingredient = self.ingredient;
         let zalsa = self.zalsa;
-        // The memo types below must be the ones this storage populated the slot with: a write
-        // guard is made only by entry points that have checked that (see `WriteSlot::new`).
-        debug_assert!({
-            zalsa.assert_ingredient(ingredient);
-            true
-        });
         let id = self.id;
-        // SAFETY: This guard holds the slot's write lock, which excludes every
-        // reference to its memos, and its ingredient supplies the same type list
-        // used to populate this slot's memo table. Project only the memo table.
-        let mut table = unsafe {
-            ingredient
-                .memo_table_types
-                .attach_memos_mut(&mut (*self.data).memos)
-        };
+        // The table is the slot's own, read from its page with the page's list of types, and the guard is the
+        // claim on it.
+        let mut table = zalsa.table().exclusive_memos(self);
         table.take_memos(|memo_ingredient_index, memo| {
             let ingredient_index =
                 zalsa.ingredient_index_for_memo(ingredient.ingredient_index, memo_ingredient_index);

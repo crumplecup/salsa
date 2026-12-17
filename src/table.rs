@@ -36,6 +36,19 @@ const MAX_PAGES: usize = Id::MAX_USIZE / PAGE_LEN;
 /// A typed [`Page`] view.
 pub(crate) struct PageView<'p, T: Slot>(&'p Page, PhantomData<&'p T>);
 
+/// What a holder of the memos of one slot is: while it is held, no reference to a memo of the slot [`Self::slot`] is
+/// live, and none can be made, except through the holder. That is a fact of a protocol, and not of the types of the
+/// memos: the write lock of the slot of a tracked struct, or the staleness of an interned value under the lock of its
+/// shard (it was not read in this revision, and no one can read it until the lock is released).
+///
+/// So it is implemented only by a type that is made after the checks of such a protocol, and by nothing else; the
+/// implementation is the place that says which. [`Table::exclusive_memos`] is what it is for: it needs no other
+/// argument, because the table and the list of types come from the page of the slot.
+pub(crate) trait SlotExclusion {
+    /// The slot whose memos are held.
+    fn slot(&self) -> Id;
+}
+
 pub struct Table {
     pages: boxcar::Vec<Page>,
     /// Map from ingredient to non-full pages that are up for grabs
@@ -540,6 +553,18 @@ impl Table {
         unsafe { page.memos_unchecked(slot) }
     }
 
+    /// The memo table of the slot that `exclusion` holds, to change: the table is read from the page of the slot, and the
+    /// list of types is the page's own, so a table is never changed with the types of another.
+    pub(crate) fn exclusive_memos<'a>(
+        &'a self,
+        exclusion: &'a mut impl SlotExclusion,
+    ) -> MemoTableWithTypesMut<'a> {
+        let (page, slot) = split_id(exclusion.slot());
+        // SAFETY: `exclusion` is what the trait says: while it is held, no reference to a memo of this slot is live,
+        // or can be made, and it is borrowed mutably here, so this is the only view of the memos that it allows.
+        unsafe { self.pages[page.0].memos_mut(slot) }
+    }
+
     /// Get the ingredient index and memo table associated with `id`.
     pub(crate) fn ingredient_and_memos_mut(
         &mut self,
@@ -827,7 +852,7 @@ impl Page {
     /// other than through the view, while it is: an exclusive borrow of the page does not
     /// exclude them, because memos are separate allocations that readers borrow through the storage.
     #[inline]
-    unsafe fn memos_mut(&mut self, slot: SlotIndex) -> MemoTableWithTypesMut<'_> {
+    unsafe fn memos_mut(&self, slot: SlotIndex) -> MemoTableWithTypesMut<'_> {
         // Project only the memo storage, preserving pointers that the ingredient retains to other
         // fields (e.g. the interner's hash map and LRU): a whole-slot `&mut` would invalidate them.
         // SAFETY: `get` checks that the slot is an initialized one of this page; the rest is the caller's.
