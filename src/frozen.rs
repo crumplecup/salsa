@@ -262,6 +262,19 @@ pub fn shrink<'s, 'l: 'd, 'd: 's, F: Frozen>(value: &'s F::At<'l>) -> &'s F::At<
     unsafe { std::mem::transmute::<&'s F::At<'l>, &'s F::At<'d>>(value) }
 }
 
+/// As [`shrink`], for a slice of values of a [`Frozen`] family.
+#[inline]
+pub fn shrink_slice<'s, 'l: 'd, 'd: 's, F: Frozen>(value: &'s [F::At<'l>]) -> &'s [F::At<'d>] {
+    // The evidence is for every lifetime, so it is for both of these.
+    let _: (
+        NoInteriorMutability<F::At<'l>>,
+        NoInteriorMutability<F::At<'d>>,
+    ) = (F::frozen(), F::frozen());
+    // SAFETY: As in `shrink`, for each element: they are the same type but for lifetimes, so one layout, neither can be
+    // written through a shared reference, and `'l: 'd`.
+    unsafe { std::mem::transmute::<&'s [F::At<'l>], &'s [F::At<'d>]>(value) }
+}
+
 /// The evidence that two types are the same size, which is checked when it is made, by the compiler: `same_size!(T, U)`.
 pub struct SameSize<T, U>(PhantomData<fn() -> (T, U)>);
 
@@ -407,6 +420,24 @@ mod tests {
         };
         let short: &Invariant<'_> = shrink::<InvariantFamily>(&long);
         assert_eq!(*short.number, 7);
+    }
+
+    #[test]
+    fn a_slice_of_a_frozen_family_is_read_at_a_shorter_lifetime() {
+        static NUMBER: u32 = 7;
+        let long: [Invariant<'static>; 2] = [
+            Invariant {
+                number: &NUMBER,
+                _invariant: PhantomData,
+            },
+            Invariant {
+                number: &NUMBER,
+                _invariant: PhantomData,
+            },
+        ];
+        let short: &[Invariant<'_>] = shrink_slice::<InvariantFamily>(&long);
+        assert_eq!(short.len(), 2);
+        assert_eq!(*short[1].number, 7);
     }
 
     #[derive(salsa::Immutable)]
