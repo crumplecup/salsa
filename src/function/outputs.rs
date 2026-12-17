@@ -146,80 +146,88 @@ mod tests {
 
     #[test]
     fn output_capability_rejects_foreign_ingredients() {
-        let db = crate::DatabaseImpl::default();
-        let source = Source::new(&db, "first".into());
-        make(&db, source);
-        let other = crate::DatabaseImpl::default();
-        let other_source = Source::new(&other, "other".into());
-        let other_output = make(&other, other_source);
-        let borrowed = other_output.value(&other);
+        crate::in_execution(|| {
+            let db = crate::DatabaseImpl::default();
+            let source = Source::new(&db, "first".into());
+            make(&db, source);
+            let other = crate::DatabaseImpl::default();
+            let other_source = Source::new(&other, "other".into());
+            let other_output = make(&other, other_source);
+            let borrowed = other_output.value(&other);
 
-        let claim = claim(&db, source);
-        let outputs = ClaimedOutputs::new(&claim).unwrap();
-        assert!(outputs.get(1).is_none());
-        let output = outputs.get(0).unwrap();
-        let fingerprint = output.fingerprint().unwrap();
-        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            Output::ingredient(&other).tracked_output_fingerprint(&output)
-        }));
-        assert!(rejected.is_err());
-        assert_eq!(output.fingerprint(), Some(fingerprint));
-        assert_eq!(borrowed, "other");
+            let claim = claim(&db, source);
+            let outputs = ClaimedOutputs::new(&claim).unwrap();
+            assert!(outputs.get(1).is_none());
+            let output = outputs.get(0).unwrap();
+            let fingerprint = output.fingerprint().unwrap();
+            let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                Output::ingredient(&other).tracked_output_fingerprint(&output)
+            }));
+            assert!(rejected.is_err());
+            assert_eq!(output.fingerprint(), Some(fingerprint));
+            assert_eq!(borrowed, "other");
+        });
     }
 
     #[test]
     fn output_fingerprints_leave_fallback_fields_writable() {
-        let mut db = crate::DatabaseImpl::default();
-        let source = Source::new(&db, "first".into());
-        let old = make(&db, source).as_id();
-        source.set_value(&mut db).to("second".into());
-        {
-            let claim = claim(&db, source);
-            let outputs = ClaimedOutputs::new(&claim).unwrap();
-            assert!(!outputs.is_current());
-            assert!(outputs.get(0).unwrap().fingerprint().is_some());
-        }
-        let updated = make(&db, source);
-        assert_eq!(updated.as_id(), old);
-        assert_eq!(updated.value(&db), "second");
+        crate::in_execution(|| {
+            let mut db = crate::DatabaseImpl::default();
+            let source = Source::new(&db, "first".into());
+            let old = make(&db, source).as_id();
+            source.set_value(&mut db).to("second".into());
+            {
+                let claim = claim(&db, source);
+                let outputs = ClaimedOutputs::new(&claim).unwrap();
+                assert!(!outputs.is_current());
+                assert!(outputs.get(0).unwrap().fingerprint().is_some());
+            }
+            let updated = make(&db, source);
+            assert_eq!(updated.as_id(), old);
+            assert_eq!(updated.value(&db), "second");
+        });
     }
 
     #[test]
     fn output_membership_rejects_a_claim_from_foreign_synchronization() {
-        let db = crate::DatabaseImpl::default();
-        let source = Source::new(&db, "first".into());
-        make(&db, source);
-        let other = crate::DatabaseImpl::default();
-        let other_source = Source::new(&other, "other".into());
-        make(&other, other_source);
-        let foreign = make::fn_ingredient_(&other, other.zalsa());
-        let ClaimResult::Claimed(claim) = foreign.sync_table.try_claim(
-            db.zalsa(),
-            db.zalsa_local(),
-            source.as_id(),
-            Reentrancy::Deny,
-        ) else {
-            panic!("the fixture query is idle");
-        };
-        assert!(ClaimedOutputs::new(&claim).is_none());
+        crate::in_execution(|| {
+            let db = crate::DatabaseImpl::default();
+            let source = Source::new(&db, "first".into());
+            make(&db, source);
+            let other = crate::DatabaseImpl::default();
+            let other_source = Source::new(&other, "other".into());
+            make(&other, other_source);
+            let foreign = make::fn_ingredient_(&other, other.zalsa());
+            let ClaimResult::Claimed(claim) = foreign.sync_table.try_claim(
+                db.zalsa(),
+                db.zalsa_local(),
+                source.as_id(),
+                Reentrancy::Deny,
+            ) else {
+                panic!("the fixture query is idle");
+            };
+            assert!(ClaimedOutputs::new(&claim).is_none());
+        });
     }
 
     #[test]
     fn atomic_stamps_reject_missing_wrongly_typed_and_stale_slots() {
-        let db = crate::DatabaseImpl::default();
-        let source = Source::new(&db, "first".into());
-        let id = make(&db, source).as_id();
-        let ingredient = crate::ingredient::LinkedZalsa::new(
-            db.zalsa(),
-            Output::ingredient(&db).ingredient_index(),
-        );
-        assert!(ingredient.tracked_output_stamps(id).is_some());
-        for invalid in [
-            source.as_id(),
-            id.next_generation().unwrap(),
-            Id::from_bits(u64::from(u32::MAX)),
-        ] {
-            assert!(ingredient.tracked_output_stamps(invalid).is_none());
-        }
+        crate::in_execution(|| {
+            let db = crate::DatabaseImpl::default();
+            let source = Source::new(&db, "first".into());
+            let id = make(&db, source).as_id();
+            let ingredient = crate::ingredient::LinkedZalsa::new(
+                db.zalsa(),
+                Output::ingredient(&db).ingredient_index(),
+            );
+            assert!(ingredient.tracked_output_stamps(id).is_some());
+            for invalid in [
+                source.as_id(),
+                id.next_generation().unwrap(),
+                Id::from_bits(u64::from(u32::MAX)),
+            ] {
+                assert!(ingredient.tracked_output_stamps(invalid).is_none());
+            }
+        });
     }
 }

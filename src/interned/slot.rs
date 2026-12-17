@@ -121,120 +121,133 @@ mod tests {
 
     #[test]
     fn retained_fields_survive_concurrent_reuse_pressure() {
-        let mut db = crate::DatabaseImpl::default();
-        let source = Source::new(&db, "first".into());
-        let id = intern(&db, source).as_id();
-        source.set_text(&mut db).to("second".into());
-        let writer = db.clone();
-        let slot = ValidatedSlot::new(Symbol::ingredient(db.zalsa()), db.zalsa(), id).unwrap();
-        let borrowed = &slot.fields().0.0;
-        let next = std::thread::spawn(move || intern(&writer, source).as_id())
-            .join()
-            .unwrap();
-        assert_ne!(next.index(), id.index());
-        assert_eq!(borrowed, "first");
-        assert_eq!(slot.fields().0.0, "first");
+        crate::in_execution(|| {
+            let mut db = crate::DatabaseImpl::default();
+            let source = Source::new(&db, "first".into());
+            let id = intern(&db, source).as_id();
+            source.set_text(&mut db).to("second".into());
+            let writer = db.clone();
+            let slot = ValidatedSlot::new(Symbol::ingredient(db.zalsa()), db.zalsa(), id).unwrap();
+            let borrowed = &slot.fields().0.0;
+            let next = crate::sync::thread::spawn(move || intern(&writer, source).as_id())
+                .join()
+                .unwrap();
+            assert_ne!(next.index(), id.index());
+            assert_eq!(borrowed, "first");
+            assert_eq!(slot.fields().0.0, "first");
+        });
     }
 
     #[test]
     fn validation_rejects_missing_wrongly_typed_stale_and_future_ids() {
-        let mut db = crate::DatabaseImpl::default();
-        let source = Source::new(&db, "first".into());
-        let old = intern(&db, source).as_id();
-        source.set_text(&mut db).to("second".into());
-        let new = intern(&db, source).as_id();
-        assert_eq!(new, old.next_generation().unwrap());
-        let ingredient = Symbol::ingredient(db.zalsa());
-        for invalid in [
-            source.as_id(),
-            old,
-            new.next_generation().unwrap(),
-            Id::from_bits(u64::from(u32::MAX)),
-        ] {
-            assert!(ValidatedSlot::new(ingredient, db.zalsa(), invalid).is_none());
-        }
-        assert_eq!(
-            ValidatedSlot::new(ingredient, db.zalsa(), new)
-                .unwrap()
-                .fields()
-                .0
-                .0,
-            "second"
-        );
+        crate::in_execution(|| {
+            let mut db = crate::DatabaseImpl::default();
+            let source = Source::new(&db, "first".into());
+            let old = intern(&db, source).as_id();
+            source.set_text(&mut db).to("second".into());
+            let new = intern(&db, source).as_id();
+            assert_eq!(new, old.next_generation().unwrap());
+            let ingredient = Symbol::ingredient(db.zalsa());
+            for invalid in [
+                source.as_id(),
+                old,
+                new.next_generation().unwrap(),
+                Id::from_bits(u64::from(u32::MAX)),
+            ] {
+                assert!(ValidatedSlot::new(ingredient, db.zalsa(), invalid).is_none());
+            }
+            assert_eq!(
+                ValidatedSlot::new(ingredient, db.zalsa(), new)
+                    .unwrap()
+                    .fields()
+                    .0
+                    .0,
+                "second"
+            );
+        });
     }
 
     #[test]
     fn validation_rejects_foreign_ingredients_before_retaining_a_slot() {
-        let db = crate::DatabaseImpl::default();
-        let source = Source::new(&db, "first".into());
-        intern(&db, source);
-        let other = crate::DatabaseImpl::default();
-        let other_source = Source::new(&other, "other".into());
-        let symbol = intern(&other, other_source);
-        let fields = symbol.text(&other);
-        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ValidatedSlot::new(
-                Symbol::ingredient(db.zalsa()),
-                other.zalsa(),
-                symbol.as_id(),
-            )
-        }));
-        assert!(rejected.is_err());
-        assert_eq!(fields.0, "other");
+        crate::in_execution(|| {
+            let db = crate::DatabaseImpl::default();
+            let source = Source::new(&db, "first".into());
+            intern(&db, source);
+            let other = crate::DatabaseImpl::default();
+            let other_source = Source::new(&other, "other".into());
+            let symbol = intern(&other, other_source);
+            let fields = symbol.text(&other);
+            let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                ValidatedSlot::new(
+                    Symbol::ingredient(db.zalsa()),
+                    other.zalsa(),
+                    symbol.as_id(),
+                )
+            }));
+            assert!(rejected.is_err());
+            assert_eq!(fields.0, "other");
+        });
     }
 
     #[test]
     fn validation_preserves_the_non_reusable_stamp() {
-        let db = crate::DatabaseImpl::default();
-        let symbol = Symbol::new(&db, SameShard("outside a query".into()));
-        let slot =
-            ValidatedSlot::new(Symbol::ingredient(db.zalsa()), db.zalsa(), symbol.as_id()).unwrap();
-        assert_eq!(
-            slot.value.lru.last_interned_at.load(),
-            crate::Revision::max()
-        );
-        assert_eq!(slot.fields().0.0, "outside a query");
+        crate::in_execution(|| {
+            let db = crate::DatabaseImpl::default();
+            let symbol = Symbol::new(&db, SameShard("outside a query".into()));
+            let slot =
+                ValidatedSlot::new(Symbol::ingredient(db.zalsa()), db.zalsa(), symbol.as_id())
+                    .unwrap();
+            assert_eq!(
+                slot.value.lru.last_interned_at.load(),
+                crate::Revision::max()
+            );
+            assert_eq!(slot.fields().0.0, "outside a query");
+        });
     }
 
     #[test]
     #[cfg(feature = "salsa_unstable")]
     fn entries_retain_the_selected_generation_after_the_entry_is_dropped() {
-        let mut db = crate::DatabaseImpl::default();
-        let source = Source::new(&db, "first".into());
-        let old = intern(&db, source).as_id();
-        source.set_text(&mut db).to("second".into());
-        let current = intern(&db, source).as_id();
-        assert_eq!(current, old.next_generation().unwrap());
-        source.set_text(&mut db).to("third".into());
-        let writer = db.clone();
+        crate::in_execution(|| {
+            let mut db = crate::DatabaseImpl::default();
+            let source = Source::new(&db, "first".into());
+            let old = intern(&db, source).as_id();
+            source.set_text(&mut db).to("second".into());
+            let current = intern(&db, source).as_id();
+            assert_eq!(current, old.next_generation().unwrap());
+            source.set_text(&mut db).to("third".into());
+            let writer = db.clone();
 
-        let fields = {
-            let entry = Symbol::ingredient(db.zalsa())
-                .entries(db.zalsa())
-                .find(|entry| entry.key().key_index().index() == current.index())
+            let fields = {
+                let entry = Symbol::ingredient(db.zalsa())
+                    .entries(db.zalsa())
+                    .find(|entry| entry.key().key_index().index() == current.index())
+                    .unwrap();
+                assert_eq!(entry.key().key_index(), current);
+                assert_eq!(entry.as_struct().as_id(), current);
+                entry.fields()
+            };
+            let next = crate::sync::thread::spawn(move || intern(&writer, source).as_id())
+                .join()
                 .unwrap();
-            assert_eq!(entry.key().key_index(), current);
-            assert_eq!(entry.as_struct().as_id(), current);
-            entry.fields()
-        };
-        let next = std::thread::spawn(move || intern(&writer, source).as_id())
-            .join()
-            .unwrap();
-        assert_ne!(next.index(), current.index());
-        assert_eq!(fields.0.0, "second");
+            assert_ne!(next.index(), current.index());
+            assert_eq!(fields.0.0, "second");
+        });
     }
 
     #[test]
     fn entries_reject_foreign_ingredients_before_enumeration() {
-        let db = crate::DatabaseImpl::default();
-        let other = crate::DatabaseImpl::default();
-        let symbol = Symbol::new(&other, SameShard("other".into()));
-        let fields = symbol.text(&other);
-        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            // Construction must reject the pairing even if the iterator is never advanced.
-            Symbol::ingredient(db.zalsa()).entries(other.zalsa())
-        }));
-        assert!(rejected.is_err());
-        assert_eq!(fields.0, "other");
+        crate::in_execution(|| {
+            let db = crate::DatabaseImpl::default();
+            let other = crate::DatabaseImpl::default();
+            let symbol = Symbol::new(&other, SameShard("other".into()));
+            let fields = symbol.text(&other);
+            let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // Construction must reject the pairing even if the iterator is never advanced.
+                Symbol::ingredient(db.zalsa()).entries(other.zalsa())
+            }));
+            assert!(rejected.is_err());
+            assert_eq!(fields.0, "other");
+        });
     }
 }

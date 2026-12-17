@@ -12,8 +12,6 @@
 
 use triomphe::{Arc, ThinArc};
 
-use crate::Held;
-
 mod sealed {
     pub trait Sealed {}
 }
@@ -76,13 +74,6 @@ impl<A: Shared> Pinned<A> {
     pub fn arc(&self) -> &A {
         &self.arc
     }
-
-    /// The evidence that the value is alive for as long as this is borrowed, and that a collection that walks
-    /// from what it keeps keeps what the value reaches: this is held by a count, and a held entry is a root.
-    #[inline]
-    pub fn held(&self) -> Held<'_> {
-        Held::pinned()
-    }
 }
 
 impl<A: Shared> Clone for Pinned<A> {
@@ -136,25 +127,27 @@ mod tests {
 
     #[test]
     fn a_held_entry_is_kept_and_an_unheld_one_is_decided_by_the_walk() {
-        let mut database = crate::DatabaseImpl::new();
-        let exclusive = crate::Database::exclusive(&mut database);
-        let sole = exclusive.sole().expect("the only database");
-        let entry = Arc::new(7u32);
-        assert!(!is_pinned(&entry));
-        assert!(retain(&entry, &sole, |_| true));
-        assert!(!retain(&entry, &sole, |_| false));
+        crate::in_execution(|| {
+            let mut database = crate::DatabaseImpl::new();
+            let exclusive = crate::Database::exclusive(&mut database);
+            let sole = exclusive.sole().expect("the only database");
+            let entry = Arc::new(7u32);
+            assert!(!is_pinned(&entry));
+            assert!(retain(&entry, &sole, |_| true));
+            assert!(!retain(&entry, &sole, |_| false));
 
-        let holder = Pinned::of_entry(&entry);
-        assert!(is_pinned(&entry));
-        assert!(retain(&entry, &sole, |_| unreachable!(
-            "a held entry is not asked of the walk"
-        )));
-        let second = holder.clone();
-        drop(holder);
-        assert!(retain(&entry, &sole, |_| unreachable!(
-            "a clone of a holder still holds"
-        )));
-        drop(second);
-        assert!(!retain(&entry, &sole, |_| false));
+            let holder = Pinned::of_entry(&entry);
+            assert!(is_pinned(&entry));
+            assert!(retain(&entry, &sole, |_| unreachable!(
+                "a held entry is not asked of the walk"
+            )));
+            let second = holder.clone();
+            drop(holder);
+            assert!(retain(&entry, &sole, |_| unreachable!(
+                "a clone of a holder still holds"
+            )));
+            drop(second);
+            assert!(!retain(&entry, &sole, |_| false));
+        });
     }
 }

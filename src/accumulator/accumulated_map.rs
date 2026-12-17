@@ -263,13 +263,15 @@ mod tests {
 
     #[test]
     fn atomic_input_accumulated_values() {
-        let val = AtomicInputAccumulatedValues::new(InputAccumulatedValues::Empty);
-        assert_eq!(val.load(), InputAccumulatedValues::Empty);
-        val.store(InputAccumulatedValues::Any);
-        assert_eq!(val.load(), InputAccumulatedValues::Any);
-        let val = AtomicInputAccumulatedValues::new(InputAccumulatedValues::Any);
-        assert_eq!(val.load(), InputAccumulatedValues::Any);
-        val.store(InputAccumulatedValues::Empty);
-        assert_eq!(val.load(), InputAccumulatedValues::Empty);
+        crate::in_execution(|| {
+            let val = AtomicInputAccumulatedValues::new(InputAccumulatedValues::Empty);
+            assert_eq!(val.load(), InputAccumulatedValues::Empty);
+            val.store(InputAccumulatedValues::Any);
+            assert_eq!(val.load(), InputAccumulatedValues::Any);
+            let val = AtomicInputAccumulatedValues::new(InputAccumulatedValues::Any);
+            assert_eq!(val.load(), InputAccumulatedValues::Any);
+            val.store(InputAccumulatedValues::Empty);
+            assert_eq!(val.load(), InputAccumulatedValues::Empty);
+        });
     }
 }

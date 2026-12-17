@@ -459,16 +459,18 @@ mod tests {
 
     #[test]
     fn cancellation_count_overflow_requires_revision_bump() {
-        let mut runtime = Runtime::default();
+        crate::in_execution(|| {
+            let mut runtime = Runtime::default();
 
-        for _ in 0..u8::MAX {
-            assert!(!runtime.bump_cancellation_count());
-        }
+            for _ in 0..u8::MAX {
+                assert!(!runtime.bump_cancellation_count());
+            }
 
-        assert!(runtime.bump_cancellation_count());
-        runtime.new_revision();
+            assert!(runtime.bump_cancellation_count());
+            runtime.new_revision();
 
-        assert_eq!(runtime.current_revision(), Revision::start().next());
-        assert_eq!(runtime.cancellation_count(), 0);
+            assert_eq!(runtime.current_revision(), Revision::start().next());
+            assert_eq!(runtime.cancellation_count(), 0);
+        });
     }
 }

@@ -759,87 +759,97 @@ mod tests {
 
     #[test]
     fn evicting_the_newest_wraps_the_hand_before_admission() {
-        let mut sieve = Sieve::new(2);
-        sieve.record_use(id(0));
-        sieve.record_use(id(0));
-        sieve.record_use(id(1));
-        sieve.record_use(id(2));
-        assert_eq!(drain_evicted(&mut sieve), [id(1)]);
+        crate::in_execution(|| {
+            let mut sieve = Sieve::new(2);
+            sieve.record_use(id(0));
+            sieve.record_use(id(0));
+            sieve.record_use(id(1));
+            sieve.record_use(id(2));
+            assert_eq!(drain_evicted(&mut sieve), [id(1)]);
 
-        // The hand wrapped to the survivor 0 before 2 joined the queue.
-        sieve.record_use(id(3));
-        assert_eq!(drain_evicted(&mut sieve), [id(0)]);
+            // The hand wrapped to the survivor 0 before 2 joined the queue.
+            sieve.record_use(id(3));
+            assert_eq!(drain_evicted(&mut sieve), [id(0)]);
+        });
     }
 
     #[test]
     fn resizing_preserves_pending_evictions_and_survivors() {
-        let mut sieve = Sieve::new(3);
-        sieve.record_use(id(0));
-        sieve.record_use(id(1));
-        sieve.record_use(id(2));
+        crate::in_execution(|| {
+            let mut sieve = Sieve::new(3);
+            sieve.record_use(id(0));
+            sieve.record_use(id(1));
+            sieve.record_use(id(2));
 
-        sieve.set_capacity(1);
-        sieve.set_capacity(2);
-        sieve.record_use(id(3));
-        assert_eq!(drain_evicted(&mut sieve), [id(0), id(1)]);
+            sieve.set_capacity(1);
+            sieve.set_capacity(2);
+            sieve.record_use(id(3));
+            assert_eq!(drain_evicted(&mut sieve), [id(0), id(1)]);
 
-        sieve.record_use(id(4));
-        assert_eq!(drain_evicted(&mut sieve), [id(2)]);
+            sieve.record_use(id(4));
+            assert_eq!(drain_evicted(&mut sieve), [id(2)]);
+        });
     }
 
     #[test]
     fn disabling_discards_residents_and_ignores_uses() {
-        let mut sieve = Sieve::new(1);
-        let resident = id(0);
-        let ignored_while_disabled = id(1);
-        let incoming = id(2);
+        crate::in_execution(|| {
+            let mut sieve = Sieve::new(1);
+            let resident = id(0);
+            let ignored_while_disabled = id(1);
+            let incoming = id(2);
 
-        sieve.record_use(resident);
-        sieve.set_capacity(0);
-        sieve.record_use(ignored_while_disabled);
-        assert!(drain_evicted(&mut sieve).is_empty());
+            sieve.record_use(resident);
+            sieve.set_capacity(0);
+            sieve.record_use(ignored_while_disabled);
+            assert!(drain_evicted(&mut sieve).is_empty());
 
-        sieve.set_capacity(1);
-        sieve.record_use(resident);
-        sieve.record_use(incoming);
-        assert_eq!(drain_evicted(&mut sieve), [resident]);
+            sieve.set_capacity(1);
+            sieve.record_use(resident);
+            sieve.record_use(incoming);
+            assert_eq!(drain_evicted(&mut sieve), [resident]);
+        });
     }
 
     #[test]
     fn drain_preserves_readmitted_slots_in_both_halves_of_a_pending_word() {
-        let mut sieve = Sieve::new(2);
-        sieve.record_use(id(30));
-        sieve.record_use(id(31));
-        sieve.record_use(id(32));
-        sieve.record_use(id(63));
-        sieve.record_use(id(64));
+        crate::in_execution(|| {
+            let mut sieve = Sieve::new(2);
+            sieve.record_use(id(30));
+            sieve.record_use(id(31));
+            sieve.record_use(id(32));
+            sieve.record_use(id(63));
+            sieve.record_use(id(64));
 
-        // Both slots were selected and then re-admitted before the drain.
-        sieve.record_use(id(31));
-        sieve.record_use(id(32));
-        assert_eq!(drain_evicted(&mut sieve), [id(30), id(63), id(64)]);
+            // Both slots were selected and then re-admitted before the drain.
+            sieve.record_use(id(31));
+            sieve.record_use(id(32));
+            assert_eq!(drain_evicted(&mut sieve), [id(30), id(63), id(64)]);
+        });
     }
 
     #[test]
     fn interrupted_sweep_keeps_remaining_page_indexes_valid() {
-        use std::panic::{AssertUnwindSafe, catch_unwind};
+        crate::in_execution(|| {
+            use std::panic::{AssertUnwindSafe, catch_unwind};
 
-        let mut sieve = Sieve::new(1);
-        let second = STATE_PAGE_LEN as u32;
-        sieve.record_use(id(0));
-        sieve.record_use(id(second));
-        sieve.record_use(id(second + 1));
-        sieve.record_use(id(second + 2));
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            sieve.for_each_evicted(|_| panic!("interrupted sweep"));
-        }));
-        assert!(result.is_err());
+            let mut sieve = Sieve::new(1);
+            let second = STATE_PAGE_LEN as u32;
+            sieve.record_use(id(0));
+            sieve.record_use(id(second));
+            sieve.record_use(id(second + 1));
+            sieve.record_use(id(second + 2));
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                sieve.for_each_evicted(|_| panic!("interrupted sweep"));
+            }));
+            assert!(result.is_err());
 
-        // Queue a fresh victim on the popped page. The first page is still pending.
-        sieve.record_use(id(second + 3));
-        let mut evicted = drain_evicted(&mut sieve);
-        evicted.sort();
-        assert_eq!(evicted, [id(0), id(second + 2)]);
+            // Queue a fresh victim on the popped page. The first page is still pending.
+            sieve.record_use(id(second + 3));
+            let mut evicted = drain_evicted(&mut sieve);
+            evicted.sort();
+            assert_eq!(evicted, [id(0), id(second + 2)]);
+        });
     }
 
     #[test]

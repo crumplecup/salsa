@@ -2,10 +2,9 @@
 //!
 //! A collection keeps a value that something holds (a [`Pinned`](crate::Pinned)) or that the walk of what the
 //! database keeps said ([`Tracer`](crate::Tracer)), and what each of them reaches. What a value reaches is found by
-//! walking it with a [`Marker`] as the visitor: a type that is [`GenericTypeVisitable<Marker>`] says that it visits every
+//! walking it with a [`Marker`] as the visitor: a type that is `GenericTypeVisitable<Marker>` says that it visits every
 //! field (that is the contract of the trait, which is unsafe to implement by hand and derived otherwise), so a value of
-//! such a type is walked whole. [`Erasure::walked`](crate::Erasure::walked) is made of that bound, which the compiler
-//! checks, and no one says that a type is walked.
+//! such a type is walked whole.
 
 use rustc_hash::FxHashSet;
 

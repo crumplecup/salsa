@@ -124,14 +124,6 @@ impl<T: ?Sized> Immutable for PhantomData<T> {
     }
 }
 
-/// A proof holds nothing, and so nothing can be written through it.
-impl Immutable for crate::Held<'_> {
-    #[inline]
-    fn immutable() -> NoInteriorMutability<Self> {
-        NoInteriorMutability::made()
-    }
-}
-
 impl<T: Immutable + ?Sized> Immutable for &T {
     #[inline]
     fn immutable() -> NoInteriorMutability<Self> {

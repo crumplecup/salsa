@@ -3274,32 +3274,34 @@ mod tests {
     #[test]
     #[cfg(feature = "persistence")]
     fn revisions_without_accumulator_fields_still_restore() {
-        // The pre-codec format used positional MessagePack structs. Optional
-        // accumulator fields must remain at the end of both nested structs.
-        #[derive(serde::Serialize)]
-        struct OldRevisions<'a> {
-            changed_at: crate::Revision,
-            durability: crate::Durability,
-            origin: PersistentQueryOrigin,
-            verified_final: bool,
-            extra: (Option<()>, Vec<()>, &'a super::CycleHeads),
-        }
-        let old = OldRevisions {
-            changed_at: crate::Revision::start(),
-            durability: crate::Durability::LOW,
-            origin: PersistentQueryOrigin::derived_untracked([]),
-            verified_final: true,
-            extra: (None, vec![], super::empty_cycle_heads()),
-        };
-        let bytes = rmp_serde::to_vec(&old).unwrap();
-        let restored: super::QueryRevisions = rmp_serde::from_slice(&bytes).unwrap();
-        assert!(restored.is_derived_untracked());
-        assert_eq!(restored.changed_at, old.changed_at);
-        #[cfg(feature = "accumulator")]
-        {
-            assert!(restored.accumulated().is_none());
-            assert!(restored.accumulated_inputs.load().is_empty());
-        }
+        crate::in_execution(|| {
+            // The pre-codec format used positional MessagePack structs. Optional
+            // accumulator fields must remain at the end of both nested structs.
+            #[derive(serde::Serialize)]
+            struct OldRevisions<'a> {
+                changed_at: crate::Revision,
+                durability: crate::Durability,
+                origin: PersistentQueryOrigin,
+                verified_final: bool,
+                extra: (Option<()>, Vec<()>, &'a super::CycleHeads),
+            }
+            let old = OldRevisions {
+                changed_at: crate::Revision::start(),
+                durability: crate::Durability::LOW,
+                origin: PersistentQueryOrigin::derived_untracked([]),
+                verified_final: true,
+                extra: (None, vec![], super::empty_cycle_heads()),
+            };
+            let bytes = rmp_serde::to_vec(&old).unwrap();
+            let restored: super::QueryRevisions = rmp_serde::from_slice(&bytes).unwrap();
+            assert!(restored.is_derived_untracked());
+            assert_eq!(restored.changed_at, old.changed_at);
+            #[cfg(feature = "accumulator")]
+            {
+                assert!(restored.accumulated().is_none());
+                assert!(restored.accumulated_inputs.load().is_empty());
+            }
+        });
     }
 
     #[cfg(feature = "persistence")]
@@ -3611,33 +3613,35 @@ mod tests {
     #[cfg(feature = "persistence")]
     #[test]
     fn edges_and_set_numbers_are_saved_as_the_bytes_they_take_and_come_back() {
-        let edges: Vec<QueryEdge> = (0..40)
-            .map(|n| {
-                let key = key(200 + n % 7, 1_000 + n * 97, 0);
-                if n % 5 == 0 {
-                    QueryEdge::output(key)
-                } else {
-                    QueryEdge::input(key)
-                }
-            })
-            .collect();
-        // Numbers that go up by one, jump back and forth, and are as large as a table of sets is.
-        let sets = vec![1962, 1963, 2, 1964, 1965, 60, 63, 64, 1813, 1814, 4_000_000];
-        let origin = PersistentQueryOrigin::shared_derived(sets, edges.into_iter().collect());
+        crate::in_execution(|| {
+            let edges: Vec<QueryEdge> = (0..40)
+                .map(|n| {
+                    let key = key(200 + n % 7, 1_000 + n * 97, 0);
+                    if n % 5 == 0 {
+                        QueryEdge::output(key)
+                    } else {
+                        QueryEdge::input(key)
+                    }
+                })
+                .collect();
+            // Numbers that go up by one, jump back and forth, and are as large as a table of sets is.
+            let sets = vec![1962, 1963, 2, 1964, 1965, 60, 63, 64, 1813, 1814, 4_000_000];
+            let origin = PersistentQueryOrigin::shared_derived(sets, edges.into_iter().collect());
 
-        let bytes = rmp_serde::to_vec(&origin).unwrap();
-        assert!(
-            bytes.len() < 40 * 6 + 11 * 2 + 16,
-            "{} bytes for 40 edges and 11 sets",
-            bytes.len()
-        );
-        let read: PersistentQueryOrigin = rmp_serde::from_slice(&bytes).unwrap();
-        assert_eq!(format!("{read:?}"), format!("{origin:?}"));
+            let bytes = rmp_serde::to_vec(&origin).unwrap();
+            assert!(
+                bytes.len() < 40 * 6 + 11 * 2 + 16,
+                "{} bytes for 40 edges and 11 sets",
+                bytes.len()
+            );
+            let read: PersistentQueryOrigin = rmp_serde::from_slice(&bytes).unwrap();
+            assert_eq!(format!("{read:?}"), format!("{origin:?}"));
 
-        // What people read is the lists, as it was.
-        let json = serde_json::to_string(&origin).unwrap();
-        let read: PersistentQueryOrigin = serde_json::from_str(&json).unwrap();
-        assert_eq!(format!("{read:?}"), format!("{origin:?}"));
+            // What people read is the lists, as it was.
+            let json = serde_json::to_string(&origin).unwrap();
+            let read: PersistentQueryOrigin = serde_json::from_str(&json).unwrap();
+            assert_eq!(format!("{read:?}"), format!("{origin:?}"));
+        });
     }
 
     #[cfg(feature = "persistence")]

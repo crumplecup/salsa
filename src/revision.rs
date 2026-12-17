@@ -228,25 +228,27 @@ mod tests {
 
     #[test]
     fn optional_atomic_revision() {
-        let val = OptionalAtomicRevision::new(Some(Revision::start()));
-        assert_eq!(val.load(), Some(Revision::start()));
-        assert_eq!(
-            val.compare_exchange(Some(Revision::start()), None),
-            Ok(Some(Revision::start()))
-        );
-        assert_eq!(val.load(), None);
-        assert_eq!(
-            val.compare_exchange(None, Some(Revision::start())),
-            Ok(None)
-        );
-        assert_eq!(val.load(), Some(Revision::start()));
-        assert_eq!(
-            val.compare_exchange(Some(Revision::start()), None),
-            Ok(Some(Revision::start()))
-        );
-        assert_eq!(
-            val.compare_exchange(Some(Revision::start()), None),
-            Err(None)
-        );
+        crate::in_execution(|| {
+            let val = OptionalAtomicRevision::new(Some(Revision::start()));
+            assert_eq!(val.load(), Some(Revision::start()));
+            assert_eq!(
+                val.compare_exchange(Some(Revision::start()), None),
+                Ok(Some(Revision::start()))
+            );
+            assert_eq!(val.load(), None);
+            assert_eq!(
+                val.compare_exchange(None, Some(Revision::start())),
+                Ok(None)
+            );
+            assert_eq!(val.load(), Some(Revision::start()));
+            assert_eq!(
+                val.compare_exchange(Some(Revision::start()), None),
+                Ok(Some(Revision::start()))
+            );
+            assert_eq!(
+                val.compare_exchange(Some(Revision::start()), None),
+                Err(None)
+            );
+        });
     }
 }

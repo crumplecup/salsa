@@ -2227,26 +2227,28 @@ mod restoration_tests {
 
     #[test]
     fn restore_replaces_cached_verdicts_even_at_the_same_revision_and_storage_address() {
-        let mut storage = Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
-        let revision = storage.current_revision();
-        {
+        crate::in_execution(|| {
+            let mut storage = Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
+            let revision = storage.current_revision();
+            {
+                let cache = storage.store.set_answers.get_mut().unwrap();
+                cache.revision = Some(revision);
+                cache.answers.insert((0, revision), None);
+                let known = Known::new(1);
+                known.mark(0);
+                cache.known.insert((0, revision), Arc::new(known));
+            }
+            let staged = storage.stage_restore();
+            assert_eq!(staged.current_revision(), revision);
+            let address = std::ptr::from_ref(&storage);
+            let previous = storage.commit_restore(staged);
+            assert_eq!(std::ptr::from_ref(&storage), address);
             let cache = storage.store.set_answers.get_mut().unwrap();
-            cache.revision = Some(revision);
-            cache.answers.insert((0, revision), None);
-            let known = Known::new(1);
-            known.mark(0);
-            cache.known.insert((0, revision), Arc::new(known));
-        }
-        let staged = storage.stage_restore();
-        assert_eq!(staged.current_revision(), revision);
-        let address = std::ptr::from_ref(&storage);
-        let previous = storage.commit_restore(staged);
-        assert_eq!(std::ptr::from_ref(&storage), address);
-        let cache = storage.store.set_answers.get_mut().unwrap();
-        assert!(cache.revision.is_none());
-        assert!(cache.answers.is_empty());
-        assert!(cache.known.is_empty());
-        assert_eq!(previous.store.set_answers.lock().unwrap().answers.len(), 1);
+            assert!(cache.revision.is_none());
+            assert!(cache.answers.is_empty());
+            assert!(cache.known.is_empty());
+            assert_eq!(previous.store.set_answers.lock().unwrap().answers.len(), 1);
+        });
     }
 
     #[test]

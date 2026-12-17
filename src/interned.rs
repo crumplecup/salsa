@@ -2286,14 +2286,16 @@ mod tests {
 
     #[test]
     fn revision_queue_records_each_revision_once() {
-        let queue = RevisionQueue::new(TestConfiguration::REVISIONS);
-        let revision = Revision::start().next();
+        crate::in_execution(|| {
+            let queue = RevisionQueue::new(TestConfiguration::REVISIONS);
+            let revision = Revision::start().next();
 
-        // Simulate two threads that both passed the fast-path check before taking the lock.
-        queue.record_cold(revision);
-        queue.record_cold(revision);
+            // Simulate two threads that both passed the fast-path check before taking the lock.
+            queue.record_cold(revision);
+            queue.record_cold(revision);
 
-        assert_eq!(queue.revisions[0].load(), revision);
-        assert_eq!(queue.revisions[1].load(), Revision::start());
+            assert_eq!(queue.revisions[0].load(), revision);
+            assert_eq!(queue.revisions[1].load(), Revision::start());
+        });
     }
 }

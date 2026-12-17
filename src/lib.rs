@@ -253,6 +253,16 @@
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+/// Runs a unit test's body. Under shuttle, salsa's synchronization is shuttle's, which works only inside an
+/// execution, so the body is run in one; otherwise it is run directly.
+#[cfg(test)]
+pub(crate) fn in_execution(test: impl Fn() + Send + Sync + 'static) {
+    #[cfg(feature = "shuttle")]
+    shuttle::check_dfs(test, Some(1));
+    #[cfg(not(feature = "shuttle"))]
+    test();
+}
+
 #[cfg(test)]
 extern crate self as salsa;
 
@@ -286,7 +296,7 @@ mod restore;
 #[cfg(feature = "persistence")]
 mod restoring;
 mod uncollected;
-pub use erasure::{Covariant, Erasure, Family};
+pub use erasure::{Erasure, Family};
 pub use frozen::{Frozen, NoInteriorMutability};
 #[cfg(feature = "rustc_type_ir")]
 pub use marker::Marker;
@@ -294,7 +304,7 @@ pub use marker::Marker;
 pub use pinned::{Pinned, Shared, Unheld, is_pinned, retain as retain_entry};
 #[cfg(feature = "persistence")]
 pub use restoring::Restoring;
-pub use uncollected::{Held, Uncollected};
+pub use uncollected::Uncollected;
 #[cfg(feature = "persistence")]
 mod save;
 #[cfg(feature = "persistence")]
