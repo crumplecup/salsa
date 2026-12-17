@@ -233,6 +233,35 @@ pub const fn arc_borrow<'a, T: ?Sized + 'static>()
     NoInteriorMutability::made()
 }
 
+/// As [`shared`], for the borrow of a count (`triomphe::ArcBorrow`) of a value that holds a lifetime.
+#[cfg(feature = "triomphe")]
+#[inline]
+pub const fn arc_borrowed<'a, T: ?Sized + 'a>(
+    _target: NoInteriorMutability<T>,
+) -> NoInteriorMutability<triomphe::ArcBorrow<'a, T>> {
+    NoInteriorMutability::made()
+}
+
+/// A value of a [`Frozen`] family, read at a shorter lifetime than it was made at.
+///
+/// A type whose parameter is invariant (as `rustc_type_ir`'s aggregates are in their interner) cannot be shortened by
+/// coercion, because the compiler cannot tell that nothing is written through it. [`Frozen`] says that: a value of the
+/// family at any lifetime has no interior mutability, so nothing of the shorter lifetime can be put where a value of the
+/// longer is expected, and what is read at the shorter lifetime is read at one that the longer value outlives.
+#[inline]
+pub fn shrink<'s, 'l: 'd, 'd: 's, F: Frozen>(value: &'s F::At<'l>) -> &'s F::At<'d> {
+    // The evidence is for every lifetime, so it is for both of these.
+    let _: (
+        NoInteriorMutability<F::At<'l>>,
+        NoInteriorMutability<F::At<'d>>,
+    ) = (F::frozen(), F::frozen());
+    // SAFETY: The family is `Frozen`: `F::At<'l>` and `F::At<'d>` are the same type but for lifetimes, so they have one
+    // layout, and neither can be written through a shared reference, which is the only way that a value read at the
+    // shorter lifetime could be put where the longer is expected. `'l: 'd` says that what the value holds outlives
+    // what it is read at.
+    unsafe { std::mem::transmute::<&'s F::At<'l>, &'s F::At<'d>>(value) }
+}
+
 /// The evidence that two types are the same size, which is checked when it is made, by the compiler: `same_size!(T, U)`.
 pub struct SameSize<T, U>(PhantomData<fn() -> (T, U)>);
 
@@ -345,6 +374,40 @@ pub trait Frozen: Family {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A type that is invariant in its lifetime, as an aggregate of `rustc_type_ir` is in its interner: it cannot be shortened by
+    /// a coercion.
+    struct Invariant<'a> {
+        number: &'a u32,
+        _invariant: PhantomData<fn(&'a ()) -> &'a ()>,
+    }
+
+    struct InvariantFamily;
+
+    impl Family for InvariantFamily {
+        type At<'a> = Invariant<'a>;
+    }
+
+    impl Frozen for InvariantFamily {
+        fn frozen<'a>() -> NoInteriorMutability<Invariant<'a>> {
+            of_parts(
+                static_ref::<u32>(),
+                <PhantomData<fn(&'a ()) -> &'a ()>>::immutable(),
+                same_size!(Invariant<'a>, (&'a u32, PhantomData<fn(&'a ()) -> &'a ()>)),
+            )
+        }
+    }
+
+    #[test]
+    fn a_value_of_a_frozen_family_is_read_at_a_shorter_lifetime() {
+        static NUMBER: u32 = 7;
+        let long: Invariant<'static> = Invariant {
+            number: &NUMBER,
+            _invariant: PhantomData,
+        };
+        let short: &Invariant<'_> = shrink::<InvariantFamily>(&long);
+        assert_eq!(*short.number, 7);
+    }
 
     #[derive(salsa::Immutable)]
     #[allow(dead_code)]
