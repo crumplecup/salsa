@@ -609,7 +609,7 @@ pub fn derive_retained(input: TokenStream) -> TokenStream {
 ///
 /// Every field type must be `Immutable`, and the generated body names every field of every variant, to ask for its
 /// evidence: neither can be left out.
-#[proc_macro_derive(Immutable)]
+#[proc_macro_derive(Immutable, attributes(immutable))]
 pub fn derive_immutable(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
     match retained::immutable_derive(input) {

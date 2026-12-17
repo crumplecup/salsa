@@ -64,21 +64,32 @@ pub(crate) fn trace_body(
     skip: &dyn Fn(&syn::Field) -> bool,
     call: &dyn Fn(&syn::Type, TokenStream) -> TokenStream,
 ) -> TokenStream {
+    body_of(data, &quote! { Self }, &quote! { self }, skip, call)
+}
+
+/// As [`trace_body`], for the type at `path` (which names it without its generic arguments), whose value is `value`.
+fn body_of(
+    data: &syn::Data,
+    path: &TokenStream,
+    value: &TokenStream,
+    skip: &dyn Fn(&syn::Field) -> bool,
+    call: &dyn Fn(&syn::Type, TokenStream) -> TokenStream,
+) -> TokenStream {
     match data {
         syn::Data::Struct(data) => {
             let (pattern, calls) = fields_of(&data.fields, skip, call);
-            quote! { let Self #pattern = self; #calls }
+            quote! { let #path #pattern = #value; #calls }
         }
         syn::Data::Enum(data) => {
             if data.variants.is_empty() {
-                return quote! { match *self {} };
+                return quote! { match *#value {} };
             }
             let arms = data.variants.iter().map(|variant| {
                 let name = &variant.ident;
                 let (pattern, calls) = fields_of(&variant.fields, skip, call);
-                quote! { Self::#name #pattern => { #calls } }
+                quote! { #path::#name #pattern => { #calls } }
             });
-            quote! { match self { #(#arms)* } }
+            quote! { match #value { #(#arms)* } }
         }
         // Refused by the derive before this is called; a union that got here is refused again, not guessed at.
         syn::Data::Union(_) => {
@@ -136,6 +147,11 @@ fn fields_of(
 /// each field of every variant for its evidence, by one pattern that binds all of them, so a field that is added is
 /// a field that needs evidence, and cannot be left out of a list. The evidence of the type is made by exchange of
 /// theirs.
+///
+/// `#[immutable(remote = "Type")]` is for a type of another crate, which has no impl of ours (the orphan rule), and is
+/// restated by the type that derives: the body is then a match on the real type, which the compiler checks against the
+/// restatement (a variant, a field, or a field type that differs is an error), and what is made is the function
+/// `immutable_of`, which returns the evidence of the real type.
 pub(crate) fn immutable_derive(input: syn::DeriveInput) -> syn::Result<TokenStream> {
     if let syn::Data::Union(union) = &input.data {
         return Err(syn::Error::new_spanned(
@@ -144,15 +160,16 @@ pub(crate) fn immutable_derive(input: syn::DeriveInput) -> syn::Result<TokenStre
         ));
     }
 
+    let remote = remote_of(&input)?;
     let ident = &input.ident;
     let field_types = all_field_types(&input.data);
-    let body = trace_body(&input.data, &|_| false, &|ty, field| {
+    let asks = &|ty: &syn::Type, field: TokenStream| {
         quote! {
+            let _: &#ty = #field;
             let _: ::salsa::frozen::NoInteriorMutability<#ty> =
                 <#ty as ::salsa::frozen::Immutable>::immutable();
-            let _ = #field;
         }
-    });
+    };
 
     let mut generics = input.generics.clone();
     generics.make_where_clause().predicates.extend(
@@ -162,6 +179,24 @@ pub(crate) fn immutable_derive(input: syn::DeriveInput) -> syn::Result<TokenStre
     );
     let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
 
+    if let Some(remote) = remote {
+        let path = without_arguments(&remote);
+        let body = body_of(&input.data, &path, &quote! { remote }, &|_| false, asks);
+        return Ok(quote! {
+            #[automatically_derived]
+            impl #impl_generics #ident #type_generics #where_clause {
+                /// The evidence of the type that this restates. It is made by a match on that type that names every
+                /// field, so the compiler checks that this is that type.
+                #[allow(dead_code, clippy::all)]
+                pub fn immutable_of() -> ::salsa::frozen::NoInteriorMutability<#remote> {
+                    let _ = |remote: &#remote| { #body };
+                    ::salsa::frozen::NoInteriorMutability::__of_every_field()
+                }
+            }
+        });
+    }
+
+    let body = trace_body(&input.data, &|_| false, asks);
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics #ident #type_generics #where_clause {
@@ -179,4 +214,41 @@ pub(crate) fn immutable_derive(input: syn::DeriveInput) -> syn::Result<TokenStre
             }
         }
     })
+}
+
+/// The type named by `#[immutable(remote = "...")]`, if there is one.
+fn remote_of(input: &syn::DeriveInput) -> syn::Result<Option<syn::Type>> {
+    let mut remote = None;
+    for attr in input
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("immutable"))
+    {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("remote") {
+                let lit: syn::LitStr = meta.value()?.parse()?;
+                remote = Some(lit.parse::<syn::Type>()?);
+                Ok(())
+            } else {
+                Err(meta.error("expected `remote = \"Type\"`"))
+            }
+        })?;
+    }
+    Ok(remote)
+}
+
+/// The path of a type with no generic arguments, which is how a pattern names it (they are inferred from the value).
+fn without_arguments(ty: &syn::Type) -> TokenStream {
+    match ty {
+        syn::Type::Path(path) => {
+            let mut path = path.path.clone();
+            for segment in &mut path.segments {
+                segment.arguments = syn::PathArguments::None;
+            }
+            quote! { #path }
+        }
+        other => {
+            syn::Error::new_spanned(other, "`remote` names a type by its path").into_compile_error()
+        }
+    }
 }

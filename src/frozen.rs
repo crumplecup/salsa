@@ -54,6 +54,26 @@ impl<T: ?Sized> NoInteriorMutability<T> {
 ///     seen: std::cell::Cell<u32>,
 /// }
 /// ```
+///
+/// A type of another crate is restated, and the restatement is checked against the real type: a field of another type,
+///
+/// ```compile_fail
+/// pub struct Foreign { pub id: u32 }
+///
+/// #[derive(salsa::Immutable)]
+/// #[immutable(remote = "Foreign")]
+/// struct ForeignDef { id: u64 }
+/// ```
+///
+/// or a variant that the restatement does not have, is an error:
+///
+/// ```compile_fail
+/// pub enum Foreign { Id(u32), Unit }
+///
+/// #[derive(salsa::Immutable)]
+/// #[immutable(remote = "Foreign")]
+/// enum ForeignDef { Id(u32) }
+/// ```
 pub trait Immutable {
     /// The evidence.
     fn immutable() -> NoInteriorMutability<Self>;
@@ -195,6 +215,25 @@ mod tests {
         Nothing,
     }
 
+    /// A type of "another crate": it is restated, and the evidence of it is made from a match on the real one.
+    #[allow(dead_code)]
+    enum Foreign<'a> {
+        Id(u32),
+        Pair(&'a u32, Option<u32>),
+        Named { low: u8, high: u8 },
+        Unit,
+    }
+
+    #[derive(salsa::Immutable)]
+    #[immutable(remote = "Foreign<'a>")]
+    #[allow(dead_code)]
+    enum ForeignDef<'a> {
+        Id(u32),
+        Pair(&'a u32, Option<u32>),
+        Named { low: u8, high: u8 },
+        Unit,
+    }
+
     struct Borrowing;
 
     impl Family for Borrowing {
@@ -212,5 +251,6 @@ mod tests {
         let _ = Borrowing::frozen();
         let _ = slice(plain::<u8>());
         let _ = <Shape<'_> as Immutable>::immutable();
+        let _: NoInteriorMutability<Foreign<'_>> = ForeignDef::immutable_of();
     }
 }
