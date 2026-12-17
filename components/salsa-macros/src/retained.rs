@@ -39,6 +39,36 @@ pub(crate) fn retained_derive(input: syn::DeriveInput) -> syn::Result<TokenStrea
     })
 }
 
+/// Every field of the data.
+fn all_fields(data: &syn::Data) -> Vec<&syn::Field> {
+    match data {
+        syn::Data::Struct(data) => data.fields.iter().collect(),
+        syn::Data::Enum(data) => data
+            .variants
+            .iter()
+            .flat_map(|variant| variant.fields.iter())
+            .collect(),
+        syn::Data::Union(_) => Vec::new(),
+    }
+}
+
+/// Whether the field says `#[immutable(plain)]`: its type has no lifetime and is `Copy`, which the call of
+/// `salsa::frozen::plain` makes the compiler check.
+fn is_plain(field: &syn::Field) -> bool {
+    field
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("immutable"))
+        .any(|attr| {
+            let mut plain = false;
+            let _ = attr.parse_nested_meta(|meta| {
+                plain |= meta.path.is_ident("plain");
+                Ok(())
+            });
+            plain
+        })
+}
+
 /// The type of every field of the data.
 pub(crate) fn all_field_types(data: &syn::Data) -> Vec<syn::Type> {
     let fields: Vec<&syn::Fields> = match data {
@@ -62,22 +92,23 @@ pub(crate) fn all_field_types(data: &syn::Data) -> Vec<syn::Type> {
 pub(crate) fn trace_body(
     data: &syn::Data,
     skip: &dyn Fn(&syn::Field) -> bool,
-    call: &dyn Fn(&syn::Type, TokenStream) -> TokenStream,
+    call: &dyn Fn(&syn::Field, TokenStream) -> TokenStream,
 ) -> TokenStream {
-    body_of(data, &quote! { Self }, &quote! { self }, skip, call)
+    body_of(data, false, &quote! { Self }, &quote! { self }, skip, call)
 }
 
 /// As [`trace_body`], for the type at `path` (which names it without its generic arguments), whose value is `value`.
 fn body_of(
     data: &syn::Data,
+    rest: bool,
     path: &TokenStream,
     value: &TokenStream,
     skip: &dyn Fn(&syn::Field) -> bool,
-    call: &dyn Fn(&syn::Type, TokenStream) -> TokenStream,
+    call: &dyn Fn(&syn::Field, TokenStream) -> TokenStream,
 ) -> TokenStream {
     match data {
         syn::Data::Struct(data) => {
-            let (pattern, calls) = fields_of(&data.fields, skip, call);
+            let (pattern, calls) = fields_of(&data.fields, rest, skip, call);
             quote! { let #path #pattern = #value; #calls }
         }
         syn::Data::Enum(data) => {
@@ -86,7 +117,7 @@ fn body_of(
             }
             let arms = data.variants.iter().map(|variant| {
                 let name = &variant.ident;
-                let (pattern, calls) = fields_of(&variant.fields, skip, call);
+                let (pattern, calls) = fields_of(&variant.fields, rest, skip, call);
                 quote! { #path::#name #pattern => { #calls } }
             });
             quote! { match #value { #(#arms)* } }
@@ -101,14 +132,15 @@ fn body_of(
 /// The pattern that binds every field, and the calls that trace what it binds.
 fn fields_of(
     fields: &syn::Fields,
+    rest: bool,
     skip: &dyn Fn(&syn::Field) -> bool,
-    call: &dyn Fn(&syn::Type, TokenStream) -> TokenStream,
+    call: &dyn Fn(&syn::Field, TokenStream) -> TokenStream,
 ) -> (TokenStream, TokenStream) {
     let bindings = |name: syn::Ident, field: &syn::Field| {
         if skip(field) {
             (quote! { _ }, TokenStream::new())
         } else {
-            (quote! { #name }, call(&field.ty, quote! { #name }))
+            (quote! { #name }, call(field, quote! { #name }))
         }
     };
     match fields {
@@ -128,7 +160,12 @@ fn fields_of(
                     })
                 })
                 .unzip();
-            (quote! { { #(#patterns),* } }, quote! { #(#calls)* })
+            let dots = if rest {
+                quote! { , .. }
+            } else {
+                quote! {}
+            };
+            (quote! { { #(#patterns),* #dots } }, quote! { #(#calls)* })
         }
         syn::Fields::Unnamed(unnamed) => {
             let (patterns, calls): (Vec<_>, Vec<_>) = unnamed
@@ -137,7 +174,12 @@ fn fields_of(
                 .enumerate()
                 .map(|(i, field)| bindings(quote::format_ident!("field_{i}"), field))
                 .unzip();
-            (quote! { ( #(#patterns),* ) }, quote! { #(#calls)* })
+            let dots = if rest {
+                quote! { , .. }
+            } else {
+                quote! {}
+            };
+            (quote! { ( #(#patterns),* #dots ) }, quote! { #(#calls)* })
         }
         syn::Fields::Unit => (quote! {}, quote! {}),
     }
@@ -160,14 +202,24 @@ pub(crate) fn immutable_derive(input: syn::DeriveInput) -> syn::Result<TokenStre
         ));
     }
 
-    let remote = remote_of(&input)?;
+    let (remote, rest) = remote_of(&input)?;
     let ident = &input.ident;
-    let field_types = all_field_types(&input.data);
-    let asks = &|ty: &syn::Type, field: TokenStream| {
+    let field_types: Vec<syn::Type> = all_fields(&input.data)
+        .into_iter()
+        .filter(|field| !is_plain(field))
+        .map(|field| field.ty.clone())
+        .collect();
+    let asks = &|field: &syn::Field, binding: TokenStream| {
+        let ty = &field.ty;
+        let evidence = if is_plain(field) {
+            // A type with no lifetime and `Copy`, which the compiler checks at the call: no evidence to ask for.
+            quote! { ::salsa::frozen::plain::<#ty>() }
+        } else {
+            quote! { <#ty as ::salsa::frozen::Immutable>::immutable() }
+        };
         quote! {
-            let _: &#ty = #field;
-            let _: ::salsa::frozen::NoInteriorMutability<#ty> =
-                <#ty as ::salsa::frozen::Immutable>::immutable();
+            let _: &#ty = #binding;
+            let _: ::salsa::frozen::NoInteriorMutability<#ty> = #evidence;
         }
     };
 
@@ -181,7 +233,14 @@ pub(crate) fn immutable_derive(input: syn::DeriveInput) -> syn::Result<TokenStre
 
     if let Some(remote) = remote {
         let path = without_arguments(&remote);
-        let body = body_of(&input.data, &path, &quote! { remote }, &|_| false, asks);
+        let body = body_of(
+            &input.data,
+            rest,
+            &path,
+            &quote! { remote },
+            &|_| false,
+            asks,
+        );
         return Ok(quote! {
             #[automatically_derived]
             impl #impl_generics #ident #type_generics #where_clause {
@@ -216,9 +275,11 @@ pub(crate) fn immutable_derive(input: syn::DeriveInput) -> syn::Result<TokenStre
     })
 }
 
-/// The type named by `#[immutable(remote = "...")]`, if there is one.
-fn remote_of(input: &syn::DeriveInput) -> syn::Result<Option<syn::Type>> {
+/// The type named by `#[immutable(remote = "...")]`, if there is one, and whether `rest` says that it has private fields
+/// (which a pattern ends with `..` for, and which are not asked for).
+fn remote_of(input: &syn::DeriveInput) -> syn::Result<(Option<syn::Type>, bool)> {
     let mut remote = None;
+    let mut rest = false;
     for attr in input
         .attrs
         .iter()
@@ -229,12 +290,15 @@ fn remote_of(input: &syn::DeriveInput) -> syn::Result<Option<syn::Type>> {
                 let lit: syn::LitStr = meta.value()?.parse()?;
                 remote = Some(lit.parse::<syn::Type>()?);
                 Ok(())
+            } else if meta.path.is_ident("rest") {
+                rest = true;
+                Ok(())
             } else {
-                Err(meta.error("expected `remote = \"Type\"`"))
+                Err(meta.error("expected `remote = \"Type\"` or `rest`"))
             }
         })?;
     }
-    Ok(remote)
+    Ok((remote, rest))
 }
 
 /// The path of a type with no generic arguments, which is how a pattern names it (they are inferred from the value).

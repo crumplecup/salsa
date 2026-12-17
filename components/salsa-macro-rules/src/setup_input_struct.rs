@@ -81,6 +81,14 @@ macro_rules! setup_input_struct {
         #[derive(Copy, Clone, PartialEq, Eq, Hash)]
         $vis struct $Struct(salsa::Id);
 
+        // An id: nothing is written through a shared reference to it.
+        impl ::salsa::frozen::Immutable for $Struct {
+            fn immutable() -> ::salsa::frozen::NoInteriorMutability<Self> {
+                let _ = ::salsa::frozen::plain::<salsa::Id>();
+                ::salsa::frozen::NoInteriorMutability::__of_every_field()
+            }
+        }
+
         #[allow(clippy::all)]
         #[allow(dead_code)]
         const _: () = {

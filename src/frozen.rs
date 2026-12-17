@@ -109,6 +109,21 @@ plain_types!(
     f64
 );
 
+impl Immutable for crate::Id {
+    #[inline]
+    fn immutable() -> NoInteriorMutability<Self> {
+        plain::<crate::Id>()
+    }
+}
+
+/// A marker holds nothing, and so nothing can be written through it.
+impl<T: ?Sized> Immutable for PhantomData<T> {
+    #[inline]
+    fn immutable() -> NoInteriorMutability<Self> {
+        NoInteriorMutability::made()
+    }
+}
+
 impl<T: Immutable + ?Sized> Immutable for &T {
     #[inline]
     fn immutable() -> NoInteriorMutability<Self> {
@@ -234,6 +249,34 @@ mod tests {
         Unit,
     }
 
+    /// A struct with a private field, as another crate has.
+    mod elsewhere {
+        pub struct Placed<T> {
+            pub universe: u32,
+            pub bound: T,
+            _marker: std::marker::PhantomData<fn() -> T>,
+        }
+
+        impl<T> Placed<T> {
+            pub fn new(universe: u32, bound: T) -> Self {
+                Placed {
+                    universe,
+                    bound,
+                    _marker: std::marker::PhantomData,
+                }
+            }
+        }
+    }
+
+    #[derive(salsa::Immutable)]
+    #[immutable(remote = "elsewhere::Placed<u8>", rest)]
+    #[allow(dead_code)]
+    struct PlacedDef {
+        #[immutable(plain)]
+        universe: u32,
+        bound: u8,
+    }
+
     struct Borrowing;
 
     impl Family for Borrowing {
@@ -252,5 +295,7 @@ mod tests {
         let _ = slice(plain::<u8>());
         let _ = <Shape<'_> as Immutable>::immutable();
         let _: NoInteriorMutability<Foreign<'_>> = ForeignDef::immutable_of();
+        let _: NoInteriorMutability<elsewhere::Placed<u8>> = PlacedDef::immutable_of();
+        let _ = elsewhere::Placed::new(0, 0u8);
     }
 }

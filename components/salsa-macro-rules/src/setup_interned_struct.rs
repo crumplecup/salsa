@@ -107,6 +107,17 @@ macro_rules! setup_interned_struct {
             std::marker::PhantomData<fn() -> &$interior_lt ()>
         );
 
+        // An id and a marker: nothing is written through a shared reference to it.
+        impl< $($db_lt_arg)? > ::salsa::frozen::Immutable for $Struct< $($db_lt_arg)? > {
+            fn immutable() -> ::salsa::frozen::NoInteriorMutability<Self> {
+                let _ = ::salsa::frozen::pair(
+                    ::salsa::frozen::plain::<$Id>(),
+                    <std::marker::PhantomData<fn() -> &$interior_lt ()> as ::salsa::frozen::Immutable>::immutable(),
+                );
+                ::salsa::frozen::NoInteriorMutability::__of_every_field()
+            }
+        }
+
         #[allow(clippy::all)]
         #[allow(dead_code)]
         const _: () = {

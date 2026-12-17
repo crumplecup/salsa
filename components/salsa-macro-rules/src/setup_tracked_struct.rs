@@ -125,6 +125,17 @@ macro_rules! setup_tracked_struct {
             ::std::marker::PhantomData<fn() -> &$db_lt ()>
         );
 
+        // An id and a marker: nothing is written through a shared reference to it.
+        impl<$db_lt> ::salsa::frozen::Immutable for $Struct<$db_lt> {
+            fn immutable() -> ::salsa::frozen::NoInteriorMutability<Self> {
+                let _ = ::salsa::frozen::pair(
+                    ::salsa::frozen::plain::<::salsa::Id>(),
+                    <::std::marker::PhantomData<fn() -> &$db_lt ()> as ::salsa::frozen::Immutable>::immutable(),
+                );
+                ::salsa::frozen::NoInteriorMutability::__of_every_field()
+            }
+        }
+
         #[allow(dead_code)]
         #[allow(clippy::all)]
         const _: () = {

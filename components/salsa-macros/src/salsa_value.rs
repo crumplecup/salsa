@@ -73,8 +73,8 @@ pub(crate) fn salsa_value_derive(input: syn::DeriveInput) -> syn::Result<TokenSt
                 .iter()
                 .any(|attr| attr.path().is_ident("salsa_value"))
         },
-        &|ty, field| {
-            let ty = replace_self_type(ty, &derived_type);
+        &|field_def, field| {
+            let ty = replace_self_type(&field_def.ty, &derived_type);
             quote! { TraceDispatch::<#ty>::trace(#field, tracer); }
         },
     );
