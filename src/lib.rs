@@ -276,15 +276,19 @@ mod error_sizes;
 mod event;
 mod existence;
 mod generation;
+#[cfg(feature = "triomphe")]
+mod pinned;
 #[cfg(feature = "persistence")]
 mod restore;
 #[cfg(feature = "persistence")]
 mod restoring;
 mod uncollected;
 pub use erasure::{Erasure, Family, Walked};
+#[cfg(feature = "triomphe")]
+pub use pinned::{Pinned, Shared, Unheld, is_pinned, retain as retain_entry};
 #[cfg(feature = "persistence")]
 pub use restoring::Restoring;
-pub use uncollected::{Counted, Held, Uncollected};
+pub use uncollected::{Held, Uncollected};
 #[cfg(feature = "persistence")]
 mod save;
 #[cfg(feature = "persistence")]
