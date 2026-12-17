@@ -9,9 +9,9 @@
 //! - a shared reference to a type that has it, has it: [`shared`];
 //! - a tuple, an array, a slice or an option of types that have it, has it: [`pair`], [`array`], [`slice`], [`option`].
 //!
-//! What this cannot make is the evidence of a struct or an enum from the evidence of its fields: nothing that a function
-//! can say ties the fields it names to the type, so that wants a derive that destructures every field (and so a new
-//! field is a compile error), which is not here yet.
+//! The evidence of a struct or an enum of one's own is made by `#[derive(Immutable)]`, which asks for the evidence of every
+//! field by name: a field that is added is a compile error until it has some. A type of another crate cannot derive it,
+//! and has no evidence yet.
 
 use std::marker::PhantomData;
 
@@ -33,6 +33,94 @@ impl<T: ?Sized> NoInteriorMutability<T> {
     #[inline]
     const fn made() -> Self {
         NoInteriorMutability(PhantomData)
+    }
+
+    /// For the code that `derive(Immutable)` writes, which has asked for the evidence of every field of the type.
+    #[doc(hidden)]
+    #[inline]
+    pub const fn __of_every_field() -> Self {
+        Self::made()
+    }
+}
+
+/// A type that has evidence that it has no interior mutability: made by `derive(Immutable)` from the evidence of each of
+/// its fields, and here for the types that have none to ask.
+///
+/// A field that can be written through a shared reference has no evidence, and so the type cannot derive it:
+///
+/// ```compile_fail
+/// #[derive(salsa::Immutable)]
+/// struct Counter {
+///     seen: std::cell::Cell<u32>,
+/// }
+/// ```
+pub trait Immutable {
+    /// The evidence.
+    fn immutable() -> NoInteriorMutability<Self>;
+}
+
+macro_rules! plain_types {
+    ($($ty:ty),* $(,)?) => {
+        $(impl Immutable for $ty {
+            #[inline]
+            fn immutable() -> NoInteriorMutability<Self> {
+                plain::<$ty>()
+            }
+        })*
+    };
+}
+plain_types!(
+    (),
+    bool,
+    char,
+    u8,
+    u16,
+    u32,
+    u64,
+    u128,
+    usize,
+    i8,
+    i16,
+    i32,
+    i64,
+    i128,
+    isize,
+    f32,
+    f64
+);
+
+impl<T: Immutable + ?Sized> Immutable for &T {
+    #[inline]
+    fn immutable() -> NoInteriorMutability<Self> {
+        shared(T::immutable())
+    }
+}
+
+impl<A: Immutable, B: Immutable> Immutable for (A, B) {
+    #[inline]
+    fn immutable() -> NoInteriorMutability<Self> {
+        pair(A::immutable(), B::immutable())
+    }
+}
+
+impl<T: Immutable, const N: usize> Immutable for [T; N] {
+    #[inline]
+    fn immutable() -> NoInteriorMutability<Self> {
+        array(T::immutable())
+    }
+}
+
+impl<T: Immutable> Immutable for [T] {
+    #[inline]
+    fn immutable() -> NoInteriorMutability<Self> {
+        slice(T::immutable())
+    }
+}
+
+impl<T: Immutable> Immutable for Option<T> {
+    #[inline]
+    fn immutable() -> NoInteriorMutability<Self> {
+        option(T::immutable())
     }
 }
 
@@ -81,7 +169,8 @@ pub const fn option<T>(_value: NoInteriorMutability<T>) -> NoInteriorMutability<
 }
 
 /// A family whose value at every lifetime has no interior mutability, which the implementation says by returning the
-/// evidence: the compiler accepts it only if it is made from the evidence of the parts.
+/// evidence: the compiler accepts it only if it is made from the evidence of the parts (or, of a type that derives
+/// `Immutable`, the type's own).
 pub trait Frozen: Family {
     /// The evidence for the value at `'a`.
     fn frozen<'a>() -> NoInteriorMutability<Self::At<'a>>;
@@ -90,6 +179,21 @@ pub trait Frozen: Family {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(salsa::Immutable)]
+    #[allow(dead_code)]
+    struct Point {
+        x: u32,
+        y: u32,
+    }
+
+    #[derive(salsa::Immutable)]
+    #[allow(dead_code)]
+    enum Shape<'a> {
+        Dot(Point),
+        Line { from: &'a Point, to: &'a Point },
+        Nothing,
+    }
 
     struct Borrowing;
 
@@ -107,5 +211,6 @@ mod tests {
     fn the_evidence_of_a_family_is_made_from_the_evidence_of_its_parts() {
         let _ = Borrowing::frozen();
         let _ = slice(plain::<u8>());
+        let _ = <Shape<'_> as Immutable>::immutable();
     }
 }

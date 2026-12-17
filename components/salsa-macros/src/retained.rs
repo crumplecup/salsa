@@ -131,3 +131,52 @@ fn fields_of(
         syn::Fields::Unit => (quote! {}, quote! {}),
     }
 }
+
+/// `derive(Immutable)`: every field type is `Immutable`, which the bounds require of the compiler, and the body asks
+/// each field of every variant for its evidence, by one pattern that binds all of them, so a field that is added is
+/// a field that needs evidence, and cannot be left out of a list. The evidence of the type is made by exchange of
+/// theirs.
+pub(crate) fn immutable_derive(input: syn::DeriveInput) -> syn::Result<TokenStream> {
+    if let syn::Data::Union(union) = &input.data {
+        return Err(syn::Error::new_spanned(
+            union.union_token,
+            "`derive(Immutable)` does not support `union`",
+        ));
+    }
+
+    let ident = &input.ident;
+    let field_types = all_field_types(&input.data);
+    let body = trace_body(&input.data, &|_| false, &|ty, field| {
+        quote! {
+            let _: ::salsa::frozen::NoInteriorMutability<#ty> =
+                <#ty as ::salsa::frozen::Immutable>::immutable();
+            let _ = #field;
+        }
+    });
+
+    let mut generics = input.generics.clone();
+    generics.make_where_clause().predicates.extend(
+        field_types.iter().map(|ty| -> syn::WherePredicate {
+            syn::parse_quote!(#ty: ::salsa::frozen::Immutable)
+        }),
+    );
+    let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
+
+    Ok(quote! {
+        #[automatically_derived]
+        impl #impl_generics #ident #type_generics #where_clause {
+            /// Never called: it is what makes the compiler ask for the evidence of every field, by name.
+            #[allow(dead_code, clippy::all)]
+            fn __immutable_every_field(&self) {
+                #body
+            }
+        }
+
+        #[automatically_derived]
+        impl #impl_generics ::salsa::frozen::Immutable for #ident #type_generics #where_clause {
+            fn immutable() -> ::salsa::frozen::NoInteriorMutability<Self> {
+                ::salsa::frozen::NoInteriorMutability::__of_every_field()
+            }
+        }
+    })
+}

@@ -364,7 +364,7 @@ mod nonce;
 
 #[cfg(feature = "macros")]
 pub use salsa_macros::{
-    Retained, SalsaValue, Supertype, accumulator, db, input, interned, tracked,
+    Immutable, Retained, SalsaValue, Supertype, accumulator, db, input, interned, tracked,
 };
 
 #[cfg(feature = "salsa_unstable")]

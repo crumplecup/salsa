@@ -605,6 +605,19 @@ pub fn derive_retained(input: TokenStream) -> TokenStream {
     }
 }
 
+/// Derives `salsa::frozen::Immutable` for a type none of whose fields can be written through a shared reference.
+///
+/// Every field type must be `Immutable`, and the generated body names every field of every variant, to ask for its
+/// evidence: neither can be left out.
+#[proc_macro_derive(Immutable)]
+pub fn derive_immutable(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+    match retained::immutable_derive(input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.into_compile_error().into(),
+    }
+}
+
 #[proc_macro_derive(SalsaValue, attributes(salsa_value))]
 pub fn salsa_value(input: TokenStream) -> TokenStream {
     let item = parse_macro_input!(input as syn::DeriveInput);
