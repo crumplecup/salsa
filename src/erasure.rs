@@ -83,9 +83,13 @@ impl<F: Family> Erasure<F> {
     /// [`GenericTypeVisitable<Marker>`](rustc_type_ir::GenericTypeVisitable), the contract of which is that every field
     /// is visited, so a collection that keeps a value keeps every handle that it holds. It is for what is read at the
     /// lifetime of a handle ([`Self::restore_held`]), and not for what a table of the database holds.
+    ///
+    /// The family is [`Frozen`](crate::Frozen) too: a value of it cannot be written through a shared reference, so reading
+    /// it at a shorter lifetime cannot put a value of the shorter lifetime where one of the longer is expected.
     #[cfg(feature = "rustc_type_ir")]
     pub const fn walked() -> Self
     where
+        F: crate::Frozen,
         for<'a> F::At<'a>: rustc_type_ir::GenericTypeVisitable<crate::Marker>,
     {
         Self(PhantomData)
@@ -331,6 +335,12 @@ mod held_slice_tests {
 
         fn shrink_slice<'s, 'l: 'd, 'd: 's>(x: &'s [u32]) -> &'s [u32] {
             x
+        }
+    }
+
+    impl crate::Frozen for Plain {
+        fn frozen<'a>() -> crate::NoInteriorMutability<<Plain as Family>::At<'a>> {
+            crate::frozen::plain::<u32>()
         }
     }
 
