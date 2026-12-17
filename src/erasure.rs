@@ -140,6 +140,19 @@ impl<F: Family> Erasure<F> {
         unsafe { std::mem::transmute::<&'x F::At<'static>, &'x F::At<'db>>(value) }
     }
 
+    /// As [`Self::restore_held`], for a slice of the values. A slice of a [`Covariant`] family has no use for it:
+    /// that is read shorter with [`Covariant::shrink_slice`], with no evidence and no unsafe.
+    #[inline]
+    pub fn restore_held_slice<'x, 'db>(
+        self,
+        values: &'x [F::At<'static>],
+        _held: crate::Held<'db>,
+    ) -> &'x [F::At<'db>] {
+        // SAFETY: As for `restore_held`, for each element: the layout of a slice of them does not depend on the
+        // lifetime either.
+        unsafe { std::mem::transmute::<&'x [F::At<'static>], &'x [F::At<'db>]>(values) }
+    }
+
     /// Values to be copied into a store, which holds them at `'static`: as [`Self::erase`], for a slice. What
     /// is read of them back is read with [`Covariant::shrink_slice`].
     #[inline]
