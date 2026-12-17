@@ -1,0 +1,6 @@
+962c3666	query_fetch::deep_verify_memo	93052733
+b94cefe9	query_fetch::deep_verify_memo	93058111
+962c3666	restore_sets::restore	9456161550
+b94cefe9	restore_sets::restore	9415400870
+962c3666	restore_sets::certify_current	18460921
+b94cefe9	restore_sets::certify_current	18460921

@@ -242,3 +242,7 @@ ra:0aee17501f	ra::intern::unsafe_lines	50
 ra:0aee17501f	ra::hir-ty::unsafe_lines	43
 ra:a04f5e93d9	ra::intern::unsafe_lines	54
 ra:a04f5e93d9	ra::hir-ty::unsafe_lines	25
+b94cefe913	salsa::unsafe_block	163
+b94cefe913	salsa::unsafe_fn	49
+b94cefe913	salsa::unsafe_trait	6
+b94cefe913	salsa::unsafe_impl	24
