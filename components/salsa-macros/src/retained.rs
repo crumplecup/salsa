@@ -52,6 +52,25 @@ fn all_fields(data: &syn::Data) -> Vec<&syn::Field> {
     }
 }
 
+/// The function named by `#[immutable(with = "path")]` on the field, which returns the evidence of its type.
+fn evidence_of(field: &syn::Field) -> Option<syn::Path> {
+    let mut with = None;
+    for attr in field
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("immutable"))
+    {
+        let _ = attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("with") {
+                let lit: syn::LitStr = meta.value()?.parse()?;
+                with = Some(lit.parse::<syn::Path>()?);
+            }
+            Ok(())
+        });
+    }
+    with
+}
+
 /// Whether the field says `#[immutable(plain)]`: its type has no lifetime and is `Copy`, which the call of
 /// `salsa::frozen::plain` makes the compiler check.
 fn is_plain(field: &syn::Field) -> bool {
@@ -206,12 +225,15 @@ pub(crate) fn immutable_derive(input: syn::DeriveInput) -> syn::Result<TokenStre
     let ident = &input.ident;
     let field_types: Vec<syn::Type> = all_fields(&input.data)
         .into_iter()
-        .filter(|field| !is_plain(field))
+        .filter(|field| !is_plain(field) && evidence_of(field).is_none())
         .map(|field| field.ty.clone())
         .collect();
     let asks = &|field: &syn::Field, binding: TokenStream| {
         let ty = &field.ty;
-        let evidence = if is_plain(field) {
+        let evidence = if let Some(with) = evidence_of(field) {
+            // The evidence of a type of another crate, which a restatement of it makes (`remote`): its function.
+            quote! { #with() }
+        } else if is_plain(field) {
             // A type with no lifetime and `Copy`, which the compiler checks at the call: no evidence to ask for.
             quote! { ::salsa::frozen::plain::<#ty>() }
         } else {

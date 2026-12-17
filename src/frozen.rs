@@ -251,6 +251,10 @@ mod tests {
 
     /// A struct with a private field, as another crate has.
     mod elsewhere {
+        pub struct Inner {
+            pub level: u8,
+        }
+
         pub struct Placed<T> {
             pub universe: u32,
             pub bound: T,
@@ -269,12 +273,20 @@ mod tests {
     }
 
     #[derive(salsa::Immutable)]
-    #[immutable(remote = "elsewhere::Placed<u8>", rest)]
+    #[immutable(remote = "elsewhere::Placed<elsewhere::Inner>", rest)]
     #[allow(dead_code)]
     struct PlacedDef {
         #[immutable(plain)]
         universe: u32,
-        bound: u8,
+        #[immutable(with = "InnerDef::immutable_of")]
+        bound: elsewhere::Inner,
+    }
+
+    #[derive(salsa::Immutable)]
+    #[immutable(remote = "elsewhere::Inner")]
+    #[allow(dead_code)]
+    struct InnerDef {
+        level: u8,
     }
 
     struct Borrowing;
@@ -295,7 +307,8 @@ mod tests {
         let _ = slice(plain::<u8>());
         let _ = <Shape<'_> as Immutable>::immutable();
         let _: NoInteriorMutability<Foreign<'_>> = ForeignDef::immutable_of();
-        let _: NoInteriorMutability<elsewhere::Placed<u8>> = PlacedDef::immutable_of();
-        let _ = elsewhere::Placed::new(0, 0u8);
+        let _: NoInteriorMutability<elsewhere::Placed<elsewhere::Inner>> =
+            PlacedDef::immutable_of();
+        let _ = elsewhere::Placed::new(0, elsewhere::Inner { level: 0 });
     }
 }
