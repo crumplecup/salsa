@@ -198,6 +198,49 @@ pub const fn arc_borrow<'a, T: ?Sized + 'static>()
     NoInteriorMutability::made()
 }
 
+/// The evidence that two types are the same size, which is checked when it is made, by the compiler: `same_size!(T, U)`.
+pub struct SameSize<T, U>(PhantomData<fn() -> (T, U)>);
+
+impl<T, U> SameSize<T, U> {
+    /// For the code of `same_size!`, which has made the compiler compare the sizes.
+    #[doc(hidden)]
+    #[inline]
+    pub const fn __checked() -> Self {
+        SameSize(PhantomData)
+    }
+}
+
+/// `same_size!(T, U)`: the evidence [`SameSize`] that `T` and `U` are the same size, or a compile error when the type is
+/// made (a generic `T` is checked for each type it is made with).
+///
+/// ```compile_fail
+/// let _ = salsa::same_size!(u32, u64);
+/// ```
+#[macro_export]
+macro_rules! same_size {
+    ($t:ty, $u:ty $(,)?) => {{
+        const {
+            ::core::assert!(
+                ::core::mem::size_of::<$t>() == ::core::mem::size_of::<$u>(),
+                "the two types are not the same size",
+            );
+        }
+        $crate::frozen::SameSize::<$t, $u>::__checked()
+    }};
+}
+
+/// A type of another crate that has two fields, which are private, and that are read by `a` and `b`: the evidence of
+/// each, and that the type is no larger than the two, which is as much as can be checked of fields that cannot be named.
+/// A field that is added is a field that makes the type larger, and so is a compile error; one that has no size is not.
+#[inline]
+pub const fn of_parts<T, A, B>(
+    _a: NoInteriorMutability<A>,
+    _b: NoInteriorMutability<B>,
+    _size: SameSize<T, (A, B)>,
+) -> NoInteriorMutability<T> {
+    NoInteriorMutability::made()
+}
+
 /// Two types that have none.
 #[inline]
 pub const fn pair<A, B>(
@@ -311,6 +354,38 @@ mod tests {
     #[allow(dead_code)]
     struct InnerDef {
         level: u8,
+    }
+
+    mod sealed {
+        pub struct Pair {
+            first: u32,
+            second: u16,
+        }
+
+        impl Pair {
+            pub fn new(first: u32, second: u16) -> Self {
+                Pair { first, second }
+            }
+
+            pub fn first(&self) -> u32 {
+                self.first
+            }
+
+            pub fn second(&self) -> u16 {
+                self.second
+            }
+        }
+    }
+
+    #[test]
+    fn a_type_with_private_fields_has_the_evidence_of_what_it_reads_and_the_same_size() {
+        let _: NoInteriorMutability<sealed::Pair> = of_parts(
+            plain::<u32>(),
+            plain::<u16>(),
+            crate::same_size!(sealed::Pair, (u32, u16)),
+        );
+        let pair = sealed::Pair::new(1, 2);
+        assert_eq!((pair.first(), pair.second()), (1, 2));
     }
 
     struct Borrowing;
