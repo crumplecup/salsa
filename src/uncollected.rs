@@ -17,7 +17,7 @@ use crate::Database;
 ///
 /// It is made from a shared borrow of a database ([`Self::of_database`]), or while a value is restored into a memo
 /// ([`Self::of_restoring`]), and in no other way.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Uncollected<'db>(PhantomData<&'db ()>);
 
 impl<'db> Uncollected<'db> {
@@ -61,7 +61,7 @@ impl<'db> Uncollected<'db> {
 ///
 /// It says something of one value, and so is made for that value only: by [`Self::of`], where nothing is
 /// freed, or by [`Self::counted`], where the value is held by a count that only a collection lowers.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Held<'db>(PhantomData<&'db ()>);
 
 impl<'db> Held<'db> {
