@@ -158,10 +158,15 @@ impl<A: Shared> Unheld<'_, A> {
 /// kept, and for one that nothing holds, `reached` says whether a walk reached it. It is the only way to free an
 /// entry, so what is held is never freed.
 ///
-/// The table must be locked: a value is held from an entry only under the lock, so one that nothing holds cannot
-/// become held while it is decided.
+/// `_sole` is the proof that an entry that nothing holds cannot become held while it is decided: no other database
+/// exists and none can be made, and the one that does is exclusively borrowed, so nothing makes a holder from a value
+/// that it does not hold.
 #[inline]
-pub fn retain<A: Shared>(entry: &A, reached: impl FnOnce(Unheld<'_, A>) -> bool) -> bool {
+pub fn retain<A: Shared>(
+    entry: &A,
+    _sole: &crate::Sole<'_>,
+    reached: impl FnOnce(Unheld<'_, A>) -> bool,
+) -> bool {
     is_pinned(entry) || reached(Unheld { entry })
 }
 
@@ -171,22 +176,25 @@ mod tests {
 
     #[test]
     fn a_held_entry_is_kept_and_an_unheld_one_is_decided_by_the_walk() {
+        let mut database = crate::DatabaseImpl::new();
+        let exclusive = crate::Database::exclusive(&mut database);
+        let sole = exclusive.sole().expect("the only database");
         let entry = Arc::new(7u32);
         assert!(!is_pinned(&entry));
-        assert!(retain(&entry, |_| true));
-        assert!(!retain(&entry, |_| false));
+        assert!(retain(&entry, &sole, |_| true));
+        assert!(!retain(&entry, &sole, |_| false));
 
         let holder = Pinned::of_entry(&entry);
         assert!(is_pinned(&entry));
-        assert!(retain(&entry, |_| unreachable!(
+        assert!(retain(&entry, &sole, |_| unreachable!(
             "a held entry is not asked of the walk"
         )));
         let second = holder.clone();
         drop(holder);
-        assert!(retain(&entry, |_| unreachable!(
+        assert!(retain(&entry, &sole, |_| unreachable!(
             "a clone of a holder still holds"
         )));
         drop(second);
-        assert!(!retain(&entry, |_| false));
+        assert!(!retain(&entry, &sole, |_| false));
     }
 }
