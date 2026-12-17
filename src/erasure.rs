@@ -94,6 +94,25 @@ impl<F: Family> Erasure<F> {
         unsafe { std::mem::transmute::<&'a F::At<'static>, &'a F::At<'a>>(value) }
     }
 
+    /// What is held at `'static`, read at the lifetime of a handle that is alive for `'db`, for a store that is
+    /// not a table of the database: a collection frees what it was not told of, and what a handle of `'db` names
+    /// is not freed.
+    ///
+    /// `held` is the evidence of the value that holds this one, which is alive for `'db`; what this holds is alive for
+    /// as long, because the collection keeps what is reachable from a value that it keeps, and the family
+    /// is [`Retained`], so the handles in it are what the walk finds.
+    #[inline]
+    pub fn restore_held<'x, 'db>(
+        self,
+        value: &'x F::At<'static>,
+        _held: crate::Held<'db>,
+    ) -> &'x F::At<'db> {
+        // SAFETY: As for `restore`: the proof says that the value holds the lifetime only in handles, which are the
+        // same at every lifetime; and the handles in it are alive for `'db`, since the value is held for it and
+        // what a kept value reaches is kept.
+        unsafe { std::mem::transmute::<&'x F::At<'static>, &'x F::At<'db>>(value) }
+    }
+
     /// What is held at `'static`, written at the lifetime of the borrow of what holds it.
     #[inline]
     pub fn restore_mut<'a>(self, value: &'a mut F::At<'static>) -> &'a mut F::At<'a> {
@@ -214,3 +233,23 @@ tuple_erasures!(A, B, C, D, E, F, G, H, I);
 tuple_erasures!(A, B, C, D, E, F, G, H, I, J);
 tuple_erasures!(A, B, C, D, E, F, G, H, I, J, K);
 tuple_erasures!(A, B, C, D, E, F, G, H, I, J, K, L);
+
+#[cfg(test)]
+mod held_tests {
+    use super::*;
+
+    struct Plain;
+
+    impl Family for Plain {
+        type At<'db> = u32;
+    }
+
+    #[test]
+    fn a_value_with_no_lifetime_is_read_as_held_at_the_lifetime_of_its_holder() {
+        let database = crate::DatabaseImpl::new();
+        let held = crate::Held::of(crate::Uncollected::of_database(&database));
+        let stored: u32 = 7;
+        let read = Erasure::<Plain>::lifetime_free().restore_held(&stored, held);
+        assert_eq!(*read, 7);
+    }
+}

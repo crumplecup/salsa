@@ -51,3 +51,36 @@ impl<'db> Uncollected<'db> {
         Self(PhantomData)
     }
 }
+
+/// Evidence that the value that a handle names is alive for `'db`, which the handle carries.
+///
+/// A handle of a store that a collection frees is minted with it, and a handle that says it is of `'db` is the
+/// proof that what it names is alive for `'db`, and so is what that holds: the collection keeps whatever is
+/// reachable from a value that it keeps ([`Retained`](crate::Retained) is the walk of it). The proof is
+/// [`Erasure::restore_held`](crate::Erasure::restore_held)'s.
+///
+/// It says something of one value, and so is made for that value only: by [`Self::of`], where nothing is
+/// freed, or by [`Self::counted`], where the value is held by a count that only a collection lowers.
+#[derive(Clone, Copy, Debug)]
+pub struct Held<'db>(PhantomData<&'db ()>);
+
+impl<'db> Held<'db> {
+    /// Evidence for any value, for as long as no collection frees anything.
+    #[inline]
+    pub fn of(_evidence: Uncollected<'db>) -> Self {
+        Self(PhantomData)
+    }
+
+    /// Evidence for a value that the caller holds a count of for `'db`, which nothing but a collection lowers, and
+    /// which keeps what the value reaches.
+    ///
+    /// # Safety
+    ///
+    /// The value that the handle with this names must be one that a collection keeps for `'db`: it is held by a
+    /// count that is not lowered for `'db` (a count held, or one that is never lowered), and the collection marks
+    /// everything that it reaches.
+    #[inline]
+    pub unsafe fn counted() -> Self {
+        Self(PhantomData)
+    }
+}

@@ -283,7 +283,7 @@ mod restoring;
 mod uncollected;
 #[cfg(feature = "persistence")]
 pub use restoring::Restoring;
-pub use uncollected::Uncollected;
+pub use uncollected::{Held, Uncollected};
 #[cfg(feature = "persistence")]
 mod save;
 #[cfg(feature = "persistence")]
