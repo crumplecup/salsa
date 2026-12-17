@@ -132,6 +132,22 @@ impl Id {
         }
     }
 
+    /// The word that holds the index (one more than it, which is never zero), for what keeps an index without the
+    /// arithmetic of converting it, and makes an `Id` of it again with [`Self::of_parts`].
+    #[inline]
+    pub(crate) const fn index_word(self) -> NonZeroU32 {
+        self.index
+    }
+
+    /// The id of an index word (see [`Self::index_word`]) and a generation.
+    #[inline]
+    pub(crate) const fn of_parts(index_word: NonZeroU32, generation: u32) -> Self {
+        Id {
+            index: index_word,
+            generation,
+        }
+    }
+
     /// Return the index portion of this `Id`.
     #[inline]
     pub const fn index(self) -> u32 {

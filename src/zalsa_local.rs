@@ -4,6 +4,7 @@ use std::fmt;
 use std::fmt::Formatter;
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
+use std::num::NonZeroU32;
 use std::panic::UnwindSafe;
 use std::ptr::{self, NonNull};
 use std::sync::Arc;
@@ -2122,11 +2123,11 @@ impl<H, T: Copy> Drop for SliceWithHeaderBuilder<H, T> {
 /// outputs are stored contiguously.
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub struct QueryEdge {
-    // Store a normalized zero-based index rather than nesting an `Id`, whose index uses a
-    // `NonZeroU32(index + 1)` representation. Packed origins unpack many transient
-    // `QueryEdge`s while flattening cycles; keeping the fields split lets that conversion,
-    // `kind`, `Hash`, and `Eq` operate on the decoded words directly.
-    index: u32,
+    // Store the word that an `Id` holds its index in (`NonZeroU32(index + 1)`) rather than nesting an `Id`, which
+    // has a generation. Packed origins unpack many transient `QueryEdge`s while flattening cycles; keeping the
+    // fields split lets that conversion, `kind`, `Hash`, and `Eq` operate on the decoded words directly, and
+    // makes the `Id` of an edge with no arithmetic and nothing to prove: the word is never zero.
+    index: NonZeroU32,
     generation: u32,
     ingredient: IngredientIndex,
 }
@@ -2139,7 +2140,7 @@ impl QueryEdge {
         let id = key.key_index();
 
         QueryEdge {
-            index: id.index(),
+            index: id.index_word(),
             generation: id.generation(),
             ingredient: key.ingredient_index(),
         }
@@ -2150,7 +2151,7 @@ impl QueryEdge {
         let id = key.key_index();
 
         QueryEdge {
-            index: id.index(),
+            index: id.index_word(),
             generation: id.generation(),
             ingredient: key.ingredient_index().with_tag(true),
         }
@@ -2178,7 +2179,7 @@ impl QueryEdge {
     #[cfg(feature = "persistence")]
     pub(crate) const fn watermark() -> QueryEdge {
         QueryEdge {
-            index: 0,
+            index: NonZeroU32::MIN,
             generation: 0,
             ingredient: const { IngredientIndex::new(IngredientIndex::MAX_INDEX) },
         }
@@ -2196,7 +2197,8 @@ impl QueryEdge {
     #[cfg(feature = "persistence")]
     pub(crate) const fn set(number: crate::flatten::RestoredSetId) -> QueryEdge {
         QueryEdge {
-            index: number.number(),
+            // The number of a set is below the last, as there are not so many sets.
+            index: NonZeroU32::MIN.saturating_add(number.number()),
             generation: 0,
             ingredient: const { IngredientIndex::new(IngredientIndex::MAX_INDEX - 1) },
         }
@@ -2210,7 +2212,7 @@ impl QueryEdge {
     /// The number of the set this edge stands for.
     #[cfg(feature = "persistence")]
     pub(crate) const fn set_number(self) -> u32 {
-        self.index
+        self.index.get() - 1
     }
 
     /// Whether this edge stands for inputs, not for a query: the watermark or a set.
@@ -2219,8 +2221,7 @@ impl QueryEdge {
     }
 
     const fn id(self) -> Id {
-        // SAFETY: `index` came from a valid `Id` in `QueryEdge::input`.
-        unsafe { Id::from_index(self.index) }.with_generation(self.generation)
+        Id::of_parts(self.index, self.generation)
     }
 }
 
@@ -2235,7 +2236,7 @@ impl std::hash::Hash for QueryEdge {
         // advancing the generation replaces the previous identity. If this assumption is ever
         // violated, `Eq` still compares the generation, so omitting it here only causes a hash
         // collision. The ingredient's tag bit includes the edge kind in the hash.
-        state.write_u32(index);
+        state.write_u32(index.get());
         state.write_u32(ingredient.as_u32());
     }
 }
@@ -2267,7 +2268,7 @@ impl std::fmt::Debug for QueryEdge {
 /// not fit use the wide [`QueryEdge`] layout.
 #[derive(Copy, Clone)]
 struct PackedQueryEdge {
-    index: u32,
+    index: NonZeroU32,
     metadata: u32,
 }
 
@@ -2689,7 +2690,7 @@ pub(crate) mod persistence {
                 return Err(crate::DependencyRestoreError::EncodedSetEdge);
             }
             Ok(QueryEdge {
-                index: id.index(),
+                index: id.index_word(),
                 generation: id.generation(),
                 ingredient,
             })
