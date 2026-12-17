@@ -124,6 +124,14 @@ impl<T: ?Sized> Immutable for PhantomData<T> {
     }
 }
 
+/// A proof holds nothing, and so nothing can be written through it.
+impl Immutable for crate::Held<'_> {
+    #[inline]
+    fn immutable() -> NoInteriorMutability<Self> {
+        NoInteriorMutability::made()
+    }
+}
+
 impl<T: Immutable + ?Sized> Immutable for &T {
     #[inline]
     fn immutable() -> NoInteriorMutability<Self> {
@@ -171,6 +179,22 @@ pub const fn plain<T: Copy + 'static>() -> NoInteriorMutability<T> {
 pub const fn shared<'a, T: ?Sized + 'a>(
     _target: NoInteriorMutability<T>,
 ) -> NoInteriorMutability<&'a T> {
+    NoInteriorMutability::made()
+}
+
+/// A shared reference to a type that holds no lifetime: what is behind it cannot be written with a value of a shorter
+/// lifetime than the reference has, whatever it has inside, because it holds none. (What it names is read at the
+/// shorter lifetime, which is what a reference to `'static` data is for.)
+#[inline]
+pub const fn static_ref<'a, T: ?Sized + 'static>() -> NoInteriorMutability<&'a T> {
+    NoInteriorMutability::made()
+}
+
+/// As [`static_ref`], for the borrow of a count (`triomphe::ArcBorrow`), which is a shared reference to what the count holds.
+#[cfg(feature = "triomphe")]
+#[inline]
+pub const fn arc_borrow<'a, T: ?Sized + 'static>()
+-> NoInteriorMutability<triomphe::ArcBorrow<'a, T>> {
     NoInteriorMutability::made()
 }
 
