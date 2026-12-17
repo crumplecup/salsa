@@ -280,8 +280,10 @@ mod generation;
 mod restore;
 #[cfg(feature = "persistence")]
 mod restoring;
+mod uncollected;
 #[cfg(feature = "persistence")]
 pub use restoring::Restoring;
+pub use uncollected::Uncollected;
 #[cfg(feature = "persistence")]
 mod save;
 #[cfg(feature = "persistence")]
