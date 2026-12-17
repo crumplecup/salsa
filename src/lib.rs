@@ -272,6 +272,7 @@ mod database;
 mod database_impl;
 mod durability;
 mod erasure;
+mod error_sizes;
 mod event;
 mod existence;
 mod generation;

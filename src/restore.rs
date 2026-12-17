@@ -200,32 +200,53 @@ pub enum RestoreErrorKind {
 /// its segment in place. Deserializer side effects outside Salsa are not rolled back.
 #[derive(Debug)]
 pub struct RestoreError {
+    // Boxed: an error is returned through `?` beside a value, and a large one makes every such return larger,
+    // which is paid whether or not it ever happens.
+    inner: Box<RestoreErrorInner>,
+}
+
+#[derive(Debug)]
+struct RestoreErrorInner {
     kind: RestoreErrorKind,
     source: Box<dyn Error + Send + Sync>,
     location: &'static Location<'static>,
 }
 
 impl RestoreError {
+    fn new(
+        kind: RestoreErrorKind,
+        source: Box<dyn Error + Send + Sync>,
+        location: &'static Location<'static>,
+    ) -> Self {
+        Self {
+            inner: Box::new(RestoreErrorInner {
+                kind,
+                source,
+                location,
+            }),
+        }
+    }
+
     /// The failed operation, including structured dependency validation details.
     pub fn kind(&self) -> RestoreErrorKind {
-        self.kind
+        self.inner.kind
     }
 
     /// The restore call site, forwarded through `#[track_caller]` helpers.
     pub fn location(&self) -> &'static Location<'static> {
-        self.location
+        self.inner.location
     }
 }
 
 impl fmt::Display for RestoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "failed to restore database at {}", self.location)
+        write!(f, "failed to restore database at {}", self.inner.location)
     }
 }
 
 impl Error for RestoreError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&*self.source)
+        Some(&*self.inner.source)
     }
 }
 
@@ -258,11 +279,11 @@ impl RestoreContext {
     }
 
     pub(crate) fn state(&self, source: RestoreStateError) -> RestoreError {
-        RestoreError {
-            kind: RestoreErrorKind::State(source),
-            source: Box::new(source),
-            location: self.location,
-        }
+        RestoreError::new(
+            RestoreErrorKind::State(source),
+            Box::new(source),
+            self.location,
+        )
     }
 
     pub(crate) fn finish<T, E>(self, result: Result<T, E>) -> Result<T, RestoreError>
@@ -278,18 +299,16 @@ impl RestoreContext {
                     unreachable!("format errors are returned directly")
                 }
             };
-            return Err(RestoreError {
-                kind,
-                source,
-                location: self.location,
-            });
+            return Err(RestoreError::new(kind, source, self.location));
         }
-        result.map_err(|source| RestoreError {
-            kind: RestoreErrorKind::Deserialize,
-            // An error that failed the decoding of an entry is what failed, and what the deserializer
-            // says of it is that the entry could not be read.
-            source: decoding.unwrap_or_else(|| source.into()),
-            location: self.location,
+        result.map_err(|source| {
+            RestoreError::new(
+                RestoreErrorKind::Deserialize,
+                // An error that failed the decoding of an entry is what failed, and what the deserializer
+                // says of it is that the entry could not be read.
+                decoding.unwrap_or_else(|| source.into()),
+                self.location,
+            )
         })
     }
 }

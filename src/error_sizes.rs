@@ -1,0 +1,55 @@
+//! The sizes the errors of this crate may have, checked when it is compiled.
+//!
+//! An error is returned through `?` beside a value, and a `Result<T, E>` is as large as the larger of the two: a large `E` makes every
+//! return larger, in registers or in memory, and every frame that passes it on, whether or not an error ever happens. That is paid in
+//! instructions and in cache, on the path of the result and not of the error. So an error that is returned by value is one pointer
+//! (`Box` of what it holds, which is made in a `#[cold]` place), and one that is a kind or a payload is held to the size it has, so
+//! that it cannot grow without the one who grows it reading this.
+//!
+//! A new error type of this crate goes in the list with its ceiling; the ceiling is the size it has when it is added.
+
+#![cfg(feature = "persistence")]
+
+use std::mem::size_of;
+
+/// The result of an operation that gives nothing back and may fail is one word, and one that gives a word back is two: the pointer
+/// of the error is its tag.
+macro_rules! returned_by_pointer {
+    ($($error:ty),* $(,)?) => {$(
+        const _: () = assert!(size_of::<$error>() == size_of::<usize>(), "an error returned by value is one pointer");
+        const _: () = assert!(size_of::<Result<(), $error>>() == size_of::<usize>(), "its result has no tag of its own");
+        const _: () = assert!(size_of::<Result<u64, $error>>() <= 2 * size_of::<usize>());
+    )*};
+}
+
+/// Held to the size it has (in bytes): it is not returned beside a value on a path that is warm, or is a payload.
+macro_rules! held_to {
+    ($($error:ty => $bytes:expr),* $(,)?) => {$(
+        const _: () = assert!(size_of::<$error>() <= $bytes, "this error has grown: box it, or read src/error_sizes.rs");
+    )*};
+}
+
+returned_by_pointer!(
+    crate::SpillError,
+    crate::SpillWriteError,
+    crate::RestoreError,
+    crate::SaveError,
+);
+
+held_to!(
+    // Kinds and payloads: `Copy` descriptions that an error holds or gives out by `kind()`, never returned beside a value.
+    crate::SpillErrorKind => 1,
+    crate::SpillWriteErrorKind => 40,
+    crate::SaveErrorKind => 24,
+    crate::RestoreErrorKind => 40,
+    crate::RestoreStateError => 24,
+    // Returned by the validation of one saved memo, which is cold next to reading it.
+    crate::DependencyRestoreError => 40,
+    // Returned by opening and reading a file.
+    crate::container::ContainerError => 64,
+    // Returned by an accumulated read that already decodes a codec.
+    crate::AccumulatorReadError => 56,
+    // Returned by swapping a layer of memos and by retiring an owner: operations of a whole storage.
+    crate::MemoLayerSwapError => 88,
+    crate::OwnerRetirementError => 72,
+);

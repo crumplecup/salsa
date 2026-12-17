@@ -31,26 +31,46 @@ pub enum SaveErrorKind {
 /// be recovered.
 #[derive(Debug)]
 pub struct SaveError {
+    // Boxed, as `RestoreError` is.
+    inner: Box<SaveErrorInner>,
+}
+
+#[derive(Debug)]
+struct SaveErrorInner {
     kind: SaveErrorKind,
     source: Box<dyn Error + Send + Sync>,
     location: &'static Location<'static>,
 }
 
 impl SaveError {
+    fn new(
+        kind: SaveErrorKind,
+        source: Box<dyn Error + Send + Sync>,
+        location: &'static Location<'static>,
+    ) -> Self {
+        Self {
+            inner: Box::new(SaveErrorInner {
+                kind,
+                source,
+                location,
+            }),
+        }
+    }
+
     /// The operation that failed, identifying an inner codec when applicable.
     pub fn kind(&self) -> SaveErrorKind {
-        self.kind
+        self.inner.kind
     }
 
     /// The save call site, forwarded through `#[track_caller]` helpers.
     pub fn location(&self) -> &'static Location<'static> {
-        self.location
+        self.inner.location
     }
 }
 
 impl fmt::Display for SaveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.kind {
+        match self.inner.kind {
             SaveErrorKind::Accumulator { accumulator } => {
                 write!(f, "failed to save accumulator {accumulator}")?
             }
@@ -59,13 +79,13 @@ impl fmt::Display for SaveError {
             SaveErrorKind::Spill { query } => write!(f, "failed to save spilled query {query}")?,
             SaveErrorKind::Serialize => f.write_str("failed to serialize database")?,
         }
-        write!(f, " at {}", self.location)
+        write!(f, " at {}", self.inner.location)
     }
 }
 
 impl Error for SaveError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&*self.source)
+        Some(&*self.inner.source)
     }
 }
 
@@ -98,10 +118,8 @@ impl SaveContext {
         if let Some(error) = self.error.into_inner() {
             return Err(error);
         }
-        result.map_err(|source| SaveError {
-            kind: SaveErrorKind::Serialize,
-            source: source.into(),
-            location: self.location,
+        result.map_err(|source| {
+            SaveError::new(SaveErrorKind::Serialize, source.into(), self.location)
         })
     }
 }
@@ -118,11 +136,7 @@ pub(crate) fn encode_error<E: serde::ser::Error>(
     if let Some(errors) = errors {
         let mut first = errors.error.lock();
         if first.is_none() {
-            *first = Some(SaveError {
-                kind,
-                source: Box::new(source),
-                location: errors.location,
-            });
+            *first = Some(SaveError::new(kind, Box::new(source), errors.location));
         }
     }
     serialized
@@ -141,13 +155,13 @@ pub(crate) fn spill_error<E: serde::ser::Error>(
     if let Some(errors) = errors {
         let mut first = errors.error.lock();
         if first.is_none() {
-            *first = Some(SaveError {
-                kind: SaveErrorKind::Spill {
+            *first = Some(SaveError::new(
+                SaveErrorKind::Spill {
                     query: source.query(),
                 },
-                source: Box::new(source),
-                location: errors.location,
-            });
+                Box::new(source),
+                errors.location,
+            ));
         }
     }
     serialized

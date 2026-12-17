@@ -34,6 +34,13 @@ pub enum SpillErrorKind {
 /// ```
 #[derive(Debug)]
 pub struct SpillError {
+    // Boxed: an error is returned through `?` beside a value, and a large one makes every such return larger,
+    // which is paid whether or not it ever happens. One pointer, with the niche the pointer has.
+    inner: Box<SpillErrorInner>,
+}
+
+#[derive(Debug)]
+struct SpillErrorInner {
     kind: SpillErrorKind,
     query: &'static str,
     key: Option<SpillKey>,
@@ -81,22 +88,22 @@ impl SpillError {
 
     /// The operation that failed.
     pub fn kind(&self) -> SpillErrorKind {
-        self.kind
+        self.inner.kind
     }
 
     /// The query whose result could not be read.
     pub fn query(&self) -> &'static str {
-        self.query
+        self.inner.query
     }
 
     /// Its store key, or `None` for bytes held by a restored snapshot.
     pub fn key(&self) -> Option<SpillKey> {
-        self.key
+        self.inner.key
     }
 
     /// The requesting catch or typed save call site, forwarded through tracked helpers.
     pub fn location(&self) -> &'static Location<'static> {
-        self.location
+        self.inner.location
     }
 
     #[track_caller]
@@ -107,16 +114,18 @@ impl SpillError {
         source: Option<Box<dyn Error + Send + Sync>>,
     ) -> Self {
         Self {
-            kind,
-            query,
-            key,
-            source,
-            location: Location::caller(),
+            inner: Box::new(SpillErrorInner {
+                kind,
+                query,
+                key,
+                source,
+                location: Location::caller(),
+            }),
         }
     }
 
     pub(crate) fn at(mut self, location: &'static Location<'static>) -> Self {
-        self.location = location;
+        self.inner.location = location;
         self
     }
 
@@ -129,24 +138,24 @@ impl SpillError {
 
 impl fmt::Display for SpillError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let reason = match self.kind {
+        let reason = match self.inner.kind {
             SpillErrorKind::StoreUnavailable => "no spill store is installed",
             SpillErrorKind::MissingValue => "the spilled value is missing",
             SpillErrorKind::Read => "the spill store could not read the value",
             SpillErrorKind::Decode => "the encoded value could not be decoded",
             SpillErrorKind::PersistenceUnavailable => "the persistence feature is required",
         };
-        write!(f, "failed to read query {}: {reason}", self.query)?;
-        if let Some(key) = self.key {
+        write!(f, "failed to read query {}: {reason}", self.inner.query)?;
+        if let Some(key) = self.inner.key {
             write!(f, " ({key:?})")?;
         }
-        write!(f, " at {}", self.location)
+        write!(f, " at {}", self.inner.location)
     }
 }
 
 impl Error for SpillError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        self.source.as_deref().map(|source| source as _)
+        self.inner.source.as_deref().map(|source| source as _)
     }
 }
 
@@ -170,6 +179,12 @@ pub enum SpillWriteErrorKind {
 /// the store honoring its contract to retain previously flushed values.
 #[derive(Debug)]
 pub struct SpillWriteError {
+    // Boxed, as `SpillError` is.
+    inner: Box<SpillWriteErrorInner>,
+}
+
+#[derive(Debug)]
+struct SpillWriteErrorInner {
     kind: SpillWriteErrorKind,
     source: Box<dyn Error + Send + Sync>,
     location: &'static Location<'static>,
@@ -178,32 +193,34 @@ pub struct SpillWriteError {
 impl SpillWriteError {
     /// The failed operation and, for encoding or writing, its query and key.
     pub fn kind(&self) -> SpillWriteErrorKind {
-        self.kind
+        self.inner.kind
     }
 
     /// The requesting spill or retirement call, forwarded through tracked helpers.
     pub fn location(&self) -> &'static Location<'static> {
-        self.location
+        self.inner.location
     }
 
     #[track_caller]
     pub(crate) fn new(kind: SpillWriteErrorKind, source: Box<dyn Error + Send + Sync>) -> Self {
         Self {
-            kind,
-            source,
-            location: Location::caller(),
+            inner: Box::new(SpillWriteErrorInner {
+                kind,
+                source,
+                location: Location::caller(),
+            }),
         }
     }
 
     pub(crate) fn at(mut self, location: &'static Location<'static>) -> Self {
-        self.location = location;
+        self.inner.location = location;
         self
     }
 }
 
 impl fmt::Display for SpillWriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.kind {
+        match self.inner.kind {
             SpillWriteErrorKind::Encode { query, key } => {
                 write!(f, "failed to encode query {query} ({key:?})")
             }
@@ -212,13 +229,13 @@ impl fmt::Display for SpillWriteError {
             }
             SpillWriteErrorKind::Flush => f.write_str("failed to flush the spill store"),
         }?;
-        write!(f, " at {}", self.location)
+        write!(f, " at {}", self.inner.location)
     }
 }
 
 impl Error for SpillWriteError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
-        Some(&*self.source)
+        Some(&*self.inner.source)
     }
 }
 
