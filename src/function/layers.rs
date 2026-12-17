@@ -146,9 +146,8 @@ impl Layers {
         stale: &mut Vec<(Identity, Id)>,
     ) {
         let dormant = |identity: &Identity, made: Id| {
-            zalsa
-                .lookup_ingredient(identity.ingredient_index())
-                .set_dormant(zalsa, made)
+            crate::ingredient::LinkedZalsa::new(zalsa, identity.ingredient_index())
+                .set_dormant(made)
         };
         if self.recording.load(Ordering::Acquire) {
             for (identity, made) in stale.iter() {

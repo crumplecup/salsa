@@ -488,10 +488,10 @@ pub mod plumbing {
     #[cfg(feature = "persistence")]
     pub use crate::ingredient::LayeredIngredient;
     #[cfg(feature = "persistence")]
-    pub use crate::ingredient::Linked;
-    #[cfg(feature = "persistence")]
     pub use crate::ingredient::PersistIngredient;
     pub use crate::ingredient::{Ingredient, Jar, Location};
+    #[cfg(feature = "persistence")]
+    pub use crate::ingredient::{Linked, LinkedZalsa, OwnDatabase, OwnZalsa};
     pub use crate::ingredient_cache::{Bound, IngredientCache};
     pub use crate::interned::{HashEqLike, Lookup};
     pub use crate::key::DatabaseKeyIndex;

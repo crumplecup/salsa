@@ -102,8 +102,7 @@ impl AccumulatorGraph {
         let Some(input) = zalsa.table().initialized_ingredient_index(key.key_index()) else {
             return false;
         };
-        let ingredient = zalsa.lookup_ingredient(input);
-        ingredient.as_persist().key_is_there(zalsa, key.key_index())
+        crate::ingredient::LinkedZalsa::new(zalsa, input).key_is_there(key.key_index())
     }
 
     /// Borrow a current contribution header after validating its argument identity.

@@ -1871,10 +1871,11 @@ pub(crate) fn set_changed_after(
             // a reused slot invalidates the saved dependency instead.
             #[cfg(feature = "persistence")]
             if is_query
-                && !zalsa
-                    .lookup_ingredient(zalsa.ingredient_index(edge.key().key_index()))
-                    .as_persist()
-                    .key_is_there(zalsa, edge.key().key_index())
+                && !crate::ingredient::LinkedZalsa::new(
+                    zalsa,
+                    zalsa.ingredient_index(edge.key().key_index()),
+                )
+                .key_is_there(edge.key().key_index())
             {
                 changed = Some(edge);
                 break 'passes;

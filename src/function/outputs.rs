@@ -54,7 +54,8 @@ impl<'claim> ClaimedOutputs<'claim> {
         if !ingredient.is_tracked_struct() {
             return None;
         }
-        let stamps = ingredient.as_persist().tracked_output_stamps(zalsa, id)?;
+        let stamps = crate::ingredient::LinkedZalsa::new(zalsa, identity.ingredient_index())
+            .tracked_output_stamps(id)?;
         Some(ClaimedOutput {
             claim: self.claim,
             ingredient,
@@ -208,18 +209,17 @@ mod tests {
         let db = crate::DatabaseImpl::default();
         let source = Source::new(&db, "first".into());
         let id = make(&db, source).as_id();
-        let ingredient = Output::ingredient(&db);
-        assert!(ingredient.tracked_output_stamps(db.zalsa(), id).is_some());
+        let ingredient = crate::ingredient::LinkedZalsa::new(
+            db.zalsa(),
+            Output::ingredient(&db).ingredient_index(),
+        );
+        assert!(ingredient.tracked_output_stamps(id).is_some());
         for invalid in [
             source.as_id(),
             id.next_generation().unwrap(),
             Id::from_bits(u64::from(u32::MAX)),
         ] {
-            assert!(
-                ingredient
-                    .tracked_output_stamps(db.zalsa(), invalid)
-                    .is_none()
-            );
+            assert!(ingredient.tracked_output_stamps(invalid).is_none());
         }
     }
 }

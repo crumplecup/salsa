@@ -258,10 +258,8 @@ impl<'db> MemoReader<'db> {
                     .lookup_ingredient(key.ingredient_index())
                     .as_function()?;
                 let input = zalsa.memo_key_input(key)?;
-                if !zalsa
-                    .lookup_ingredient(input)
-                    .as_persist()
-                    .prepare_memo_key(zalsa, key.key_index())
+                if !crate::ingredient::LinkedZalsa::new(zalsa, input)
+                    .prepare_memo_key(key.key_index())
                 {
                     return None;
                 }

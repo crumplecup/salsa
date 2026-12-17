@@ -1447,8 +1447,9 @@ where
             .collect()
     }
     /// Validate the immutable identity independently of any value codec.
-    fn key_is_there(&self, zalsa: &Zalsa, input: Id) -> bool {
-        self.validate_interned_key(zalsa, input).is_unchanged()
+    fn key_is_there(&self, zalsa: crate::ingredient::OwnZalsa<'_>, input: Id) -> bool {
+        self.validate_interned_key(zalsa.zalsa(), input)
+            .is_unchanged()
     }
     fn unchanged_since_restore(&self) -> bool {
         !self.touched.is_touched()

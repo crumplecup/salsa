@@ -71,7 +71,9 @@ pub(super) fn keep_variants(source: &dyn KeepSource, database: &dyn Database) ->
         // The key first: one that is an interned value an earlier flip of this layer asked for, and nothing has since, is validated for this revision before
         // anything reads it, and one whose slot another value has is no key of anything.
         let key_ingredient = zalsa.lookup_ingredient(zalsa.ingredient_index(id));
-        if !key_ingredient.as_persist().key_is_there(zalsa, id) {
+        if !crate::ingredient::LinkedZalsa::new(zalsa, key_ingredient.ingredient_index())
+            .key_is_there(id)
+        {
             continue;
         }
         // Verified, running nothing: a memo is kept as the answer to the values in force, and one computed before they were written, and not asked for since,
@@ -265,7 +267,9 @@ pub(super) fn keep_variants(source: &dyn KeepSource, database: &dyn Database) ->
                 // Interned fields cannot change without a new generation.
                 // Keep the native identity guard instead of requiring a
                 // codec for an immutable argument's value.
-                if !ingredient.as_persist().key_is_there(zalsa, key.key_index()) {
+                if !crate::ingredient::LinkedZalsa::new(zalsa, key.ingredient_index())
+                    .key_is_there(key.key_index())
+                {
                     read = None;
                     break;
                 }

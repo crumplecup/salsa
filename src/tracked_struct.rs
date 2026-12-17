@@ -1307,8 +1307,8 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn set_dormant(&self, zalsa: &Zalsa, id: Id) {
-        zalsa.assert_ingredient(self);
+    fn set_dormant(&self, zalsa: crate::ingredient::OwnZalsa<'_>, id: Id) {
+        let zalsa = zalsa.zalsa();
         let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
         if metadata.matches(id)
             && !metadata
@@ -1573,17 +1573,21 @@ impl<C> crate::ingredient::PersistIngredient for IngredientImpl<C>
 where
     C: Configuration,
 {
-    fn key_is_there(&self, zalsa: &Zalsa, input: Id) -> bool {
-        zalsa.assert_ingredient(self);
+    fn key_is_there(&self, zalsa: crate::ingredient::OwnZalsa<'_>, input: Id) -> bool {
+        let zalsa = zalsa.zalsa();
         SlotMetadata::<C>::new(zalsa.table(), input).is_present(input)
     }
-    fn prepare_memo_key(&self, _zalsa: &Zalsa, _input: Id) -> bool {
+    fn prepare_memo_key(&self, _zalsa: crate::ingredient::OwnZalsa<'_>, _input: Id) -> bool {
         // An old tracked key cannot be locked before its creator updates its fields.
         // Ordinary query execution reaches this key after validating its creator.
         false
     }
-    fn tracked_output_stamps(&self, zalsa: &Zalsa, id: Id) -> Option<Box<[Revision]>> {
-        zalsa.assert_ingredient(self);
+    fn tracked_output_stamps(
+        &self,
+        zalsa: crate::ingredient::OwnZalsa<'_>,
+        id: Id,
+    ) -> Option<Box<[Revision]>> {
+        let zalsa = zalsa.zalsa();
         if zalsa.table().initialized_ingredient_index(id) != Some(self.ingredient_index) {
             return None;
         }

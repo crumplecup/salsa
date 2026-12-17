@@ -1036,10 +1036,8 @@ where
         // Shared dependency sets are unordered: a query can be compared before
         // the interned argument edge that originally validated its memo slot.
         // Validate here so both capture and later variant matching are safe.
-        if !zalsa
-            .lookup_ingredient(zalsa.ingredient_index(input))
-            .as_persist()
-            .key_is_there(zalsa, input)
+        if !crate::ingredient::LinkedZalsa::new(zalsa, zalsa.ingredient_index(input))
+            .key_is_there(input)
         {
             return None;
         }
@@ -1702,11 +1700,7 @@ where
         let Some(input_ingredient) = zalsa.memo_key_input(self.database_key_index(input)) else {
             return;
         };
-        if !zalsa
-            .lookup_ingredient(input_ingredient)
-            .as_persist()
-            .prepare_memo_key(zalsa, input)
-        {
+        if !crate::ingredient::LinkedZalsa::new(zalsa, input_ingredient).prepare_memo_key(input) {
             return;
         }
         let memo_ingredient_index = self.memo_ingredient_index(zalsa, input);

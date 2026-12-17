@@ -58,6 +58,61 @@ impl<'a> OwnDatabase<'a> {
     }
 }
 
+/// A storage that is the one an ingredient was found in (see [`OwnDatabase`]); only [`LinkedZalsa`] makes one.
+#[doc(hidden)]
+#[cfg(feature = "persistence")]
+#[derive(Clone, Copy)]
+pub struct OwnZalsa<'a> {
+    zalsa: &'a Zalsa,
+}
+
+#[cfg(feature = "persistence")]
+impl<'a> OwnZalsa<'a> {
+    /// The storage.
+    pub(crate) fn zalsa(self) -> &'a Zalsa {
+        self.zalsa
+    }
+}
+
+/// An ingredient with the storage it is found in: the way to call what reads through the storage.
+#[doc(hidden)]
+#[cfg(feature = "persistence")]
+pub struct LinkedZalsa<'a> {
+    ingredient: &'a dyn Ingredient,
+    zalsa: OwnZalsa<'a>,
+}
+
+#[cfg(feature = "persistence")]
+impl<'a> LinkedZalsa<'a> {
+    /// The ingredient at `index` of `zalsa`.
+    pub fn new(zalsa: &'a Zalsa, index: IngredientIndex) -> Self {
+        Self {
+            ingredient: zalsa.lookup_ingredient(index),
+            zalsa: OwnZalsa { zalsa },
+        }
+    }
+
+    pub(crate) fn set_dormant(&self, id: Id) {
+        self.ingredient.set_dormant(self.zalsa, id);
+    }
+
+    pub(crate) fn key_is_there(&self, input: Id) -> bool {
+        self.ingredient.as_persist().key_is_there(self.zalsa, input)
+    }
+
+    pub(crate) fn prepare_memo_key(&self, input: Id) -> bool {
+        self.ingredient
+            .as_persist()
+            .prepare_memo_key(self.zalsa, input)
+    }
+
+    pub(crate) fn tracked_output_stamps(&self, id: Id) -> Option<Box<[Revision]>> {
+        self.ingredient
+            .as_persist()
+            .tracked_output_stamps(self.zalsa, id)
+    }
+}
+
 /// An ingredient with the database whose storage it is found in: the way to call what reads through the database.
 #[doc(hidden)]
 #[cfg(feature = "persistence")]
@@ -248,7 +303,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     #[cfg(feature = "persistence")]
     /// Mark the struct of `id` as not made by the current run of its maker (see the tracked struct's `dormant`).
     #[doc(hidden)]
-    fn set_dormant(&self, _zalsa: &Zalsa, _id: Id) {}
+    fn set_dormant(&self, _zalsa: OwnZalsa<'_>, _id: Id) {}
 
     /// Whether the struct of `id` is marked so.
     #[doc(hidden)]
@@ -678,20 +733,20 @@ pub trait PersistIngredient: Ingredient {
     /// Whether `input`, a key of a query, is still the value it was, made so that it can be read in this revision. Only what is interned or a tracked struct can
     /// be gone: an input is there.
     #[doc(hidden)]
-    fn key_is_there(&self, _zalsa: &Zalsa, _input: Id) -> bool {
+    fn key_is_there(&self, _zalsa: OwnZalsa<'_>, _input: Id) -> bool {
         true
     }
     /// Prepare a key for shared, non-executing memo traversal. Returning false leaves
     /// verification to the ordinary query walk. In particular, an old tracked output
     /// must not be read-locked before its creator has updated its fields.
     #[doc(hidden)]
-    fn prepare_memo_key(&self, zalsa: &Zalsa, input: Id) -> bool {
+    fn prepare_memo_key(&self, zalsa: OwnZalsa<'_>, input: Id) -> bool {
         self.key_is_there(zalsa, input)
     }
     /// Exact atomic field revision stamps of a live tracked output, without
     /// locking its fields. A missing slot or generation returns `None`.
     #[doc(hidden)]
-    fn tracked_output_stamps(&self, _zalsa: &Zalsa, _id: Id) -> Option<Box<[Revision]>> {
+    fn tracked_output_stamps(&self, _zalsa: OwnZalsa<'_>, _id: Id) -> Option<Box<[Revision]>> {
         None
     }
     /// Fingerprint a creator's fields without taking a revision read lock.
