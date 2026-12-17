@@ -275,6 +275,7 @@ mod erasure;
 mod error_sizes;
 mod event;
 mod existence;
+pub mod frozen;
 mod generation;
 #[cfg(feature = "rustc_type_ir")]
 mod marker;
@@ -286,6 +287,7 @@ mod restore;
 mod restoring;
 mod uncollected;
 pub use erasure::{Covariant, Erasure, Family};
+pub use frozen::{Frozen, NoInteriorMutability};
 #[cfg(feature = "rustc_type_ir")]
 pub use marker::Marker;
 #[cfg(feature = "triomphe")]
