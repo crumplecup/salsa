@@ -24,6 +24,19 @@ pub trait Family {
     type At<'db>;
 }
 
+/// A family whose values hold the lifetime only in handles that the walk of a collection finds: the values are kept in a
+/// store that the collection frees from, and the collection keeps what it reaches from a value that it keeps.
+///
+/// It is what [`Retained`] says of a value, said of a family, for a store that is not a table of the database and a
+/// collection that walks its own values: the proof that the walk reaches every handle is the collection's, and the
+/// impl is where it is made.
+///
+/// # Safety
+///
+/// For every lifetime, a collection that keeps a value of the family keeps every handle that the value holds: the walk
+/// that it makes from the value visits each of them.
+pub unsafe trait Walked: Family {}
+
 /// The proof that the values of `F` may be held at `'static` and read at the lifetime of the borrow of what holds them.
 pub struct Erasure<F: Family>(PhantomData<fn() -> F>);
 
@@ -62,6 +75,15 @@ impl<F: Family> Erasure<F> {
         for<'a> F::At<'a>: Is<G::At<'a>>,
     {
         Erasure(PhantomData)
+    }
+
+    /// The proof for a family that is [`Walked`]: a collection that keeps a value keeps what it holds. It is for what
+    /// is read at the lifetime of a handle ([`Self::restore_held`]), and not for what a table of the database holds.
+    pub const fn walked() -> Self
+    where
+        F: Walked,
+    {
+        Self(PhantomData)
     }
 
     /// The proof for a family whose values are [`Retained`]: what the lifetime is of in them is a handle that the
@@ -284,6 +306,18 @@ mod held_slice_tests {
 
     impl Family for Plain {
         type At<'db> = u32;
+    }
+
+    // SAFETY: A `u32` holds no handle.
+    unsafe impl Walked for Plain {}
+
+    #[test]
+    fn a_walked_family_is_read_at_the_lifetime_of_a_handle() {
+        let database = crate::DatabaseImpl::new();
+        let held = crate::Held::of(crate::Uncollected::of_database(&database));
+        let erasure = Erasure::<Plain>::walked();
+        let stored = erasure.erase(9);
+        assert_eq!(*erasure.restore_held(&stored, held), 9);
     }
 
     #[test]

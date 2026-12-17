@@ -281,6 +281,7 @@ mod restore;
 #[cfg(feature = "persistence")]
 mod restoring;
 mod uncollected;
+pub use erasure::{Erasure, Family, Walked};
 #[cfg(feature = "persistence")]
 pub use restoring::Restoring;
 pub use uncollected::{Held, Uncollected};
