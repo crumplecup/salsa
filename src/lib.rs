@@ -285,7 +285,7 @@ mod restore;
 #[cfg(feature = "persistence")]
 mod restoring;
 mod uncollected;
-pub use erasure::{Covariant, Erasure, Family};
+pub use erasure::{Covariant, Erasure, Family, Rebuild};
 #[cfg(feature = "rustc_type_ir")]
 pub use marker::Marker;
 #[cfg(feature = "triomphe")]

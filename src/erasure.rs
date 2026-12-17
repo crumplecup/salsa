@@ -24,6 +24,17 @@ pub trait Family {
     type At<'db>;
 }
 
+/// A [`Family`] whose value at a longer lifetime is rebuilt, field by field, at a shorter one.
+///
+/// This is for the family that is not [`Covariant`] as a whole, because a type in it is invariant (a projection of a
+/// trait, say), but whose fields are: the body is a structural map, and the compiler checks every field of it. A
+/// value is made, so no evidence is needed and nothing is unsafe. It costs a read of the fields, which a read by value
+/// costs anyway.
+pub trait Rebuild: Family {
+    /// The value at `'d`, made from the value at `'l`.
+    fn rebuild<'l: 'd, 'd>(x: &Self::At<'l>) -> Self::At<'d>;
+}
+
 /// A family whose values are covariant in the lifetime: one that is held at `'static` can be read at any shorter
 /// one, as a coercion.
 ///
