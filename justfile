@@ -32,6 +32,7 @@ miri-memos:
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test salsa_accumulator_persistence -- output_guards_keep_identical_identities_separate_between_creators restored_output_owner_variants_reuse_persisted_field_guards live_output_owner_variants_require_unchanged_fields_and_ownership --test-threads=1
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test salsa_spill_write_errors -- --test-threads=1
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test salsa_keyed -- --test-threads=1
+    MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence --test erasure_miri --test retained --test tracked_fn_orphan_escape_hatch --test tracked_fn_on_tracked_specify -- --test-threads=1
     MIRIFLAGS="-Zmiri-disable-isolation" cargo +nightly miri test --features persistence,salsa_unstable --test memory-usage -- --test-threads=1
 
 # Run the persistence benchmarks locally; CodSpeed runs them only on salsa-rs/salsa.
