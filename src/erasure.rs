@@ -24,6 +24,21 @@ pub trait Family {
     type At<'db>;
 }
 
+/// A family whose values are covariant in the lifetime: one that is held at `'static` can be read at any shorter
+/// one, as a coercion.
+///
+/// It is a trait that anyone may implement, because the body of each method is the proof: it is `x`, which the compiler
+/// accepts only if `At` is covariant (a type that is invariant in the lifetime does not coerce, and the impl does not
+/// compile). And what is returned is what is given, so an impl cannot make a value up. There is no evidence to give
+/// either: shortening a lifetime says nothing that is not true.
+pub trait Covariant: Family {
+    /// `x` at a shorter lifetime. Write it as `x`.
+    fn shrink<'s, 'l: 'd, 'd: 's>(x: &'s Self::At<'l>) -> &'s Self::At<'d>;
+
+    /// A slice of `x` at a shorter lifetime. Write it as `x`.
+    fn shrink_slice<'s, 'l: 'd, 'd: 's>(x: &'s [Self::At<'l>]) -> &'s [Self::At<'d>];
+}
+
 /// The proof that the values of `F` may be held at `'static` and read at the lifetime of the borrow of what holds them.
 pub struct Erasure<F: Family>(PhantomData<fn() -> F>);
 
@@ -125,20 +140,8 @@ impl<F: Family> Erasure<F> {
         unsafe { std::mem::transmute::<&'x F::At<'static>, &'x F::At<'db>>(value) }
     }
 
-    /// As [`Self::restore_held`], for a slice of the values.
-    #[inline]
-    pub fn restore_held_slice<'x, 'db>(
-        self,
-        values: &'x [F::At<'static>],
-        _held: crate::Held<'db>,
-    ) -> &'x [F::At<'db>] {
-        // SAFETY: As for `restore_held`, for each element: the layout of a slice of them does not depend on the
-        // lifetime either.
-        unsafe { std::mem::transmute::<&'x [F::At<'static>], &'x [F::At<'db>]>(values) }
-    }
-
     /// Values to be copied into a store, which holds them at `'static`: as [`Self::erase`], for a slice. What
-    /// is read of them back is read with [`Self::restore_held_slice`].
+    /// is read of them back is read with [`Covariant::shrink_slice`].
     #[inline]
     pub fn erase_slice<'x, 'db>(self, values: &'x [F::At<'db>]) -> &'x [F::At<'static>] {
         // SAFETY: As for `erase`: the proof says that a value holds the lifetime only in handles, which are the same at
@@ -278,6 +281,16 @@ mod held_tests {
         type At<'db> = u32;
     }
 
+    impl Covariant for Plain {
+        fn shrink<'s, 'l: 'd, 'd: 's>(x: &'s u32) -> &'s u32 {
+            x
+        }
+
+        fn shrink_slice<'s, 'l: 'd, 'd: 's>(x: &'s [u32]) -> &'s [u32] {
+            x
+        }
+    }
+
     #[test]
     fn a_value_with_no_lifetime_is_read_as_held_at_the_lifetime_of_its_holder() {
         let database = crate::DatabaseImpl::new();
@@ -298,6 +311,16 @@ mod held_slice_tests {
         type At<'db> = u32;
     }
 
+    impl Covariant for Plain {
+        fn shrink<'s, 'l: 'd, 'd: 's>(x: &'s u32) -> &'s u32 {
+            x
+        }
+
+        fn shrink_slice<'s, 'l: 'd, 'd: 's>(x: &'s [u32]) -> &'s [u32] {
+            x
+        }
+    }
+
     #[cfg(feature = "rustc_type_ir")]
     #[test]
     fn a_walked_family_is_read_at_the_lifetime_of_a_handle() {
@@ -309,12 +332,10 @@ mod held_slice_tests {
     }
 
     #[test]
-    fn a_slice_is_stored_and_read_at_the_lifetime_of_its_holder() {
-        let database = crate::DatabaseImpl::new();
-        let held = crate::Held::of(crate::Uncollected::of_database(&database));
+    fn a_slice_is_stored_and_read_at_a_shorter_lifetime() {
         let erasure = Erasure::<Plain>::lifetime_free();
         let values = [1u32, 2, 3];
         let stored = erasure.erase_slice(&values);
-        assert_eq!(erasure.restore_held_slice(stored, held), &[1, 2, 3]);
+        assert_eq!(<Plain as Covariant>::shrink_slice(stored), &[1, 2, 3]);
     }
 }
