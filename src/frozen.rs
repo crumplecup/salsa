@@ -146,6 +146,13 @@ impl<T: Immutable + ?Sized> Immutable for Box<T> {
     }
 }
 
+impl<K: Immutable, V: Immutable, S: 'static> Immutable for std::collections::HashMap<K, V, S> {
+    #[inline]
+    fn immutable() -> NoInteriorMutability<Self> {
+        NoInteriorMutability::made()
+    }
+}
+
 impl<T: Immutable> Immutable for Vec<T> {
     #[inline]
     fn immutable() -> NoInteriorMutability<Self> {
