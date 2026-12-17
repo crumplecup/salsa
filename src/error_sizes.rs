@@ -47,9 +47,11 @@ held_to!(
     crate::DependencyRestoreError => 40,
     // Returned by opening and reading a file.
     crate::container::ContainerError => 64,
-    // Returned by an accumulated read that already decodes a codec.
-    crate::AccumulatorReadError => 56,
     // Returned by swapping a layer of memos and by retiring an owner: operations of a whole storage.
     crate::MemoLayerSwapError => 88,
     crate::OwnerRetirementError => 72,
 );
+
+// Returned by an accumulated read that already decodes a codec.
+#[cfg(feature = "accumulator")]
+held_to!(crate::AccumulatorReadError => 56);
