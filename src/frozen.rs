@@ -241,6 +241,15 @@ pub const fn of_parts<T, A, B>(
     NoInteriorMutability::made()
 }
 
+/// As [`of_parts`], for a type of another crate that has one field that is private and is read by `a`.
+#[inline]
+pub const fn of_part<T, A>(
+    _a: NoInteriorMutability<A>,
+    _size: SameSize<T, A>,
+) -> NoInteriorMutability<T> {
+    NoInteriorMutability::made()
+}
+
 /// Two types that have none.
 #[inline]
 pub const fn pair<A, B>(
