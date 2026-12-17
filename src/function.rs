@@ -310,7 +310,7 @@ impl<'db> FunctionIngredientRef<'db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn record_replaced_memos(
         &self,
-        access: &crate::zalsa::MemoReclamation<'_>,
+        access: crate::zalsa::OwnReclamation<'_, '_>,
         on: bool,
     ) {
         self.ingredient.record_replaced_memos(access, on);
@@ -319,7 +319,7 @@ impl<'db> FunctionIngredientRef<'db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn take_replaced_memos(
         &self,
-        access: &crate::zalsa::MemoReclamation<'_>,
+        access: crate::zalsa::OwnReclamation<'_, '_>,
     ) -> crate::zalsa::ReplacedMemos {
         self.ingredient.take_replaced_memos(access)
     }
@@ -330,7 +330,7 @@ impl<'db> FunctionIngredientRef<'db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn take_replaced_struct_makers(
         &self,
-        access: &crate::zalsa::MemoReclamation<'_>,
+        access: crate::zalsa::OwnReclamation<'_, '_>,
     ) -> (crate::zalsa::ReplacedMemos, Vec<Id>) {
         self.ingredient.take_replaced_struct_makers(access)
     }
@@ -398,13 +398,13 @@ pub(crate) trait FunctionIngredient: Send + Sync {
 
     /// Start or stop keeping the memos that running a query again replaces (see `Zalsa::record_memo_layer`).
     #[cfg(feature = "persistence")]
-    fn record_replaced_memos(&self, access: &crate::zalsa::MemoReclamation<'_>, on: bool);
+    fn record_replaced_memos(&self, access: crate::zalsa::OwnReclamation<'_, '_>, on: bool);
 
     /// The memos replaced while recording, as they were, the first of each key; recording stops.
     #[cfg(feature = "persistence")]
     fn take_replaced_memos(
         &self,
-        access: &crate::zalsa::MemoReclamation<'_>,
+        access: crate::zalsa::OwnReclamation<'_, '_>,
     ) -> crate::zalsa::ReplacedMemos;
 
     /// The memos that made tracked structs and were replaced while recording. One whose run since made the same structs, of kinds whose fields are put back, is given back to
@@ -413,7 +413,7 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     #[cfg(feature = "persistence")]
     fn take_replaced_struct_makers(
         &self,
-        access: &crate::zalsa::MemoReclamation<'_>,
+        access: crate::zalsa::OwnReclamation<'_, '_>,
     ) -> (crate::zalsa::ReplacedMemos, Vec<Id>);
 
     /// The keys that got a memo for the first time while recording.
@@ -910,30 +910,30 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn record_replaced_memos(&self, access: &crate::zalsa::MemoReclamation<'_>, on: bool) {
-        access.assert_ingredient(self);
+    fn record_replaced_memos(&self, access: crate::zalsa::OwnReclamation<'_, '_>, on: bool) {
         self.layers
-            .set_recording(on, |memo| memo.release_exclusive(access));
+            .set_recording(on, |memo| memo.release_exclusive(access.access()));
     }
 
     #[cfg(feature = "persistence")]
     fn take_replaced_memos(
         &self,
-        access: &crate::zalsa::MemoReclamation<'_>,
+        access: crate::zalsa::OwnReclamation<'_, '_>,
     ) -> crate::zalsa::ReplacedMemos {
-        access.assert_ingredient(self);
         let log = self.layers.take_recorded();
         let mut seen = rustc_hash::FxHashSet::default();
         log.into_iter()
             .filter_map(|(id, kept)| {
                 // The first memo replaced for a key is the one that was there before: the later ones are the flipped state's own steps.
-                let boxed = kept.try_reclaim_exclusive(access).unwrap_or_else(|owner| {
-                    // Ingredient identity was validated before taking the log. A
-                    // foreign owner means an internal ownership invariant failed;
-                    // retain its allocation rather than invalidate foreign readers.
-                    std::mem::forget(owner);
-                    panic!("recorded memo belongs to another storage");
-                });
+                let boxed = kept
+                    .try_reclaim_exclusive(access.access())
+                    .unwrap_or_else(|owner| {
+                        // Ingredient identity was validated before taking the log. A
+                        // foreign owner means an internal ownership invariant failed;
+                        // retain its allocation rather than invalidate foreign readers.
+                        std::mem::forget(owner);
+                        panic!("recorded memo belongs to another storage");
+                    });
                 if seen.insert(id) {
                     Some((id, boxed))
                 } else {
@@ -946,11 +946,10 @@ where
     #[cfg(feature = "persistence")]
     fn take_replaced_struct_makers(
         &self,
-        access: &crate::zalsa::MemoReclamation<'_>,
+        access: crate::zalsa::OwnReclamation<'_, '_>,
     ) -> (crate::zalsa::ReplacedMemos, Vec<Id>) {
-        access.assert_ingredient(self);
         replaced::take_replaced_struct_makers(
-            access,
+            access.access(),
             replaced::Of {
                 name: C::DEBUG_NAME,
                 index: self.index,

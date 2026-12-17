@@ -191,8 +191,55 @@ pub(crate) struct MemoReclamation<'guard> {
     zalsa: &'guard Zalsa,
 }
 
+/// A reclamation of the storage the ingredient it is given to was found in: only [`ReclaimingFunction`] makes one.
 #[cfg(feature = "persistence")]
-impl MemoReclamation<'_> {
+#[derive(Clone, Copy)]
+pub(crate) struct OwnReclamation<'a, 'guard> {
+    access: &'a MemoReclamation<'guard>,
+}
+
+#[cfg(feature = "persistence")]
+impl<'a, 'guard> OwnReclamation<'a, 'guard> {
+    pub(crate) fn access(self) -> &'a MemoReclamation<'guard> {
+        self.access
+    }
+}
+
+/// A function ingredient with the reclamation of the storage it is found in.
+#[cfg(feature = "persistence")]
+pub(crate) struct ReclaimingFunction<'a, 'guard> {
+    function: crate::function::FunctionIngredientRef<'a>,
+    access: OwnReclamation<'a, 'guard>,
+}
+
+#[cfg(feature = "persistence")]
+impl ReclaimingFunction<'_, '_> {
+    pub(crate) fn record_replaced_memos(&self, on: bool) {
+        self.function.record_replaced_memos(self.access, on);
+    }
+
+    pub(crate) fn take_replaced_memos(&self) -> ReplacedMemos {
+        self.function.take_replaced_memos(self.access)
+    }
+
+    pub(crate) fn take_replaced_struct_makers(&self) -> (ReplacedMemos, Vec<Id>) {
+        self.function.take_replaced_struct_makers(self.access)
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<'guard> MemoReclamation<'guard> {
+    /// The function at `index` of this storage, if it is one.
+    pub(crate) fn function(
+        &self,
+        index: IngredientIndex,
+    ) -> Option<ReclaimingFunction<'_, 'guard>> {
+        Some(ReclaimingFunction {
+            function: self.zalsa.lookup_ingredient(index).as_function()?,
+            access: OwnReclamation { access: self },
+        })
+    }
+
     #[cfg(feature = "persistence")]
     pub(crate) fn storage(&self) -> &Zalsa {
         self.zalsa
@@ -201,11 +248,6 @@ impl MemoReclamation<'_> {
     #[cfg(feature = "persistence")]
     pub(crate) fn inspection(&self) -> MemoInspection<'_> {
         MemoInspection { zalsa: self.zalsa }
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(crate) fn assert_ingredient(&self, ingredient: &dyn crate::ingredient::Ingredient) {
-        self.zalsa.assert_ingredient(ingredient);
     }
 }
 
@@ -969,19 +1011,18 @@ impl<'storage> ExclusiveMemos<'storage> {
 
     #[cfg(feature = "persistence")]
     pub(super) fn record_replaced(&mut self, index: IngredientIndex, on: bool) {
-        let access = self.reclamation();
-        if let Some(function) = access.storage().lookup_ingredient(index).as_function() {
-            function.record_replaced_memos(&access, on);
+        if let Some(function) = self.reclamation().function(index) {
+            function.record_replaced_memos(on);
         }
     }
 
     #[cfg(feature = "persistence")]
     pub(super) fn take_replaced(&mut self, index: IngredientIndex) -> ReplacedMemos {
         let access = self.reclamation();
-        let Some(function) = access.storage().lookup_ingredient(index).as_function() else {
+        let Some(function) = access.function(index) else {
             return Vec::new();
         };
-        function.take_replaced_memos(&access)
+        function.take_replaced_memos()
     }
 
     #[cfg(feature = "persistence")]
@@ -999,10 +1040,10 @@ impl<'storage> ExclusiveMemos<'storage> {
         index: IngredientIndex,
     ) -> (ReplacedMemos, Vec<Id>) {
         let access = self.reclamation();
-        let Some(function) = access.storage().lookup_ingredient(index).as_function() else {
+        let Some(function) = access.function(index) else {
             return (Vec::new(), Vec::new());
         };
-        function.take_replaced_struct_makers(&access)
+        function.take_replaced_struct_makers()
     }
 
     #[cfg(feature = "persistence")]
@@ -1293,33 +1334,6 @@ mod field_inspection_tests {
         }
         assert_eq!(payload(&db, setting), "10");
         assert_eq!(payload(&owner, owner_setting), "30");
-    }
-
-    #[cfg(feature = "persistence")]
-    #[test]
-    fn reclamation_rejects_foreign_ingredients() {
-        use crate::function::FunctionIngredient;
-        let owner = crate::DatabaseImpl::default();
-        let setting = Setting::new(&owner, 30);
-        payload(&owner, setting);
-        let foreign = payload::fn_ingredient_(&owner, owner.zalsa());
-        let mut other = crate::DatabaseImpl::default();
-        let mut memos = other.zalsa_mut_for_inspection().exclusive_memos();
-        let access = memos.reclamation();
-        for operation in 0..3 {
-            let rejected =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match operation {
-                    0 => foreign.record_replaced_memos(&access, true),
-                    1 => {
-                        foreign.take_replaced_memos(&access);
-                    }
-                    _ => {
-                        foreign.take_replaced_struct_makers(&access);
-                    }
-                }));
-            assert!(rejected.is_err());
-        }
-        assert_eq!(payload(&owner, setting), "30");
     }
 
     #[test]

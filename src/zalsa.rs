@@ -1,7 +1,7 @@
 #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
 mod exclusive;
 #[cfg(feature = "persistence")]
-pub(crate) use exclusive::{LayerSlots, MemoReclamation, ReplacedMemos};
+pub(crate) use exclusive::{LayerSlots, MemoReclamation, OwnReclamation, ReplacedMemos};
 
 #[cfg(feature = "persistence")]
 pub use exclusive::ExclusiveMemo;
