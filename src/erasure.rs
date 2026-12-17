@@ -113,6 +113,28 @@ impl<F: Family> Erasure<F> {
         unsafe { std::mem::transmute::<&'x F::At<'static>, &'x F::At<'db>>(value) }
     }
 
+    /// As [`Self::restore_held`], for a slice of the values.
+    #[inline]
+    pub fn restore_held_slice<'x, 'db>(
+        self,
+        values: &'x [F::At<'static>],
+        _held: crate::Held<'db>,
+    ) -> &'x [F::At<'db>] {
+        // SAFETY: As for `restore_held`, for each element: the layout of a slice of them does not depend on the
+        // lifetime either.
+        unsafe { std::mem::transmute::<&'x [F::At<'static>], &'x [F::At<'db>]>(values) }
+    }
+
+    /// Values to be copied into a store, which holds them at `'static`: as [`Self::erase`], for a slice. What
+    /// is read of them back is read with [`Self::restore_held_slice`].
+    #[inline]
+    pub fn erase_slice<'x, 'db>(self, values: &'x [F::At<'db>]) -> &'x [F::At<'static>] {
+        // SAFETY: As for `erase`: the proof says that a value holds the lifetime only in handles, which are the same at
+        // every lifetime, so the layout of a slice of them is the same too. The values are copied by the caller into
+        // the store, and not kept at this lifetime.
+        unsafe { std::mem::transmute::<&'x [F::At<'db>], &'x [F::At<'static>]>(values) }
+    }
+
     /// What is held at `'static`, written at the lifetime of the borrow of what holds it.
     #[inline]
     pub fn restore_mut<'a>(self, value: &'a mut F::At<'static>) -> &'a mut F::At<'a> {
@@ -251,5 +273,26 @@ mod held_tests {
         let stored: u32 = 7;
         let read = Erasure::<Plain>::lifetime_free().restore_held(&stored, held);
         assert_eq!(*read, 7);
+    }
+}
+
+#[cfg(test)]
+mod held_slice_tests {
+    use super::*;
+
+    struct Plain;
+
+    impl Family for Plain {
+        type At<'db> = u32;
+    }
+
+    #[test]
+    fn a_slice_is_stored_and_read_at_the_lifetime_of_its_holder() {
+        let database = crate::DatabaseImpl::new();
+        let held = crate::Held::of(crate::Uncollected::of_database(&database));
+        let erasure = Erasure::<Plain>::lifetime_free();
+        let values = [1u32, 2, 3];
+        let stored = erasure.erase_slice(&values);
+        assert_eq!(erasure.restore_held_slice(stored, held), &[1, 2, 3]);
     }
 }
