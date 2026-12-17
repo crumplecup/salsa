@@ -196,30 +196,25 @@ impl MemoTableTypes {
         self.types.len()
     }
 
-    /// # Safety
+    /// `memos` shown with this list.
     ///
-    /// Every access to `memos` must use the same immutable list of memo types,
-    /// as described in [`MemoTable`]. If `memos` belongs to a storage's slot,
-    /// `'a` must not outlive that storage's borrow: memos displaced through the
-    /// view are retired against that storage's revisions.
+    /// Every access to `memos` must use the same immutable list of memo types, as described in [`MemoTable`], and
+    /// if `memos` belongs to a storage's slot, `'a` must not outlive that storage's borrow: memos displaced through
+    /// the view are retired against that storage's revisions. A page does both for the slots it holds (it shows a slot's
+    /// table with its own list, for the borrow of the page), so the page is the one way to a table of a storage, and
+    /// this is visible to `table` and what it holds, and to nothing else.
     #[inline]
-    pub(crate) unsafe fn attach_memos<'a>(
-        &'a self,
-        memos: &'a MemoTable,
-    ) -> MemoTableWithTypes<'a> {
+    pub(super) fn attach_memos<'a>(&'a self, memos: &'a MemoTable) -> MemoTableWithTypes<'a> {
         MemoTableWithTypes { types: self, memos }
     }
 
-    /// # Safety
-    ///
-    /// The same requirements as for [`Self::attach_memos`] apply, including
-    /// when freeing the entries. In addition, no reference to a memo stored in
-    /// `memos` may be live, or be created other than through the returned view,
-    /// for `'a`: the view can replace, detach and free those memos safely.
-    /// A `&mut MemoTable` alone does not ensure this, because memos are separate
-    /// allocations that readers borrow through the storage rather than the table.
+    /// As [`Self::attach_memos`], to change, including when freeing the entries. In addition, no reference to a memo
+    /// stored in `memos` may be live, or be created other than through the returned view, for `'a`: the view can
+    /// replace, detach and free those memos. A `&mut MemoTable` alone does not ensure this, because memos are separate
+    /// allocations that readers borrow through the storage rather than the table. The callers that hold a storage's
+    /// table (`Page::memos_mut`, which is `unsafe` for that, and the drop of a page) say how they exclude them.
     #[inline]
-    pub(crate) unsafe fn attach_memos_mut<'a>(
+    pub(super) fn attach_memos_mut<'a>(
         &'a self,
         memos: &'a mut MemoTable,
     ) -> MemoTableWithTypesMut<'a> {

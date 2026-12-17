@@ -36,6 +36,30 @@ const MAX_PAGES: usize = Id::MAX_USIZE / PAGE_LEN;
 /// A typed [`Page`] view.
 pub(crate) struct PageView<'p, T: Slot>(&'p Page, PhantomData<&'p T>);
 
+/// A pointer to an initialized slot of type `T` of a table that is borrowed for `'db`: the table makes one only after
+/// it has checked the page's type and that the slot is initialized, and its pages are never moved or freed while it is
+/// borrowed, so what is read through it for `'db` stays valid. It is a pointer and not a reference because a slot is
+/// not borrowed whole: what is read of it is projected field by field.
+pub(crate) struct SlotPtr<'db, T> {
+    ptr: *mut T,
+    table: PhantomData<&'db Table>,
+}
+
+impl<T> Clone for SlotPtr<'_, T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for SlotPtr<'_, T> {}
+
+impl<T> SlotPtr<'_, T> {
+    /// The slot, for what projects its fields and has the argument for it.
+    pub(crate) fn as_ptr(self) -> *mut T {
+        self.ptr
+    }
+}
+
 /// What a holder of the memos of one slot is: while it is held, no reference to a memo of the slot [`Self::slot`] is
 /// live, and none can be made, except through the holder. That is a fact of a protocol, and not of the types of the
 /// memos: the write lock of the slot of a tracked struct, or the staleness of an interned value under the lock of its
@@ -297,7 +321,7 @@ impl Table {
         id: Id,
         ingredient: IngredientIndex,
         memo_types: &MemoTableTypes,
-    ) -> Option<*mut T> {
+    ) -> Option<SlotPtr<'_, T>> {
         if id.index() as usize / PAGE_LEN >= MAX_PAGES {
             return None;
         }
@@ -307,7 +331,10 @@ impl Table {
             return None;
         }
         let page = page.assert_type::<T>();
-        Some(page.page_data().get(slot.0)?.get().cast::<T>())
+        Some(SlotPtr {
+            ptr: page.page_data().get(slot.0)?.get().cast::<T>(),
+            table: PhantomData,
+        })
     }
 
     /// Get a reference to the data for `id`, which must have been allocated from this table with type `T`.
@@ -336,7 +363,7 @@ impl Table {
     /// # Safety
     ///
     /// See [`Page::get_raw`][].
-    pub(crate) fn get_raw<T: Slot>(&self, id: Id) -> *mut T {
+    pub(crate) fn get_raw<T: Slot>(&self, id: Id) -> SlotPtr<'_, T> {
         self.get_raw_with_ingredient_index(id).1
     }
 
@@ -345,12 +372,15 @@ impl Table {
     pub(crate) fn get_raw_with_ingredient_index<T: Slot>(
         &self,
         id: Id,
-    ) -> (IngredientIndex, *mut T) {
+    ) -> (IngredientIndex, SlotPtr<'_, T>) {
         let (page, slot) = split_id(id);
         let page_ref = self.page::<T>(page);
         (
             page_ref.0.ingredient,
-            page_ref.page_data()[slot.0].get().cast::<T>(),
+            SlotPtr {
+                ptr: page_ref.page_data()[slot.0].get().cast::<T>(),
+                table: PhantomData,
+            },
         )
     }
 
@@ -469,8 +499,7 @@ impl Table {
     where
         V: FnOnce(Id) -> T,
     {
-        // SAFETY: A `PageWriter` is the only way to write its page, and the `&mut` is one of it.
-        unsafe { self.page::<T>(writer.page).allocate(writer.page, value) }
+        self.page::<T>(writer.page).allocate(writer, value)
     }
 
     /// Allocate a new page for the given ingredient and with slots of type `T`
@@ -599,8 +628,10 @@ impl Table {
     ) -> Result<(Id, &T), RestoreAllocationError> {
         let page_idx = PageIndex::restored(id).ok_or(RestoreAllocationError::PageOutOfRange)?;
         self.force_page::<T>(page_idx, ingredient, memo_types);
-        // SAFETY: `&mut self` makes this the unique writer to the page.
-        unsafe { self.page::<T>(page_idx).allocate(page_idx, |_| value) }
+        // `&mut self` makes this the unique writer to the page, which is what a writer of it says.
+        let mut writer = PageWriter { page: page_idx };
+        self.page::<T>(page_idx)
+            .allocate(&mut writer, |_| value)
             .map_err(|_| RestoreAllocationError::PageFull)
     }
 
@@ -726,17 +757,17 @@ impl<'db, T: Slot> PageView<'db, T> {
         unsafe { slice::from_raw_parts(self.0.data.cast::<PageDataEntry<T>>().as_ptr(), len) }
     }
 
-    /// Allocate a value in this page.
+    /// Allocate a value in this page, which `writer` is the writer of: the only way to write a page, so
+    /// `allocate` cannot be called concurrently on it by multiple threads, and the `&mut` is one of it.
+    /// Concurrent readers however, are fine.
     ///
-    /// # Safety
-    ///
-    /// The caller must be the unique writer to this page, i.e. `allocate` cannot be called
-    /// concurrently by multiple threads. Concurrent readers however, are fine.
+    /// Only [`Table::allocate`] and [`Table::allocate_restored`] call it, each with the page of `writer`.
     #[inline]
-    unsafe fn allocate<V>(&self, page: PageIndex, value: V) -> Result<(Id, &'db T), V>
+    fn allocate<V>(&self, writer: &mut PageWriter, value: V) -> Result<(Id, &'db T), V>
     where
         V: FnOnce(Id) -> T,
     {
+        let page = writer.page;
         let index = self.0.allocated.load(Ordering::Acquire) as usize;
         if index >= PAGE_LEN {
             return Err(value);
@@ -749,7 +780,7 @@ impl<'db, T: Slot> PageView<'db, T> {
         // SAFETY: `index` is also guaranteed to be in bounds as per the check above.
         let entry = unsafe { &*data.as_ptr().add(index) };
 
-        // SAFETY: The caller guarantees we are the unique writer, and readers will not attempt to
+        // SAFETY: `writer` is the unique writer of this page, and readers will not attempt to
         // access this index until we have updated the length.
         unsafe { (*entry.get()).write(value(id)) };
 
@@ -857,19 +888,19 @@ impl Page {
         // fields (e.g. the interner's hash map and LRU): a whole-slot `&mut` would invalidate them.
         // SAFETY: `get` checks that the slot is an initialized one of this page; the rest is the caller's.
         let memos = unsafe { &mut *(self.slot_vtable.memos_unchecked)(self.get(slot)).cast_mut() };
-        // SAFETY: `memos` is the memo table of a slot of this page, whose list this is; the caller
-        // excludes the references that the view could invalidate.
-        unsafe { self.memo_types.attach_memos_mut(memos) }
+        // `memos` is the memo table of a slot of this page, whose list this is; the caller excludes the
+        // references that the view could invalidate.
+        self.memo_types.attach_memos_mut(memos)
     }
 
     /// `memos`, which is the memo table of a slot of this page, shown with this page's list of types.
     #[inline]
     fn with_memo_types<'a>(&'a self, memos: &'a MemoTable) -> MemoTableWithTypes<'a> {
-        // SAFETY: Every caller reads `memos` from a slot of this page, and the page's slots are made
+        // Every caller reads `memos` from a slot of this page, and the page's slots are made
         // with this list, which is never replaced, so every access of the table uses the same list. `'a`
         // is the borrow of the page, which is a borrow of the table that is of one storage: memos
         // displaced through the view are retired against that storage.
-        unsafe { self.memo_types.attach_memos(memos) }
+        self.memo_types.attach_memos(memos)
     }
 
     #[inline]

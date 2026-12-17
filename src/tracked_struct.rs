@@ -948,7 +948,7 @@ where
     /// -giving it the appropriate type.
     #[cfg(feature = "persistence")]
     fn data_raw(table: &Table, id: Id) -> *mut Value<C> {
-        table.get_raw(id)
+        table.get_raw(id).as_ptr()
     }
 
     /// Delete what was left for a later revision, now that one has begun.

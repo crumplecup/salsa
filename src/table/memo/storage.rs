@@ -430,9 +430,9 @@ mod tests {
         for promoted in [false, true] {
             let drops = Arc::new(AtomicUsize::new(0));
             let mut table = MemoTable::default();
-            // SAFETY: This fixture exclusively owns the table and consistently uses
+            // This fixture exclusively owns the table and consistently uses
             // the registered types. No memo pointers or references escape it.
-            unsafe {
+            {
                 assert!(
                     types
                         .attach_memos_mut(&mut table)
@@ -474,9 +474,9 @@ mod tests {
         let types = MemoTableTypes::new([MemoEntryType::of::<CountedMemo<true>>()].into_iter());
         let mut table = MemoTable::default();
         let drops = Arc::new(AtomicUsize::new(0));
-        // SAFETY: This fixture owns the table exclusively, retains no references
+        // This fixture owns the table exclusively, retains no references
         // to its memos, and uses the same type registry for every access.
-        unsafe {
+        {
             types
                 .attach_memos_mut(&mut table)
                 .replace(index, Box::new(CountedMemo::<true>(drops.clone())));
@@ -514,9 +514,9 @@ mod tests {
         for promoted in [false, true] {
             let drops = Arc::new(AtomicUsize::new(0));
             let mut table = MemoTable::default();
-            // SAFETY: This test exclusively owns the table, uses this type list for
+            // This test exclusively owns the table, uses this type list for
             // every access, and never borrows a stored memo through its pointer.
-            unsafe {
+            {
                 assert!(
                     types
                         .attach_memos_mut(&mut table)

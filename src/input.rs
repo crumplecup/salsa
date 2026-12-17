@@ -158,7 +158,7 @@ impl<C: Configuration> IngredientImpl<C> {
     }
 
     fn data_raw(table: &Table, id: Id) -> *mut Value<C> {
-        table.get_raw(id)
+        table.get_raw(id).as_ptr()
     }
 
     pub fn database_key_index(&self, id: Id) -> DatabaseKeyIndex {

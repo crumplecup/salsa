@@ -8,7 +8,7 @@ use super::{Configuration, IngredientImpl, Value};
 use crate::revision::OptionalAtomicRevision;
 #[cfg(feature = "persistence")]
 use crate::table::RestoreAllocationError;
-use crate::table::Table;
+use crate::table::{SlotPtr, Table};
 use crate::zalsa::Zalsa;
 use crate::{Durability, Existence, Id, IngredientIndex};
 
@@ -26,19 +26,13 @@ pub(super) struct SlotMetadata<'db, C: Configuration> {
 
 impl<'db, C: Configuration> SlotMetadata<'db, C> {
     pub fn new(table: &'db Table, id: Id) -> Self {
-        // SAFETY: The table checks the page's concrete type and that the slot is initialized
-        // before returning its pointer, and panics otherwise. The table is borrowed for `'db`.
-        unsafe { Self::of(table.get_raw::<Value<C>>(id)) }
+        Self::of(table.get_raw::<Value<C>>(id))
     }
 
     /// The metadata of the slot `data` points to.
-    ///
-    /// # Safety
-    ///
-    /// `data` must point to an initialized `Value<C>` in a table that is borrowed for `'db`: its
-    /// pages are never moved or freed while it is, so the references returned stay valid.
-    unsafe fn of(data: *mut Value<C>) -> Self {
-        // SAFETY: The caller guarantees `data` is an initialized slot that lives for `'db`. These
+    fn of(data: SlotPtr<'db, Value<C>>) -> Self {
+        let data = data.as_ptr();
+        // SAFETY: `data` is an initialized slot of this type that lives for `'db`, which is what a `SlotPtr` says. These
         // fields are never exclusively borrowed or replaced during shared database access,
         // including deletion and free-list reuse.
         unsafe {
@@ -119,8 +113,8 @@ impl<'db, C: Configuration> ReadSlot<'db, C> {
     #[inline]
     pub fn new(zalsa: &'db Zalsa, id: Id) -> Option<Self> {
         let (ingredient_index, data) = zalsa.table().get_raw_with_ingredient_index::<Value<C>>(id);
-        // SAFETY: The table checked the slot, and `zalsa` is borrowed for `'db`.
-        let metadata = unsafe { SlotMetadata::<C>::of(data) };
+        let metadata = SlotMetadata::<C>::of(data);
+        let data = data.as_ptr();
         if !metadata.matches(id) {
             return None;
         }
@@ -219,9 +213,8 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
         ) else {
             return Err(WriteSlotError::Missing);
         };
-        // SAFETY: `get_raw_of` returned an initialized slot of this type, and `zalsa` is borrowed
-        // for `'db`.
-        let metadata = unsafe { SlotMetadata::<C>::of(data) };
+        let metadata = SlotMetadata::<C>::of(data);
+        let data = data.as_ptr();
         loop {
             if !metadata.matches(id) {
                 return Err(WriteSlotError::Replaced);
@@ -413,9 +406,8 @@ impl<C: Configuration> FreeSlot<C> {
         ) else {
             return Err(ReuseSlotError::InvalidSlot);
         };
-        // SAFETY: `get_raw_of` returned an initialized slot of this type, which `zalsa` keeps
-        // for as long as it is borrowed.
-        let metadata = unsafe { SlotMetadata::<C>::of(data) };
+        let metadata = SlotMetadata::<C>::of(data);
+        let data = data.as_ptr();
         if !metadata.matches(self.id) || metadata.updated_at.load().is_some() {
             return Err(ReuseSlotError::InvalidSlot);
         }
