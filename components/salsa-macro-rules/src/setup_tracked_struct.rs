@@ -269,13 +269,16 @@ macro_rules! setup_tracked_struct {
                 }
 
                 fn ingredient_(zalsa: &$zalsa::Zalsa) -> &$zalsa_struct::IngredientImpl<Self> {
+                    Self::ingredient_bound_(zalsa).ingredient()
+                }
+
+                fn ingredient_bound_(zalsa: &$zalsa::Zalsa) -> $zalsa::Bound<'_, $zalsa_struct::IngredientImpl<Self>> {
                     static CACHE: $zalsa::IngredientCache<$zalsa_struct::IngredientImpl<$Configuration>> =
                         $zalsa::IngredientCache::new();
 
                     // The ingredient at offset 0 in `JarImpl<$Configuration>` is said to have type
                     // `IngredientImpl<$Configuration>`, which the cache looks at before it keeps it.
                     CACHE.get_or_create::<$zalsa_struct::JarImpl<$Configuration>, 0>(zalsa)
-                        .ingredient()
                 }
             }
 
@@ -390,8 +393,8 @@ macro_rules! setup_tracked_struct {
                     $Db: ?Sized + $zalsa::Database,
                 {
                     let (zalsa, zalsa_local) = db.zalsas();
-                    $Configuration::ingredient_(zalsa).new_struct(
-                        zalsa,zalsa_local,
+                    $Configuration::ingredient_bound_(zalsa).new_struct(
+                        zalsa_local,
                         ($($field_id,)*)
                     )
                 }
@@ -406,8 +409,7 @@ macro_rules! setup_tracked_struct {
                 where
                     $Db: ?Sized + $zalsa::Database,
                 {
-                    let this = $Configuration::ingredient_(query.zalsa()).new_struct(
-                        query.zalsa(),
+                    let this = $Configuration::ingredient_bound_(query.zalsa()).new_struct(
                         query.zalsa_local(),
                         ($($field_id,)*)
                     );

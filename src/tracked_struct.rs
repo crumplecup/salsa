@@ -644,13 +644,14 @@ where
         DatabaseKeyIndex::new(self.ingredient_index, id)
     }
 
-    pub fn new_struct<'db>(
+    /// Makes the struct. `zalsa` is the storage of `self`, which `Bound` says, so nothing is checked: [`WriteSlot`] and
+    /// retirement rely on it.
+    fn make_struct<'db>(
         &'db self,
         zalsa: &'db Zalsa,
         zalsa_local: &'db ZalsaLocal,
         mut fields: C::Fields<'db>,
     ) -> C::Struct<'db> {
-        zalsa.assert_ingredient(self);
         self.touched.touch();
         let identity_hash = IdentityHash {
             ingredient_index: self.ingredient_index,
@@ -1229,6 +1230,22 @@ where
 {
     fn initialize_memo_types(&mut self, types: MemoTableTypes) {
         self.memo_table_types.initialize(types);
+    }
+}
+
+impl<'db, C> crate::ingredient_cache::Bound<'db, IngredientImpl<C>>
+where
+    C: Configuration,
+{
+    /// Makes a tracked struct with these fields in the running query. The ingredient is shown to be of the storage by
+    /// being `Bound` to it.
+    pub fn new_struct(
+        self,
+        zalsa_local: &'db ZalsaLocal,
+        fields: C::Fields<'db>,
+    ) -> C::Struct<'db> {
+        self.ingredient()
+            .make_struct(self.zalsa(), zalsa_local, fields)
     }
 }
 

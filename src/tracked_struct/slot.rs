@@ -196,8 +196,8 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
     /// The slot must be one that `ingredient` made: it is looked up by the ingredient's index and
     /// its list of memo types, which is what the guard's memo clearing uses, so an ingredient of
     /// another storage gets [`WriteSlotError::Missing`]. Retirement also relies on `ingredient`
-    /// being `zalsa`'s own ([`Zalsa::assert_ingredient`]), which `new_struct` and `delete_entity`
-    /// check.
+    /// being `zalsa`'s own: `new_struct` is given the ingredient as `Bound` to its storage, and
+    /// `delete_entity` checks it ([`Zalsa::assert_ingredient`]).
     #[inline]
     pub fn new(
         ingredient: &'db IngredientImpl<C>,
@@ -401,7 +401,7 @@ impl<C: Configuration> FreeSlot<C> {
         if self.storage != zalsa.nonce() {
             return Err(ReuseSlotError::ForeignStorage);
         }
-        // The caller has checked that `ingredient` is `zalsa`'s, as `new_struct` does before it
+        // The caller has checked that `ingredient` is `zalsa`'s, or has it `Bound` to it, as `new_struct` does before it
         // allocates.
         debug_assert!({
             zalsa.assert_ingredient(ingredient);
