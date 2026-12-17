@@ -222,11 +222,11 @@ pub(crate) struct Store {
 /// **NOT SEMVER STABLE.**
 /// The current revision of the storage that made it, which only [`Zalsa::current_revision_of_storage`] can.
 #[derive(Clone, Copy)]
-pub(crate) struct CurrentRevision(Revision);
+pub struct CurrentRevision(Revision);
 
 impl CurrentRevision {
     #[inline]
-    pub(crate) fn revision(self) -> Revision {
+    pub fn revision(self) -> Revision {
         self.0
     }
 }

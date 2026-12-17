@@ -655,7 +655,7 @@ where
     #[inline(always)]
     unsafe fn memos(
         this: *const Self,
-        _current_revision: Revision,
+        _current_revision: crate::zalsa::CurrentRevision,
     ) -> *const crate::table::memo::MemoTable {
         // SAFETY: The caller provides a valid slot pointer; input slots are not reused or deleted.
         unsafe { Self::memos_unchecked(this) }

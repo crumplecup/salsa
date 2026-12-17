@@ -1719,12 +1719,12 @@ where
     #[inline(always)]
     unsafe fn memos(
         this: *const Self,
-        current_revision: Revision,
+        current_revision: crate::zalsa::CurrentRevision,
     ) -> *const crate::table::memo::MemoTable {
         // Acquiring the read lock here with the current revision to ensure that there
         // is no danger of a race when deleting a tracked struct.
         // SAFETY: `this` is a valid pointer given the caller obligation
-        unsafe { acquire_read_lock(&(*this).updated_at, current_revision) };
+        unsafe { acquire_read_lock(&(*this).updated_at, current_revision.revision()) };
         // SAFETY: `this` is valid, and the read lock prevents slot reuse and deletion.
         unsafe { Self::memos_unchecked(this) }
     }

@@ -1481,10 +1481,10 @@ where
     #[inline(always)]
     unsafe fn memos(
         this: *const Self,
-        current_revision: Revision,
+        current_revision: crate::zalsa::CurrentRevision,
     ) -> *const crate::table::memo::MemoTable {
         // SAFETY: The caller provides a valid slot pointer and its database's current revision.
-        unsafe { (*this).assert_validated(current_revision) };
+        unsafe { (*this).assert_validated(current_revision.revision()) };
         // SAFETY: The assertion ensures the slot cannot be reused while its memos are borrowed.
         unsafe { Self::memos_unchecked(this) }
     }

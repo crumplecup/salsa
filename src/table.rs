@@ -13,7 +13,7 @@ use crate::sync::Mutex;
 use crate::sync::atomic::{AtomicU32, Ordering};
 use crate::table::memo::{MemoTableTypes, MemoTableWithTypes, MemoTableWithTypesMut};
 use crate::zalsa::CurrentRevision;
-use crate::{Id, IngredientIndex, Revision};
+use crate::{Id, IngredientIndex};
 
 pub(crate) mod memo;
 
@@ -86,10 +86,13 @@ pub struct Table {
 pub unsafe trait Slot: Any + Send + Sync {
     /// Access the [`MemoTable`][] for this slot.
     ///
-    /// # Safety condition
+    /// `current_revision` is the proof of the current revision of the database containing this slot, which only that
+    /// database makes.
     ///
-    /// The current revision MUST be the current revision of the database containing this slot.
-    unsafe fn memos(slot: *const Self, current_revision: Revision) -> *const MemoTable;
+    /// # Safety
+    ///
+    /// `slot` must point to an initialized `Self` of the table of that database.
+    unsafe fn memos(slot: *const Self, current_revision: CurrentRevision) -> *const MemoTable;
 
     /// Access the memo table without validating or locking the slot.
     ///
@@ -109,7 +112,8 @@ pub unsafe trait Slot: Any + Send + Sync {
 }
 
 /// [Slot::memos]
-type SlotMemosFnErased = unsafe fn(*const (), current_revision: Revision) -> *const MemoTable;
+type SlotMemosFnErased =
+    unsafe fn(*const (), current_revision: CurrentRevision) -> *const MemoTable;
 /// [Slot::memos_unchecked]
 type SlotMemosUncheckedFnErased = unsafe fn(*const ()) -> *const MemoTable;
 
@@ -119,7 +123,10 @@ type SlotMemosUncheckedFnErased = unsafe fn(*const ()) -> *const MemoTable;
 /// # Safety
 ///
 /// `slot` points to a `T`, and `current_revision` is that of the database that owns it.
-unsafe fn memos_of<T: Slot>(slot: *const (), current_revision: Revision) -> *const MemoTable {
+unsafe fn memos_of<T: Slot>(
+    slot: *const (),
+    current_revision: CurrentRevision,
+) -> *const MemoTable {
     // SAFETY: The caller says that `slot` is a `T` and gives the revision.
     unsafe { T::memos(slot.cast::<T>(), current_revision) }
 }
@@ -537,7 +544,6 @@ impl Table {
         id: Id,
         current_revision: CurrentRevision,
     ) -> MemoTableWithTypes<'_> {
-        let current_revision = current_revision.revision();
         let (page, slot) = split_id(id);
         let page = self.pages[page.0].assert_type::<T>();
         // Index the initialized slots, as `get` does: a raw pointer, without a reference to the slot.
@@ -565,7 +571,7 @@ impl Table {
         let (page, slot) = split_id(id);
         let page = &self.pages[page.0];
         // SAFETY: The slot is this page's, and the proof is of the revision of the database.
-        unsafe { page.memos(slot, current_revision.revision()) }
+        unsafe { page.memos(slot, current_revision) }
     }
 
     /// Get the memo table of `id` without validating or locking its slot. The inspection keeps
@@ -854,7 +860,11 @@ impl Page {
     ///
     /// If `slot` is not an initialized slot of this page.
     #[inline]
-    unsafe fn memos(&self, slot: SlotIndex, current_revision: Revision) -> MemoTableWithTypes<'_> {
+    unsafe fn memos(
+        &self,
+        slot: SlotIndex,
+        current_revision: CurrentRevision,
+    ) -> MemoTableWithTypes<'_> {
         // SAFETY: `get` checks that the slot is an initialized one of this page, which is a `slot_vtable`
         // slot, and the caller gives the revision.
         let memos = unsafe { &*(self.slot_vtable.memos)(self.get(slot), current_revision) };
@@ -937,7 +947,7 @@ struct DummySlot;
 
 // SAFETY: The `DummySlot type is private.
 unsafe impl Slot for DummySlot {
-    unsafe fn memos(_: *const Self, _: Revision) -> *const MemoTable {
+    unsafe fn memos(_: *const Self, _: CurrentRevision) -> *const MemoTable {
         unreachable!()
     }
 
