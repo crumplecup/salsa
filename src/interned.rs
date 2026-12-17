@@ -984,18 +984,32 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
         C::Fields<'db>: HashEqLike<Key>,
     {
         let found = self.shard.key_map.find(hash, |found: &ValueKey| {
-            // SAFETY: The keys of a shard are values of this ingredient, which are good for as long as it is.
-            let value = unsafe { found.value::<C>() };
-            // SAFETY: The lock of the shard of `found` is held, since `self` is it.
-            let fields = unsafe { &*value.fields.get() };
+            let member = self.member_of(found);
+            // SAFETY: The lock of the shard of `found` is held, since `self` is it, and the fields are read
+            // here and not kept, at the lifetime that `from_internal_data` restores for the comparison.
+            let fields = unsafe { &*member.value.fields.get() };
             HashEqLike::eq(IngredientImpl::<C>::from_internal_data(fields), key)
         })?;
-        // SAFETY: As above.
-        let value = unsafe { found.value::<C>() };
-        Some(Member {
+        Some(self.member_of(found))
+    }
+
+    /// The value that a key of the key map of this shard is of.
+    fn member_of(&self, key: &ValueKey) -> Member<'g, 'db, C> {
+        // SAFETY: The keys of the key map of a shard are values of this shard, which are good for as long as the
+        // ingredient is: they are put in it only through `keep_key`, for a value of the shard, and taken out
+        // before the value is.
+        let value = unsafe { key.value::<C>() };
+        Member {
             value,
             brand: PhantomData,
-        })
+        }
+    }
+
+    /// The fields of the value.
+    fn fields_of(&self, member: &Member<'g, 'db, C>) -> &C::Fields<'static> {
+        // SAFETY: The fields are protected by the lock of the shard of the value, which `self` is, and are
+        // changed only through `replace_fields`, which takes `&mut self`.
+        unsafe { &*member.value.fields.get() }
     }
 
     /// The id of the value.
@@ -1006,8 +1020,7 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
 
     /// Hashes the fields of the value.
     fn hash_of(&self, member: &Member<'g, 'db, C>) -> u64 {
-        // SAFETY: The fields are protected by the lock of the shard of the value, which `self` is.
-        unsafe { self.ingredient.hasher.hash_one(&*member.value.fields.get()) }
+        self.ingredient.hasher.hash_one(self.fields_of(member))
     }
 
     /// Takes the value out of the LRU list, if it is in it: a value that can never be reused is not.
