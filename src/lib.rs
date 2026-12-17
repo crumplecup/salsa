@@ -276,6 +276,8 @@ mod error_sizes;
 mod event;
 mod existence;
 mod generation;
+#[cfg(feature = "rustc_type_ir")]
+mod marker;
 #[cfg(feature = "triomphe")]
 mod pinned;
 #[cfg(feature = "persistence")]
@@ -283,7 +285,9 @@ mod restore;
 #[cfg(feature = "persistence")]
 mod restoring;
 mod uncollected;
-pub use erasure::{Erasure, Family, Walked};
+pub use erasure::{Erasure, Family};
+#[cfg(feature = "rustc_type_ir")]
+pub use marker::Marker;
 #[cfg(feature = "triomphe")]
 pub use pinned::{Pinned, Shared, Unheld, is_pinned, retain as retain_entry};
 #[cfg(feature = "persistence")]

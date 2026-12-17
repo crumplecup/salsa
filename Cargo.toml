@@ -44,6 +44,8 @@ rayon = { version = "1.10.0", optional = true }
 # Stuff we want SalsaValue impls for by default
 compact_str = { version = "0.10", optional = true }
 triomphe = { version = "0.1", optional = true }
+# The contract that a walk visits every field, which what a collection walks is bound by (`salsa::Marker`).
+rustc_type_ir = { package = "ra-ap-rustc_type_ir", version = "0.167.1", default-features = false, optional = true }
 
 shuttle = { version = "0.9.1", optional = true }
 
@@ -59,6 +61,8 @@ libc = { version = "0.2", optional = true }
 [features]
 default = ["salsa_unstable", "rayon", "macros", "inventory", "accumulator"]
 inventory = ["dep:inventory"]
+# The marking of a collection, and the bound on what it walks (`salsa::Marker`, `Erasure::walked`).
+rustc_type_ir = ["dep:rustc_type_ir", "triomphe"]
 
 # Enables Salsa's `DEBUG` and `TRACE` tracing events and spans. Disabled by default.
 detailed-trace = []
