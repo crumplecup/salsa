@@ -71,6 +71,22 @@ fn evidence_of(field: &syn::Field) -> Option<syn::Path> {
     with
 }
 
+/// Whether the field says `#[immutable(<flag>)]`.
+fn has_flag(field: &syn::Field, flag: &str) -> bool {
+    field
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("immutable"))
+        .any(|attr| {
+            let mut found = false;
+            let _ = attr.parse_nested_meta(|meta| {
+                found |= meta.path.is_ident(flag);
+                Ok(())
+            });
+            found
+        })
+}
+
 /// Whether the field says `#[immutable(static_type)]`: its type holds no lifetime, which the call of
 /// `salsa::frozen::static_type` makes the compiler check.
 fn is_static_type(field: &syn::Field) -> bool {
@@ -242,7 +258,12 @@ pub(crate) fn immutable_derive(input: syn::DeriveInput) -> syn::Result<TokenStre
     let ident = &input.ident;
     let field_types: Vec<syn::Type> = all_fields(&input.data)
         .into_iter()
-        .filter(|field| !is_plain(field) && !is_static_type(field) && evidence_of(field).is_none())
+        .filter(|field| {
+            !is_plain(field)
+                && !is_static_type(field)
+                && !has_flag(field, "recursive")
+                && evidence_of(field).is_none()
+        })
         .map(|field| field.ty.clone())
         .collect();
     let asks = &|field: &syn::Field, binding: TokenStream| {
@@ -250,6 +271,9 @@ pub(crate) fn immutable_derive(input: syn::DeriveInput) -> syn::Result<TokenStre
         let evidence = if let Some(with) = evidence_of(field) {
             // The evidence of a type of another crate, which a restatement of it makes (`remote`): its function.
             quote! { #with() }
+        } else if has_flag(field, "recursive") {
+            // The type is a part of itself: the evidence being made is assumed for that part.
+            quote! { ::salsa::frozen::__recursive::<#ty>() }
         } else if is_static_type(field) {
             // A type with no lifetime, which the compiler checks at the call.
             quote! { ::salsa::frozen::static_type::<#ty>() }

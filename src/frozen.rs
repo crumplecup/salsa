@@ -278,6 +278,26 @@ pub const fn of_part<T, A>(
     NoInteriorMutability::made()
 }
 
+/// A vector of a type that has none.
+#[inline]
+pub const fn vec<T>(_element: NoInteriorMutability<T>) -> NoInteriorMutability<Vec<T>> {
+    NoInteriorMutability::made()
+}
+
+/// A box of a type that has none.
+#[inline]
+pub const fn boxed<T: ?Sized>(_target: NoInteriorMutability<T>) -> NoInteriorMutability<Box<T>> {
+    NoInteriorMutability::made()
+}
+
+/// The evidence of a type that is a part of itself (`And(Box<[Self]>)`), for the code that `#[immutable(recursive)]` writes:
+/// what is being made is assumed for the occurrence inside it, and the match that makes it names every other field.
+#[doc(hidden)]
+#[inline]
+pub const fn __recursive<T: ?Sized>() -> NoInteriorMutability<T> {
+    NoInteriorMutability::made()
+}
+
 /// Two types that have none.
 #[inline]
 pub const fn pair<A, B>(
