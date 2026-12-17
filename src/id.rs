@@ -50,6 +50,18 @@ impl Id {
         }
     }
 
+    /// The id of `index`, or of the last index there is when it is beyond: for what makes an index that is in
+    /// range by its own construction, which has no use for the unsafe constructor and no way to see the clamp.
+    #[inline]
+    pub(crate) const fn clamped(index: u32) -> Self {
+        let last = Self::MAX_U32 - 1;
+        let index = if index < last { index } else { last };
+        Id {
+            index: NonZeroU32::MIN.saturating_add(index),
+            generation: 0,
+        }
+    }
+
     /// Create a `salsa::Id` from a `u64` value.
     ///
     /// This should only be used to recreate an `Id` together with `Id::as_u64`.

@@ -737,9 +737,9 @@ const fn state_page_number_and_offset(slot: u32) -> (StatePageNumber, StatePageO
 /// Memo lookup uses only [`Id::index`]; the generation is irrelevant here.
 const fn slot_id(page_number: StatePageNumber, offset: StatePageOffset) -> Id {
     let id = (page_number.get() << STATE_PAGE_LEN_BITS) | offset.get();
-    // SAFETY: Callers recombine a page number and offset originally produced by
-    // `state_page_number_and_offset` for an existing id.
-    unsafe { Id::from_index(id as u32) }
+    // Callers recombine a page number and offset originally produced by `state_page_number_and_offset` for an
+    // existing id, so the index is in range and the clamp does not act.
+    Id::clamped(id as u32)
 }
 
 #[cfg(test)]

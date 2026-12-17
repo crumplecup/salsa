@@ -953,10 +953,10 @@ unsafe impl Slot for DummySlot {
 fn make_id(page: PageIndex, slot: SlotIndex) -> Id {
     let page = page.0 as u32;
     let slot = slot.0 as u32;
-    // SAFETY: The slot is below `PAGE_LEN` and the page below `MAX_PAGES`, which `SlotIndex` and
-    // `PageIndex` keep in every way they can be made that reaches here, so the index is at most
-    // `MAX_PAGES * PAGE_LEN - 1`, which is below `Id::MAX_U32`.
-    unsafe { Id::from_index((page << PAGE_LEN_BITS) | slot) }
+    // The slot is below `PAGE_LEN` and the page below `MAX_PAGES`, which `SlotIndex` and `PageIndex` keep in
+    // every way they can be made that reaches here, so the index is at most `MAX_PAGES * PAGE_LEN - 1`, which is
+    // below `Id::MAX_U32` (a test below holds it), and the clamp does not act.
+    Id::clamped((page << PAGE_LEN_BITS) | slot)
 }
 
 #[inline]
