@@ -109,10 +109,11 @@ where
             // With persistence the one refresh returns the revisions, and everything this step reads of the
             // memo is read from them: the memo is not looked up again for the snapshot and the origin.
             #[cfg(feature = "persistence")]
-            let revisions = ingredient.accumulated_revisions(
+            let revisions = crate::ingredient::Linked::new(
                 crate::database::AsDynDatabase::as_dyn_database(db),
-                k.key_index(),
-            );
+                k.ingredient_index(),
+            )
+            .accumulated_revisions(k.key_index());
             #[cfg(feature = "persistence")]
             let (accumulated_map, input) =
                 (revisions.accumulated(), revisions.accumulated_inputs.load());

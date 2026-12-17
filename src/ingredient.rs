@@ -80,6 +80,78 @@ impl<'a> Linked<'a> {
     pub fn fingerprint(&self, input: Id) -> Option<u64> {
         self.ingredient.fingerprint(self.db, input)
     }
+
+    /// Every ingredient of the storage of `db`.
+    pub(crate) fn all(db: &'a dyn Database) -> impl Iterator<Item = Linked<'a>> {
+        db.zalsa().ingredients().map(move |ingredient| Linked {
+            ingredient,
+            db: OwnDatabase { db },
+        })
+    }
+
+    pub(crate) fn ingredient(&self) -> &'a dyn Ingredient {
+        self.ingredient
+    }
+
+    /// Refresh and borrow accumulated values through their owning database.
+    /// The database borrow protects returned payloads, and the ingredient was found in its storage, so
+    /// the erased database pointer can be used.
+    ///
+    /// The database must remain borrowed while its accumulated values are used:
+    ///
+    /// ```compile_fail,E0505
+    /// use salsa::{Database, Id};
+    /// use salsa::plumbing::{IngredientIndex, Linked};
+    ///
+    /// fn release_while_borrowed(db: Box<dyn Database>, index: IngredientIndex, key: Id) {
+    ///     let payloads = Linked::new(db.as_ref(), index).accumulated_in(key);
+    ///     drop(db);
+    ///     std::hint::black_box(payloads);
+    /// }
+    /// ```
+    #[cfg(feature = "accumulator")]
+    pub fn accumulated_in(
+        &self,
+        key_index: Id,
+    ) -> (
+        Option<&'a crate::accumulator::accumulated_map::AccumulatedMap>,
+        crate::accumulator::accumulated_map::InputAccumulatedValues,
+    ) {
+        self.ingredient.accumulated_in(self.db, key_index)
+    }
+
+    #[cfg(feature = "accumulator")]
+    #[allow(private_interfaces)]
+    pub(crate) fn accumulated_revisions(
+        &self,
+        key_index: Id,
+    ) -> &'a crate::zalsa_local::QueryRevisions {
+        self.ingredient.accumulated_revisions(self.db, key_index)
+    }
+
+    pub(crate) fn keep_variants(&self) -> Option<(u64, u64)> {
+        self.ingredient
+            .as_layered()
+            .map(|layered| layered.keep_variants(self.db))
+    }
+
+    pub fn verify_persisted(&self, part: usize, parts: usize) {
+        self.ingredient
+            .as_persist()
+            .verify_persisted(self.db, part, parts);
+    }
+
+    pub fn verify_persisted_by_closure(&self) {
+        self.ingredient
+            .as_persist()
+            .verify_persisted_by_closure(self.db);
+    }
+
+    pub fn verify_persisted_key(&self, input: Id) {
+        self.ingredient
+            .as_persist()
+            .verify_persisted_key(self.db, input);
+    }
 }
 
 /// What an ingredient that allocates pages of the table is told once all jars are registered.
@@ -278,37 +350,18 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         seen: &mut FxHashSet<DatabaseKeyIndex>,
     );
 
-    /// Refresh and borrow accumulated values through their owning database.
-    /// The database borrow protects returned payloads, and ownership is checked
-    /// before an erased database pointer can be used.
-    ///
-    /// The database must remain borrowed while its accumulated values are used:
-    ///
-    /// ```compile_fail,E0505
-    /// use salsa::{Database, Id};
-    /// use salsa::plumbing::Ingredient;
-    ///
-    /// fn release_while_borrowed(ingredient: &dyn Ingredient, db: Box<dyn Database>, key: Id) {
-    ///     let payloads = ingredient.accumulated_in(db.as_ref(), key);
-    ///     drop(db);
-    ///     std::hint::black_box(payloads);
-    /// }
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// Panics if this ingredient belongs to another database.
+    /// Refresh and borrow accumulated values through their owning database ([`Linked::accumulated_in`]).
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    #[doc(hidden)]
     fn accumulated_in<'db>(
         &'db self,
-        db: &'db dyn Database,
+        db: OwnDatabase<'db>,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
-        db.zalsa().assert_ingredient(self);
-        self.accumulated(crate::key::DbAndStorage::new(db), key_index)
+        self.accumulated(crate::key::DbAndStorage::new(db.database()), key_index)
     }
 
     /// The revisions of the memo of `key_index` once it is refreshed as [`Self::accumulated_in`] does, which is
@@ -316,13 +369,13 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     ///
     /// # Panics
     ///
-    /// Panics if this ingredient belongs to another database, or is not a function.
+    /// Panics if this ingredient is not a function.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     #[allow(private_interfaces)]
     #[doc(hidden)]
     fn accumulated_revisions<'db>(
         &'db self,
-        db: &'db dyn Database,
+        db: OwnDatabase<'db>,
         key_index: Id,
     ) -> &'db crate::zalsa_local::QueryRevisions {
         let _ = (db, key_index);
@@ -574,7 +627,7 @@ pub trait LayeredIngredient: Ingredient {
     /// Keep what the memos the layer recorded hold now depend on, while the values they read are in force (see [`crate::variants`]): how many were, and how many could not
     /// be for what they read.
     #[doc(hidden)]
-    fn keep_variants(&self, _db: &dyn Database) -> (u64, u64) {
+    fn keep_variants(&self, _db: OwnDatabase<'_>) -> (u64, u64) {
         (0, 0)
     }
 
@@ -621,7 +674,7 @@ pub trait PersistIngredient: Ingredient {
     /// Verify the memo of `input`, if it is persisted and not current.
     /// Keys requiring their creator's validation are left to the ordinary query walk.
     #[doc(hidden)]
-    fn verify_persisted_key(&self, _db: &dyn Database, _input: Id) {}
+    fn verify_persisted_key(&self, _db: OwnDatabase<'_>, _input: Id) {}
     /// Whether `input`, a key of a query, is still the value it was, made so that it can be read in this revision. Only what is interned or a tracked struct can
     /// be gone: an input is there.
     #[doc(hidden)]
@@ -679,11 +732,11 @@ pub trait PersistIngredient: Ingredient {
     /// goes with the revision they are valid at. A query a memo reads may have run again since the
     /// memo was verified, onto inputs that did not exist then: the memo is still valid, but
     /// saved with those inputs and its old revision it would be found out of date.
-    fn verify_persisted(&self, _db: &dyn Database, _part: usize, _parts: usize) {}
+    fn verify_persisted(&self, _db: OwnDatabase<'_>, _part: usize, _parts: usize) {}
     /// Verify the persisted memos that what flattening them sees is enough to verify (see
     /// `flatten::Closure`), at the current revision. It runs no query, so ingredients can do it
     /// on several threads at once; the rest are verified by `verify_persisted`.
-    fn verify_persisted_by_closure(&self, _db: &dyn Database) {}
+    fn verify_persisted_by_closure(&self, _db: OwnDatabase<'_>) {}
     /// Whether a persisted memo's dependency on `input` is saved as the watermark edge instead:
     /// the input is of the durability that rarely changes, and the memo is out of date whenever
     /// any such input has changed, without saying which.

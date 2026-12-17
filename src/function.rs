@@ -9,8 +9,6 @@ use std::fmt;
 use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
-#[cfg(feature = "persistence")]
-use crate::Database;
 use crate::cycle::{CycleRecoveryStrategy, IterationStamp, ProvisionalStatus};
 #[cfg(feature = "persistence")]
 use crate::flatten::EdgeFlattener;
@@ -1203,14 +1201,13 @@ where
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     fn accumulated_in<'db>(
         &'db self,
-        db: &'db dyn Database,
+        db: crate::ingredient::OwnDatabase<'db>,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
-        let zalsa = db.zalsa();
-        zalsa.assert_ingredient(self);
+        let (zalsa, db) = (db.storage(), db.database());
         let view = self
             .view_caster_in(zalsa)
             .try_downcast(db)
@@ -1222,11 +1219,10 @@ where
     #[allow(private_interfaces)]
     fn accumulated_revisions<'db>(
         &'db self,
-        db: &'db dyn Database,
+        db: crate::ingredient::OwnDatabase<'db>,
         key_index: Id,
     ) -> &'db crate::zalsa_local::QueryRevisions {
-        let zalsa = db.zalsa();
-        zalsa.assert_ingredient(self);
+        let (zalsa, db) = (db.storage(), db.database());
         let view = self
             .view_caster_in(zalsa)
             .try_downcast(db)
@@ -1502,9 +1498,8 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn keep_variants(&self, database: &dyn Database) -> (u64, u64) {
-        database.zalsa().assert_ingredient(self);
-        keep::keep_variants(self, database)
+    fn keep_variants(&self, database: crate::ingredient::OwnDatabase<'_>) -> (u64, u64) {
+        keep::keep_variants(self, database.database())
     }
 }
 
@@ -1609,16 +1604,15 @@ where
             false
         }
     }
-    fn verify_persisted_by_closure(&self, db: &dyn Database) {
-        let zalsa = db.zalsa();
-        zalsa.assert_ingredient(self);
+    fn verify_persisted_by_closure(&self, own: crate::ingredient::OwnDatabase<'_>) {
+        let (zalsa, db) = (own.storage(), own.database());
         // Flattened value dependencies cannot update accumulator summaries. Use
         // native verification without running queries when accumulators are enabled.
         #[cfg(feature = "accumulator")]
         if zalsa.has_accumulators() {
             crate::tracing::diag!(DEBUG, target: "salsa::persistence", ingredient = C::DEBUG_NAME, strategy = "native_accumulators", "verification preserves the accumulator contributor graph");
             crate::function::maybe_changed_after::running_nothing(|| {
-                crate::ingredient::PersistIngredient::verify_persisted(self, db, 0, 1);
+                crate::ingredient::PersistIngredient::verify_persisted(self, own, 0, 1);
             });
             return;
         }
@@ -1628,9 +1622,8 @@ where
         };
         persistence::verify_by_closure(self, crate::database::AsDynDatabase::as_dyn_database(db));
     }
-    fn verify_persisted(&self, db: &dyn Database, part: usize, parts: usize) {
-        let zalsa = db.zalsa();
-        zalsa.assert_ingredient(self);
+    fn verify_persisted(&self, db: crate::ingredient::OwnDatabase<'_>, part: usize, parts: usize) {
+        let (zalsa, db) = (db.storage(), db.database());
         if !C::PERSIST {
             return;
         }
@@ -1704,9 +1697,8 @@ where
             }
         }
     }
-    fn verify_persisted_key(&self, db: &dyn Database, input: Id) {
-        let zalsa = db.zalsa();
-        zalsa.assert_ingredient(self);
+    fn verify_persisted_key(&self, db: crate::ingredient::OwnDatabase<'_>, input: Id) {
+        let (zalsa, db) = (db.storage(), db.database());
         let Some(input_ingredient) = zalsa.memo_key_input(self.database_key_index(input)) else {
             return;
         };

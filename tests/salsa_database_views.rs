@@ -164,32 +164,28 @@ fn fingerprints_reject_unallocated_query_keys() {
     assert_eq!(viewed(&other, other_source), 9021);
 }
 
+/// Accumulated values are borrowed through `Linked`, which holds the database the ingredient is found in: another
+/// database cannot be given with it, so what is left to see is that the header and both databases stay usable.
 #[cfg(feature = "accumulator")]
 #[test]
-fn checked_accumulator_access_rejects_foreign_storage_before_casting() {
+fn accumulated_access_through_the_own_database_keeps_headers_usable() {
+    use salsa::plumbing::Linked;
+
     let db = small();
     let root = Root::new(&db, 0);
     let source = Source::new(&db, root, 10);
     assert_eq!(diagnosed(&db, source), 17);
-    let query = db
-        .zalsa()
-        .lookup_ingredient(db.zalsa().lookup_jar_by_type::<diagnosed>());
-    let payloads = query.accumulated_in(&db, source.as_id()).0.unwrap();
+    let query = Linked::new(&db, db.zalsa().lookup_jar_by_type::<diagnosed>());
+    let payloads = query.accumulated_in(source.as_id()).0.unwrap();
 
     let other = wide();
     let other_root = Root::new(&other, 0);
     let other_source = Source::new(&other, other_root, 20);
     assert_eq!(diagnosed(&other, other_source), 9021);
-    let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        query.accumulated_in(&other, other_source.as_id())
-    }));
-    assert!(rejected.is_err());
 
-    // The rejected cast leaves both the retained header and the other database's
-    // diagnostics usable, despite the concrete databases having different layouts.
     assert!(std::ptr::eq(
         payloads,
-        query.accumulated_in(&db, source.as_id()).0.unwrap()
+        query.accumulated_in(source.as_id()).0.unwrap()
     ));
     assert_eq!(diagnosed::accumulated::<Diagnostic>(&db, source)[0].0, 17);
     assert_eq!(
@@ -197,17 +193,9 @@ fn checked_accumulator_access_rejects_foreign_storage_before_casting() {
         9021
     );
 
-    // Non-function ingredients use the checked fallback to the erased API.
-    let input = db
-        .zalsa()
-        .lookup_ingredient(db.zalsa().ingredient_index(source.as_id()));
-    assert!(input.accumulated_in(&db, source.as_id()).0.is_none());
-    assert!(
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            input.accumulated_in(&other, other_source.as_id())
-        }))
-        .is_err()
-    );
+    // Non-function ingredients use the fallback to the erased API.
+    let input = Linked::new(&db, db.zalsa().ingredient_index(source.as_id()));
+    assert!(input.accumulated_in(source.as_id()).0.is_none());
 }
 
 #[test]
@@ -262,29 +250,6 @@ fn verification_and_ownership_use_their_database_view() {
 }
 
 #[test]
-fn verification_rejects_foreign_ingredients_before_accessing_storage() {
-    let db = small();
-    let other = wide();
-    let index = db.zalsa().lookup_jar_by_type::<viewed>();
-    let _ = other.zalsa().lookup_jar_by_type::<viewed>();
-    let ingredient = db.zalsa().lookup_ingredient(index);
-    for action in 0..3 {
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match action {
-            0 => ingredient.as_persist().verify_persisted(&other, 0, 1),
-            1 => ingredient.as_persist().verify_persisted_by_closure(&other),
-            _ => ingredient
-                .as_persist()
-                .verify_persisted_key(&other, Id::from_bits(1)),
-        }));
-        let panic = result.unwrap_err();
-        assert_eq!(
-            panic.downcast_ref::<&str>(),
-            Some(&"ingredient belongs to a different database")
-        );
-    }
-}
-
-#[test]
 fn targeted_verification_ignores_unallocated_and_unrelated_keys() {
     let mut db = small();
     let root = Root::new(&db, 0);
@@ -297,9 +262,8 @@ fn targeted_verification_ignores_unallocated_and_unrelated_keys() {
         root.as_id(),
     ];
     root.set_value(&mut db).to(1);
-    let ingredient = db.zalsa().lookup_ingredient(query);
     for key in keys {
-        ingredient.as_persist().verify_persisted_key(&db, key);
+        salsa::plumbing::Linked::new(&db, query).verify_persisted_key(key);
     }
     assert_eq!(viewed(&db, source), 17);
 }

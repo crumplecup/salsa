@@ -352,10 +352,7 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
                         // Refresh native output owners before any scalar child
                         // can read-lock their fields. Header variants may supply
                         // contributions without reconstructing return values.
-                        ingredient.accumulated_in(
-                            db,
-                            key.key_index(),
-                        );
+                        Linked::new(db, key.ingredient_index()).accumulated_in(key.key_index());
                     }
                 }
                 if !read.iter().all(&value_matches) {
