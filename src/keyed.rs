@@ -328,9 +328,8 @@ pub fn changed_at(db: &dyn Database, key: Id) -> Revision {
 
 impl Ingredient for KeyedIngredient {
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: &dyn Database, input: Id) -> Option<u64> {
-        db.zalsa().assert_ingredient(self);
-        self.holds(db, input)
+    fn fingerprint(&self, db: crate::ingredient::OwnDatabase<'_>, input: Id) -> Option<u64> {
+        self.holds(db.database(), input)
     }
 
     fn location(&self) -> &'static Location {

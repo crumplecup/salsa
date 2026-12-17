@@ -1029,9 +1029,8 @@ where
     C: Configuration,
 {
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: &dyn Database, input: Id) -> Option<u64> {
-        let zalsa = db.zalsa();
-        zalsa.assert_ingredient(self);
+    fn fingerprint(&self, db: crate::ingredient::OwnDatabase<'_>, input: Id) -> Option<u64> {
+        let zalsa = db.storage();
         zalsa.memo_key_input(self.database_key_index(input))?;
         if !C::PERSIST {
             return None;
@@ -1049,7 +1048,7 @@ where
         // What is compared with may never have been asked for in this process, which is what sets a query up: set up here, if its view is registered, and told nothing of
         // if not.
         Ingredient::init_view_caster(self, zalsa);
-        let view = self.view_caster.get()?.try_downcast(db)?;
+        let view = self.view_caster.get()?.try_downcast(db.database())?;
         // An empty slot (a flip's result that the swap took out) is filled from what was kept for it, if that matches: what a result read is the same whether or not
         // something else has asked for it first.
         self.give_back_into_empty_slot(view, zalsa, input);

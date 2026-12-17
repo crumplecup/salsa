@@ -4,6 +4,8 @@
 //! the external reads of the entire computation. Fields made inside that graph
 //! are consequences of those reads, rather than requirements on today's fields.
 
+#[cfg(feature = "persistence")]
+use crate::ingredient::Linked;
 use std::sync::Arc;
 
 use crate::accumulator::accumulated_map::AccumulatedMap;
@@ -202,7 +204,10 @@ impl ContributionSnapshot {
             if ingredient.answers_without_a_revision() && !ingredient.is_persistable() {
                 native_keys.insert(key);
             } else {
-                reads.push((key, ingredient.fingerprint(db, key.key_index())?));
+                reads.push((
+                    key,
+                    Linked::new(db, key.ingredient_index()).fingerprint(key.key_index())?,
+                ));
             }
         }
         persistable &= native_keys.is_empty();
@@ -240,15 +245,11 @@ impl ContributionSnapshot {
     }
 
     pub(crate) fn matches(&self, db: &dyn Database) -> bool {
-        let zalsa = db.zalsa();
         self.native_keys
             .iter()
             .all(|&key| AccumulatorGraph::validate_key(db, key))
             && self.reads.iter().all(|&(key, held)| {
-                zalsa
-                    .lookup_ingredient(key.ingredient_index())
-                    .fingerprint(db, key.key_index())
-                    == Some(held)
+                Linked::new(db, key.ingredient_index()).fingerprint(key.key_index()) == Some(held)
             })
     }
 

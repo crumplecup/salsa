@@ -10,6 +10,8 @@ use crate::function::memo::MemoHeader;
 use crate::function::sync::{ClaimResult, Reentrancy, SyncTable};
 #[cfg(feature = "accumulator")]
 use crate::function::{accumulator_graph, contribution_snapshot};
+#[cfg(feature = "persistence")]
+use crate::ingredient::Linked;
 use crate::key::DatabaseKeyIndex;
 use crate::zalsa::{IngredientIndex, Zalsa};
 
@@ -287,7 +289,7 @@ pub(super) fn keep_variants(source: &dyn KeepSource, database: &dyn Database) ->
                 pending.extend(below);
             } else if let (Some(read), Some(held)) = (
                 read.as_mut(),
-                ingredient.fingerprint(database, key.key_index()),
+                Linked::new(database, key.ingredient_index()).fingerprint(key.key_index()),
             ) {
                 read.push((key, held));
             } else {
@@ -309,7 +311,7 @@ pub(super) fn keep_variants(source: &dyn KeepSource, database: &dyn Database) ->
                 if ingredient.is_tracked_struct() {
                     read.push((
                         crate::key::DatabaseKeyIndex::new(index, held),
-                        ingredient.fingerprint(database, held)?,
+                        Linked::new(database, index).fingerprint(held)?,
                     ));
                 }
             }

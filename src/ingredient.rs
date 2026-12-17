@@ -1,6 +1,7 @@
 use std::any::{Any, TypeId};
 use std::fmt;
 
+#[cfg(feature = "persistence")]
 use crate::Database;
 use crate::function::{FunctionIngredientRef, VerifyResult};
 use crate::hash::{FxHashSet, FxIndexSet};
@@ -30,6 +31,55 @@ pub trait Jar: Any {
 pub struct Location {
     pub file: &'static str,
     pub line: u32,
+}
+
+/// A database that is the one an ingredient was found in: its storage has the ingredient.
+///
+/// The ingredient methods that read through a database take this, so they do not have to check that the ingredient and the
+/// database go together: only [`Linked`] makes one, and it makes it with the ingredient it holds, which it looks up in
+/// the database's storage.
+#[doc(hidden)]
+#[cfg(feature = "persistence")]
+#[derive(Clone, Copy)]
+pub struct OwnDatabase<'a> {
+    db: &'a dyn Database,
+}
+
+#[cfg(feature = "persistence")]
+impl<'a> OwnDatabase<'a> {
+    /// The database.
+    pub(crate) fn database(self) -> &'a dyn Database {
+        self.db
+    }
+
+    /// The storage of the database, which has the ingredient.
+    pub(crate) fn storage(self) -> &'a Zalsa {
+        self.db.zalsa()
+    }
+}
+
+/// An ingredient with the database whose storage it is found in: the way to call what reads through the database.
+#[doc(hidden)]
+#[cfg(feature = "persistence")]
+pub struct Linked<'a> {
+    ingredient: &'a dyn Ingredient,
+    db: OwnDatabase<'a>,
+}
+
+#[cfg(feature = "persistence")]
+impl<'a> Linked<'a> {
+    /// The ingredient at `index` of the storage of `db`.
+    pub fn new(db: &'a dyn Database, index: IngredientIndex) -> Self {
+        Self {
+            ingredient: db.zalsa().lookup_ingredient(index),
+            db: OwnDatabase { db },
+        }
+    }
+
+    #[cfg(feature = "persistence")]
+    pub fn fingerprint(&self, input: Id) -> Option<u64> {
+        self.ingredient.fingerprint(self.db, input)
+    }
 }
 
 /// What an ingredient that allocates pages of the table is told once all jars are registered.
@@ -103,7 +153,8 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// A number standing for what a dependency on `input` holds now, brought up to date first: the same for the same value in any process of one saved state, in which
     /// interned ids are never reused. `None` for what cannot be told so, and a result that depends on it is not given back by it (see [`crate::variants`]).
     #[doc(hidden)]
-    fn fingerprint(&self, _db: &dyn Database, _input: Id) -> Option<u64> {
+    #[cfg(feature = "persistence")]
+    fn fingerprint(&self, _db: OwnDatabase<'_>, _input: Id) -> Option<u64> {
         None
     }
 

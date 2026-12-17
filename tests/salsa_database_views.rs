@@ -142,28 +142,24 @@ fn copied_downcasters_check_the_concrete_database_before_casting() {
     );
 }
 
+/// A fingerprint is asked of an ingredient through the database it is found in (`Linked`), so a database of another
+/// storage cannot be given with it: that is not a case that is checked any more, it cannot be written.
 #[test]
-fn fingerprints_reject_foreign_storage_and_unallocated_query_keys() {
+fn fingerprints_reject_unallocated_query_keys() {
     let db = small();
     let root = Root::new(&db, 0);
     let source = Source::new(&db, root, 10);
     assert_eq!(viewed(&db, source), 17);
-    let query = db
-        .zalsa()
-        .lookup_ingredient(db.zalsa().lookup_jar_by_type::<viewed>());
-    assert!(query.fingerprint(&db, source.as_id()).is_some());
+    let query = salsa::plumbing::Linked::new(&db, db.zalsa().lookup_jar_by_type::<viewed>());
+    assert!(query.fingerprint(source.as_id()).is_some());
     for key in [Id::from_bits(u64::MAX), root.as_id()] {
-        assert!(query.fingerprint(&db, key).is_none());
+        assert!(query.fingerprint(key).is_none());
     }
 
     let other = wide();
     let other_root = Root::new(&other, 0);
     let other_source = Source::new(&other, other_root, 20);
     assert_eq!(viewed(&other, other_source), 9021);
-    let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        query.fingerprint(&other, other_source.as_id())
-    }));
-    assert!(rejected.is_err());
     assert_eq!(viewed(&db, source), 17);
     assert_eq!(viewed(&other, other_source), 9021);
 }

@@ -1299,9 +1299,8 @@ where
 
     /// Whether the slot of `input` holds the struct the id is of: its generation, if it does and the struct is there.
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: &dyn crate::Database, input: Id) -> Option<u64> {
-        let zalsa = db.zalsa();
-        zalsa.assert_ingredient(self);
+    fn fingerprint(&self, db: crate::ingredient::OwnDatabase<'_>, input: Id) -> Option<u64> {
+        let zalsa = db.storage();
         SlotMetadata::<C>::new(zalsa.table(), input)
             .is_present(input)
             .then_some(u64::from(input.generation()))

@@ -6,6 +6,8 @@ use crate::function::memo::{Memo, MemoHeader};
 use crate::function::sync::ReleaseMode;
 use crate::function::{ClaimGuard, ClaimResult, Configuration, IngredientImpl, Reentrancy};
 use crate::hash::{FxHashSet, FxIndexMap, FxIndexSet};
+#[cfg(feature = "persistence")]
+use crate::ingredient::Linked;
 use crate::ingredient_cache::Bound;
 use crate::memo_ingredient_indices::MemoIndex;
 use crate::plumbing::ZalsaLocal;
@@ -209,7 +211,7 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
     let mut matched_snapshot = None;
     let value_matches = |&(key, held): &(DatabaseKeyIndex, u64)| {
         let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-        let current = ingredient.fingerprint(db, key.key_index());
+        let current = Linked::new(db, key.ingredient_index()).fingerprint(key.key_index());
         if current != Some(held) {
             crate::tracing::diag!(DEBUG, target: "salsa::variants",
                 query = query_name,

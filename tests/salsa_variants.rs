@@ -1313,8 +1313,8 @@ fn a_query_fingerprint_validates_an_idle_interned_key_first() {
     // A shared set can put the function before the key's own validation edge.
     // Ask for its fingerprint without interning the key in this revision.
     let zalsa = db.zalsa();
-    let query = zalsa.lookup_ingredient(zalsa.lookup_jar_by_type::<of_the_asked>());
-    assert!(query.fingerprint(&db, id).is_some());
+    let query = salsa::plumbing::Linked::new(&db, zalsa.lookup_jar_by_type::<of_the_asked>());
+    assert!(query.fingerprint(id).is_some());
 }
 
 /// Interns its key only under the first context's setting.

@@ -52,7 +52,7 @@ fn node<'db>(db: &'db dyn Database, input: Input) -> Node<'db> {
 }
 
 #[salsa::tracked(returns(ref))]
-fn summary<'db>(db: &'db dyn Database, input: Input) -> String {
+fn summary(db: &dyn Database, input: Input) -> String {
     let node = node(db, input);
     format!(
         "{} {} {}",
