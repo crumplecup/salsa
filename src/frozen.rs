@@ -139,6 +139,27 @@ impl<T: Immutable + ?Sized> Immutable for &T {
     }
 }
 
+impl<T: Immutable + ?Sized> Immutable for Box<T> {
+    #[inline]
+    fn immutable() -> NoInteriorMutability<Self> {
+        NoInteriorMutability::made()
+    }
+}
+
+impl<T: Immutable> Immutable for Vec<T> {
+    #[inline]
+    fn immutable() -> NoInteriorMutability<Self> {
+        NoInteriorMutability::made()
+    }
+}
+
+impl<A: Immutable, B: Immutable, C: Immutable> Immutable for (A, B, C) {
+    #[inline]
+    fn immutable() -> NoInteriorMutability<Self> {
+        NoInteriorMutability::made()
+    }
+}
+
 impl<A: Immutable, B: Immutable> Immutable for (A, B) {
     #[inline]
     fn immutable() -> NoInteriorMutability<Self> {
@@ -171,6 +192,13 @@ impl<T: Immutable> Immutable for Option<T> {
 /// `UnsafeCell`) are not `Copy`, and one that has no lifetime cannot be written with a value of a shorter one.
 #[inline]
 pub const fn plain<T: Copy + 'static>() -> NoInteriorMutability<T> {
+    NoInteriorMutability::made()
+}
+
+/// A type that holds no lifetime: whatever it has inside, nothing of a shorter lifetime can be written into it, because
+/// there is no place in it for one.
+#[inline]
+pub const fn static_type<T: ?Sized + 'static>() -> NoInteriorMutability<T> {
     NoInteriorMutability::made()
 }
 

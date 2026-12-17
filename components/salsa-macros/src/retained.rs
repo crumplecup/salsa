@@ -71,6 +71,23 @@ fn evidence_of(field: &syn::Field) -> Option<syn::Path> {
     with
 }
 
+/// Whether the field says `#[immutable(static_type)]`: its type holds no lifetime, which the call of
+/// `salsa::frozen::static_type` makes the compiler check.
+fn is_static_type(field: &syn::Field) -> bool {
+    field
+        .attrs
+        .iter()
+        .filter(|attr| attr.path().is_ident("immutable"))
+        .any(|attr| {
+            let mut found = false;
+            let _ = attr.parse_nested_meta(|meta| {
+                found |= meta.path.is_ident("static_type");
+                Ok(())
+            });
+            found
+        })
+}
+
 /// Whether the field says `#[immutable(plain)]`: its type has no lifetime and is `Copy`, which the call of
 /// `salsa::frozen::plain` makes the compiler check.
 fn is_plain(field: &syn::Field) -> bool {
@@ -225,7 +242,7 @@ pub(crate) fn immutable_derive(input: syn::DeriveInput) -> syn::Result<TokenStre
     let ident = &input.ident;
     let field_types: Vec<syn::Type> = all_fields(&input.data)
         .into_iter()
-        .filter(|field| !is_plain(field) && evidence_of(field).is_none())
+        .filter(|field| !is_plain(field) && !is_static_type(field) && evidence_of(field).is_none())
         .map(|field| field.ty.clone())
         .collect();
     let asks = &|field: &syn::Field, binding: TokenStream| {
@@ -233,6 +250,9 @@ pub(crate) fn immutable_derive(input: syn::DeriveInput) -> syn::Result<TokenStre
         let evidence = if let Some(with) = evidence_of(field) {
             // The evidence of a type of another crate, which a restatement of it makes (`remote`): its function.
             quote! { #with() }
+        } else if is_static_type(field) {
+            // A type with no lifetime, which the compiler checks at the call.
+            quote! { ::salsa::frozen::static_type::<#ty>() }
         } else if is_plain(field) {
             // A type with no lifetime and `Copy`, which the compiler checks at the call: no evidence to ask for.
             quote! { ::salsa::frozen::plain::<#ty>() }
