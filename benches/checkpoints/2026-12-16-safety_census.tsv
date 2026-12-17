@@ -218,3 +218,13 @@ f28652c8d7	salsa::panic_assert	63
 f28652c8d7	salsa::panic_debug	44
 f28652c8d7	salsa::panic_expect	57
 f28652c8d7	salsa::panic_unwrap	34
+2ac1870d0e	salsa::unsafe_block	161
+2ac1870d0e	salsa::unsafe_fn	45
+2ac1870d0e	salsa::unsafe_trait	5
+2ac1870d0e	salsa::unsafe_impl	24
+2ac1870d0e	salsa::unsafe_marker	51
+2ac1870d0e	salsa::panic_explicit	66
+2ac1870d0e	salsa::panic_assert	63
+2ac1870d0e	salsa::panic_debug	44
+2ac1870d0e	salsa::panic_expect	57
+2ac1870d0e	salsa::panic_unwrap	34
