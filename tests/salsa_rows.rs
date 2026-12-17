@@ -232,6 +232,34 @@ fn values_that_share_parts_are_saved_as_rows_and_restore_as_they_were() {
     std::fs::remove_dir_all(directory).ok();
 }
 
+/// Says nothing is held: the walk is made for what it has to read.
+struct Nothing;
+
+impl salsa::Tracer for Nothing {
+    fn mark(&mut self, _: usize) {}
+}
+
+/// A memo that was restored and not read is decoded when the walk of the handles reaches it, with no query running to attach the
+/// database to the thread: the rows its bytes name are found in the table of the storage that is walked.
+#[test]
+fn a_restored_value_that_names_rows_is_decoded_by_the_walk_of_the_handles() {
+    let _exclusive = exclusive();
+    let directory = directory("walk");
+    let path = directory.join("db.saved");
+    let mut db = live();
+    answers(&db);
+    save(&mut db, b"", None, &path).expect("the database saves");
+
+    let file = SavedFile::open(&path).expect("the file opens");
+    let mut db = restored(&file);
+    let ran = RAN.load(Ordering::Relaxed);
+    // Nothing has read a memo: the walk is the first to decode them.
+    salsa::Database::trace_handles(&mut db, &mut Nothing);
+    assert_eq!(answers(&db), expected());
+    assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
+    std::fs::remove_dir_all(directory).ok();
+}
+
 #[test]
 fn a_save_of_what_nothing_changed_writes_no_rows_and_keeps_the_table() {
     let _exclusive = exclusive();
