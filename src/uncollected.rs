@@ -60,9 +60,18 @@ impl<'db> Uncollected<'db> {
 /// [`Erasure::restore_held`](crate::Erasure::restore_held)'s.
 ///
 /// It says something of one value, and so is made for that value only: by [`Self::of`], where nothing is
-/// freed, or by [`Self::counted`], where the value is held by a count that only a collection lowers.
+/// freed, or by [`Self::counting`], where the value is held by a count that only a collection lowers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Held<'db>(PhantomData<&'db ()>);
+
+/// What holds a count of a value: the value is alive while a borrow of the holder is, because only a collection lowers
+/// the count, and the collection keeps what the value reaches.
+///
+/// # Safety
+///
+/// The implementor holds, for as long as it exists, a count of the value that it is the holder of, which nothing but a
+/// collection lowers, and which a collection that sees it keeps the value (and so what it reaches) for.
+pub unsafe trait Counted {}
 
 impl<'db> Held<'db> {
     /// Evidence for any value, for as long as no collection frees anything.
@@ -71,16 +80,9 @@ impl<'db> Held<'db> {
         Self(PhantomData)
     }
 
-    /// Evidence for a value that the caller holds a count of for `'db`, which nothing but a collection lowers, and
-    /// which keeps what the value reaches.
-    ///
-    /// # Safety
-    ///
-    /// The value that the handle with this names must be one that a collection keeps for `'db`: it is held by a
-    /// count that is not lowered for `'db` (a count held, or one that is never lowered), and the collection marks
-    /// everything that it reaches.
+    /// Evidence for the value that `holder` holds a count of, for as long as `holder` is borrowed.
     #[inline]
-    pub unsafe fn counted() -> Self {
+    pub fn counting<C: Counted>(_holder: &'db C) -> Self {
         Self(PhantomData)
     }
 }
