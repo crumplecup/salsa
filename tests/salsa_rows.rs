@@ -96,8 +96,12 @@ impl serde::Serialize for Tree {
     }
 }
 
+/// How many trees were decoded.
+static DECODED: AtomicUsize = AtomicUsize::new(0);
+
 impl<'de> serde::Deserialize<'de> for Tree {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        DECODED.fetch_add(1, Ordering::Relaxed);
         let wire = Wire::deserialize(deserializer)?;
         read(wire).map_err(serde::de::Error::custom)
     }
@@ -232,17 +236,18 @@ fn values_that_share_parts_are_saved_as_rows_and_restore_as_they_were() {
     std::fs::remove_dir_all(directory).ok();
 }
 
-/// Says nothing is held: the walk is made for what it has to read.
+/// Says nothing is held: the walk is made for what it does and does not decode.
 struct Nothing;
 
 impl salsa::Tracer for Nothing {
     fn mark(&mut self, _: usize) {}
 }
 
-/// A memo that was restored and not read is decoded when the walk of the handles reaches it, with no query running to attach the
-/// database to the thread: the rows its bytes name are found in the table of the storage that is walked.
+/// A memo that was restored and not read is only bytes, and bytes hold no handle: the walk of the handles does not decode it. (It
+/// would decode the whole restored database to say that it holds nothing, and the decode of a value needs the database to be
+/// attached to the thread, which the collection that makes the walk has no query to do.)
 #[test]
-fn a_restored_value_that_names_rows_is_decoded_by_the_walk_of_the_handles() {
+fn the_walk_of_the_handles_does_not_decode_a_memo_that_nothing_has_read() {
     let _exclusive = exclusive();
     let directory = directory("walk");
     let path = directory.join("db.saved");
@@ -252,10 +257,16 @@ fn a_restored_value_that_names_rows_is_decoded_by_the_walk_of_the_handles() {
 
     let file = SavedFile::open(&path).expect("the file opens");
     let mut db = restored(&file);
-    let ran = RAN.load(Ordering::Relaxed);
-    // Nothing has read a memo: the walk is the first to decode them.
+    let decoded = DECODED.load(Ordering::Relaxed);
     salsa::Database::trace_handles(&mut db, &mut Nothing);
+    assert_eq!(
+        DECODED.load(Ordering::Relaxed),
+        decoded,
+        "the walk decoded a memo"
+    );
+    let ran = RAN.load(Ordering::Relaxed);
     assert_eq!(answers(&db), expected());
+    assert!(DECODED.load(Ordering::Relaxed) > decoded, "reading decodes");
     assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
     std::fs::remove_dir_all(directory).ok();
 }

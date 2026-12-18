@@ -777,9 +777,6 @@ impl<'storage> ExclusiveMemos<'storage> {
 
     #[cfg(feature = "persistence")]
     pub(super) fn trace_handles(&self, tracer: &mut dyn crate::Tracer) {
-        // A memo that was restored and not yet read is decoded by being traced, and no query is running to attach this
-        // database to the thread: the rows its bytes name are found in the table of this storage, held for the walk.
-        let _rows = crate::rows::Scope::reading(&crate::rows::RowsIngredient::table_of(self.zalsa));
         let inspection = self.inspection();
         for ingredient in inspection.ingredients() {
             ingredient.trace_values(tracer);

@@ -668,6 +668,16 @@ impl<C: Configuration> Memo<C> {
             })
     }
 
+    /// The value if it is in memory, as computed or already decoded; a value that is only bytes is not decoded to be looked at.
+    #[cfg(feature = "persistence")]
+    fn value_in_memory(&self) -> Option<&C::Output<'_>> {
+        let value = match self.value.as_ref() {
+            Some(value) => value,
+            None => self.spilled.as_ref()?.restored.get()?,
+        };
+        Some(C::output_erasure().restore(value))
+    }
+
     /// The value, read back from the store if it was spilled.
     pub(super) fn value(&self) -> Option<&C::Output<'_>> {
         let value = match self.value.as_ref() {
@@ -944,7 +954,9 @@ impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
 
     #[cfg(feature = "persistence")]
     fn trace_value(&self, tracer: &mut dyn crate::Tracer) {
-        if let Some(output) = self.value() {
+        // Bytes hold no handle: a memo that was restored and not read is not decoded to say so (that would decode the
+        // whole restored database, and a decode of a type needs a database attached, which the collection has not).
+        if let Some(output) = self.value_in_memory() {
             C::trace_output(output, tracer);
         }
     }
