@@ -58,7 +58,7 @@ when it is found; move it to Done with the commit when it is closed.
 - [ ] cfg variant retention is still quadratic in time after the fingerprint pass (`ca9c8636`): a chain of 256 takes ~63 ms in
   release (contributor graph capture 16 ms, snapshot capture 34 ms, the scalar loop 13 ms) against ~2.5 ms for a star; each result walks
   its prefix again. Needs a compositional representation of descendant graphs (a result's graph points at its predecessor's), which changes
-  `ContributorLinks` and the saved snapshot; plan it before doing it. Each input is also encoded twice, once for each of its two fields.
+  `ContributorLinks` and the saved snapshot; planned in `docs/planning/variant-retention-sharing.md`. Each input is also encoded twice, once for each of its two fields.
 - [ ] cfg per-atom cutoff in RA (measure first)
 - [ ] `FileContents::get` panics for a restored block's source (only if observed)
 

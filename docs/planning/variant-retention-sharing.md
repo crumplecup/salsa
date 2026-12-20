@@ -1,0 +1,88 @@
+# Variant retention: share what results share
+
+Status: **Planned**. `src/function/keep.rs` and its neighbours. Not started beyond the first step (below).
+Issue: `docs/issues/cfg-variant-retention-runtime.md` in Cordial, which found it; the reproduction is `tests/salsa_variant_retention_work.rs`.
+Other open type safety and performance items: `TYPE_SAFETY_FOLLOWUPS.md`.
+
+## Where it stands
+
+Keeping the results of a flip ("variant retention") did work in proportion to the square of a chain's length, in two ways:
+
+1. **Encoding.** Each kept result took a number for every value it read, and a number encodes the value. A result that read a prefix
+   encoded the prefix again. Fixed: Salsa `ca9c8636` makes one `KeepPass` per pass and a value is encoded once in it. Chain of 64:
+   8,320 encodings to 128; the star went from 508 to 128. Test: `tests/salsa_variant_retention_work.rs`.
+2. **Walking.** Not fixed. A chain of 256 takes about 63 ms in release against about 2.5 ms for a star of the same size, and doubles
+   take about 4x. The three phases that re-walk the prefix for every result, measured by phase timers (since removed):
+
+   | Phase | Chain of 256 | What re-walks |
+   | --- | --- | --- |
+   | contributor graph (`AccumulatorGraph::capture_current`) | 16 ms | each call starts an empty `links` memo |
+   | contribution snapshot (`ContributionSnapshot::capture`) | 34 ms | each result builds a flat `nodes` list of every descendant |
+   | scalar loop in `keep_variants` | 13 ms | not yet understood: it should be O(1) per result here |
+
+These are milliseconds from one run; the plan starts by replacing them with instruction counts.
+
+## What the code does, which is what the design has to preserve
+
+* **Three flat structures per kept result**, with overlapping content: the scalar reads (`Read.values`, key and fingerprint), the contributor
+  links (`ContributorLinks`, ordered input edges), and the contribution snapshot (`nodes`, `reads`, `native_keys`). A snapshot's `reads`
+  are the fingerprints of its descendants' leaves; its `nodes` are the descendant headers in a list, with child indices.
+* **The contributor walk computes more than it returns.** `transparent_inputs_with` calls `self.inputs(...)` on a callee (a full recursion
+  to the bottom) before deciding to return only one or two links (the callee's identity), when the callee makes outputs and the traversal
+  retains native producers. The result is O(1) per result and the work is O(depth). Its `links` memo is per call, so the next result
+  starts again.
+* **What is per root and so part of a node's identity**, or else sharing drops it: whether the traversal retains native producers
+  (`capture_current` always does; the save path does not), `has_native`, and `bypassed_keys` (the visited keys of queries whose argument
+  has no codec). A node has to carry these, or be keyed by them.
+* **The memo is only good for a pass.** `current_header` can run `maybe_changed_after` (running nothing) and so can change which memos are
+  verified; a node learned in one pass is not a fact about the next. A pass-level table owned by `KeepPass` has the right lifetime.
+* **A snapshot can be saved**, so its in-memory shape and its saved shape are one decision. Equality of snapshots (`PartialEq`, by
+  `(key, inputs)`) is what lets a kept variant be recognised as the same.
+
+## Design
+
+Make the sharing the representation, so that a prefix cannot be copied by mistake:
+
+* A **node** is immutable and shared: `Arc<Node>`, with its children as `Arc<Node>`, not indices into a per-root list. The pass interns
+  nodes by `(key, retain-native mode)`, so every result that reads a callee holds the same node. A node cannot be mutated once shared, and
+  cannot outlive the pass's facts because it is made only through the pass.
+* The **contributor links** of a result are its direct links plus nodes; `bypassed_keys` and `has_native` are computed once per node and a
+  parent takes the union, sharing a child's set when the others are empty (the common case).
+* The **snapshot** is a root node. Its saved form writes each node once into a node table and refers to it by number: the file for a
+  chain is linear, and reading is the same table. Equality is pointer equality first, then structural.
+* The **scalar loop** is looked at after the other two, since sharing may remove most of it.
+
+This is the same move as the earlier fixes: a fact that was checked in one place and relied on in another becomes a type (a node that
+carries what it must, a pass that owns what it learned).
+
+## Steps
+
+0. **Measure in instructions** (callgrind, `--toggle-collect` on the pass) a chain of 256 and a star, with symbols, split by phase. Settle
+   what the scalar loop's 13 ms is. Nothing below starts before this.
+1. **Share the contributor walk.** Pass-level node table for `transparent_inputs_with`. Test: a counter of nodes computed in a pass
+   (hidden, on `KeepPass`) is `n` for a chain of `n`, at 16 to 512, and the same links result as before (compare to the old capture for
+   every case in `salsa_accumulator_reuse`).
+2. **Share the snapshot in memory.** `Arc<Node>` children, pointer-equality fast path. Test: node visits linear in `n`; every
+   `salsa_accumulator_reuse`, `salsa_variants`, `salsa_variant_lifetimes` test unchanged.
+3. **Save and restore shared nodes.** A node table in the saved snapshot; a version for the new form, and reading of the old. Test: a chain
+   saved and restored keeps its results and the saved size is linear in `n`; an old-format state still restores.
+4. **The scalar loop**, if anything is left of it after 0 to 3.
+5. **Cordial's scenario** (the four-function Cargo fixture), only when asked, as the integration check.
+
+## Acceptance
+
+* Work counters (encodings, nodes, visits) are linear in the chain length at 16 to 512 and not larger for the star. No wall-clock bound.
+* The accumulator-reuse tests named in the issue pass unchanged, including that an empty accumulator stream still invalidates when a later
+  execution emits.
+* A kept result still reads the same values: kept and given-back results are compared, in a differential test, to the code before.
+* No process-global cache; nothing outlives its pass.
+
+## Open questions
+
+* Do the three structures share one node type? The snapshot's nodes carry accumulated payloads, the contributor links do not; a single
+  type with an optional payload is the guess, to be settled in step 0 and step 2.
+* Cycles: `transparent_inputs_with` marks an unfinished node `None` to refuse a cycle. A pass-level table has to keep that meaning for
+  a node that another result reaches while it is in progress (only possible with threads, which a pass does not use, but the table must
+  not make it possible by accident).
+* Whether the saved node table should be per save (one table for the whole save) or per snapshot. Per save is smaller and needs the
+  save's flattener to own it, as it already owns the shared-sets table.
