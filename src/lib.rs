@@ -429,6 +429,7 @@ pub use self::database_impl::DatabaseImpl;
 pub use self::durability::Durability;
 pub use self::event::{Event, EventKind};
 pub use self::existence::Existence;
+pub(crate) use self::existence::Gone;
 pub use self::id::Id;
 pub use self::input::setter::Setter;
 pub use self::key::DatabaseKeyIndex;
@@ -481,6 +482,7 @@ pub mod prelude {
 pub mod plumbing {
     pub use std::any::TypeId;
     pub use std::option::Option::{self, None, Some};
+    pub use std::result::Result;
 
     pub use crate::statistics::note_site;
 
@@ -508,6 +510,7 @@ pub mod plumbing {
     pub use crate::erasure::{
         Erasure, Erasures, Family, InternedFieldsOf, OutputOf, TrackedFieldsOf,
     };
+    pub use crate::existence::Gone;
     pub use crate::id::{AsId, FromId, FromIdWithDb, Id};
     #[cfg(feature = "persistence")]
     pub use crate::ingredient::LayeredIngredient;

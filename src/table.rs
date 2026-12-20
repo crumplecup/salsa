@@ -94,6 +94,23 @@ pub unsafe trait Slot: Any + Send + Sync {
     /// `slot` must point to an initialized `Self` of the table of that database.
     unsafe fn memos(slot: *const Self, current_revision: CurrentRevision) -> *const MemoTable;
 
+    /// As [`Self::memos`], for the slot that `id` names: the memo table, or why `id` does not name the struct in the slot now.
+    ///
+    /// A slot that cannot be deleted or reused is always the one `id` names.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::memos`].
+    unsafe fn try_memos(
+        slot: *const Self,
+        current_revision: CurrentRevision,
+        id: Id,
+    ) -> Result<*const MemoTable, crate::Gone> {
+        let _ = id;
+        // SAFETY: The caller's obligation is that of `memos`.
+        Ok(unsafe { Self::memos(slot, current_revision) })
+    }
+
     /// Access the memo table without validating or locking the slot.
     ///
     /// # Safety
@@ -114,6 +131,12 @@ pub unsafe trait Slot: Any + Send + Sync {
 /// [Slot::memos]
 type SlotMemosFnErased =
     unsafe fn(*const (), current_revision: CurrentRevision) -> *const MemoTable;
+/// [Slot::try_memos]
+type SlotTryMemosFnErased = unsafe fn(
+    *const (),
+    current_revision: CurrentRevision,
+    id: Id,
+) -> Result<*const MemoTable, crate::Gone>;
 /// [Slot::memos_unchecked]
 type SlotMemosUncheckedFnErased = unsafe fn(*const ()) -> *const MemoTable;
 
@@ -131,6 +154,20 @@ unsafe fn memos_of<T: Slot>(
     unsafe { T::memos(slot.cast::<T>(), current_revision) }
 }
 
+/// [`Slot::try_memos`] for a slot that is erased.
+///
+/// # Safety
+///
+/// `slot` points to a `T`, and `current_revision` is that of the database that owns it.
+unsafe fn try_memos_of<T: Slot>(
+    slot: *const (),
+    current_revision: CurrentRevision,
+    id: Id,
+) -> Result<*const MemoTable, crate::Gone> {
+    // SAFETY: The caller says that `slot` is a `T` and gives the revision.
+    unsafe { T::try_memos(slot.cast::<T>(), current_revision, id) }
+}
+
 /// [`Slot::memos_unchecked`] for a slot that is erased.
 ///
 /// # Safety
@@ -145,6 +182,7 @@ struct SlotVTable {
     layout: Layout,
     /// [`Slot`] methods
     memos: SlotMemosFnErased,
+    try_memos: SlotTryMemosFnErased,
     memos_unchecked: SlotMemosUncheckedFnErased,
     /// The type name of what is stored as entries in data.
     type_name: fn() -> &'static str,
@@ -174,6 +212,7 @@ impl SlotVTable {
                 layout: Layout::new::<T>(),
                 type_name: std::any::type_name::<T>,
                 memos: memos_of::<T>,
+                try_memos: try_memos_of::<T>,
                 memos_unchecked: memos_unchecked_of::<T>,
             }
         }
@@ -557,6 +596,40 @@ impl Table {
         page.0.with_memo_types(memos)
     }
 
+    /// As [`Self::memos`], for a struct that may be gone: the memo table of the slot `id` names, or why it does not name what is
+    /// in the slot now. A tracked struct that was deleted has no memo table to give, and one that was replaced has another's.
+    ///
+    /// # Panics
+    ///
+    /// If `page` is out of bounds or the type `T` is incorrect.
+    #[inline]
+    pub(crate) fn try_memos<T: Slot>(
+        &self,
+        id: Id,
+        current_revision: CurrentRevision,
+    ) -> Result<MemoTableWithTypes<'_>, crate::Gone> {
+        let (page, slot) = split_id(id);
+        let page = self.pages[page.0].assert_type::<T>();
+        let slot = page.page_data()[slot.0].get().cast::<T>();
+
+        // SAFETY: The page type and initialized slot were checked, and the proof is of this database's current revision.
+        let memos = unsafe { &*T::try_memos(slot, current_revision, id)? };
+
+        Ok(page.0.with_memo_types(memos))
+    }
+
+    /// As [`Self::try_memos`], without a concrete type.
+    pub(crate) fn try_dyn_memos(
+        &self,
+        id: Id,
+        current_revision: CurrentRevision,
+    ) -> Result<MemoTableWithTypes<'_>, crate::Gone> {
+        let (page, slot) = split_id(id);
+        let page = &self.pages[page.0];
+        // SAFETY: The slot is this page's, and the proof is of the revision of the database.
+        unsafe { page.try_memos(slot, current_revision, id) }
+    }
+
     /// Get the memo table associated with `id`.
     ///
     /// Unlike `Table::memos`, this does not require a concrete type, and instead uses dynamic
@@ -869,6 +942,25 @@ impl Page {
         // slot, and the caller gives the revision.
         let memos = unsafe { &*(self.slot_vtable.memos)(self.get(slot), current_revision) };
         self.with_memo_types(memos)
+    }
+
+    /// As [`Self::memos`], for the slot that `id` names, or why `id` does not name what is in it.
+    ///
+    /// # Safety
+    ///
+    /// As [`Self::memos`].
+    #[inline]
+    unsafe fn try_memos(
+        &self,
+        slot: SlotIndex,
+        current_revision: CurrentRevision,
+        id: Id,
+    ) -> Result<MemoTableWithTypes<'_>, crate::Gone> {
+        // SAFETY: `get` checks that the slot is an initialized one of this page, which is a `slot_vtable`
+        // slot, and the caller gives the revision.
+        let memos = unsafe { (self.slot_vtable.try_memos)(self.get(slot), current_revision, id)? };
+        // SAFETY: The pointer is to the memo table of the slot, which is alive and locked.
+        Ok(self.with_memo_types(unsafe { &*memos }))
     }
 
     /// As [`Self::memos`], without validating or locking the slot.

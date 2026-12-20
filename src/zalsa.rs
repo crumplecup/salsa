@@ -544,6 +544,15 @@ impl Zalsa {
         T::memo_table(self, id)
     }
 
+    /// As [`Self::memo_table_for`], for an id that may be stale: what is not there to read is an error.
+    #[cfg_attr(feature = "persistence", inline(never))]
+    pub(crate) fn try_memo_table_for<T: SalsaStructInDb>(
+        &self,
+        id: Id,
+    ) -> Result<MemoTableWithTypes<'_>, crate::Gone> {
+        T::try_memo_table(self, id)
+    }
+
     /// The memo table of the slot `id`, which holds a `T`.
     ///
     /// The table asks for the current revision of the database that owns it, so that a tracked struct
@@ -557,6 +566,24 @@ impl Zalsa {
     pub fn memos<T: crate::table::Slot>(&self, id: Id) -> MemoTableWithTypes<'_> {
         self.table()
             .memos::<T>(id, self.current_revision_of_storage())
+    }
+
+    /// As [`Zalsa::memos`], for an id that may be stale: the memo table of the slot `id` names, or why it does not name what is
+    /// in the slot now.
+    #[inline]
+    pub fn try_memos<T: crate::table::Slot>(
+        &self,
+        id: Id,
+    ) -> Result<MemoTableWithTypes<'_>, crate::Gone> {
+        self.table()
+            .try_memos::<T>(id, self.current_revision_of_storage())
+    }
+
+    /// As [`Zalsa::try_memos`], of whatever type the slot is.
+    #[inline]
+    pub fn try_dyn_memos(&self, id: Id) -> Result<MemoTableWithTypes<'_>, crate::Gone> {
+        self.table()
+            .try_dyn_memos(id, self.current_revision_of_storage())
     }
 
     /// The memo table of the slot `id`, of whatever type the slot is: it picks the slot's own

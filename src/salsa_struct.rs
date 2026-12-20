@@ -99,6 +99,19 @@ pub trait SalsaStructInDb: Sized {
 
     /// Return the memo table associated with `id`.
     fn memo_table(zalsa: &Zalsa, id: Id) -> MemoTableWithTypes<'_>;
+
+    /// Whether the slot of a struct of this kind can be deleted or reused, so that an id of it is stale: only a tracked
+    /// struct can. For a kind that cannot, a read of its memo table never needs to ask, and does not.
+    ///
+    /// There is no default: it is for each kind to say.
+    const CAN_BE_GONE: bool;
+
+    /// Return the memo table associated with `id`, or why `id` no longer names a struct: a tracked struct is deleted when
+    /// the query that made it runs again and does not make it again, and its slot waits to be reused. Everything else that
+    /// can be a salsa struct is never deleted while a database is used, and always gives its table.
+    ///
+    /// There is no default: whether the slot of a struct can be gone is for each kind to say.
+    fn try_memo_table(zalsa: &Zalsa, id: Id) -> Result<MemoTableWithTypes<'_>, crate::Gone>;
 }
 
 /// Asserts that no two variants of a supertype enum transitively contain the same concrete

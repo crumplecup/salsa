@@ -335,6 +335,13 @@ macro_rules! setup_tracked_struct {
                 fn memo_table(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::MemoTableWithTypes<'_> {
                     zalsa.memos::<$zalsa_struct::Value<$Configuration>>(id)
                 }
+
+                const CAN_BE_GONE: bool = true;
+
+                #[inline]
+                fn try_memo_table(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Result<$zalsa::MemoTableWithTypes<'_>, $zalsa::Gone> {
+                    zalsa.try_memos::<$zalsa_struct::Value<$Configuration>>(id)
+                }
             }
 
             impl $zalsa::SlotStruct for $Struct<'_> {

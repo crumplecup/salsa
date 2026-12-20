@@ -260,6 +260,13 @@ macro_rules! setup_input_struct {
                 fn memo_table(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::MemoTableWithTypes<'_> {
                     zalsa.memos::<$zalsa_struct::Value<$Configuration>>(id)
                 }
+
+                const CAN_BE_GONE: bool = false;
+
+                #[inline]
+                fn try_memo_table(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Result<$zalsa::MemoTableWithTypes<'_>, $zalsa::Gone> {
+                    zalsa.try_memos::<$zalsa_struct::Value<$Configuration>>(id)
+                }
             }
 
             $zalsa::macro_if! { $persist =>

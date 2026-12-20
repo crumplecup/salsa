@@ -126,7 +126,19 @@ where
 
         // The slot is stable across retries, but its contents can change while
         // we wait for another thread to release the claim.
-        let memo_slot = self.memo_slot(zalsa, id, memo_ingredient_index);
+        //
+        // The key may be stale: a memo that depends on a query of a tracked struct is verified through the key of that
+        // struct after the query that made it ran again and did not make it again. What is gone has changed.
+        //
+        // A kind of struct that is never deleted has no stale key to look for, and is read as it always was.
+        let memo_slot = if Self::KEY_CAN_BE_STALE {
+            let Ok(memo_slot) = self.try_memo_slot(zalsa, id, memo_ingredient_index) else {
+                return VerifyResult::changed();
+            };
+            memo_slot
+        } else {
+            self.memo_slot(zalsa, id, memo_ingredient_index)
+        };
         loop {
             crate::tracing::debug!(
                 "{database_key_index:?}: maybe_changed_after(revision = {revision:?})",

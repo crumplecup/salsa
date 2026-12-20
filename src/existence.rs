@@ -13,3 +13,26 @@ pub enum Existence {
     /// The slot was reused for another struct: the id is an earlier generation of it.
     Replaced,
 }
+
+/// Why the memos of the slot that an id names cannot be had: the id does not name what is in the slot now.
+///
+/// It is what a read of the memos of a tracked struct gives in place of a panic, for a caller that may hold a stale id: a
+/// memo that depends on a query of a struct that is gone is verified through the id of that struct. Nothing is read of the
+/// slot, so there is no memo table to give.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum Gone {
+    /// The query that made the struct ran again and did not make it again.
+    Deleted,
+    /// The slot was reused for another struct, with the next generation.
+    Replaced,
+}
+
+impl From<Gone> for Existence {
+    fn from(gone: Gone) -> Self {
+        match gone {
+            Gone::Deleted => Existence::Deleted,
+            Gone::Replaced => Existence::Replaced,
+        }
+    }
+}

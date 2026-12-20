@@ -159,6 +159,14 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
                 // of the supertype enum.
                 zalsa.dyn_memos(id)
             }
+
+            // A supertype can be gone if one of its variants can.
+            const CAN_BE_GONE: bool = false #( || <#variant_types as zalsa::SalsaStructInDb>::CAN_BE_GONE )*;
+
+            #[inline]
+            fn try_memo_table(zalsa: &zalsa::Zalsa, id: zalsa::Id) -> ::core::result::Result<zalsa::MemoTableWithTypes<'_>, zalsa::Gone> {
+                zalsa.try_dyn_memos(id)
+            }
         }
     };
 

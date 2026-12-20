@@ -219,6 +219,13 @@ macro_rules! setup_tracked_fn {
                         fn memo_table(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::MemoTableWithTypes<'_> {
                             zalsa.memos::<$zalsa::interned::Value<$Configuration>>(id)
                         }
+
+                        const CAN_BE_GONE: bool = false;
+
+                        #[inline]
+                        fn try_memo_table(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Result<$zalsa::MemoTableWithTypes<'_>, $zalsa::Gone> {
+                            zalsa.try_memos::<$zalsa::interned::Value<$Configuration>>(id)
+                        }
                     }
 
                     impl $zalsa::AsId for $InternedData<'_> {

@@ -78,6 +78,24 @@ impl<C: Configuration> IngredientImpl<C> {
         self.memo_slot(zalsa, id, memo_ingredient_index).get()
     }
 
+    /// Whether the struct that this query is of can be gone, so that a key of it may be stale.
+    pub(super) const KEY_CAN_BE_STALE: bool =
+        <C::SalsaStruct<'static> as crate::plumbing::SalsaStructInDb>::CAN_BE_GONE;
+
+    /// As [`Self::memo_slot`], for a key that may be stale: the slot of the struct it names, or why it names none now. A memo
+    /// that depends on a query of a tracked struct is verified through that key after the struct is gone.
+    pub(super) fn try_memo_slot<'db>(
+        &self,
+        zalsa: &'db Zalsa,
+        id: Id,
+        memo_ingredient_index: MemoIndex<Memo<C>>,
+    ) -> Result<MemoSlot<'db>, crate::Gone> {
+        let table = zalsa.try_memo_table_for::<C::SalsaStruct<'_>>(id)?;
+        // SAFETY: The table stores 'static memos (to support `Any`), but the memos remain valid
+        // for `'db` because dropping them is delayed until the end of the revision.
+        Ok(unsafe { MemoSlot::new(table, memo_ingredient_index.untyped()) })
+    }
+
     #[inline]
     pub(super) fn memo_slot<'db>(
         &self,
@@ -1498,6 +1516,12 @@ mod _memory_usage {
         }
 
         fn memo_table(_: &Zalsa, _: Id) -> MemoTableWithTypes<'_> {
+            unimplemented!()
+        }
+
+        const CAN_BE_GONE: bool = false;
+
+        fn try_memo_table(_: &Zalsa, _: Id) -> Result<MemoTableWithTypes<'_>, crate::Gone> {
             unimplemented!()
         }
 

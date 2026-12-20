@@ -1660,26 +1660,37 @@ where
 
 #[inline]
 fn acquire_read_lock(updated_at: &OptionalAtomicRevision, current_revision: Revision) {
-    if updated_at.load() != Some(current_revision) {
-        acquire_read_lock_slow(updated_at, current_revision);
+    if updated_at.load() != Some(current_revision)
+        && try_acquire_read_lock_slow(updated_at, current_revision).is_err()
+    {
+        write_lock_taken();
     }
 }
 
 #[cold]
-fn acquire_read_lock_slow(updated_at: &OptionalAtomicRevision, current_revision: Revision) {
+#[inline(never)]
+fn write_lock_taken() -> ! {
+    panic!("write lock taken; value leaked across threads or user functions not deterministic")
+}
+
+/// Take the read lock of a slot for the current revision, or find that the slot is deleted: the write lock of a slot is
+/// held from its deletion until it is reused.
+#[cold]
+fn try_acquire_read_lock_slow(
+    updated_at: &OptionalAtomicRevision,
+    current_revision: Revision,
+) -> Result<(), crate::Gone> {
     loop {
         match updated_at.load() {
-            None => panic!(
-                "write lock taken; value leaked across threads or user functions not deterministic"
-            ),
+            None => return Err(crate::Gone::Deleted),
             // the read lock was taken by someone else, so we also succeed
-            Some(r) if r == current_revision => return,
+            Some(r) if r == current_revision => return Ok(()),
             Some(r) => {
                 if updated_at
                     .compare_exchange(Some(r), Some(current_revision))
                     .is_ok()
                 {
-                    break;
+                    return Ok(());
                 }
             }
         }
@@ -1727,6 +1738,33 @@ where
         unsafe { acquire_read_lock(&(*this).updated_at, current_revision.revision()) };
         // SAFETY: `this` is valid, and the read lock prevents slot reuse and deletion.
         unsafe { Self::memos_unchecked(this) }
+    }
+
+    #[inline(always)]
+    unsafe fn try_memos(
+        this: *const Self,
+        current_revision: crate::zalsa::CurrentRevision,
+        id: Id,
+    ) -> Result<*const crate::table::memo::MemoTable, crate::Gone> {
+        // SAFETY: `this` is valid given the caller obligation.
+        let updated_at = unsafe { &(*this).updated_at };
+        if updated_at.load() != Some(current_revision.revision()) {
+            try_acquire_read_lock_slow(updated_at, current_revision.revision())?;
+        }
+        // With the read lock held the slot cannot be deleted or reused in this revision, so what it holds is settled:
+        // the generation is compared after, because a slot that was reused between a comparison and the lock would be
+        // another struct's, locked for the id of one that is gone.
+        // SAFETY: `this` is valid, and the read lock was taken.
+        if unsafe {
+            (*this)
+                .generation
+                .load(std::sync::atomic::Ordering::Acquire)
+        } != id.generation()
+        {
+            return Err(crate::Gone::Replaced);
+        }
+        // SAFETY: `this` is valid, and the read lock prevents slot reuse and deletion.
+        Ok(unsafe { Self::memos_unchecked(this) })
     }
 
     #[inline(always)]
@@ -1884,6 +1922,37 @@ mod slot_lifecycle_tests {
         Output::new(db, "replacement".into(), "second".into())
     }
 
+    #[salsa::tracked(returns(clone))]
+    fn text_of<'db>(db: &'db dyn Database, output: Output<'db>) -> String {
+        output.text(db).to_string()
+    }
+
+    /// A supertype of the output: a query of it reaches the memos of the slot through the page, not through the type.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, salsa::Supertype)]
+    enum Either<'db> {
+        Output(Output<'db>),
+    }
+
+    #[salsa::tracked(returns(clone))]
+    fn text_of_either<'db>(db: &'db dyn Database, either: Either<'db>) -> String {
+        match either {
+            Either::Output(output) => output.text(db).to_string(),
+        }
+    }
+
+    /// The key of the query `name` of the salsa struct `id`.
+    fn key_of(db: &crate::DatabaseImpl, name: &str, id: Id) -> crate::DatabaseKeyIndex {
+        let index = db
+            .zalsa()
+            .ingredients()
+            .find(|ingredient| {
+                ingredient.debug_name() == name && ingredient.as_function().is_some()
+            })
+            .expect("the query is registered")
+            .ingredient_index();
+        crate::DatabaseKeyIndex::new(index, id)
+    }
+
     fn replacement_value(db: &crate::DatabaseImpl, id: Id) -> Value<Output<'static>> {
         Value {
             #[cfg(feature = "persistence")]
@@ -1978,6 +2047,78 @@ mod slot_lifecycle_tests {
             Err(slot::ReuseSlotError::InvalidReplacement),
         );
         assert_eq!(ingredient.existence(db.zalsa(), id), Existence::Deleted);
+    }
+
+    /// A memo that depends on a query of a struct is verified after the struct is gone: the key is stale, and what depended
+    /// on it has changed. It is not for the key to be looked up in a slot that holds nothing, or something else.
+    #[test]
+    fn verifying_a_query_of_a_deleted_struct_reports_it_changed() {
+        let mut db = crate::DatabaseImpl::default();
+        let source = Source::new(&db, true);
+        let output = original(&db, source).unwrap();
+        let id = output.as_id();
+        assert_eq!(text_of(&db, output), "first");
+        let verified = db.zalsa().current_revision();
+        source.set_present(&mut db).to(false);
+        assert!(original(&db, source).is_none());
+        assert_eq!(
+            Output::ingredient(&db).existence(db.zalsa(), id),
+            Existence::Deleted
+        );
+
+        let key = key_of(&db, "text_of", id);
+        let result = key.maybe_changed_after(crate::key::DbAndStorage::new(&db), verified);
+        assert!(
+            matches!(result, crate::function::VerifyResult::Changed),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn verifying_a_query_of_a_deleted_struct_through_a_supertype_reports_it_changed() {
+        let mut db = crate::DatabaseImpl::default();
+        let source = Source::new(&db, true);
+        let output = original(&db, source).unwrap();
+        let id = output.as_id();
+        assert_eq!(text_of_either(&db, Either::Output(output)), "first");
+        let verified = db.zalsa().current_revision();
+        source.set_present(&mut db).to(false);
+        assert!(original(&db, source).is_none());
+
+        let key = key_of(&db, "text_of_either", id);
+        let result = key.maybe_changed_after(crate::key::DbAndStorage::new(&db), verified);
+        assert!(
+            matches!(result, crate::function::VerifyResult::Changed),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn verifying_a_query_of_a_struct_made_again_in_its_slot_reports_it_changed() {
+        let mut db = crate::DatabaseImpl::default();
+        let source = Source::new(&db, true);
+        let output = original(&db, source).unwrap();
+        let id = output.as_id();
+        assert_eq!(text_of(&db, output), "first");
+        let verified = db.zalsa().current_revision();
+        source.set_present(&mut db).to(false);
+        assert!(original(&db, source).is_none());
+        source.set_present(&mut db).to(true);
+        let again = original(&db, source).unwrap();
+        assert_eq!(again.as_id().generation(), id.generation() + 1);
+        // The struct that is there now has a memo of the same query, which is not the memo of the one that was.
+        assert_eq!(text_of(&db, again), "first");
+        assert_eq!(
+            Output::ingredient(&db).existence(db.zalsa(), id),
+            Existence::Replaced
+        );
+
+        let key = key_of(&db, "text_of", id);
+        let result = key.maybe_changed_after(crate::key::DbAndStorage::new(&db), verified);
+        assert!(
+            matches!(result, crate::function::VerifyResult::Changed),
+            "{result:?}"
+        );
     }
 
     #[test]
