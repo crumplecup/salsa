@@ -30,10 +30,6 @@ traces, exchanges, installs itself) or carries typed handles that the typed side
 - [ ] **`replace_owned_memo` checks that a memo is of this query** (and `keep_taken` drops one that is not; plan in `docs/planning/typed-layer-memos.md`). `src/function.rs` (`FunctionIngredient::replace_owned_memo`): a memo of
   another query is refused at run time with the allocation given back. Close with: layer slots keyed by a token that is only made by the
   ingredient that owns the type, so a memo of another query cannot be offered.
-- [ ] **`OwnedMemo::into_shared` and `ErasedQueue::push_erased` assert on type** (`src/function/delete.rs`). The asserts that were tautologies
-  (the vtable's own functions given the allocation they were made with) are gone: `ErasedRetiring` has no `TypeId`, `downcast_ref` is a test
-  helper. These two are real crossings, from a memo that was erased to a typed ingredient and to a typed queue. Plan and the way each closes:
-  `docs/planning/typed-layer-memos.md`.
 - [ ] **`Table::memos` does not compare the generation** (`src/table.rs`). The infallible path relies on its caller holding a live key; the
   fallible `try_memos` (added with the deleted-key fix) is used only by `maybe_changed_after`. Audit the other callers of `memo_table_for` /
   `memo_slot` for a key that can be stale (the `CAN_BE_GONE` kinds) and move them to the fallible path, or give them a live-key token.
@@ -76,6 +72,13 @@ traces, exchanges, installs itself) or carries typed handles that the typed side
 - [ ] `FileContents::get` panics for a restored block's source (only if observed)
 
 ## Done
+
+- [x] An owned memo is never asserted to be of its type (`c2ae79b0` and the one before it): the vtable's functions are only given their own owner's
+  allocation, the log of recorded memos is a field of the queue it retires into (only the typed `DeletedEntries<T>` puts a memo in), and
+  `publish_typed` gives the shared `publish_memo` a `Retention` typed by the memo type, so what is displaced comes back as `OwnedAs<Memo<C>>`.
+  The `TypeId` of the queue and of the vtable are gone. `query_fetch`'s `cold_execute`: 96,335,530 to 96,335,989 instructions
+  (`benches/checkpoints/2026-12-20-query_fetch.tsv`). Left of that plan: `replace_owned_memo` and `keep_taken`
+  (`docs/planning/typed-layer-memos.md`, steps 2 and 3).
 
 - [x] A layer's kept fields put themselves back: `KeptSet<C>` carries its ingredient's index and `touched` mark and implements
   `KeptFieldSet::exchange`, so there is no `as_any_mut`, no downcast that silently did nothing, no `ingredients_vec[index]` indexing and no

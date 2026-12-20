@@ -47,7 +47,7 @@ The retag of what the core displaced back to `OwnedAs<M>` is made in the shim, f
 
 ## Order
 
-1. `Recorded<M>` (2): `layers.rs` keeps the erased code, a typed wrapper in the ingredient is the only way in and out. Removes
+1. DONE (`c2ae79b0`; by containment and a typed `Retention`, so there is no `Recorded<M>` type): `Recorded<M>` (2): `layers.rs` keeps the erased code, a typed wrapper in the ingredient is the only way in and out. Removes
    `into_shared`'s assert, `push_erased`'s assert, and gives typed memos to the ingredient.
 2. `MemoSlots<C>` and the `MemoSlotSet` trait (3): the layer holds sets, not `(Id, Option<Box<dyn Memo>>)`. `swap`, `trace` and the pending
    variants move into the set. `replace_owned_memo`, `OwnedMemo = Box<dyn Memo>` and the two tests of the rejection go.
