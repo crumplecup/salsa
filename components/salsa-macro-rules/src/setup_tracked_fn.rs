@@ -396,11 +396,7 @@ macro_rules! setup_tracked_fn {
                         #[allow(clippy::needless_lifetimes)]
                         pub fn in_session<$db_lt, '__salsa_b>(
                             session: &$zalsa::Session<$db_lt, '__salsa_b, dyn $Db>,
-                            $($input_id: $zalsa::Branded<
-                                $db_lt,
-                                '__salsa_b,
-                                <$Configuration as $zalsa::function::Configuration>::SalsaStruct<$db_lt>,
-                            >,)*
+                            $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*
                         ) -> $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty) {
                             let result = session.fetch::<$Configuration>(
                                 $Configuration::fn_ingredient_,
@@ -413,16 +409,8 @@ macro_rules! setup_tracked_fn {
                         #[allow(clippy::needless_lifetimes)]
                         pub fn in_query<$db_lt, '__salsa_b>(
                             query: &$zalsa::Query<$db_lt, '__salsa_b, dyn $Db>,
-                            $($input_id: $zalsa::Branded<
-                                $db_lt,
-                                '__salsa_b,
-                                <$Configuration as $zalsa::function::Configuration>::SalsaStruct<$db_lt>,
-                            >,)*
-                        ) -> $zalsa::Seared<
-                            $db_lt,
-                            '__salsa_b,
-                            <$Configuration as $zalsa::function::Configuration>::Output<$db_lt>,
-                        > {
+                            $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*
+                        ) -> $zalsa::Seared<$db_lt, '__salsa_b, $output_ty> {
                             query.read::<$Configuration>(
                                 $Configuration::fn_ingredient_,
                                 $($input_id),*
