@@ -124,7 +124,14 @@ instruction of `insert` in the two builds: a second `cmp`+`jne` ran about 96,000
 for nearly every edge, so a scan of the edges of a query paid for both on each edge it passed. Hashing the old value instead
 changed nothing (35,611,044), and `#[repr(C)]` changed nothing (the layout was in declaration order already). `a8fe781a` compares the
 index and the generation as one word and then the ingredient: **35,365,525** (-0.58%), which is +0.48% over `9d1b1e32`. What is
-left is the +134,917 before the edge commit and about +50,000 of the edge commit that this did not recover (`complete`).
+left is the +134,917 before the edge commit and +50,071 of the edge commit that this did not recover. The +50,071 is `complete` +104,000
+(offset by -54,000 in `field`, `record_read` and others): the loop that packs the edges of a finished query runs 52,000 times and
+has two more instructions per edge, a load-and-test of the index word (`test`/`je` out of the loop). It is the `None` of the
+`Option<QueryEdge>` that `vec::Drain::next` returns: with a non-zero index word `None` is the zero word, and each edge read is tested
+for it besides the compare of the end of the slice. Two attempts failed and were reverted: `PackedQueryEdge::new` returning
+`Result<Self, QueryEdge>` (-1,056, the test is not there), and copying from `edges.iter().copied()` then `clear()`, as `finish` does
+(+574,944 and +600,944 with `#[inline(always)]` on `new_derived_with_kind`: the loop is gone from `complete` but costs more in the
+instance for the slice iterator, which `finish` shares). Not solved.
 
 ### Reads through a session (`wide_queries`, instructions, whole process)
 
