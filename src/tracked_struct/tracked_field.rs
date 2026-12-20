@@ -66,11 +66,11 @@ where
 
     fn maybe_changed_after(
         &self,
-        db: crate::key::DbAndStorage<'_>,
+        at: crate::key::Resident<'_>,
         input: Id,
         revision: crate::Revision,
     ) -> VerifyResult {
-        let zalsa = db.zalsa();
+        let zalsa = at.zalsa();
         let metadata = super::SlotMetadata::<C>::new(zalsa.table(), input);
         VerifyResult::changed_if(
             !metadata.is_present(input) || metadata.revisions[self.field_index].load() > revision,

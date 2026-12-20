@@ -1074,11 +1074,11 @@ where
 
     fn maybe_changed_after(
         &self,
-        db: crate::key::DbAndStorage<'_>,
+        at: crate::key::Resident<'_>,
         input: Id,
         revision: Revision,
     ) -> VerifyResult {
-        let db = db.view::<C::DbView>();
+        let db = at.view(&self.view_caster);
         self.maybe_changed_after(db, input, revision)
     }
 

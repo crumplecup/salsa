@@ -249,12 +249,12 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
 
     /// Has the value for `input` in this ingredient changed after `revision`?
     ///
-    /// `db` is a database with its storage, which is of one database and no other, so what an ingredient does with
-    /// it, which is to use the storage and to see the database as the view it was registered with, is as sound as
-    /// the ingredient's being of that storage. An ingredient that sees the database as a view checks that it is.
+    /// `at` is the database with its storage, given to this ingredient by the lookup that found it in that storage and to no
+    /// other ingredient, so the ingredient is of that storage, and sees the database as the view it was registered with by the
+    /// cast it keeps from it.
     fn maybe_changed_after(
         &self,
-        db: crate::key::DbAndStorage<'_>,
+        at: crate::key::Resident<'_>,
         input: Id,
         revision: Revision,
     ) -> VerifyResult;

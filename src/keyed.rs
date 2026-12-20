@@ -347,7 +347,7 @@ impl Ingredient for KeyedIngredient {
 
     fn maybe_changed_after(
         &self,
-        _db: crate::key::DbAndStorage<'_>,
+        _at: crate::key::Resident<'_>,
         input: Id,
         revision: Revision,
     ) -> VerifyResult {

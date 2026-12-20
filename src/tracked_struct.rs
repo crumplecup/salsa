@@ -1351,7 +1351,7 @@ where
 
     fn maybe_changed_after(
         &self,
-        _db: crate::key::DbAndStorage<'_>,
+        _at: crate::key::Resident<'_>,
         _input: Id,
         _revision: Revision,
     ) -> VerifyResult {

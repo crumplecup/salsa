@@ -36,6 +36,7 @@ impl<'db> DbAndStorage<'db> {
     /// # Panics
     ///
     /// If its storage has no view registered for `V`.
+    #[cfg(feature = "accumulator")]
     #[inline]
     pub(crate) fn view<V: ?Sized + std::any::Any>(self) -> &'db V {
         // SAFETY: `zalsa` is the storage of `db`, and a storage registers casts only from the type of the
@@ -47,6 +48,80 @@ impl<'db> DbAndStorage<'db> {
                 .downcaster_for::<V>()
                 .downcast_unchecked(self.db)
         }
+    }
+}
+
+impl<'db> DbAndStorage<'db> {
+    /// The ingredient at `index` of this storage, as it is asked about an edge: it is read out of this storage, and nothing else
+    /// makes a [`Located`], so what the ingredient is given is the proof that it is this storage's own.
+    #[inline]
+    pub(crate) fn ingredient(self, index: IngredientIndex) -> Located<'db> {
+        Located {
+            ingredient: self.zalsa.lookup_ingredient(index),
+            at: Resident(self),
+        }
+    }
+}
+
+/// An ingredient that was found in the storage of a database, with the database and the proof that it is of it.
+#[derive(Clone, Copy)]
+pub(crate) struct Located<'db> {
+    ingredient: &'db dyn crate::ingredient::Ingredient,
+    at: Resident<'db>,
+}
+
+impl Located<'_> {
+    /// Has the value for `input` in the ingredient changed after `revision`?
+    #[inline]
+    pub(crate) fn maybe_changed_after(self, input: Id, revision: crate::Revision) -> VerifyResult {
+        self.ingredient
+            .maybe_changed_after(self.at, input, revision)
+    }
+}
+
+/// A database with its storage, given to the ingredient that [`DbAndStorage::ingredient`] found in that storage, and to no other.
+///
+/// That is what an ingredient may rely on to keep what it derived from its storage: the cast of the database to the view that its
+/// queries are written against is made once, from the storage the ingredient is of, and is the cast of the database of every
+/// [`Resident`] it is ever given. Only [`Located`] makes one, and it makes it for the ingredient it holds.
+#[derive(Clone, Copy)]
+pub struct Resident<'db>(DbAndStorage<'db>);
+
+impl<'db> Resident<'db> {
+    #[inline]
+    pub(crate) fn zalsa(self) -> &'db Zalsa {
+        self.0.zalsa
+    }
+
+    /// The database as `V`, by the cast in `cache`, which belongs to the ingredient that this was given to: it is filled from
+    /// the storage the ingredient is of when it is empty.
+    ///
+    /// # Panics
+    ///
+    /// If it is empty and the storage has no view registered for `V`.
+    #[inline]
+    pub(crate) fn view<V: ?Sized + std::any::Any>(
+        self,
+        cache: &std::sync::OnceLock<crate::views::DatabaseDownCaster<V>>,
+    ) -> &'db V {
+        let caster = match cache.get() {
+            Some(caster) => caster,
+            None => self.fill(cache),
+        };
+        // SAFETY: the cache is the ingredient's, and the ingredient is of the storage of `db` (`Located` found it there and gave
+        // it this), so the cast in it was made by that storage, or is the one it was filled with from it. A storage registers
+        // casts only from the type of the database that it is in (`Views::add` asserts it), which `ZalsaDatabase` promises `db`
+        // is, as the `#[salsa::db]` macro writes it from that storage.
+        unsafe { caster.downcast_unchecked(self.0.db) }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fill<V: ?Sized + std::any::Any>(
+        self,
+        cache: &std::sync::OnceLock<crate::views::DatabaseDownCaster<V>>,
+    ) -> &crate::views::DatabaseDownCaster<V> {
+        cache.get_or_init(|| *self.0.zalsa.views().downcaster_for::<V>())
     }
 }
 
@@ -84,9 +159,8 @@ impl DatabaseKeyIndex {
         db: DbAndStorage<'_>,
         last_verified_at: crate::Revision,
     ) -> VerifyResult {
-        db.zalsa()
-            .lookup_ingredient(self.ingredient_index())
-            .maybe_changed_after(db, self.key_index(), last_verified_at)
+        db.ingredient(self.ingredient_index())
+            .maybe_changed_after(self.key_index(), last_verified_at)
     }
 
     pub(crate) fn remove_stale_output(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex) {

@@ -1312,11 +1312,11 @@ where
 
     fn maybe_changed_after(
         &self,
-        db: crate::key::DbAndStorage<'_>,
+        at: crate::key::Resident<'_>,
         input: Id,
         _revision: Revision,
     ) -> VerifyResult {
-        let zalsa = db.zalsa();
+        let zalsa = at.zalsa();
         self.validate_interned_key(zalsa, input)
     }
 

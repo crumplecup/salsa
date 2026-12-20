@@ -61,11 +61,11 @@ where
 
     fn maybe_changed_after(
         &self,
-        db: crate::key::DbAndStorage<'_>,
+        at: crate::key::Resident<'_>,
         input: Id,
         revision: Revision,
     ) -> VerifyResult {
-        let zalsa = db.zalsa();
+        let zalsa = at.zalsa();
         let value = <IngredientImpl<C>>::data(zalsa, input);
         VerifyResult::changed_if(value.revisions[self.field_index] > revision)
     }
