@@ -230,6 +230,18 @@ impl MemoTableWithTypesMut<'_> {
         unsafe { entry.take(&self.types.types[index]) }
     }
 
+    /// [`Self::take_memo`] for the memo at an index that is of type `M`, which is given as the type it is.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn take_typed<M: Memo>(
+        self,
+        index: crate::memo_ingredient_indices::MemoIndex<M>,
+    ) -> Option<Box<M>> {
+        let memo = Box::into_raw(self.take_memo(index.untyped())?).cast::<M>();
+        // SAFETY: `memo` is the allocation of the box that was detached, which is a `Box<M>`: the index is of type `M` (it is made only with
+        // the registration of the type of the memo at that position), and the table stored there what `insert` was given for that type.
+        Some(unsafe { Box::from_raw(memo) })
+    }
+
     /// Drain the table in memo index order. If `f` panics, drop the remaining memos.
     pub(crate) fn take_memos(&mut self, mut f: impl FnMut(MemoIngredientIndex, Box<dyn Memo>)) {
         let storage_ptr = mem::replace(self.memos.entries.storage_ptr.get_mut(), ptr::null_mut());

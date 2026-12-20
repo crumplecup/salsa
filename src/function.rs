@@ -46,6 +46,8 @@ mod fetch;
 #[cfg(feature = "persistence")]
 mod keep;
 #[cfg(feature = "persistence")]
+mod layer_slots;
+#[cfg(feature = "persistence")]
 mod layers;
 pub(crate) mod maybe_changed_after;
 mod memo;
@@ -318,37 +320,32 @@ impl<'db> FunctionIngredientRef<'db> {
         self.ingredient.record_replaced_memos(access, on);
     }
 
+    /// The memos a layer being recorded took out of their slots, as a set of the memos of this query that puts them back, with the empty
+    /// slots of the keys in `emptied`; and the keys of the memos that made tracked structs and cannot be put back (see
+    /// [`IngredientImpl::layer_slots`]).
     #[cfg(feature = "persistence")]
-    pub(crate) fn take_replaced_memos(
+    pub(crate) fn layer_slots(
         &self,
         access: crate::zalsa::OwnReclamation<'_, '_>,
-    ) -> crate::zalsa::ReplacedMemos {
-        self.ingredient.take_replaced_memos(access)
+        created: &crate::hash::FxHashSet<Id>,
+        emptied: Vec<Id>,
+    ) -> (Option<crate::zalsa::OwnedSlots>, Vec<Id>) {
+        self.ingredient.layer_slots(access, created, emptied)
     }
 
-    /// The memos that made tracked structs and were replaced while recording, as [`Self::take_replaced_memos`] gives those that made none: those that can be put back, and the
-    /// keys of those that cannot.
-    ///
+    /// A set of empty entries for the slots of `ids`.
     #[cfg(feature = "persistence")]
-    pub(crate) fn take_replaced_struct_makers(
+    pub(crate) fn empty_slots(
         &self,
         access: crate::zalsa::OwnReclamation<'_, '_>,
-    ) -> (crate::zalsa::ReplacedMemos, Vec<Id>) {
-        self.ingredient.take_replaced_struct_makers(access)
+        ids: Vec<Id>,
+    ) -> crate::zalsa::OwnedSlots {
+        self.ingredient.empty_slots(access, ids)
     }
 
     #[cfg(feature = "persistence")]
     pub(crate) fn take_created_memo_keys(&self) -> Vec<Id> {
         self.ingredient.take_created_memo_keys()
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(crate) fn replace_owned_memo(
-        &self,
-        access: crate::zalsa::MemoMutation<'_>,
-        memo: crate::zalsa::OwnedMemo,
-    ) -> Result<Option<crate::zalsa::OwnedMemo>, Box<dyn std::any::Any + Send + Sync>> {
-        self.ingredient.replace_owned_memo(access, memo)
     }
 
     /// Returns the cached memo for `input` during exclusive inspection. Unlike [`Self::memo`],
@@ -402,34 +399,28 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     #[cfg(feature = "persistence")]
     fn record_replaced_memos(&self, access: crate::zalsa::OwnReclamation<'_, '_>, on: bool);
 
-    /// The memos replaced while recording, as they were, the first of each key; recording stops.
+    /// The memos replaced while recording, as they were, the first of each key (recording stops), and those of the keys in `emptied`, as a set of
+    /// the memos of this query. The memos that made tracked structs and were replaced are in it when their run since made the same structs, of
+    /// kinds whose fields are put back, and the key of any other is given to be made out of date at each swap.
     #[cfg(feature = "persistence")]
-    fn take_replaced_memos(
+    fn layer_slots(
         &self,
         access: crate::zalsa::OwnReclamation<'_, '_>,
-    ) -> crate::zalsa::ReplacedMemos;
+        created: &crate::hash::FxHashSet<Id>,
+        emptied: Vec<Id>,
+    ) -> (Option<crate::zalsa::OwnedSlots>, Vec<Id>);
 
-    /// The memos that made tracked structs and were replaced while recording. One whose run since made the same structs, of kinds whose fields are put back, is given back to
-    /// be put back with them; the key of any other is given to be made out of date at each swap.
-    ///
+    /// A set of empty entries for the slots of `ids`: swapping it puts what is in them in the set.
     #[cfg(feature = "persistence")]
-    fn take_replaced_struct_makers(
+    fn empty_slots(
         &self,
         access: crate::zalsa::OwnReclamation<'_, '_>,
-    ) -> (crate::zalsa::ReplacedMemos, Vec<Id>);
+        ids: Vec<Id>,
+    ) -> crate::zalsa::OwnedSlots;
 
     /// The keys that got a memo for the first time while recording.
     #[cfg(feature = "persistence")]
     fn take_created_memo_keys(&self) -> Vec<Id>;
-
-    /// Install an owned memo through its exclusive mutation capability. A type
-    /// mismatch returns the incoming allocation without changing the slot.
-    #[cfg(feature = "persistence")]
-    fn replace_owned_memo(
-        &self,
-        access: crate::zalsa::MemoMutation<'_>,
-        memo: crate::zalsa::OwnedMemo,
-    ) -> Result<Option<crate::zalsa::OwnedMemo>, Box<dyn std::any::Any + Send + Sync>>;
 
     /// Returns information about the current provisional status of `input`.
     ///
@@ -527,6 +518,11 @@ pub struct IngredientImpl<C: Configuration> {
     /// The state of the memo layers that does not depend on the query's types.
     #[cfg(feature = "persistence")]
     layers: layers::Layers,
+
+    /// The results that the sets of memos this query made for a layer took out of their slots to be kept, which are kept by the next
+    /// [`LayeredIngredient::drain_kept`]. Each set holds it, so what is in it is a memo of this query without being recovered as one.
+    #[cfg(feature = "persistence")]
+    kept_inbox: std::sync::Arc<layer_slots::Inbox<C>>,
 
     /// Keep borrowed diagnostic payloads alive through this revision, even if
     /// their retained variant is adopted or replaced after the read.
@@ -668,6 +664,8 @@ where
             variants: Default::default(),
             #[cfg(feature = "persistence")]
             layers: Default::default(),
+            #[cfg(feature = "persistence")]
+            kept_inbox: Default::default(),
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
             contribution_reads: OnceLock::new(),
             view_caster: OnceLock::new(),
@@ -781,6 +779,44 @@ impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>> {
 }
 
 impl<C: Configuration> IngredientImpl<C> {
+    /// The memos that made tracked structs and were replaced while recording: those whose run since made the same structs, of kinds whose
+    /// fields are put back, are given to be put back with them, and the key of any other is given to be made out of date at each swap.
+    #[cfg(feature = "persistence")]
+    fn take_replaced_struct_makers(
+        &self,
+        access: crate::zalsa::OwnReclamation<'_, '_>,
+    ) -> (layer_slots::Taken<C>, Vec<Id>) {
+        let access = access.access();
+        let of = replaced::Of {
+            name: C::DEBUG_NAME,
+            index: self.index,
+            layers: &self.layers,
+            touched: &self.touched,
+        };
+        let (mut put_back, mut stale) = (Vec::new(), Vec::new());
+        let mut seen = rustc_hash::FxHashSet::default();
+        for (id, kept) in self.deleted_entries.take_recorded_stale() {
+            // The first memo replaced for a key is the one that was there before.
+            if !seen.insert(id) {
+                kept.release_exclusive(access);
+            } else if replaced::put_back(access, &of, id, kept.header()) {
+                let boxed = kept.try_reclaim_exclusive(access).unwrap_or_else(|owner| {
+                    // Ingredient identity was validated before taking the log. A
+                    // foreign owner means an internal ownership invariant failed;
+                    // retain its allocation rather than invalidate foreign readers.
+                    std::mem::forget(owner);
+                    panic!("recorded memo belongs to another storage");
+                });
+                put_back.push((id, boxed));
+            } else {
+                // Freed with the next revision, as a replaced memo is: a reference to it may be out.
+                self.deleted_entries.retire_logged(kept);
+                stale.push(id);
+            }
+        }
+        (put_back, stale)
+    }
+
     /// Where a memo that a newer one replaced goes, when a layer is recorded or a kept result waits for its memo: to the
     /// layer being recorded, to the kept results when the layer that is in force read it, and otherwise to be freed.
     #[cfg(feature = "persistence")]
@@ -923,70 +959,58 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn take_replaced_memos(
+    fn layer_slots(
         &self,
         access: crate::zalsa::OwnReclamation<'_, '_>,
-    ) -> crate::zalsa::ReplacedMemos {
+        created: &crate::hash::FxHashSet<Id>,
+        emptied: Vec<Id>,
+    ) -> (Option<crate::zalsa::OwnedSlots>, Vec<Id>) {
+        let zalsa = access.access().storage();
         self.layers
             .recording
             .store(false, std::sync::atomic::Ordering::Release);
-        let log = self.deleted_entries.take_recorded();
+        let mut slots = layer_slots::MemoSlots::new(self.index, self.kept_inbox.clone());
+        // What the memos were before the flip, for a key that had one then: the first memo replaced for a key is the one that was there before,
+        // and the later ones are the flipped state's own steps. A key that got its memo during the flip had none.
         let mut seen = rustc_hash::FxHashSet::default();
-        log.into_iter()
-            .filter_map(|(id, kept)| {
-                // The first memo replaced for a key is the one that was there before: the later ones are the flipped state's own steps.
-                let boxed = kept
-                    .try_reclaim_exclusive(access.access())
-                    .unwrap_or_else(|owner| {
-                        // Ingredient identity was validated before taking the log. A
-                        // foreign owner means an internal ownership invariant failed;
-                        // retain its allocation rather than invalidate foreign readers.
-                        std::mem::forget(owner);
-                        panic!("recorded memo belongs to another storage");
-                    });
-                if seen.insert(id) {
-                    Some((id, boxed as crate::zalsa::OwnedMemo))
-                } else {
-                    None
-                }
-            })
-            .collect()
-    }
-
-    #[cfg(feature = "persistence")]
-    fn take_replaced_struct_makers(
-        &self,
-        access: crate::zalsa::OwnReclamation<'_, '_>,
-    ) -> (crate::zalsa::ReplacedMemos, Vec<Id>) {
-        let access = access.access();
-        let of = replaced::Of {
-            name: C::DEBUG_NAME,
-            index: self.index,
-            layers: &self.layers,
-            touched: &self.touched,
-        };
-        let (mut put_back, mut stale) = (Vec::new(), Vec::new());
-        let mut seen = rustc_hash::FxHashSet::default();
-        for (id, kept) in self.deleted_entries.take_recorded_stale() {
-            // The first memo replaced for a key is the one that was there before.
-            if !seen.insert(id) {
-                kept.release_exclusive(access);
-            } else if replaced::put_back(access, &of, id, kept.header()) {
-                let boxed = kept.try_reclaim_exclusive(access).unwrap_or_else(|owner| {
+        for (id, kept) in self.deleted_entries.take_recorded() {
+            let boxed = kept
+                .try_reclaim_exclusive(access.access())
+                .unwrap_or_else(|owner| {
                     // Ingredient identity was validated before taking the log. A
                     // foreign owner means an internal ownership invariant failed;
                     // retain its allocation rather than invalidate foreign readers.
                     std::mem::forget(owner);
                     panic!("recorded memo belongs to another storage");
                 });
-                put_back.push((id, boxed as crate::zalsa::OwnedMemo));
-            } else {
-                // Freed with the next revision, as a replaced memo is: a reference to it may be out.
-                self.deleted_entries.retire_logged(kept);
-                stale.push(id);
+            if seen.insert(id) && !created.contains(&id) {
+                slots.put(id, self.memo_ingredient_index(zalsa, id), Some(boxed));
             }
         }
-        (put_back, stale)
+        for id in emptied {
+            slots.put(id, self.memo_ingredient_index(zalsa, id), None);
+        }
+        let (put_back, stale) = self.take_replaced_struct_makers(access);
+        for (id, boxed) in put_back {
+            if !created.contains(&id) {
+                slots.put(id, self.memo_ingredient_index(zalsa, id), Some(boxed));
+            }
+        }
+        (Some(Box::new(slots)), stale)
+    }
+
+    #[cfg(feature = "persistence")]
+    fn empty_slots(
+        &self,
+        access: crate::zalsa::OwnReclamation<'_, '_>,
+        ids: Vec<Id>,
+    ) -> crate::zalsa::OwnedSlots {
+        let zalsa = access.access().storage();
+        let mut slots = layer_slots::MemoSlots::new(self.index, self.kept_inbox.clone());
+        for id in ids {
+            slots.put(id, self.memo_ingredient_index(zalsa, id), None);
+        }
+        Box::new(slots)
     }
 
     #[cfg(feature = "persistence")]
@@ -1002,29 +1026,6 @@ where
         ids.sort_unstable();
         ids.dedup();
         ids
-    }
-
-    #[cfg(feature = "persistence")]
-    fn replace_owned_memo(
-        &self,
-        access: crate::zalsa::MemoMutation<'_>,
-        memo: crate::zalsa::OwnedMemo,
-    ) -> Result<Option<crate::zalsa::OwnedMemo>, Box<dyn std::any::Any + Send + Sync>> {
-        let memo: Box<dyn std::any::Any + Send + Sync> = memo;
-        let memo = memo.downcast::<memo::Memo<C>>()?;
-        Ok(access
-            .replace_owned(self, memo, |new, old, owner_index, key| {
-                self.touched.touch();
-                if let Some(ownership) = old.and_then(|memo| memo.header.revisions.ownership()) {
-                    ownership.supersede();
-                }
-                if new.has_ram_payload()
-                    && let Some(ownership) = new.header.revisions.ownership()
-                {
-                    ownership.attach(owner_index, key);
-                }
-            })
-            .map(|old| old as crate::zalsa::OwnedMemo))
     }
 
     /// Returns `final` if the memo has the `verified_final` flag set.
@@ -1195,6 +1196,11 @@ where
 
     fn requires_reset_for_new_revision(&self) -> bool {
         true
+    }
+
+    #[cfg(feature = "persistence")]
+    fn touch_memos(&self) {
+        self.touched.touch();
     }
 
     #[cfg(feature = "persistence")]
@@ -1511,9 +1517,14 @@ where
         std::mem::take(&mut *pending).into_iter().collect()
     }
 
-    fn keep_taken(&self, id: Id, read: crate::variants::Read, memo: crate::zalsa::OwnedMemo) {
-        let memo: Box<dyn std::any::Any + Send + Sync> = memo;
-        if let Ok(memo) = memo.downcast::<memo::Memo<C>>() {
+    fn drain_kept(&self) {
+        let taken = std::mem::take(
+            &mut *self
+                .kept_inbox
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for (id, read, memo) in taken {
             self.keep_variant(id, read, delete::SharedBox::from_box(memo));
         }
     }

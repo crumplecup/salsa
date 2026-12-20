@@ -20,24 +20,38 @@ use rustc_hash::FxHashMap;
 use super::MemoIngredientIndex;
 use super::Zalsa;
 
-/// A memo taken out of its slot, erased so that layers can hold the memos of every query.
-#[cfg(feature = "persistence")]
+/// What a layer holds of the memos of one query, for the keys it has a memo or an empty slot for.
 ///
-/// It says the handles it holds itself ([`Memo::trace_value`](crate::table::memo::Memo::trace_value)), so a layer is traced without
-/// asking an ingredient for what type it is: there is no memo that a walk of the layers cannot say.
-pub(crate) type OwnedMemo = Box<dyn crate::table::memo::Memo>;
+/// It is made by the ingredient of the query, which knows the type of its memos and gives each entry the typed position of its slot, so
+/// the set puts its memos back and says the handles they hold itself: nothing recovers a type from it, and there is no memo of another
+/// query that it could be given.
+#[cfg(feature = "persistence")]
+pub(crate) trait MemoSlotSet: Send {
+    /// The query whose memos these are.
+    fn ingredient_index(&self) -> IngredientIndex;
+
+    /// How many entries it has.
+    fn len(&self) -> usize;
+
+    /// Says every handle that the memos it holds hold.
+    fn trace(&self, tracer: &mut dyn crate::Tracer);
+
+    /// Puts each entry in its slot (an entry with no memo empties it), and keeps what was there in its place. An entry whose key is no
+    /// longer a slot of a live struct is dropped.
+    fn swap(&mut self, memos: &mut ExclusiveMemos<'_>);
+
+    /// Takes the memos of the keys of `reads` out of the entries, to be kept as results of what the keys say they read; those keys are
+    /// taken out of `reads`.
+    fn divert_kept(&mut self, reads: &mut FxHashMap<Id, crate::variants::Read>);
+}
+
+/// A [`MemoSlotSet`], erased so that layers can hold those of every query.
+#[cfg(feature = "persistence")]
+pub(crate) type OwnedSlots = Box<dyn MemoSlotSet>;
 
 /// What a layer holds of the fields of one ingredient's tracked structs, erased so that layers can hold those of every ingredient.
 #[cfg(feature = "persistence")]
 pub(crate) type OwnedFields = Box<dyn crate::ingredient::KeptFieldSet>;
-
-/// The memos a query replaced while a layer was recorded, by key.
-#[cfg(feature = "persistence")]
-pub(crate) type ReplacedMemos = Vec<(Id, OwnedMemo)>;
-
-/// One query's slots in a layer, by key: `None` where that state has no memo.
-#[cfg(feature = "persistence")]
-pub(crate) type LayerSlots = Vec<(Id, Option<OwnedMemo>)>;
 
 /// A borrow of the database's memo storage that excludes query execution and storage mutation.
 ///
@@ -238,12 +252,19 @@ impl ReclaimingFunction<'_, '_> {
         self.function.record_replaced_memos(self.access, on);
     }
 
-    pub(crate) fn take_replaced_memos(&self) -> ReplacedMemos {
-        self.function.take_replaced_memos(self.access)
+    /// The memos that a layer being recorded took out of their slots, and the empty slots it wants, as a set of the memos of the query: and
+    /// the keys of the memos that made tracked structs and cannot be put back.
+    pub(crate) fn layer_slots(
+        &self,
+        created: &crate::hash::FxHashSet<Id>,
+        emptied: Vec<Id>,
+    ) -> (Option<OwnedSlots>, Vec<Id>) {
+        self.function.layer_slots(self.access, created, emptied)
     }
 
-    pub(crate) fn take_replaced_struct_makers(&self) -> (ReplacedMemos, Vec<Id>) {
-        self.function.take_replaced_struct_makers(self.access)
+    /// A set of empty entries for the slots of `ids`, which swapping makes the set of what they held.
+    pub(crate) fn empty_slots(&self, ids: Vec<Id>) -> OwnedSlots {
+        self.function.empty_slots(self.access, ids)
     }
 }
 
@@ -567,38 +588,40 @@ impl MemoMutation<'_> {
         self.key
     }
 
-    /// Install a checked owned memo without exposing the storage or a raw pointer.
-    /// The mutable guard borrow excludes readers of both allocations.
-    #[cfg(feature = "persistence")]
-    pub(crate) fn replace_owned<C: crate::function::Configuration>(
+    /// Puts `memo` in the slot at `index`, which is of type `M` as the index is, and gives back the memo that was there. `published` is
+    /// called with the memo that is in the slot, and the one it displaced.
+    pub(crate) fn replace_typed<M: Memo>(
         self,
-        ingredient: &crate::function::IngredientImpl<C>,
-        memo: Box<crate::function::Memo<C>>,
+        index: crate::memo_ingredient_indices::MemoIndex<M>,
+        memo: Box<M>,
         published: impl FnOnce(
-            &mut crate::function::Memo<C>,
-            Option<&crate::function::Memo<C>>,
+            &mut M,
+            Option<&M>,
             &std::sync::Arc<crate::ownership::OwnerIndex>,
             DatabaseKeyIndex,
         ),
-    ) -> Option<Box<crate::function::Memo<C>>> {
-        use crate::ingredient::Ingredient;
-        assert!(
-            std::ptr::addr_eq(self.ingredient, ingredient),
-            "ingredient belongs to a different memo mutation"
-        );
-        assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
+    ) -> Option<Box<M>> {
         let Self {
             mut table,
             owner_index,
             key,
-            index,
+            ingredient,
             ..
         } = self;
-        let old = table.replace(index, memo);
-        table.map_memo::<crate::function::Memo<C>, _>(index, |memo| {
+        ingredient.touch_memos();
+        let old = table.replace(index.untyped(), memo);
+        table.map_memo::<M, _>(index.untyped(), |memo| {
             published(memo, old.as_deref(), owner_index, key);
         });
         old
+    }
+
+    /// Takes the memo out of the slot at `index`, which is of type `M` as the index is.
+    pub(crate) fn take_typed<M: Memo>(
+        self,
+        index: crate::memo_ingredient_indices::MemoIndex<M>,
+    ) -> Option<Box<M>> {
+        self.table.take_typed(index)
     }
 
     #[cfg(feature = "persistence")]
@@ -798,13 +821,8 @@ impl<'storage> ExclusiveMemos<'storage> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // Each says its own handles: there is no type to ask for, and no ingredient to find, that a held memo could be left out for.
-            for memo in layer
-                .entries
-                .iter()
-                .flat_map(|(_, slots)| slots)
-                .filter_map(|(_, memo)| memo.as_ref())
-            {
-                memo.trace_value(tracer);
+            for slots in &layer.entries {
+                slots.trace(tracer);
             }
             for fields in &layer.fields {
                 fields.trace_fields(tracer);
@@ -838,7 +856,7 @@ impl<'storage> ExclusiveMemos<'storage> {
     }
 
     #[cfg(feature = "persistence")]
-    fn mutation(&mut self, key: DatabaseKeyIndex) -> Option<MemoMutation<'_>> {
+    pub(crate) fn mutation(&mut self, key: DatabaseKeyIndex) -> Option<MemoMutation<'_>> {
         let index = self.slot_index(key)?;
         #[cfg(feature = "persistence")]
         let storage = self.zalsa.spill_storage();
@@ -1038,13 +1056,30 @@ impl<'storage> ExclusiveMemos<'storage> {
         }
     }
 
+    /// See [`ReclaimingFunction::layer_slots`].
     #[cfg(feature = "persistence")]
-    pub(super) fn take_replaced(&mut self, index: IngredientIndex) -> ReplacedMemos {
+    pub(super) fn layer_slots(
+        &mut self,
+        index: IngredientIndex,
+        created: &crate::hash::FxHashSet<Id>,
+        emptied: Vec<Id>,
+    ) -> (Option<OwnedSlots>, Vec<Id>) {
         let access = self.reclamation();
         let Some(function) = access.function(index) else {
-            return Vec::new();
+            return (None, Vec::new());
         };
-        function.take_replaced_memos()
+        function.layer_slots(created, emptied)
+    }
+
+    /// See [`ReclaimingFunction::empty_slots`].
+    #[cfg(feature = "persistence")]
+    pub(super) fn empty_slots(
+        &mut self,
+        index: IngredientIndex,
+        ids: Vec<Id>,
+    ) -> Option<OwnedSlots> {
+        let access = self.reclamation();
+        Some(access.function(index)?.empty_slots(ids))
     }
 
     #[cfg(feature = "persistence")]
@@ -1054,18 +1089,6 @@ impl<'storage> ExclusiveMemos<'storage> {
             .as_function()
             .map(|function| function.take_created_memo_keys())
             .unwrap_or_default()
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(super) fn take_replaced_struct_makers(
-        &mut self,
-        index: IngredientIndex,
-    ) -> (ReplacedMemos, Vec<Id>) {
-        let access = self.reclamation();
-        let Some(function) = access.function(index) else {
-            return (Vec::new(), Vec::new());
-        };
-        function.take_replaced_struct_makers()
     }
 
     #[cfg(feature = "persistence")]
@@ -1111,41 +1134,6 @@ impl<'storage> ExclusiveMemos<'storage> {
             .ingredient_and_memos_mut(key.key_index())
             .1
             .take_memo(index)
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(super) fn swap(
-        &mut self,
-        index: IngredientIndex,
-        entries: LayerSlots,
-    ) -> Vec<(Id, Option<OwnedMemo>)> {
-        let mut displaced = Vec::new();
-        let mut installs = Vec::new();
-        for (id, entry) in entries {
-            match entry {
-                Some(memo) => {
-                    if self.slot_index(DatabaseKeyIndex::new(index, id)).is_some() {
-                        installs.push((id, memo));
-                    }
-                }
-                None => displaced.push((
-                    id,
-                    self.take(DatabaseKeyIndex::new(index, id))
-                        .map(|memo| memo as OwnedMemo),
-                )),
-            }
-        }
-        for (id, memo) in installs {
-            let Some(access) = self.mutation(DatabaseKeyIndex::new(index, id)) else {
-                continue;
-            };
-            if let Some(function) = access.ingredient.as_function()
-                && let Ok(old) = function.replace_owned_memo(access, memo)
-            {
-                displaced.push((id, old));
-            }
-        }
-        displaced
     }
 
     /// Whether the memo at `root` read, directly or through the memos it read, something that changed after
@@ -1296,73 +1284,6 @@ mod field_inspection_tests {
     #[salsa::tracked(returns(ref))]
     fn payload(db: &dyn Database, setting: Setting) -> String {
         setting.value(db).to_string()
-    }
-
-    #[cfg(feature = "persistence")]
-    #[test]
-    fn exclusive_installation_transfers_ownership_and_preserves_slots_on_type_rejection() {
-        let mut db = crate::DatabaseImpl::default();
-        let setting = Setting::new(&db, 10);
-        assert_eq!(payload(&db, setting), "10");
-        // The memo of another query: the ingredient of `payload` does not take it.
-        make(&db, setting);
-        let key = payload::fn_ingredient_(&db, db.zalsa()).database_key_index(setting.as_id());
-        let made_key = make::fn_ingredient_(&db, db.zalsa()).database_key_index(setting.as_id());
-        {
-            let mut memos = db.zalsa_mut_for_inspection().exclusive_memos();
-            let wrong = memos
-                .take(made_key)
-                .expect("resident memo of the other query");
-            let owned = memos.take(key).expect("resident memo") as super::OwnedMemo;
-            let access = memos.mutation(key).expect("valid key, empty slot");
-            let function = access.ingredient.as_function().unwrap();
-            assert!(
-                function
-                    .replace_owned_memo(access, owned)
-                    .ok()
-                    .unwrap()
-                    .is_none()
-            );
-            let access = memos.mutation(key).unwrap();
-            let function = access.ingredient.as_function().unwrap();
-            let Err(rejected) = function.replace_owned_memo(access, wrong) else {
-                panic!("the memo of another query was installed");
-            };
-            // What was rejected is given back, and nothing was changed.
-            drop(rejected);
-            assert!(memos.get(key).is_some());
-        }
-        assert_eq!(payload(&db, setting), "10");
-    }
-
-    #[cfg(feature = "persistence")]
-    #[test]
-    fn exclusive_installation_rejects_a_foreign_ingredient_before_replacement() {
-        let owner = crate::DatabaseImpl::default();
-        let owner_setting = Setting::new(&owner, 30);
-        assert_eq!(payload(&owner, owner_setting), "30");
-        let foreign = payload::fn_ingredient_(&owner, owner.zalsa());
-        let mut db = crate::DatabaseImpl::default();
-        let setting = Setting::new(&db, 10);
-        let other = Setting::new(&db, 20);
-        assert_eq!(payload(&db, setting), "10");
-        assert_eq!(payload(&db, other), "20");
-        let ingredient = payload::fn_ingredient_(&db, db.zalsa());
-        let key = ingredient.database_key_index(setting.as_id());
-        let other_key = ingredient.database_key_index(other.as_id());
-        {
-            let mut memos = db.zalsa_mut_for_inspection().exclusive_memos();
-            let owned = memos.take(other_key).unwrap() as super::OwnedMemo;
-            let access = memos.mutation(key).unwrap();
-            let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                use crate::function::FunctionIngredient;
-                foreign.replace_owned_memo(access, owned)
-            }));
-            assert!(rejected.is_err());
-            assert!(memos.get(key).is_some());
-        }
-        assert_eq!(payload(&db, setting), "10");
-        assert_eq!(payload(&owner, owner_setting), "30");
     }
 
     #[test]

@@ -560,6 +560,10 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// Require replay while retaining the memo's payload and output identities.
     fn invalidate_memo(&self, _access: crate::zalsa::MemoMutation<'_>) {}
 
+    /// Say that a memo the ingredient holds was replaced.
+    #[cfg(feature = "persistence")]
+    fn touch_memos(&self) {}
+
     /// Whether there is data to serialize for this ingredient.
     ///
     /// If this returns `false`, the ingredient will not be serialized, even if `is_persistable`
@@ -698,9 +702,9 @@ pub trait LayeredIngredient: Ingredient {
         Vec::new()
     }
 
-    /// Keep `memo`, taken out of the slot of `id`, as a result that read `read`.
+    /// Keep the results that the sets of memos this made for a layer took out of their slots (see `MemoSlotSet::divert_kept`).
     #[doc(hidden)]
-    fn keep_taken(&self, _id: Id, _read: crate::variants::Read, _memo: crate::zalsa::OwnedMemo) {}
+    fn drain_kept(&self) {}
 }
 
 /// What an ingredient does for persistence: saving and restoring it, verifying what was

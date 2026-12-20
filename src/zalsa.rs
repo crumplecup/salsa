@@ -1,9 +1,9 @@
 #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
 mod exclusive;
 #[cfg(feature = "persistence")]
-pub(crate) use exclusive::{LayerSlots, MemoReclamation, OwnReclamation, ReplacedMemos};
+pub(crate) use exclusive::{MemoReclamation, OwnReclamation};
 #[cfg(feature = "persistence")]
-pub(crate) use exclusive::{OwnedFields, OwnedMemo};
+pub(crate) use exclusive::{MemoSlotSet, OwnedFields, OwnedSlots};
 
 #[cfg(feature = "persistence")]
 pub use exclusive::ExclusiveMemo;
@@ -1175,35 +1175,25 @@ impl Zalsa {
         let started = self.layer_started;
         self.layer_recording = false;
         let mut tainted = FxHashMap::default();
-        let mut planned: Vec<(IngredientIndex, LayerSlots)> = Vec::new();
+        let mut planned: Vec<OwnedSlots> = Vec::new();
         let mut layer = LayerBody::default();
         let mut memos = self.exclusive_memos();
         for (index, _) in memos.functions() {
             let created: FxHashSet<Id> = memos.take_created(index).into_iter().collect();
-            let mut entries: LayerSlots = Vec::new();
-            // What the memo was before the flip, for a key that had one then. A key that got its memo during the flip had none, and what was replaced after is the flip's own.
-            for (id, memo) in memos.take_replaced(index) {
-                if !created.contains(&id) {
-                    entries.push((id, Some(memo)));
-                }
-            }
             // A key that got a memo during the flip: one that read what the flip changed is the flipped state's and leaves its slot; one that did not holds what both states give, and stays.
-            for &id in &created {
-                if memos.depends_on_a_change_after(
-                    DatabaseKeyIndex::new(index, id),
-                    started,
-                    &mut tainted,
-                ) {
-                    entries.push((id, None));
-                }
-            }
-            let (put_back, replaced) = memos.take_replaced_struct_makers(index);
-            entries.extend(
-                put_back
-                    .into_iter()
-                    .filter(|(id, _)| !created.contains(id))
-                    .map(|(id, memo)| (id, Some(memo))),
-            );
+            let emptied: Vec<Id> = created
+                .iter()
+                .copied()
+                .filter(|&id| {
+                    memos.depends_on_a_change_after(
+                        DatabaseKeyIndex::new(index, id),
+                        started,
+                        &mut tainted,
+                    )
+                })
+                .collect();
+            // What the memos were before the flip, for a key that had one then: a key that got its memo during the flip had none, and what was replaced after is the flip's own.
+            let (slots, replaced) = memos.layer_slots(index, &created, emptied);
             let makers: Vec<Id> = replaced
                 .into_iter()
                 // A maker whose structs the flip left as they were is what it was: only one whose struct has a field the flip changed is run again.
@@ -1212,8 +1202,8 @@ impl Zalsa {
             if !makers.is_empty() {
                 layer.stale.push((index, makers));
             }
-            if !entries.is_empty() {
-                planned.push((index, entries));
+            if let Some(slots) = slots.filter(|slots| slots.len() > 0) {
+                planned.push(slots);
             }
         }
         // What the flip's memos read was said while it was in force: each is kept by that and not with the layer, whether the swap takes it out of its slot or leaves it
@@ -1224,32 +1214,33 @@ impl Zalsa {
             .map(|layered| (layered.ingredient_index(), layered.take_pending_variants()))
             .filter(|(_, pending)| !pending.is_empty())
             .collect();
-        for (index, entries) in planned {
-            let displaced = self.swap_entries(index, entries);
-            layer.entries.push((index, displaced));
+        {
+            let mut memos = self.exclusive_memos();
+            for mut slots in planned {
+                slots.swap(&mut memos);
+                layer.entries.push(slots);
+            }
         }
         for (index, pending) in pending {
             let mut reads: FxHashMap<Id, crate::variants::Read> = pending.into_iter().collect();
-            let mut taken = Vec::new();
-            for (_, entries) in layer.entries.iter_mut().filter(|(held, _)| *held == index) {
-                for (id, memo) in entries.iter_mut() {
-                    if let Some(read) = reads.remove(id)
-                        && let Some(memo) = memo.take()
-                    {
-                        taken.push((*id, read, memo));
-                    }
+            for slots in layer
+                .entries
+                .iter_mut()
+                .filter(|slots| slots.ingredient_index() == index)
+            {
+                slots.divert_kept(&mut reads);
+            }
+            // The keys that are left are in their slots: the slots are emptied, and what was in them is kept.
+            if !reads.is_empty() {
+                let mut memos = self.exclusive_memos();
+                let ids: Vec<Id> = reads.keys().copied().collect();
+                if let Some(mut slots) = memos.empty_slots(index, ids) {
+                    slots.swap(&mut memos);
+                    slots.divert_kept(&mut reads);
                 }
             }
-            let emptied = self.swap_entries(index, reads.keys().map(|id| (*id, None)).collect());
-            taken.extend(
-                emptied
-                    .into_iter()
-                    .filter_map(|(id, memo)| Some((id, reads.remove(&id)?, memo?))),
-            );
             if let Some(layered) = self.lookup_ingredient(index).as_layered() {
-                for (id, read, memo) in taken {
-                    layered.keep_taken(id, read, memo);
-                }
+                layered.drain_kept();
             }
         }
         // And what the flip wrote in the structs whose fields are put back, after what was found out of date by them is.
@@ -1282,12 +1273,6 @@ impl Zalsa {
         for entries in fields {
             access.exchange_fields(entries);
         }
-    }
-
-    /// Put each entry in its slot (`None`: empty the slot) and give back what was there, in the same form: the same swap whichever way it goes.
-    #[cfg(feature = "persistence")]
-    fn swap_entries(&mut self, index: IngredientIndex, entries: LayerSlots) -> LayerSlots {
-        self.exclusive_memos().swap(index, entries)
     }
 
     /// Invalidate makers after restoring the layer's fields. Their old output identities remain
@@ -1332,9 +1317,12 @@ impl Zalsa {
             ..LayerBody::default()
         };
         self.exchange_fields(&mut swapped.fields);
-        for (index, entries) in body.entries {
-            let displaced = self.swap_entries(index, entries);
-            swapped.entries.push((index, displaced));
+        {
+            let mut memos = self.exclusive_memos();
+            for mut slots in body.entries {
+                slots.swap(&mut memos);
+                swapped.entries.push(slots);
+            }
         }
         self.make_layer_stale(&swapped.stale);
         Ok(self.hold_layer(swapped))
@@ -1730,7 +1718,7 @@ pub struct MemoLayer {
 #[cfg(feature = "persistence")]
 #[derive(Default)]
 pub(crate) struct LayerBody {
-    entries: Vec<(IngredientIndex, LayerSlots)>,
+    entries: Vec<OwnedSlots>,
     /// The memos that made tracked structs and that the flip ran again: made out of date at each swap, and not swapped.
     stale: Vec<(IngredientIndex, Vec<Id>)>,
     /// What the other state's structs hold, for the structs whose fields are swapped.
@@ -1798,11 +1786,7 @@ impl MemoLayer {
     #[doc(hidden)]
     #[must_use]
     pub fn len(&self) -> usize {
-        self.body()
-            .entries
-            .iter()
-            .map(|(_, entries)| entries.len())
-            .sum()
+        self.body().entries.iter().map(|slots| slots.len()).sum()
     }
 
     /// Whether it holds none.
