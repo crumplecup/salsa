@@ -47,7 +47,12 @@ when it is found; move it to Done with the commit when it is closed.
 
 ## Open issues from Cordial's `docs/issues` that are not closed in Salsa or RA
 
-- [ ] restored rename loses the callee (root cause unproven; repin Cordial, reproduce at fork level, restore-vs-fresh differential)
+- [ ] restored rename loses the callee: not reproduced at the fork's body, scope and inference layer (RA `hir-ide` tests
+  `a_rename_after_a_restore_gives_the_call_the_callee_a_fresh_database_finds` and `renaming_and_renaming_back_across_saves_...`, both pass:
+  rename, rename back and three save/restore rounds give the callee a fresh database finds). What is left: RA's `Semantics` /
+  `SourceAnalyzer` (`resolve_expr_as_callable`, in `crates/hir`, which `hir-ide` does not reach), and Cordial's own restore sequence (a
+  project database restored over a shared sysroot base). Next: the same scenario through `Semantics` on a restored `RootDatabase`; then, if
+  that passes too, Cordial with the fork pinned and the issue's logging.
 - [ ] cfg per-atom cutoff in RA (measure first)
 - [ ] `FileContents::get` panics for a restored block's source (only if observed)
 
