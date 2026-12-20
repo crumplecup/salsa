@@ -98,8 +98,17 @@ carries what it must, a pass that owns what it learned).
    * **3b, open.** One table of nodes for the whole file, so that a chain's file is linear: each snapshot is saved on its own now, with
      every node below its root. The sets of edges are shared through registries (`flatten::shared_set`), which is the model for this, and
      the table has to be restored before the memos that refer to it.
-4. **The scalar loop** (now most of what is left of the chain: 9.1M in `unsaved_reads` and 9.4M of fingerprint lookups of 56.8M; `unsaved_reads` once per result per descendant): it walks through every unsaved query for each result (32,640 `unsaved_reads` for 256 results). Share the flattened
-   reads of an unsaved query in the pass, keyed by what the filter keeps, so a result takes its predecessor's. Not optional: it is 19% of the chain.
+4. **The scalar reads.** Measured after 3a (chain of 512: 213,539,238 instructions, 3.76 times the 56.8M of 256, so still quadratic; wall
+   time of the whole probe at 2048 is 0.69 s against 3.6 s before the work): all of what is left is the scalar loop in `keep_variants`.
+   For each kept result it walks the edges of every unsaved query below it (the `seen` set, `unsaved_reads`, one fingerprint lookup for
+   each leaf) and builds the result's flat `Read.values`, which is as large as everything the result reads. Sharing the walk between
+   results (a per-pass memo of what an unsaved query flattens to) would only shrink the constant: the result still holds its own flat
+   copy, so memory stays quadratic, and the flat sets would be filtered per result by `bypassed_keys` and by whether the result has
+   contributors, so they could not be shared as they are. The remedy is the same move as for the nodes: a result's scalar reads are
+   what the nodes of its graph read, kept once on the nodes and not copied into each result. That makes the scalar `Read` and the
+   contribution snapshot one structure, and it is the place where 3b's table of nodes (one for the file) would also come from. It is a
+   change to what a kept variant is checked against, so it is designed before it is written: the cases to settle are results with no
+   snapshot (no tracked structs made), the native-identity guards, and the `bypassed_keys` filter.
 5. **Cordial's scenario** (the four-function Cargo fixture), only when asked, as the integration check.
 
 ## Acceptance

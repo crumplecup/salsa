@@ -9,3 +9,4 @@ step2	keep_variants chain n=256 total	107594013
 step2	keep_variants star n=256 total	5571844
 step3a	keep_variants chain n=256 total	56794607
 step3a	keep_variants star n=256 total	4402054
+step3a	keep_variants chain n=512 total	213539238
