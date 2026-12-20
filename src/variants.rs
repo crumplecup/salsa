@@ -8,6 +8,53 @@
 use crate::key::DatabaseKeyIndex;
 use crate::sync::Arc;
 
+/// One pass of keeping the results of a flip over every query of a database, and what it has learned that the results share.
+///
+/// Many results read the same inputs, and a result is kept with a number for each: that number is of a value as it is in force, which keeping
+/// does not change, so it is the same for every result that reads it. A pass is made once, for a pass, and is given to what fingerprints in it,
+/// so that a value is encoded once however many results read it, and a fingerprint cannot be used outside the pass it is true in: it is
+/// dropped with it.
+#[cfg(feature = "persistence")]
+#[doc(hidden)]
+#[derive(Default)]
+pub struct KeepPass {
+    fingerprints: std::sync::Mutex<crate::hash::FxHashMap<DatabaseKeyIndex, Option<u64>>>,
+}
+
+#[cfg(feature = "persistence")]
+impl KeepPass {
+    /// A pass that has learned nothing.
+    #[must_use]
+    pub fn begin() -> Self {
+        Self::default()
+    }
+
+    /// The number for the value of `key` as it is in force, as [`crate::ingredient::Ingredient::fingerprint`] gives it: worked out once in the pass.
+    pub(crate) fn fingerprint(
+        &self,
+        db: &dyn crate::Database,
+        key: DatabaseKeyIndex,
+    ) -> Option<u64> {
+        let known = self
+            .fingerprints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+            .copied();
+        if let Some(known) = known {
+            return known;
+        }
+        // Not under the lock: a fingerprint may read other values.
+        let held =
+            crate::ingredient::Linked::new(db, key.ingredient_index()).fingerprint(key.key_index());
+        self.fingerprints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key, held);
+        held
+    }
+}
+
 /// What each dependency of a kept memo held, and any contributor links captured
 /// through unsaved forwarding queries while those dependencies were in force.
 #[derive(Default, PartialEq, Eq)]

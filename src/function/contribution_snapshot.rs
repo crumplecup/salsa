@@ -4,8 +4,6 @@
 //! the external reads of the entire computation. Fields made inside that graph
 //! are consequences of those reads, rather than requirements on today's fields.
 
-#[cfg(feature = "persistence")]
-use crate::ingredient::Linked;
 use std::sync::Arc;
 
 use crate::accumulator::accumulated_map::AccumulatedMap;
@@ -50,12 +48,13 @@ impl ContributionSnapshot {
         db: &dyn Database,
         root: DatabaseKeyIndex,
         header: &MemoHeader,
+        pass: &crate::variants::KeepPass,
     ) -> Option<Arc<Self>> {
         let zalsa = db.zalsa();
         if let Some(snapshot) = header
             .revisions
             .contribution_snapshot()
-            .filter(|snapshot| snapshot.matches(db))
+            .filter(|snapshot| snapshot.matches_in(db, pass))
         {
             return Some(snapshot.clone());
         }
@@ -204,10 +203,7 @@ impl ContributionSnapshot {
             if ingredient.answers_without_a_revision() && !ingredient.is_persistable() {
                 native_keys.insert(key);
             } else {
-                reads.push((
-                    key,
-                    Linked::new(db, key.ingredient_index()).fingerprint(key.key_index())?,
-                ));
+                reads.push((key, pass.fingerprint(db, key)?));
             }
         }
         persistable &= native_keys.is_empty();
@@ -245,12 +241,18 @@ impl ContributionSnapshot {
     }
 
     pub(crate) fn matches(&self, db: &dyn Database) -> bool {
+        self.matches_in(db, &crate::variants::KeepPass::begin())
+    }
+
+    /// As [`Self::matches`], taking the numbers of what it read from the pass that has them.
+    pub(crate) fn matches_in(&self, db: &dyn Database, pass: &crate::variants::KeepPass) -> bool {
         self.native_keys
             .iter()
             .all(|&key| AccumulatorGraph::validate_key(db, key))
-            && self.reads.iter().all(|&(key, held)| {
-                Linked::new(db, key.ingredient_index()).fingerprint(key.key_index()) == Some(held)
-            })
+            && self
+                .reads
+                .iter()
+                .all(|&(key, held)| pass.fingerprint(db, key) == Some(held))
     }
 
     #[track_caller]

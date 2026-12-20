@@ -10,8 +10,6 @@ use crate::function::memo::MemoHeader;
 use crate::function::sync::{ClaimResult, Reentrancy, SyncTable};
 #[cfg(feature = "accumulator")]
 use crate::function::{accumulator_graph, contribution_snapshot};
-#[cfg(feature = "persistence")]
-use crate::ingredient::Linked;
 use crate::key::DatabaseKeyIndex;
 use crate::zalsa::{IngredientIndex, Zalsa};
 
@@ -39,7 +37,11 @@ pub(super) trait KeepSource {
     fn memo<'z>(&'z self, zalsa: &'z Zalsa, id: Id) -> Option<&'z dyn KeptMemo>;
 }
 
-pub(super) fn keep_variants(source: &dyn KeepSource, database: &dyn Database) -> (u64, u64) {
+pub(super) fn keep_variants(
+    source: &dyn KeepSource,
+    database: &dyn Database,
+    pass: &crate::variants::KeepPass,
+) -> (u64, u64) {
     let (persist, name, layers) = (source.persists(), source.name(), source.layers());
     // Only what the accumulators of a query are saved with is asked of the query by its index.
     #[cfg(feature = "accumulator")]
@@ -214,6 +216,7 @@ pub(super) fn keep_variants(source: &dyn KeepSource, database: &dyn Database) ->
                 database,
                 DatabaseKeyIndex::new(index, id),
                 memo.header(),
+                pass,
             )
         })
         .flatten();
@@ -291,10 +294,9 @@ pub(super) fn keep_variants(source: &dyn KeepSource, database: &dyn Database) ->
                         || edge.kind() == crate::zalsa_local::QueryEdgeKind::Input
                 });
                 pending.extend(below);
-            } else if let (Some(read), Some(held)) = (
-                read.as_mut(),
-                Linked::new(database, key.ingredient_index()).fingerprint(key.key_index()),
-            ) {
+            } else if let (Some(read), Some(held)) =
+                (read.as_mut(), pass.fingerprint(database, key))
+            {
                 read.push((key, held));
             } else {
                 crate::tracing::diag!(DEBUG, target: "salsa::variants", query = name, read = ingredient.debug_name(), "a result is not kept: it read what has no number for its value");
@@ -315,7 +317,7 @@ pub(super) fn keep_variants(source: &dyn KeepSource, database: &dyn Database) ->
                 if ingredient.is_tracked_struct() {
                     read.push((
                         crate::key::DatabaseKeyIndex::new(index, held),
-                        Linked::new(database, index).fingerprint(held)?,
+                        pass.fingerprint(database, crate::key::DatabaseKeyIndex::new(index, held))?,
                     ));
                 }
             }

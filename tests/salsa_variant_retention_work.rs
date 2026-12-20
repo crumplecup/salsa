@@ -1,0 +1,121 @@
+#![cfg(all(
+    feature = "persistence",
+    feature = "inventory",
+    feature = "accumulator"
+))]
+
+//! The work that keeping the results of a flip does grows with the size of what was read, and not with how many results read it.
+//!
+//! A chain of queries, each reading the one before and making a tracked output, has every result read a longer prefix of the same
+//! inputs. Keeping the results by what they read walked and encoded that prefix again for each: the work of the chain was the square
+//! of its length, where the same number of results that share one leaf did work in proportion to their number.
+//!
+//! The work is counted in serializations of an input value, as the number that matters across builds and machines.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
+
+use salsa::{Database, Storage};
+use serde::{Deserialize, Serialize};
+
+static SERIALIZATIONS: AtomicUsize = AtomicUsize::new(0);
+
+/// The tests count serializations of one type, so they run one at a time.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, salsa::SalsaValue)]
+struct Value(usize);
+
+impl Serialize for Value {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        SERIALIZATIONS.fetch_add(1, Ordering::Relaxed);
+        self.0.serialize(serializer)
+    }
+}
+
+#[salsa::input(persist)]
+struct Input {
+    value: Value,
+    previous: Option<Input>,
+}
+
+#[salsa::tracked(persist)]
+struct Output<'db> {
+    #[tracked]
+    value: usize,
+}
+
+/// Registered and never emitted to: its being registered is what makes results that make outputs eligible to be kept.
+#[salsa::accumulator]
+#[derive(Debug)]
+struct Diagnostic;
+
+#[salsa::tracked(returns(copy))]
+fn native(db: &dyn Database, input: Input) -> usize {
+    let previous = input
+        .previous(db)
+        .map_or(0, |previous| native(db, previous));
+    *Output::new(db, previous + input.value(db).0).value(db)
+}
+
+#[salsa::db]
+#[derive(Clone, Default)]
+struct Db {
+    storage: Storage<Self>,
+}
+
+#[salsa::db]
+impl Database for Db {}
+
+/// How many times an input value is serialized while the results of `count` inputs are kept: a chain, or inputs that all read the first.
+fn serializations_keeping(count: usize, chain: bool) -> usize {
+    let mut db = Db::default();
+    let mut inputs = Vec::new();
+    for _ in 0..count {
+        let previous = if chain { inputs.last() } else { inputs.first() }.copied();
+        inputs.push(Input::new(&db, Value(1), previous));
+    }
+    db.record_memo_layer();
+    for (index, input) in inputs.iter().enumerate() {
+        let expected = if chain {
+            index + 1
+        } else {
+            usize::from(index > 0) + 1
+        };
+        assert_eq!(native(&db, *input), expected);
+    }
+    SERIALIZATIONS.store(0, Ordering::Relaxed);
+    <dyn Database>::keep_variants(&db);
+    let serializations = SERIALIZATIONS.load(Ordering::Relaxed);
+    let _ = db.end_memo_layer();
+    assert_eq!(<dyn Database>::kept_idle_since(&db).len(), count);
+    serializations
+}
+
+/// Two for each input: its value and the input it reads are read as two fields, and the number of an input is of the whole input.
+const PER_INPUT: usize = 2;
+
+#[test]
+fn the_values_that_keeping_reads_are_encoded_once_however_many_results_read_them() {
+    let _serial = serial();
+    for count in [16, 32, 64, 128] {
+        // A chain has every result read the prefix before it, and a star has every result read one leaf; each read value is encoded
+        // for the pass, and so the work does not depend on how the results share it.
+        assert_eq!(
+            serializations_keeping(count, true),
+            PER_INPUT * count,
+            "a chain of {count}"
+        );
+        assert_eq!(
+            serializations_keeping(count, false),
+            PER_INPUT * count,
+            "a star of {count}"
+        );
+    }
+}

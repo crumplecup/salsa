@@ -184,10 +184,10 @@ impl<'a> Linked<'a> {
         self.ingredient.accumulated_revisions(self.db, key_index)
     }
 
-    pub(crate) fn keep_variants(&self) -> Option<(u64, u64)> {
+    pub(crate) fn keep_variants(&self, pass: &crate::variants::KeepPass) -> Option<(u64, u64)> {
         self.ingredient
             .as_layered()
-            .map(|layered| layered.keep_variants(self.db))
+            .map(|layered| layered.keep_variants(self.db, pass))
     }
 
     pub fn verify_persisted(&self, part: usize, parts: usize) {
@@ -696,7 +696,7 @@ pub trait LayeredIngredient: Ingredient {
     /// Keep what the memos the layer recorded hold now depend on, while the values they read are in force (see [`crate::variants`]): how many were, and how many could not
     /// be for what they read.
     #[doc(hidden)]
-    fn keep_variants(&self, _db: OwnDatabase<'_>) -> (u64, u64) {
+    fn keep_variants(&self, _db: OwnDatabase<'_>, _pass: &crate::variants::KeepPass) -> (u64, u64) {
         (0, 0)
     }
 

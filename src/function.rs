@@ -1531,8 +1531,12 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn keep_variants(&self, database: crate::ingredient::OwnDatabase<'_>) -> (u64, u64) {
-        keep::keep_variants(self, database.database())
+    fn keep_variants(
+        &self,
+        database: crate::ingredient::OwnDatabase<'_>,
+        pass: &crate::variants::KeepPass,
+    ) -> (u64, u64) {
+        keep::keep_variants(self, database.database(), pass)
     }
 }
 

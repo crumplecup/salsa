@@ -556,9 +556,10 @@ mod persistence {
         pub fn keep_variants(&self) {
             let started = std::time::Instant::now();
             let (mut kept, mut not_kept) = (0_u64, 0_u64);
+            let pass = crate::variants::KeepPass::begin();
             crate::function::maybe_changed_after::running_nothing(|| {
-                for (said, not) in
-                    crate::ingredient::Linked::all(self).filter_map(|linked| linked.keep_variants())
+                for (said, not) in crate::ingredient::Linked::all(self)
+                    .filter_map(|linked| linked.keep_variants(&pass))
                 {
                     kept += said;
                     not_kept += not;
