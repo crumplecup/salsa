@@ -2121,7 +2121,7 @@ impl<H, T: Copy> Drop for SliceWithHeaderBuilder<H, T> {
 /// This type stores the [`QueryEdgeKind`] as a tag on the `IngredientIndex` without
 /// increasing the size of the type. Its 12-byte size is meaningful because inputs and
 /// outputs are stored contiguously.
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, Eq)]
 pub struct QueryEdge {
     // Store the word that an `Id` holds its index in (`NonZeroU32(index + 1)`) rather than nesting an `Id`, which
     // has a generation. Packed origins unpack many transient `QueryEdge`s while flattening cycles; keeping the
@@ -2222,6 +2222,24 @@ impl QueryEdge {
 
     const fn id(self) -> Id {
         Id::of_parts(self.index, self.generation)
+    }
+}
+
+impl PartialEq for QueryEdge {
+    /// The index and the generation are compared as one word, then the ingredient: a scan of the edges of a query leaves at the
+    /// first compare of an edge that is not this one, whatever order the compiler puts the fields in (it had put the generation,
+    /// which is the same for almost every edge, before the index, and a scan paid for both on each edge).
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.index_and_generation() == other.index_and_generation()
+            && self.ingredient == other.ingredient
+    }
+}
+
+impl QueryEdge {
+    #[inline]
+    const fn index_and_generation(&self) -> u64 {
+        self.index.get() as u64 | ((self.generation as u64) << 32)
     }
 }
 
