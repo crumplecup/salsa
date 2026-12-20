@@ -133,6 +133,15 @@ for it besides the compare of the end of the slice. Two attempts failed and were
 (+574,944 and +600,944 with `#[inline(always)]` on `new_derived_with_kind`: the loop is gone from `complete` but costs more in the
 instance for the slice iterator, which `finish` shares). Not solved.
 
+Probe for it (`probe_edge_packing` in `src/zalsa_local.rs`, `#[ignore]`, run under callgrind with `--toggle-collect='*tests::timed_*'` and
+`EDGE_VARIANT`, `EDGE_COUNT`): instructions per call at 16 edges, and per edge, of the loop alone. `Drain` 532 (25.9 per edge); `iter().copied()`
+523 (26.3); a fill of the builder's unfilled slots zipped with the iterator 586 by `&mut` (29.1) and 578 by value (28.2); a test of the bits of
+ingredient and generation as one mask 565 (28.0); **a borrowed `&[QueryEdge]` read in place 435 (22.8, and 70 against 117 of fixed cost)**. The
+borrowed slice drops the zero test (19 instructions per edge in `complete` against 21), but taking the 64-byte `QueryCompletion` by value into a
+closure copied it (+198,000), and with the copy gone (`finish_edges` generic over the source of the edges) `scratch::0` is 35,354,469, -11,056
+(-0.03%) from `a8fe781a`: the loop is a small part of `complete` once it is inlined there. Not kept: a trait for the source of edges and a wider
+`QueryEdgeLayout` for 0.03%. In `scratch::0` the largest self costs are `_int_malloc` 10.7%, `complete` 9.3%, `QueryEdgeSet::insert` 8.4%.
+
 ### Reads through a session (`wide_queries`, instructions, whole process)
 
 | case | 9d1b1e32 | 5d8162c3 | |
