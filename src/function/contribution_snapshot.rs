@@ -3,6 +3,10 @@
 //! The graph owns shared payloads, never live memo pointers. Validation compares
 //! the external reads of the entire computation. Fields made inside that graph
 //! are consequences of those reads, rather than requirements on today's fields.
+//!
+//! A query's node says what that query read and made, and is shared by every snapshot whose graph contains the query. What a snapshot
+//! reads is what the nodes of its graph read, less the fields of structs that the graph made: that is worked out from the nodes when a
+//! snapshot is checked, and not copied into each snapshot as it is made.
 
 use std::sync::Arc;
 
@@ -10,16 +14,27 @@ use crate::accumulator::accumulated_map::AccumulatedMap;
 use crate::function::accumulator_graph::AccumulatorGraph;
 use crate::function::memo::MemoHeader;
 use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
+use crate::zalsa::Zalsa;
 use crate::zalsa_local::{QueryEdge, QueryOriginRef};
 use crate::{Database, DatabaseKeyIndex, Id};
+
+/// A value that was read, and the number it had then. No number means that it had none, which matters unless the graph made it.
+type Read = (DatabaseKeyIndex, Option<u64>);
 
 #[derive(Debug)]
 pub(crate) struct ContributionSnapshot {
     root: Arc<Node>,
-    reads: Box<[(DatabaseKeyIndex, u64)]>,
-    // Generation guards for live argument identities without codecs.
-    native_keys: Box<[DatabaseKeyIndex]>,
+}
+
+/// What is true of a node and of everything below it.
+#[derive(Debug, Clone, Copy)]
+struct Below {
+    /// Whether all of it can be saved: no native identity, and payloads that have codecs.
     persistable: bool,
+    /// Whether any of it made a tracked struct, which is what makes a snapshot worth having.
+    has_outputs: bool,
+    /// Whether any of it read a value that has no number.
+    unnumbered: bool,
 }
 
 /// One query's contribution, shared by every snapshot whose graph contains the query: a result that reads another holds the same node
@@ -28,6 +43,45 @@ struct Node {
     key: DatabaseKeyIndex,
     accumulated: Option<Arc<AccumulatedMap>>,
     inputs: Box<[Arc<Node>]>,
+    /// What the query read that is not a query, with the number of each when it was read.
+    leaves: Box<[Read]>,
+    /// The tracked structs the query made.
+    owned: Box<[Id]>,
+    /// The live identities it read that have no codec: they are checked by generation, and cannot be saved.
+    native: Box<[DatabaseKeyIndex]>,
+    below: Below,
+}
+
+impl Node {
+    fn new(
+        key: DatabaseKeyIndex,
+        accumulated: Option<Arc<AccumulatedMap>>,
+        inputs: Box<[Arc<Node>]>,
+        leaves: Box<[Read]>,
+        owned: Box<[Id]>,
+        native: Box<[DatabaseKeyIndex]>,
+        persistable: bool,
+    ) -> Self {
+        let mut below = Below {
+            persistable: persistable && native.is_empty(),
+            has_outputs: !owned.is_empty(),
+            unnumbered: leaves.iter().any(|&(_, number)| number.is_none()),
+        };
+        for input in &inputs {
+            below.persistable &= input.below.persistable;
+            below.has_outputs |= input.below.has_outputs;
+            below.unnumbered |= input.below.unnumbered;
+        }
+        Self {
+            key,
+            accumulated,
+            inputs,
+            leaves,
+            owned,
+            native,
+            below,
+        }
+    }
 }
 
 impl std::fmt::Debug for Node {
@@ -40,6 +94,9 @@ impl std::fmt::Debug for Node {
                 "inputs",
                 &self.inputs.iter().map(|node| node.key).collect::<Vec<_>>(),
             )
+            .field("leaves", &self.leaves)
+            .field("owned", &self.owned)
+            .field("native", &self.native)
             .finish()
     }
 }
@@ -57,7 +114,8 @@ impl Drop for Node {
 }
 
 impl Node {
-    /// Whether two graphs are the same: keys and shape. A node that both share is the same without looking below it.
+    /// Whether two graphs are the same: keys, shape and what was read, but not which structs were made, since a result made again
+    /// makes others. A node that both share is the same without looking below it.
     fn same_graph(first: &Arc<Node>, second: &Arc<Node>) -> bool {
         let mut seen = FxHashSet::<(*const Node, *const Node)>::default();
         let mut pending = vec![(first, second)];
@@ -66,7 +124,11 @@ impl Node {
             {
                 continue;
             }
-            if first.key != second.key || first.inputs.len() != second.inputs.len() {
+            if first.key != second.key
+                || first.inputs.len() != second.inputs.len()
+                || first.leaves != second.leaves
+                || first.native != second.native
+            {
                 return false;
             }
             pending.extend(first.inputs.iter().zip(second.inputs.iter()));
@@ -74,8 +136,24 @@ impl Node {
         true
     }
 
-    /// The nodes of a graph once each by key, in the order they were reached from the root, with the numbers of their inputs. The
-    /// first node of a key stands for it, as in the saved form of a graph.
+    /// The nodes of a graph once each by key, in the order they are reached from the root. The first node of a key stands for it.
+    fn walk(root: &Arc<Node>) -> Vec<&Node> {
+        let mut nodes = vec![&**root];
+        let mut reached = FxHashSet::default();
+        reached.insert(root.key);
+        let mut at = 0;
+        while let Some(&node) = nodes.get(at) {
+            at += 1;
+            for child in &node.inputs {
+                if reached.insert(child.key) {
+                    nodes.push(&**child);
+                }
+            }
+        }
+        nodes
+    }
+
+    /// As [`Self::walk`], with the numbers of the inputs of each node, for the saved form.
     fn flatten(root: &Arc<Node>) -> (Vec<&Node>, Vec<Vec<usize>>) {
         let mut nodes = vec![&**root];
         let mut indices = FxHashMap::default();
@@ -101,41 +179,16 @@ impl Node {
 // Read equality identifies retained variants. Payloads need neither Clone nor Eq.
 impl PartialEq for ContributionSnapshot {
     fn eq(&self, other: &Self) -> bool {
-        self.reads == other.reads
-            && self.native_keys == other.native_keys
-            && Node::same_graph(&self.root, &other.root)
+        Node::same_graph(&self.root, &other.root)
     }
 }
 impl Eq for ContributionSnapshot {}
-
-/// What a pass learned about one query that results read: its node, and what a snapshot that contains it has to take from it.
-struct Built {
-    node: Arc<Node>,
-    basis: Basis,
-    /// The queries it reads that have nodes of their own, in the order of its inputs.
-    children: Box<[DatabaseKeyIndex]>,
-    /// Whether it and everything below it can be saved.
-    persistable: bool,
-    /// Whether it or anything below it made a tracked struct, which is what makes a snapshot worth having.
-    has_outputs: bool,
-}
-
-enum Basis {
-    /// Read from the query's own memo in this pass: what it reads that is not a query, the structs it made and its native identity.
-    Live {
-        leaves: Box<[DatabaseKeyIndex]>,
-        owned: Box<[Id]>,
-        native: Box<[DatabaseKeyIndex]>,
-    },
-    /// A snapshot it already held that still matches: its graph is taken whole, and what it reads with it.
-    Imported(Arc<ContributionSnapshot>),
-}
 
 /// The nodes that the snapshots of one pass share. The memo of a query is read once for the pass, however many results read the query,
 /// and the table is dropped with the pass: what a memo showed in one pass is not a fact about the next.
 #[derive(Default)]
 pub(crate) struct SnapshotTable {
-    built: std::sync::Mutex<FxHashMap<DatabaseKeyIndex, Option<Built>>>,
+    nodes: std::sync::Mutex<FxHashMap<DatabaseKeyIndex, Option<Arc<Node>>>>,
     headers: std::sync::atomic::AtomicU64,
 }
 
@@ -153,23 +206,25 @@ struct Open {
     next: usize,
 }
 
-/// What one memo says, before its queries have nodes.
+/// What one memo says, before the queries it reads have nodes.
 struct Scan {
     children: Vec<DatabaseKeyIndex>,
-    leaves: FxIndexSet<DatabaseKeyIndex>,
-    native: FxIndexSet<DatabaseKeyIndex>,
+    leaves: Vec<Read>,
+    native: Vec<DatabaseKeyIndex>,
     owned: Vec<Id>,
     accumulated: Option<Arc<AccumulatedMap>>,
     persistable: bool,
 }
 
 enum Scanned {
-    Imported(Built),
+    Imported(Arc<Node>),
     Live(Scan),
 }
 
+type Nodes = FxHashMap<DatabaseKeyIndex, Option<Arc<Node>>>;
+
 impl SnapshotTable {
-    /// Reads the memo of `key` and takes a node for it, or says what it holds if it has one already.
+    /// Reads the memo of `key`, or takes the graph of a snapshot it already holds that still matches.
     fn scan(
         &self,
         db: &dyn Database,
@@ -199,30 +254,19 @@ impl SnapshotTable {
             if snapshot.root.key != key {
                 return None;
             }
-            return Some(Scanned::Imported(Built {
-                node: Arc::clone(&snapshot.root),
-                persistable: snapshot.persistable,
-                has_outputs: true,
-                basis: Basis::Imported(Arc::clone(snapshot)),
-                children: Box::new([]),
-            }));
+            return Some(Scanned::Imported(Arc::clone(&snapshot.root)));
         }
         self.headers
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let key_ingredient = zalsa.lookup_ingredient(zalsa.ingredient_index(key.key_index()));
-        let mut persistable = key_ingredient.is_persistable();
-        let mut leaves = FxIndexSet::default();
-        let mut native = FxIndexSet::default();
+        let mut read = FxIndexSet::default();
         if key_ingredient.answers_without_a_revision() {
-            let identity =
-                DatabaseKeyIndex::new(key_ingredient.ingredient_index(), key.key_index());
-            if key_ingredient.is_persistable() {
-                leaves.insert(identity);
-            } else {
-                native.insert(identity);
-            }
+            read.insert(DatabaseKeyIndex::new(
+                key_ingredient.ingredient_index(),
+                key.key_index(),
+            ));
         }
-        let owned = header
+        let owned: Vec<Id> = header
             .revisions
             .tracked_struct_ids()
             .iter()
@@ -257,11 +301,26 @@ impl SnapshotTable {
             {
                 children.insert(child);
             } else {
-                leaves.insert(child);
+                read.insert(child);
+            }
+        }
+        let mut leaves = Vec::new();
+        let mut native = Vec::new();
+        for key in read {
+            // A field of a struct that this query made is a consequence of its reads, in any graph that has the query.
+            if zalsa.is_field_of_tracked_struct(key) && owned.contains(&key.key_index()) {
+                continue;
+            }
+            let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+            if ingredient.answers_without_a_revision() && !ingredient.is_persistable() {
+                native.push(key);
+            } else {
+                leaves.push((key, pass.fingerprint(db, key)));
             }
         }
         let accumulated = header.revisions.shared_accumulated();
-        persistable &= accumulated.as_ref().is_none_or(|map| map.is_persistable());
+        let persistable = key_ingredient.is_persistable()
+            && accumulated.as_ref().is_none_or(|map| map.is_persistable());
         Some(Scanned::Live(Scan {
             children: children.into_iter().collect(),
             leaves,
@@ -273,47 +332,37 @@ impl SnapshotTable {
     }
 
     /// Gives the query a node once the queries it reads have theirs.
-    fn finish(built: &FxHashMap<DatabaseKeyIndex, Option<Built>>, open: Open) -> Option<Built> {
+    fn finish(nodes: &Nodes, open: Open) -> Option<Arc<Node>> {
         let Open { key, scan, .. } = open;
         let mut inputs = Vec::with_capacity(scan.children.len());
-        let mut persistable = scan.persistable;
-        let mut has_outputs = !scan.owned.is_empty();
         for child in &scan.children {
-            let Some(Some(child)) = built.get(child) else {
+            let Some(Some(child)) = nodes.get(child) else {
                 return None;
             };
-            inputs.push(Arc::clone(&child.node));
-            persistable &= child.persistable;
-            has_outputs |= child.has_outputs;
+            inputs.push(Arc::clone(child));
         }
-        Some(Built {
-            node: Arc::new(Node {
-                key,
-                accumulated: scan.accumulated,
-                inputs: inputs.into(),
-            }),
-            basis: Basis::Live {
-                leaves: scan.leaves.into_iter().collect(),
-                owned: scan.owned.into(),
-                native: scan.native.into_iter().collect(),
-            },
-            children: scan.children.into(),
-            persistable,
-            has_outputs,
-        })
+        Some(Arc::new(Node::new(
+            key,
+            scan.accumulated,
+            inputs.into(),
+            scan.leaves.into(),
+            scan.owned.into(),
+            scan.native.into(),
+            scan.persistable,
+        )))
     }
 
     /// Makes sure `root` and everything it reads have nodes in the table, or that the table says they cannot. Walks with its own stack:
     /// a chain of results as long as a program has queries must not be as deep as the stack.
     fn resolve(
         &self,
-        built: &mut FxHashMap<DatabaseKeyIndex, Option<Built>>,
+        nodes: &mut Nodes,
         db: &dyn Database,
         pass: &crate::variants::KeepPass,
         root: DatabaseKeyIndex,
         header: &MemoHeader,
     ) -> Option<()> {
-        if let Some(entry) = built.get(&root) {
+        if let Some(entry) = nodes.get(&root) {
             return entry.as_ref().map(|_| ());
         }
         let mut stack: Vec<Open> = Vec::new();
@@ -321,29 +370,29 @@ impl SnapshotTable {
         loop {
             if let Some((key, header)) = next.take() {
                 match self.scan(db, pass, key, header) {
-                    Some(Scanned::Imported(imported)) => {
-                        built.insert(key, Some(imported));
+                    Some(Scanned::Imported(node)) => {
+                        nodes.insert(key, Some(node));
                     }
                     Some(Scanned::Live(scan)) => {
                         stack.push(Open { key, scan, next: 0 });
                     }
-                    None => return Self::fail(built, &stack, key),
+                    None => return Self::fail(nodes, &stack, key),
                 }
             }
             let Some(open) = stack.last_mut() else {
                 return Some(());
             };
             while let Some(&child) = open.scan.children.get(open.next) {
-                match built.get(&child) {
+                match nodes.get(&child) {
                     Some(Some(_)) => open.next += 1,
-                    Some(None) => return Self::fail(built, &stack, child),
+                    Some(None) => return Self::fail(nodes, &stack, child),
                     None => {
                         // A query that is being given a node and is read again by what it reads: a cycle, which has no graph.
                         if stack.iter().any(|open| open.key == child) {
-                            return Self::fail(built, &stack, child);
+                            return Self::fail(nodes, &stack, child);
                         }
                         let Some(child_header) = AccumulatorGraph::current_header(db, child) else {
-                            return Self::fail(built, &stack, child);
+                            return Self::fail(nodes, &stack, child);
                         };
                         next = Some((child, child_header));
                         break;
@@ -357,11 +406,11 @@ impl SnapshotTable {
                 return Some(());
             };
             let key = done.key;
-            match Self::finish(built, done) {
+            match Self::finish(nodes, done) {
                 Some(node) => {
-                    built.insert(key, Some(node));
+                    nodes.insert(key, Some(node));
                 }
-                None => return Self::fail(built, &stack, key),
+                None => return Self::fail(nodes, &stack, key),
             }
             if stack.is_empty() {
                 return Some(());
@@ -370,14 +419,10 @@ impl SnapshotTable {
     }
 
     /// Records that `key`, and every query that was waiting on it, has no node.
-    fn fail(
-        built: &mut FxHashMap<DatabaseKeyIndex, Option<Built>>,
-        stack: &[Open],
-        key: DatabaseKeyIndex,
-    ) -> Option<()> {
-        built.insert(key, None);
+    fn fail(nodes: &mut Nodes, stack: &[Open], key: DatabaseKeyIndex) -> Option<()> {
+        nodes.insert(key, None);
         for open in stack {
-            built.insert(open.key, None);
+            nodes.insert(open.key, None);
         }
         None
     }
@@ -389,67 +434,28 @@ impl SnapshotTable {
         root: DatabaseKeyIndex,
         header: &MemoHeader,
     ) -> Option<Arc<ContributionSnapshot>> {
-        let zalsa = db.zalsa();
-        let mut built = self
-            .built
+        let mut nodes = self
+            .nodes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.resolve(&mut built, db, pass, root, header)?;
-        let root_built = built.get(&root)?.as_ref()?;
+        self.resolve(&mut nodes, db, pass, root, header)?;
+        let root = Arc::clone(nodes.get(&root)?.as_ref()?);
+        drop(nodes);
         // Existing contributor links suffice for graphs with no created fields.
-        if !root_built.has_outputs {
+        if !root.below.has_outputs {
             return None;
         }
-        // What the snapshot has to read is what everything in its graph reads, in the order that the graph is reached.
-        let mut leaves = FxIndexSet::default();
-        let mut owned = FxHashSet::<Id>::default();
-        let mut native_keys = FxIndexSet::default();
-        let mut queue = vec![root_built];
-        let mut reached = FxHashSet::default();
-        reached.insert(root);
-        let mut at = 0;
-        while let Some(&entry) = queue.get(at) {
-            at += 1;
-            match &entry.basis {
-                Basis::Live {
-                    leaves: own_leaves,
-                    owned: own_owned,
-                    native,
-                } => {
-                    leaves.extend(own_leaves.iter().copied());
-                    owned.extend(own_owned.iter().copied());
-                    native_keys.extend(native.iter().copied());
-                    for &child in &entry.children {
-                        if reached.insert(child) {
-                            queue.push(built.get(&child)?.as_ref()?);
-                        }
-                    }
-                }
-                Basis::Imported(snapshot) => {
-                    native_keys.extend(snapshot.native_keys.iter().copied());
-                    leaves.extend(snapshot.reads.iter().map(|&(key, _)| key));
-                }
-            }
+        let snapshot = ContributionSnapshot { root };
+        // A value that had no number is a requirement of the snapshot unless the graph made it, which only the whole graph can say.
+        if snapshot.root.below.unnumbered
+            && snapshot
+                .reads(db.zalsa())
+                .iter()
+                .any(|&(_, number)| number.is_none())
+        {
+            return None;
         }
-        let mut reads = Vec::new();
-        for key in leaves {
-            if zalsa.is_field_of_tracked_struct(key) && owned.contains(&key.key_index()) {
-                continue;
-            }
-            let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-            if ingredient.answers_without_a_revision() && !ingredient.is_persistable() {
-                native_keys.insert(key);
-            } else {
-                reads.push((key, pass.fingerprint(db, key)?));
-            }
-        }
-        let persistable = root_built.persistable && native_keys.is_empty();
-        Some(Arc::new(ContributionSnapshot {
-            root: Arc::clone(&root_built.node),
-            reads: reads.into(),
-            native_keys: native_keys.into_iter().collect(),
-            persistable,
-        }))
+        Some(Arc::new(snapshot))
     }
 }
 
@@ -470,8 +476,22 @@ impl ContributionSnapshot {
         pass.snapshots().capture(db, pass, root, header)
     }
 
-    pub(crate) fn reads(&self) -> impl Iterator<Item = (DatabaseKeyIndex, u64)> + '_ {
-        self.reads.iter().copied()
+    /// What the graph reads: the values its nodes read, less the fields of structs that its nodes made, each once.
+    pub(crate) fn reads(&self, zalsa: &Zalsa) -> Vec<Read> {
+        let nodes = Node::walk(&self.root);
+        let owned: FxHashSet<Id> = nodes
+            .iter()
+            .flat_map(|node| node.owned.iter().copied())
+            .collect();
+        let mut seen = FxHashSet::default();
+        nodes
+            .iter()
+            .flat_map(|node| node.leaves.iter().copied())
+            .filter(|&(key, _)| {
+                !(zalsa.is_field_of_tracked_struct(key) && owned.contains(&key.key_index()))
+                    && seen.insert(key)
+            })
+            .collect()
     }
 
     pub(crate) fn validate_root(
@@ -487,12 +507,18 @@ impl ContributionSnapshot {
         }
     }
 
-    pub(crate) fn native_keys(&self) -> &[DatabaseKeyIndex] {
-        &self.native_keys
+    /// Generation guards for live argument identities without codecs.
+    pub(crate) fn native_keys(&self) -> Vec<DatabaseKeyIndex> {
+        let mut seen = FxHashSet::default();
+        Node::walk(&self.root)
+            .iter()
+            .flat_map(|node| node.native.iter().copied())
+            .filter(|&key| seen.insert(key))
+            .collect()
     }
 
     pub(crate) fn is_persistable(&self) -> bool {
-        self.persistable
+        self.root.below.persistable
     }
 
     pub(crate) fn matches(&self, db: &dyn Database) -> bool {
@@ -501,13 +527,13 @@ impl ContributionSnapshot {
 
     /// As [`Self::matches`], taking the numbers of what it read from the pass that has them.
     pub(crate) fn matches_in(&self, db: &dyn Database, pass: &crate::variants::KeepPass) -> bool {
-        self.native_keys
+        self.native_keys()
             .iter()
             .all(|&key| AccumulatorGraph::validate_key(db, key))
             && self
-                .reads
+                .reads(db.zalsa())
                 .iter()
-                .all(|&(key, held)| pass.fingerprint(db, key) == Some(held))
+                .all(|&(key, held)| held.is_some() && pass.fingerprint(db, key) == held)
     }
 
     #[track_caller]
@@ -533,14 +559,16 @@ impl ContributionSnapshot {
     #[cfg(feature = "salsa_unstable")]
     pub(crate) fn allocation_size(&self) -> usize {
         // The nodes that this snapshot keeps alive, though other snapshots share them.
-        let (nodes, _) = Node::flatten(&self.root);
-        std::mem::size_of_val(self.reads.as_ref())
-            + nodes
-                .iter()
-                .map(|node| {
-                    std::mem::size_of::<Node>() + std::mem::size_of_val(node.inputs.as_ref())
-                })
-                .sum::<usize>()
+        Node::walk(&self.root)
+            .iter()
+            .map(|node| {
+                std::mem::size_of::<Node>()
+                    + std::mem::size_of_val(node.inputs.as_ref())
+                    + std::mem::size_of_val(node.leaves.as_ref())
+                    + std::mem::size_of_val(node.owned.as_ref())
+                    + std::mem::size_of_val(node.native.as_ref())
+            })
+            .sum()
     }
 }
 
@@ -549,6 +577,8 @@ struct SavedNode {
     key: DatabaseKeyIndex,
     accumulated: Option<Arc<AccumulatedMap>>,
     inputs: Box<[usize]>,
+    leaves: Box<[Read]>,
+    owned: Box<[Id]>,
 }
 
 impl<'de> serde::Deserialize<'de> for ContributionSnapshot {
@@ -556,9 +586,6 @@ impl<'de> serde::Deserialize<'de> for ContributionSnapshot {
         #[derive(serde::Deserialize)]
         struct Saved {
             nodes: Box<[SavedNode]>,
-            reads: Box<[(DatabaseKeyIndex, u64)]>,
-            native_keys: Box<[DatabaseKeyIndex]>,
-            persistable: bool,
         }
         let invalid = |reason| {
             crate::restore::dependency_error(
@@ -568,16 +595,12 @@ impl<'de> serde::Deserialize<'de> for ContributionSnapshot {
         let saved = Saved::deserialize(deserializer)?;
         let mut keys = FxHashSet::default();
         if saved.nodes.is_empty()
-            || !saved.native_keys.is_empty()
-            || !saved.persistable
             || saved.nodes.iter().any(|node| {
                 !keys.insert(node.key)
                     || node.inputs.iter().any(|&index| index >= saved.nodes.len())
             })
         {
-            return Err(invalid(
-                "empty graph, duplicate keys, invalid reference, or native data",
-            ));
+            return Err(invalid("empty graph, duplicate keys, or invalid reference"));
         }
         let mut reachable = FxHashSet::default();
         let mut work = vec![0];
@@ -630,23 +653,22 @@ impl<'de> serde::Deserialize<'de> for ContributionSnapshot {
                 .map(|&input| built.get(input).cloned().flatten())
                 .collect::<Option<Box<[_]>>>()
                 .ok_or_else(|| invalid("input built after its user"))?;
-            built[index] = Some(Arc::new(Node {
-                key: node.key,
-                accumulated: node.accumulated.clone(),
+            built[index] = Some(Arc::new(Node::new(
+                node.key,
+                node.accumulated.clone(),
                 inputs,
-            }));
+                node.leaves.clone(),
+                node.owned.clone(),
+                Box::new([]),
+                true,
+            )));
         }
         let root = built
             .into_iter()
             .next()
             .flatten()
             .ok_or_else(|| invalid("no root"))?;
-        Ok(Self {
-            root,
-            reads: saved.reads,
-            native_keys: saved.native_keys,
-            persistable: true,
-        })
+        Ok(Self { root })
     }
 }
 
@@ -675,16 +697,14 @@ impl serde::Serialize for SnapshotForSave<'_> {
                 crate::accumulator::accumulated_map::persistence::SerializeAccumulatedMap<'a>,
             >,
             inputs: &'a [usize],
+            leaves: &'a [Read],
+            owned: &'a [Id],
         }
         #[derive(serde::Serialize)]
         struct Saved<'a> {
             nodes: Vec<SavedNode<'a>>,
-            reads: &'a [(DatabaseKeyIndex, u64)],
-            native_keys: &'a [DatabaseKeyIndex],
-            persistable: bool,
         }
-        let snapshot = &self.snapshot;
-        let (nodes, inputs) = Node::flatten(&snapshot.root);
+        let (nodes, inputs) = Node::flatten(&self.snapshot.root);
         Saved {
             nodes: nodes
                 .iter()
@@ -696,11 +716,10 @@ impl serde::Serialize for SnapshotForSave<'_> {
                         .as_ref()
                         .map(|map| map.for_save(self.errors)),
                     inputs,
+                    leaves: &node.leaves,
+                    owned: &node.owned,
                 })
                 .collect(),
-            reads: &snapshot.reads,
-            native_keys: &snapshot.native_keys,
-            persistable: snapshot.persistable,
         }
         .serialize(serializer)
     }
@@ -714,12 +733,11 @@ mod tests {
     #[test]
     fn restored_graphs_validate_structure_before_construction() {
         let key = |n| DatabaseKeyIndex::new(crate::IngredientIndex::new(0), Id::from_bits(n));
-        let node = |n, inputs| json!({"key": key(n), "accumulated": null, "inputs": inputs});
-        let graph =
-            |nodes| json!({"nodes": nodes, "reads": [], "native_keys": [], "persistable": true});
+        let node = |n, inputs| json!({"key": key(n), "accumulated": null, "inputs": inputs, "leaves": [], "owned": []});
+        let graph = |nodes| json!({ "nodes": nodes });
         // A shared descendant is valid and contributes once, despite two paths.
         let valid = graph(vec![node(1, vec![1, 2]), node(2, vec![2]), node(3, vec![])]);
-        let restored = serde_json::from_value::<ContributionSnapshot>(valid.clone()).unwrap();
+        let restored = serde_json::from_value::<ContributionSnapshot>(valid).unwrap();
         assert!(restored.validate_root(key(1)).is_ok());
         assert!(matches!(
             restored.validate_root(key(2)),
@@ -733,16 +751,6 @@ mod tests {
             graph(vec![node(1, vec![1]), node(1, vec![])]), // Duplicate keys.
             graph(vec![node(1, vec![1, 1]), node(2, vec![])]),
             graph(vec![node(1, vec![]), node(2, vec![])]), // Unreachable.
-            {
-                let mut native = valid.clone();
-                native["native_keys"] = json!([key(4)]);
-                native
-            },
-            {
-                let mut native = valid;
-                native["persistable"] = json!(false);
-                native
-            },
         ];
         for saved in malformed {
             let line = line!() + 1;

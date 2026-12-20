@@ -86,10 +86,19 @@ carries what it must, a pass that owns what it learned).
    root takes the union of the leaves of its graph and fingerprints them (about 53M of the chain), so it is still quadratic in time and
    in memory, with a much smaller constant. It goes when the saved form carries the reads on the nodes (step 3), since nothing then
    needs a restored snapshot to arrive with them flat.
-3. **Save and restore shared nodes.** A node table in the saved snapshot, each node written once with the leaves it reads, and the flat
-   `reads` of a snapshot derived from the nodes. The format changes and the old one is not read: there are no saved states to keep
-   working, and a compatibility path would be debt. Test: a chain saved and restored keeps its results and the saved size is linear in `n`.
-4. **The scalar loop** (9M of the chain now, `unsaved_reads` once per result per descendant): it walks through every unsaved query for each result (32,640 `unsaved_reads` for 256 results). Share the flattened
+3. **Nodes carry what they read; save and restore them.**
+   * **3a, done.** A node holds the values its query read (with the number each had), the structs it made and its native identities, and
+     the aggregates of what is below it; a snapshot is a root. What a snapshot reads is worked out from its nodes when it is checked, so
+     making a snapshot is constant work once its queries have nodes. The saved form of a snapshot is its nodes, each with what it read; the
+     old form is not read (there are no saved states to keep working, and a compatibility path would be debt). Chain of 256:
+     107,594,013 to 56,794,607 instructions; star 5,571,844 to 4,402,054. Tests unchanged (297). A leaf is numbered when its node is
+     read, including a field of a struct made by another node of the graph (which the old code never numbered): one lookup for each
+     distinct key in a pass, and it is only a requirement if no node of the graph made the struct. Checking a snapshot walks its graph
+     (cheap, but one walk for each result checked), so a second pass over a chain is still quadratic with a small constant.
+   * **3b, open.** One table of nodes for the whole file, so that a chain's file is linear: each snapshot is saved on its own now, with
+     every node below its root. The sets of edges are shared through registries (`flatten::shared_set`), which is the model for this, and
+     the table has to be restored before the memos that refer to it.
+4. **The scalar loop** (now most of what is left of the chain: 9.1M in `unsaved_reads` and 9.4M of fingerprint lookups of 56.8M; `unsaved_reads` once per result per descendant): it walks through every unsaved query for each result (32,640 `unsaved_reads` for 256 results). Share the flattened
    reads of an unsaved query in the pass, keyed by what the filter keeps, so a result takes its predecessor's. Not optional: it is 19% of the chain.
 5. **Cordial's scenario** (the four-function Cargo fixture), only when asked, as the integration check.
 

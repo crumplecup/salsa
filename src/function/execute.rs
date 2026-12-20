@@ -66,9 +66,8 @@ fn adopt_read(
                 } else {
                     snapshot
                         .native_keys()
-                        .iter()
-                        .copied()
-                        .chain(snapshot.reads().map(|(key, _)| key))
+                        .into_iter()
+                        .chain(snapshot.reads(zalsa).into_iter().map(|(key, _)| key))
                         .collect()
                 };
                 header
