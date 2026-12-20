@@ -55,15 +55,15 @@ when it is found; move it to Done with the commit when it is closed.
 ## Open issues from Cordial's `docs/issues` that are not closed in Salsa or RA
 
 - [ ] restored rename loses the callee (root cause unproven; repin Cordial, reproduce at fork level, restore-vs-fresh differential)
-- [ ] cfg variant retention is still quadratic in time after the fingerprint pass (`ca9c8636`): a chain of 256 takes ~63 ms in
-  release (contributor graph capture 16 ms, snapshot capture 34 ms, the scalar loop 13 ms) against ~2.5 ms for a star; each result walks
-  its prefix again. Needs a compositional representation of descendant graphs (a result's graph points at its predecessor's), which changes
-  `ContributorLinks` and the saved snapshot; planned in `docs/planning/variant-retention-sharing.md`. Each input is also encoded twice, once for each of its two fields.
 - [ ] cfg per-atom cutoff in RA (measure first)
 - [ ] `FileContents::get` panics for a restored block's source (only if observed)
 
 ## Done
 
+- [x] Keeping the results of a chain of queries is linear in the chain (`02ea734f`, `96254b51`, `1133ddcd`; plan and numbers in
+  `docs/planning/variant-retention-sharing.md`): the contributor graph, the snapshot nodes and what results read of queries that are not
+  saved are each built once for a pass and shared. Chain of 256: 291M to 6.1M instructions. The saved file of a chain is still quadratic
+  in its depth (3b, deferred until measured).
 - [x] Keeping the results of a flip encodes a read value once per pass (`KeepPass`): serializations for a chain of 64 went from 8,320 to 128.
 - [x] Verifying a memo through the key of a deleted tracked struct reports changed, not a panic (`1350185b`; `Gone`, `try_memos`,
   `SalsaStructInDb::CAN_BE_GONE`).

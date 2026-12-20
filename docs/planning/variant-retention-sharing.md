@@ -95,8 +95,10 @@ carries what it must, a pass that owns what it learned).
      read, including a field of a struct made by another node of the graph (which the old code never numbered): one lookup for each
      distinct key in a pass, and it is only a requirement if no node of the graph made the struct. Checking a snapshot walks its graph
      (cheap, but one walk for each result checked), so a second pass over a chain is still quadratic with a small constant.
-   * **3b, open.** One table of nodes for the whole file, so that a chain's file is linear: each snapshot is saved on its own now, with
-     every node below its root. The sets of edges are shared through registries (`flatten::shared_set`), which is the model for this, and
+   * **3b, deferred until a file is measured to be large.** One table of nodes for the whole file, so that a chain's file is linear: each snapshot is saved on its own now, with
+     every node below its root, so a chain's file is quadratic in its depth. Every depth measured here is synthetic (256 to 2048); a crate
+     graph is tens deep, where that is a few thousand nodes, and a file-wide table has to be installed before the memos that are decoded
+     lazily, which is real cost. The sets of edges are shared through registries (`flatten::shared_set`), which is the model for this, and
      the table has to be restored before the memos that refer to it.
 4. **The scalar reads.** Done. What a query that is not saved read is a node (`ReadNode`, in `function/scalar_reads.rs`) that the pass
    builds once for each such query (and whether the results read it through contributors, which changes which of its edges they read),
