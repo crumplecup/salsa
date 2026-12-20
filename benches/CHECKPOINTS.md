@@ -105,7 +105,16 @@ cast until one is the type (`Views::downcaster_for`), on every edge. The cache c
 `debug_assert` that the ingredient is of the storage of the proof (the pin ledger's "recoverable only with L5").
 `benches/verify_edges.rs` is the repro, in two short runs: `top` reads 256 `middle` queries, an input that neither read is set, and
 `top` is fetched, so 256 edges are verified and nothing runs: **694.80 instructions an edge at `9d1b1e32`, 717.81 at `5d8162c3`
-(+23.0, +3.3%)** (`callgrind --toggle-collect='*verify_rounds*'` at 10 and 110 rounds, the difference over 100 x 256). Not looked at:
+(+23.0, +3.3%)** (`callgrind --toggle-collect='*verify_rounds*'` at 10 and 110 rounds, the difference over 100 x 256). **Fixed in `9ae67dc9` by a proof, not a check.** `DbAndStorage::ingredient` finds the ingredient in the storage of the database and
+returns it as a `Located`; the ingredient is given a `Resident`, which only `Located` makes, for the ingredient it holds; `Resident::view`
+reads the cast from the cache the ingredient passes and fills it from that storage when it is empty. Nothing is asserted, and a
+`Resident` of one storage cannot reach an ingredient of another. `verify_edges`: **692.81 an edge** (694.80 at `9d1b1e32`, 717.81
+before). `live_incremental::work 0 changed 1%`, counted the same way on the binary in `target/` (so 320 above the script's numbers):
+16,233,839 at `9d1b1e32`, 16,561,722 at `b65b7f7e`, **16,196,622** at `9ae67dc9`; `work 1000 changed 10%` is 35,466,217 against
+35,696,601 before, which is +0.27% over `9d1b1e32` (35,372,366 by the script), so a part of that case is not this. The count of
+unsafe blocks is that of `9d1b1e32` for this path (the unchecked downcast, now in `Resident::view`, with one more kept in
+`DbAndStorage::view`, which `accumulated` still uses: that is the pinned cost, and is now `accumulator` only).
+Not looked at:
 `scratch` at work 0 (+1.06%), which has no verified edge in it and so has another cause; `restore then edit` keeps part of this.
 
 ### Reads through a session (`wide_queries`, instructions, whole process)
