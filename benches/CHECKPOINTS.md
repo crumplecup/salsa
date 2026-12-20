@@ -96,10 +96,17 @@ there are no function names, and the thread's data is the `.out.N` file whose to
   vector shifted): 28 instructions a slot over 18,000 slots, and 7 more for a forwarder that was not inlined.
 
 `5d8162c3` fixes both (the error is out of line and cold; `ingredient_at_position` reads the ingredient as an `Inspected` and `adopt`
-is gone, so an ingredient of another storage cannot be made one). **Not explained and not looked into:** `live_incremental` +0.15% to
-+2.02% and `scratch` at work 0 +1.06%, which are the same at `b65b7f7e` and `5d8162c3`, so they came in before the fix and the fix did
-not move them; `restore then edit` is +0.17% to +0.44% from the same restore, a part of which is what is left. Bisect with the
-`restore_unchanged` method above, on `live_incremental::work 0 changed 1%`.
+is gone, so an ingredient of another storage cannot be made one). **The drift of `live_incremental` and `scratch` is one function.** Profiling `live_incremental::work 0 changed 1%` at `9d1b1e32` and
+`b65b7f7e` (the same method) puts +349,600 of its +327,883 in `IngredientImpl<render>::maybe_changed_after` (410,400 to 760,000);
+no other function differs by more than 12,000. It is the entry that verifies the edge from a query to a query. `b1a20bfd` (the view of
+the database that verifying an edge needs is asked of the proof) replaced the caster that each ingredient kept after the first
+use (one load and a branch) with `DbAndStorage::view`, which finds the cast of the view by comparing the `TypeId` of each registered
+cast until one is the type (`Views::downcaster_for`), on every edge. The cache cannot come back as it was: it was sound only by a
+`debug_assert` that the ingredient is of the storage of the proof (the pin ledger's "recoverable only with L5").
+`benches/verify_edges.rs` is the repro, in two short runs: `top` reads 256 `middle` queries, an input that neither read is set, and
+`top` is fetched, so 256 edges are verified and nothing runs: **694.80 instructions an edge at `9d1b1e32`, 717.81 at `5d8162c3`
+(+23.0, +3.3%)** (`callgrind --toggle-collect='*verify_rounds*'` at 10 and 110 rounds, the difference over 100 x 256). Not looked at:
+`scratch` at work 0 (+1.06%), which has no verified edge in it and so has another cause; `restore then edit` keeps part of this.
 
 ### Reads through a session (`wide_queries`, instructions, whole process)
 

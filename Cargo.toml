@@ -115,6 +115,10 @@ name = "fetch_path"
 harness = false
 
 [[bench]]
+name = "verify_edges"
+harness = false
+
+[[bench]]
 name = "scratch"
 harness = false
 
