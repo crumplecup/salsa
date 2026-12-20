@@ -27,9 +27,6 @@ traces, exchanges, installs itself) or carries typed handles that the typed side
 
 ### Checks that a type should make unnecessary
 
-- [ ] **`replace_owned_memo` checks that a memo is of this query** (and `keep_taken` drops one that is not; plan in `docs/planning/typed-layer-memos.md`). `src/function.rs` (`FunctionIngredient::replace_owned_memo`): a memo of
-  another query is refused at run time with the allocation given back. Close with: layer slots keyed by a token that is only made by the
-  ingredient that owns the type, so a memo of another query cannot be offered.
 - [ ] **`Table::memos` does not compare the generation** (`src/table.rs`). The infallible path relies on its caller holding a live key; the
   fallible `try_memos` (added with the deleted-key fix) is used only by `maybe_changed_after`. Audit the other callers of `memo_table_for` /
   `memo_slot` for a key that can be stale (the `CAN_BE_GONE` kinds) and move them to the fallible path, or give them a live-key token.
@@ -72,6 +69,15 @@ traces, exchanges, installs itself) or carries typed handles that the typed side
 - [ ] `FileContents::get` panics for a restored block's source (only if observed)
 
 ## Done
+
+- [x] A layer holds typed sets of memos that put themselves back (`23fc19c1`, after `c2ae79b0` and `ee27d79c`): the ingredient makes a
+  `MemoSlots<C>` whose entries carry the `MemoIndex<Memo<C>>` of their slot, and the set swaps, traces and diverts its memos itself. Gone:
+  `replace_owned_memo` (and its two rejection tests: a memo of another query cannot be given to a set), `keep_taken` (which dropped a
+  mismatch silently; the results to keep go through an inbox of the ingredient that each of its sets holds), the erased `take_replaced*`,
+  `LayerSlots` and `OwnedMemo`. Census over the three commits (`benches/checkpoints/2026-12-20-safety_census.tsv`, before `f1d831c8`):
+  `unsafe_block` 169 to 170 (`MemoTableWithTypesMut::take_typed`, one block in a safe function that relies on the index and not on a
+  check), `panic_assert` 61 to 57, the rest unchanged. Mutation probes: with `divert_kept` dropping what it takes, five `salsa_variants`
+  tests fail; with `swap` not installing, `layer_roots` and `salsa_memo_layer` tests fail.
 
 - [x] An owned memo is never asserted to be of its type (`c2ae79b0` and the one before it): the vtable's functions are only given their own owner's
   allocation, the log of recorded memos is a field of the queue it retires into (only the typed `DeletedEntries<T>` puts a memo in), and
