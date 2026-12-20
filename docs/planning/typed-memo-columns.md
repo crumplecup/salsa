@@ -77,53 +77,57 @@ proof. That is the inherent size of the problem. What goes is the part that was 
 6. **Enums of structs**: a function over a supertype is one ingredient with ids from several struct ingredients; one column covers them
    (global page), but teardown must find it from each struct ingredient's list.
 
-## Prototype results (2026-12-20)
+## Prototype results (2026-12-20, two rounds)
 
-`prototypes/columns/column_proto.rs` (a local file, not in git; built with the `rustc` line in its header), a std-only model of both stores behind the same slot protocol (page type check, slot read lock, then
-the memo lookup). A is the erased table as it is now (one word per slot, inline memo or array promoted on the second query, `TypeId` list per
-page, compared on get and insert). B is typed columns addressed by a `SlotGuard`. 65,536 slots, 4 queries registered, whole-slot
-sweeps under callgrind with `--toggle-collect` (setup not counted); counts in `benches/checkpoints/2026-12-20-column_proto.tsv`.
-It is a model, not salsa: it measures the part this change touches, not a whole fetch.
+`prototypes/columns/column_proto.rs` (a local file, not in git; built with the `rustc` line in its header), a std-only model of both stores
+behind the same slot protocol (page type check, slot read lock, then the memo lookup). A is the erased table as it is now (one word per
+slot, inline memo or array promoted on the second query, `TypeId` list per page, compared on get and insert). B is typed columns addressed by
+a `SlotGuard`. It is a model, not salsa: it measures the part this change touches, not a whole fetch. Page length 128 as in `table.rs`.
 
-Instructions (one run each; hit = 1,048,576 fetches, so A is 48 to 49 per fetch and B 34):
+**Round 1 was misleading.** It used a flat directory indexed by global page, which cannot exist (every column would carry a pointer per page
+of every struct, and the table is unbounded). Its result, 30% fewer instructions per fetch, is withdrawn. Round 2 uses what a column has to
+be: a directory per struct ingredient keyed by the page's number among that ingredient's pages, two levels (top, chunk of 64 pages, column
+page). 262,144 slots, 4 queries registered, `benches/checkpoints/2026-12-20-column_proto.tsv` holds round 1 only.
 
-| scenario | A table | B columns | B/A |
-|---|---|---|---|
-| hit, first query, k=1 | 51,380,347 | 35,651,707 | 0.69 |
-| hit, first query, k=4 | 50,331,771 | 35,651,707 | 0.71 |
-| hit, last query (array path), k=4 | 50,331,771 | 35,651,707 | 0.71 |
-| insert all slots, k=1 | 16,717,314 | 14,626,714 | 0.87 |
-| insert all slots, k=4 | 76,294,874 | 51,020,136 | 0.67 |
-| teardown all slots, k=1 | 14,395,312 | 14,024,474 | 0.97 |
-| teardown all slots, k=4 | 69,696,663 | 59,477,340 | 0.85 |
+Instructions per fetch (sequential sweep, 4.19M fetches, toggle-collect): A 49 (one query) and 48 (four); B 47 either way. Insert of all slots
+with four queries: A 305.2M, B 220.2M (0.72). Teardown of all slots with four queries: A 277.7M, B 194.5M (0.70). A directory keyed by global
+page (variant C: a fixed top level, which an unbounded table cannot have) gives 42 per fetch; it is the target if the directory can be
+made cheap, not a result.
 
-Bytes per struct slot (slot plus memo storage, memos themselves excluded; the A slot carries its 8-byte table word, B's does not):
+Cache behaviour is what decides this, not instructions: the sweep above is the friendliest pattern for both. Random order over all slots
+(two passes, 524,288 fetches), callgrind `--cache-sim=yes`, data cache misses (D1 = L1 read misses, LL = last-level read misses):
+
+| | D1 misses A | D1 misses B | LL misses A | LL misses B |
+|---|---|---|---|---|
+| one query (A inline) | 2.36M | 2.88M (+22%) | 631K | 593K (-6%) |
+| four queries | 2.88M | 2.88M (=) | 1.23M | 679K (-45%) |
+
+- With several queries per struct, B misses the last-level cache about half as often: the erased table's promoted array is a separate cold
+  line per slot, while a column's entry is contiguous with its neighbours.
+- With one query, B takes about one more L1 miss per random fetch than A, which keeps its inline memo word in the slot beside the lock
+  (the column entry is a second line). It misses LL slightly less. A cost to be measured on real workloads, since most structs in a
+  real database have more than one query.
+
+Bytes per struct slot (slot plus memo storage, memos themselves excluded; A's slot carries its 8-byte word, B's does not):
 
 ```
-slots=65536 memo=64B other=8B
-k=0 A=16.00 bytes/slot  B=8.03 bytes/slot
-k=1 A=16.00 bytes/slot  B=16.03 bytes/slot
-k=2 A=48.00 bytes/slot  B=24.03 bytes/slot
-k=3 A=48.00 bytes/slot  B=32.03 bytes/slot
-k=4 A=48.00 bytes/slot  B=40.03 bytes/slot
-sparse 1/64, k=1: A=16.00 B=16.03 bytes/slot
-sparse 1/64, k=4: A=16.50 B=40.03 bytes/slot
+slots=262144 memo=64B other=8B
+k=0 A=16.00 bytes/slot  B=8.00 bytes/slot
+k=1 A=16.00 bytes/slot  B=16.07 bytes/slot
+k=2 A=48.00 bytes/slot  B=24.13 bytes/slot
+k=3 A=48.00 bytes/slot  B=32.19 bytes/slot
+k=4 A=48.00 bytes/slot  B=40.25 bytes/slot
+sparse 1/64, k=1: A=16.00 B=16.07 bytes/slot
+sparse 1/64, k=4: A=16.50 B=40.25 bytes/slot
 ```
 
-What it says:
+- Dense: B equals A at one query, is smaller from two, and saves 8 bytes on a slot with no memos.
+- Sparse: with one slot in 64 holding four queries, spread over every page, B is 40 bytes per slot and A 16.5, because a column page is
+  allocated wherever one slot has a memo. This is the case needing special handling (smaller column chunks, or a threshold) and the real
+  distribution on RA (how many queries per struct, how clustered) needs measuring first.
 
-- **Hot path:** about 14 instructions fewer per fetch (30%) in the part this change touches; the guard and page check are the same in
-  both. B has no inline/array branch and no `TypeId` compare, and its cost does not depend on which query is asked for.
-- **Insert and teardown:** B is cheaper too, most with several queries (no promotion to an array, no per-type drop dispatch).
-- **Memory, dense:** B is equal at one query and better from two (A promotes the whole array of every registered type); B saves 8 bytes
-  on a slot with no memos.
-- **Memory, sparse:** B's cost is a full column page wherever one slot has a memo. With one slot in 64 holding all four queries, spread over
-  every page, B is 40 bytes per slot and A 16.5. That is the case against columns. It needs a smaller column chunk than the struct
-  page (a chunk of 64 slots does not help in this exact pattern, but does when memos cluster) or a threshold; real distributions
-  (a query runs for most slots of a struct, or for a clustered few) are not this adversarial, but it must be measured on RA's.
-
-Not covered by the model (still open): the real lock protocol of tracked structs, interned and input slots, enums of structs, retire and
-`deleted_entries` interplay, persistence and accounting walks.
+Not covered by the model: the real lock protocol of tracked structs, interned and input slots, enums of structs, retire and `deleted_entries`
+interplay, persistence and accounting walks, and the real cost of an unbounded directory.
 
 ## Order
 
