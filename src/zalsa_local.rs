@@ -3695,4 +3695,35 @@ mod tests {
 
         DatabaseKeyIndex::new(IngredientIndex::new(ingredient), id)
     }
+
+    // A probe, not a test: the instructions to turn the edges of a finished query into its origin, by how they are fed in. Run
+    // under callgrind with `--toggle-collect='*timed_*'`, one variant to a run: `EDGE_VARIANT=drain EDGE_COUNT=16`.
+    #[inline(never)]
+    fn timed_drain(edges: &mut Vec<QueryEdge>) {
+        let origin = OriginAndExtra::derived(edges.drain(..), Default::default());
+        std::hint::black_box(&origin);
+    }
+
+    #[inline(never)]
+    fn timed_slice(edges: &mut Vec<QueryEdge>) {
+        let origin = OriginAndExtra::derived(edges.iter().copied(), Default::default());
+        std::hint::black_box(&origin);
+        edges.clear();
+    }
+
+    #[test]
+    #[ignore = "a probe for callgrind, see the comment on timed_drain"]
+    fn probe_edge_packing() {
+        let variant = std::env::var("EDGE_VARIANT").unwrap_or_default();
+        let count: u32 = std::env::var("EDGE_COUNT").map_or(16, |n| n.parse().unwrap());
+        let mut edges = Vec::new();
+        for _ in 0..1000 {
+            edges.extend((0..count).map(|i| QueryEdge::input(key(231, 10_842_122 + i, 41))));
+            match variant.as_str() {
+                "drain" => timed_drain(&mut edges),
+                "slice" => timed_slice(&mut edges),
+                other => panic!("no variant {other}"),
+            }
+        }
+    }
 }
