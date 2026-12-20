@@ -822,7 +822,7 @@ impl<C: Configuration> IngredientImpl<C> {
     }
 
     #[inline]
-    fn memo_ingredient_index(&self, zalsa: &Zalsa, id: Id) -> MemoIndex<Memo<C>> {
+    pub(crate) fn memo_ingredient_index(&self, zalsa: &Zalsa, id: Id) -> MemoIndex<Memo<C>> {
         self.memo_ingredient_indices.get_zalsa_id(zalsa, id)
     }
 

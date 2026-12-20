@@ -910,10 +910,7 @@ impl<'storage> ExclusiveMemos<'storage> {
         {
             return Err(invalid_key());
         }
-        let index = ingredient
-            .as_function()
-            .unwrap()
-            .memo_index_for(self.zalsa, id);
+        let index = ingredient.memo_ingredient_index(self.zalsa, id).untyped();
         memo.attach_restored_ownership(
             &self.zalsa.store.owner_index,
             DatabaseKeyIndex::new(query, id),
