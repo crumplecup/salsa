@@ -29,6 +29,22 @@ exist, and there are three ways to arrange that:
 | `keep_taken`: `downcast::<Memo<C>>`, a mismatch silently drops the memo | check | 3: the set carries an `Arc` of an inbox that the ingredient made; it puts the memo and its read there, and the ingredient drains it |
 | `Table::take_memo` gives `Box<dyn Memo>` | erased | typed take by `MemoIndex<M>` (the same unsafe shape as `replace`, relying on the index and not on a check) |
 
+## How the pairing is made unforgeable
+
+The two checks that are real (`into_shared`, `push_erased`) are both about a pair that the ingredient owns and that erased code is given
+separately: a memo (or the log of memos) and the queue that retires it, or a publication and what receives what it displaces. Two shapes
+close them without a check:
+
+- **Containment.** The log of recorded memos lives in the queue it retires into (`ErasedQueue` holds it), and the typed `DeletedEntries<T>`
+  is the only way to put a memo in (it takes `OwnedAs<T>`) and the only way to take one out as typed (it gives `OwnedAs<T>`). Erased code
+  moves a memo from the log to the queue by a method that takes no memo from outside, so no memo of another type can be offered.
+- **A typed shim over a private erased core.** `publish_memo` stays one copy (`inline(never)`, private to `memo.rs`); the only callers are
+  `#[inline(always)]` shims generic in `M` that take the `Publication<M>` and the `Retention<M>` together and hand their erased insides to the
+  core. The pairing is the shim's signature, so the core cannot be given a publication of one type and a queue of another.
+
+The retag of what the core displaced back to `OwnedAs<M>` is made in the shim, from the same `M` the publication had, and is the one
+`pub(super)` trusted constructor this leaves; it is checked by reading the shim, which is one function.
+
 ## Order
 
 1. `Recorded<M>` (2): `layers.rs` keeps the erased code, a typed wrapper in the ingredient is the only way in and out. Removes
