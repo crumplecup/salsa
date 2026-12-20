@@ -77,6 +77,54 @@ proof. That is the inherent size of the problem. What goes is the part that was 
 6. **Enums of structs**: a function over a supertype is one ingredient with ids from several struct ingredients; one column covers them
    (global page), but teardown must find it from each struct ingredient's list.
 
+## Prototype results (2026-12-20)
+
+`prototypes/columns/column_proto.rs`, a std-only model of both stores behind the same slot protocol (page type check, slot read lock, then
+the memo lookup). A is the erased table as it is now (one word per slot, inline memo or array promoted on the second query, `TypeId` list per
+page, compared on get and insert). B is typed columns addressed by a `SlotGuard`. 65,536 slots, 4 queries registered, whole-slot
+sweeps under callgrind with `--toggle-collect` (setup not counted); counts in `benches/checkpoints/2026-12-20-column_proto.tsv`.
+It is a model, not salsa: it measures the part this change touches, not a whole fetch.
+
+Instructions (one run each; hit = 1,048,576 fetches, so A is 48 to 49 per fetch and B 34):
+
+| scenario | A table | B columns | B/A |
+|---|---|---|---|
+| hit, first query, k=1 | 51,380,347 | 35,651,707 | 0.69 |
+| hit, first query, k=4 | 50,331,771 | 35,651,707 | 0.71 |
+| hit, last query (array path), k=4 | 50,331,771 | 35,651,707 | 0.71 |
+| insert all slots, k=1 | 16,717,314 | 14,626,714 | 0.87 |
+| insert all slots, k=4 | 76,294,874 | 51,020,136 | 0.67 |
+| teardown all slots, k=1 | 14,395,312 | 14,024,474 | 0.97 |
+| teardown all slots, k=4 | 69,696,663 | 59,477,340 | 0.85 |
+
+Bytes per struct slot (slot plus memo storage, memos themselves excluded; the A slot carries its 8-byte table word, B's does not):
+
+```
+slots=65536 memo=64B other=8B
+k=0 A=16.00 bytes/slot  B=8.03 bytes/slot
+k=1 A=16.00 bytes/slot  B=16.03 bytes/slot
+k=2 A=48.00 bytes/slot  B=24.03 bytes/slot
+k=3 A=48.00 bytes/slot  B=32.03 bytes/slot
+k=4 A=48.00 bytes/slot  B=40.03 bytes/slot
+sparse 1/64, k=1: A=16.00 B=16.03 bytes/slot
+sparse 1/64, k=4: A=16.50 B=40.03 bytes/slot
+```
+
+What it says:
+
+- **Hot path:** about 14 instructions fewer per fetch (30%) in the part this change touches; the guard and page check are the same in
+  both. B has no inline/array branch and no `TypeId` compare, and its cost does not depend on which query is asked for.
+- **Insert and teardown:** B is cheaper too, most with several queries (no promotion to an array, no per-type drop dispatch).
+- **Memory, dense:** B is equal at one query and better from two (A promotes the whole array of every registered type); B saves 8 bytes
+  on a slot with no memos.
+- **Memory, sparse:** B's cost is a full column page wherever one slot has a memo. With one slot in 64 holding all four queries, spread over
+  every page, B is 40 bytes per slot and A 16.5. That is the case against columns. It needs a smaller column chunk than the struct
+  page (a chunk of 64 slots does not help in this exact pattern, but does when memos cluster) or a threshold; real distributions
+  (a query runs for most slots of a struct, or for a clustered few) are not this adversarial, but it must be measured on RA's.
+
+Not covered by the model (still open): the real lock protocol of tracked structs, interned and input slots, enums of structs, retire and
+`deleted_entries` interplay, persistence and accounting walks.
+
 ## Order
 
 1. Prototype `Column<M>` and `SlotGuard` standalone (a bench in `prototypes/`, not `src`): fetch hit and cold path instructions against
