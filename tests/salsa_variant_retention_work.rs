@@ -119,3 +119,19 @@ fn the_values_that_keeping_reads_are_encoded_once_however_many_results_read_them
         );
     }
 }
+
+/// Keeps the results of one shape and size, for a profile: `KEEP_CHAIN=1 KEEP_COUNT=256`. Ignored: it measures, and checks nothing.
+#[test]
+#[ignore = "a probe for a profile of one case; see docs/planning/variant-retention-sharing.md"]
+fn probe_keeping_one_case() {
+    let _serial = serial();
+    let count = std::env::var("KEEP_COUNT")
+        .ok()
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(256);
+    let chain = std::env::var("KEEP_CHAIN").is_ok_and(|chain| chain != "0");
+    eprintln!(
+        "PROBE chain={chain} count={count} encodings={}",
+        serializations_keeping(count, chain)
+    );
+}

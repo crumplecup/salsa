@@ -1,0 +1,5 @@
+9762c1c9	keep_variants chain n=256 total	291183209
+9762c1c9	keep_variants chain n=256 snapshot capture (inclusive)	160746980
+9762c1c9	keep_variants chain n=256 contributor graph (inclusive)	75360946
+9762c1c9	keep_variants chain n=256 everything else, mostly the scalar loop	55075283
+9762c1c9	keep_variants star n=256 total	5943653

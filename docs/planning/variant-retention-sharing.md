@@ -20,7 +20,25 @@ Keeping the results of a flip ("variant retention") did work in proportion to th
    | contribution snapshot (`ContributionSnapshot::capture`) | 34 ms | each result builds a flat `nodes` list of every descendant |
    | scalar loop in `keep_variants` | 13 ms | not yet understood: it should be O(1) per result here |
 
-These are milliseconds from one run; the plan starts by replacing them with instruction counts.
+These are milliseconds from one run. Step 0 replaced them with instruction counts (below).
+
+### Step 0 result (callgrind, release with symbols, chain of 256 and a star of 256, collection on `Database::keep_variants`)
+
+Counts are in `benches/checkpoints/2026-12-20-variant_retention.tsv`, from the binary at `checkpoint-bins/2026-12-20/`.
+
+| | Instructions | Share of the chain |
+| --- | --- | --- |
+| chain of 256, total | 291,183,209 | 100% |
+| snapshot capture (inclusive) | 160,746,980 | 55% |
+| contributor graph (inclusive) | 75,360,946 | 26% |
+| everything else, mostly the scalar loop | 55,075,283 | 19% |
+| star of 256, total | 5,943,653 | 2% |
+
+The same number of results costs 49 times as much in a chain. The scalar loop is the same shape as the other two: `unsaved_reads` is
+called 32,640 times for 256 results, which is n(n-1)/2, because a query read by a query is an `Input` edge, which the contributor filter
+keeps, so the walk goes through every unsaved query to the bottom for each result. Fingerprints are not the cost any more (98,688 lookups,
+3% of the total). A third of what is left is allocation (`malloc`, `realloc`, `free`, vector growth, index-map inserts): the copies the
+shared representation does not make.
 
 ## What the code does, which is what the design has to preserve
 
@@ -57,8 +75,7 @@ carries what it must, a pass that owns what it learned).
 
 ## Steps
 
-0. **Measure in instructions** (callgrind, `--toggle-collect` on the pass) a chain of 256 and a star, with symbols, split by phase. Settle
-   what the scalar loop's 13 ms is. Nothing below starts before this.
+0. **Measure in instructions** (callgrind, toggle on `Database::keep_variants`). Done: see the result above.
 1. **Share the contributor walk.** Pass-level node table for `transparent_inputs_with`. Test: a counter of nodes computed in a pass
    (hidden, on `KeepPass`) is `n` for a chain of `n`, at 16 to 512, and the same links result as before (compare to the old capture for
    every case in `salsa_accumulator_reuse`).
@@ -66,7 +83,8 @@ carries what it must, a pass that owns what it learned).
    `salsa_accumulator_reuse`, `salsa_variants`, `salsa_variant_lifetimes` test unchanged.
 3. **Save and restore shared nodes.** A node table in the saved snapshot; a version for the new form, and reading of the old. Test: a chain
    saved and restored keeps its results and the saved size is linear in `n`; an old-format state still restores.
-4. **The scalar loop**, if anything is left of it after 0 to 3.
+4. **The scalar loop**: it walks through every unsaved query for each result (32,640 `unsaved_reads` for 256 results). Share the flattened
+   reads of an unsaved query in the pass, keyed by what the filter keeps, so a result takes its predecessor's. Not optional: it is 19% of the chain.
 5. **Cordial's scenario** (the four-function Cargo fixture), only when asked, as the integration check.
 
 ## Acceptance
