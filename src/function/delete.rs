@@ -47,27 +47,32 @@ struct Log {
     stale: std::sync::Mutex<Vec<(Id, OwnedMemo)>>,
 }
 
-/// A memo that came out of the log of a queue, whose type is the queue's. It is given to nothing but that queue, or reclaimed as the memo
-/// it is.
+/// A memo that came out of the log of the queue of memos of type `M`, so it is an `M`. It is given to nothing but that queue, or reclaimed
+/// as the memo it is.
 #[cfg(feature = "persistence")]
-pub(super) struct Logged(OwnedMemo);
+pub(super) struct Logged<M>(OwnedMemo, PhantomData<fn() -> M>);
 
 #[cfg(feature = "persistence")]
-impl Logged {
+impl<M> Logged<M> {
     pub(super) fn header(&self) -> &super::memo::MemoHeader {
         self.0.header()
     }
 
-    /// See [`OwnedMemo::try_reclaim_exclusive`].
+    /// The memo as the box it was made as, through the exclusive capability of the storage that published it. A foreign capability returns
+    /// the memo unchanged, preserving its readers.
     pub(super) fn try_reclaim_exclusive(
         self,
         access: &crate::zalsa::MemoReclamation<'_>,
-    ) -> Result<Box<dyn crate::table::memo::Memo>, Self> {
-        self.0.try_reclaim_exclusive(access).map_err(Self)
+    ) -> Result<Box<M>, Self> {
+        let Some(expired) = Expired::by_exclusive_access(self.0.publication, access) else {
+            return Err(self);
+        };
+        let allocation = Retiring(self.0.into_raw().cast());
+        Ok(expired.reclaim(allocation))
     }
 
     pub(super) fn release_exclusive(self, access: &crate::zalsa::MemoReclamation<'_>) {
-        self.0.release_exclusive(access);
+        drop(self.try_reclaim_exclusive(access));
     }
 }
 
@@ -97,30 +102,17 @@ impl ErasedQueue {
         });
     }
 
-    /// Stops keeping them, and frees what was kept, through `release`.
-    pub(super) fn stop_recording(&self, release: impl FnMut(Logged)) {
-        let kept = self.log(|recorded, _| recorded.take());
-        kept.into_iter()
+    /// The log of the memos that were replaced, ended.
+    fn take_recorded(&self) -> Vec<(Id, OwnedMemo)> {
+        self.log(|recorded, _| recorded.take())
+            .into_iter()
             .flatten()
-            .map(|(_, memo)| Logged(memo))
-            .for_each(release);
-    }
-
-    /// The log of the memos that were replaced.
-    pub(super) fn take_recorded(&self) -> Vec<(Id, Logged)> {
-        let kept = self.log(|recorded, _| recorded.take());
-        kept.into_iter()
-            .flatten()
-            .map(|(id, memo)| (id, Logged(memo)))
             .collect()
     }
 
     /// The memos that made structs and were replaced.
-    pub(super) fn take_recorded_stale(&self) -> Vec<(Id, Logged)> {
-        let kept = self.log(|_, stale| std::mem::take(stale));
-        kept.into_iter()
-            .map(|(id, memo)| (id, Logged(memo)))
-            .collect()
+    fn take_recorded_stale(&self) -> Vec<(Id, OwnedMemo)> {
+        self.log(|_, stale| std::mem::take(stale))
     }
 
     /// The keys of everything the log holds.
@@ -162,11 +154,6 @@ impl ErasedQueue {
         for (_, memo) in recorded.into_iter().chain(stale) {
             self.push_ptr(memo.into_raw().cast());
         }
-    }
-
-    /// Retires a memo that came out of the log, which is freed when the queue is cleared.
-    pub(super) fn retire_logged(&self, memo: Logged) {
-        self.push_ptr(memo.0.into_raw().cast());
     }
 }
 
@@ -308,6 +295,42 @@ impl<T: Send + Sync + 'static> DeletedEntries<T> {
         if let Some(memo) = memo {
             self.push_owned(memo);
         }
+    }
+
+    /// Stops keeping the memos that are replaced, and frees what was kept, through `release`.
+    #[cfg(feature = "persistence")]
+    pub(super) fn stop_recording(&self, release: impl FnMut(Logged<T>)) {
+        self.queue
+            .take_recorded()
+            .into_iter()
+            .map(|(_, memo)| Logged(memo, PhantomData))
+            .for_each(release);
+    }
+
+    /// The log of the memos that were replaced: each is a memo of this queue's type, as only [`Self::record_or_retire`] puts one in it.
+    #[cfg(feature = "persistence")]
+    pub(super) fn take_recorded(&self) -> Vec<(Id, Logged<T>)> {
+        self.queue
+            .take_recorded()
+            .into_iter()
+            .map(|(id, memo)| (id, Logged(memo, PhantomData)))
+            .collect()
+    }
+
+    /// The memos that made structs and were replaced, in the same way.
+    #[cfg(feature = "persistence")]
+    pub(super) fn take_recorded_stale(&self) -> Vec<(Id, Logged<T>)> {
+        self.queue
+            .take_recorded_stale()
+            .into_iter()
+            .map(|(id, memo)| (id, Logged(memo, PhantomData)))
+            .collect()
+    }
+
+    /// Retires a memo that came out of the log, which is freed when the queue is cleared.
+    #[cfg(feature = "persistence")]
+    pub(super) fn retire_logged(&self, memo: Logged<T>) {
+        self.queue.push_ptr(memo.0.into_raw().cast());
     }
 
     /// The queue without the type of its entries, for what does not know it.
@@ -660,8 +683,6 @@ impl Publication<'_> {
 struct OwnedVTable {
     /// Frees the allocation.
     free: fn(&Expired, ErasedRetiring),
-    /// Gives the allocation as the memo it is.
-    into_memo: fn(&Expired, ErasedRetiring) -> Box<dyn crate::table::memo::Memo>,
     /// The header of the memo, which every memo has and which is all that does not depend on its query's types.
     header: fn(&OwnedMemo) -> &super::memo::MemoHeader,
     /// Says every handle that the memo holds, which a type that is erased can still say: it is made where the type is known.
@@ -685,7 +706,6 @@ impl<T: crate::table::memo::Memo> OwnedVTableOf<T> {
     #[cfg(all(test, feature = "persistence", not(feature = "shuttle")))]
     const UNHEADED: OwnedVTable = OwnedVTable {
         free: |expired, allocation| expired.free(allocation.of_own_vtable::<T>()),
-        into_memo: |expired, allocation| expired.reclaim(allocation.of_own_vtable::<T>()),
         header: |_| panic!("an owned value of a test has no header"),
         trace: |_, _| {},
     };
@@ -695,7 +715,6 @@ impl<T: crate::table::memo::Memo> OwnedVTableOf<T> {
 impl<T: Headed + crate::table::memo::Memo> OwnedVTableOf<T> {
     const VTABLE: OwnedVTable = OwnedVTable {
         free: |expired, allocation| expired.free(allocation.of_own_vtable::<T>()),
-        into_memo: |expired, allocation| expired.reclaim(allocation.of_own_vtable::<T>()),
         header: |memo| memo.of_own_vtable::<T>().header(),
         trace: |memo, tracer| memo.of_own_vtable::<T>().trace_handles(tracer),
     };
@@ -733,40 +752,11 @@ impl OwnedMemo {
         unsafe { self.value.get().cast::<T>().as_ref() }
     }
 
-    /// Reclaim through a mutable borrow of the owning storage's exclusive guard,
-    /// including allocations retired in its current revision, giving the memo as the memo it is.
-    /// A foreign capability returns the owner unchanged, preserving live readers.
-    pub(super) fn try_reclaim_exclusive(
-        self,
-        access: &crate::zalsa::MemoReclamation<'_>,
-    ) -> Result<Box<dyn crate::table::memo::Memo>, Self> {
-        let Some(expired) = Expired::by_exclusive_access(self.publication, access) else {
-            return Err(self);
-        };
-        let into_memo = self.vtable.into_memo;
-        Ok(into_memo(&expired, self.into_retiring()))
-    }
-
-    /// Free now through the owning storage's exclusive capability. A foreign owner is leaked
-    /// rather than freed, preserving that storage's readers.
-    pub(super) fn release_exclusive(self, access: &crate::zalsa::MemoReclamation<'_>) {
-        drop(self.try_reclaim_exclusive(access));
-    }
-
     /// The allocation, without dropping the owner.
     fn into_raw(self) -> NonNull<Erased> {
         let value = self.value.get();
         std::mem::forget(self);
         value
-    }
-
-    /// The allocation, to be freed as the type it was made as, without dropping the owner.
-    fn into_retiring(self) -> ErasedRetiring {
-        let retiring = ErasedRetiring {
-            allocation: self.value.get().cast(),
-        };
-        std::mem::forget(self);
-        retiring
     }
 }
 
@@ -926,8 +916,7 @@ mod tests {
         let reader = unsafe { pointer.as_ref() };
         let owner = {
             let mut memos = foreign.exclusive_memos();
-            let Err(owner) = owner
-                .erase_unheaded()
+            let Err(owner) = Logged::<CountDrop>(owner.erase_unheaded(), PhantomData)
                 .try_reclaim_exclusive(&memos.reclamation())
             else {
                 panic!("foreign storage cannot reclaim this allocation");

@@ -910,12 +910,12 @@ where
 
     #[cfg(feature = "persistence")]
     fn record_replaced_memos(&self, access: crate::zalsa::OwnReclamation<'_, '_>, on: bool) {
-        let log = self.deleted_entries.erased();
         if on {
-            log.start_recording();
+            self.deleted_entries.erased().start_recording();
         } else {
             // What was kept is freed now.
-            log.stop_recording(|memo| memo.release_exclusive(access.access()));
+            self.deleted_entries
+                .stop_recording(|memo| memo.release_exclusive(access.access()));
         }
         self.layers
             .recording
@@ -930,7 +930,7 @@ where
         self.layers
             .recording
             .store(false, std::sync::atomic::Ordering::Release);
-        let log = self.deleted_entries.erased().take_recorded();
+        let log = self.deleted_entries.take_recorded();
         let mut seen = rustc_hash::FxHashSet::default();
         log.into_iter()
             .filter_map(|(id, kept)| {
@@ -945,7 +945,7 @@ where
                         panic!("recorded memo belongs to another storage");
                     });
                 if seen.insert(id) {
-                    Some((id, boxed))
+                    Some((id, boxed as crate::zalsa::OwnedMemo))
                 } else {
                     None
                 }
@@ -958,16 +958,35 @@ where
         &self,
         access: crate::zalsa::OwnReclamation<'_, '_>,
     ) -> (crate::zalsa::ReplacedMemos, Vec<Id>) {
-        replaced::take_replaced_struct_makers(
-            access.access(),
-            replaced::Of {
-                name: C::DEBUG_NAME,
-                index: self.index,
-                layers: &self.layers,
-                touched: &self.touched,
-                deleted: self.deleted_entries.erased(),
-            },
-        )
+        let access = access.access();
+        let of = replaced::Of {
+            name: C::DEBUG_NAME,
+            index: self.index,
+            layers: &self.layers,
+            touched: &self.touched,
+        };
+        let (mut put_back, mut stale) = (Vec::new(), Vec::new());
+        let mut seen = rustc_hash::FxHashSet::default();
+        for (id, kept) in self.deleted_entries.take_recorded_stale() {
+            // The first memo replaced for a key is the one that was there before.
+            if !seen.insert(id) {
+                kept.release_exclusive(access);
+            } else if replaced::put_back(access, &of, id, kept.header()) {
+                let boxed = kept.try_reclaim_exclusive(access).unwrap_or_else(|owner| {
+                    // Ingredient identity was validated before taking the log. A
+                    // foreign owner means an internal ownership invariant failed;
+                    // retain its allocation rather than invalidate foreign readers.
+                    std::mem::forget(owner);
+                    panic!("recorded memo belongs to another storage");
+                });
+                put_back.push((id, boxed as crate::zalsa::OwnedMemo));
+            } else {
+                // Freed with the next revision, as a replaced memo is: a reference to it may be out.
+                self.deleted_entries.retire_logged(kept);
+                stale.push(id);
+            }
+        }
+        (put_back, stale)
     }
 
     #[cfg(feature = "persistence")]
