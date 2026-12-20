@@ -235,7 +235,7 @@ where
     /// exclusively, so a push and its flag are seen by every deletion after it.
     has_deferred: std::sync::atomic::AtomicBool,
 
-    touched: crate::generation::Touched,
+    touched: std::sync::Arc<crate::generation::Touched>,
 
     /// The ids that tracked structs had in the process that saved the database, by the identity
     /// they were created under, until a query that creates one again takes it.
@@ -279,18 +279,57 @@ struct KeptFields<C: Configuration> {
 
 /// What a layer holds of the structs of one tracked struct ingredient: the fields of each, as they were.
 #[cfg(feature = "persistence")]
-struct KeptSet<C: Configuration>(Vec<(Id, KeptFields<C>)>);
+struct KeptSet<C: Configuration> {
+    /// The ingredient that made it: the structs it holds the fields of are the structs of this ingredient, of type `C`.
+    ingredient_index: IngredientIndex,
+    /// The mark of that ingredient, so that putting fields back is a change to it.
+    touched: std::sync::Arc<crate::generation::Touched>,
+    entries: Vec<(Id, KeptFields<C>)>,
+}
 
 #[cfg(feature = "persistence")]
 impl<C: Configuration> crate::ingredient::KeptFieldSet for KeptSet<C> {
     fn trace_fields(&self, tracer: &mut dyn crate::Tracer) {
-        for (_, kept) in &self.0 {
+        for (_, kept) in &self.entries {
             C::trace_fields(&kept.fields, tracer);
         }
     }
 
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
-        self
+    fn exchange(&mut self, mut access: crate::zalsa::TrackedFieldMutation<'_>) {
+        let table = access.table();
+        for (id, kept) in &mut self.entries {
+            if table.initialized_ingredient_index(*id) != Some(self.ingredient_index) {
+                continue;
+            }
+            let data = IngredientImpl::<C>::data_raw(table, *id);
+            // SAFETY: The capability is the exclusively borrowed table of the storage that made this set (a layer is put back only into
+            // it), and the slot is initialized by this set's ingredient, which is of type `C`. Generation is checked before fields are
+            // accessed. Project individual fields to preserve memo/LRU pointers.
+            unsafe {
+                if (*data)
+                    .generation
+                    .load(std::sync::atomic::Ordering::Acquire)
+                    != kept.generation
+                {
+                    // The slot is another struct's since: what was held is not its.
+                    continue;
+                }
+                std::mem::swap(&mut (*data).fields, &mut kept.fields);
+                let revisions = &(*data).revisions;
+                for (index, held) in kept.revisions.iter_mut().enumerate() {
+                    let now = revisions[index].load();
+                    revisions[index].store(*held);
+                    *held = now;
+                }
+                std::mem::swap(&mut (*data).durability, &mut kept.durability);
+                (*data)
+                    .changed
+                    .store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
+        if !self.entries.is_empty() {
+            self.touched.touch();
+        }
     }
 }
 
@@ -902,49 +941,6 @@ where
         (0..C::TRACKED_FIELD_INDICES.len())
             .filter(|&i| revisions[i].load() == revision)
             .count()
-    }
-
-    /// Exchange what each struct holds with what `entries` holds of it, which is then what the struct held: the same whichever way it goes.
-    #[cfg(feature = "persistence")]
-    fn exchange(
-        &self,
-        mut access: crate::zalsa::TrackedFieldMutation<'_>,
-        entries: &mut [(Id, KeptFields<C>)],
-    ) {
-        let table = access.table_for(self);
-        for (id, kept) in entries.iter_mut() {
-            if table.initialized_ingredient_index(*id) != Some(self.ingredient_index) {
-                continue;
-            }
-            let data = Self::data_raw(table, *id);
-            // SAFETY: The capability binds this ingredient to its own exclusively borrowed
-            // table. The slot is initialized with this type; generation is checked before
-            // fields are accessed. Project individual fields to preserve memo/LRU pointers.
-            unsafe {
-                if (*data)
-                    .generation
-                    .load(std::sync::atomic::Ordering::Acquire)
-                    != kept.generation
-                {
-                    // The slot is another struct's since: what was held is not its.
-                    continue;
-                }
-                std::mem::swap(&mut (*data).fields, &mut kept.fields);
-                let revisions = &(*data).revisions;
-                for (index, held) in kept.revisions.iter_mut().enumerate() {
-                    let now = revisions[index].load();
-                    revisions[index].store(*held);
-                    *held = now;
-                }
-                std::mem::swap(&mut (*data).durability, &mut kept.durability);
-                (*data)
-                    .changed
-                    .store(true, std::sync::atomic::Ordering::Release);
-            }
-        }
-        if !entries.is_empty() {
-            self.touched.touch();
-        }
     }
 
     /// A number for what the fields hold, for [`crate::variants`].
@@ -1579,17 +1575,11 @@ where
         if kept.is_empty() {
             None
         } else {
-            Some(Box::new(KeptSet(kept)))
-        }
-    }
-
-    fn exchange_kept_fields(
-        &self,
-        access: crate::zalsa::TrackedFieldMutation<'_>,
-        entries: &mut dyn crate::ingredient::KeptFieldSet,
-    ) {
-        if let Some(KeptSet(entries)) = entries.as_any_mut().downcast_mut::<KeptSet<C>>() {
-            self.exchange(access, entries);
+            Some(Box::new(KeptSet {
+                ingredient_index: self.ingredient_index,
+                touched: std::sync::Arc::clone(&self.touched),
+                entries: kept,
+            }))
         }
     }
 }

@@ -631,18 +631,19 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     }
 }
 
-/// What a layer holds of the fields of one ingredient's tracked structs. It says the handles that they hold itself, so that a layer is traced
-/// without asking an ingredient what type it holds.
+/// What a layer holds of the fields of one ingredient's tracked structs. It is made by that ingredient and knows its type and its index, so
+/// it says the handles that the fields hold, and puts them back, itself: nothing asks an ingredient, or recovers a type, to do either.
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
-pub trait KeptFieldSet: std::any::Any + Send {
+pub trait KeptFieldSet: Send {
     /// Says every handle that the fields hold to `tracer`.
     #[doc(hidden)]
     fn trace_fields(&self, tracer: &mut dyn crate::Tracer);
 
-    /// For the ingredient that made the set to take it back as the type that it is.
+    /// Exchange what the structs hold with what the set holds of them: the same whichever way it goes. The set is only ever offered the
+    /// table of the storage that made it, as a layer is only put back into that storage.
     #[doc(hidden)]
-    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+    fn exchange(&mut self, access: crate::zalsa::TrackedFieldMutation<'_>);
 }
 
 /// What an ingredient does to take part in memo layers: keeping the fields of tracked structs
@@ -672,15 +673,6 @@ pub trait LayeredIngredient: Ingredient {
     #[doc(hidden)]
     fn take_kept_fields(&self) -> Option<crate::zalsa::OwnedFields> {
         None
-    }
-
-    /// Exchange what the structs hold with what was kept of them.
-    #[doc(hidden)]
-    fn exchange_kept_fields(
-        &self,
-        _access: crate::zalsa::TrackedFieldMutation<'_>,
-        _entries: &mut dyn KeptFieldSet,
-    ) {
     }
 
     /// Mark each kept result that has not been of use since the last time as idle since `now`: how many were marked.

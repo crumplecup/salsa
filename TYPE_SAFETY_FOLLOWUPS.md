@@ -10,11 +10,6 @@ when it is found; move it to Done with the commit when it is closed.
 
 ### Checks that a type should make unnecessary
 
-- [ ] **A layer's kept fields are recovered by downcast, and a mismatch does nothing.** `LayeredIngredient::exchange_kept_fields`
-  (`src/tracked_struct.rs`) takes `&mut dyn KeptFieldSet` and does `as_any_mut().downcast_mut::<KeptSet<C>>()`; if it is not one, the swap
-  silently leaves the fields. A layer pairs each set with the index of the ingredient that made it, so the type is known by construction.
-  Close with: the layer holds, per ingredient, a set that carries its own exchange (a method on `KeptFieldSet` taking the typed capability),
-  so there is no recovery of a type at all.
 - [ ] **`replace_owned_memo` checks that a memo is of this query.** `src/function.rs` (`FunctionIngredient::replace_owned_memo`): a memo of
   another query is refused at run time with the allocation given back. Close with: layer slots keyed by a token that is only made by the
   ingredient that owns the type, so a memo of another query cannot be offered.
@@ -30,8 +25,6 @@ when it is found; move it to Done with the commit when it is closed.
 
 ### Panics reachable from a collection or a restore
 
-- [ ] **`ExclusiveMemos::exchange_fields` indexes `ingredients_vec[index]` directly** (`src/zalsa/exclusive.rs`); a layer from before a
-  restore that changed the ingredients could panic. A layer carries the storage nonce; make the nonce check also prove the ingredient set.
 - [ ] **`lookup_ingredient` panics on an index it does not hold** and is used with indices that come from layers and persisted state.
   Close with: an index type that is made by the storage it indexes (the way `Bound` is).
 - [ ] Run `benches/panic_inventory.py` over the paths Cordial reaches (restore, verify, collect, session) and list what remains here.
@@ -60,6 +53,10 @@ when it is found; move it to Done with the commit when it is closed.
 
 ## Done
 
+- [x] A layer's kept fields put themselves back: `KeptSet<C>` carries its ingredient's index and `touched` mark and implements
+  `KeptFieldSet::exchange`, so there is no `as_any_mut`, no downcast that silently did nothing, no `ingredients_vec[index]` indexing and no
+  `table_for` assert (`TrackedFieldMutation` is the table of the exclusively borrowed storage, and nothing else). Soundness of the one
+  `unsafe` that moved with it rests on the layer's storage nonce, as a layer is only put back into the storage that made it.
 - [x] Keeping the results of a chain of queries is linear in the chain (`02ea734f`, `96254b51`, `1133ddcd`; plan and numbers in
   `docs/planning/variant-retention-sharing.md`): the contributor graph, the snapshot nodes and what results read of queries that are not
   saved are each built once for a pass and shared. Chain of 256: 291M to 6.1M instructions. The saved file of a chain is still quadratic

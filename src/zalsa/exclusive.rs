@@ -545,26 +545,17 @@ pub struct MemoMutation<'guard> {
     index: MemoIngredientIndex,
 }
 
-/// Exclusive field access tied to the ingredient that owns the retained fields.
-/// Construction splits one storage borrow; neither part can come from another database.
+/// Exclusive access to the table of a storage, for the sets of fields that the storage's ingredients made to put back. It is made from the
+/// exclusive borrow of the storage, so it is the table of no other database.
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
 pub struct TrackedFieldMutation<'guard> {
     table: &'guard mut crate::table::Table,
-    ingredient: &'guard dyn crate::ingredient::Ingredient,
 }
 
 #[cfg(feature = "persistence")]
 impl TrackedFieldMutation<'_> {
-    #[cfg(feature = "persistence")]
-    pub(crate) fn table_for(
-        &mut self,
-        ingredient: &dyn crate::ingredient::Ingredient,
-    ) -> &mut crate::table::Table {
-        assert!(
-            std::ptr::addr_eq(self.ingredient, ingredient),
-            "ingredient belongs to a different field mutation"
-        );
+    pub(crate) fn table(&mut self) -> &mut crate::table::Table {
         self.table
     }
 }
@@ -766,15 +757,10 @@ impl<'storage> ExclusiveMemos<'storage> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn exchange_fields(&mut self, index: IngredientIndex, entries: &mut OwnedFields) {
-        let ingredient = &*self.zalsa.store.ingredients_vec[index.as_u32() as usize];
-        let access = TrackedFieldMutation {
+    pub(crate) fn exchange_fields(&mut self, entries: &mut OwnedFields) {
+        entries.exchange(TrackedFieldMutation {
             table: self.zalsa.store.runtime.table_mut(),
-            ingredient,
-        };
-        if let Some(layered) = ingredient.as_layered() {
-            layered.exchange_kept_fields(access, &mut **entries);
-        }
+        });
     }
 
     pub(super) fn new(zalsa: &'storage mut Zalsa) -> Self {
@@ -820,7 +806,7 @@ impl<'storage> ExclusiveMemos<'storage> {
             {
                 memo.trace_value(tracer);
             }
-            for (_, fields) in &layer.fields {
+            for fields in &layer.fields {
                 fields.trace_fields(tracer);
             }
         }
