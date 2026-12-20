@@ -7,7 +7,6 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::delete::{ErasedQueue, OwnedMemo};
 use crate::generation::Touched;
 use crate::hash::FxHashMap;
 use crate::tracked_struct::Identity;
@@ -16,9 +15,6 @@ use crate::{Id, sync::Arc};
 
 /// The tracked structs held for each key, with the identity each was made with.
 pub(super) type HeldStructs = FxHashMap<Id, Vec<(Identity, Id)>>;
-
-/// The memos a layer being recorded keeps, by key.
-pub(super) type RecordedMemos = Vec<(Id, OwnedMemo)>;
 
 /// What a state holds of each key's kept result that was given back: what it read, and its bytes.
 pub(super) type GivenBack = FxHashMap<Id, (crate::variants::Read, Arc<[u8]>)>;
@@ -51,14 +47,7 @@ pub(super) struct Cold {
     /// While a layer is being recorded: the keys that got a memo for the first time, which the state before the flip does not have.
     pub(super) recorded_created: Mutex<Vec<Id>>,
 
-    /// While a layer is being recorded: the memos that a query running again replaced, as they were, in the order they were replaced. They are kept and not freed, so that
-    /// the state before the flip can be put back (see `Zalsa::end_memo_layer`).
-    pub(super) recorded: Mutex<Option<RecordedMemos>>,
-
-    /// While a layer is being recorded: the keys of the memos that made tracked structs and were replaced. What they made cannot be put back by putting them back, so they are
-    /// not kept: they are made out of date at each swap, and run again against the state that is swapped in.
-    pub(super) recorded_stale: Mutex<RecordedMemos>,
-
+    // The memos a recorded layer keeps are in the log of the queue they are retired into (`delete::ErasedQueue`).
     /// What the memos of the layer being recorded read, said while it was in force: each moves to `variants` when the layer takes it out of its slot.
     pub(super) pending_variants: Mutex<FxHashMap<Id, crate::variants::Read>>,
 
@@ -198,124 +187,12 @@ impl Layers {
         read
     }
 
-    /// Keeps `memo`, which a run of `id` replaced, in the layer being recorded: as it was, or
-    /// among those to run again if it made structs. Not kept, it is given back.
-    pub(super) fn record_replaced(
-        &self,
-        id: Id,
-        memo: OwnedMemo,
-        makes_structs: bool,
-    ) -> Result<(), OwnedMemo> {
-        let mut recorded = self
-            .cold
-            .recorded
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let Some(log) = recorded.as_mut() else {
-            return Err(memo);
-        };
-        if makes_structs {
-            self.cold
-                .recorded_stale
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push((id, memo));
-        } else {
-            log.push((id, memo));
-        }
-        Ok(())
-    }
-
-    /// Starts or ends recording. Ending frees what was kept, through `release`.
-    pub(super) fn set_recording(&self, on: bool, release: impl FnMut(OwnedMemo)) {
-        let mut recorded = self
-            .cold
-            .recorded
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if on {
-            recorded.get_or_insert_with(Vec::new);
-        } else {
-            // What was kept is freed now.
-            recorded
-                .take()
-                .into_iter()
-                .flatten()
-                .map(|(_, memo)| memo)
-                .for_each(release);
-        }
-        self.recording.store(on, Ordering::Release);
-    }
-
-    /// Takes the log of the memos that were replaced, ends recording.
-    pub(super) fn take_recorded(&self) -> RecordedMemos {
-        self.recording.store(false, Ordering::Release);
+    /// The keys that got a memo for the first time while a layer is being recorded.
+    pub(super) fn created_keys(&self) -> Vec<Id> {
         self.cold
-            .recorded
+            .recorded_created
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .unwrap_or_default()
-    }
-
-    /// Takes the memos that made structs and were replaced.
-    pub(super) fn take_recorded_stale(&self) -> RecordedMemos {
-        std::mem::take(
-            &mut *self
-                .cold
-                .recorded_stale
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        )
-    }
-
-    /// The keys of everything the layer being recorded has a memo or a log of.
-    pub(super) fn recorded_keys(&self) -> Vec<Id> {
-        let mut keys: Vec<Id> = self
-            .cold
-            .recorded
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .flatten()
-            .map(|(id, _)| *id)
-            .collect();
-        keys.extend(
-            self.cold
-                .recorded_created
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .iter()
-                .copied(),
-        );
-        keys.extend(
-            self.cold
-                .recorded_stale
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .iter()
-                .map(|(id, _)| *id),
-        );
-        keys
-    }
-
-    /// Hands what is recorded to the deletion queue, which frees it when it is cleared.
-    pub(super) fn retire_recorded(&mut self, queue: &ErasedQueue) {
-        let recorded = self
-            .cold
-            .recorded
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .unwrap_or_default();
-        let stale = std::mem::take(
-            self.cold
-                .recorded_stale
-                .get_mut()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
-        for (_, memo) in recorded.into_iter().chain(stale) {
-            queue.push_erased(memo);
-        }
+            .clone()
     }
 }

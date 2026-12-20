@@ -40,7 +40,7 @@ pub(super) fn take_replaced_struct_makers(
             .as_layered()
             .is_some_and(|layered| layered.keeps_fields())
     };
-    let log = layers.take_recorded_stale();
+    let log = deleted.take_recorded_stale();
     let made = |header: &memo::MemoHeader| -> Vec<(IngredientIndex, Id)> {
         let mut made: Vec<(IngredientIndex, Id)> = header
             .revisions
@@ -124,7 +124,7 @@ pub(super) fn take_replaced_struct_makers(
                 );
             }
             // Freed with the next revision, as a replaced memo is: a reference to it may be out.
-            deleted.push_erased(kept);
+            deleted.retire_logged(kept);
             stale.push(id);
         }
     }

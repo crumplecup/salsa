@@ -232,22 +232,38 @@ pub(super) fn verified(zalsa: &Zalsa, header: &MemoHeader, key: DatabaseKeyIndex
     verify_header(zalsa, header, key)
 }
 
-/// What of an ingredient [`publish_memo`] marks, and hands what a memo replaced to.
+/// What of an ingredient [`publish_memo`] marks, and hands what a memo replaced to: the queue is the one of memos of type `M`, as what is
+/// published is, so what the queue is given of what a publication displaced is of its type.
 #[cfg(feature = "persistence")]
-#[derive(Clone, Copy)]
-pub(super) struct Retention<'a> {
+pub(super) struct Retention<'a, M: 'static> {
     pub(super) touched: &'a crate::generation::Touched,
-    pub(super) deleted: &'a super::delete::ErasedQueue,
+    pub(super) deleted: &'a super::delete::DeletedEntries<M>,
     pub(super) layers: &'a super::layers::Layers,
+}
+
+/// [`Retention`] without the type, which [`publish_memo`] is given: it is made only by [`publish_typed`], from a publication and a
+/// retention of one type.
+#[cfg(feature = "persistence")]
+struct ErasedRetention<'a> {
+    touched: &'a crate::generation::Touched,
+    deleted: &'a super::delete::ErasedQueue,
+    layers: &'a super::layers::Layers,
 }
 
 /// Where a memo that a newer one replaced went, when [`publish_memo`] could not say it is freed.
 #[cfg(feature = "persistence")]
-pub(super) enum Replaced {
+pub(super) enum Replaced<M> {
     /// It, if there was one, is queued to be freed.
     Retired,
     /// A layer is recorded or a kept result waits for its memo, and it, if there was one, is the
     /// ingredient's to place.
+    ToLayers(Option<super::delete::OwnedAs<M>>),
+}
+
+/// [`Replaced`] as [`publish_memo`] says it, before it is known to be of the type that was published.
+#[cfg(feature = "persistence")]
+enum ErasedReplaced {
+    Retired,
     ToLayers(Option<super::delete::OwnedMemo>),
 }
 
@@ -259,12 +275,12 @@ pub(super) enum Replaced {
 /// ends with something that is already warm.
 #[cfg(feature = "persistence")]
 #[inline(never)]
-pub(super) fn publish_memo<'db>(
+fn publish_memo<'db>(
     zalsa: &'db Zalsa,
     memo: super::delete::Publication<'db>,
-    ingredient: Retention<'_>,
-) -> (NonNull<DummyMemo>, Replaced) {
-    let Retention {
+    ingredient: ErasedRetention<'_>,
+) -> (NonNull<DummyMemo>, ErasedReplaced) {
+    let ErasedRetention {
         touched,
         deleted,
         layers,
@@ -281,9 +297,12 @@ pub(super) fn publish_memo<'db>(
     if !layers.recording.load(Ordering::Acquire)
         && !layers.has_pending_variants.load(Ordering::Acquire)
     {
-        return (new, Replaced::Retired);
+        return (new, ErasedReplaced::Retired);
     }
-    (new, Replaced::ToLayers(old.map(|old| old.into_inner())))
+    (
+        new,
+        ErasedReplaced::ToLayers(old.map(|old| old.into_inner())),
+    )
 }
 
 /// [`publish_memo`] for a memo of `C` that has not been boxed: it makes the allocation, and gives
@@ -298,8 +317,8 @@ pub(super) fn publish_typed<'db, C: Configuration>(
     slot: &crate::table::memo::TypedSlot<'db, Memo<C>>,
     memo: Memo<C>,
     key: DatabaseKeyIndex,
-    ingredient: Retention<'db>,
-) -> (&'db Memo<C>, Replaced) {
+    ingredient: Retention<'db, Memo<C>>,
+) -> (&'db Memo<C>, Replaced<Memo<C>>) {
     // Before the table holds it: what it owns is a member of the owners of its payload from the moment it can be read, and
     // the memo it displaces is each its own. Said here, where the memo is of its type, and not through the owner that has
     // forgotten it.
@@ -309,7 +328,28 @@ pub(super) fn publish_typed<'db, C: Configuration>(
         ownership.attach(&zalsa.store.owner_index, key);
     }
     let owned = super::delete::SharedBox::from_box(Box::new(memo)).erase_as();
-    let (new, replaced) = publish_memo(zalsa, owned.at(slot), ingredient);
+    // The publication is of a `Memo<C>` (the slot is of one), and so is the queue of the retention, so the queue is given only what the
+    // publication displaced, which is of the type registered at the slot: what comes back as displaced is a `Memo<C>`.
+    let Retention {
+        touched,
+        deleted,
+        layers,
+    } = ingredient;
+    let (new, replaced) = publish_memo(
+        zalsa,
+        owned.at(slot),
+        ErasedRetention {
+            touched,
+            deleted: deleted.erased(),
+            layers,
+        },
+    );
+    let replaced = match replaced {
+        ErasedReplaced::Retired => Replaced::Retired,
+        ErasedReplaced::ToLayers(old) => {
+            Replaced::ToLayers(old.map(super::delete::OwnedAs::<Memo<C>>::displaced_by_publishing))
+        }
+    };
     // SAFETY: `new` is the base address of the `Box<Memo<C>>` made above, which the table holds and
     // keeps valid for `'db`: a memo it displaces is retired in the queue of `ingredient`, which
     // frees it only under exclusive access, and the table is borrowed for `'db`.

@@ -29,6 +29,8 @@ pub(super) trait KeepSource {
     #[cfg(feature = "accumulator")]
     fn index(&self) -> IngredientIndex;
     fn layers(&self) -> &Layers;
+    /// The keys of the memos that a layer being recorded has, or a log of.
+    fn recorded_keys(&self) -> Vec<Id>;
     fn sync_table(&self) -> &SyncTable;
     /// Whether the database can be asked about this query at all.
     fn has_view(&self, database: &dyn Database) -> bool;
@@ -59,7 +61,7 @@ pub(super) fn keep_variants(
         return (0, 0);
     }
     let (mut kept, mut not) = (0_u64, 0_u64);
-    let mut keys = layers.recorded_keys();
+    let mut keys = source.recorded_keys();
     keys.sort_unstable();
     keys.dedup();
     // A query nothing has asked for yet has no view to be asked through, and no key.
@@ -337,6 +339,12 @@ impl<C: super::Configuration> KeepSource for super::IngredientImpl<C> {
     #[cfg(feature = "accumulator")]
     fn index(&self) -> IngredientIndex {
         self.index
+    }
+
+    fn recorded_keys(&self) -> Vec<Id> {
+        let mut keys = self.deleted_entries.erased().recorded_ids();
+        keys.extend(self.layers.created_keys());
+        keys
     }
 
     fn layers(&self) -> &Layers {

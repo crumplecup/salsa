@@ -552,7 +552,7 @@ impl<C: Configuration> Drop for IngredientImpl<C> {
                 self.deleted_entries.push_owned(memo);
             }
         }
-        self.layers.retire_recorded(self.deleted_entries.erased());
+        self.deleted_entries.erased_mut().retire_recorded();
     }
 }
 
@@ -754,7 +754,7 @@ impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>> {
             key,
             memo::Retention {
                 touched: &this.touched,
-                deleted: this.deleted_entries.erased(),
+                deleted: &this.deleted_entries,
                 layers: &this.layers,
             },
         );
@@ -786,10 +786,9 @@ impl<C: Configuration> IngredientImpl<C> {
     #[cfg(feature = "persistence")]
     #[cold]
     #[inline(never)]
-    fn retain_replaced_in_layers(&self, id: Id, replaced: Option<delete::OwnedMemo>) {
-        let replaced = replaced.map(|old| {
-            delete::RetireOnDrop::new(&self.deleted_entries, old.into_shared::<memo::Memo<C>>())
-        });
+    fn retain_replaced_in_layers(&self, id: Id, replaced: Option<delete::OwnedAs<memo::Memo<C>>>) {
+        let replaced =
+            replaced.map(|old| delete::RetireOnDrop::new(&self.deleted_entries, old.into_shared()));
         let recording = self
             .layers
             .recording
@@ -812,10 +811,8 @@ impl<C: Configuration> IngredientImpl<C> {
         if let Some(read) = self.layers.take_pending_read(id) {
             self.keep_variant(id, read, old_value.into_inner());
         } else if recording {
-            let memo = old_value.into_inner().erase();
-            if let Err(memo) = self.layers.record_replaced(id, memo, makes_structs) {
-                self.deleted_entries.erased().push_erased(memo);
-            }
+            self.deleted_entries
+                .record_or_retire(id, old_value.into_inner(), makes_structs);
         } else {
             self.deleted_entries.push_owned(old_value.into_inner());
         }
@@ -913,8 +910,16 @@ where
 
     #[cfg(feature = "persistence")]
     fn record_replaced_memos(&self, access: crate::zalsa::OwnReclamation<'_, '_>, on: bool) {
+        let log = self.deleted_entries.erased();
+        if on {
+            log.start_recording();
+        } else {
+            // What was kept is freed now.
+            log.stop_recording(|memo| memo.release_exclusive(access.access()));
+        }
         self.layers
-            .set_recording(on, |memo| memo.release_exclusive(access.access()));
+            .recording
+            .store(on, std::sync::atomic::Ordering::Release);
     }
 
     #[cfg(feature = "persistence")]
@@ -922,7 +927,10 @@ where
         &self,
         access: crate::zalsa::OwnReclamation<'_, '_>,
     ) -> crate::zalsa::ReplacedMemos {
-        let log = self.layers.take_recorded();
+        self.layers
+            .recording
+            .store(false, std::sync::atomic::Ordering::Release);
+        let log = self.deleted_entries.erased().take_recorded();
         let mut seen = rustc_hash::FxHashSet::default();
         log.into_iter()
             .filter_map(|(id, kept)| {
@@ -1037,18 +1045,7 @@ where
         tracer: &mut dyn crate::Tracer,
     ) {
         use crate::table::memo::Memo as _;
-        let cold = &self.layers.cold;
-        let recorded = cold
-            .recorded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let stale = cold
-            .recorded_stale
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (_, memo) in recorded.iter().flatten().chain(stale.iter()) {
-            memo.trace_handles(tracer);
-        }
+        self.deleted_entries.erased().trace_recorded(tracer);
         let kept = self
             .variants
             .lock()
