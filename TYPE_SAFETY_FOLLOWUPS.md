@@ -27,12 +27,13 @@ traces, exchanges, installs itself) or carries typed handles that the typed side
 
 ### Checks that a type should make unnecessary
 
-- [ ] **`replace_owned_memo` checks that a memo is of this query.** `src/function.rs` (`FunctionIngredient::replace_owned_memo`): a memo of
+- [ ] **`replace_owned_memo` checks that a memo is of this query** (and `keep_taken` drops one that is not; plan in `docs/planning/typed-layer-memos.md`). `src/function.rs` (`FunctionIngredient::replace_owned_memo`): a memo of
   another query is refused at run time with the allocation given back. Close with: layer slots keyed by a token that is only made by the
   ingredient that owns the type, so a memo of another query cannot be offered.
-- [ ] **`OwnedMemo::downcast_ref` / `into_shared` assert on type** (`src/function/delete.rs`, "an owned memo is of another type"), and
-  `ErasedRetiring::typed` asserts the same. They are reached with the type the vtable was made for, so the assert cannot fire, but the type is
-  not the proof. Close with: the vtable functions get the memo through the vtable's own typed entry points, which have no type to check.
+- [ ] **`OwnedMemo::into_shared` and `ErasedQueue::push_erased` assert on type** (`src/function/delete.rs`). The asserts that were tautologies
+  (the vtable's own functions given the allocation they were made with) are gone: `ErasedRetiring` has no `TypeId`, `downcast_ref` is a test
+  helper. These two are real crossings, from a memo that was erased to a typed ingredient and to a typed queue. Plan and the way each closes:
+  `docs/planning/typed-layer-memos.md`.
 - [ ] **`Table::memos` does not compare the generation** (`src/table.rs`). The infallible path relies on its caller holding a live key; the
   fallible `try_memos` (added with the deleted-key fix) is used only by `maybe_changed_after`. Audit the other callers of `memo_table_for` /
   `memo_slot` for a key that can be stale (the `CAN_BE_GONE` kinds) and move them to the fallible path, or give them a live-key token.

@@ -113,22 +113,18 @@ impl Expired {
     }
 }
 
-/// An allocation that is known by its type id only: what an [`OwnedMemo`] holds. It is a
-/// [`Retiring`] of the type that it is made again, which is checked.
+/// The allocation of an [`OwnedMemo`] that has forgotten its type. Only the owner makes one, and only to give it to a function of its own
+/// [`OwnedVTable`], which is the one made for the type that was forgotten: the constructors of the owner are the only place that pairs a
+/// vtable with an allocation, so a function of the vtable is never given another type's allocation.
 #[cfg(feature = "persistence")]
 struct ErasedRetiring {
     allocation: NonNull<()>,
-    type_id: TypeId,
 }
 
 #[cfg(feature = "persistence")]
 impl ErasedRetiring {
-    fn typed<T: 'static>(self) -> Retiring<T> {
-        assert_eq!(
-            self.type_id,
-            TypeId::of::<T>(),
-            "an owned memo is of another type"
-        );
+    /// The allocation as the `T` that the vtable this is given to was made for.
+    fn of_own_vtable<T: 'static>(self) -> Retiring<T> {
         Retiring(self.allocation.cast())
     }
 }
@@ -512,8 +508,8 @@ impl<T: crate::table::memo::Memo> OwnedVTableOf<T> {
     #[cfg(all(test, feature = "persistence", not(feature = "shuttle")))]
     const UNHEADED: OwnedVTable = OwnedVTable {
         type_id: TypeId::of::<T>(),
-        free: |expired, allocation| expired.free(allocation.typed::<T>()),
-        into_memo: |expired, allocation| expired.reclaim(allocation.typed::<T>()),
+        free: |expired, allocation| expired.free(allocation.of_own_vtable::<T>()),
+        into_memo: |expired, allocation| expired.reclaim(allocation.of_own_vtable::<T>()),
         header: |_| panic!("an owned value of a test has no header"),
         trace: |_, _| {},
     };
@@ -523,10 +519,10 @@ impl<T: crate::table::memo::Memo> OwnedVTableOf<T> {
 impl<T: Headed + crate::table::memo::Memo> OwnedVTableOf<T> {
     const VTABLE: OwnedVTable = OwnedVTable {
         type_id: TypeId::of::<T>(),
-        free: |expired, allocation| expired.free(allocation.typed::<T>()),
-        into_memo: |expired, allocation| expired.reclaim(allocation.typed::<T>()),
-        header: |memo| memo.downcast_ref::<T>().header(),
-        trace: |memo, tracer| memo.downcast_ref::<T>().trace_handles(tracer),
+        free: |expired, allocation| expired.free(allocation.of_own_vtable::<T>()),
+        into_memo: |expired, allocation| expired.reclaim(allocation.of_own_vtable::<T>()),
+        header: |memo| memo.of_own_vtable::<T>().header(),
+        trace: |memo, tracer| memo.of_own_vtable::<T>().trace_handles(tracer),
     };
 }
 
@@ -555,15 +551,22 @@ impl OwnedMemo {
         (self.vtable.trace)(self, tracer);
     }
 
-    /// The memo, which must be a `T`: the type that was erased.
-    pub(super) fn downcast_ref<T: 'static>(&self) -> &T {
+    /// The memo, which must be a `T`: the type that was erased. For a test of what is refused; the vtable's functions use
+    /// [`Self::of_own_vtable`].
+    #[cfg(all(test, not(feature = "shuttle")))]
+    fn downcast_ref<T: 'static>(&self) -> &T {
         assert_eq!(
             self.vtable.type_id,
             std::any::TypeId::of::<T>(),
             "an owned memo is of another type"
         );
-        // SAFETY: The type was checked, and this owner keeps the allocation alive and exposes
-        // shared access only.
+        self.of_own_vtable::<T>()
+    }
+
+    /// The memo as the `T` that this owner's own vtable was made for: only the functions of that vtable call it.
+    fn of_own_vtable<T: 'static>(&self) -> &T {
+        // SAFETY: The vtable is the one this owner was made with, which is the vtable of the type of the allocation (the constructors
+        // are the only place that pairs them), and this owner keeps the allocation alive and exposes shared access only.
         unsafe { self.value.get().cast::<T>().as_ref() }
     }
 
@@ -612,7 +615,6 @@ impl OwnedMemo {
     fn into_retiring(self) -> ErasedRetiring {
         let retiring = ErasedRetiring {
             allocation: self.value.get().cast(),
-            type_id: self.vtable.type_id,
         };
         std::mem::forget(self);
         retiring
@@ -634,7 +636,6 @@ impl Drop for OwnedMemo {
             &expired,
             ErasedRetiring {
                 allocation: self.value.get().cast(),
-                type_id: self.vtable.type_id,
             },
         );
     }
