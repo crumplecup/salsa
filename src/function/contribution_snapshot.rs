@@ -15,18 +15,87 @@ use crate::{Database, DatabaseKeyIndex, Id};
 
 #[derive(Debug)]
 pub(crate) struct ContributionSnapshot {
-    nodes: Box<[Node]>,
+    root: Arc<Node>,
     reads: Box<[(DatabaseKeyIndex, u64)]>,
     // Generation guards for live argument identities without codecs.
     native_keys: Box<[DatabaseKeyIndex]>,
     persistable: bool,
 }
 
-#[derive(Debug, serde::Deserialize)]
+/// One query's contribution, shared by every snapshot whose graph contains the query: a result that reads another holds the same node
+/// as the other result does, so a chain of results is a chain of nodes, not a copy of the chain for each.
 struct Node {
     key: DatabaseKeyIndex,
     accumulated: Option<Arc<AccumulatedMap>>,
-    inputs: Box<[usize]>,
+    inputs: Box<[Arc<Node>]>,
+}
+
+impl std::fmt::Debug for Node {
+    // The inputs by key: printing them whole would print the shared graph once for every path to a node.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Node")
+            .field("key", &self.key)
+            .field("accumulated", &self.accumulated)
+            .field(
+                "inputs",
+                &self.inputs.iter().map(|node| node.key).collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+impl Drop for Node {
+    // Freeing a chain of shared nodes one level deeper for each node would overflow the stack for a long chain.
+    fn drop(&mut self) {
+        let mut pending = std::mem::take(&mut self.inputs).into_vec();
+        while let Some(child) = pending.pop() {
+            if let Ok(mut node) = Arc::try_unwrap(child) {
+                pending.extend(std::mem::take(&mut node.inputs));
+            }
+        }
+    }
+}
+
+impl Node {
+    /// Whether two graphs are the same: keys and shape. A node that both share is the same without looking below it.
+    fn same_graph(first: &Arc<Node>, second: &Arc<Node>) -> bool {
+        let mut seen = FxHashSet::<(*const Node, *const Node)>::default();
+        let mut pending = vec![(first, second)];
+        while let Some((first, second)) = pending.pop() {
+            if Arc::ptr_eq(first, second) || !seen.insert((Arc::as_ptr(first), Arc::as_ptr(second)))
+            {
+                continue;
+            }
+            if first.key != second.key || first.inputs.len() != second.inputs.len() {
+                return false;
+            }
+            pending.extend(first.inputs.iter().zip(second.inputs.iter()));
+        }
+        true
+    }
+
+    /// The nodes of a graph once each by key, in the order they were reached from the root, with the numbers of their inputs. The
+    /// first node of a key stands for it, as in the saved form of a graph.
+    fn flatten(root: &Arc<Node>) -> (Vec<&Node>, Vec<Vec<usize>>) {
+        let mut nodes = vec![&**root];
+        let mut indices = FxHashMap::default();
+        indices.insert(root.key, 0);
+        let mut inputs = Vec::new();
+        let mut at = 0;
+        while let Some(&node) = nodes.get(at) {
+            let mut numbers = FxIndexSet::default();
+            for child in &node.inputs {
+                let number = *indices.entry(child.key).or_insert_with(|| {
+                    nodes.push(&**child);
+                    nodes.len() - 1
+                });
+                numbers.insert(number);
+            }
+            inputs.push(numbers.into_iter().collect());
+            at += 1;
+        }
+        (nodes, inputs)
+    }
 }
 
 // Read equality identifies retained variants. Payloads need neither Clone nor Eq.
@@ -34,165 +103,333 @@ impl PartialEq for ContributionSnapshot {
     fn eq(&self, other: &Self) -> bool {
         self.reads == other.reads
             && self.native_keys == other.native_keys
-            && self
-                .nodes
-                .iter()
-                .map(|n| (n.key, &n.inputs))
-                .eq(other.nodes.iter().map(|n| (n.key, &n.inputs)))
+            && Node::same_graph(&self.root, &other.root)
     }
 }
 impl Eq for ContributionSnapshot {}
 
-impl ContributionSnapshot {
-    pub(crate) fn capture(
+/// What a pass learned about one query that results read: its node, and what a snapshot that contains it has to take from it.
+struct Built {
+    node: Arc<Node>,
+    basis: Basis,
+    /// The queries it reads that have nodes of their own, in the order of its inputs.
+    children: Box<[DatabaseKeyIndex]>,
+    /// Whether it and everything below it can be saved.
+    persistable: bool,
+    /// Whether it or anything below it made a tracked struct, which is what makes a snapshot worth having.
+    has_outputs: bool,
+}
+
+enum Basis {
+    /// Read from the query's own memo in this pass: what it reads that is not a query, the structs it made and its native identity.
+    Live {
+        leaves: Box<[DatabaseKeyIndex]>,
+        owned: Box<[Id]>,
+        native: Box<[DatabaseKeyIndex]>,
+    },
+    /// A snapshot it already held that still matches: its graph is taken whole, and what it reads with it.
+    Imported(Arc<ContributionSnapshot>),
+}
+
+/// The nodes that the snapshots of one pass share. The memo of a query is read once for the pass, however many results read the query,
+/// and the table is dropped with the pass: what a memo showed in one pass is not a fact about the next.
+#[derive(Default)]
+pub(crate) struct SnapshotTable {
+    built: std::sync::Mutex<FxHashMap<DatabaseKeyIndex, Option<Built>>>,
+    headers: std::sync::atomic::AtomicU64,
+}
+
+impl SnapshotTable {
+    /// How many memos were read to build nodes: one for each query that results read, however many of them did.
+    pub(crate) fn headers(&self) -> u64 {
+        self.headers.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// A query whose reads have not all been given nodes yet.
+struct Open {
+    key: DatabaseKeyIndex,
+    scan: Scan,
+    next: usize,
+}
+
+/// What one memo says, before its queries have nodes.
+struct Scan {
+    children: Vec<DatabaseKeyIndex>,
+    leaves: FxIndexSet<DatabaseKeyIndex>,
+    native: FxIndexSet<DatabaseKeyIndex>,
+    owned: Vec<Id>,
+    accumulated: Option<Arc<AccumulatedMap>>,
+    persistable: bool,
+}
+
+enum Scanned {
+    Imported(Built),
+    Live(Scan),
+}
+
+impl SnapshotTable {
+    /// Reads the memo of `key` and takes a node for it, or says what it holds if it has one already.
+    fn scan(
+        &self,
         db: &dyn Database,
-        root: DatabaseKeyIndex,
-        header: &MemoHeader,
         pass: &crate::variants::KeepPass,
-    ) -> Option<Arc<Self>> {
+        key: DatabaseKeyIndex,
+        header: &MemoHeader,
+    ) -> Option<Scanned> {
         let zalsa = db.zalsa();
+        if !header.is_verified_at(zalsa.current_revision())
+            || header.was_cycle_participant()
+            || header
+                .revisions
+                .out_of_date(std::sync::atomic::Ordering::Acquire)
+            || !matches!(header.origin(), QueryOriginRef::Derived(_))
+            || header.origin().outputs().next().is_some()
+        {
+            return None;
+        }
         if let Some(snapshot) = header
             .revisions
             .contribution_snapshot()
             .filter(|snapshot| snapshot.matches_in(db, pass))
         {
-            return Some(snapshot.clone());
+            // A reused child owns historical descendants whose live memo
+            // slots may now belong to another execution. Import its graph,
+            // rather than consulting those slots or replaying its creators.
+            if snapshot.root.key != key {
+                return None;
+            }
+            return Some(Scanned::Imported(Built {
+                node: Arc::clone(&snapshot.root),
+                persistable: snapshot.persistable,
+                has_outputs: true,
+                basis: Basis::Imported(Arc::clone(snapshot)),
+                children: Box::new([]),
+            }));
         }
-        #[derive(Clone, Copy)]
-        enum Source<'a> {
-            Header(DatabaseKeyIndex, &'a MemoHeader),
-            Snapshot(&'a ContributionSnapshot, usize),
+        self.headers
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let key_ingredient = zalsa.lookup_ingredient(zalsa.ingredient_index(key.key_index()));
+        let mut persistable = key_ingredient.is_persistable();
+        let mut leaves = FxIndexSet::default();
+        let mut native = FxIndexSet::default();
+        if key_ingredient.answers_without_a_revision() {
+            let identity =
+                DatabaseKeyIndex::new(key_ingredient.ingredient_index(), key.key_index());
+            if key_ingredient.is_persistable() {
+                leaves.insert(identity);
+            } else {
+                native.insert(identity);
+            }
         }
-        let mut sources = vec![Source::Header(root, header)];
-        let mut indices = FxHashMap::default();
-        indices.insert(root, 0);
-        let mut nodes = Vec::new();
+        let owned = header
+            .revisions
+            .tracked_struct_ids()
+            .iter()
+            .map(|(_, id)| *id)
+            .collect();
+        let mut children = FxIndexSet::default();
+        // Explicit contributor order precedes unordered scalar sets.
+        let mut pending: Vec<_> = header
+            .revisions
+            .accumulator_origin()
+            .inputs()
+            .map(QueryEdge::input)
+            .collect();
+        pending.extend(header.origin().edges().iter());
+        pending.reverse();
+        let mut sets = FxHashSet::default();
+        while let Some(edge) = pending.pop() {
+            if edge.is_watermark() {
+                return None;
+            }
+            if let Some(set) = edge.restored_set() {
+                if sets.insert(set.number()) {
+                    pending.extend(crate::flatten::shared_set(set).edges().rev());
+                }
+                continue;
+            }
+            let child = edge.key();
+            if zalsa
+                .lookup_ingredient(child.ingredient_index())
+                .as_function()
+                .is_some()
+            {
+                children.insert(child);
+            } else {
+                leaves.insert(child);
+            }
+        }
+        let accumulated = header.revisions.shared_accumulated();
+        persistable &= accumulated.as_ref().is_none_or(|map| map.is_persistable());
+        Some(Scanned::Live(Scan {
+            children: children.into_iter().collect(),
+            leaves,
+            native,
+            owned,
+            accumulated,
+            persistable,
+        }))
+    }
+
+    /// Gives the query a node once the queries it reads have theirs.
+    fn finish(built: &FxHashMap<DatabaseKeyIndex, Option<Built>>, open: Open) -> Option<Built> {
+        let Open { key, scan, .. } = open;
+        let mut inputs = Vec::with_capacity(scan.children.len());
+        let mut persistable = scan.persistable;
+        let mut has_outputs = !scan.owned.is_empty();
+        for child in &scan.children {
+            let Some(Some(child)) = built.get(child) else {
+                return None;
+            };
+            inputs.push(Arc::clone(&child.node));
+            persistable &= child.persistable;
+            has_outputs |= child.has_outputs;
+        }
+        Some(Built {
+            node: Arc::new(Node {
+                key,
+                accumulated: scan.accumulated,
+                inputs: inputs.into(),
+            }),
+            basis: Basis::Live {
+                leaves: scan.leaves.into_iter().collect(),
+                owned: scan.owned.into(),
+                native: scan.native.into_iter().collect(),
+            },
+            children: scan.children.into(),
+            persistable,
+            has_outputs,
+        })
+    }
+
+    /// Makes sure `root` and everything it reads have nodes in the table, or that the table says they cannot. Walks with its own stack:
+    /// a chain of results as long as a program has queries must not be as deep as the stack.
+    fn resolve(
+        &self,
+        built: &mut FxHashMap<DatabaseKeyIndex, Option<Built>>,
+        db: &dyn Database,
+        pass: &crate::variants::KeepPass,
+        root: DatabaseKeyIndex,
+        header: &MemoHeader,
+    ) -> Option<()> {
+        if let Some(entry) = built.get(&root) {
+            return entry.as_ref().map(|_| ());
+        }
+        let mut stack: Vec<Open> = Vec::new();
+        let mut next = Some((root, header));
+        loop {
+            if let Some((key, header)) = next.take() {
+                match self.scan(db, pass, key, header) {
+                    Some(Scanned::Imported(imported)) => {
+                        built.insert(key, Some(imported));
+                    }
+                    Some(Scanned::Live(scan)) => {
+                        stack.push(Open { key, scan, next: 0 });
+                    }
+                    None => return Self::fail(built, &stack, key),
+                }
+            }
+            let Some(open) = stack.last_mut() else {
+                return Some(());
+            };
+            while let Some(&child) = open.scan.children.get(open.next) {
+                match built.get(&child) {
+                    Some(Some(_)) => open.next += 1,
+                    Some(None) => return Self::fail(built, &stack, child),
+                    None => {
+                        // A query that is being given a node and is read again by what it reads: a cycle, which has no graph.
+                        if stack.iter().any(|open| open.key == child) {
+                            return Self::fail(built, &stack, child);
+                        }
+                        let Some(child_header) = AccumulatorGraph::current_header(db, child) else {
+                            return Self::fail(built, &stack, child);
+                        };
+                        next = Some((child, child_header));
+                        break;
+                    }
+                }
+            }
+            if next.is_some() {
+                continue;
+            }
+            let Some(done) = stack.pop() else {
+                return Some(());
+            };
+            let key = done.key;
+            match Self::finish(built, done) {
+                Some(node) => {
+                    built.insert(key, Some(node));
+                }
+                None => return Self::fail(built, &stack, key),
+            }
+            if stack.is_empty() {
+                return Some(());
+            }
+        }
+    }
+
+    /// Records that `key`, and every query that was waiting on it, has no node.
+    fn fail(
+        built: &mut FxHashMap<DatabaseKeyIndex, Option<Built>>,
+        stack: &[Open],
+        key: DatabaseKeyIndex,
+    ) -> Option<()> {
+        built.insert(key, None);
+        for open in stack {
+            built.insert(open.key, None);
+        }
+        None
+    }
+
+    fn capture(
+        &self,
+        db: &dyn Database,
+        pass: &crate::variants::KeepPass,
+        root: DatabaseKeyIndex,
+        header: &MemoHeader,
+    ) -> Option<Arc<ContributionSnapshot>> {
+        let zalsa = db.zalsa();
+        let mut built = self
+            .built
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.resolve(&mut built, db, pass, root, header)?;
+        let root_built = built.get(&root)?.as_ref()?;
+        // Existing contributor links suffice for graphs with no created fields.
+        if !root_built.has_outputs {
+            return None;
+        }
+        // What the snapshot has to read is what everything in its graph reads, in the order that the graph is reached.
         let mut leaves = FxIndexSet::default();
         let mut owned = FxHashSet::<Id>::default();
         let mut native_keys = FxIndexSet::default();
-        let mut persistable = true;
-        let mut has_outputs = false;
+        let mut queue = vec![root_built];
+        let mut reached = FxHashSet::default();
+        reached.insert(root);
         let mut at = 0;
-        while at < sources.len() {
-            let (key, header) = match sources[at] {
-                Source::Header(key, header) => (key, header),
-                Source::Snapshot(snapshot, index) => {
-                    let node = &snapshot.nodes[index];
-                    let inputs = node
-                        .inputs
-                        .iter()
-                        .map(|&child| {
-                            let key = snapshot.nodes[child].key;
-                            *indices.entry(key).or_insert_with(|| {
-                                let index = sources.len();
-                                sources.push(Source::Snapshot(snapshot, child));
-                                index
-                            })
-                        })
-                        .collect();
-                    nodes.push(Node {
-                        key: node.key,
-                        accumulated: node.accumulated.clone(),
-                        inputs,
-                    });
-                    at += 1;
-                    continue;
-                }
-            };
-            if !header.is_verified_at(zalsa.current_revision())
-                || header.was_cycle_participant()
-                || header
-                    .revisions
-                    .out_of_date(std::sync::atomic::Ordering::Acquire)
-                || !matches!(header.origin(), QueryOriginRef::Derived(_))
-                || header.origin().outputs().next().is_some()
-            {
-                return None;
-            }
-            if let Some(snapshot) = header
-                .revisions
-                .contribution_snapshot()
-                .filter(|snapshot| snapshot.matches(db))
-            {
-                // A reused child owns historical descendants whose live memo
-                // slots may now belong to another execution. Import its graph,
-                // rather than consulting those slots or replaying its creators.
-                if snapshot.nodes[0].key != key {
-                    return None;
-                }
-                persistable &= snapshot.persistable;
-                native_keys.extend(snapshot.native_keys.iter().copied());
-                leaves.extend(snapshot.reads.iter().map(|&(key, _)| key));
-                has_outputs = true;
-                sources[at] = Source::Snapshot(snapshot, 0);
-                continue;
-            }
-            let key_ingredient = zalsa.lookup_ingredient(zalsa.ingredient_index(key.key_index()));
-            persistable &= key_ingredient.is_persistable();
-            if key_ingredient.answers_without_a_revision() {
-                let identity =
-                    DatabaseKeyIndex::new(key_ingredient.ingredient_index(), key.key_index());
-                if key_ingredient.is_persistable() {
-                    leaves.insert(identity);
-                } else {
-                    native_keys.insert(identity);
-                }
-            }
-            for (_, id) in header.revisions.tracked_struct_ids() {
-                owned.insert(*id);
-                has_outputs = true;
-            }
-            let mut inputs = FxIndexSet::default();
-            // Explicit contributor order precedes unordered scalar sets.
-            let mut pending: Vec<_> = header
-                .revisions
-                .accumulator_origin()
-                .inputs()
-                .map(QueryEdge::input)
-                .collect();
-            pending.extend(header.origin().edges().iter());
-            pending.reverse();
-            let mut sets = FxHashSet::default();
-            while let Some(edge) = pending.pop() {
-                if edge.is_watermark() {
-                    return None;
-                }
-                if let Some(set) = edge.restored_set() {
-                    if sets.insert(set.number()) {
-                        pending.extend(crate::flatten::shared_set(set).edges().rev());
-                    }
-                    continue;
-                }
-                let child = edge.key();
-                let ingredient = zalsa.lookup_ingredient(child.ingredient_index());
-                if ingredient.as_function().is_some() {
-                    let child_header = AccumulatorGraph::current_header(db, child)?;
-                    let index = match indices.get(&child) {
-                        Some(&index) => index,
-                        None => {
-                            let index = sources.len();
-                            indices.insert(child, index);
-                            sources.push(Source::Header(child, child_header));
-                            index
-                        }
-                    };
-                    inputs.insert(index);
-                } else {
-                    leaves.insert(child);
-                }
-            }
-            let accumulated = header.revisions.shared_accumulated();
-            persistable &= accumulated.as_ref().is_none_or(|map| map.is_persistable());
-            nodes.push(Node {
-                key,
-                accumulated,
-                inputs: inputs.into_iter().collect(),
-            });
+        while let Some(&entry) = queue.get(at) {
             at += 1;
-        }
-        // Existing contributor links suffice for graphs with no created fields.
-        if !has_outputs {
-            return None;
+            match &entry.basis {
+                Basis::Live {
+                    leaves: own_leaves,
+                    owned: own_owned,
+                    native,
+                } => {
+                    leaves.extend(own_leaves.iter().copied());
+                    owned.extend(own_owned.iter().copied());
+                    native_keys.extend(native.iter().copied());
+                    for &child in &entry.children {
+                        if reached.insert(child) {
+                            queue.push(built.get(&child)?.as_ref()?);
+                        }
+                    }
+                }
+                Basis::Imported(snapshot) => {
+                    native_keys.extend(snapshot.native_keys.iter().copied());
+                    leaves.extend(snapshot.reads.iter().map(|&(key, _)| key));
+                }
+            }
         }
         let mut reads = Vec::new();
         for key in leaves {
@@ -206,13 +443,31 @@ impl ContributionSnapshot {
                 reads.push((key, pass.fingerprint(db, key)?));
             }
         }
-        persistable &= native_keys.is_empty();
-        Some(Arc::new(Self {
-            nodes: nodes.into(),
+        let persistable = root_built.persistable && native_keys.is_empty();
+        Some(Arc::new(ContributionSnapshot {
+            root: Arc::clone(&root_built.node),
             reads: reads.into(),
             native_keys: native_keys.into_iter().collect(),
             persistable,
         }))
+    }
+}
+
+impl ContributionSnapshot {
+    pub(crate) fn capture(
+        db: &dyn Database,
+        root: DatabaseKeyIndex,
+        header: &MemoHeader,
+        pass: &crate::variants::KeepPass,
+    ) -> Option<Arc<Self>> {
+        if let Some(snapshot) = header
+            .revisions
+            .contribution_snapshot()
+            .filter(|snapshot| snapshot.matches_in(db, pass))
+        {
+            return Some(snapshot.clone());
+        }
+        pass.snapshots().capture(db, pass, root, header)
     }
 
     pub(crate) fn reads(&self) -> impl Iterator<Item = (DatabaseKeyIndex, u64)> + '_ {
@@ -223,7 +478,7 @@ impl ContributionSnapshot {
         &self,
         expected: DatabaseKeyIndex,
     ) -> Result<(), crate::DependencyRestoreError> {
-        if self.nodes[0].key == expected {
+        if self.root.key == expected {
             Ok(())
         } else {
             Err(crate::DependencyRestoreError::InvalidContributionGraph {
@@ -262,41 +517,54 @@ impl ContributionSnapshot {
         visited: &mut FxHashSet<DatabaseKeyIndex>,
         output: &mut Vec<&'a A>,
     ) -> Result<(), crate::AccumulatorReadError> {
-        let mut pending = vec![0];
-        while let Some(index) = pending.pop() {
-            let node = &self.nodes[index];
+        let mut pending = vec![&self.root];
+        while let Some(node) = pending.pop() {
             if !visited.insert(node.key) {
                 continue;
             }
             if let Some(map) = &node.accumulated {
                 map.extend_with_accumulated(accumulator, output)?;
             }
-            pending.extend(node.inputs.iter().rev().copied());
+            pending.extend(node.inputs.iter().rev());
         }
         Ok(())
     }
 
     #[cfg(feature = "salsa_unstable")]
     pub(crate) fn allocation_size(&self) -> usize {
-        std::mem::size_of_val(self.nodes.as_ref())
-            + std::mem::size_of_val(self.reads.as_ref())
-            + self
-                .nodes
+        // The nodes that this snapshot keeps alive, though other snapshots share them.
+        let (nodes, _) = Node::flatten(&self.root);
+        std::mem::size_of_val(self.reads.as_ref())
+            + nodes
                 .iter()
-                .map(|node| std::mem::size_of_val(node.inputs.as_ref()))
+                .map(|node| {
+                    std::mem::size_of::<Node>() + std::mem::size_of_val(node.inputs.as_ref())
+                })
                 .sum::<usize>()
     }
+}
+
+#[derive(serde::Deserialize)]
+struct SavedNode {
+    key: DatabaseKeyIndex,
+    accumulated: Option<Arc<AccumulatedMap>>,
+    inputs: Box<[usize]>,
 }
 
 impl<'de> serde::Deserialize<'de> for ContributionSnapshot {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(serde::Deserialize)]
         struct Saved {
-            nodes: Box<[Node]>,
+            nodes: Box<[SavedNode]>,
             reads: Box<[(DatabaseKeyIndex, u64)]>,
             native_keys: Box<[DatabaseKeyIndex]>,
             persistable: bool,
         }
+        let invalid = |reason| {
+            crate::restore::dependency_error(
+                crate::DependencyRestoreError::InvalidContributionGraph { reason },
+            )
+        };
         let saved = Saved::deserialize(deserializer)?;
         let mut keys = FxHashSet::default();
         if saved.nodes.is_empty()
@@ -307,10 +575,8 @@ impl<'de> serde::Deserialize<'de> for ContributionSnapshot {
                     || node.inputs.iter().any(|&index| index >= saved.nodes.len())
             })
         {
-            return Err(crate::restore::dependency_error(
-                crate::DependencyRestoreError::InvalidContributionGraph {
-                    reason: "empty graph, duplicate keys, invalid reference, or native data",
-                },
+            return Err(invalid(
+                "empty graph, duplicate keys, invalid reference, or native data",
             ));
         }
         let mut reachable = FxHashSet::default();
@@ -326,13 +592,10 @@ impl<'de> serde::Deserialize<'de> for ContributionSnapshot {
                 node.inputs.iter().any(|child| !children.insert(child))
             })
         {
-            return Err(crate::restore::dependency_error(
-                crate::DependencyRestoreError::InvalidContributionGraph {
-                    reason: "unreachable node or duplicate input",
-                },
-            ));
+            return Err(invalid("unreachable node or duplicate input"));
         }
-        // Reject cycles before constructing the traversable graph.
+        // Reject cycles before constructing the traversable graph. The order that
+        // nodes are found in is the order to build them in: inputs first.
         let mut remaining: Vec<_> = saved.nodes.iter().map(|node| node.inputs.len()).collect();
         let mut parents = vec![Vec::new(); saved.nodes.len()];
         for (parent, node) in saved.nodes.iter().enumerate() {
@@ -345,9 +608,9 @@ impl<'de> serde::Deserialize<'de> for ContributionSnapshot {
             .enumerate()
             .filter_map(|(i, &n)| (n == 0).then_some(i))
             .collect();
-        let mut count = 0;
+        let mut order = Vec::with_capacity(saved.nodes.len());
         while let Some(child) = pending.pop() {
-            count += 1;
+            order.push(child);
             for &parent in &parents[child] {
                 remaining[parent] -= 1;
                 if remaining[parent] == 0 {
@@ -355,13 +618,31 @@ impl<'de> serde::Deserialize<'de> for ContributionSnapshot {
                 }
             }
         }
-        if count != saved.nodes.len() {
-            return Err(crate::restore::dependency_error(
-                crate::DependencyRestoreError::InvalidContributionGraph { reason: "cycle" },
-            ));
+        if order.len() != saved.nodes.len() {
+            return Err(invalid("cycle"));
         }
+        let mut built: Vec<Option<Arc<Node>>> = vec![None; saved.nodes.len()];
+        for index in order {
+            let node = &saved.nodes[index];
+            let inputs = node
+                .inputs
+                .iter()
+                .map(|&input| built.get(input).cloned().flatten())
+                .collect::<Option<Box<[_]>>>()
+                .ok_or_else(|| invalid("input built after its user"))?;
+            built[index] = Some(Arc::new(Node {
+                key: node.key,
+                accumulated: node.accumulated.clone(),
+                inputs,
+            }));
+        }
+        let root = built
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(|| invalid("no root"))?;
         Ok(Self {
-            nodes: saved.nodes,
+            root,
             reads: saved.reads,
             native_keys: saved.native_keys,
             persistable: true,
@@ -403,17 +684,18 @@ impl serde::Serialize for SnapshotForSave<'_> {
             persistable: bool,
         }
         let snapshot = &self.snapshot;
+        let (nodes, inputs) = Node::flatten(&snapshot.root);
         Saved {
-            nodes: snapshot
-                .nodes
+            nodes: nodes
                 .iter()
-                .map(|node| SavedNode {
+                .zip(&inputs)
+                .map(|(node, inputs)| SavedNode {
                     key: node.key,
                     accumulated: node
                         .accumulated
                         .as_ref()
                         .map(|map| map.for_save(self.errors)),
-                    inputs: &node.inputs,
+                    inputs,
                 })
                 .collect(),
             reads: &snapshot.reads,

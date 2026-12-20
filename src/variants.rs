@@ -22,6 +22,9 @@ pub struct KeepPass {
     /// What the forwarding queries that results read resolve to, once for the pass.
     #[cfg(feature = "accumulator")]
     nodes: Arc<crate::function::accumulator_graph::SharedNodes>,
+    /// What the snapshots of the pass share.
+    #[cfg(feature = "accumulator")]
+    snapshots: crate::function::contribution_snapshot::SnapshotTable,
 }
 
 #[cfg(feature = "persistence")]
@@ -38,12 +41,19 @@ impl KeepPass {
         Arc::clone(&self.nodes)
     }
 
+    #[cfg(feature = "accumulator")]
+    pub(crate) fn snapshots(&self) -> &crate::function::contribution_snapshot::SnapshotTable {
+        &self.snapshots
+    }
+
     /// How much the pass has done that can grow with how much its results share.
     #[must_use]
     pub fn work(&self) -> KeepWork {
         KeepWork {
             #[cfg(feature = "accumulator")]
             contributor_nodes: self.nodes.resolved(),
+            #[cfg(feature = "accumulator")]
+            snapshot_headers: self.snapshots.headers(),
         }
     }
 
@@ -81,6 +91,9 @@ pub struct KeepWork {
     /// The forwarding queries that were resolved: one for each that results read, however many of them did.
     #[cfg(feature = "accumulator")]
     pub contributor_nodes: u64,
+    /// The memos that were read to build the nodes of snapshots: one for each query that results read.
+    #[cfg(feature = "accumulator")]
+    pub snapshot_headers: u64,
 }
 
 /// What each dependency of a kept memo held, and any contributor links captured

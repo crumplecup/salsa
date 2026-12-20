@@ -80,11 +80,16 @@ carries what it must, a pass that owns what it learned).
    star 5,943,653 to 5,539,950; a chain resolves `n - 1` nodes and a star one). Pass-level node table for `transparent_inputs_with`. Test: a counter of nodes computed in a pass
    (hidden, on `KeepPass`) is `n` for a chain of `n`, at 16 to 512, and the same links result as before (compare to the old capture for
    every case in `salsa_accumulator_reuse`).
-2. **Share the snapshot in memory.** `Arc<Node>` children, pointer-equality fast path. Test: node visits linear in `n`; every
-   `salsa_accumulator_reuse`, `salsa_variants`, `salsa_variant_lifetimes` test unchanged.
-3. **Save and restore shared nodes.** A node table in the saved snapshot; a version for the new form, and reading of the old. Test: a chain
-   saved and restored keeps its results and the saved size is linear in `n`; an old-format state still restores.
-4. **The scalar loop**: it walks through every unsaved query for each result (32,640 `unsaved_reads` for 256 results). Share the flattened
+2. **Share the snapshot in memory.** Done. `Arc<Node>` children with an iterative `Drop` and a pointer-equality fast path in equality; a
+   pass-level `SnapshotTable` reads each result's memo once (a chain or star of `n` reads `n` memos, asserted at 16 to 256). Chain of 256:
+   215,562,025 to 107,594,013 instructions; star 5,539,950 to 5,571,844 (+0.6%). What remains of the snapshot is the flat `reads`: each
+   root takes the union of the leaves of its graph and fingerprints them (about 53M of the chain), so it is still quadratic in time and
+   in memory, with a much smaller constant. It goes when the saved form carries the reads on the nodes (step 3), since nothing then
+   needs a restored snapshot to arrive with them flat.
+3. **Save and restore shared nodes.** A node table in the saved snapshot, each node written once with the leaves it reads, and the flat
+   `reads` of a snapshot derived from the nodes. The format changes and the old one is not read: there are no saved states to keep
+   working, and a compatibility path would be debt. Test: a chain saved and restored keeps its results and the saved size is linear in `n`.
+4. **The scalar loop** (9M of the chain now, `unsaved_reads` once per result per descendant): it walks through every unsaved query for each result (32,640 `unsaved_reads` for 256 results). Share the flattened
    reads of an unsaved query in the pass, keyed by what the filter keeps, so a result takes its predecessor's. Not optional: it is 19% of the chain.
 5. **Cordial's scenario** (the four-function Cargo fixture), only when asked, as the integration check.
 

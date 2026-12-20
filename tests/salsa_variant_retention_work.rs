@@ -156,5 +156,8 @@ fn the_queries_that_results_forward_to_are_resolved_once_however_many_results_re
             "a chain of {count}"
         );
         assert_eq!(star.contributor_nodes, 1, "a star of {count}");
+        // Each result's memo is read once to build its node, however many results read it.
+        assert_eq!(chain.snapshot_headers, count as u64, "a chain of {count}");
+        assert_eq!(star.snapshot_headers, count as u64, "a star of {count}");
     }
 }
