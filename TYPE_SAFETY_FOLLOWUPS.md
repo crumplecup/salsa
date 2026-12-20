@@ -6,6 +6,23 @@ when it is found; move it to Done with the commit when it is closed.
 
 `benches/panic_inventory.py` and `benches/safety_census.py` count what is there; run them before and after a change that claims to remove any.
 
+## The pillars
+
+Each open item is a place where one of these is not yet carried by a type. Rust cannot go from a `dyn` back to a concrete type without `Any`
+or `unsafe`, so the rule behind all of them is that the typed side starts the operation, and what is erased either carries its behavior (it
+traces, exchanges, installs itself) or carries typed handles that the typed side minted when it built it.
+
+1. **Storage identity**: an ingredient, key or layer is of this storage (the nonce, `Bound`, the layer's `storage`). Open: `lookup_ingredient`
+   and `lookup_function` take a bare `IngredientIndex`.
+2. **Typed positions in erased containers**: `MemoIndex<M>`, `TypedSlot`, `OwnedAs<M>`; only the registrant mints one. Open: `replace_owned_memo`,
+   `keep_taken`, and the `TypeId` asserts of `OwnedMemo`, `ErasedRetiring::typed` and the queue's `push_erased`.
+3. **Erased objects that act for themselves**: `KeptFieldSet::exchange`, `Memo::trace_value`. The same open items as 2 are a break of this rule.
+4. **Capabilities for exclusivity and time**: `MemoMutation`, `Expired`, the exclusive guards. Open: the `MemoSlot::new` lifetime (a revision
+   token).
+5. **Liveness of keys**: the generation. Open: `Table::memos` and `acquire_read_lock` rely on the caller holding a live key (a live-key token).
+6. **External data becomes typed values once**: restore validates and builds. Open: `flatten::shared_set` (a registry lookup by number that
+   panics when the set is gone).
+
 ## Open
 
 ### Checks that a type should make unnecessary
