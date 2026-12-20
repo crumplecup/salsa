@@ -230,9 +230,10 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
                 // What it read is keyed by ingredient indices, which a state written by another run or build can
                 // have wrong. Looking one up that this database does not have would panic: the result is not used.
                 if let Some(key) = read
+                    .values()
                     .iter()
                     .map(|(key, _)| key)
-                    .chain(read.native_keys.iter())
+                    .chain(read.native_keys().iter())
                     .find(|key| zalsa.try_lookup_ingredient(key.ingredient_index()).is_none())
                 {
                     crate::tracing::diag!(WARN, target: "salsa::variants",
@@ -290,7 +291,7 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
                 }
                 // Native interned dependencies have no value codec. Validate
                 // their generations before any query can access their slots.
-                if !read.native_keys.iter().all(|key| {
+                if !read.native_keys().iter().all(|key| {
                     crate::ingredient::LinkedZalsa::new(zalsa, key.ingredient_index()).key_is_there(key.key_index())
                 }) {
                     return false;
@@ -300,7 +301,7 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
                 // What is read by a key that is not a slot (a keyed dependency) is of no struct: it is checked as an external
                 // input is. A slot-keyed dependency whose key is no slot of any struct is a state that is wrong: the result is not used.
                 let mut not_a_slot = None;
-                if !read.iter().filter(|(key, _)| {
+                if !read.values().iter().filter(|(key, _)| {
                     let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
                     if ingredient.as_function().is_some() {
                         return false;
@@ -352,7 +353,7 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
                         Linked::new(db, key.ingredient_index()).accumulated_in(key.key_index());
                     }
                 }
-                if !read.iter().all(&value_matches) {
+                if !read.values().iter().all(&value_matches) {
                     return false;
                 }
                 // Fingerprinting refreshes the values of child queries. Their

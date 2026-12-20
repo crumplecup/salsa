@@ -174,23 +174,21 @@ pub(super) fn keep_variants(
         };
         // What it read of queries that are not saved is what those read, and so on down to what is.
         // In the order they were read: an interned slot is validated, as verification validates it, before what is keyed by it is asked.
-        let mut pending: Vec<crate::zalsa_local::QueryEdge> = edges.iter().collect();
-        pending.reverse();
+        let mut in_order: Vec<crate::zalsa_local::QueryEdge> = Vec::new();
         #[cfg(feature = "accumulator")]
         if let Some(capture) = &contributors {
             // Verify queries in the retained execution order before any
             // fields from an unordered set that their producers may update.
-            pending.extend(capture.links.edges().iter().rev().copied());
+            in_order.extend(capture.links.edges().iter().copied());
         }
-        let mut seen_sets = rustc_hash::FxHashSet::default();
-        let mut seen = rustc_hash::FxHashSet::default();
+        in_order.extend(edges.iter());
         let mut values = crate::variants::Read::new();
         values.outputs = outputs;
         if key_ingredient.answers_without_a_revision() && !key_ingredient.is_persistable() {
             // Even a query that never reads its argument must not save a
             // variant keyed by an identity that will not survive restart.
             values
-                .native_keys
+                .own_native
                 .push(DatabaseKeyIndex::new(key_ingredient.ingredient_index(), id));
         }
         #[cfg(feature = "accumulator")]
@@ -199,7 +197,10 @@ pub(super) fn keep_variants(
             values.contributors = contributors.as_ref().map(|capture| capture.links.clone());
             values
         };
+        #[cfg(feature = "accumulator")]
         let mut read = Some(values);
+        #[cfg(not(feature = "accumulator"))]
+        let read = Some(values);
         #[cfg(feature = "accumulator")]
         let snapshot = (zalsa.has_accumulators()
             && (!persist || {
@@ -231,81 +232,29 @@ pub(super) fn keep_variants(
                 values.contribution_snapshot = Some(snapshot.clone());
             }
         }
-        while let Some(edge) = pending.pop() {
-            if edge.is_watermark() {
-                read = None;
-                break;
-            }
-            if let Some(set) = edge.restored_set() {
-                if seen_sets.insert(set.number()) {
-                    let set = crate::flatten::shared_set(set);
-                    // Without a contributor graph, visit queries before
-                    // fields as native restored-set verification does.
-                    let is_query = |edge: &crate::zalsa_local::QueryEdge| {
-                        !edge.is_summary()
-                            && zalsa
-                                .lookup_ingredient(edge.key().ingredient_index())
-                                .as_function()
-                                .is_some()
-                    };
-                    pending.extend(set.edges().rev().filter(|edge| !is_query(edge)));
-                    pending.extend(set.edges().rev().filter(is_query));
-                }
-                continue;
-            }
-            let key = edge.key();
-            #[cfg(feature = "accumulator")]
-            if contributors
+        #[cfg(feature = "accumulator")]
+        let (through_contributors, bypassed) = (
+            contributors.is_some(),
+            contributors
                 .as_ref()
-                .is_some_and(|capture| capture.bypassed_keys.contains(&key))
-            {
-                continue;
-            }
-            if !seen.insert(key) {
-                continue;
-            }
-            let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-            if edge.kind() == crate::zalsa_local::QueryEdgeKind::Input
-                && ingredient.answers_without_a_revision()
-                && !ingredient.is_persistable()
-            {
-                // Interned fields cannot change without a new generation.
-                // Keep the native identity guard instead of requiring a
-                // codec for an immutable argument's value.
-                if !crate::ingredient::LinkedZalsa::new(zalsa, key.ingredient_index())
-                    .key_is_there(key.key_index())
-                {
-                    read = None;
-                    break;
-                }
-                if let Some(read) = &mut read {
-                    read.native_keys.push(key);
-                }
-            } else if let Some(below) = ingredient
-                .as_persist()
-                .unsaved_reads(zalsa, key.key_index())
-            {
-                let below = below.into_iter().rev();
-                #[cfg(feature = "accumulator")]
-                let below = below.filter(|edge| {
-                    // Captured graphs retain native output owners. Their
-                    // outputs are refreshed through that producer, rather
-                    // than compared or republished as the caller's reads.
-                    contributors.is_none()
-                        || edge.is_summary()
-                        || edge.kind() == crate::zalsa_local::QueryEdgeKind::Input
-                });
-                pending.extend(below);
-            } else if let (Some(read), Some(held)) =
-                (read.as_mut(), pass.fingerprint(database, key))
-            {
-                read.push((key, held));
+                .map(|capture| capture.bypassed_keys.clone())
+                .unwrap_or_default(),
+        );
+        #[cfg(not(feature = "accumulator"))]
+        let (through_contributors, bypassed) = (false, crate::hash::FxHashSet::default());
+        // What it read of queries that are not saved is what those read, and so on down to what is, each worked out once for the pass.
+        let read = read.and_then(|mut read| {
+            let items = pass
+                .reads()
+                .items(database, pass, through_contributors, in_order)?;
+            read.set_items(items, bypassed);
+            if read.is_keepable() {
+                Some(read)
             } else {
-                crate::tracing::diag!(DEBUG, target: "salsa::variants", query = name, read = ingredient.debug_name(), "a result is not kept: it read what has no number for its value");
-                read = None;
-                break;
+                crate::tracing::diag!(DEBUG, target: "salsa::variants", query = name, "a result is not kept: it read what has no number for its value, or an identity that is gone");
+                None
             }
-        }
+        });
         // And every struct the value holds a handle to, however deep: the result is only that while each is the struct it was.
         let read = read.and_then(|mut read| {
             // A native variant is only a contribution header. Its return

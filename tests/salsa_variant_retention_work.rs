@@ -159,5 +159,8 @@ fn the_queries_that_results_forward_to_are_resolved_once_however_many_results_re
         // Each result's memo is read once to build its node, however many results read it.
         assert_eq!(chain.snapshot_headers, count as u64, "a chain of {count}");
         assert_eq!(star.snapshot_headers, count as u64, "a star of {count}");
+        // What a query that is not saved read is worked out once for the pass: a chain has one for each result but the last, and a star one.
+        assert_eq!(chain.read_nodes, count as u64 - 1, "a chain of {count}");
+        assert_eq!(star.read_nodes, 1, "a star of {count}");
     }
 }

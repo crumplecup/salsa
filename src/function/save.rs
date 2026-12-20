@@ -684,6 +684,7 @@ pub(super) fn variant_parts(
     header: &MemoHeader,
 ) -> VariantParts {
     let said: Vec<(u32, u64, u64)> = read
+        .values()
         .iter()
         .map(|(key, held)| {
             (
@@ -718,7 +719,8 @@ pub(super) fn variant_parts(
     let edges: Box<[QueryEdge]> = if zalsa.has_accumulators() && !has_contributors {
         header.origin().edges().iter().collect()
     } else {
-        read.iter()
+        read.values()
+            .iter()
             .filter(|(key, _)| {
                 !zalsa
                     .lookup_ingredient(key.ingredient_index())

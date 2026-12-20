@@ -55,6 +55,8 @@ pub(crate) mod outputs;
 mod replaced;
 #[cfg(feature = "persistence")]
 mod restore;
+#[cfg(feature = "persistence")]
+pub(crate) mod scalar_reads;
 mod specify;
 mod sync;
 

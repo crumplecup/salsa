@@ -98,17 +98,17 @@ carries what it must, a pass that owns what it learned).
    * **3b, open.** One table of nodes for the whole file, so that a chain's file is linear: each snapshot is saved on its own now, with
      every node below its root. The sets of edges are shared through registries (`flatten::shared_set`), which is the model for this, and
      the table has to be restored before the memos that refer to it.
-4. **The scalar reads.** Measured after 3a (chain of 512: 213,539,238 instructions, 3.76 times the 56.8M of 256, so still quadratic; wall
-   time of the whole probe at 2048 is 0.69 s against 3.6 s before the work): all of what is left is the scalar loop in `keep_variants`.
-   For each kept result it walks the edges of every unsaved query below it (the `seen` set, `unsaved_reads`, one fingerprint lookup for
-   each leaf) and builds the result's flat `Read.values`, which is as large as everything the result reads. Sharing the walk between
-   results (a per-pass memo of what an unsaved query flattens to) would only shrink the constant: the result still holds its own flat
-   copy, so memory stays quadratic, and the flat sets would be filtered per result by `bypassed_keys` and by whether the result has
-   contributors, so they could not be shared as they are. The remedy is the same move as for the nodes: a result's scalar reads are
-   what the nodes of its graph read, kept once on the nodes and not copied into each result. That makes the scalar `Read` and the
-   contribution snapshot one structure, and it is the place where 3b's table of nodes (one for the file) would also come from. It is a
-   change to what a kept variant is checked against, so it is designed before it is written: the cases to settle are results with no
-   snapshot (no tracked structs made), the native-identity guards, and the `bypassed_keys` filter.
+4. **The scalar reads.** Done. What a query that is not saved read is a node (`ReadNode`, in `function/scalar_reads.rs`) that the pass
+   builds once for each such query (and whether the results read it through contributors, which changes which of its edges they read),
+   with its own stack so a deep chain is not as deep as the stack; a kept result holds its own items and shares those nodes. Flat
+   lists are made only where something needs them (the search of kept variants, the save): `Read::values` and `Read::native_keys`
+   borrow when a result holds its values flat (as a restored one does) and flatten the nodes in the order the old loop visited them
+   when it does not. What bypassing contributors skip, and whether something has no number or is gone, is not known by a node, since it
+   is the result's: a node says whether anything below it is unchecked, and only a result that has such a node flattens to decide.
+   Chain of 256: 56,794,607 to 6,095,906 instructions; chain of 512: 12,168,649 (2.0 times, so linear); star of 256: 4,402,054 to
+   4,438,137 (+0.8%). Start of the work: 291,183,209 for the chain of 256. Tests unchanged (297). One thing the build found: equality
+   of kept results has to be the flat equality, since a restored one holds its values flat and a kept one as nodes, and a save that
+   compared them structurally encoded a result again that it should have left as it was.
 5. **Cordial's scenario** (the four-function Cargo fixture), only when asked, as the integration check.
 
 ## Acceptance
