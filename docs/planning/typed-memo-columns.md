@@ -79,7 +79,7 @@ proof. That is the inherent size of the problem. What goes is the part that was 
 
 ## Prototype results (2026-12-20)
 
-`prototypes/columns/column_proto.rs`, a std-only model of both stores behind the same slot protocol (page type check, slot read lock, then
+`prototypes/columns/column_proto.rs` (a local file, not in git; built with the `rustc` line in its header), a std-only model of both stores behind the same slot protocol (page type check, slot read lock, then
 the memo lookup). A is the erased table as it is now (one word per slot, inline memo or array promoted on the second query, `TypeId` list per
 page, compared on get and insert). B is typed columns addressed by a `SlotGuard`. 65,536 slots, 4 queries registered, whole-slot
 sweeps under callgrind with `--toggle-collect` (setup not counted); counts in `benches/checkpoints/2026-12-20-column_proto.tsv`.
