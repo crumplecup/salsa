@@ -63,6 +63,8 @@ when it is found; move it to Done with the commit when it is closed.
   `KeptFieldSet::exchange`, so there is no `as_any_mut`, no downcast that silently did nothing, no `ingredients_vec[index]` indexing and no
   `table_for` assert (`TrackedFieldMutation` is the table of the exclusively borrowed storage, and nothing else). Soundness of the one
   `unsafe` that moved with it rests on the layer's storage nonce, as a layer is only put back into the storage that made it.
+  The `Arc` that `touched` now sits behind costs nothing measurable: `creation`'s `tracked_create_many`, whole process, is 92,682,670 instructions
+  before and 92,680,570 after (`benches/checkpoints/2026-12-20-creation.tsv`).
 - [x] Keeping the results of a chain of queries is linear in the chain (`02ea734f`, `96254b51`, `1133ddcd`; plan and numbers in
   `docs/planning/variant-retention-sharing.md`): the contributor graph, the snapshot nodes and what results read of queries that are not
   saved are each built once for a pass and shared. Chain of 256: 291M to 6.1M instructions. The saved file of a chain is still quadratic
