@@ -40,11 +40,18 @@ impl<'de> serde::Deserialize<'de> for Durability {
         let value = u8::deserialize(deserializer)?;
         match DurabilityVal::try_from(value) {
             Ok(value) => Ok(Self(value)),
-            Err(InvalidDurability(value)) => Err(crate::restore::state_error(
-                crate::RestoreStateError::InvalidDurability { value },
-            )),
+            Err(InvalidDurability(value)) => Err(invalid_durability(value)),
         }
     }
+}
+
+/// The error of a byte that is no durability, built out of line: a restore decodes one of these for every memo, and the error
+/// must not be in the code that does.
+#[cfg(feature = "persistence")]
+#[cold]
+#[inline(never)]
+fn invalid_durability<E: serde::de::Error>(value: u8) -> E {
+    crate::restore::state_error(crate::RestoreStateError::InvalidDurability { value })
 }
 
 impl std::fmt::Debug for Durability {

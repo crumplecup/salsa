@@ -81,47 +81,56 @@ pub(crate) struct Inspected<'a> {
 
 impl<'a> Inspected<'a> {
     #[cfg(feature = "persistence")]
+    #[inline]
     pub(crate) fn inspect_ids(&self) -> Vec<Id> {
         self.ingredient.inspect_ids(self.inspection)
     }
 
     #[cfg(feature = "persistence")]
+    #[inline]
     pub(crate) fn inspect_slot_matches(&self, id: Id) -> bool {
         self.ingredient.inspect_slot_matches(self.inspection, id)
     }
 
     #[cfg(feature = "persistence")]
+    #[inline]
     pub(crate) fn validate_interned(&self, id: Id) -> bool {
         self.ingredient.validate_interned(self.inspection, id)
     }
 
     #[cfg(feature = "persistence")]
+    #[inline]
     pub(crate) fn trace_values(&self, tracer: &mut dyn crate::Tracer) {
         self.ingredient.trace_values(self.inspection, tracer);
     }
 
     #[cfg(feature = "persistence")]
+    #[inline]
     pub(crate) fn struct_fields_changed_after(&self, id: Id, revision: Revision) -> bool {
         self.ingredient
             .struct_fields_changed_after(self.inspection, id, revision)
     }
 
     #[cfg(feature = "persistence")]
+    #[inline]
     pub(crate) fn values_in_memory(&self, inputs: Option<&crate::hash::FxHashSet<Id>>) -> u64 {
         self.ingredient.values_in_memory(self.inspection, inputs)
     }
 
     #[cfg(feature = "salsa_unstable")]
+    #[inline]
     pub(crate) fn memory_usage(&self) -> Option<Vec<crate::database::SlotInfo>> {
         self.ingredient.memory_usage(self.inspection)
     }
 
     #[cfg(feature = "persistence")]
+    #[inline]
     pub(crate) fn serialize(&self, f: &mut dyn FnMut(&dyn erased_serde::Serialize)) {
         self.ingredient.serialize(self.inspection, f);
     }
 
     #[cfg(feature = "persistence")]
+    #[inline]
     pub(crate) fn serialize_with_errors(
         &self,
         errors: &'a crate::save::SaveContext,
@@ -133,6 +142,7 @@ impl<'a> Inspected<'a> {
     }
 
     #[cfg(feature = "persistence")]
+    #[inline]
     pub(crate) fn spill_persisted(
         &self,
         batch: &mut crate::spill::SpillBatch<'_>,
@@ -144,6 +154,7 @@ impl<'a> Inspected<'a> {
     }
 
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
+    #[inline]
     pub(crate) fn restored_accumulator_replays(&self) -> Vec<Id> {
         self.ingredient
             .as_persist()
@@ -152,6 +163,7 @@ impl<'a> Inspected<'a> {
 
     /// The query this ingredient is, if it is one.
     #[cfg(feature = "persistence")]
+    #[inline]
     pub(crate) fn as_function(&self) -> Option<InspectedFunction<'a>> {
         Some(InspectedFunction {
             function: self.ingredient.as_function()?,
@@ -160,6 +172,7 @@ impl<'a> Inspected<'a> {
     }
 
     /// The ingredient itself, for what does not inspect (its index, its name, its kind).
+    #[inline]
     pub(crate) fn ingredient_ref(&self) -> &'a dyn crate::ingredient::Ingredient {
         self.ingredient
     }
@@ -352,14 +365,13 @@ impl<'storage> MemoInspection<'storage> {
             .map(move |ingredient| inspection.inspected(ingredient))
     }
 
-    /// An ingredient that was not found in this storage by the caller: it is checked to be one of its own, once, here.
+    /// The ingredient that this storage's own vector of ingredients holds at `position`: it is read out of the storage, so it is
+    /// its own and there is nothing to check. `position` is where the vector holds it, which is not its index while a restore has
+    /// taken the ingredient it decodes out of the vector (the ones after it are one place to the left).
     #[cfg(feature = "persistence")]
-    pub(crate) fn adopt(
-        &self,
-        ingredient: &'storage dyn crate::ingredient::Ingredient,
-    ) -> Inspected<'storage> {
-        self.zalsa.assert_ingredient(ingredient);
-        self.inspected(ingredient)
+    pub(crate) fn ingredient_at_position(&self, position: usize) -> Option<Inspected<'storage>> {
+        let ingredient = self.zalsa.store.ingredients_vec.get(position)?;
+        Some(self.inspected(&**ingredient))
     }
 
     /// `ingredient` must be one of this storage's: it comes from it, or was checked.
@@ -868,20 +880,16 @@ impl<'storage> ExclusiveMemos<'storage> {
         // `take_ingredient` removes the query from the vector during decoding;
         // entries after it move left until `replace_ingredient` puts it back.
         let position = input.as_u32() as usize - usize::from(input.as_u32() > query.as_u32());
-        let input_ingredient = self
-            .zalsa
-            .store
-            .ingredients_vec
-            .get(position)
-            .filter(|ingredient| ingredient.ingredient_index() == input);
+        let input_ingredient = inspection
+            .ingredient_at_position(position)
+            .filter(|ingredient| ingredient.ingredient_ref().ingredient_index() == input);
         if self.zalsa.table().initialized_ingredient_index(id) != Some(input)
             || !self
                 .zalsa
                 .memo_ingredient_indices
                 .get(input.as_u32() as usize)
                 .is_some_and(|queries| queries.contains(&query))
-            || !input_ingredient
-                .is_some_and(|ingredient| inspection.adopt(&**ingredient).inspect_slot_matches(id))
+            || !input_ingredient.is_some_and(|ingredient| ingredient.inspect_slot_matches(id))
         {
             return Err(invalid_key());
         }
@@ -1362,27 +1370,6 @@ mod field_inspection_tests {
         assert!(
             !ingredient.struct_fields_changed_after(id, inspection.storage().current_revision(),)
         );
-    }
-
-    #[test]
-    fn field_inspection_rejects_an_ingredient_from_another_storage() {
-        let owner = crate::DatabaseImpl::default();
-        let setting = Setting::new(&owner, 10);
-        let id = make(&owner, setting).as_id();
-        let ingredient = owner
-            .zalsa()
-            .lookup_ingredient(owner.zalsa().ingredient_index(id));
-        let mut other = crate::DatabaseImpl::default();
-        let other_setting = Setting::new(&other, 10);
-        make(&other, other_setting);
-        let memos = other.zalsa_mut_for_inspection().exclusive_memos();
-        let inspection = memos.inspection();
-        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            inspection
-                .adopt(ingredient)
-                .struct_fields_changed_after(id, owner.zalsa().current_revision())
-        }));
-        assert!(rejected.is_err());
     }
 
     #[test]
