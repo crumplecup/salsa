@@ -277,6 +277,23 @@ struct KeptFields<C: Configuration> {
     durability: Durability,
 }
 
+/// What a layer holds of the structs of one tracked struct ingredient: the fields of each, as they were.
+#[cfg(feature = "persistence")]
+struct KeptSet<C: Configuration>(Vec<(Id, KeptFields<C>)>);
+
+#[cfg(feature = "persistence")]
+impl<C: Configuration> crate::ingredient::KeptFieldSet for KeptSet<C> {
+    fn trace_fields(&self, tracer: &mut dyn crate::Tracer) {
+        for (_, kept) in &self.0 {
+            C::trace_fields(&kept.fields, tracer);
+        }
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
 /// Defines the identity of a tracked struct.
 /// The active query maps each identity to an ID. The memo retains the
 /// identity and ID pairs to seed the map on the next execution.
@@ -1273,6 +1290,15 @@ where
             C::trace_fields(value.fields(), tracer);
             crate::table::Table::inspected_memos(&inspection, id).trace_memos(&inspection, tracer);
         }
+        // What a layer being recorded has taken out of the structs to put back: the fields as they were, which are not in the structs.
+        for kept in self
+            .kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+        {
+            C::trace_fields(&kept.fields, tracer);
+        }
     }
 
     #[cfg(feature = "persistence")]
@@ -1539,7 +1565,7 @@ where
         );
     }
 
-    fn take_kept_fields(&self) -> Option<Box<dyn std::any::Any + Send>> {
+    fn take_kept_fields(&self) -> Option<crate::zalsa::OwnedFields> {
         self.keeping
             .store(false, std::sync::atomic::Ordering::Release);
         let kept: Vec<(Id, KeptFields<C>)> = std::mem::take(
@@ -1553,16 +1579,16 @@ where
         if kept.is_empty() {
             None
         } else {
-            Some(Box::new(kept))
+            Some(Box::new(KeptSet(kept)))
         }
     }
 
     fn exchange_kept_fields(
         &self,
         access: crate::zalsa::TrackedFieldMutation<'_>,
-        entries: &mut Box<dyn std::any::Any + Send>,
+        entries: &mut dyn crate::ingredient::KeptFieldSet,
     ) {
-        if let Some(entries) = entries.downcast_mut::<Vec<(Id, KeptFields<C>)>>() {
+        if let Some(KeptSet(entries)) = entries.as_any_mut().downcast_mut::<KeptSet<C>>() {
             self.exchange(access, entries);
         }
     }

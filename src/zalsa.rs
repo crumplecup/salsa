@@ -2,6 +2,8 @@
 mod exclusive;
 #[cfg(feature = "persistence")]
 pub(crate) use exclusive::{LayerSlots, MemoReclamation, OwnReclamation, ReplacedMemos};
+#[cfg(feature = "persistence")]
+pub(crate) use exclusive::{OwnedFields, OwnedMemo};
 
 #[cfg(feature = "persistence")]
 pub use exclusive::ExclusiveMemo;
@@ -261,6 +263,10 @@ pub struct Zalsa {
     /// Whether a layer is being recorded (see [`Self::record_memo_layer`]).
     #[cfg(feature = "persistence")]
     layer_recording: bool,
+    /// The layers that are held outside this storage: what each holds is a root of a collection, and it is said while it is held. A layer
+    /// that is dropped is not here for long: its entry is dead, and is removed the next time a layer is registered.
+    #[cfg(feature = "persistence")]
+    held_layers: Vec<std::sync::Weak<std::sync::Mutex<LayerBody>>>,
 
     /// Map from the type-id of an `impl Jar` to the index of its first ingredient.
     jar_map: HashMap<TypeId, IngredientIndex, BuildHasherDefault<TypeIdHasher>>,
@@ -387,6 +393,8 @@ impl Zalsa {
             layer_started: Revision::start(),
             #[cfg(feature = "persistence")]
             layer_recording: false,
+            #[cfg(feature = "persistence")]
+            held_layers: Vec::new(),
             event_callback,
             #[cfg(feature = "persistence")]
             ownership_resolvers: Default::default(),
@@ -1168,14 +1176,11 @@ impl Zalsa {
         self.layer_recording = false;
         let mut tainted = FxHashMap::default();
         let mut planned: Vec<(IngredientIndex, LayerSlots)> = Vec::new();
-        let mut layer = MemoLayer {
-            storage: Some(self.nonce()),
-            ..MemoLayer::default()
-        };
+        let mut layer = LayerBody::default();
         let mut memos = self.exclusive_memos();
         for (index, _) in memos.functions() {
             let created: FxHashSet<Id> = memos.take_created(index).into_iter().collect();
-            let mut entries: Vec<(Id, Option<Box<dyn std::any::Any + Send>>)> = Vec::new();
+            let mut entries: LayerSlots = Vec::new();
             // What the memo was before the flip, for a key that had one then. A key that got its memo during the flip had none, and what was replaced after is the flip's own.
             for (id, memo) in memos.take_replaced(index) {
                 if !created.contains(&id) {
@@ -1248,7 +1253,7 @@ impl Zalsa {
             }
         }
         // And what the flip wrote in the structs whose fields are put back, after what was found out of date by them is.
-        let kept: Vec<(IngredientIndex, Box<dyn std::any::Any + Send>)> = self
+        let kept: Vec<(IngredientIndex, OwnedFields)> = self
             .ingredients()
             .filter_map(|ingredient| {
                 Some((
@@ -1259,13 +1264,25 @@ impl Zalsa {
             .collect();
         layer.fields = kept;
         self.exchange_fields(&mut layer.fields);
-        self.make_layer_stale(&layer);
-        layer
+        self.make_layer_stale(&layer.stale);
+        self.hold_layer(layer)
+    }
+
+    /// A layer that holds `body`, held by the caller and said by this storage's root walk for as long as it is.
+    #[cfg(feature = "persistence")]
+    fn hold_layer(&mut self, body: LayerBody) -> MemoLayer {
+        self.held_layers.retain(|held| held.strong_count() > 0);
+        let body = std::sync::Arc::new(std::sync::Mutex::new(body));
+        self.held_layers.push(std::sync::Arc::downgrade(&body));
+        MemoLayer {
+            storage: Some(self.nonce()),
+            body,
+        }
     }
 
     /// Exchange what the structs hold with what a layer holds of them.
     #[cfg(feature = "persistence")]
-    fn exchange_fields(&mut self, fields: &mut [(IngredientIndex, Box<dyn std::any::Any + Send>)]) {
+    fn exchange_fields(&mut self, fields: &mut [(IngredientIndex, OwnedFields)]) {
         let mut access = self.exclusive_memos();
         for (index, entries) in fields {
             access.exchange_fields(*index, entries);
@@ -1274,20 +1291,16 @@ impl Zalsa {
 
     /// Put each entry in its slot (`None`: empty the slot) and give back what was there, in the same form: the same swap whichever way it goes.
     #[cfg(feature = "persistence")]
-    fn swap_entries(
-        &mut self,
-        index: IngredientIndex,
-        entries: Vec<(Id, Option<Box<dyn std::any::Any + Send>>)>,
-    ) -> Vec<(Id, Option<Box<dyn std::any::Any + Send>>)> {
+    fn swap_entries(&mut self, index: IngredientIndex, entries: LayerSlots) -> LayerSlots {
         self.exclusive_memos().swap(index, entries)
     }
 
     /// Invalidate makers after restoring the layer's fields. Their old output identities remain
     /// available to replay; this neither removes the memo nor evicts its value.
     #[cfg(feature = "persistence")]
-    fn make_layer_stale(&mut self, layer: &MemoLayer) {
+    fn make_layer_stale(&mut self, stale: &[(IngredientIndex, Vec<Id>)]) {
         let mut memos = self.exclusive_memos();
-        for (index, ids) in &layer.stale {
+        for (index, ids) in stale {
             memos.invalidate(*index, ids);
         }
     }
@@ -1317,19 +1330,19 @@ impl Zalsa {
                 location: std::panic::Location::caller(),
             });
         }
-        let mut swapped = MemoLayer {
-            storage: Some(self.nonce()),
-            stale: layer.stale.clone(),
-            fields: layer.fields,
-            ..MemoLayer::default()
+        let body = layer.into_body();
+        let mut swapped = LayerBody {
+            stale: body.stale.clone(),
+            fields: body.fields,
+            ..LayerBody::default()
         };
         self.exchange_fields(&mut swapped.fields);
-        for (index, entries) in layer.entries {
+        for (index, entries) in body.entries {
             let displaced = self.swap_entries(index, entries);
             swapped.entries.push((index, displaced));
         }
-        self.make_layer_stale(&swapped);
-        Ok(swapped)
+        self.make_layer_stale(&swapped.stale);
+        Ok(self.hold_layer(swapped))
     }
 
     /// Remove every memo keyed directly by these ids (see `Database::forget_memos_for_inputs`).
@@ -1705,17 +1718,28 @@ pub(crate) unsafe fn transmute_data_mut_ptr<T: ?Sized, U>(t: &mut T) -> &mut U {
 }
 
 /// The memos of one state of a flip, by query and key: what a flip changed, kept as it was computed, to be put back in the slots when the state comes back.
+///
+/// What it holds is said by the root walk of the storage that made it for as long as it is held (see [`Zalsa::trace_handles`]): it is put back
+/// into that storage, so what it holds handles to must not be freed meanwhile. The storage keeps a weak reference to the body, so a layer that is
+/// dropped is not held, and nothing of it is kept alive.
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
 #[derive(Default)]
 pub struct MemoLayer {
     /// Absent only for an empty, default-constructed layer.
     storage: Option<crate::nonce::Nonce<StorageNonce>>,
+    body: std::sync::Arc<std::sync::Mutex<LayerBody>>,
+}
+
+/// What a layer holds.
+#[cfg(feature = "persistence")]
+#[derive(Default)]
+pub(crate) struct LayerBody {
     entries: Vec<(IngredientIndex, LayerSlots)>,
     /// The memos that made tracked structs and that the flip ran again: made out of date at each swap, and not swapped.
     stale: Vec<(IngredientIndex, Vec<Id>)>,
     /// What the other state's structs hold, for the structs whose fields are swapped.
-    fields: Vec<(IngredientIndex, Box<dyn std::any::Any + Send>)>,
+    fields: Vec<(IngredientIndex, OwnedFields)>,
 }
 
 /// A memo layer cannot be restored into a different database storage.
@@ -1762,7 +1786,12 @@ impl std::fmt::Debug for MemoLayer {
             .field("memos", &self.len())
             .field(
                 "made_out_of_date",
-                &self.stale.iter().map(|(_, ids)| ids.len()).sum::<usize>(),
+                &self
+                    .body()
+                    .stale
+                    .iter()
+                    .map(|(_, ids)| ids.len())
+                    .sum::<usize>(),
             )
             .finish()
     }
@@ -1774,7 +1803,11 @@ impl MemoLayer {
     #[doc(hidden)]
     #[must_use]
     pub fn len(&self) -> usize {
-        self.entries.iter().map(|(_, entries)| entries.len()).sum()
+        self.body()
+            .entries
+            .iter()
+            .map(|(_, entries)| entries.len())
+            .sum()
     }
 
     /// Whether it holds none.
@@ -1782,6 +1815,17 @@ impl MemoLayer {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    fn body(&self) -> std::sync::MutexGuard<'_, LayerBody> {
+        self.body
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// What the layer holds, which it no longer does: it is put back in a storage, which holds what it gave back in a layer of its own.
+    fn into_body(self) -> LayerBody {
+        std::mem::take(&mut *self.body())
     }
 }
 

@@ -365,7 +365,7 @@ impl<T> SharedBox<T> {
     #[cfg(feature = "persistence")]
     pub(super) fn erase(self) -> OwnedMemo
     where
-        T: Headed + Send + Sync + 'static,
+        T: Headed + crate::table::memo::Memo,
     {
         let publication = self.publication;
         OwnedMemo {
@@ -379,7 +379,7 @@ impl<T> SharedBox<T> {
     #[cfg(feature = "persistence")]
     pub(super) fn erase_as(self) -> OwnedAs<T>
     where
-        T: Headed + Send + Sync + 'static,
+        T: Headed + crate::table::memo::Memo,
     {
         OwnedAs(self.erase(), std::marker::PhantomData)
     }
@@ -388,7 +388,7 @@ impl<T> SharedBox<T> {
     #[cfg(all(test, feature = "persistence", not(feature = "shuttle")))]
     fn erase_unheaded(self) -> OwnedMemo
     where
-        T: Send + Sync + 'static,
+        T: crate::table::memo::Memo,
     {
         let publication = self.publication;
         OwnedMemo {
@@ -487,40 +487,46 @@ struct OwnedVTable {
     type_id: TypeId,
     /// Frees the allocation.
     free: fn(&Expired, ErasedRetiring),
-    /// Gives the allocation as a `Box<dyn Any>`.
-    into_any: fn(&Expired, ErasedRetiring) -> Box<dyn std::any::Any + Send>,
+    /// Gives the allocation as the memo it is.
+    into_memo: fn(&Expired, ErasedRetiring) -> Box<dyn crate::table::memo::Memo>,
     /// The header of the memo, which every memo has and which is all that does not depend on its query's types.
     header: fn(&OwnedMemo) -> &super::memo::MemoHeader,
+    /// Says every handle that the memo holds, which a type that is erased can still say: it is made where the type is known.
+    trace: fn(&OwnedMemo, &mut dyn crate::Tracer),
 }
 
-/// What has the header of a memo.
+/// What has the header of a memo, and says the handles that it holds.
 #[cfg(feature = "persistence")]
 pub(super) trait Headed {
     fn header(&self) -> &super::memo::MemoHeader;
+
+    fn trace_handles(&self, tracer: &mut dyn crate::Tracer);
 }
 
 #[cfg(feature = "persistence")]
 struct OwnedVTableOf<T>(std::marker::PhantomData<T>);
 
 #[cfg(feature = "persistence")]
-impl<T: Send + Sync + 'static> OwnedVTableOf<T> {
+impl<T: crate::table::memo::Memo> OwnedVTableOf<T> {
     /// What an owner of something that has no header is given, for tests of the ownership.
     #[cfg(all(test, feature = "persistence", not(feature = "shuttle")))]
     const UNHEADED: OwnedVTable = OwnedVTable {
         type_id: TypeId::of::<T>(),
         free: |expired, allocation| expired.free(allocation.typed::<T>()),
-        into_any: |expired, allocation| expired.reclaim(allocation.typed::<T>()),
+        into_memo: |expired, allocation| expired.reclaim(allocation.typed::<T>()),
         header: |_| panic!("an owned value of a test has no header"),
+        trace: |_, _| {},
     };
 }
 
 #[cfg(feature = "persistence")]
-impl<T: Headed + Send + Sync + 'static> OwnedVTableOf<T> {
+impl<T: Headed + crate::table::memo::Memo> OwnedVTableOf<T> {
     const VTABLE: OwnedVTable = OwnedVTable {
         type_id: TypeId::of::<T>(),
         free: |expired, allocation| expired.free(allocation.typed::<T>()),
-        into_any: |expired, allocation| expired.reclaim(allocation.typed::<T>()),
+        into_memo: |expired, allocation| expired.reclaim(allocation.typed::<T>()),
         header: |memo| memo.downcast_ref::<T>().header(),
+        trace: |memo, tracer| memo.downcast_ref::<T>().trace_handles(tracer),
     };
 }
 
@@ -542,6 +548,11 @@ impl OwnedMemo {
     /// The header of the memo, whatever the type that was erased.
     pub(super) fn header(&self) -> &super::memo::MemoHeader {
         (self.vtable.header)(self)
+    }
+
+    /// Says every handle that the memo holds, whatever the type that was erased.
+    pub(super) fn trace_handles(&self, tracer: &mut dyn crate::Tracer) {
+        (self.vtable.trace)(self, tracer);
     }
 
     /// The memo, which must be a `T`: the type that was erased.
@@ -571,17 +582,17 @@ impl OwnedMemo {
     }
 
     /// Reclaim through a mutable borrow of the owning storage's exclusive guard,
-    /// including allocations retired in its current revision, giving the memo as the `Any` it is.
+    /// including allocations retired in its current revision, giving the memo as the memo it is.
     /// A foreign capability returns the owner unchanged, preserving live readers.
     pub(super) fn try_reclaim_exclusive(
         self,
         access: &crate::zalsa::MemoReclamation<'_>,
-    ) -> Result<Box<dyn std::any::Any + Send>, Self> {
+    ) -> Result<Box<dyn crate::table::memo::Memo>, Self> {
         let Some(expired) = Expired::by_exclusive_access(self.publication, access) else {
             return Err(self);
         };
-        let into_any = self.vtable.into_any;
-        Ok(into_any(&expired, self.into_retiring()))
+        let into_memo = self.vtable.into_memo;
+        Ok(into_memo(&expired, self.into_retiring()))
     }
 
     /// Free now through the owning storage's exclusive capability. A foreign owner is leaked
@@ -734,6 +745,19 @@ mod tests {
 
     struct CountDrop(Arc<AtomicUsize>);
 
+    impl crate::table::memo::Memo for CountDrop {
+        fn has_value(&self) -> bool {
+            false
+        }
+
+        fn remove_outputs(&self, _: &crate::zalsa::Zalsa, _: crate::DatabaseKeyIndex) {}
+
+        #[cfg(feature = "salsa_unstable")]
+        fn memory_usage(&self) -> crate::database::MemoInfo {
+            unimplemented!("a memo of a test")
+        }
+    }
+
     impl Drop for CountDrop {
         fn drop(&mut self) {
             self.0.fetch_add(1, Ordering::SeqCst);
@@ -752,10 +776,13 @@ mod tests {
         let reader = unsafe { pointer.as_ref() };
         let owner = {
             let mut memos = foreign.exclusive_memos();
-            owner
+            let Err(owner) = owner
                 .erase_unheaded()
                 .try_reclaim_exclusive(&memos.reclamation())
-                .expect_err("foreign storage cannot reclaim this allocation")
+            else {
+                panic!("foreign storage cannot reclaim this allocation");
+            };
+            owner
         };
         assert_eq!(reader.0.load(Ordering::SeqCst), 0);
         let revision = zalsa.current_revision();

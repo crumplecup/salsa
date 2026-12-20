@@ -344,8 +344,8 @@ impl<'db> FunctionIngredientRef<'db> {
     pub(crate) fn replace_owned_memo(
         &self,
         access: crate::zalsa::MemoMutation<'_>,
-        memo: Box<dyn std::any::Any + Send>,
-    ) -> Result<Option<Box<dyn std::any::Any + Send>>, Box<dyn std::any::Any + Send>> {
+        memo: crate::zalsa::OwnedMemo,
+    ) -> Result<Option<crate::zalsa::OwnedMemo>, Box<dyn std::any::Any + Send + Sync>> {
         self.ingredient.replace_owned_memo(access, memo)
     }
 
@@ -426,8 +426,8 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     fn replace_owned_memo(
         &self,
         access: crate::zalsa::MemoMutation<'_>,
-        memo: Box<dyn std::any::Any + Send>,
-    ) -> Result<Option<Box<dyn std::any::Any + Send>>, Box<dyn std::any::Any + Send>>;
+        memo: crate::zalsa::OwnedMemo,
+    ) -> Result<Option<crate::zalsa::OwnedMemo>, Box<dyn std::any::Any + Send + Sync>>;
 
     /// Returns information about the current provisional status of `input`.
     ///
@@ -979,8 +979,9 @@ where
     fn replace_owned_memo(
         &self,
         access: crate::zalsa::MemoMutation<'_>,
-        memo: Box<dyn std::any::Any + Send>,
-    ) -> Result<Option<Box<dyn std::any::Any + Send>>, Box<dyn std::any::Any + Send>> {
+        memo: crate::zalsa::OwnedMemo,
+    ) -> Result<Option<crate::zalsa::OwnedMemo>, Box<dyn std::any::Any + Send + Sync>> {
+        let memo: Box<dyn std::any::Any + Send + Sync> = memo;
         let memo = memo.downcast::<memo::Memo<C>>()?;
         Ok(access
             .replace_owned(self, memo, |new, old, owner_index, key| {
@@ -994,7 +995,7 @@ where
                     ownership.attach(owner_index, key);
                 }
             })
-            .map(|old| old as Box<dyn std::any::Any + Send>))
+            .map(|old| old as crate::zalsa::OwnedMemo))
     }
 
     /// Returns `final` if the memo has the `verified_final` flag set.
@@ -1025,6 +1026,40 @@ impl<C> Ingredient for IngredientImpl<C>
 where
     C: Configuration,
 {
+    /// The memos in the slots are said by the struct that holds the slots. What is said here is what this query holds outside them: the memos a
+    /// recorded layer took out of their slots to put back, and the results kept by what they read.
+    #[cfg(feature = "persistence")]
+    fn trace_values(
+        &self,
+        _inspection: crate::zalsa::IngredientInspection<'_>,
+        tracer: &mut dyn crate::Tracer,
+    ) {
+        use crate::table::memo::Memo as _;
+        let cold = &self.layers.cold;
+        let recorded = cold
+            .recorded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let stale = cold
+            .recorded_stale
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (_, memo) in recorded.iter().flatten().chain(stale.iter()) {
+            memo.trace_handles(tracer);
+        }
+        let kept = self
+            .variants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (_, memo) in kept
+            .values()
+            .flatten()
+            .filter_map(|kept| kept.held.as_ref())
+        {
+            memo.as_ref().trace_value(tracer);
+        }
+    }
+
     #[cfg(feature = "persistence")]
     fn fingerprint(&self, db: crate::ingredient::OwnDatabase<'_>, input: Id) -> Option<u64> {
         let zalsa = db.storage();
@@ -1458,7 +1493,8 @@ where
         std::mem::take(&mut *pending).into_iter().collect()
     }
 
-    fn keep_taken(&self, id: Id, read: crate::variants::Read, memo: Box<dyn std::any::Any + Send>) {
+    fn keep_taken(&self, id: Id, read: crate::variants::Read, memo: crate::zalsa::OwnedMemo) {
+        let memo: Box<dyn std::any::Any + Send + Sync> = memo;
         if let Ok(memo) = memo.downcast::<memo::Memo<C>>() {
             self.keep_variant(id, read, delete::SharedBox::from_box(memo));
         }

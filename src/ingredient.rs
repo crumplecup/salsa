@@ -631,6 +631,20 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     }
 }
 
+/// What a layer holds of the fields of one ingredient's tracked structs. It says the handles that they hold itself, so that a layer is traced
+/// without asking an ingredient what type it holds.
+#[cfg(feature = "persistence")]
+#[doc(hidden)]
+pub trait KeptFieldSet: std::any::Any + Send {
+    /// Says every handle that the fields hold to `tracer`.
+    #[doc(hidden)]
+    fn trace_fields(&self, tracer: &mut dyn crate::Tracer);
+
+    /// For the ingredient that made the set to take it back as the type that it is.
+    #[doc(hidden)]
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any;
+}
+
 /// What an ingredient does to take part in memo layers: keeping the fields of tracked structs
 /// across a layer, and keeping the results of a flip by what they read (see [`crate::variants`]).
 /// Reached from an [`Ingredient`] through [`Ingredient::as_layered`]; the ingredients that hold
@@ -656,7 +670,7 @@ pub trait LayeredIngredient: Ingredient {
 
     /// What was kept since the layer began, which stops being kept.
     #[doc(hidden)]
-    fn take_kept_fields(&self) -> Option<Box<dyn std::any::Any + Send>> {
+    fn take_kept_fields(&self) -> Option<crate::zalsa::OwnedFields> {
         None
     }
 
@@ -665,7 +679,7 @@ pub trait LayeredIngredient: Ingredient {
     fn exchange_kept_fields(
         &self,
         _access: crate::zalsa::TrackedFieldMutation<'_>,
-        _entries: &mut Box<dyn std::any::Any + Send>,
+        _entries: &mut dyn KeptFieldSet,
     ) {
     }
 
@@ -694,13 +708,7 @@ pub trait LayeredIngredient: Ingredient {
 
     /// Keep `memo`, taken out of the slot of `id`, as a result that read `read`.
     #[doc(hidden)]
-    fn keep_taken(
-        &self,
-        _id: Id,
-        _read: crate::variants::Read,
-        _memo: Box<dyn std::any::Any + Send>,
-    ) {
-    }
+    fn keep_taken(&self, _id: Id, _read: crate::variants::Read, _memo: crate::zalsa::OwnedMemo) {}
 }
 
 /// What an ingredient does for persistence: saving and restoring it, verifying what was

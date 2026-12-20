@@ -1623,4 +1623,9 @@ impl<C: Configuration> super::delete::Headed for Memo<C> {
     fn header(&self) -> &MemoHeader {
         &self.header
     }
+
+    fn trace_handles(&self, tracer: &mut dyn crate::Tracer) {
+        use crate::table::memo::Memo as _;
+        self.trace_value(tracer);
+    }
 }

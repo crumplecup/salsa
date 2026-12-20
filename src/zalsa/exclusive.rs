@@ -22,7 +22,14 @@ use super::Zalsa;
 
 /// A memo taken out of its slot, erased so that layers can hold the memos of every query.
 #[cfg(feature = "persistence")]
-pub(crate) type OwnedMemo = Box<dyn std::any::Any + Send>;
+///
+/// It says the handles it holds itself ([`Memo::trace_value`](crate::table::memo::Memo::trace_value)), so a layer is traced without
+/// asking an ingredient for what type it is: there is no memo that a walk of the layers cannot say.
+pub(crate) type OwnedMemo = Box<dyn crate::table::memo::Memo>;
+
+/// What a layer holds of the fields of one ingredient's tracked structs, erased so that layers can hold those of every ingredient.
+#[cfg(feature = "persistence")]
+pub(crate) type OwnedFields = Box<dyn crate::ingredient::KeptFieldSet>;
 
 /// The memos a query replaced while a layer was recorded, by key.
 #[cfg(feature = "persistence")]
@@ -759,14 +766,14 @@ impl<'storage> ExclusiveMemos<'storage> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn exchange_fields(&mut self, index: IngredientIndex, entries: &mut OwnedMemo) {
+    pub(crate) fn exchange_fields(&mut self, index: IngredientIndex, entries: &mut OwnedFields) {
         let ingredient = &*self.zalsa.store.ingredients_vec[index.as_u32() as usize];
         let access = TrackedFieldMutation {
             table: self.zalsa.store.runtime.table_mut(),
             ingredient,
         };
         if let Some(layered) = ingredient.as_layered() {
-            layered.exchange_kept_fields(access, entries);
+            layered.exchange_kept_fields(access, &mut **entries);
         }
     }
 
@@ -792,6 +799,30 @@ impl<'storage> ExclusiveMemos<'storage> {
         let inspection = self.inspection();
         for ingredient in inspection.ingredients() {
             ingredient.trace_values(tracer);
+        }
+        // The layers that are held outside the storage can be put back, so what they hold is as much in use as what is in the slots. One that
+        // was dropped since is not upgraded, and holds nothing.
+        for layer in self
+            .zalsa
+            .held_layers
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+        {
+            let layer = layer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Each says its own handles: there is no type to ask for, and no ingredient to find, that a held memo could be left out for.
+            for memo in layer
+                .entries
+                .iter()
+                .flat_map(|(_, slots)| slots)
+                .filter_map(|(_, memo)| memo.as_ref())
+            {
+                memo.trace_value(tracer);
+            }
+            for (_, fields) in &layer.fields {
+                fields.trace_fields(tracer);
+            }
         }
     }
 
@@ -1290,9 +1321,15 @@ mod field_inspection_tests {
         let mut db = crate::DatabaseImpl::default();
         let setting = Setting::new(&db, 10);
         assert_eq!(payload(&db, setting), "10");
+        // The memo of another query: the ingredient of `payload` does not take it.
+        make(&db, setting);
         let key = payload::fn_ingredient_(&db, db.zalsa()).database_key_index(setting.as_id());
+        let made_key = make::fn_ingredient_(&db, db.zalsa()).database_key_index(setting.as_id());
         {
             let mut memos = db.zalsa_mut_for_inspection().exclusive_memos();
+            let wrong = memos
+                .take(made_key)
+                .expect("resident memo of the other query");
             let owned = memos.take(key).expect("resident memo") as super::OwnedMemo;
             let access = memos.mutation(key).expect("valid key, empty slot");
             let function = access.ingredient.as_function().unwrap();
@@ -1305,10 +1342,11 @@ mod field_inspection_tests {
             );
             let access = memos.mutation(key).unwrap();
             let function = access.ingredient.as_function().unwrap();
-            let rejected = function
-                .replace_owned_memo(access, Box::new(String::from("wrong type")))
-                .expect_err("preserve rejected ownership");
-            assert_eq!(*rejected.downcast::<String>().unwrap(), "wrong type");
+            let Err(rejected) = function.replace_owned_memo(access, wrong) else {
+                panic!("the memo of another query was installed");
+            };
+            // What was rejected is given back, and nothing was changed.
+            drop(rejected);
             assert!(memos.get(key).is_some());
         }
         assert_eq!(payload(&db, setting), "10");
