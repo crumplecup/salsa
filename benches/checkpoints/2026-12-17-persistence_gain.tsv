@@ -1,0 +1,51 @@
+b65b7f7e	scratch::0	35572669
+b65b7f7e	restore_unchanged::0	93999851
+b65b7f7e	save_all::0	150127191
+b65b7f7e	scratch::1000	147634061
+b65b7f7e	restore_unchanged::1000	94234861
+b65b7f7e	save_all::1000	150159843
+b65b7f7e	scratch::20000	2275636505
+b65b7f7e	restore_unchanged::20000	94235723
+b65b7f7e	save_all::20000	150159891
+b65b7f7e	restore_then_edit::work 0 changed 1%	110407149
+b65b7f7e	live_incremental::work 0 changed 1%	16561402
+b65b7f7e	restore_then_edit::work 1000 changed 1%	111915568
+b65b7f7e	live_incremental::work 1000 changed 1%	17682026
+b65b7f7e	restore_then_edit::work 1000 changed 10%	134843499
+b65b7f7e	live_incremental::work 1000 changed 10%	35696601
+b65b7f7e	restore_then_edit::work 1000 changed 100%	263184636
+b65b7f7e	live_incremental::work 1000 changed 100%	162803999
+9d1b1e32	scratch::0	35197994
+9d1b1e32	restore_unchanged::0	92768187
+9d1b1e32	save_all::0	150123395
+9d1b1e32	scratch::1000	147259898
+9d1b1e32	restore_unchanged::1000	92732156
+9d1b1e32	save_all::1000	150205986
+9d1b1e32	scratch::20000	2275262209
+9d1b1e32	restore_unchanged::20000	92733022
+9d1b1e32	save_all::20000	149809125
+9d1b1e32	restore_then_edit::work 0 changed 1%	108961328
+9d1b1e32	live_incremental::work 0 changed 1%	16233519
+9d1b1e32	restore_then_edit::work 1000 changed 1%	110067148
+9d1b1e32	live_incremental::work 1000 changed 1%	17354138
+9d1b1e32	restore_then_edit::work 1000 changed 10%	132764837
+9d1b1e32	live_incremental::work 1000 changed 10%	35372366
+9d1b1e32	restore_then_edit::work 1000 changed 100%	261251328
+9d1b1e32	live_incremental::work 1000 changed 100%	162557989
+5d8162c3	scratch::0	35572573
+5d8162c3	restore_unchanged::0	92505791
+5d8162c3	save_all::0	150127113
+5d8162c3	scratch::1000	147634043
+5d8162c3	restore_unchanged::1000	92740801
+5d8162c3	save_all::1000	150159767
+5d8162c3	scratch::20000	2275636409
+5d8162c3	restore_unchanged::20000	92741663
+5d8162c3	save_all::20000	150159812
+5d8162c3	restore_then_edit::work 0 changed 1%	108913043
+5d8162c3	live_incremental::work 0 changed 1%	16561402
+5d8162c3	restore_then_edit::work 1000 changed 1%	110421586
+5d8162c3	live_incremental::work 1000 changed 1%	17682026
+5d8162c3	restore_then_edit::work 1000 changed 10%	133349454
+5d8162c3	live_incremental::work 1000 changed 10%	35696601
+5d8162c3	restore_then_edit::work 1000 changed 100%	261684648
+5d8162c3	live_incremental::work 1000 changed 100%	162803999

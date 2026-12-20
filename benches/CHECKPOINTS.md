@@ -60,6 +60,67 @@ The fork's own benches (`crates/hir-ide/src/tests/*_cost.rs`), their script, cou
 by the same layout as here: `../rust-analyzer/benches/CHECKPOINTS.md`, `benches/checkpoint_hir_ide.sh`,
 `benches/checkpoints/` and `checkpoint-bins/`. It was taken at fork commit `33470bee9b` with this repository at `52245c5e`.
 
+## 2026-12-17: the full benchmark, at `5d8162c3`, against `9d1b1e32`
+
+Both scripts as in "How to take one" (one codegen unit); counts in `checkpoints/2026-12-17-persistence_gain.tsv` and
+`2026-12-17-wide_queries.tsv`, binaries `persistence_gain-b65b7f7e`, `-5d8162c3` and `wide_queries-*` in `checkpoint-bins/2026-12-17/`.
+`b65b7f7e` is the commit before the fix of the restore below. 119 commits lie between `9d1b1e32` and it.
+
+### Save, restore and edit (`persistence_gain`, instructions)
+
+| case | 9d1b1e32 | b65b7f7e | 5d8162c3 | 5d8162c3 vs 9d1b1e32 |
+|---|---:|---:|---:|---:|
+| scratch, work 0 | 35,197,994 | 35,572,669 | 35,572,573 | +1.06% |
+| scratch, work 1000 | 147,259,898 | 147,634,061 | 147,634,043 | +0.25% |
+| scratch, work 20000 | 2,275,262,209 | 2,275,636,505 | 2,275,636,409 | +0.02% |
+| restore, unchanged, work 0 | 92,768,187 | 93,999,851 | 92,505,791 | -0.28% |
+| restore, unchanged, work 1000 | 92,732,156 | 94,234,861 | 92,740,801 | +0.01% |
+| restore, unchanged, work 20000 | 92,733,022 | 94,235,723 | 92,741,663 | +0.01% |
+| save, work 0 / 1000 / 20000 | 150,123,395 / 150,205,986 / 149,809,125 | 150,127,191 / 150,159,843 / 150,159,891 | 150,127,113 / 150,159,767 / 150,159,812 | 0.00% / -0.03% / +0.23% |
+| restore then edit 1%, work 0 / 1000 | 108,961,328 / 110,067,148 | 110,407,149 / 111,915,568 | 108,913,043 / 110,421,586 | -0.04% / +0.32% |
+| restore then edit 10%, work 1000 | 132,764,837 | 134,843,499 | 133,349,454 | +0.44% |
+| restore then edit 100%, work 1000 | 261,251,328 | 263,184,636 | 261,684,648 | +0.17% |
+| live incremental 1%, work 0 / 1000 | 16,233,519 / 17,354,138 | 16,561,402 / 17,682,026 | same as b65b7f7e | +2.02% / +1.89% |
+| live incremental 10%, work 1000 | 35,372,366 | 35,696,601 | same | +0.92% |
+| live incremental 100%, work 1000 | 162,557,989 | 162,803,999 | same | +0.15% |
+
+**The restore went up, and was found and fixed.** `restore_unchanged` rose 1.3-1.6% by two steps, found by building each commit with
+`benches/persistence_gain.rs` of `b65b7f7e` and counting that case, then by profiling the commit before and after each
+(`valgrind --toggle-collect='*persistence_gain::timed_*'`; build with `CARGO_PROFILE_BENCH_DEBUG=1 CARGO_PROFILE_BENCH_STRIP=none`, or
+there are no function names, and the thread's data is the `.out.N` file whose total is the count):
+
+- `1ace99af` (a saved durability that is none of the four is an error, not a panic): +0.47 M. The error was built inside the decode of
+  each of 36,000 memos, so `next_element::<Durability>` was no longer inlined: +13 instructions a memo.
+- `ac03338b` (an ingredient is inspected through the inspection made for it): +0.71 M. `restore_memo` read an ingredient out of the
+  storage's own vector and `adopt` proved it was the storage's again (`assert_ingredient`, on the slow path while a restore has the
+  vector shifted): 28 instructions a slot over 18,000 slots, and 7 more for a forwarder that was not inlined.
+
+`5d8162c3` fixes both (the error is out of line and cold; `ingredient_at_position` reads the ingredient as an `Inspected` and `adopt`
+is gone, so an ingredient of another storage cannot be made one). **Not explained and not looked into:** `live_incremental` +0.15% to
++2.02% and `scratch` at work 0 +1.06%, which are the same at `b65b7f7e` and `5d8162c3`, so they came in before the fix and the fix did
+not move them; `restore then edit` is +0.17% to +0.44% from the same restore, a part of which is what is left. Bisect with the
+`restore_unchanged` method above, on `live_incremental::work 0 changed 1%`.
+
+### Reads through a session (`wide_queries`, instructions, whole process)
+
+| case | 9d1b1e32 | 5d8162c3 | |
+|---|---:|---:|---:|
+| `field_reads` / `_in` | 164,886,599 / 134,680,400 | 161,751,037 / 134,430,143 | -1.90% / -0.19% |
+| `tracked_reads` / `_in` | 166,650,229 / 123,091,842 | 166,659,077 / 123,102,173 | +0.01% / +0.01% |
+| `interned_reads` / `_in` | 141,371,159 / 117,205,692 | 139,545,677 / 117,477,180 | -1.29% / +0.23% |
+| `cached` / `cached_in` | 306,918,871 / 244,173,822 | 306,964,884 / 244,273,409 | +0.01% / +0.04% |
+| `adopt_cells` / `attach_cells` | 100,220,601 / 100,206,343 | 100,231,647 / 100,216,384 | +0.01% / +0.01% |
+| `players_sessions` / `_movement` | 134,885,932 / 131,937,204 | 134,898,402 / 131,947,936 | +0.01% / +0.01% |
+
+### A bug found by the whole-RA run, fixed in `757c9e03`
+
+`analysis-stats --restore` of the new build ended with exit code 101 and no message after its last phase. `Database::trace_handles` (the
+walk of a collection) called `value()` of each memo, which decodes a restored memo that nothing had read, and the decode of a type
+needs a database attached to the thread, which a collection has not: the failure was thrown as `SpillError` by `resume_unwind`, which
+does not run the panic hook, past the collection. A memo that is only bytes holds no handle, so the walk now looks only at a value in
+memory (`value_in_memory`). `f92a368f` fixed it by giving the walk the table of rows to decode with, which was the wrong fix (the next
+type failed in the same way): `757c9e03` replaces it. The test counts decodes (`the_walk_of_the_handles_does_not_decode_a_memo_that_nothing_has_read`).
+
 ## 2026-12-14: after sessions, movements, detached handles, queries and the statistics counters
 
 Measured at salsa `9d1b1e32` (branch `detached-handle`), against `7476412c`, the commit before that work.
