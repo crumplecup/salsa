@@ -47,12 +47,13 @@ when it is found; move it to Done with the commit when it is closed.
 
 ## Open issues from Cordial's `docs/issues` that are not closed in Salsa or RA
 
-- [ ] restored rename loses the callee: not reproduced at the fork's body, scope and inference layer (RA `hir-ide` tests
-  `a_rename_after_a_restore_gives_the_call_the_callee_a_fresh_database_finds` and `renaming_and_renaming_back_across_saves_...`, both pass:
-  rename, rename back and three save/restore rounds give the callee a fresh database finds). What is left: RA's `Semantics` /
-  `SourceAnalyzer` (`resolve_expr_as_callable`, in `crates/hir`, which `hir-ide` does not reach), and Cordial's own restore sequence (a
-  project database restored over a shared sysroot base). Next: the same scenario through `Semantics` on a restored `RootDatabase`; then, if
-  that passes too, Cordial with the fork pinned and the issue's logging.
+- [ ] restored rename loses the callee: not reproduced anywhere in the fork. RA `hir-ide` tests (`a_rename_after_a_restore_gives_the_call_...`,
+  `renaming_and_renaming_back_across_saves_...`: rename, rename back and three save/restore rounds, with the source map and scopes asked) and
+  the `ide` test `a_rename_after_a_restore_goes_to_the_function_a_cold_host_goes_to` (a saved and restored `RootDatabase`, go to definition
+  through `Semantics`) all give the callee a cold database finds. What is left is what the fork's tests do not have: Cordial's restore
+  sequence (a project database restored over a shared sysroot base), and Cordial's own queries over the restored ones. Next, when Cordial
+  is repinned: the issue's own test with the fork's pin and `RUST_LOG` as it lists, to see which native query Cordial's `direct` reads
+  that the fork's tests do not.
 - [ ] cfg per-atom cutoff in RA (measure first)
 - [ ] `FileContents::get` panics for a restored block's source (only if observed)
 
