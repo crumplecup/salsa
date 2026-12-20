@@ -142,6 +142,13 @@ closure copied it (+198,000), and with the copy gone (`finish_edges` generic ove
 (-0.03%) from `a8fe781a`: the loop is a small part of `complete` once it is inlined there. Not kept: a trait for the source of edges and a wider
 `QueryEdgeLayout` for 0.03%. In `scratch::0` the largest self costs are `_int_malloc` 10.7%, `complete` 9.3%, `QueryEdgeSet::insert` 8.4%.
 
+One last attempt, the reusable buffer: `QueryEdgeSet` kept a `Vec<PackedQueryEdge>` packed as each edge was recorded (with an unfit flag, and a
+`Prepacked` proof that every edge fits as the only way to ask for them), and `complete` copied it into the allocation with one `memcpy` and one
+bounds check. **35,745,908 (+380,383 against `a8fe781a`)**: the push to a second vector at each insert costs more than the loop it saves in
+`complete`. Not kept. That is the end of the effort to recover `scratch::0`: it stands at 35,365,525 (+0.48% over `9d1b1e32`), of which
+about +135,000 is before the edge commit (inlined allocation of inputs in the timed function) and +50,000 is `complete`. Optimization for its
+own sake is for a later phase.
+
 ### Reads through a session (`wide_queries`, instructions, whole process)
 
 | case | 9d1b1e32 | 5d8162c3 | |
