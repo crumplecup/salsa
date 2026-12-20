@@ -75,6 +75,11 @@ impl Database for Db {}
 
 /// How many times an input value is serialized while the results of `count` inputs are kept: a chain, or inputs that all read the first.
 fn serializations_keeping(count: usize, chain: bool) -> usize {
+    keeping(count, chain).0
+}
+
+/// What keeping the results of `count` inputs does: encodings, and what else the pass counts.
+fn keeping(count: usize, chain: bool) -> (usize, salsa::plumbing::KeepWork) {
     let mut db = Db::default();
     let mut inputs = Vec::new();
     for _ in 0..count {
@@ -91,11 +96,12 @@ fn serializations_keeping(count: usize, chain: bool) -> usize {
         assert_eq!(native(&db, *input), expected);
     }
     SERIALIZATIONS.store(0, Ordering::Relaxed);
-    <dyn Database>::keep_variants(&db);
+    let pass = salsa::plumbing::KeepPass::begin();
+    <dyn Database>::keep_variants_in(&db, &pass);
     let serializations = SERIALIZATIONS.load(Ordering::Relaxed);
     let _ = db.end_memo_layer();
     assert_eq!(<dyn Database>::kept_idle_since(&db).len(), count);
-    serializations
+    (serializations, pass.work())
 }
 
 /// Two for each input: its value and the input it reads are read as two fields, and the number of an input is of the whole input.
@@ -134,4 +140,21 @@ fn probe_keeping_one_case() {
         "PROBE chain={chain} count={count} encodings={}",
         serializations_keeping(count, chain)
     );
+}
+
+#[test]
+fn the_queries_that_results_forward_to_are_resolved_once_however_many_results_read_them() {
+    let _serial = serial();
+    for count in [16, 32, 64, 128, 256] {
+        let (_, chain) = keeping(count, true);
+        let (_, star) = keeping(count, false);
+        // Each query that is read through is resolved once for the pass: a chain has one for each result but the last, and in a star the one
+        // leaf that every result reads is one.
+        assert_eq!(
+            chain.contributor_nodes,
+            count as u64 - 1,
+            "a chain of {count}"
+        );
+        assert_eq!(star.contributor_nodes, 1, "a star of {count}");
+    }
 }

@@ -76,7 +76,8 @@ carries what it must, a pass that owns what it learned).
 ## Steps
 
 0. **Measure in instructions** (callgrind, toggle on `Database::keep_variants`). Done: see the result above.
-1. **Share the contributor walk.** Pass-level node table for `transparent_inputs_with`. Test: a counter of nodes computed in a pass
+1. **Share the contributor walk.** Done (a pass-level `SharedNodes` table; chain of 256: 291,183,209 to 215,562,025 instructions, the
+   star 5,943,653 to 5,539,950; a chain resolves `n - 1` nodes and a star one). Pass-level node table for `transparent_inputs_with`. Test: a counter of nodes computed in a pass
    (hidden, on `KeepPass`) is `n` for a chain of `n`, at 16 to 512, and the same links result as before (compare to the old capture for
    every case in `salsa_accumulator_reuse`).
 2. **Share the snapshot in memory.** `Arc<Node>` children, pointer-equality fast path. Test: node visits linear in `n`; every

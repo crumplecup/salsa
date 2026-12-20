@@ -122,7 +122,9 @@ pub(super) fn keep_variants(
                 || replay.is_some()
                 || (zalsa.has_accumulators()
                     && memo.header().tracked_output_ids().next().is_some()))
-            .then(|| accumulator_graph::AccumulatorGraph::capture_current(database, memo.header()))
+            .then(|| {
+                accumulator_graph::AccumulatorGraph::capture_current(database, memo.header(), pass)
+            })
             .flatten();
             let contributors = contributors.map(|mut capture| {
                 if !persist

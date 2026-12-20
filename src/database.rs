@@ -554,12 +554,17 @@ mod persistence {
         ///
         /// Runs nothing: a result that read something not current is not kept. Serializing a value may need the database attached, which is the caller's to do.
         pub fn keep_variants(&self) {
+            self.keep_variants_in(&crate::variants::KeepPass::begin());
+        }
+
+        /// As [`Self::keep_variants`], in a pass that the caller keeps, to say afterwards what the pass did.
+        #[doc(hidden)]
+        pub fn keep_variants_in(&self, pass: &crate::variants::KeepPass) {
             let started = std::time::Instant::now();
             let (mut kept, mut not_kept) = (0_u64, 0_u64);
-            let pass = crate::variants::KeepPass::begin();
             crate::function::maybe_changed_after::running_nothing(|| {
                 for (said, not) in crate::ingredient::Linked::all(self)
-                    .filter_map(|linked| linked.keep_variants(&pass))
+                    .filter_map(|linked| linked.keep_variants(pass))
                 {
                     kept += said;
                     not_kept += not;

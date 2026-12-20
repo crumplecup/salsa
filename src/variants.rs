@@ -19,6 +19,9 @@ use crate::sync::Arc;
 #[derive(Default)]
 pub struct KeepPass {
     fingerprints: std::sync::Mutex<crate::hash::FxHashMap<DatabaseKeyIndex, Option<u64>>>,
+    /// What the forwarding queries that results read resolve to, once for the pass.
+    #[cfg(feature = "accumulator")]
+    nodes: Arc<crate::function::accumulator_graph::SharedNodes>,
 }
 
 #[cfg(feature = "persistence")]
@@ -27,6 +30,21 @@ impl KeepPass {
     #[must_use]
     pub fn begin() -> Self {
         Self::default()
+    }
+
+    /// The nodes that the results of the pass share.
+    #[cfg(feature = "accumulator")]
+    pub(crate) fn nodes(&self) -> Arc<crate::function::accumulator_graph::SharedNodes> {
+        Arc::clone(&self.nodes)
+    }
+
+    /// How much the pass has done that can grow with how much its results share.
+    #[must_use]
+    pub fn work(&self) -> KeepWork {
+        KeepWork {
+            #[cfg(feature = "accumulator")]
+            contributor_nodes: self.nodes.resolved(),
+        }
     }
 
     /// The number for the value of `key` as it is in force, as [`crate::ingredient::Ingredient::fingerprint`] gives it: worked out once in the pass.
@@ -53,6 +71,16 @@ impl KeepPass {
             .insert(key, held);
         held
     }
+}
+
+/// What a pass has done, counted so that the claim that it does not grow with how much results share can be tested without a clock.
+#[cfg(feature = "persistence")]
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeepWork {
+    /// The forwarding queries that were resolved: one for each that results read, however many of them did.
+    #[cfg(feature = "accumulator")]
+    pub contributor_nodes: u64,
 }
 
 /// What each dependency of a kept memo held, and any contributor links captured

@@ -14,16 +14,81 @@ use crate::zalsa_local::{QueryEdge, QueryEdgeKind, QueryOriginRef};
 use crate::{Database, DatabaseKeyIndex};
 use std::sync::Arc;
 
+/// What resolving a forwarding query came to: the links that stand for it, and what is true of it and of everything it forwards to.
+#[derive(Clone)]
+struct Node {
+    links: Arc<[QueryEdge]>,
+    /// Whether it, or anything below it, keeps a producer whose identity or payloads cannot be saved.
+    has_native: bool,
+    /// The queries at or below it whose argument has no codec: they are validated through their native memo links, and not fingerprinted.
+    bypassed: Arc<[DatabaseKeyIndex]>,
+}
+
+/// The nodes of a graph, by the query they resolve. `None` is a query that cannot be resolved, or that is being resolved: reaching it
+/// again is a cycle, and is as unsupported.
+type Nodes = FxHashMap<DatabaseKeyIndex, Option<Node>>;
+
+/// The nodes that the results kept in one pass share: what a query forwards to is the same for every result that reads it, so it is
+/// resolved once in the pass. Only a graph that retains native producers uses it (the nodes of the other mode are not these), and it is
+/// dropped with the pass, which is as long as what it was resolved from is in force.
+#[derive(Default)]
+pub(crate) struct SharedNodes {
+    nodes: std::sync::Mutex<Nodes>,
+    resolved: std::sync::atomic::AtomicU64,
+}
+
+impl SharedNodes {
+    /// How many nodes were resolved: one for each forwarding query that results read, however many of them did.
+    pub(crate) fn resolved(&self) -> u64 {
+        self.resolved.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// What the nodes below a place came to, as they are read: whether any is native, and which bypassed keys they have.
+#[derive(Default)]
+struct Below {
+    has_native: bool,
+    bypassed: Vec<Arc<[DatabaseKeyIndex]>>,
+}
+
+impl Below {
+    fn add(&mut self, node: &Node) {
+        self.has_native |= node.has_native;
+        if !node.bypassed.is_empty() {
+            self.bypassed.push(Arc::clone(&node.bypassed));
+        }
+    }
+
+    /// The bypassed keys of all that was added, sharing the list of the one that has any when only one does.
+    fn bypassed(self, own: Option<DatabaseKeyIndex>) -> Arc<[DatabaseKeyIndex]> {
+        match (self.bypassed.len(), own) {
+            (0, None) => Arc::from([]),
+            (0, Some(own)) => Arc::from([own]),
+            (1, None) => self
+                .bypassed
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| Arc::from([])),
+            _ => {
+                let mut all: FxIndexSet<DatabaseKeyIndex> = own.into_iter().collect();
+                all.extend(self.bypassed.iter().flat_map(|keys| keys.iter().copied()));
+                all.into_iter().collect()
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct AccumulatorGraph {
     // Shared with the save's flattener so shared forwarding queries are walked
     // once, rather than once for every persisted caller.
-    links: FxHashMap<DatabaseKeyIndex, Option<Arc<[QueryEdge]>>>,
+    links: Nodes,
+    // The nodes of the pass that this graph is captured in, if it is: looked at in place of `links`.
+    shared: Option<Arc<SharedNodes>>,
     // A shared value set may contain thousands of scalar edges and serve many
     // memos. Classify its function links once per save, restore or capture.
     ordered_sets: FxHashMap<u32, Box<[QueryEdge]>>,
     retain_native: bool,
-    has_native: bool,
 }
 
 /// Native payloads or contributor identities remain local to the current database.
@@ -143,6 +208,7 @@ impl AccumulatorGraph {
             reader.storage(),
             header.revisions.accumulator_origin(),
             &mut |key| Some(reader.get(key)?.header()),
+            &mut Below::default(),
         )
     }
 
@@ -152,6 +218,7 @@ impl AccumulatorGraph {
     pub(crate) fn capture_current(
         db: &dyn Database,
         header: &MemoHeader,
+        pass: &crate::variants::KeepPass,
     ) -> Option<CapturedContributors> {
         let zalsa = db.zalsa();
         let origin = header.origin();
@@ -168,27 +235,28 @@ impl AccumulatorGraph {
         }
         let mut graph = Self {
             retain_native: true,
-            has_native: header
-                .revisions
-                .accumulated()
-                .is_some_and(|map| !map.is_persistable()),
+            shared: Some(pass.nodes()),
             ..Self::default()
         };
-        let edges = graph.inputs(zalsa, header.revisions.accumulator_origin(), &mut |key| {
-            Self::current_header(db, key)
-        })?;
-        let bypassed_keys = graph
-            .links
-            .keys()
-            .filter_map(|key| {
-                let index = zalsa.ingredient_index(key.key_index());
-                let ingredient = zalsa.lookup_ingredient(index);
-                (!ingredient.is_persistable() && ingredient.answers_without_a_revision())
-                    .then_some(DatabaseKeyIndex::new(index, key.key_index()))
-            })
+        let mut below = Below::default();
+        let edges = graph.inputs(
+            zalsa,
+            header.revisions.accumulator_origin(),
+            &mut |key| Self::current_header(db, key),
+            &mut below,
+        )?;
+        let has_native = below.has_native
+            || header
+                .revisions
+                .accumulated()
+                .is_some_and(|map| !map.is_persistable());
+        let bypassed_keys = below
+            .bypassed
+            .iter()
+            .flat_map(|keys| keys.iter().copied())
             .collect();
         Some(CapturedContributors {
-            links: if graph.has_native {
+            links: if has_native {
                 ContributorLinks::Native(edges)
             } else {
                 ContributorLinks::Persisted(edges)
@@ -202,6 +270,7 @@ impl AccumulatorGraph {
         zalsa: &Zalsa,
         origin: QueryOriginRef<'_>,
         lookup: &mut impl FnMut(DatabaseKeyIndex) -> Option<&'db MemoHeader>,
+        below: &mut Below,
     ) -> Option<Arc<[QueryEdge]>> {
         let mut inputs = FxIndexSet::default();
         for key in origin.inputs() {
@@ -218,11 +287,9 @@ impl AccumulatorGraph {
             if ingredient.is_persistable() {
                 inputs.insert(QueryEdge::input(key));
             } else {
-                inputs.extend(
-                    self.transparent_inputs_with(zalsa, key, lookup)?
-                        .iter()
-                        .copied(),
-                );
+                let node = self.transparent_inputs_with(zalsa, key, lookup)?;
+                below.add(&node);
+                inputs.extend(node.links.iter().copied());
             }
         }
 
@@ -285,8 +352,9 @@ impl AccumulatorGraph {
         key: DatabaseKeyIndex,
     ) -> Option<Arc<[QueryEdge]>> {
         let zalsa = reader.storage();
-        let inputs =
-            self.transparent_inputs_with(zalsa, key, &mut |key| Some(reader.get(key)?.header()))?;
+        let inputs = self
+            .transparent_inputs_with(zalsa, key, &mut |key| Some(reader.get(key)?.header()))?
+            .links;
         // Native headers belong only to the side output lane.
         inputs
             .iter()
@@ -303,12 +371,12 @@ impl AccumulatorGraph {
         zalsa: &Zalsa,
         key: DatabaseKeyIndex,
         lookup: &mut impl FnMut(DatabaseKeyIndex) -> Option<&'db MemoHeader>,
-    ) -> Option<Arc<[QueryEdge]>> {
-        if let Some(inputs) = self.links.get(&key) {
-            return inputs.clone();
+    ) -> Option<Node> {
+        if let Some(node) = self.node(key) {
+            return node;
         }
         // An unfinished node is conservatively unsupported if a cycle reaches it.
-        self.links.insert(key, None);
+        self.set_node(key, None);
         // A saved cutoff fingerprint can hide changes that start or stop
         // accumulation. Live variants compare the exact native value reads and
         // can retain the producer, even when it currently has no own payloads.
@@ -333,7 +401,14 @@ impl AccumulatorGraph {
         {
             return None;
         }
-        let inputs = self.inputs(zalsa, header.revisions.accumulator_origin(), lookup)?;
+        let mut below = Below::default();
+        let inputs = self.inputs(
+            zalsa,
+            header.revisions.accumulator_origin(),
+            lookup,
+            &mut below,
+        )?;
+        let mut has_native = below.has_native;
         let inputs = if has_own_values || has_cutoff || (has_outputs && self.retain_native) {
             // Preserve this producer's identity, payloads and native subtree.
             // In particular, do not merge its payloads into a caller: the same
@@ -343,7 +418,7 @@ impl AccumulatorGraph {
             // A creator variant still needs exact output guards of its own.
             // Callers can save its link when its current contribution header
             // and output structs survive the snapshot.
-            self.has_native |= !Self::can_save_producer(zalsa, key, header);
+            has_native |= !Self::can_save_producer(zalsa, key, header);
             let mut links = Vec::with_capacity(2);
             let key_ingredient = zalsa.ingredient_index(key.key_index());
             if zalsa
@@ -368,7 +443,50 @@ impl AccumulatorGraph {
             // different execution while those outputs remain in the database.
             inputs
         };
-        self.links.insert(key, Some(Arc::clone(&inputs)));
-        Some(inputs)
+        let key_ingredient = zalsa.ingredient_index(key.key_index());
+        let argument = zalsa.lookup_ingredient(key_ingredient);
+        // A query whose argument has no codec is validated through its native memo links, not fingerprinted.
+        let own_bypass = (!argument.is_persistable() && argument.answers_without_a_revision())
+            .then_some(DatabaseKeyIndex::new(key_ingredient, key.key_index()));
+        let node = Node {
+            links: inputs,
+            has_native,
+            bypassed: below.bypassed(own_bypass),
+        };
+        self.set_node(key, Some(node.clone()));
+        if let Some(shared) = &self.shared {
+            shared
+                .resolved
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        Some(node)
+    }
+
+    /// The node of `key` if it has been resolved (or is being): `Some(None)` is one that cannot be.
+    fn node(&self, key: DatabaseKeyIndex) -> Option<Option<Node>> {
+        match &self.shared {
+            Some(shared) => shared
+                .nodes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&key)
+                .cloned(),
+            None => self.links.get(&key).cloned(),
+        }
+    }
+
+    fn set_node(&mut self, key: DatabaseKeyIndex, node: Option<Node>) {
+        match &self.shared {
+            Some(shared) => {
+                shared
+                    .nodes
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(key, node);
+            }
+            None => {
+                self.links.insert(key, node);
+            }
+        }
     }
 }
