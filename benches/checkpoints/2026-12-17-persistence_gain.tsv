@@ -53,3 +53,8 @@ b65b7f7e	live_incremental::work 1000 changed 100%	162803999
 b65b7f7e	live_incremental::work 0 changed 1% (target path)	16561722
 9ae67dc9	live_incremental::work 0 changed 1% (target path)	16196622
 9ae67dc9	live_incremental::work 1000 changed 10% (target path)	35466217
+9d1b1e32	scratch::0 (same invocation)	35197994
+9ae67dc9	scratch::0 (same invocation)	35573121
+a8fe781a	scratch::0 (same invocation)	35365525
+b94cefe9^	scratch::0 (target path)	35332911
+b94cefe9	scratch::0 (target path)	35591032

@@ -114,8 +114,17 @@ before). `live_incremental::work 0 changed 1%`, counted the same way on the bina
 35,696,601 before, which is +0.27% over `9d1b1e32` (35,372,366 by the script), so a part of that case is not this. The count of
 unsafe blocks is that of `9d1b1e32` for this path (the unchecked downcast, now in `Resident::view`, with one more kept in
 `DbAndStorage::view`, which `accumulated` still uses: that is the pinned cost, and is now `accumulator` only).
-Not looked at:
-`scratch` at work 0 (+1.06%), which has no verified edge in it and so has another cause; `restore then edit` keeps part of this.
+**`scratch` at work 0 (+1.06%) is two things, and one is fixed.** All of its calls are the same in both builds (208,000 inserts into
+`QueryEdgeSet`, 72,000 `complete`s), so it is cost per call. Counting `scratch::0` over the commits: 35,197,994 at `9d1b1e32`;
+35,332,911 at `b94cefe9^` (+134,917, from commits before it, mostly in the inlined allocation of inputs in the timed function:
++121,861 there, not looked at); **35,591,032 at `b94cefe9`** (+258,121 in that one commit, a query edge keeps the word an `Id` keeps its
+index in: `QueryEdgeSet::insert` +176,121 and `ActiveQueryGuard::complete` +104,000). The edge commit made the index a `NonZeroU32`,
+and LLVM then compared the generation of two edges before their index in the derived `==` (found by counting the executions of each
+instruction of `insert` in the two builds: a second `cmp`+`jne` ran about 96,000 times that had run none): the generation is the same
+for nearly every edge, so a scan of the edges of a query paid for both on each edge it passed. Hashing the old value instead
+changed nothing (35,611,044), and `#[repr(C)]` changed nothing (the layout was in declaration order already). `a8fe781a` compares the
+index and the generation as one word and then the ingredient: **35,365,525** (-0.58%), which is +0.48% over `9d1b1e32`. What is
+left is the +134,917 before the edge commit and about +50,000 of the edge commit that this did not recover (`complete`).
 
 ### Reads through a session (`wide_queries`, instructions, whole process)
 
