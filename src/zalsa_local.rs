@@ -1492,37 +1492,51 @@ enum QueryEdgeLayout {
     Wide = 0b100,
 }
 
-/// Encodes the semantic origin kind and retained edge layout in a single byte.
+/// The semantic origin kind and retained edge layout, as the one combination of them that an origin can have: there is no other
+/// value, so there is nothing to decode that can be invalid. The discriminants are the bits that the kind (`0b011`) and the layout
+/// (`0b100`) were once packed in, so that the byte is the same.
 #[derive(Clone, Copy)]
-#[repr(transparent)]
-struct QueryOriginTag(u8);
+#[repr(u8)]
+enum QueryOriginTag {
+    Assigned = QueryOriginKind::Assigned as u8,
+    Derived = QueryOriginKind::Derived as u8,
+    DerivedWide = QueryOriginKind::Derived as u8 | QueryEdgeLayout::Wide as u8,
+    DerivedUntracked = QueryOriginKind::DerivedUntracked as u8,
+    DerivedUntrackedWide = QueryOriginKind::DerivedUntracked as u8 | QueryEdgeLayout::Wide as u8,
+}
 
 impl QueryOriginTag {
-    const KIND_MASK: u8 = 0b011;
-    const LAYOUT_MASK: u8 = 0b100;
-
     const fn assigned() -> Self {
-        QueryOriginTag(QueryOriginKind::Assigned as u8)
+        Self::Assigned
     }
 
     const fn derived(kind: DerivedOriginKind, layout: QueryEdgeLayout) -> Self {
-        QueryOriginTag(kind as u8 | layout as u8)
+        match (kind, layout) {
+            (DerivedOriginKind::Derived, QueryEdgeLayout::Packed) => Self::Derived,
+            (DerivedOriginKind::Derived, QueryEdgeLayout::Wide) => Self::DerivedWide,
+            (DerivedOriginKind::DerivedUntracked, QueryEdgeLayout::Packed) => {
+                Self::DerivedUntracked
+            }
+            (DerivedOriginKind::DerivedUntracked, QueryEdgeLayout::Wide) => {
+                Self::DerivedUntrackedWide
+            }
+        }
     }
 
     const fn kind(self) -> QueryOriginKind {
-        match self.0 & Self::KIND_MASK {
-            0b01 => QueryOriginKind::Assigned,
-            0b11 => QueryOriginKind::Derived,
-            0b10 => QueryOriginKind::DerivedUntracked,
-            _ => panic!("invalid query origin kind"),
+        match self {
+            Self::Assigned => QueryOriginKind::Assigned,
+            Self::Derived | Self::DerivedWide => QueryOriginKind::Derived,
+            Self::DerivedUntracked | Self::DerivedUntrackedWide => {
+                QueryOriginKind::DerivedUntracked
+            }
         }
     }
 
     const fn layout(self) -> QueryEdgeLayout {
-        if self.0 & Self::LAYOUT_MASK == 0 {
-            QueryEdgeLayout::Packed
-        } else {
-            QueryEdgeLayout::Wide
+        match self {
+            Self::Assigned | Self::Derived | Self::DerivedUntracked => QueryEdgeLayout::Packed,
+            Self::DerivedWide | Self::DerivedUntrackedWide => QueryEdgeLayout::Wide,
         }
     }
 }
@@ -1954,24 +1968,51 @@ enum OriginAndExtraLayout {
     WithExtra = 0b1000,
 }
 
-/// Encodes whether the origin has extra revision data.
+/// The origin tag and whether the origin has extra revision data, as the one combination of them that an origin can have. The
+/// discriminants are the origin's byte with the extra bit (`0b1000`) set when there is extra data.
 #[derive(Clone, Copy)]
-#[repr(transparent)]
-struct OriginAndExtraTag(u8);
+#[repr(u8)]
+enum OriginAndExtraTag {
+    Assigned = QueryOriginTag::Assigned as u8,
+    AssignedExtra = QueryOriginTag::Assigned as u8 | OriginAndExtraLayout::WithExtra as u8,
+    Derived = QueryOriginTag::Derived as u8,
+    DerivedExtra = QueryOriginTag::Derived as u8 | OriginAndExtraLayout::WithExtra as u8,
+    DerivedWide = QueryOriginTag::DerivedWide as u8,
+    DerivedWideExtra = QueryOriginTag::DerivedWide as u8 | OriginAndExtraLayout::WithExtra as u8,
+    DerivedUntracked = QueryOriginTag::DerivedUntracked as u8,
+    DerivedUntrackedExtra =
+        QueryOriginTag::DerivedUntracked as u8 | OriginAndExtraLayout::WithExtra as u8,
+    DerivedUntrackedWide = QueryOriginTag::DerivedUntrackedWide as u8,
+    DerivedUntrackedWideExtra =
+        QueryOriginTag::DerivedUntrackedWide as u8 | OriginAndExtraLayout::WithExtra as u8,
+}
 
 impl OriginAndExtraTag {
     const WITH_EXTRA_MASK: u8 = OriginAndExtraLayout::WithExtra as u8;
 
     const fn without_extra(origin: QueryOriginTag) -> Self {
-        OriginAndExtraTag(origin.0)
+        match origin {
+            QueryOriginTag::Assigned => Self::Assigned,
+            QueryOriginTag::Derived => Self::Derived,
+            QueryOriginTag::DerivedWide => Self::DerivedWide,
+            QueryOriginTag::DerivedUntracked => Self::DerivedUntracked,
+            QueryOriginTag::DerivedUntrackedWide => Self::DerivedUntrackedWide,
+        }
     }
 
     const fn with_extra(origin: QueryOriginTag) -> Self {
-        OriginAndExtraTag(OriginAndExtraLayout::WithExtra as u8 | origin.0)
+        match origin {
+            QueryOriginTag::Assigned => Self::AssignedExtra,
+            QueryOriginTag::Derived => Self::DerivedExtra,
+            QueryOriginTag::DerivedWide => Self::DerivedWideExtra,
+            QueryOriginTag::DerivedUntracked => Self::DerivedUntrackedExtra,
+            QueryOriginTag::DerivedUntrackedWide => Self::DerivedUntrackedWideExtra,
+        }
     }
 
+    /// Whether the origin has extra data: the one bit of the byte that says so, which every value of this type has right.
     const fn layout(self) -> OriginAndExtraLayout {
-        if self.0 & Self::WITH_EXTRA_MASK == 0 {
+        if self as u8 & Self::WITH_EXTRA_MASK == 0 {
             OriginAndExtraLayout::WithoutExtra
         } else {
             OriginAndExtraLayout::WithExtra
@@ -1979,7 +2020,17 @@ impl OriginAndExtraTag {
     }
 
     const fn origin(self) -> QueryOriginTag {
-        QueryOriginTag(self.0 & !Self::WITH_EXTRA_MASK)
+        match self {
+            Self::Assigned | Self::AssignedExtra => QueryOriginTag::Assigned,
+            Self::Derived | Self::DerivedExtra => QueryOriginTag::Derived,
+            Self::DerivedWide | Self::DerivedWideExtra => QueryOriginTag::DerivedWide,
+            Self::DerivedUntracked | Self::DerivedUntrackedExtra => {
+                QueryOriginTag::DerivedUntracked
+            }
+            Self::DerivedUntrackedWide | Self::DerivedUntrackedWideExtra => {
+                QueryOriginTag::DerivedUntrackedWide
+            }
+        }
     }
 }
 
@@ -3329,6 +3380,75 @@ impl ZalsaLocal {
 #[cfg(test)]
 mod tests {
     use std::mem::size_of;
+
+    use super::{
+        DerivedOriginKind, OriginAndExtraLayout, OriginAndExtraTag, QueryEdgeLayout,
+        QueryOriginKind, QueryOriginTag,
+    };
+
+    /// Every origin there can be is one value of the tag, which says back what it was made from, in the byte it always had: kind in
+    /// `0b011`, wide edges `0b100`, extra data `0b1000`.
+    #[test]
+    fn an_origin_tag_says_back_what_it_was_made_from() {
+        let mut seen = std::collections::BTreeSet::new();
+        let derived = [
+            (DerivedOriginKind::Derived, QueryOriginKind::Derived),
+            (
+                DerivedOriginKind::DerivedUntracked,
+                QueryOriginKind::DerivedUntracked,
+            ),
+        ];
+        for extra in [false, true] {
+            let make = |origin| {
+                if extra {
+                    OriginAndExtraTag::with_extra(origin)
+                } else {
+                    OriginAndExtraTag::without_extra(origin)
+                }
+            };
+            let assigned = make(QueryOriginTag::assigned());
+            assert_eq!(
+                assigned.origin().kind() as u8,
+                QueryOriginKind::Assigned as u8
+            );
+            assert_eq!(
+                assigned.origin().layout() as u8,
+                QueryEdgeLayout::Packed as u8
+            );
+            assert_eq!(assigned.layout() as u8 != 0, extra);
+            assert_eq!(assigned as u8, 0b01 | (u8::from(extra) << 3));
+            assert!(seen.insert(assigned as u8));
+            for (kind, said) in derived {
+                for layout in [QueryEdgeLayout::Packed, QueryEdgeLayout::Wide] {
+                    let tag = make(QueryOriginTag::derived(kind, layout));
+                    assert_eq!(tag.origin().kind() as u8, said as u8);
+                    assert_eq!(tag.origin().layout() as u8, layout as u8);
+                    assert_eq!(
+                        tag.layout() as u8,
+                        if extra {
+                            OriginAndExtraLayout::WithExtra as u8
+                        } else {
+                            OriginAndExtraLayout::WithoutExtra as u8
+                        }
+                    );
+                    assert_eq!(
+                        tag as u8,
+                        said as u8 | layout as u8 | (u8::from(extra) << 3)
+                    );
+                    assert!(seen.insert(tag as u8));
+                }
+            }
+        }
+        assert_eq!(seen.len(), 10, "there are ten origins, each its own byte");
+    }
+
+    #[test]
+    fn an_origin_tag_is_one_byte() -> Result<(), crate::layout::LayoutErrors> {
+        let mut errors = crate::layout::LayoutErrors::default();
+        errors.exactly::<OriginAndExtraTag>(1);
+        errors.exactly::<QueryOriginTag>(1);
+        errors.into_result()
+    }
 
     #[cfg(feature = "persistence")]
     use super::QueryEdgeKind;

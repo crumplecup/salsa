@@ -90,17 +90,16 @@ src/zalsa_local.rs:456	keep:misuse	panic	panic!("can only use `specify` inside a
 src/zalsa_local.rs:460	keep:misuse	panic	panic!("can only use `specify` on salsa structs created during the current tracked fn");
 src/zalsa_local.rs:765	type:query origin shape	expect	.expect("accumulator summaries belong to function memos")
 src/zalsa_local.rs:845	type:query origin shape	expect	.expect("contribution snapshots belong to function memos")
-src/zalsa_local.rs:1517	type:query origin shape	panic	_ => panic!("invalid query origin kind"),
-src/zalsa_local.rs:1687	keep:limit	expect	.expect("exceeded more than `u32::MAX` query edges; this should never happen");
-src/zalsa_local.rs:1760	type:query origin shape	unwrap	self.extra_mut().unwrap()
-src/zalsa_local.rs:1771	type:query origin shape	panic	QueryOriginKind::Assigned => panic!("assigned query origins have no edges"),
-src/zalsa_local.rs:1849	type:query origin shape	unreachable	QueryOriginKind::Assigned => unreachable!(),
-src/zalsa_local.rs:2056	keep:limit	panic	Err(_) => panic!("slice allocation is too large"),
-src/zalsa_local.rs:2060	keep:limit	panic	Err(_) => panic!("slice-with-header allocation is too large"),
-src/zalsa_local.rs:2122	keep:internal	assert	assert!(
-src/zalsa_local.rs:2147	keep:internal	assert_eq	assert_eq!(
-src/zalsa_local.rs:2546	type:protocol token (claim / blocked edge)	assert_eq	assert_eq!(stack.len(), self.push_len, "mismatched push and pop");
-src/zalsa_local.rs:2547	type:protocol token (claim / blocked edge)	unwrap	f(stack.last_mut().unwrap())
+src/zalsa_local.rs:1701	keep:limit	expect	.expect("exceeded more than `u32::MAX` query edges; this should never happen");
+src/zalsa_local.rs:1774	type:query origin shape	unwrap	self.extra_mut().unwrap()
+src/zalsa_local.rs:1785	type:query origin shape	panic	QueryOriginKind::Assigned => panic!("assigned query origins have no edges"),
+src/zalsa_local.rs:1863	type:query origin shape	unreachable	QueryOriginKind::Assigned => unreachable!(),
+src/zalsa_local.rs:2107	keep:limit	panic	Err(_) => panic!("slice allocation is too large"),
+src/zalsa_local.rs:2111	keep:limit	panic	Err(_) => panic!("slice-with-header allocation is too large"),
+src/zalsa_local.rs:2173	keep:internal	assert	assert!(
+src/zalsa_local.rs:2198	keep:internal	assert_eq	assert_eq!(
+src/zalsa_local.rs:2597	type:protocol token (claim / blocked edge)	assert_eq	assert_eq!(stack.len(), self.push_len, "mismatched push and pop");
+src/zalsa_local.rs:2598	type:protocol token (claim / blocked edge)	unwrap	f(stack.last_mut().unwrap())
 src/accumulator/accumulated.rs:86	type:typed map	unwrap	Ok(self.as_dyn_any().downcast_ref().unwrap())
 src/accumulator/accumulated.rs:92	type:typed map	unwrap	.unwrap()
 src/accumulator/accumulated.rs:147	type:typed map	unwrap	Ok(decoded.as_dyn_any().downcast_ref().unwrap())
