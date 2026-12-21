@@ -513,6 +513,24 @@ impl ZalsaLocal {
             .ok_or(())
     }
 
+    /// [`Self::accumulate`] for the query `running`, whose [`Query`](crate::Query) was made when it was the one running: there is
+    /// nothing to report if it is not, which is a defect and not an error of the caller.
+    #[cfg(feature = "accumulator")]
+    pub(crate) fn accumulate_by<A: Accumulator>(
+        &self,
+        running: DatabaseKeyIndex,
+        index: IngredientIndex,
+        value: A,
+    ) {
+        let accumulated = self
+            .with_active_query_mut(|query| query.accumulate(index, value))
+            .is_some();
+        debug_assert!(
+            accumulated,
+            "{running:?} accumulated with no query on the stack"
+        );
+    }
+
     /// Add an output to the current query's list of dependencies, returning whether it was new.
     pub(crate) fn add_output(&self, entity: DatabaseKeyIndex) -> bool {
         self.with_active_query_mut(|query| query.add_output(entity))

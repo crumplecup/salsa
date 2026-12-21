@@ -92,6 +92,12 @@ pub trait Accumulator: Send + Sync + Any + Sized + UnwindSafe {
     fn accumulate<Db>(self, db: &Db)
     where
         Db: ?Sized + Database;
+
+    /// [`Self::accumulate`] by the query that is running, which the [`Query`](crate::Query) is the proof of: there is no
+    /// database to find the query through and no query to be absent, so this cannot be called outside of a tracked function.
+    fn accumulate_in<Db>(self, query: &crate::Query<'_, '_, Db>)
+    where
+        Db: ?Sized + Database;
 }
 
 pub struct JarImpl<A: Accumulator> {
@@ -143,6 +149,13 @@ impl<A: Accumulator> IngredientImpl<A> {
         if let Err(()) = zalsa_local.accumulate(self.index, value) {
             panic!("cannot accumulate values outside of an active tracked function");
         }
+    }
+
+    /// [`Self::push`] for the query that `query` is the proof of.
+    pub fn push_in<Db: ?Sized + Database>(&self, query: &crate::Query<'_, '_, Db>, value: A) {
+        query
+            .zalsa_local()
+            .accumulate_by(query.running(), self.index, value);
     }
 
     pub fn index(&self) -> IngredientIndex {

@@ -82,6 +82,13 @@ macro_rules! setup_accumulator_impl {
                     let (zalsa, zalsa_local) = db.zalsas();
                     $ingredient(zalsa).push(zalsa_local, self);
                 }
+
+                fn accumulate_in<Db>(self, query: &$zalsa::Query<'_, '_, Db>)
+                where
+                    Db: ?Sized + $zalsa::Database,
+                {
+                    $ingredient(query.zalsa()).push_in(query, self);
+                }
             }
         };
     };
