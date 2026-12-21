@@ -838,6 +838,39 @@ impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>> {
 }
 
 impl<C: Configuration> IngredientImpl<C> {
+    /// The memo of this query for `input`, as what it is: the column that holds it is this ingredient's own, so nothing says it
+    /// again and nothing has to be checked to use it as a `Memo<C>`.
+    pub(crate) fn memo_of<'db>(&'db self, zalsa: &'db Zalsa, input: Id) -> Option<&'db Memo<C>> {
+        self.memo_slot(zalsa, input).ok()?.get()
+    }
+
+    /// As [`Self::memo_of`], while `inspection` excludes writes to this ingredient's storage.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn inspected_memo_of<'db>(
+        &'db self,
+        inspection: crate::zalsa::IngredientInspection<'db>,
+        input: Id,
+    ) -> Option<&'db Memo<C>> {
+        // The inspection borrows this storage's exclusive guard for `'db`, so no query can execute, and no slot or memo can
+        // be replaced, reused or freed for that lifetime.
+        let guard = Table::inspected_guard(&inspection, input);
+        self.column.get_checked(&guard)
+    }
+
+    /// The memo of this query at `input`, if `input` is a slot that the query is of in the inspected storage. The inspection is
+    /// this ingredient's own, so the memo is read as the `Memo<C>` it is.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn memo_at<'db>(
+        &'db self,
+        inspection: crate::zalsa::IngredientInspection<'db>,
+        input: Id,
+    ) -> Option<&'db Memo<C>> {
+        inspection
+            .is_memo_slot(self.database_key_index(input))
+            .then_some(())?;
+        self.inspected_memo_of(inspection, input)
+    }
+
     /// The memos that made tracked structs and were replaced while recording: those whose run since made the same structs, of kinds whose
     /// fields are put back, are given to be put back with them, and the key of any other is given to be made out of date at each swap.
     #[cfg(feature = "persistence")]
@@ -958,7 +991,7 @@ where
     }
 
     fn memo<'db>(&'db self, zalsa: &'db Zalsa, input: Id) -> Option<ErasedMemo<'db>> {
-        self.memo_slot(zalsa, input).ok()?.get().map(ErasedMemo::of)
+        self.memo_of(zalsa, input).map(ErasedMemo::of)
     }
 
     #[cfg(feature = "persistence")]
@@ -967,10 +1000,8 @@ where
         inspection: crate::zalsa::IngredientInspection<'db>,
         input: Id,
     ) -> Option<ErasedMemo<'db>> {
-        // The inspection borrows this storage's exclusive guard for `'db`, so no query can execute, and no slot or memo can
-        // be replaced, reused or freed for that lifetime.
-        let guard = Table::inspected_guard(&inspection, input);
-        self.column.get_checked(&guard).map(ErasedMemo::of)
+        self.inspected_memo_of(inspection, input)
+            .map(ErasedMemo::of)
     }
 
     #[cfg(feature = "persistence")]
@@ -1362,8 +1393,8 @@ where
     ) -> u64 {
         let mut held = 0;
         for id in inspection.keys_matching(self.ingredient_index(), inputs) {
-            if let Some(memo) = inspection.get(self.database_key_index(id)) {
-                held += u64::from(memo.downcast::<C>().in_memory());
+            if let Some(memo) = self.memo_at(inspection, id) {
+                held += u64::from(memo.in_memory());
             }
         }
         held
@@ -1711,8 +1742,8 @@ where
             let storage = inspection.storage().spill_storage();
             for id in inspection.keys_matching(self.ingredient_index(), inputs) {
                 let key = self.database_key_index(id);
-                if let Some(memo) = inspection.get(key) {
-                    memo.downcast::<C>().prepare_spill(key, storage, batch)?;
+                if let Some(memo) = self.memo_at(inspection, id) {
+                    memo.prepare_spill(key, storage, batch)?;
                 }
             }
         }
@@ -2730,10 +2761,9 @@ mod persistence {
         let (mut memos, mut by_closure) = (0u64, 0u64);
         let (mut walking, mut checking) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
         for key in reader.keys(ingredient.index.erase()) {
-            let Some(memo) = reader.get(ingredient.database_key_index(key)) else {
+            let Some(memo) = reader.get_of(ingredient, key) else {
                 continue;
             };
-            let memo = memo.downcast::<C>();
             let verified_at = memo.header.verified_at.load();
             if !memo.should_serialize()
                 || verified_at == current

@@ -1,4 +1,3 @@
-use std::any::Any;
 use std::fmt::{Debug, Formatter};
 
 use crate::cycle::{CycleHeads, empty_cycle_heads};
@@ -415,18 +414,6 @@ impl<'memo> ErasedMemo<'memo> {
         self.header().is_verified_at(revision)
             && !self.header().may_be_provisional()
             && self.has_value()
-    }
-
-    /// Returns the concrete memo after asserting that it uses configuration `C`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the memo was created for a different configuration.
-    #[inline]
-    pub(super) fn downcast<C: Configuration>(self) -> &'memo Memo<C> {
-        let memo: &'memo dyn Any = self.memo;
-        memo.downcast_ref::<Memo<C>>()
-            .expect("ErasedMemo downcast with the wrong configuration")
     }
 }
 

@@ -2,7 +2,7 @@
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::cycle::{CycleHeads, CycleRecoveryStrategy, ProvisionalStatus};
 use crate::function::memo::ErasedSlot;
-use crate::function::memo::{ErasedMemo, MemoHeader};
+use crate::function::memo::{Memo, MemoHeader};
 use crate::function::sync::{ClaimGuard, ClaimResult};
 use crate::function::{Configuration, IngredientImpl, Reentrancy, SyncTable};
 use crate::ingredient_cache::Bound;
@@ -181,15 +181,12 @@ where
         db: &'db C::DbView,
         database_key_index: DatabaseKeyIndex,
         revision: Revision,
-        memo_slot: &dyn ErasedSlot<'db>,
+        memo_slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<VerifyResult> {
         enum ColdResult<'db> {
             Retry,
             Verified(VerifyResult),
-            Reexecute {
-                claim_guard: ClaimGuard<'db>,
-                old_memo: ErasedMemo<'db>,
-            },
+            Reexecute { claim_guard: ClaimGuard<'db> },
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -256,10 +253,7 @@ where
             // an old value and re-execute. The result may equal the old value and be backdated, in
             // which case the new memo has not logically changed.
             if !old_header.may_be_provisional() {
-                ColdResult::Reexecute {
-                    claim_guard,
-                    old_memo,
-                }
+                ColdResult::Reexecute { claim_guard }
             } else {
                 ColdResult::Verified(VerifyResult::changed())
             }
@@ -277,11 +271,11 @@ where
         ) {
             ColdResult::Retry => None,
             ColdResult::Verified(result) => Some(result),
-            ColdResult::Reexecute {
-                claim_guard,
-                old_memo,
-            } => {
-                let old_memo = old_memo.downcast::<C>();
+            ColdResult::Reexecute { claim_guard } => {
+                // The claim is held, so the memo that was verified is the one in the slot, and it is the query's own.
+                let Some(old_memo) = memo_slot.get() else {
+                    return Some(VerifyResult::changed());
+                };
 
                 // A walk that runs nothing takes what it would have to run as changed: the memo that asked stays unverified.
                 if runs_nothing() {

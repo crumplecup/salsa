@@ -387,6 +387,32 @@ impl<'db> MemoReader<'db> {
         }
     }
 
+    /// As [`Self::get`], for the memo of `ingredient` at `id`: read as the `Memo<C>` that it is, which nothing has to say again, and
+    /// without finding the ingredient by its index and asking it through its trait.
+    pub(crate) fn get_of<C: crate::function::Configuration>(
+        &self,
+        ingredient: &'db crate::function::IngredientImpl<C>,
+        id: Id,
+    ) -> Option<&'db crate::function::Memo<C>> {
+        match self.mode {
+            MemoReadMode::Snapshot(inspection) => ingredient.memo_at(
+                IngredientInspection {
+                    inspection: *inspection,
+                },
+                id,
+            ),
+            MemoReadMode::Current(db) => {
+                let zalsa = db.zalsa();
+                let key = ingredient.database_key_index(id);
+                let input = zalsa.memo_key_input(key)?;
+                if !crate::ingredient::LinkedZalsa::new(zalsa, input).prepare_memo_key(id) {
+                    return None;
+                }
+                ingredient.memo_of(zalsa, id)
+            }
+        }
+    }
+
     #[cfg(feature = "persistence")]
     pub(crate) fn keys(&self, query: IngredientIndex) -> Vec<Id> {
         match self.mode {
@@ -455,7 +481,7 @@ impl<'storage> MemoInspection<'storage> {
 
     /// Whether `key` is the slot of a struct that the query of `key` is of, which is a struct of the storage that is as `key` says.
     #[cfg(feature = "persistence")]
-    fn is_memo_slot(&self, key: DatabaseKeyIndex) -> bool {
+    pub(crate) fn is_memo_slot(&self, key: DatabaseKeyIndex) -> bool {
         let Some(_function) = self.ingredient(key.ingredient_index()).as_function() else {
             return false;
         };
