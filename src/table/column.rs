@@ -545,10 +545,15 @@ impl StructColumns {
         guard: &mut SlotGuardMut<'_>,
         mut f: impl FnMut(IngredientIndex, Box<dyn Memo>),
     ) {
-        for column in self.columns() {
-            if let Some(memo) = column.take_erased(guard) {
-                f(column.ingredient(), memo);
-            }
+        // Every memo is taken out first, so that if `f` panics for one the others are dropped with the list while unwinding, and none is
+        // left in the slot for a reuse that is not going to find it so.
+        let taken: smallvec::SmallVec<[(IngredientIndex, Box<dyn Memo>); 4]> = self
+            .columns()
+            .iter()
+            .filter_map(|column| Some((column.ingredient(), column.take_erased(guard)?)))
+            .collect();
+        for (ingredient, memo) in taken {
+            f(ingredient, memo);
         }
     }
 
@@ -622,96 +627,108 @@ mod tests {
 
     #[test]
     fn a_column_gives_back_what_was_published_where_it_was() {
-        let drops = Arc::new(AtomicUsize::new(0));
-        let column =
-            Column::<Probe, One<Probe>>::new(IngredientIndex::new(9), [IngredientIndex::new(1)]);
-        let (a, b) = (
-            SlotGuard::new(pos(1, 0, 5)),
-            SlotGuard::new(pos(1, 40, 127)),
-        );
-        assert!(column.get(&a).is_none());
-        // A page far from the first is made with the cells between, and a read of a page that has none is empty.
-        assert_eq!(column.publish(&b, probe(2, &drops)).0.value, 2);
-        assert!(column.get(&a).is_none());
-        let (first, displaced) = column.publish(&a, probe(1, &drops));
-        assert_eq!(first.value, 1);
-        assert!(displaced.is_none());
-        assert_eq!(column.get(&a).map(|m| m.value), Some(1));
-        assert_eq!(column.get(&b).map(|m| m.value), Some(2));
-        assert!(column.get(&SlotGuard::new(pos(1, 0, 6))).is_none());
-        assert_eq!(drops.load(Ordering::Relaxed), 0);
-        drop(column);
-        assert_eq!(
-            drops.load(Ordering::Relaxed),
-            2,
-            "a column frees what it still holds"
-        );
+        crate::in_execution(|| {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let column = Column::<Probe, One<Probe>>::new(
+                IngredientIndex::new(9),
+                [IngredientIndex::new(1)],
+            );
+            let (a, b) = (
+                SlotGuard::new(pos(1, 0, 5)),
+                SlotGuard::new(pos(1, 40, 127)),
+            );
+            assert!(column.get(&a).is_none());
+            // A page far from the first is made with the cells between, and a read of a page that has none is empty.
+            assert_eq!(column.publish(&b, probe(2, &drops)).0.value, 2);
+            assert!(column.get(&a).is_none());
+            let (first, displaced) = column.publish(&a, probe(1, &drops));
+            assert_eq!(first.value, 1);
+            assert!(displaced.is_none());
+            assert_eq!(column.get(&a).map(|m| m.value), Some(1));
+            assert_eq!(column.get(&b).map(|m| m.value), Some(2));
+            assert!(column.get(&SlotGuard::new(pos(1, 0, 6))).is_none());
+            assert_eq!(drops.load(Ordering::Relaxed), 0);
+            drop(column);
+            assert_eq!(
+                drops.load(Ordering::Relaxed),
+                2,
+                "a column frees what it still holds"
+            );
+        });
     }
 
     #[test]
     fn a_displaced_memo_is_given_not_freed_and_replace_gives_it_back_owned() {
-        let drops = Arc::new(AtomicUsize::new(0));
-        let column =
-            Column::<Probe, One<Probe>>::new(IngredientIndex::new(9), [IngredientIndex::new(1)]);
-        let guard = SlotGuard::new(pos(1, 2, 3));
-        column.publish(&guard, probe(1, &drops));
-        let (new, displaced) = column.publish(&guard, probe(2, &drops));
-        assert_eq!(new.value, 2);
-        let displaced = displaced.expect("the first was displaced");
-        assert_eq!(drops.load(Ordering::Relaxed), 0, "a reader may hold it");
-        // SAFETY: (test) nothing reads it, and it is the allocation `publish` leaked.
-        drop(unsafe { Box::from_raw(displaced.into_raw().as_ptr()) });
-        assert_eq!(drops.load(Ordering::Relaxed), 1);
+        crate::in_execution(|| {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let column = Column::<Probe, One<Probe>>::new(
+                IngredientIndex::new(9),
+                [IngredientIndex::new(1)],
+            );
+            let guard = SlotGuard::new(pos(1, 2, 3));
+            column.publish(&guard, probe(1, &drops));
+            let (new, displaced) = column.publish(&guard, probe(2, &drops));
+            assert_eq!(new.value, 2);
+            let displaced = displaced.expect("the first was displaced");
+            assert_eq!(drops.load(Ordering::Relaxed), 0, "a reader may hold it");
+            // SAFETY: (test) nothing reads it, and it is the allocation `publish` leaked.
+            drop(unsafe { Box::from_raw(displaced.into_raw().as_ptr()) });
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
 
-        let mut exclusive = SlotGuardMut::new(pos(1, 2, 3));
-        #[cfg(feature = "persistence")]
-        {
-            let old = column
-                .replace(&mut exclusive, probe(3, &drops))
-                .expect("one was there");
-            assert_eq!(old.value, 2);
-        }
-        let taken = column.take(&mut exclusive).expect("the replacement");
-        // Without `replace` (it is for what keeps results) the memo that is taken is the one that was published.
-        assert_eq!(
-            taken.value,
-            if cfg!(feature = "persistence") { 3 } else { 2 }
-        );
-        assert!(column.take(&mut exclusive).is_none());
-        assert_eq!(column.map(&mut exclusive, |m| m.value), None);
+            let mut exclusive = SlotGuardMut::new(pos(1, 2, 3));
+            #[cfg(feature = "persistence")]
+            {
+                let old = column
+                    .replace(&mut exclusive, probe(3, &drops))
+                    .expect("one was there");
+                assert_eq!(old.value, 2);
+            }
+            let taken = column.take(&mut exclusive).expect("the replacement");
+            // Without `replace` (it is for what keeps results) the memo that is taken is the one that was published.
+            assert_eq!(
+                taken.value,
+                if cfg!(feature = "persistence") { 3 } else { 2 }
+            );
+            assert!(column.take(&mut exclusive).is_none());
+            assert_eq!(column.map(&mut exclusive, |m| m.value), None);
+        });
     }
 
     #[test]
     fn a_column_of_an_enum_has_a_directory_for_each_struct_and_tears_down_erased() {
-        let drops = Arc::new(AtomicUsize::new(0));
-        let column = Arc::new(Column::<Probe, Many>::new(
-            IngredientIndex::new(9),
-            [IngredientIndex::new(2), IngredientIndex::new(1)],
-        ));
-        let (one, two) = (SlotGuard::new(pos(1, 0, 0)), SlotGuard::new(pos(2, 0, 0)));
-        column.publish(&one, probe(10, &drops));
-        column.publish(&two, probe(20, &drops));
-        assert_eq!(column.get(&one).map(|m| m.value), Some(10));
-        assert_eq!(column.get(&two).map(|m| m.value), Some(20));
+        crate::in_execution(|| {
+            let drops = Arc::new(AtomicUsize::new(0));
+            let column = Arc::new(Column::<Probe, Many>::new(
+                IngredientIndex::new(9),
+                [IngredientIndex::new(2), IngredientIndex::new(1)],
+            ));
+            let (one, two) = (SlotGuard::new(pos(1, 0, 0)), SlotGuard::new(pos(2, 0, 0)));
+            column.publish(&one, probe(10, &drops));
+            column.publish(&two, probe(20, &drops));
+            assert_eq!(column.get(&one).map(|m| m.value), Some(10));
+            assert_eq!(column.get(&two).map(|m| m.value), Some(20));
 
-        let erased: Arc<dyn ErasedColumn> = column.clone();
-        assert_eq!(erased.ingredient(), IngredientIndex::new(9));
-        let mut exclusive = SlotGuardMut::new(pos(2, 0, 0));
-        assert!(erased.take_erased(&mut exclusive).is_some());
-        assert!(erased.take_erased(&mut exclusive).is_none());
-        assert_eq!(drops.load(Ordering::Relaxed), 1);
+            let erased: Arc<dyn ErasedColumn> = column.clone();
+            assert_eq!(erased.ingredient(), IngredientIndex::new(9));
+            let mut exclusive = SlotGuardMut::new(pos(2, 0, 0));
+            assert!(erased.take_erased(&mut exclusive).is_some());
+            assert!(erased.take_erased(&mut exclusive).is_none());
+            assert_eq!(drops.load(Ordering::Relaxed), 1);
+        });
     }
 
     #[test]
     fn pages_of_a_struct_are_numbered_and_each_list_is_its_own() {
-        let (a, b) = (StructColumns::default(), StructColumns::default());
-        assert!(a.is_same(&a.shared()));
-        assert!(!a.is_same(&b));
-        assert_eq!(
-            (a.next_local(), a.shared().next_local(), a.next_local()),
-            (0, 1, 2)
-        );
-        assert_eq!(b.next_local(), 0);
-        assert!(a.columns().is_empty());
+        crate::in_execution(|| {
+            let (a, b) = (StructColumns::default(), StructColumns::default());
+            assert!(a.is_same(&a.shared()));
+            assert!(!a.is_same(&b));
+            assert_eq!(
+                (a.next_local(), a.shared().next_local(), a.next_local()),
+                (0, 1, 2)
+            );
+            assert_eq!(b.next_local(), 0);
+            assert!(a.columns().is_empty());
+        });
     }
 }
