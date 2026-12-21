@@ -1223,7 +1223,7 @@ impl<'storage> ExclusiveMemos<'storage> {
     feature = "macros",
     feature = "inventory",
     feature = "persistence",
-    not(feature = "shuttle")
+    not(shuttle)
 ))]
 mod field_inspection_tests {
     use crate as salsa;

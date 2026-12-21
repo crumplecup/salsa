@@ -616,7 +616,7 @@ fn page_info_tracks_allocated_slots_after_tracked_struct_deletion() {
     assert_eq!(pages.p99_fill(), 1);
 }
 
-#[cfg(not(feature = "shuttle"))]
+#[cfg(not(shuttle))]
 mod cancellation {
     use std::sync::mpsc;
     use std::thread;

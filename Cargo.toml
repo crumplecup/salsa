@@ -46,7 +46,6 @@ compact_str = { version = "0.10", optional = true }
 triomphe = { version = "0.1", optional = true }
 # The contract that a walk visits every field, which what a collection walks is bound by (`salsa::Marker`).
 
-shuttle = { version = "0.9.1", optional = true }
 
 # Persistent caching
 erased-serde = { version = "0.4.6", optional = true }
@@ -73,7 +72,6 @@ persistence = [
     "salsa-macros/persistence",
     "thin-vec/serde",
 ]
-shuttle = ["dep:shuttle"]
 accumulator = ["salsa-macro-rules/accumulator"]
 macros = ["dep:salsa-macros"]
 
@@ -244,3 +242,12 @@ edition = "2024"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/salsa-rs/salsa"
 rust-version = "1.95"
+
+# Shuttle replaces salsa's synchronization with its own, which works only inside a shuttle execution, so it is a cfg
+# (`RUSTFLAGS="--cfg shuttle"`, as loom and kani are) and not a feature: `--all-features` must not turn it on for tests that run
+# no execution.
+[target.'cfg(shuttle)'.dependencies]
+shuttle = "0.9.1"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(shuttle)'] }

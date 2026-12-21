@@ -1,5 +1,5 @@
 // Shuttle doesn't like panics inside of its runtime.
-#![cfg(not(feature = "shuttle"))]
+#![cfg(not(shuttle))]
 
 //! Tests that salsa doesn't get stuck after a panic in a nested cycle function.
 

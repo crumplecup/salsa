@@ -3,14 +3,14 @@ use std::ptr::NonNull;
 
 use crate::{Database, zalsa::Zalsa, zalsa_local::ZalsaLocal};
 
-#[cfg(feature = "shuttle")]
+#[cfg(shuttle)]
 crate::sync::thread_local! {
     /// The thread-local state salsa requires for a given thread
     static ATTACHED: Attached = Attached::new();
 }
 
 // shuttle's `thread_local` macro does not support const-initialization.
-#[cfg(not(feature = "shuttle"))]
+#[cfg(not(shuttle))]
 crate::sync::thread_local! {
     /// The thread-local state salsa requires for a given thread
     static ATTACHED: Attached = const { Attached::new() }

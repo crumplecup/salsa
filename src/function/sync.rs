@@ -626,7 +626,7 @@ impl std::fmt::Debug for SyncTable {
     }
 }
 
-#[cfg(all(not(feature = "shuttle"), target_pointer_width = "64"))]
+#[cfg(all(not(shuttle), target_pointer_width = "64"))]
 const _: [(); std::mem::size_of::<ClaimGuard<'static>>()] = [(); std::mem::size_of::<[usize; 7]>()];
 
 /// Controls how the lock is released when the `ClaimGuard` is dropped.
@@ -686,7 +686,7 @@ impl Reentrancy {
     }
 }
 
-#[cfg(all(test, not(feature = "shuttle")))]
+#[cfg(all(test, not(shuttle)))]
 mod tests {
     use super::*;
 

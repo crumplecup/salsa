@@ -1831,7 +1831,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(feature = "shuttle"))]
+    #[cfg(not(shuttle))]
     fn tracked_struct_entries_can_be_dropped_or_finish_out_of_order() {
         let zalsa_local = ZalsaLocal::new();
         let hash = IdentityHash {
@@ -1879,12 +1879,7 @@ mod tests {
     }
 }
 
-#[cfg(all(
-    test,
-    feature = "macros",
-    feature = "inventory",
-    not(feature = "shuttle")
-))]
+#[cfg(all(test, feature = "macros", feature = "inventory", not(shuttle)))]
 mod slot_lifecycle_tests {
     use super::*;
     use crate as salsa;

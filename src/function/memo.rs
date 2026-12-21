@@ -20,12 +20,7 @@ impl<'db, C: Configuration> crate::ingredient_cache::Bound<'db, IngredientImpl<C
     /// dropping it keeps the old allocation alive until exclusive cleanup.
     #[cfg(any(
         not(feature = "persistence"),
-        all(
-            test,
-            feature = "macros",
-            feature = "inventory",
-            not(feature = "shuttle")
-        )
+        all(test, feature = "macros", feature = "inventory", not(shuttle))
     ))]
     pub(super) fn insert_memo_into_table_for(
         self,
@@ -1380,12 +1375,7 @@ pub(crate) mod persistence {
     }
 }
 
-#[cfg(all(
-    test,
-    feature = "macros",
-    feature = "inventory",
-    not(feature = "shuttle")
-))]
+#[cfg(all(test, feature = "macros", feature = "inventory", not(shuttle)))]
 mod publication_tests {
     use super::*;
     use crate::id::AsId;
@@ -1461,7 +1451,7 @@ mod publication_tests {
     }
 }
 
-#[cfg(all(not(feature = "shuttle"), target_pointer_width = "64"))]
+#[cfg(all(not(shuttle), target_pointer_width = "64"))]
 mod _memory_usage {
     use crate::cycle::CycleRecoveryStrategy;
     use crate::ingredient::Location;
@@ -1594,7 +1584,7 @@ mod _memory_usage {
     }
 }
 
-#[cfg(all(test, feature = "persistence", not(feature = "shuttle")))]
+#[cfg(all(test, feature = "persistence", not(shuttle)))]
 mod validity_tests {
     use super::*;
 

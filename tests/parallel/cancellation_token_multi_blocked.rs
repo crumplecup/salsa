@@ -1,5 +1,5 @@
 // Shuttle doesn't like panics inside of its runtime.
-#![cfg(not(feature = "shuttle"))]
+#![cfg(not(shuttle))]
 
 //! Test for cancellation when multiple queries are blocked on the cancelled thread.
 //!

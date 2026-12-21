@@ -481,7 +481,7 @@ struct StatePageCell {
 // construction.
 unsafe impl MaybeZeroable for StatePageCell {
     fn zeroable() -> bool {
-        cfg!(not(feature = "shuttle"))
+        cfg!(not(shuttle))
     }
 }
 

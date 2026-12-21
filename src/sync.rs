@@ -125,7 +125,7 @@ pub(crate) fn max_parallelism() -> usize {
     })
 }
 
-#[cfg(feature = "shuttle")]
+#[cfg(shuttle)]
 pub mod shim {
     pub use shuttle::sync::*;
     pub use shuttle::{thread, thread_local};
@@ -169,14 +169,14 @@ pub mod shim {
 }
 
 // Shuttle supplies its own atomics, so this dependency is only used without it.
-#[cfg(feature = "shuttle")]
+#[cfg(shuttle)]
 use portable_atomic as _;
 
 // Under shuttle, parking-lot is used only by the persistence code.
-#[cfg(all(feature = "shuttle", not(feature = "persistence")))]
+#[cfg(all(shuttle, not(feature = "persistence")))]
 use parking_lot as _;
 
-#[cfg(not(feature = "shuttle"))]
+#[cfg(not(shuttle))]
 pub mod shim {
     pub use std::sync::*;
     pub use std::{thread, thread_local};

@@ -1,4 +1,4 @@
-#![cfg(all(feature = "inventory", not(feature = "shuttle")))]
+#![cfg(all(feature = "inventory", not(shuttle)))]
 
 //! Readers must not see a reusable slot as valid until its old memos have been cleared.
 

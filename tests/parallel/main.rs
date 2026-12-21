@@ -25,7 +25,7 @@ mod lru_eviction_cancels_cycle;
 mod memo_table_first_insert;
 mod memo_table_promotion;
 
-#[cfg(not(feature = "shuttle"))]
+#[cfg(not(shuttle))]
 pub(crate) mod sync {
     pub use std::sync::*;
     pub use std::thread;
@@ -35,7 +35,7 @@ pub(crate) mod sync {
     }
 }
 
-#[cfg(feature = "shuttle")]
+#[cfg(shuttle)]
 pub(crate) mod sync {
     pub use shuttle::sync::*;
     pub use shuttle::thread;

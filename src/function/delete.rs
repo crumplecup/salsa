@@ -500,7 +500,7 @@ impl<T> SharedBox<T> {
 
     /// A fresh allocation as if published in `zalsa`, so tests can hold aliases to it. A published
     /// owner is only ever less able to free than one that is not.
-    #[cfg(all(test, not(feature = "shuttle")))]
+    #[cfg(all(test, not(shuttle)))]
     pub(super) fn published(value: Box<T>, zalsa: &crate::zalsa::Zalsa) -> Self {
         #[cfg(not(feature = "persistence"))]
         let _ = zalsa;
@@ -512,7 +512,7 @@ impl<T> SharedBox<T> {
     }
 
     /// Where the allocation is, for a test to read it as a published reader does.
-    #[cfg(all(test, not(feature = "shuttle")))]
+    #[cfg(all(test, not(shuttle)))]
     pub(super) fn pointer(&self) -> NonNull<T> {
         self.value.get()
     }
@@ -555,7 +555,7 @@ impl<T> SharedBox<T> {
     }
 
     /// [`Self::erase`] for what has no header, which tests of ownership are made with.
-    #[cfg(all(test, feature = "persistence", not(feature = "shuttle")))]
+    #[cfg(all(test, feature = "persistence", not(shuttle)))]
     fn erase_unheaded(self) -> OwnedMemo
     where
         T: crate::table::memo::Memo,
@@ -641,7 +641,7 @@ struct OwnedVTableOf<T>(std::marker::PhantomData<T>);
 #[cfg(feature = "persistence")]
 impl<T: crate::table::memo::Memo> OwnedVTableOf<T> {
     /// What an owner of something that has no header is given, for tests of the ownership.
-    #[cfg(all(test, feature = "persistence", not(feature = "shuttle")))]
+    #[cfg(all(test, feature = "persistence", not(shuttle)))]
     const UNHEADED: OwnedVTable = OwnedVTable {
         free: |expired, allocation| expired.free(allocation.of_own_vtable::<T>()),
         header: |_| panic!("an owned value of a test has no header"),
@@ -815,7 +815,7 @@ impl Drop for RetireErasedOnDrop<'_> {
     }
 }
 
-#[cfg(all(test, not(feature = "shuttle")))]
+#[cfg(all(test, not(shuttle)))]
 mod tests {
     use super::*;
     use std::sync::Arc;

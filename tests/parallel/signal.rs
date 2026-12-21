@@ -12,7 +12,7 @@ impl Signal {
     pub(crate) fn signal(&self, stage: usize) {
         // When running with shuttle we want to explore as many possible
         // executions, so we avoid signals entirely.
-        #[cfg(not(feature = "shuttle"))]
+        #[cfg(not(shuttle))]
         {
             // This check avoids acquiring the lock for things that will
             // clearly be a no-op. Not *necessary* but helps to ensure we
@@ -32,7 +32,7 @@ impl Signal {
     /// Waits until the given condition is true; the fn is invoked
     /// with the current stage.
     pub(crate) fn wait_for(&self, stage: usize) {
-        #[cfg(not(feature = "shuttle"))]
+        #[cfg(not(shuttle))]
         {
             // As above, avoid lock if clearly a no-op.
             if stage > 0 {

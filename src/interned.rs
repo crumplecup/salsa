@@ -360,7 +360,7 @@ where
     }
 
     /// Returns memory usage information about the interned value that `self` is the slot `id` of.
-    #[cfg(all(not(feature = "shuttle"), feature = "salsa_unstable"))]
+    #[cfg(all(not(shuttle), feature = "salsa_unstable"))]
     fn memory_usage(
         &self,
         inspection: crate::zalsa::IngredientInspection<'_>,
@@ -1332,7 +1332,7 @@ where
     }
 
     /// Returns memory usage information about any interned values.
-    #[cfg(all(not(feature = "shuttle"), feature = "salsa_unstable"))]
+    #[cfg(all(not(shuttle), feature = "salsa_unstable"))]
     fn memory_usage(
         &self,
         inspection: crate::zalsa::IngredientInspection<'_>,
@@ -2150,7 +2150,7 @@ mod persistence {
     }
 }
 
-#[cfg(all(not(feature = "shuttle"), target_pointer_width = "64"))]
+#[cfg(all(not(shuttle), target_pointer_width = "64"))]
 mod _static_assertions {
     use std::mem;
 

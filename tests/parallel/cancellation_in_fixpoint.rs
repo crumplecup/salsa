@@ -1,5 +1,5 @@
 // Shuttle doesn't like panics inside of its runtime.
-#![cfg(not(feature = "shuttle"))]
+#![cfg(not(shuttle))]
 
 //! A pending write must not leave reusable provisional memos behind.
 //!

@@ -144,7 +144,9 @@ jobs:
         with:
           tool: cargo-nextest
       - name: Test with Shuttle
-        run: cargo nextest run --features shuttle --test parallel
+        run: cargo nextest run --test parallel
+        env:
+          RUSTFLAGS: --cfg shuttle
 
   benchmarks:
     # https://github.com/CodSpeedHQ/action/issues/126

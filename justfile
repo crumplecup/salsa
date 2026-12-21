@@ -40,6 +40,6 @@ bench-persistence:
     cargo bench --features persistence --bench persistence --bench memo_layers --bench spill --bench accumulator_persistence
 
 shuttle:
-    cargo nextest run --features shuttle --test parallel
+    RUSTFLAGS="--cfg shuttle" cargo nextest run --test parallel --target-dir target/shuttle
 
 all: test miri

@@ -257,9 +257,9 @@
 /// execution, so the body is run in one; otherwise it is run directly.
 #[cfg(test)]
 pub(crate) fn in_execution(test: impl Fn() + Send + Sync + 'static) {
-    #[cfg(feature = "shuttle")]
+    #[cfg(shuttle)]
     shuttle::check_dfs(test, Some(1));
-    #[cfg(not(feature = "shuttle"))]
+    #[cfg(not(shuttle))]
     test();
 }
 

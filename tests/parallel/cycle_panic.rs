@@ -1,5 +1,5 @@
 // Shuttle doesn't like panics inside of its runtime.
-#![cfg(not(feature = "shuttle"))]
+#![cfg(not(shuttle))]
 
 //! Test for panic in cycle recovery function, in cross-thread cycle.
 use crate::setup::{Knobs, KnobsDatabase};

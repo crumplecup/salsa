@@ -18,7 +18,7 @@
 //! must propagate the panic, not merge the two iterations. All dependencies are determined by
 //! tracked arguments and provisional results; there is no thread-local query state.
 
-#![cfg(not(feature = "shuttle"))]
+#![cfg(not(shuttle))]
 
 use salsa::Database;
 use std::marker::PhantomData;

@@ -890,12 +890,12 @@ impl<'db, T: Slot> PageView<'db, T> {
 impl Page {
     #[inline]
     fn new<T: Slot>(ingredient: IngredientIndex, columns: StructColumns) -> Self {
-        #[cfg(not(feature = "shuttle"))]
+        #[cfg(not(shuttle))]
         let data: Box<PageData<T>> =
             Box::new([const { UnsafeCell::new(MaybeUninit::uninit()) }; PAGE_LEN]);
 
         // Avoid stack overflows when using larger Shuttle types.
-        #[cfg(feature = "shuttle")]
+        #[cfg(shuttle)]
         let data: Box<PageData<T>> = (0..PAGE_LEN)
             .map(|_| UnsafeCell::new(MaybeUninit::uninit()))
             .collect::<Box<[_]>>()

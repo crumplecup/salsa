@@ -1195,11 +1195,11 @@ impl fmt::Debug for QueryRevisionsExtraInner {
     }
 }
 
-#[cfg(not(feature = "shuttle"))]
+#[cfg(not(shuttle))]
 #[cfg(target_pointer_width = "64")]
 const _: [(); std::mem::size_of::<QueryRevisions>()] = [(); std::mem::size_of::<[usize; 3]>()];
 
-#[cfg(not(feature = "shuttle"))]
+#[cfg(not(shuttle))]
 #[cfg(target_pointer_width = "64")]
 const _: [(); std::mem::size_of::<QueryRevisionsExtraInner>()] = [(); std::mem::size_of::<
     [usize;
@@ -3283,7 +3283,7 @@ mod tests {
     use super::QueryEdgeKind;
     #[cfg(feature = "persistence")]
     use super::persistence::PersistentQueryOrigin;
-    #[cfg(not(feature = "shuttle"))]
+    #[cfg(not(shuttle))]
     use super::{
         AssignedOriginAndExtra, QueryRevisionsExtra, QueryRevisionsExtraInner, SliceWithHeader,
     };
@@ -3325,7 +3325,7 @@ mod tests {
 
     #[cfg(feature = "persistence")]
     #[test]
-    #[cfg(not(feature = "shuttle"))]
+    #[cfg(not(shuttle))]
     fn layer_invalidation_preserves_cycle_finality_and_vice_versa() {
         use std::sync::atomic::Ordering::Relaxed;
 
@@ -3345,7 +3345,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(feature = "shuttle"))]
+    #[cfg(not(shuttle))]
     fn active_query_ignores_popped_frames() {
         let local = super::ZalsaLocal::new();
         let outer = local.push_query(function_key(1, 0, 0));
@@ -3365,7 +3365,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(not(feature = "shuttle"))]
+    #[cfg(not(shuttle))]
     fn reentrant_stack_access_checks_both_borrows() {
         use std::panic::catch_unwind;
 
@@ -3474,7 +3474,7 @@ mod tests {
         assert_eq!(edges.iter().collect::<Vec<_>>(), vec![wide]);
     }
 
-    #[cfg(all(not(feature = "persistence"), not(feature = "shuttle")))]
+    #[cfg(all(not(feature = "persistence"), not(shuttle)))]
     #[test]
     fn clearing_edges_preserves_co_allocated_extra() {
         let packed = QueryEdge::input(key(231, 10_842_122, 41));
@@ -3505,7 +3505,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(feature = "shuttle"))]
+    #[cfg(not(shuttle))]
     #[test]
     fn stored_derived_origin_inlines_extra_before_packed_edges() {
         let input = QueryEdge::input(key(231, 10_842_122, 41));
@@ -3528,7 +3528,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "shuttle"))]
+    #[cfg(not(shuttle))]
     #[test]
     fn stored_derived_origin_builds_directly_with_extra() {
         let input = QueryEdge::input(key(231, 10_842_122, 41));
@@ -3550,7 +3550,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "shuttle"))]
+    #[cfg(not(shuttle))]
     #[test]
     fn stored_wide_origin_builds_directly_with_extra() {
         let input = QueryEdge::input(key(PackedQueryEdge::INGREDIENT_MASK + 1, 10_842_122, 41));
@@ -3571,7 +3571,7 @@ mod tests {
         );
     }
 
-    #[cfg(not(feature = "shuttle"))]
+    #[cfg(not(shuttle))]
     #[test]
     fn assigned_origin_with_extra_keeps_the_key() {
         let key = key(231, 10_842_122, 41);
@@ -3697,7 +3697,7 @@ mod tests {
         assert!(rmp_serde::from_slice::<PersistentQueryOrigin>(&nought).is_err());
     }
 
-    #[cfg(not(feature = "shuttle"))]
+    #[cfg(not(shuttle))]
     fn function_key(
         ingredient: u32,
         index: u32,

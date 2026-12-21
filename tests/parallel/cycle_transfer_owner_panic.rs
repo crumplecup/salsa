@@ -1,5 +1,5 @@
 // Shuttle doesn't support panics inside its runtime.
-#![cfg(not(feature = "shuttle"))]
+#![cfg(not(shuttle))]
 
 use salsa::Setter;
 
