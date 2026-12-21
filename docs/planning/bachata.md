@@ -422,6 +422,27 @@ Repro or unit test first (a prototype in `prototypes/`, never committed, when th
 small bench in instructions against the old binary -> fmt + clippy in 7 feature sets + shuttle cfg -> one commit with the census delta
 and no new unsafe -> push. Whole suite and Miri at the end of a wave only if unsafe changed.
 
+### The registry as a wishing tree
+
+Settled by measurement (`prototypes/registry/capacity.rs`, untracked): capacity in the type removes the range check of a registry lookup
+and leaves the occupancy test, so a lookup by number keeps exactly one check in safe Rust, whatever the layout. A growing structure can
+only be read for free through a borrow. The design therefore moves proof to where it is free and prices the one check that is left.
+
+1. **The typed borrow (hot).** `Bound<'z, I>` holds the ingredient. It is minted at a cold door (`IngredientCache`, `insert_jar`);
+   nothing downstream looks anything up. The `assert_type` sites that mint it are one `TypeId` comparison each, and stay.
+2. **The tag (erased walks).** `IngredientIndex<K>` is the tag: only the registry makes one. `insert_jar` hangs one per filled slot,
+   `jar_map` stores tags, and a storage's own keys, edges and origins descend from them, so `lookup_ingredient(tag)` has no panic path
+   for a tag of its own tree: its one test fails into a typed `ForeignIndex`, not an index panic. Walks over mixed dependencies stay
+   virtual calls (the set of kinds is open); only a callee that must be a function is narrowed (`lookup_function`).
+3. **Admit (boundary).** `Registry::admit(u32) -> Result<Tag, ForeignIndex>` is the one door for a number from outside (a restored file,
+   the plain handle, a packed cache word). Registering past capacity is a typed `RegistryFull`, which replaces the
+   `IngredientIndex::new` assert.
+
+What stays priced: a tag of storage A used on storage B is the plain door's `foreign_handle` question, unchanged until plain handles
+carry a nonce (about 5 of 180 instructions a cached fetch). Steps: gate the constructors (`new`, `from_stored`, `successor`) so only the
+registry mints; `jar_map` of tags; the typed `ForeignIndex`; `RegistryFull`. Each measured with `fetch_path` at one codegen unit
+(reference 967,859 over 21 rounds).
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
