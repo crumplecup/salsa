@@ -421,6 +421,7 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
 
     /// The memo at a slot of a struct that nothing says, if the query is of it and one was published: the guard is compared with the
     /// structs of the column, as a guard of its own shape needs no compare.
+    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
     pub(crate) fn get_checked<'db>(&'db self, guard: &SlotGuard<'db, Erased>) -> Option<&'db M> {
         let page = self.dir_of(guard.pos)?.page(guard.pos.local())?;
         let memo = page.entry(guard.pos.slot).load(Ordering::Acquire);
@@ -462,6 +463,7 @@ pub trait ErasedColumn: Send + Sync {
     fn take_erased(&self, guard: &mut SlotGuardMut<'_>) -> Option<Box<dyn Memo>>;
 
     /// The memo of the guarded slot, as what every memo is.
+    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
     fn get_dyn<'db>(&'db self, guard: &SlotGuard<'db, Erased>) -> Option<&'db dyn Memo>;
 }
 
@@ -474,6 +476,7 @@ impl<M: Memo, Sh: Shape> ErasedColumn for Column<M, Sh> {
         Some(self.take(guard)? as Box<dyn Memo>)
     }
 
+    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
     fn get_dyn<'db>(&'db self, guard: &SlotGuard<'db, Erased>) -> Option<&'db dyn Memo> {
         Some(self.get_checked(guard)? as &dyn Memo)
     }
@@ -504,18 +507,13 @@ impl Default for StructColumns {
 }
 
 impl StructColumns {
-    /// The columns of the queries of the struct, which are given once, when the storage is made.
-    pub(crate) fn initialize(&mut self, columns: Vec<Arc<dyn ErasedColumn>>) {
-        assert!(
-            self.shared.columns.get().is_none()
-                && self.shared.next_local.load(Ordering::Relaxed) == 0,
-            "the columns of a struct are given once, before it has pages"
-        );
-        let shared = Shared {
-            next_local: AtomicU32::new(0),
-            columns: OnceLock::from(columns.into_boxed_slice()),
-        };
-        self.shared = Arc::new(shared);
+    /// The columns of the queries of the struct, which are given once, when the storage is made: the registrar that gathered them is
+    /// the only one that has them to give, and it gives them as it ends, before there is a storage to have pages. What a second giving
+    /// would be is not asked: the first one stands.
+    pub(crate) fn freeze(&self, columns: Vec<Arc<dyn ErasedColumn>>) {
+        self.shared
+            .columns
+            .get_or_init(|| columns.into_boxed_slice());
     }
 
     pub(crate) fn shared(&self) -> Self {

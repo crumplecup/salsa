@@ -394,11 +394,14 @@ impl<C: Configuration> Jar for JarImpl<C> {
     fn dependencies(_registrar: &mut crate::zalsa::Registrar) {}
 
     fn create_ingredients(
-        _registrar: &mut crate::zalsa::Registrar,
+        registrar: &mut crate::zalsa::Registrar,
         first_index: IngredientIndex,
         _deps: (),
     ) -> Vec<Box<dyn Ingredient>> {
-        vec![Box::new(IngredientImpl::<C>::new(first_index)) as _]
+        vec![Box::new(IngredientImpl::<C>::new(
+            first_index,
+            registrar.columns_for(first_index),
+        )) as _]
     }
 
     fn id_struct_type_id() -> TypeId {
@@ -410,14 +413,14 @@ impl<C> IngredientImpl<C>
 where
     C: Configuration,
 {
-    pub fn new(ingredient_index: IngredientIndex) -> Self {
+    pub fn new(ingredient_index: IngredientIndex, columns: StructColumns) -> Self {
         let shards = new_shards();
         let shift = usize::BITS - shards.len().trailing_zeros();
 
         Self {
             ingredient_index,
             hasher: FxBuildHasher,
-            columns: StructColumns::default(),
+            columns,
             revision_queue: RevisionQueue::new(C::REVISIONS),
             shift,
             shards,
@@ -1208,18 +1211,6 @@ where
     }
 }
 
-impl<C> crate::ingredient::PageOwner for IngredientImpl<C>
-where
-    C: Configuration,
-{
-    fn initialize_columns(
-        &mut self,
-        columns: Vec<crate::sync::Arc<dyn crate::table::column::ErasedColumn>>,
-    ) {
-        self.columns.initialize(columns);
-    }
-}
-
 impl<C> IngredientImpl<C>
 where
     C: Configuration,
@@ -1308,10 +1299,6 @@ where
 
     fn jar_kind(&self) -> JarKind {
         JarKind::Struct
-    }
-
-    fn as_page_owner_mut(&mut self) -> Option<&mut dyn crate::ingredient::PageOwner> {
-        Some(self)
     }
 
     /// Returns memory usage information about any interned values.

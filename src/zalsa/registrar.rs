@@ -14,7 +14,7 @@ use super::ErasedJar;
 use crate::hash::TypeIdHasher;
 use crate::ingredient::Jar;
 use crate::registry::Registry;
-use crate::table::column::ErasedColumn;
+use crate::table::column::{ErasedColumn, StructColumns};
 use crate::zalsa::IngredientIndex;
 
 /// The registration of a storage's jars.
@@ -27,7 +27,14 @@ pub struct Registrar {
     requiring_reset: Vec<IngredientIndex>,
     #[cfg(feature = "persistence")]
     memo_ingredient_indices: Vec<Vec<IngredientIndex>>,
-    columns: Vec<Vec<crate::sync::Arc<dyn ErasedColumn>>>,
+    columns: FxHashMap<IngredientIndex, StructRow>,
+}
+
+/// What the registrar holds of a struct: the cell its ingredient reads its columns from, and the columns gathered for it.
+#[derive(Default)]
+struct StructRow {
+    columns: StructColumns,
+    pending: Vec<crate::sync::Arc<dyn ErasedColumn>>,
 }
 
 /// What a [`Registrar`] ends in: the ingredients and what was learned of them, with no way to add to them.
@@ -53,7 +60,7 @@ impl Registrar {
             requiring_reset: Vec::new(),
             #[cfg(feature = "persistence")]
             memo_ingredient_indices: Vec::new(),
-            columns: Vec::new(),
+            columns: FxHashMap::default(),
         }
     }
 
@@ -101,17 +108,28 @@ impl Registrar {
         index
     }
 
+    /// The cell that the struct at `struct_ingredient_index` reads the columns of its queries from: the ingredient of the struct is made
+    /// with it, and the columns that functions register for it are given to it as the registrar ends. It is the same cell whichever of the
+    /// struct and a function asks first, so there is no order, and no struct that is looked for and not found.
+    pub fn columns_for(&mut self, struct_ingredient_index: IngredientIndex) -> StructColumns {
+        self.columns
+            .entry(struct_ingredient_index)
+            .or_default()
+            .columns
+            .shared()
+    }
+
     /// Gives the struct at `struct_ingredient_index` a column: what acts on the memos of a function in the struct's slots without their type.
     pub(crate) fn register_column(
         &mut self,
         struct_ingredient_index: IngredientIndex,
         column: crate::sync::Arc<dyn ErasedColumn>,
     ) {
-        let idx = struct_ingredient_index.as_u32() as usize;
-        if self.columns.len() <= idx {
-            self.columns.resize_with(idx + 1, Vec::new);
-        }
-        self.columns[idx].push(column);
+        self.columns
+            .entry(struct_ingredient_index)
+            .or_default()
+            .pending
+            .push(column);
     }
 
     /// Says that the function at `ingredient_index` has memos in the slots of the struct at `struct_ingredient_index`.
@@ -129,15 +147,9 @@ impl Registrar {
     }
 
     /// Ends the registration: the columns of each struct are given to it once, and shared with every page of it.
-    pub(crate) fn seal(mut self) -> Sealed {
-        for (key, columns) in self.columns.iter().enumerate() {
-            if columns.is_empty() {
-                continue;
-            }
-            self.ingredients[key]
-                .as_page_owner_mut()
-                .expect("columns are registered on the ingredient of a struct")
-                .initialize_columns(columns.clone());
+    pub(crate) fn seal(self) -> Sealed {
+        for row in self.columns.into_values() {
+            row.columns.freeze(row.pending);
         }
         Sealed {
             ingredients: self.ingredients,

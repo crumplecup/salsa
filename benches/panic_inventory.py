@@ -52,7 +52,6 @@ RULES = [
     (r"src/table\.rs", r"out of bounds access|page has slot type", "type:identity (storage brand)"),
     (r"src/tracked_struct\.rs", r"a deleted slot of the free list is free to be reused", "type:liveness token"),
     (r"src/tracked_struct\.rs", r"write lock taken", "type:liveness token"),
-    (r"src/zalsa/registrar\.rs", r"columns are registered on the ingredient of a struct", "type:ingredient capability"),
     (r"src/zalsa\.rs", r"is of a function ingredient", "type:typed ingredient index"),
     (r"src/zalsa\.rs", r"expected_index\.as_u32\(\) as usize", "keep:internal"),
     (r"src/zalsa_local\.rs", r"mismatched push and pop|last_mut\(\)\.unwrap\(\)", "type:protocol token (claim / blocked edge)"),

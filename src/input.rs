@@ -103,11 +103,12 @@ impl<C: Configuration> Jar for JarImpl<C> {
     fn dependencies(_registrar: &mut crate::zalsa::Registrar) {}
 
     fn create_ingredients(
-        _registrar: &mut crate::zalsa::Registrar,
+        registrar: &mut crate::zalsa::Registrar,
         struct_index: crate::zalsa::IngredientIndex,
         _deps: (),
     ) -> Vec<Box<dyn Ingredient>> {
-        let struct_ingredient: IngredientImpl<C> = IngredientImpl::new(struct_index);
+        let struct_ingredient: IngredientImpl<C> =
+            IngredientImpl::new(struct_index, registrar.columns_for(struct_index));
 
         std::iter::once(Box::new(struct_ingredient) as _)
             .chain((0..C::FIELD_DEBUG_NAMES.len()).map(|field_index| {
@@ -134,11 +135,11 @@ pub struct IngredientImpl<C: Configuration> {
 }
 
 impl<C: Configuration> IngredientImpl<C> {
-    pub fn new(index: IngredientIndex) -> Self {
+    pub fn new(index: IngredientIndex, columns: StructColumns) -> Self {
         Self {
             ingredient_index: index,
             singleton: Default::default(),
-            columns: StructColumns::default(),
+            columns,
             touched: Default::default(),
             dirty: Default::default(),
             durability_changed: Default::default(),
@@ -387,15 +388,6 @@ where
     }
 }
 
-impl<C: Configuration> crate::ingredient::PageOwner for IngredientImpl<C> {
-    fn initialize_columns(
-        &mut self,
-        columns: Vec<crate::sync::Arc<dyn crate::table::column::ErasedColumn>>,
-    ) {
-        self.columns.initialize(columns);
-    }
-}
-
 impl<C: Configuration> IngredientImpl<C> {
     /// The columns of the queries of the structs of this ingredient, which its pages share.
     #[cfg(feature = "persistence")]
@@ -462,10 +454,6 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
 
     fn jar_kind(&self) -> JarKind {
         JarKind::Struct
-    }
-
-    fn as_page_owner_mut(&mut self) -> Option<&mut dyn crate::ingredient::PageOwner> {
-        Some(self)
     }
 
     /// Returns memory usage information about any inputs.

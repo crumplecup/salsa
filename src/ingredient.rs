@@ -283,16 +283,6 @@ impl<'a> Linked<'a> {
     }
 }
 
-/// What an ingredient that allocates pages of the table is told once all jars are registered.
-#[doc(hidden)]
-pub trait PageOwner {
-    /// Called after all jars are registered, before allocating any pages.
-    fn initialize_columns(
-        &mut self,
-        columns: Vec<crate::sync::Arc<dyn crate::table::column::ErasedColumn>>,
-    );
-}
-
 /// What an ingredient does when a query that made one of its entries does not make it any more.
 #[doc(hidden)]
 pub trait Deletable {
@@ -471,14 +461,6 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// says it is reset and has nothing to do.
     #[doc(hidden)]
     fn as_resettable_mut(&mut self) -> Option<&mut dyn Resettable> {
-        None
-    }
-
-    /// Returns the view of this ingredient that owns pages of the table, if it does: the inputs, the interned and
-    /// the tracked structs. The others (functions, fields, accumulators, the keyed and row ingredients) have none,
-    /// so nothing can ask them for the memo types of pages they never allocate.
-    #[doc(hidden)]
-    fn as_page_owner_mut(&mut self) -> Option<&mut dyn PageOwner> {
         None
     }
 
