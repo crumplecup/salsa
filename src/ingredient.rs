@@ -29,10 +29,6 @@ pub trait Jar: Any {
         first_index: IngredientIndex,
         deps: Self::Deps,
     ) -> Vec<Box<dyn Ingredient>>;
-
-    /// This returns the [`TypeId`] of the ID struct, that is, the struct that wraps `salsa::Id`
-    /// and carry the name of the jar.
-    fn id_struct_type_id() -> TypeId;
 }
 
 /// The jar of a tracked function: made only by the macro of tracked functions, so a door that wants a function (the registration of

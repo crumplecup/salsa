@@ -805,7 +805,6 @@ pub fn with_scratch<T: Default + 'static, R>(then: impl FnOnce(&mut T) -> R) -> 
 // The table as an ingredient of the database
 // ---------------------------------------------------------------------------------------------------------------------
 
-use std::any::TypeId;
 use std::fmt;
 
 use crate::function::VerifyResult;
@@ -839,10 +838,6 @@ impl Jar for RowsJar {
             index: first_index,
             table: Arc::default(),
         })]
-    }
-
-    fn id_struct_type_id() -> TypeId {
-        TypeId::of::<RowsIngredient>()
     }
 }
 

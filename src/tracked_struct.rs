@@ -1,6 +1,5 @@
 #![allow(clippy::undocumented_unsafe_blocks)] // TODO(#697) document safety
 
-use std::any::TypeId;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 #[cfg(feature = "salsa_unstable")]
@@ -187,10 +186,6 @@ impl<C: Configuration> Jar for JarImpl<C> {
         iter::once(Box::new(struct_ingredient) as _)
             .chain(tracked_field_ingredients)
             .collect()
-    }
-
-    fn id_struct_type_id() -> TypeId {
-        TypeId::of::<C::Struct<'static>>()
     }
 }
 
@@ -1779,6 +1774,10 @@ where
             return Err(crate::Gone::Replaced);
         }
         Ok(())
+    }
+
+    fn id_struct_type_id() -> std::any::TypeId {
+        std::any::TypeId::of::<C::Struct<'static>>()
     }
 }
 

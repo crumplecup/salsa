@@ -1,4 +1,3 @@
-use std::any::TypeId;
 use std::borrow::Cow;
 use std::cell::UnsafeCell;
 use std::fmt;
@@ -402,10 +401,6 @@ impl<C: Configuration> Jar for JarImpl<C> {
             first_index,
             registrar.columns_for(first_index),
         )) as _]
-    }
-
-    fn id_struct_type_id() -> TypeId {
-        TypeId::of::<C::Struct<'static>>()
     }
 }
 
@@ -1465,6 +1460,10 @@ where
         // SAFETY: The caller provides a valid slot pointer and its database's current revision.
         unsafe { (*this).assert_validated(current_revision.revision()) };
         // The assertion ensures the slot cannot be reused while its memos are borrowed.
+    }
+
+    fn id_struct_type_id() -> std::any::TypeId {
+        std::any::TypeId::of::<C::Struct<'static>>()
     }
 }
 

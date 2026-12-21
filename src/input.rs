@@ -1,4 +1,4 @@
-use std::any::{Any, TypeId};
+use std::any::Any;
 use std::fmt;
 use std::ops::IndexMut;
 
@@ -115,10 +115,6 @@ impl<C: Configuration> Jar for JarImpl<C> {
                 Box::new(<FieldIngredientImpl<C>>::new(struct_index, field_index)) as _
             }))
             .collect()
-    }
-
-    fn id_struct_type_id() -> TypeId {
-        TypeId::of::<C::Struct>()
     }
 }
 
@@ -636,6 +632,10 @@ where
     #[inline(always)]
     unsafe fn lock(_this: *const Self, _current_revision: crate::zalsa::CurrentRevision) {
         // Input slots are not reused or deleted.
+    }
+
+    fn id_struct_type_id() -> std::any::TypeId {
+        std::any::TypeId::of::<C::Struct>()
     }
 }
 

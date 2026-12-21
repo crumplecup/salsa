@@ -31,6 +31,7 @@ use std::hash::BuildHasherDefault;
 use std::panic::RefUnwindSafe;
 
 use hashbrown::HashMap;
+#[cfg(feature = "persistence")]
 use rustc_hash::FxHashMap;
 
 #[cfg(feature = "persistence")]
@@ -431,11 +432,6 @@ pub struct Zalsa {
     /// Map from the type-id of an `impl Jar` to the index of its first ingredient.
     jar_map: HashMap<TypeId, IngredientIndex, BuildHasherDefault<TypeIdHasher>>,
 
-    /// A map from the `IngredientIndex` to the `TypeId` of its ID struct.
-    ///
-    /// Notably this is not the reverse mapping of `jar_map`.
-    ingredient_to_id_struct_type_id_map: FxHashMap<IngredientIndex, TypeId>,
-
     /// Factories in their actual registration order, including manually registered jars.
     #[cfg(feature = "persistence")]
     jars: Vec<ErasedJar>,
@@ -540,7 +536,6 @@ impl Zalsa {
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
             has_accumulators,
             jar_map: sealed.jar_map,
-            ingredient_to_id_struct_type_id_map: sealed.id_struct_types,
             store: Store {
                 ingredients_vec: sealed.ingredients,
                 runtime: Runtime::default(),
@@ -998,11 +993,7 @@ impl Zalsa {
     /// **NOT SEMVER STABLE**
     #[inline]
     pub fn lookup_page_type_id(&self, id: Id) -> TypeId {
-        let ingredient_index = self.ingredient_index(id);
-        *self
-            .ingredient_to_id_struct_type_id_map
-            .get(&ingredient_index)
-            .expect("should have the ingredient index available")
+        self.table().id_struct_type_id(id)
     }
 
     /// **NOT SEMVER STABLE**

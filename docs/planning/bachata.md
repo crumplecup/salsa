@@ -496,6 +496,12 @@ check of a restore, `forget_memos_for_inputs`, `functions_for_input`, `is_memo_s
 (`Table::initialized_owner`, `Table::columns_of`), and the scans of a query's keys go over the ingredients that own pages
 (`Zalsa::struct_owners`, through `PageOwner::columns`). No vector, no registrar field, no `register_function_of`, no `Decoding` field.
 
+`lookup_page_type_id` no longer looks anything up (same day): the type of the id struct is a fact of the slot (`Slot::id_struct_type_id`,
+carried in the page's vtable, so a page answers it), not of a map from ingredient indices to types that could lack one. The map, the
+registrar's copy of it and `Jar::id_struct_type_id` (six implementations) are gone, and so is the `expect`. Census 134 -> 133; `fetch_path`
+967,859. What is left of the struct kind on pages is the typed owner (`IngredientIndex<Struct>` on `Page`), which no reader needs any more
+for totality: every reader of a page's owner now either gets it from the page (total) or checks a number from outside (`initialized_*`).
+
 Not touched by the registrar, and why: the views (`views.rs`, `function.rs` `view_unregistered`) are registered lazily at run time by the
 first query that takes them (`init_view_casters`, `zalsa_register_downcaster`), so they are a second dynamic registry with its own
 construction phase, not part of the jars'; a struct used on a database that was not given its jar (`Struct::new(&db)` with no `inventory`)

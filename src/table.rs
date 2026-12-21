@@ -114,6 +114,10 @@ pub unsafe trait Slot: Any + Send + Sync {
         unsafe { Self::lock(slot, current_revision) };
         Ok(())
     }
+
+    /// The type of the ID struct of the ingredient whose slots these are, that is, the struct that wraps `salsa::Id` and carries the name of
+    /// the ingredient: what a slot says of its own struct, so that a page answers it without a map from ingredients to types.
+    fn id_struct_type_id() -> TypeId;
 }
 
 /// [`Slot::lock`] for a slot that is erased: what [`SlotVTable`] holds, in place of a cast of the slot.
@@ -147,6 +151,8 @@ struct SlotVTable {
     try_lock: unsafe fn(*const (), CurrentRevision, Id) -> Result<(), crate::Gone>,
     /// The type name of what is stored as entries in data.
     type_name: fn() -> &'static str,
+    /// [`Slot::id_struct_type_id`]
+    id_struct_type_id: fn() -> TypeId,
     /// A drop impl to call when the own page drops
     /// SAFETY: The caller is required to supply a valid pointer to a `Box<PageDataEntry<T>>`, and
     /// the correct initialized length.
@@ -169,6 +175,7 @@ impl SlotVTable {
                 },
                 layout: Layout::new::<T>(),
                 type_name: std::any::type_name::<T>,
+                id_struct_type_id: T::id_struct_type_id,
                 lock: lock_of::<T>,
                 try_lock: try_lock_of::<T>,
             }
@@ -351,6 +358,12 @@ impl Table {
     #[inline]
     pub(crate) fn columns_of(&self, id: Id) -> &StructColumns {
         &self.page_of(id).columns
+    }
+
+    /// The type of the ID struct of the page of `id`, which a handle of this table has (see [`Self::page_of`]).
+    #[inline]
+    pub(crate) fn id_struct_type_id(&self, id: Id) -> TypeId {
+        (self.page_of(id).slot_vtable.id_struct_type_id)()
     }
 
     /// The type of the slots of the page of `id`, if `id` is an initialized slot of this table: what an id that was not made by this
@@ -1136,6 +1149,9 @@ mod tests {
             unsafe fn lock(_: *const Self, _: CurrentRevision) {
                 unreachable!()
             }
+            fn id_struct_type_id() -> TypeId {
+                TypeId::of::<Self>()
+            }
         }
         let mut table = Table::default();
         let refused = table.allocate_restored::<One>(Id::from_bits(u64::from(u32::MAX)), One);
@@ -1153,6 +1169,9 @@ mod tests {
         unsafe impl Slot for One {
             unsafe fn lock(_: *const Self, _: CurrentRevision) {
                 unreachable!()
+            }
+            fn id_struct_type_id() -> TypeId {
+                TypeId::of::<Self>()
             }
         }
         let mut table = Table::default();
@@ -1181,6 +1200,9 @@ mod tests {
             unsafe fn lock(_: *const Self, _: CurrentRevision) {
                 unreachable!()
             }
+            fn id_struct_type_id() -> TypeId {
+                TypeId::of::<Self>()
+            }
         }
         let table = Table::default();
         let page =
@@ -1204,11 +1226,17 @@ mod tests {
             unsafe fn lock(_: *const Self, _: CurrentRevision) {
                 unreachable!()
             }
+            fn id_struct_type_id() -> TypeId {
+                TypeId::of::<Self>()
+            }
         }
         // SAFETY: As above.
         unsafe impl Slot for Other {
             unsafe fn lock(_: *const Self, _: CurrentRevision) {
                 unreachable!()
+            }
+            fn id_struct_type_id() -> TypeId {
+                TypeId::of::<Self>()
             }
         }
         let table = Table::default();
@@ -1256,11 +1284,17 @@ mod tests {
             unsafe fn lock(_: *const Self, _: CurrentRevision) {
                 unreachable!()
             }
+            fn id_struct_type_id() -> TypeId {
+                TypeId::of::<Self>()
+            }
         }
         // SAFETY: As above.
         unsafe impl Slot for Other {
             unsafe fn lock(_: *const Self, _: CurrentRevision) {
                 unreachable!()
+            }
+            fn id_struct_type_id() -> TypeId {
+                TypeId::of::<Self>()
             }
         }
         let mut table = Table::default();

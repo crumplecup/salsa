@@ -660,10 +660,6 @@ macro_rules! setup_tracked_fn {
                         }
                     }
                 }
-
-                fn id_struct_type_id() -> $zalsa::TypeId {
-                    $zalsa::TypeId::of::<$InternedData<'static>>()
-                }
             }
 
             impl $fn_name {

@@ -11,7 +11,6 @@
 //! when its map is made with no map before it to say it against, [`touch_all`] says that every key of that scope
 //! changed, and no key of another does.
 
-use std::any::TypeId;
 use std::fmt;
 
 use crate::function::VerifyResult;
@@ -54,10 +53,6 @@ impl Jar for KeyedJar {
         _deps: (),
     ) -> Vec<Box<dyn Ingredient>> {
         vec![Box::new(KeyedIngredient::new(first_index))]
-    }
-
-    fn id_struct_type_id() -> TypeId {
-        TypeId::of::<KeyedIngredient>()
     }
 }
 

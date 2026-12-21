@@ -21,7 +21,6 @@ use crate::zalsa::IngredientIndex;
 pub struct Registrar {
     ingredients: Registry,
     jar_map: HashMap<TypeId, IngredientIndex, BuildHasherDefault<TypeIdHasher>>,
-    id_struct_types: FxHashMap<IngredientIndex, TypeId>,
     #[cfg(feature = "persistence")]
     jars: Vec<ErasedJar>,
     requiring_reset: Vec<IngredientIndex>,
@@ -39,7 +38,6 @@ struct StructRow {
 pub(crate) struct Sealed {
     pub(crate) ingredients: Registry,
     pub(crate) jar_map: HashMap<TypeId, IngredientIndex, BuildHasherDefault<TypeIdHasher>>,
-    pub(crate) id_struct_types: FxHashMap<IngredientIndex, TypeId>,
     #[cfg(feature = "persistence")]
     pub(crate) jars: Vec<ErasedJar>,
     pub(crate) requiring_reset: Vec<IngredientIndex>,
@@ -50,7 +48,6 @@ impl Registrar {
         Self {
             ingredients: Registry::new(),
             jar_map: HashMap::default(),
-            id_struct_types: FxHashMap::default(),
             #[cfg(feature = "persistence")]
             jars: Vec::new(),
             requiring_reset: Vec::new(),
@@ -98,7 +95,6 @@ impl Registrar {
         }
 
         self.jar_map.insert(TypeId::of::<J>(), index);
-        self.id_struct_types.insert(index, J::id_struct_type_id());
         index
     }
 
@@ -134,7 +130,6 @@ impl Registrar {
         Sealed {
             ingredients: self.ingredients,
             jar_map: self.jar_map,
-            id_struct_types: self.id_struct_types,
             #[cfg(feature = "persistence")]
             jars: self.jars,
             requiring_reset: self.requiring_reset,

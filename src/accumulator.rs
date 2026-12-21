@@ -1,6 +1,6 @@
 //! Basic test of accumulator functionality.
 
-use std::any::{Any, TypeId};
+use std::any::Any;
 use std::fmt;
 use std::marker::PhantomData;
 use std::panic::UnwindSafe;
@@ -123,10 +123,6 @@ impl<A: Accumulator> Jar for JarImpl<A> {
         _deps: (),
     ) -> Vec<Box<dyn Ingredient>> {
         vec![Box::new(<IngredientImpl<A>>::new(first_index))]
-    }
-
-    fn id_struct_type_id() -> TypeId {
-        TypeId::of::<A>()
     }
 }
 
