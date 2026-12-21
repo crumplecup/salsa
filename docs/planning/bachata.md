@@ -80,17 +80,35 @@ No step is built from a speculative design. Each starts from evidence that exist
   `return_save_flattener`. The `lookup_ingredient` calls in `function.rs` (2014, 2507, 2564) are `flat_of` and `flatten_memo`, the save
   side. With the probe above, that says decode never needs the registry.
 
-**Option C, the one the evidence points to: the window is a type, not a hole.** Decode is given a view of the storage *without* the
-registry (`Rest<'a>`: the table, the runtime, the plan), and the registry is borrowed separately (`Zalsa::split(&mut self) ->
-(&mut Registry, Rest<'_>)`). The ingredient is then borrowed from the registry for the decode with no `remove` and no `insert`:
-positions never move, there is no placeholder, there is no `Taken`, no put-back to forget, and "decode looks up the ingredient it holds"
-does not compile. What it costs is the signature of `Ingredient::deserialize` (five impls, one shared helper), and whatever of `Zalsa`'s
-methods decode uses having to be reachable from `Rest`.
+**Correction, from a compile-driven prototype** (local branch `bachata-registry-prototype`, not pushed: decode takes a `DecodeEnv` that
+forwards only what decode calls, and the compiler lists the rest). The footprint of decode on `Zalsa` is exactly: `table`, `table_mut`,
+`nonce`, `current_revision`, `chunk_plan_of`, `store.restored_dependency_sets`, and `exclusive_memos()`. The first six are plain data. The
+last reaches the registry: `restore_memo` (`exclusive.rs:894`) reads **one other ingredient**, the input struct at `input`
+(`ingredient_at_position`, then `inspect_slot_matches(id)`), while the function ingredient is out. So the earlier statement that decode
+never needs the registry is wrong; the probe only watched for the *taken* ingredient. What decode needs is **the registry minus the one
+it holds**, and that is also the only reader that depends on the shift (the arithmetic at `:914`).
 
-To prototype before deciding (`prototypes/registry/`): a `Rest` over the real `Zalsa` fields in a scratch copy of the five decode
-paths, to see which `Zalsa` methods they need that `Rest` lacks, and how many lines move. If that is small, C replaces the `Taken` token
-of the first cut; if decode turns out to need the registry after all (the probe says it does not, in 178 tests), `Taken` with `Option` on
-the cold path remains.
+**What that does to the options**
+
+- A view *without* the registry (the earlier "option C") does not work: decode reads other ingredients.
+- A placeholder needs 21 stubs (L2's problem inside L0's fix): no.
+- **Option D: split the registry around the held entry, with `split_at_mut`.** `Others { before, after }` over the same `Vec`, no `remove`
+  and no `insert`; `Others::get(index)` is `None` for the held index (typed, and only on this cold path, so the hot `lookup_ingredient` is
+  unchanged). The held ingredient is `&mut` from the middle. Positions never move; the arithmetic at `:914` and
+  `assert_ingredient_elsewhere` have no reason to exist.
+- What D still needs is the storage *without* the registry beside it: `&mut ingredient`, `Others`, and the rest of `Zalsa` at once. That
+  is the real size of the change. `zalsa.rs` has 106 methods on `Zalsa`: 25 touch the registry (`lookup_*`, `ingredients`, `insert_jar`,
+  `take`/`replace`, `new_revision`, `evict_lru`, ...) and 81 do not. A `Zalsa { registry, rest }` with `rest` carrying the 81 (and
+  `Zalsa: Deref<Target = Rest>` so callers do not change) is mechanical but wide, and it moves the layout of the hot struct, so it is
+  measured on `wide_queries` and the fetch bench before it is kept.
+- D' (smaller): only what decode uses is in a `DecodeEnv` made from disjoint field borrows (`&mut Table`, the plan map, the nonce, the
+  revision, the sets, and `Others`). That needs no `Rest` split, because the borrows are of named fields in one function body, but
+  `restore_memo` and `Restoring` take what they now take through `ExclusiveMemos<'_>` (a wrapper of `&mut Zalsa`), which would have to
+  be given the same fields.
+
+**Next:** write the second repro (a failed decode leaves the registry whole), and prototype D' on the prototype branch: build the
+`DecodeEnv` from disjoint fields and see whether `ExclusiveMemos::restore_memo` can run on it. If it can, the change is the size of the
+five decoders plus `restore_memo`; if it cannot, D with the `Rest` split is the design and its cost is measured first.
 
 ## Step 2: an index that the registry minted (L0)
 
