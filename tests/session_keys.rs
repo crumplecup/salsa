@@ -69,11 +69,11 @@ fn queries_keyed_by_tracked_interned_and_supertype_keys_run_in_a_session() {
 
     salsa::with_session(&db as &dyn Database, |session| {
         let in_session = (
-            weight_of::in_session(session, session.adopt(node)),
-            length_of::in_session(session, session.adopt(name)),
-            describe::in_session(session, session.adopt(Thing::Cell(cell))),
-            describe::in_session(session, session.adopt(Thing::Name(name))),
-            describe::in_session(session, session.adopt(Thing::Node(node))),
+            weight_of::in_session(session, session.adopt(node).unwrap()),
+            length_of::in_session(session, session.adopt(name).unwrap()),
+            describe::in_session(session, session.adopt(Thing::Cell(cell)).unwrap()),
+            describe::in_session(session, session.adopt(Thing::Name(name)).unwrap()),
+            describe::in_session(session, session.adopt(Thing::Node(node)).unwrap()),
         );
         assert_eq!(in_session, plain);
     })
@@ -98,7 +98,7 @@ fn fields_of_interned_and_tracked_structs_are_read_from_the_slot_a_session_kept(
 
     salsa::with_session(&db as &dyn Database, |session| {
         // An interned struct that was made elsewhere is adopted, and one made in the session is not.
-        let adopted = session.adopt_slot(name);
+        let adopted = session.adopt_slot(name).unwrap();
         assert_eq!(Name::text_in(adopted, session), name.text(&db));
         let made = Name::new_in(session, "hello".to_string());
         assert_eq!(Name::text_in(made, session), "hello");
@@ -110,7 +110,7 @@ fn fields_of_interned_and_tracked_structs_are_read_from_the_slot_a_session_kept(
         assert_ne!(other.id(), made.id());
 
         // A tracked struct's fields, tracked and not.
-        let slot = session.adopt_slot(node);
+        let slot = session.adopt_slot(node).unwrap();
         assert_eq!(*Node::weight_in(slot, session), *node.weight(&db));
         assert_eq!(*Node::weight_in(slot, session), 105);
         assert_eq!(weight_of::in_session(session, slot.key()), 210);

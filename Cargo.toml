@@ -119,6 +119,10 @@ name = "claim_path"
 harness = false
 
 [[bench]]
+name = "door"
+harness = false
+
+[[bench]]
 name = "verify_edges"
 harness = false
 

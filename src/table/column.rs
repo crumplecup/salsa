@@ -123,6 +123,10 @@ pub trait Shape: 'static {
 
     /// The directory for a guard of this shape.
     fn typed_dir<M>(dirs: &Self::Dirs<M>, pos: SlotPos) -> &Dir<M>;
+
+    /// Whether a slot of the type `slot` is one that this shape is of. A shape of many says no: what it is of is for the kinds that
+    /// make it up to say.
+    fn holds_slot_type(slot: std::any::TypeId) -> bool;
 }
 
 /// The directory of a column of one struct ingredient.
@@ -134,6 +138,11 @@ pub struct OneDir<M> {
 
 impl<T: 'static> Shape for One<T> {
     type Dirs<M> = OneDir<M>;
+
+    #[inline(always)]
+    fn holds_slot_type(slot: std::any::TypeId) -> bool {
+        slot == std::any::TypeId::of::<T>()
+    }
 
     fn dirs<M>(structs: &[IngredientIndex]) -> OneDir<M> {
         let [ingredient] = *structs else {
@@ -157,6 +166,10 @@ impl<T: 'static> Shape for One<T> {
 
 impl Shape for Many {
     type Dirs<M> = Box<[(IngredientIndex, Dir<M>)]>;
+
+    fn holds_slot_type(_: std::any::TypeId) -> bool {
+        false
+    }
 
     fn dirs<M>(structs: &[IngredientIndex]) -> Self::Dirs<M> {
         structs.iter().map(|&s| (s, Dir::default())).collect()

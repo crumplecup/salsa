@@ -321,6 +321,18 @@ impl Table {
         (slot.0 < page.allocated.load(Ordering::Acquire) as usize).then_some(page.ingredient)
     }
 
+    /// The type of the slots of the page of `id`, if `id` is an initialized slot of this table: what an id that was not made by this
+    /// table's storage may not be.
+    #[inline]
+    pub(crate) fn initialized_slot_type(&self, id: Id) -> Option<TypeId> {
+        if id.index() as usize / PAGE_LEN >= MAX_PAGES {
+            return None;
+        }
+        let (page, slot) = split_id(id);
+        let page = self.pages.get(page.0)?;
+        (slot.0 < page.allocated.load(Ordering::Acquire) as usize).then_some(page.slot_type_id)
+    }
+
     /// A pointer to the slot `id` if it is an initialized slot of `ingredient`, without trusting a
     /// serialized ID: one lookup for what [`Self::initialized_ingredient_index`] and
     /// [`Self::get_raw`] check together. Generation validation remains the ingredient's responsibility.

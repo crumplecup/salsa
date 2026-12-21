@@ -14,7 +14,7 @@ fn double(db: &dyn Database, cell: Cell) -> u32 {
 fn leak(db: &dyn Database, cell: Cell) {
     // What the query read is held for the length of the query, and is not given back with it: the
     // reading is of this query, and what is kept out of it would be used by one that did not read it.
-    let kept = salsa::with_query(db, |query| double::in_query(query, query.adopt(cell)));
+    let kept = salsa::with_query(db, |query| double::in_query(query, query.adopt(cell).unwrap()));
     let _ = kept;
 }
 

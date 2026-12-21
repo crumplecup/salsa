@@ -15,7 +15,7 @@ fn main() {
     let cell = Cell::new(&db, 1);
     // A key admitted by a plain session is of that session, and a player of a movement does not take it.
     salsa::with_session(&db as &dyn Database, |session| {
-        let key = session.adopt(cell);
+        let key = session.adopt(cell).unwrap();
         salsa::with_movement(&db as &dyn Database, |movement| {
             movement
                 .player(&db as &dyn Database, |player| {

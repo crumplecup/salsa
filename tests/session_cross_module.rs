@@ -64,7 +64,7 @@ mod producer {
     /// `quadruple` is private to `producer`, and is called from `producer`, outside of the module that defines it.
     pub fn quadruple_in_a_session(db: &dyn Database, cell: Cell) -> u32 {
         salsa::with_session(db, |session| {
-            inner::quadruple::in_session(session, session.adopt(cell))
+            inner::quadruple::in_session(session, session.adopt(cell).unwrap())
         })
         .unwrap()
     }
@@ -77,7 +77,7 @@ fn a_public_query_is_called_in_a_session_from_another_module() {
     let db = salsa::DatabaseImpl::default();
     let cell = Cell::new(&db, 4);
     let answer = salsa::with_session(&db as &dyn Database, |session| {
-        double::in_session(session, session.adopt(cell))
+        double::in_session(session, session.adopt(cell).unwrap())
     });
     assert_eq!(answer.unwrap(), 8);
 }
@@ -87,8 +87,14 @@ fn a_query_that_gives_a_borrowed_result_and_one_that_is_crate_visible_are_too() 
     let db = salsa::DatabaseImpl::default();
     let cell = Cell::new(&db, 5);
     salsa::with_session(&db as &dyn Database, |session| {
-        assert_eq!(label::in_session(session, session.adopt(cell)), "cell 5");
-        assert_eq!(triple::in_session(session, session.adopt(cell)), 15);
+        assert_eq!(
+            label::in_session(session, session.adopt(cell).unwrap()),
+            "cell 5"
+        );
+        assert_eq!(
+            triple::in_session(session, session.adopt(cell).unwrap()),
+            15
+        );
     })
     .unwrap();
 }
@@ -106,7 +112,10 @@ fn a_key_that_has_the_lifetime_of_the_database_is_adopted_and_read_in_a_session(
     let cell = Cell::new(&db, 7);
     let item = make(&db, cell);
     salsa::with_session(&db as &dyn Database, |session| {
-        assert_eq!(number_of::in_session(session, session.adopt(item)), 107);
+        assert_eq!(
+            number_of::in_session(session, session.adopt(item).unwrap()),
+            107
+        );
     })
     .unwrap();
 }
@@ -114,9 +123,9 @@ fn a_key_that_has_the_lifetime_of_the_database_is_adopted_and_read_in_a_session(
 #[salsa::tracked(returns(copy))]
 fn reads_in_a_query(db: &dyn Database, cell: Cell) -> u32 {
     salsa::with_query(db, |query| {
-        let key = query.adopt(cell);
+        let key = query.adopt(cell).unwrap();
         let doubled = double::in_query(query, key);
-        let tripled = triple::in_query(query, query.adopt(cell));
+        let tripled = triple::in_query(query, query.adopt(cell).unwrap());
         *doubled + *tripled
     })
 }

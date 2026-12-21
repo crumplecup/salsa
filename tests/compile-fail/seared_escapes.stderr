@@ -1,8 +1,8 @@
 error: lifetime may not live long enough
   --> tests/compile-fail/seared_escapes.rs:17:46
    |
-17 |     let kept = salsa::with_query(db, |query| double::in_query(query, query.adopt(cell)));
-   |                                       ------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
+17 |     let kept = salsa::with_query(db, |query| double::in_query(query, query.adopt(cell).unwrap()));
+   |                                       ------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
    |                                       |    |
    |                                       |    return type of closure is Seared<'_, '2, u32>
    |                                       has type `&Query<'_, '1, dyn Database>`

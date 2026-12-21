@@ -455,7 +455,7 @@ pub use self::salsa_value::{Retained, SalsaValue};
 pub use self::save::{SaveError, SaveErrorKind};
 pub use self::session::{
     AttachError, Branded, Detached, Movement, OtherStorage, Query, Seared, Session, Slotted,
-    with_movement, with_query, with_session,
+    UnknownStruct, with_movement, with_query, with_session,
 };
 pub use self::storage::{Storage, StorageHandle};
 pub use self::trace::{Handle, Trace, Tracer};

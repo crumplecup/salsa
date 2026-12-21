@@ -51,7 +51,7 @@ fn a_fetch_is_counted_as_a_hit_or_a_cold_one_and_a_run_is_counted() {
 
     // A session reads the same memo, and its hits are hits.
     salsa::with_session(&db as &dyn Database, |session| {
-        let key = session.adopt(cell);
+        let key = session.adopt(cell).unwrap();
         assert_eq!(double::in_session(session, key), 6);
         assert_eq!(double::in_session(session, key), 6);
     })

@@ -52,7 +52,7 @@ fn what_was_detached_is_found_again_in_a_later_session() {
 
     // Nothing of the first session is kept but the handle.
     let kept: Detached<Cell> = salsa::with_session(&db as &dyn Database, |session| {
-        session.detach(session.adopt(cell))
+        session.detach(session.adopt(cell).unwrap())
     })
     .unwrap();
 
@@ -69,7 +69,7 @@ fn a_handle_goes_to_another_thread_and_is_attached_by_a_player() {
     let db = salsa::DatabaseImpl::default();
     let cell = Cell::new(&db, 4);
     let got = salsa::with_movement(&db as &dyn Database, |movement| {
-        let kept = movement.detach(movement.adopt(cell));
+        let kept = movement.detach(movement.adopt(cell).unwrap());
         let handle = db.clone();
         thread::scope(|scope| {
             scope
@@ -97,8 +97,8 @@ fn a_handle_of_a_tracked_and_an_interned_struct_is_found_again() {
     let (node_kept, name_kept): (Detached<Node<'static>>, Detached<Name<'static>>) =
         salsa::with_session(&db as &dyn Database, |session| {
             (
-                session.detach(session.adopt(node)),
-                session.detach(session.adopt(name)),
+                session.detach(session.adopt(node).unwrap()),
+                session.detach(session.adopt(name).unwrap()),
             )
         })
         .unwrap();
@@ -118,9 +118,9 @@ fn the_same_struct_is_the_same_handle() {
     let b = Cell::new(&db, 1);
     let (da, da_again, db_) = salsa::with_session(&db as &dyn Database, |session| {
         (
-            session.detach(session.adopt(a)),
-            session.detach(session.adopt(a)),
-            session.detach(session.adopt(b)),
+            session.detach(session.adopt(a).unwrap()),
+            session.detach(session.adopt(a).unwrap()),
+            session.detach(session.adopt(b).unwrap()),
         )
     })
     .unwrap();
@@ -138,7 +138,7 @@ fn a_handle_of_one_storage_is_not_attached_in_another() {
     // The same slot exists in the other storage, so only the storage can tell them apart.
     let _same_slot = Cell::new(&b, 1);
     let kept = salsa::with_session(&a as &dyn Database, |session| {
-        session.detach(session.adopt(cell))
+        session.detach(session.adopt(cell).unwrap())
     })
     .unwrap();
     let attached = salsa::with_session(&b as &dyn Database, |session| {
@@ -154,7 +154,7 @@ fn a_handle_of_a_tracked_struct_that_no_longer_exists_is_not_attached() {
     let cell = Cell::new(&db, 5);
     let node = node_of(&db, cell).unwrap();
     let kept = salsa::with_session(&db as &dyn Database, |session| {
-        session.detach(session.adopt(node))
+        session.detach(session.adopt(node).unwrap())
     })
     .unwrap();
 
@@ -177,9 +177,9 @@ fn a_handle_is_found_again_for_a_database_with_no_session() {
     let name = Name::new(&db, "hello".to_string());
     let (node_kept, name_kept, cell_kept) = salsa::with_session(&db as &dyn Database, |session| {
         (
-            session.detach(session.adopt(node)),
-            session.detach(session.adopt(name)),
-            session.detach(session.adopt(cell)),
+            session.detach(session.adopt(node).unwrap()),
+            session.detach(session.adopt(name).unwrap()),
+            session.detach(session.adopt(cell).unwrap()),
         )
     })
     .unwrap();
@@ -199,11 +199,58 @@ fn a_handle_is_not_found_again_for_the_database_of_another_storage() {
     let cell = Cell::new(&a, 1);
     let _same_slot = Cell::new(&b, 1);
     let kept = salsa::with_session(&a as &dyn Database, |session| {
-        session.detach(session.adopt(cell))
+        session.detach(session.adopt(cell).unwrap())
     })
     .unwrap();
     assert!(matches!(
         kept.to_db(&b as &dyn Database),
         Err(salsa::OtherStorage)
     ));
+}
+
+#[test]
+fn a_struct_of_another_database_is_not_adopted() {
+    let a = salsa::DatabaseImpl::default();
+    let empty = salsa::DatabaseImpl::default();
+    let other_kind = salsa::DatabaseImpl::default();
+    let cell = Cell::new(&a, 1);
+    // A database that has made nothing has no slot for the id; one that made a struct of another kind has a slot of another type.
+    let _name = Name::new(&other_kind, "x".to_string());
+
+    for db in [&empty, &other_kind] {
+        let adopted =
+            salsa::with_session(db as &dyn Database, |session| session.adopt(cell).err()).unwrap();
+        assert_eq!(adopted, Some(salsa::UnknownStruct));
+    }
+}
+
+#[derive(Clone, Copy, salsa::Supertype)]
+enum Either<'db> {
+    Cell(Cell),
+    Name(Name<'db>),
+}
+
+#[test]
+fn a_supertype_is_adopted_for_the_slots_of_any_variant_and_no_other() {
+    let a = salsa::DatabaseImpl::default();
+    let b = salsa::DatabaseImpl::default();
+    let cell = Cell::new(&a, 1);
+    let name = Name::new(&a, "n".to_string());
+    // In `b` the slot of the same id is of a kind that is not a variant, or there is none.
+    let node_cell = Cell::new(&b, 1);
+    let _node = node_of(&b, node_cell);
+
+    salsa::with_session(&a as &dyn Database, |session| {
+        assert!(session.adopt(Either::Cell(cell)).is_ok());
+        assert!(session.adopt(Either::Name(name)).is_ok());
+    })
+    .unwrap();
+    // `b` has made no interned value: the id of one is no slot of a variant there.
+    salsa::with_session(&b as &dyn Database, |session| {
+        assert_eq!(
+            session.adopt(Either::Name(name)).err(),
+            Some(salsa::UnknownStruct)
+        );
+    })
+    .unwrap();
 }

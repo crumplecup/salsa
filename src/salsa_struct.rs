@@ -158,6 +158,13 @@ pub trait SalsaStructInDb: Sized {
     /// says that a guard of one is read with the column of a query of it.
     type Shape: crate::table::column::Shape;
 
+    /// Whether a slot of the type `slot` holds a struct of this kind: what a slot is made of is a type of its own (`Value<C>`), which
+    /// the kind alone knows. A supertype is of the slots of any of its variants.
+    #[inline(always)]
+    fn is_slot_type(slot: TypeId) -> bool {
+        <Self::Shape as crate::table::column::Shape>::holds_slot_type(slot)
+    }
+
     /// Return the guard of the slot of `id`, which the columns of the queries are read with.
     fn guard(zalsa: &Zalsa, id: Id) -> SlotGuard<'_, Self::Shape>;
 

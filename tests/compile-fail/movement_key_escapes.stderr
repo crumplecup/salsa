@@ -1,8 +1,8 @@
 error: lifetime may not live long enough
   --> tests/compile-fail/movement_key_escapes.rs:12:70
    |
-12 |     let kept = salsa::with_movement(&db as &dyn Database, |movement| movement.adopt(cell)).unwrap();
-   |                                                            --------- ^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
+12 |     let kept = salsa::with_movement(&db as &dyn Database, |movement| movement.adopt(cell).unwrap()).unwrap();
+   |                                                            --------- ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
    |                                                            |       |
    |                                                            |       return type of closure is Branded<'_, '2, Cell, salsa::plumbing::One<salsa::plumbing::input::Value<Cell>>>
    |                                                            has type `&Movement<'_, '1>`

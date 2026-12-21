@@ -18,7 +18,7 @@ fn double(db: &dyn Database, cell: Cell) -> u32 {
 #[salsa::tracked(returns(copy))]
 fn read_each_time(db: &dyn Database, cell: Cell) -> u32 {
     salsa::with_query(db, |query| {
-        let key = query.adopt(cell);
+        let key = query.adopt(cell).unwrap();
         (0..100).map(|_| double::in_session(query, key)).sum()
     })
 }
@@ -27,7 +27,7 @@ fn read_each_time(db: &dyn Database, cell: Cell) -> u32 {
 #[salsa::tracked(returns(copy))]
 fn read_once(db: &dyn Database, cell: Cell) -> u32 {
     salsa::with_query(db, |query| {
-        let key = query.adopt(cell);
+        let key = query.adopt(cell).unwrap();
         let doubled = double::in_query(query, key);
         (0..100).map(|_| *doubled).sum()
     })

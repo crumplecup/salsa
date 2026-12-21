@@ -154,6 +154,11 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             type Shape = zalsa::Many;
 
             #[inline]
+            fn is_slot_type(slot: ::core::any::TypeId) -> bool {
+                false #( || <#variant_types_static as zalsa::SalsaStructInDb>::is_slot_type(slot) )*
+            }
+
+            #[inline]
             fn guard(zalsa: &zalsa::Zalsa, id: zalsa::Id) -> zalsa::SlotGuard<'_, Self::Shape> {
                 // Note that we need to use `dyn_guard` here, as the `Id` could map to any variant
                 // of the supertype enum.

@@ -35,7 +35,7 @@ fn a_query_run_in_a_session_is_the_same_query() {
     // The same memo is read through both paths, so the query runs once.
     assert_eq!(double(&db, cell), 20);
     salsa::with_session(&db as &dyn Database, |session| {
-        let cell = session.adopt(cell);
+        let cell = session.adopt(cell).unwrap();
         assert_eq!(double::in_session(session, cell), 20);
         assert_eq!(double::in_session(session, cell), 20);
         assert_eq!(label::in_session(session, cell), "cell 10");
@@ -46,7 +46,7 @@ fn a_query_run_in_a_session_is_the_same_query() {
     // After a write the session finds the query stale, as a plain call does.
     cell.set_value(&mut db).to(11);
     salsa::with_session(&db as &dyn Database, |session| {
-        let cell = session.adopt(cell);
+        let cell = session.adopt(cell).unwrap();
         assert_eq!(double::in_session(session, cell), 22);
     })
     .unwrap();
@@ -64,7 +64,7 @@ fn sessions_are_for_threads_that_run_a_job() {
             let db = db.clone();
             threads.spawn(move || {
                 salsa::with_session(&db as &dyn Database, |session| {
-                    let cell = session.adopt(cell);
+                    let cell = session.adopt(cell).unwrap();
                     assert_eq!(double::in_session(session, cell), 6);
                 })
                 .unwrap();
@@ -79,7 +79,7 @@ fn an_input_adopted_in_a_session_is_read_from_its_slot() {
     let cell = Cell::new(&db, 10, "ten".to_string());
 
     salsa::with_session(&db as &dyn Database, |session| {
-        let slot = session.adopt_slot(cell);
+        let slot = session.adopt_slot(cell).unwrap();
         assert_eq!(slot.field(session, 0).0, 10);
         // The getter that is named for the field gives what the plain getter gives, in its return mode.
         assert_eq!(*Cell::value_in(slot, session), *cell.value(&db));
@@ -93,7 +93,7 @@ fn an_input_adopted_in_a_session_is_read_from_its_slot() {
     // A write is seen by the next session, as it is by a plain read.
     cell.set_value(&mut db).to(11);
     salsa::with_session(&db as &dyn Database, |session| {
-        let slot = session.adopt_slot(cell);
+        let slot = session.adopt_slot(cell).unwrap();
         assert_eq!(slot.field(session, 0).0, 11);
         assert_eq!(double::in_session(session, slot.key()), 22);
     })

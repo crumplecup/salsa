@@ -277,7 +277,7 @@ fn run_all_in(db: &dyn Database, cells: &[Cell], types: usize) -> u32 {
     salsa::with_session(db, |session| {
         let mut sum = 0_u32;
         for &cell in cells {
-            let cell = session.adopt(black_box(cell));
+            let cell = session.adopt(black_box(cell)).unwrap();
             for query in &QUERIES_IN[..types] {
                 sum = sum.wrapping_add(query(session, cell));
             }
@@ -332,7 +332,7 @@ fn attach_cells(bencher: divan::Bencher) {
                 salsa::with_session(&db as &dyn Database, |session| {
                     cells
                         .iter()
-                        .map(|&cell| session.detach(session.adopt(cell)))
+                        .map(|&cell| session.detach(session.adopt(cell).unwrap()))
                         .collect()
                 })
                 .unwrap();
@@ -363,7 +363,7 @@ fn run_players_movement(db: &dyn Database, cells: &[Cell]) -> u32 {
     salsa::with_movement(db, |movement| {
         let keys: Vec<_> = cells
             .iter()
-            .map(|&cell| movement.adopt(black_box(cell)))
+            .map(|&cell| movement.adopt(black_box(cell)).unwrap())
             .collect();
         let mut sum = 0_u32;
         for _ in 0..PLAYERS {
@@ -566,7 +566,7 @@ fn field_reads_in(bencher: divan::Bencher) {
             salsa::with_session(db, |session| {
                 for _ in 0..FIELD_PASSES {
                     for &cell in cells.iter() {
-                        let slot = session.adopt_slot(black_box(cell));
+                        let slot = session.adopt_slot(black_box(cell)).unwrap();
                         for _ in 0..READS {
                             sum = sum.wrapping_add(Cell::value_in(slot, session));
                         }
@@ -635,7 +635,7 @@ fn tracked_reads_in(bencher: divan::Bencher) {
             salsa::with_session(db, |session| {
                 for _ in 0..FIELD_PASSES {
                     for &node in &nodes {
-                        let slot = session.adopt_slot(black_box(node));
+                        let slot = session.adopt_slot(black_box(node)).unwrap();
                         for _ in 0..READS {
                             sum = sum.wrapping_add(*Node::weight_in(slot, session));
                         }
@@ -693,7 +693,7 @@ fn interned_reads_in(bencher: divan::Bencher) {
             salsa::with_session(db, |session| {
                 for _ in 0..FIELD_PASSES {
                     for &name in &names {
-                        let slot = session.adopt_slot(black_box(name));
+                        let slot = session.adopt_slot(black_box(name)).unwrap();
                         for _ in 0..READS {
                             sum = sum.wrapping_add(Name::text_in(slot, session).len());
                         }

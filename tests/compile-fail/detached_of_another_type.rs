@@ -14,7 +14,7 @@ fn main() {
     let db = salsa::DatabaseImpl::default();
     let cell = Cell::new(&db, 1);
     let kept = salsa::with_session(&db as &dyn Database, |session| {
-        session.detach(session.adopt(cell))
+        session.detach(session.adopt(cell).unwrap())
     })
     .unwrap();
     salsa::with_session(&db as &dyn Database, |session| {

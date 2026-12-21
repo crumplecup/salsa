@@ -15,7 +15,7 @@ fn main() {
     let b = salsa::DatabaseImpl::default();
     let cell = Cell::new(&a, 1);
     salsa::with_movement(&a as &dyn Database, |movement_a| {
-        let cell = movement_a.adopt(cell);
+        let cell = movement_a.adopt(cell).unwrap();
         // A key that one movement admitted is not accepted by the players of another.
         salsa::with_movement(&b as &dyn Database, |movement_b| {
             movement_b

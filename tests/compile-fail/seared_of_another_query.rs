@@ -18,7 +18,7 @@ fn uses<'s, 'b>(_query: &Query<'s, 'b, dyn Database>, value: Seared<'s, 'b, u32>
 #[salsa::tracked]
 fn mixed(db: &dyn Database, cell: Cell) {
     salsa::with_query(db, |first| {
-        let read = double::in_query(first, first.adopt(cell));
+        let read = double::in_query(first, first.adopt(cell).unwrap());
         salsa::with_query(db, |second| {
             // It was read by the first query, which is not this one.
             uses(second, read);

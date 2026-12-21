@@ -381,6 +381,19 @@ impl From<OtherStorage> for AttachError {
     }
 }
 
+/// The struct that was offered to a door is not one of this storage: its id names no slot of its kind here, so it was made by another
+/// database. What is of this storage and gone is for [`AttachError`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnknownStruct;
+
+impl std::fmt::Display for UnknownStruct {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the struct is not of this storage: its id names no slot of its kind here")
+    }
+}
+
+impl std::error::Error for UnknownStruct {}
+
 /// Why a detached handle was not let in: what it names is not there to be found by the storage that was asked, as the handle may have
 /// been kept for longer than the struct was, or taken to another storage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -416,6 +429,25 @@ impl From<crate::Gone> for AttachError {
     }
 }
 
+/// The door of a struct that a caller names: it is looked at once, and only an id that is an initialized slot of its kind in this
+/// storage is let in, so no later step meets a slot of another type.
+#[inline]
+fn adopt_to<'s, 'b, S: SalsaStructInDb + AsId>(
+    zalsa: &'s Zalsa,
+    key: S,
+) -> Result<Branded<'s, 'b, S>, UnknownStruct> {
+    let id = key.as_id();
+    if !zalsa.names_a::<S>(id) {
+        return Err(UnknownStruct);
+    }
+    Ok(Branded {
+        id,
+        guard: zalsa.guard_of_live::<S>(id),
+        _brand: Brand(PhantomData),
+        _of: PhantomData,
+    })
+}
+
 #[inline]
 fn attach_to<'s, 'b, S: Detachable>(
     zalsa: &'s Zalsa,
@@ -444,24 +476,21 @@ impl<'s, 'b> Movement<'s, 'b> {
     /// The door, for the whole movement: as [`Session::adopt`], and what is found is accepted by every
     /// player's session.
     #[inline]
-    pub fn adopt<S: SalsaStructInDb + AsId>(&self, key: S) -> Branded<'s, 'b, S> {
-        let id = key.as_id();
-        Branded {
-            id,
-            guard: self.zalsa.guard_of_live::<S>(id),
-            _brand: Brand(PhantomData),
-            _of: PhantomData,
-        }
+    pub fn adopt<S: SalsaStructInDb + AsId>(
+        &self,
+        key: S,
+    ) -> Result<Branded<'s, 'b, S>, UnknownStruct> {
+        adopt_to(self.zalsa, key)
     }
 
     /// [`Self::adopt`] for a struct whose slot is kept too, as [`Session::adopt_slot`].
     #[inline]
-    pub fn adopt_slot<S: SlotStruct>(&self, key: S) -> Slotted<'s, 'b, S> {
+    pub fn adopt_slot<S: SlotStruct>(&self, key: S) -> Result<Slotted<'s, 'b, S>, UnknownStruct> {
         let id = key.as_id();
-        Slotted {
-            key: self.adopt(key),
+        Ok(Slotted {
+            key: self.adopt(key)?,
             resolved: S::resolve(self.zalsa, id),
-        }
+        })
     }
 
     /// Names a key of this movement with no borrow, to keep or to send.
@@ -523,17 +552,14 @@ impl<'s, 'b> Movement<'s, 'b> {
 
 impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
     /// The door: what is known of a name made elsewhere is that it is a name. The slot is looked up
-    /// in this session's storage, which panics, as a query would, when it is not of it; and what is
+    /// in this session's storage, and a name that is not of it (made by another database) is not let in; what is
     /// found there is kept.
     #[inline]
-    pub fn adopt<S: SalsaStructInDb + AsId>(&self, key: S) -> Branded<'s, 'b, S> {
-        let id = key.as_id();
-        Branded {
-            id,
-            guard: self.zalsa.guard_of_live::<S>(id),
-            _brand: Brand(PhantomData),
-            _of: PhantomData,
-        }
+    pub fn adopt<S: SalsaStructInDb + AsId>(
+        &self,
+        key: S,
+    ) -> Result<Branded<'s, 'b, S>, UnknownStruct> {
+        adopt_to(self.zalsa, key)
     }
 
     /// The value of the query of `C` for `key`.
@@ -629,6 +655,18 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
         self.adopt_known(id)
     }
 
+    /// A struct that this session's storage has just made, and so is of it: the door that needs no look, for the code that a macro
+    /// writes where the struct is made. A struct that was made anywhere else goes through [`Self::adopt_slot`].
+    #[doc(hidden)]
+    #[inline]
+    pub fn adopt_made_slot<S: SlotStruct>(&self, made: S) -> Slotted<'s, 'b, S> {
+        let id = made.as_id();
+        Slotted {
+            key: self.adopt_known(id),
+            resolved: S::resolve(self.zalsa, id),
+        }
+    }
+
     /// [`Self::intern`], which keeps the slot of what was interned too.
     #[inline]
     pub fn intern_slotted<C, Key>(
@@ -703,12 +741,12 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
 
     /// [`Self::adopt`] for a struct whose slot is kept too, which what is read of it is read from.
     #[inline]
-    pub fn adopt_slot<S: SlotStruct>(&self, key: S) -> Slotted<'s, 'b, S> {
+    pub fn adopt_slot<S: SlotStruct>(&self, key: S) -> Result<Slotted<'s, 'b, S>, UnknownStruct> {
         let id = key.as_id();
-        Slotted {
-            key: self.adopt(key),
+        Ok(Slotted {
+            key: self.adopt(key)?,
             resolved: S::resolve(self.zalsa, id),
-        }
+        })
     }
 
     /// Names a key of this session with no borrow, to keep or to send.

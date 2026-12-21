@@ -19,7 +19,7 @@ error[E0521]: borrowed data escapes outside of closure
 error[E0521]: borrowed data escapes outside of closure
   --> tests/compile-fail/movement_cross_movement.rs:23:21
    |
-18 |         let cell = movement_a.adopt(cell);
+18 |         let cell = movement_a.adopt(cell).unwrap();
    |             ---- `cell` declared here, outside of the closure body
 19 |         // A key that one movement admitted is not accepted by the players of another.
 20 |         salsa::with_movement(&b as &dyn Database, |movement_b| {

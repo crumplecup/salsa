@@ -24,7 +24,7 @@ fn double(db: &dyn Database, cell: Cell) -> u32 {
 #[salsa::tracked(returns(copy))]
 fn many_doubles(db: &dyn Database, cell: Cell) -> u32 {
     salsa::with_query(db, |query| {
-        let key = query.adopt(cell);
+        let key = query.adopt(cell).unwrap();
         let doubled = double::in_query(query, key);
         (0..1000).map(|_| *doubled).sum()
     })
@@ -80,7 +80,7 @@ impl Cell {
 fn many_triples(db: &dyn Database, cell: Cell) -> u32 {
     use salsa::plumbing::KeyedFn;
     salsa::with_query(db, |query| {
-        let key = query.adopt(cell);
+        let key = query.adopt(cell).unwrap();
         let tripled = Cell::__salsa_fn_tripled().read(query, key);
         let quadrupled = Cell::__salsa_fn_quadrupled().read(query, key);
         (0..100).map(|_| *tripled + *quadrupled).sum()

@@ -30,7 +30,7 @@ fn a_job_that_is_not_cancelled_is_ok() {
     let db = salsa::DatabaseImpl::default();
     let cell = Cell::new(&db, 4);
     let got = salsa::with_session(&db as &dyn Database, |session| {
-        double::in_session(session, session.adopt(cell))
+        double::in_session(session, session.adopt(cell).unwrap())
     });
     assert_eq!(got.unwrap(), 8);
 }
@@ -39,7 +39,7 @@ fn a_job_that_is_not_cancelled_is_ok() {
 fn a_cancellation_that_ends_the_job_is_given_back() {
     let (db, cell) = cancelled_db();
     let got = salsa::with_session(&db as &dyn Database, |session| {
-        double::in_session(session, session.adopt(cell))
+        double::in_session(session, session.adopt(cell).unwrap())
     });
     assert!(matches!(got, Err(Cancelled::Local)), "{got:?}");
 }
@@ -48,7 +48,7 @@ fn a_cancellation_that_ends_the_job_is_given_back() {
 fn a_cancellation_the_job_swallowed_is_given_back_all_the_same() {
     let (db, cell) = cancelled_db();
     let got = salsa::with_session(&db as &dyn Database, |session| {
-        let key = session.adopt(cell);
+        let key = session.adopt(cell).unwrap();
         // The job catches the unwind and goes on, as code that is careless of unwinding may.
         let swallowed = Cancelled::catch(AssertUnwindSafe(|| double::in_session(session, key)));
         assert!(swallowed.is_err());
@@ -61,7 +61,7 @@ fn a_cancellation_the_job_swallowed_is_given_back_all_the_same() {
 fn a_cancellation_does_not_outlast_its_session() {
     let (db, cell) = cancelled_db();
     let first = salsa::with_session(&db as &dyn Database, |session| {
-        double::in_session(session, session.adopt(cell))
+        double::in_session(session, session.adopt(cell).unwrap())
     });
     assert!(first.is_err());
 
@@ -69,7 +69,7 @@ fn a_cancellation_does_not_outlast_its_session() {
     let other = salsa::DatabaseImpl::default();
     let cell = Cell::new(&other, 5);
     let second = salsa::with_session(&other as &dyn Database, |session| {
-        double::in_session(session, session.adopt(cell))
+        double::in_session(session, session.adopt(cell).unwrap())
     });
     assert_eq!(second.unwrap(), 10);
 }
@@ -80,7 +80,7 @@ fn a_cancelled_session_inside_a_session_cancels_the_one_around_it() {
     let got = salsa::with_session(&db as &dyn Database, |_outer| {
         // The inner result is dropped, so the outer job would return normally.
         let _ = salsa::with_session(&db as &dyn Database, |session| {
-            double::in_session(session, session.adopt(cell))
+            double::in_session(session, session.adopt(cell).unwrap())
         });
         7
     });

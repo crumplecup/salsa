@@ -433,7 +433,7 @@ macro_rules! setup_tracked_struct {
                         query.zalsa_local(),
                         ($($field_id,)*)
                     );
-                    query.adopt_slot(this)
+                    query.adopt_made_slot(this)
                 }
 
                 $(

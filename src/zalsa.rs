@@ -721,6 +721,14 @@ impl Zalsa {
         T::guard(self, id)
     }
 
+    /// Whether `id` is an initialized slot of the kind `T` in this storage, which is what a handle that was made elsewhere may not be.
+    #[inline]
+    pub(crate) fn names_a<T: SalsaStructInDb>(&self, id: Id) -> bool {
+        self.table()
+            .initialized_slot_type(id)
+            .is_some_and(T::is_slot_type)
+    }
+
     /// The guard of the slot `id` names, or why it names none now: for a caller that holds no handle of the struct, so that the id
     /// may be stale.
     #[cfg_attr(feature = "persistence", inline(never))]
