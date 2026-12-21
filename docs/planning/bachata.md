@@ -206,6 +206,44 @@ then takes a `FunctionKey` and cannot fail, its `expect` is gone, and the seven 
    typed head, converted in `restore_memo` where `Decoding` is held, or a `DeserializeSeed` that carries the check. Which one costs less
    of the memo's format?
 
+### Step 2, redone at the level of the guarantees (prototype `prototypes/registry/kinds.rs`)
+
+The questions above chased individual panics. The design question is which guarantees at L0 compose upward, so here they are, and the
+three open questions become "which boundary mints it":
+
+| guarantee | type | issued by |
+|---|---|---|
+| a number names an entry | `Index<Any>` | `Registry::admit`, cold, for a number from outside |
+| the entry is of kind K | `Index<K>` (`K` sealed: `Function`, `Struct`, ...) | the registrant of K (it knows), or `Registry::narrow::<K>`, cold |
+| a key of a function | `Key<Function>` (an `Index<Function>` and an `Id`) | `Index<Function>::key(id)` |
+| a function ingredient, no kind check | `&dyn FunctionLike` | `Registry::function(Index<Function>)` |
+
+`Index<K>` is a `u32` with a `PhantomData<fn() -> K>`: the same four bytes, `Copy`, `erase()` is free, and the way back is one cold
+check. Hot code that holds an `Index<Function>` or a `Key<Function>` (cycle heads, lock owners, the seven `lookup_function` callers) does
+no kind check and has no `expect`.
+
+**Checked in the prototype:** a function key finds its function without a check; sizes are as today's (`Index` 4 bytes); a number from
+outside is admitted, then narrowed once, and the wrong kind is `None`. **Must not compile, and does not:** a struct index as a function
+index; an erased index where a function index is needed; forging an `Index`; making a function key from a struct index; a function key as
+a struct key.
+
+**What it does not yet remove.** `Registry::function` still has a `match` whose other arm is `unreachable!`: no value of the type can
+reach it, but it is a written panic and a branch. Removing it takes typed storage per kind (the function ingredients in a vector of their
+own, indexed by their local number), which is the same move the typed memo columns made, and changes the hot lookup, so it is measured
+before it is chosen. Until then the arm is the honest cost, and it is no worse than today's `as_function()` returning `Option`.
+
+**Performance:** neutral by construction for the types (no size or layout change). The lookup keeps its bounds check; the kind check
+moves from every use to the boundary that mints the index.
+
+**Where it composes upward:** L1 (a page stamps an `Index<Struct>`, so `Table::guard` can drop the `TypeId` assert of pillar 7), L2
+(capabilities are reached through the kind: `Index<Function>` has memo methods, `Index<Struct>` does not, so the default panicking
+methods of `Ingredient` are not reachable), L4 (a cycle head is a `Key<Function>`).
+
+**Next:** the real change, in two commits: (a) `Index<K>` replaces `IngredientIndex` in the registry and the registrants, with
+`IngredientIndex` kept as the erased `Any` so nothing above moves; (b) `DatabaseKeyIndex` becomes `Key<K>` and cycle heads and lock
+owners hold `Key<Function>`, with `CycleHeads`' restore as the boundary that narrows (decided when its persistence is read: whether saved
+heads exist at all is still open question 2).
+
 ## Then, in order
 
 2. L1 (after step 2): liveness as a type, so the infallible guard exists only for kinds that cannot be gone, and the boundary proofs of a plain fetch
