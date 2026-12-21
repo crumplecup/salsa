@@ -272,8 +272,25 @@ Read before designing, as the rule of the order asks. What the callers say:
   the `ClaimGuard` exists. A type removes it only if the guard holds a stable handle to its entry (a slab slot instead of a hash probe),
   which is a data-structure change with its own measurement, not a token. The dependency-graph `unwrap`s are the same shape.
 
-So the type work that is left at these layers is bigger than a step each: a typed struct id at the macro boundary (L1), and stable entries
-for claims (L4). Both change a hot or contended structure, so each starts with a micro-bench and a prototype.
+### Correction: every one of these is a token exchange; what differs is what the token must carry
+
+The paragraph above reasoned about sites. The design is token passing, so the question for each is what the token has to *carry* so that
+the check has nothing left to do:
+
+- **Claim (L4).** `ClaimGuard` is the token, but it carries the *key*, so every use re-finds its entry by hash probe and `expect`s it. A
+  token that carries the entry removes the probe and the five `expect`s together. Entries cannot be held by reference while they live in a
+  `HashTable` behind a mutex, and a slab with a hash index only moves the fallible probe to the index removal. What does carry an entry is a
+  *cell at the slot of the struct*: the claim state of `(query, struct)` stored beside the memo pointer in the column, which is already
+  address-stable, already touched by the fetch that is about to claim, and already addressed by the `TypedSlot` in hand. Then `try_claim`
+  takes the cell, the guard holds `&ClaimCell`, release and transfer touch it with no lookup, and nothing can be "claimed twice" in a way
+  that needs a panic. Costs to measure first: +8 bytes per memo slot (storage, which is cheap), the cell's generation check for a stale
+  tracked-struct key (the cell stores the full key, since slot reuse changes the generation), and the shard mutex that still couples a
+  state change to the dependency graph's edge. Repro first: a micro-bench of cold claim/release in callgrind, hash table against cell.
+- **Liveness (L1).** The token is `Live<'db, S>`: minted from the `'db` handle, from `try_guard_for` succeeding, and from the running
+  query's frame; consumed by the infallible guard, which then exists only on that token. The read lock stays (it is synchronization, not a
+  check), but the *caller's claim* that the id is live becomes a value.
+- **Capability and function index (L2).** The token is the typed index, which exists; what it cannot carry is that the registry slot holds
+  that kind, which needs the kind in the storage (an entry enum per kind), cheap on the cold paths that use it.
 
 ## Then, in order
 
