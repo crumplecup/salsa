@@ -1303,6 +1303,30 @@ mod field_inspection_tests {
         );
     }
 
+    /// While an ingredient is taken out for decoding, an index still finds the ingredient that has it: the registry does not move.
+    ///
+    /// Repro for bachata step 1 (`docs/planning/bachata.md`): `take_ingredient` removes the entry, so every later ingredient is found
+    /// one position early, and a lookup of such an index gives its neighbour without a panic.
+    #[test]
+    #[cfg(feature = "persistence")]
+    #[ignore = "bachata step 1: the registry shifts while an ingredient is taken out"]
+    fn an_index_finds_its_own_ingredient_while_another_is_taken_out() {
+        let mut db = crate::DatabaseImpl::default();
+        let setting = Setting::new(&db, 10);
+        make(&db, setting);
+        let index = db.zalsa().ingredient_index(setting.as_id());
+        let storage = db.zalsa_mut_for_inspection();
+        let later = storage
+            .ingredients()
+            .map(|ingredient| ingredient.ingredient_index())
+            .find(|other| other.as_u32() > index.as_u32())
+            .expect("an ingredient is registered after the setting's");
+        let taken = storage.take_ingredient(index);
+        let found = storage.lookup_ingredient(later).ingredient_index();
+        storage.replace_ingredient(index, taken);
+        assert_eq!(found, later, "the lookup of {later:?} gave {found:?}");
+    }
+
     #[test]
     #[cfg(feature = "persistence")]
     fn ingredient_provenance_survives_temporary_restoration_removal() {
