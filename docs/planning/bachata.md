@@ -337,12 +337,11 @@ cold failure of a design that cannot run out). Done: `attach` and `to_db` return
 `unwrap`/`expect` (its map mirrors say so once, in `forget_dependent`, and `transfer_lock` returns `NewOwnerNotBlocked`, which the
 claim guard turns into one cold give-up because it runs in a drop).
 
-**Open, and why.** `Session::adopt` of a handle from *another database* still reaches the table's page-type assert. A typed door needs the
-kind to say which slot types are its own: for a concrete struct that is its `Value<C>`, and for a supertype it is the union of its
-variants', which `LEAF_TYPE_IDS` does not give (those are the handle types, not the slot types). So the missing contract is an associated
-`SlotTypes` of the kind (a `Shape` that can say whether a page's slot type is of it); with that, `adopt` becomes `Result` at the door
-and the table's `assert_type` is unreachable from it. That touches five macro sites and 71 callers, so it is its own step, measured on
-`wide_queries`, which adopts in a loop.
+**`adopt` (done).** The missing contract was "this id is a slot of this kind in this storage". The kind says which slot types are its
+own (`Shape::holds_slot_type`; a supertype's `is_slot_type` is any of its variants'), the table answers for the id without trusting it,
+and `adopt` returns `UnknownStruct` at the door; a struct that a macro has just made goes through `adopt_made_slot`, which needs no
+look. It costs +18 instructions per adopt (`benches/door.rs`: 46.0 -> 64.0 with `detach`), because the guard still asserts the page type
+itself. Removing that means a guard minted from the checked page, which is the next place the proof can be passed on instead of redone.
 
 ## Then, in order
 
