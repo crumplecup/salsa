@@ -20,7 +20,6 @@ use crate::key::DatabaseKeyIndex;
 use crate::plumbing;
 use crate::salsa_struct::SalsaStructInDb;
 use crate::table::Table;
-#[cfg(feature = "persistence")]
 use crate::table::memo::TypedSlot;
 use crate::views::DatabaseDownCaster;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
@@ -749,9 +748,13 @@ impl<C: Configuration> crate::table::memo::HasColumn<Memo<C>> for IngredientImpl
 
 impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>> {
     #[cfg(feature = "persistence")]
-    fn insert_memo(self, id: Id, memo: memo::Memo<C>) -> &'db memo::Memo<C> {
-        let slot = TypedSlot::of_live(self, id);
-        self.insert_memo_at(self.database_key_index(id), memo, &slot)
+    fn insert_memo(
+        self,
+        id: Id,
+        memo: memo::Memo<C>,
+        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+    ) -> &'db memo::Memo<C> {
+        self.insert_memo_at(self.database_key_index(id), memo, slot)
     }
 
     /// [`Self::insert_memo`] into the table of `id`, for a caller that has it already.
@@ -787,12 +790,17 @@ impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>> {
     }
 
     #[cfg(not(feature = "persistence"))]
-    fn insert_memo(self, id: Id, mut memo: memo::Memo<C>) -> &'db memo::Memo<C> {
+    fn insert_memo(
+        self,
+        id: Id,
+        mut memo: memo::Memo<C>,
+        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+    ) -> &'db memo::Memo<C> {
         let this = self.ingredient();
         if let Some(tracked_struct_ids) = memo.header.revisions.tracked_struct_ids_mut() {
             tracked_struct_ids.shrink_to_fit();
         }
-        let (memo, replaced) = self.insert_memo_into_table_for(id, Box::new(memo));
+        let (memo, replaced) = self.insert_memo_into_table_for(id, Box::new(memo), slot);
         if let Some(old_value) = replaced {
             this.deleted_entries.push_owned(old_value.into_inner());
         }

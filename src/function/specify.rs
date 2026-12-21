@@ -5,6 +5,7 @@ use crate::function::memo::{ErasedMemo, Memo};
 use crate::function::sync::{ClaimResult, Reentrancy};
 use crate::function::{Configuration, IngredientImpl};
 use crate::ingredient_cache::Bound;
+use crate::table::memo::TypedSlot;
 use crate::tracked_struct::TrackedStructInDb;
 use crate::zalsa::{Zalsa, ZalsaDatabase};
 use crate::zalsa_local::{OriginAndExtra, QueryOriginRef, QueryRevisions};
@@ -145,7 +146,12 @@ where
             memo.tracing_debug(),
             key
         );
-        Bound::checked(zalsa, self).insert_memo(key, memo);
+        // The key is of a struct that the running query made, which `specify_context` checked above: its slot is there to be had.
+        let this = Bound::checked(zalsa, self);
+        let slot = TypedSlot::open(this, key).unwrap_or_else(|gone| {
+            panic!("cannot specify a value for a struct that is gone: {gone:?}")
+        });
+        this.insert_memo(key, memo, &slot);
 
         // Record that the current query *specified* a value for this cell.
         zalsa_local.add_output(database_key_index);

@@ -46,6 +46,15 @@ pub(crate) struct TypedSlot<'a, M, Sh: Shape> {
     guard: SlotGuard<'a, Sh>,
 }
 
+impl<M, Sh: Shape> Clone for TypedSlot<'_, M, Sh> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M, Sh: Shape> Copy for TypedSlot<'_, M, Sh> {}
+
 impl<'a, M: Memo, Sh: Shape> TypedSlot<'a, M, Sh> {
     /// The slot of `id` for the memo of an ingredient, in the storage it is bound to, for a caller that holds a handle of the struct.
     #[inline(always)]

@@ -29,8 +29,9 @@ impl<'db, C: Configuration> crate::ingredient_cache::Bound<'db, IngredientImpl<C
     ))]
     pub(super) fn insert_memo_into_table_for(
         self,
-        id: Id,
+        #[cfg_attr(not(feature = "persistence"), allow(unused_variables))] id: Id,
         memo: Box<Memo<C>>,
+        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> (
         &'db Memo<C>,
         Option<super::delete::RetireOnDrop<'db, Memo<C>>>,
@@ -38,7 +39,7 @@ impl<'db, C: Configuration> crate::ingredient_cache::Bound<'db, IngredientImpl<C
         let zalsa = self.zalsa();
         let this = self.ingredient();
         this.touched.touch();
-        let (new, old) = TypedSlot::of_live(self, id).publish(memo);
+        let (new, old) = slot.publish(memo);
         // The guard immediately queues the displaced allocation, including on unwinding.
         let old = old.map(|old| {
             let old = super::delete::SharedBox::displaced(old, zalsa);
@@ -1402,7 +1403,10 @@ mod publication_tests {
             zalsa.current_revision(),
             QueryRevisions::empty(),
         ));
-        let (replacement, retired) = ingredient.insert_memo_into_table_for(key.as_id(), memo);
+        let this = crate::ingredient_cache::Bound::checked(zalsa, ingredient.ingredient());
+        let slot = TypedSlot::of_live(this, key.as_id());
+        let (replacement, retired) =
+            ingredient.insert_memo_into_table_for(key.as_id(), memo, &slot);
         let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _retired = retired;
             panic!("interrupted before choosing a retention path");
@@ -1415,7 +1419,7 @@ mod publication_tests {
             zalsa.current_revision(),
             QueryRevisions::empty(),
         ));
-        let (latest, retired) = ingredient.insert_memo_into_table_for(key.as_id(), memo);
+        let (latest, retired) = ingredient.insert_memo_into_table_for(key.as_id(), memo, &slot);
         drop(retired);
         assert_eq!(original, "original");
         assert_eq!(replacement.value().unwrap(), "replacement");
@@ -1438,8 +1442,10 @@ mod publication_tests {
         ));
         let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // The ingredient is another storage's: it cannot be shown to be this one's.
-            crate::ingredient_cache::Bound::checked(other.zalsa(), ingredient.ingredient())
-                .insert_memo_into_table_for(other_key.as_id(), memo)
+            let this =
+                crate::ingredient_cache::Bound::checked(other.zalsa(), ingredient.ingredient());
+            let slot = TypedSlot::of_live(this, other_key.as_id());
+            this.insert_memo_into_table_for(other_key.as_id(), memo, &slot)
         }));
         assert!(rejected.is_err());
         assert_eq!(original, "original");

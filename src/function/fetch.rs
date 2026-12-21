@@ -285,7 +285,7 @@ where
                 return None;
             }
             ClaimResult::Cycle { .. } => {
-                return Some(self.fetch_cold_cycle(zalsa_local, db, id, function_key));
+                return Some(self.fetch_cold_cycle(zalsa_local, db, id, function_key, slot));
             }
         };
 
@@ -307,7 +307,7 @@ where
 
         #[cfg(all(feature = "persistence", feature = "accumulator"))]
         if !NEEDS_VALUE
-            && let Some(memo) = this.matching_variant::<false>(db, &claim_guard, opt_old_memo)
+            && let Some(memo) = this.matching_variant::<false>(db, &claim_guard, opt_old_memo, slot)
         {
             return Some(memo);
         }
@@ -326,6 +326,7 @@ where
         db: &'db C::DbView,
         id: Id,
         database_key_index: crate::cycle::FunctionKey,
+        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> &'db Memo<C> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
@@ -418,6 +419,7 @@ where
                 self.insert_memo(
                     id,
                     Memo::new(Some(initial_value), zalsa.current_revision(), revisions),
+                    slot,
                 )
             }
         }
