@@ -43,6 +43,11 @@ RULES = [
     (r"src/registry\.rs", r"names an entry of the registry", "type:typed ingredient index"),
     (r"src/sync\.rs", r"more threads run at once", "keep:limit"),
     (r"src/table\.rs", r"allocated index does not match", "keep:internal"),
+    # the plain door (`foreign_handle`): a handle of another database; the typed door for it is `Session::adopt`
+    (r"src/table\.rs", r"it is a handle of another database", "type:identity (storage brand)"),
+    # the writer of a page is of the type of its slots (`wrong_page`)
+    (r"src/table\.rs", r"the writer of page", "keep:internal"),
+    (r"src/zalsa_local\.rs", r"attempted to initialize more slice elements|not all allocated slice elements", "keep:internal"),
     (r"src/table\.rs", r"an inspected slot is an initialized one|unreachable!\(\)", "type:liveness token"),
     (r"src/table\.rs", r"out of bounds access|page has slot type", "type:identity (storage brand)"),
     (r"src/tracked_struct\.rs", r"the free list owns deleted slots", "type:identity (storage brand)"),

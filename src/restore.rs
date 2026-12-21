@@ -117,6 +117,8 @@ pub enum RestoreStateError {
     SlotOutOfRange { id: crate::Id },
     /// A saved slot is in a page that has no room for it.
     PageFull { id: crate::Id },
+    /// A saved slot is in a page of slots of another kind of struct.
+    SlotOfOtherType { id: crate::Id },
     /// A singleton input has one slot, and more than one is saved.
     DuplicateSingleton { id: crate::Id },
     /// The slots of a struct ingredient are saved in the order that they were allocated, and this one is not where
@@ -160,6 +162,12 @@ impl fmt::Display for RestoreStateError {
             }
             Self::PageFull { id } => {
                 write!(f, "saved slot {id:?} is in a page that has no room for it")
+            }
+            Self::SlotOfOtherType { id } => {
+                write!(
+                    f,
+                    "saved slot {id:?} is in a page of another kind of struct"
+                )
             }
             Self::DuplicateSingleton { id } => {
                 write!(f, "saved slot {id:?} is a second one of a singleton input")
@@ -354,8 +362,9 @@ pub(crate) fn allocation_error<E: serde::de::Error>(
 ) -> E {
     use crate::table::RestoreAllocationError;
     state_error(match error {
-        RestoreAllocationError::PageOutOfRange => RestoreStateError::SlotOutOfRange { id },
-        RestoreAllocationError::PageFull => RestoreStateError::PageFull { id },
+        RestoreAllocationError::OutOfRange => RestoreStateError::SlotOutOfRange { id },
+        RestoreAllocationError::Full => RestoreStateError::PageFull { id },
+        RestoreAllocationError::OtherType => RestoreStateError::SlotOfOtherType { id },
     })
 }
 

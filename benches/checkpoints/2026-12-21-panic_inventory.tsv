@@ -42,7 +42,7 @@ src/ownership.rs:67	type:identity (storage brand)	assert	assert!(
 src/ownership.rs:75	type:identity (storage brand)	expect	.expect("ownership resolver requires a registered database view");
 src/ownership.rs:179	type:ownership once	expect	.expect("ownership publication token exhausted");
 src/registry.rs:47	type:typed ingredient index	expect	.expect("an ingredient index names an entry of the registry");
-src/restore.rs:299	external	unreachable	unreachable!("format errors are returned directly")
+src/restore.rs:307	external	unreachable	unreachable!("format errors are returned directly")
 src/revision.rs:30	keep:limit	unwrap	generation: const { NonZeroUsize::new(START).unwrap() },
 src/revision.rs:37	keep:limit	unwrap	generation: NonZeroUsize::new(g).unwrap(),
 src/rows.rs:141	external	expect	.push(u32::try_from(self.bytes.len()).expect("fewer than 4 GiB of rows are made"));
@@ -58,16 +58,16 @@ src/sync.rs:115	keep:limit	panic	panic!("more threads run at once than a thread 
 src/sync.rs:143	keep:poison	unwrap	self.0.lock().unwrap()
 src/sync.rs:147	keep:poison	unwrap	self.0.get_mut().unwrap()
 src/sync.rs:158	keep:poison	unwrap	self.0.wait(guard).unwrap()
-src/table.rs:33	keep:limit	assert	const _: () = assert!(PAGE_LEN <= u32::MAX as usize);
-src/table.rs:228	keep:limit	assert	assert!(idx < MAX_PAGES, "the table has no room for another page");
-src/table.rs:277	keep:poison	assert	assert!(idx < PAGE_LEN);
-src/table.rs:490	keep:internal	assert_eq	assert_eq!(
-src/table.rs:667	type:liveness token	unreachable	|| unreachable!("an inspected slot is an initialized one"),
-src/table.rs:701	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{}` is uninitialized", page_index.0));
-src/table.rs:903	keep:poison	expect	.expect("collected exactly PAGE_LEN entries");
-src/table.rs:923	type:identity (storage brand)	assert	assert!(
-src/table.rs:995	type:identity (storage brand)	panic	panic!(
-src/table.rs:1016	type:liveness token	unreachable	unreachable!()
+src/table.rs:35	keep:limit	assert	const _: () = assert!(PAGE_LEN <= u32::MAX as usize);
+src/table.rs:230	keep:limit	assert	assert!(idx < MAX_PAGES, "the table has no room for another page");
+src/table.rs:279	keep:poison	assert	assert!(idx < PAGE_LEN);
+src/table.rs:696	type:liveness token	unreachable	|| unreachable!("an inspected slot is an initialized one"),
+src/table.rs:730	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{}` is uninitialized", page_index.0));
+src/table.rs:936	keep:poison	expect	.expect("collected exactly PAGE_LEN entries");
+src/table.rs:956	type:identity (storage brand)	assert	assert!(
+src/table.rs:1031	keep:internal	panic	panic!(
+src/table.rs:1067	type:identity (storage brand)	panic	panic!("`{id:?}` {reason}: it is a handle of another database")
+src/table.rs:1086	type:liveness token	unreachable	unreachable!()
 src/tracked_struct.rs:530	keep:misuse	expect	.expect("cannot create a tracked struct disambiguator outside of a tracked function")
 src/tracked_struct.rs:544	keep:misuse	expect	.expect("identity was reserved when creating this tracked struct")
 src/tracked_struct.rs:547	keep:misuse	expect	.expect("cannot store a tracked struct ID outside of a tracked function");
@@ -101,8 +101,8 @@ src/zalsa_local.rs:1771	type:query origin shape	panic	QueryOriginKind::Assigned 
 src/zalsa_local.rs:1849	type:query origin shape	unreachable	QueryOriginKind::Assigned => unreachable!(),
 src/zalsa_local.rs:2056	keep:limit	panic	Err(_) => panic!("slice allocation is too large"),
 src/zalsa_local.rs:2060	keep:limit	panic	Err(_) => panic!("slice-with-header allocation is too large"),
-src/zalsa_local.rs:2122	unclassified	assert	assert!(
-src/zalsa_local.rs:2147	unclassified	assert_eq	assert_eq!(
+src/zalsa_local.rs:2122	keep:internal	assert	assert!(
+src/zalsa_local.rs:2147	keep:internal	assert_eq	assert_eq!(
 src/zalsa_local.rs:2546	type:protocol token (claim / blocked edge)	assert_eq	assert_eq!(stack.len(), self.push_len, "mismatched push and pop");
 src/zalsa_local.rs:2547	type:protocol token (claim / blocked edge)	unwrap	f(stack.last_mut().unwrap())
 src/accumulator/accumulated.rs:86	type:typed map	unwrap	Ok(self.as_dyn_any().downcast_ref().unwrap())
@@ -148,4 +148,4 @@ src/table/column.rs:196	type:typed ingredient index	panic	panic!(
 src/table/column.rs:509	keep:internal	assert	assert!(
 src/tracked_struct/slot.rs:246	type:ownership once	unwrap	.unwrap();
 src/tracked_struct/slot.rs:325	type:ownership once	expect	.expect("the write guard owns this slot's lock");
-src/tracked_struct/slot.rs:444	type:ownership once	expect	.expect("the free-slot owner excludes writers");
+src/tracked_struct/slot.rs:445	type:ownership once	expect	.expect("the free-slot owner excludes writers");

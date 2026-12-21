@@ -400,7 +400,7 @@ panics that the ZST lets us delete from the inner path. Cost rule: instructions 
   compared an erased ingredient to the one called (`OwnMemo`, `OwnOutput`), 2 expects and a second type compare on the cold view
   cast (`OwnDatabase` holds the `Resident` proof), the `event` unwrap. Measured for reference only (`a79ec049`, `fetch_path`, default
   features): a cached plain fetch is 180 instructions, the page type compare 5 and the slot bound 3 of them; the page-directory
-  walk is not the brand's to remove. Brand-class sites 26 -> 15 after the tokens; the plain door's three `table.rs` panics are
+  walk is not the brand's to remove. Brand-class sites 26 -> 18 after the tokens; the plain door's three `table.rs` panics are
   classified `type:identity (storage brand)` again.
 - **Wave 2, liveness, view and reclamation tokens (pillars 2, 3, 6).** Liveness token for `Slot::lock`/`assert_validated` (2); db caster minted by
   `Storage<Db>` removes `views.rs` casts (3); `Reader<'e>` for `delete.rs` (6).

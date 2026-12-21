@@ -365,6 +365,7 @@ pub(super) enum ReuseSlotError {
 pub(super) enum RestoreSlotError {
     PageOutOfRange,
     PageFull,
+    PageOfOtherType,
     OutOfOrder(Id),
 }
 
@@ -465,8 +466,9 @@ impl<C: Configuration> FreeSlot<C> {
                 value,
             )
             .map_err(|error| match error {
-                RestoreAllocationError::PageOutOfRange => RestoreSlotError::PageOutOfRange,
-                RestoreAllocationError::PageFull => RestoreSlotError::PageFull,
+                RestoreAllocationError::OutOfRange => RestoreSlotError::PageOutOfRange,
+                RestoreAllocationError::Full => RestoreSlotError::PageFull,
+                RestoreAllocationError::OtherType => RestoreSlotError::PageOfOtherType,
             })?;
         if allocated.index() != id.index() {
             return Err(RestoreSlotError::OutOfOrder(allocated));

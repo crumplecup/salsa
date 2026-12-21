@@ -2622,6 +2622,12 @@ mod persistence {
                             id.index(),
                             id.generation(),
                         )),
+                        super::slot::RestoreSlotError::PageOfOtherType => de::Error::custom(format_args!(
+                            "tracked struct `{}`: the page of the serialized id {id:?} (slot {}, generation {}) holds another kind of struct",
+                            std::any::type_name::<C>(),
+                            id.index(),
+                            id.generation(),
+                        )),
                         super::slot::RestoreSlotError::OutOfOrder(allocated_id) => de::Error::custom(format_args!(
                             "tracked struct `{}`: values must be serialized in allocation order, and the serialized id {id:?} (slot {}, generation {}) was allocated at slot {} (the {} before it in this ingredient)",
                             std::any::type_name::<C>(),

@@ -22,9 +22,11 @@ pub(crate) mod memo;
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum RestoreAllocationError {
     /// The id is in a page past the last that a table can have.
-    PageOutOfRange,
+    OutOfRange,
     /// The page has no room for another slot.
-    PageFull,
+    Full,
+    /// The page is a page of slots of another type than this slot's: the saved state puts two kinds of struct in one page.
+    OtherType,
 }
 
 const PAGE_LEN_BITS: usize = 7;
@@ -353,7 +355,7 @@ impl Table {
         if page.ingredient != ingredient || !page.columns.is_same(columns) {
             return None;
         }
-        let page = page.assert_type::<T>();
+        let page = page.view_as::<T>()?;
         Some(SlotPtr {
             ptr: page.page_data().get(slot.0)?.get().cast::<T>(),
             table: PhantomData,
@@ -372,9 +374,20 @@ impl Table {
     /// Returns the owning ingredient index together with the result of [`Self::get`].
     #[inline]
     pub(crate) fn get_with_ingredient_index<T: Slot>(&self, id: Id) -> (IngredientIndex, &T) {
-        let (page, slot) = split_id(id);
-        let page = self.page::<T>(page);
-        (page.0.ingredient, page.slot(slot))
+        let (page_index, slot) = split_id(id);
+        let found = self
+            .pages
+            .get(page_index.0)
+            .and_then(Page::view_as::<T>)
+            .and_then(|page| Some((page.0.ingredient, page.get(slot)?)));
+        match found {
+            Some(found) => found,
+            None => foreign_handle(
+                self,
+                id,
+                Some((TypeId::of::<T>(), std::any::type_name::<T>())),
+            ),
+        }
     }
 
     /// Get a raw pointer to the data for `id`, which must have been allocated from this table.
@@ -396,12 +409,17 @@ impl Table {
         &self,
         id: Id,
     ) -> (IngredientIndex, SlotPtr<'_, T>) {
-        let (page, slot) = split_id(id);
-        let page_ref = self.page::<T>(page);
+        let Some((page, _, slot_ptr)) = self.locate::<T>(id) else {
+            foreign_handle(
+                self,
+                id,
+                Some((TypeId::of::<T>(), std::any::type_name::<T>())),
+            )
+        };
         (
-            page_ref.0.ingredient,
+            page.0.ingredient,
             SlotPtr {
-                ptr: page_ref.page_data()[slot.0].get().cast::<T>(),
+                ptr: slot_ptr,
                 table: PhantomData,
             },
         )
@@ -444,7 +462,10 @@ impl Table {
     /// If `page` is out of bounds or the type `T` is incorrect.
     #[inline]
     pub(crate) fn page<T: Slot>(&self, page: PageIndex) -> PageView<'_, T> {
-        self.pages[page.0].assert_type::<T>()
+        match self.pages.get(page.0).and_then(Page::view_as::<T>) {
+            Some(page) => page,
+            None => wrong_page::<T>(self, page),
+        }
     }
 
     /// Force initialize the page at the given index.
@@ -454,17 +475,15 @@ impl Table {
     ///
     /// Otherwise, the page will be allocated.
     ///
-    /// # Panics
-    ///
-    /// If `page` is out of bounds or the type `T` is incorrect.
+    /// A page that is of another type than `T` is an error of the state that the page is restored from.
+    #[cfg(feature = "persistence")]
     #[inline]
-    #[allow(dead_code)]
     pub(crate) fn force_page<T: Slot>(
         &mut self,
         page_idx: PageIndex,
         ingredient: IngredientIndex,
         columns: &StructColumns,
-    ) {
+    ) -> Result<(), RestoreAllocationError> {
         let page = self.pages.get_mut(page_idx.0);
 
         match page {
@@ -475,7 +494,9 @@ impl Table {
                 }
 
                 // Ensure the page has the correct type.
-                page.assert_type::<T>();
+                if page.view_as::<T>().is_none() {
+                    return Err(RestoreAllocationError::OtherType);
+                }
             }
 
             None => {
@@ -486,13 +507,11 @@ impl Table {
                     self.push_uninit_page();
                 }
 
-                let allocated_idx = self.push_page::<T>(ingredient, columns.shared());
-                assert_eq!(
-                    allocated_idx, page_idx,
-                    "allocated index does not match requested index"
-                );
+                // The page is looked up by `page_idx` and typed when it is written (`allocate_restored`), so where it lands is not asserted.
+                self.push_page::<T>(ingredient, columns.shared());
             }
         };
+        Ok(())
     }
 
     /// Allocate a new page for the given ingredient and with slots of type `T`, and the right to write it.
@@ -532,8 +551,8 @@ impl Table {
     }
 
     /// Allocate an uninitialized page.
+    #[cfg(feature = "persistence")]
     #[inline]
-    #[allow(dead_code)]
     pub(crate) fn push_uninit_page(&self) -> PageIndex {
         // Note that `DummySlot` is a ZST, so the memory wasted by any pages of ingredients
         // that were not serialized should be negligible.
@@ -557,10 +576,13 @@ impl Table {
         id: Id,
         current_revision: CurrentRevision,
     ) -> SlotGuard<'_, One<T>> {
-        let (page_index, slot) = split_id(id);
-        let page = self.pages[page_index.0].assert_type::<T>();
-        // Index the initialized slots, as `get` does: a raw pointer, without a reference to the slot.
-        let slot_ptr = page.page_data()[slot.0].get().cast::<T>();
+        let Some((page, slot, slot_ptr)) = self.locate::<T>(id) else {
+            foreign_handle(
+                self,
+                id,
+                Some((TypeId::of::<T>(), std::any::type_name::<T>())),
+            )
+        };
         Self::lock_checked(page, slot, slot_ptr, current_revision)
     }
 
@@ -572,17 +594,20 @@ impl Table {
         id: Id,
         current_revision: CurrentRevision,
     ) -> Option<SlotGuard<'_, One<T>>> {
-        if id.index() as usize / PAGE_LEN >= MAX_PAGES {
-            return None;
-        }
-        let (page_index, slot) = split_id(id);
-        let page = self.pages.get(page_index.0)?;
-        if page.slot_type_id != TypeId::of::<T>() {
-            return None;
-        }
-        let page = PageView::<T>(page, PhantomData);
-        let slot_ptr = page.page_data().get(slot.0)?.get().cast::<T>();
+        let (page, slot, slot_ptr) = self.locate::<T>(id)?;
         Some(Self::lock_checked(page, slot, slot_ptr, current_revision))
+    }
+
+    /// The page and the initialized slot that `id` names, if it names a slot of type `T` in this table: the one look that every lookup by id
+    /// is made of. An `Id` is below `Id::MAX_U32`, so its page is below `MAX_PAGES` (see [`PageIndex`]) and there is no bound to check here
+    /// beyond the pages that there are.
+    #[inline(always)]
+    fn locate<T: Slot>(&self, id: Id) -> Option<(PageView<'_, T>, SlotIndex, *mut T)> {
+        let (page_index, slot) = split_id(id);
+        let page = self.pages.get(page_index.0)?.view_as::<T>()?;
+        // Index the initialized slots, as `get` does: a raw pointer, without a reference to the slot.
+        let slot_ptr = page.page_data().get(slot.0)?.get().cast::<T>();
+        Some((page, slot, slot_ptr))
     }
 
     /// The guard of a slot of a page whose type and initialized slot were checked.
@@ -613,9 +638,13 @@ impl Table {
         id: Id,
         current_revision: CurrentRevision,
     ) -> Result<SlotGuard<'_, One<T>>, crate::Gone> {
-        let (page_index, slot) = split_id(id);
-        let page = self.pages[page_index.0].assert_type::<T>();
-        let slot_ptr = page.page_data()[slot.0].get().cast::<T>();
+        let Some((page, slot, slot_ptr)) = self.locate::<T>(id) else {
+            foreign_handle(
+                self,
+                id,
+                Some((TypeId::of::<T>(), std::any::type_name::<T>())),
+            )
+        };
 
         // SAFETY: The page type and initialized slot were checked, and the proof is of this database's current revision.
         unsafe { T::try_lock(slot_ptr, current_revision, id)? };
@@ -717,13 +746,16 @@ impl Table {
         columns: &StructColumns,
         value: T,
     ) -> Result<(Id, &T), RestoreAllocationError> {
-        let page_idx = PageIndex::restored(id).ok_or(RestoreAllocationError::PageOutOfRange)?;
-        self.force_page::<T>(page_idx, ingredient, columns);
+        let page_idx = PageIndex::restored(id).ok_or(RestoreAllocationError::OutOfRange)?;
+        self.force_page::<T>(page_idx, ingredient, columns)?;
         // `&mut self` makes this the unique writer to the page, which is what a writer of it says.
         let mut writer = PageWriter { page: page_idx };
-        self.page::<T>(page_idx)
+        self.pages
+            .get(page_idx.0)
+            .and_then(Page::view_as::<T>)
+            .ok_or(RestoreAllocationError::OtherType)?
             .allocate(&mut writer, |_| value)
-            .map_err(|_| RestoreAllocationError::PageFull)
+            .map_err(|_| RestoreAllocationError::Full)
     }
 
     /// Enumerate initialized slot IDs without borrowing their mutable contents.
@@ -832,13 +864,14 @@ impl<'db, T: Slot> PageView<'db, T> {
     /// # Panics
     ///
     /// If `slot` is not an initialized slot of this page.
+    /// The slot, if it is one of the initialized ones.
     #[inline]
-    fn slot(&self, slot: SlotIndex) -> &'db T {
-        let entry = self.page_data()[slot.0].get().cast::<T>();
+    fn get(&self, slot: SlotIndex) -> Option<&'db T> {
+        let entry = self.page_data().get(slot.0)?.get().cast::<T>();
         // SAFETY: The entry is within the initialized length, read with `Acquire`, which is after the
         // `Release` store that follows its initialization; slots are never uninitialized again while
         // the page is borrowed.
-        unsafe { &*entry }
+        Some(unsafe { &*entry })
     }
 
     #[inline]
@@ -978,25 +1011,60 @@ impl Page {
         unsafe { (self.slot_vtable.try_lock)(self.get(slot), current_revision, id) }
     }
 
-    #[inline]
-    fn assert_type<T: Slot>(&self) -> PageView<'_, T> {
-        if self.slot_type_id != TypeId::of::<T>() {
-            type_assert_failed::<T>(self);
-        }
-
-        PageView(self, PhantomData)
+    /// This page as a page of slots of type `T`, if that is what its slots are.
+    #[inline(always)]
+    fn view_as<T: Slot>(&self) -> Option<PageView<'_, T>> {
+        (self.slot_type_id == TypeId::of::<T>()).then_some(PageView(self, PhantomData))
     }
 }
 
+/// The writer of a page is of the type of its slots, so a page that is not of the type that its writer allocates is a defect of the table's
+/// own bookkeeping, and not of any handle that was given to it.
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn wrong_page<T: Slot>(table: &Table, page: PageIndex) -> ! {
+    let found = table.pages.get(page.0).map_or_else(
+        || "no slots".to_owned(),
+        |found| format!("slots of type `{:?}`", (found.slot_vtable.type_name)()),
+    );
+    panic!(
+        "the writer of page {} allocates `{}` slots, and the page has {found}",
+        page.0,
+        std::any::type_name::<T>()
+    )
+}
+
+/// The plain door's one failure: an id that names no slot of the type that was asked for in this table. An id that this table made, asked
+/// for as the type of the struct it was made for, always names one, so it is an id of another database (or one that was made up): the
+/// misuse that the typed door, `Session::adopt`, answers with an `Err`. Every lookup of the table that has no way to say so ends here, and
+/// nowhere else, so what is wrong is said once, and is looked for only when it is.
+///
 /// This function is explicitly outlined to avoid debug machinery in the hot-path.
 #[cold]
 #[inline(never)]
-fn type_assert_failed<T: 'static>(page: &Page) -> ! {
-    panic!(
-        "page has slot type `{:?}` but `{:?}` was expected",
-        (page.slot_vtable.type_name)(),
-        std::any::type_name::<T>(),
-    )
+#[track_caller]
+fn foreign_handle(table: &Table, id: Id, wanted: Option<(TypeId, &'static str)>) -> ! {
+    let (page_index, slot) = split_id(id);
+    let reason = match table.pages.get(page_index.0) {
+        None => format!(
+            "names page {} of a table with {} pages",
+            page_index.0,
+            table.pages.count()
+        ),
+        Some(page) => match wanted {
+            Some((type_id, name)) if page.slot_type_id != type_id => format!(
+                "names a page of slots of type `{:?}`, not `{name}`",
+                (page.slot_vtable.type_name)()
+            ),
+            _ => format!(
+                "names slot {} of a page with {} slots",
+                slot.0,
+                page.allocated.load(Ordering::Acquire)
+            ),
+        },
+    };
+    panic!("`{id:?}` {reason}: it is a handle of another database")
 }
 
 impl Drop for Page {
@@ -1008,9 +1076,11 @@ impl Drop for Page {
 }
 
 /// A placeholder type representing the slots of an uninitialized `Page`.
+#[cfg(feature = "persistence")]
 struct DummySlot;
 
 // SAFETY: The `DummySlot type is private.
+#[cfg(feature = "persistence")]
 unsafe impl Slot for DummySlot {
     unsafe fn lock(_: *const Self, _: CurrentRevision) {
         unreachable!()
@@ -1086,7 +1156,39 @@ mod tests {
             &StructColumns::default(),
             DummySlot,
         );
-        assert_eq!(refused.err(), Some(RestoreAllocationError::PageOutOfRange));
+        assert_eq!(refused.err(), Some(RestoreAllocationError::OutOfRange));
         assert_eq!(table.page_count(), 0);
+    }
+
+    /// A saved state that puts a slot of one type in a page of another is an error of the state, and nothing is written to the page.
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn a_saved_slot_in_a_page_of_another_type_is_refused() {
+        struct One;
+        struct Other;
+        // SAFETY: Test-only slots, which are never locked.
+        unsafe impl Slot for One {
+            unsafe fn lock(_: *const Self, _: CurrentRevision) {
+                unreachable!()
+            }
+        }
+        // SAFETY: As above.
+        unsafe impl Slot for Other {
+            unsafe fn lock(_: *const Self, _: CurrentRevision) {
+                unreachable!()
+            }
+        }
+        let mut table = Table::default();
+        let id = Id::from_bits(1);
+        let columns = StructColumns::default();
+        let ingredient = IngredientIndex::new(0);
+        assert!(
+            table
+                .allocate_restored::<One>(id, ingredient, &columns, One)
+                .is_ok()
+        );
+        let refused = table.allocate_restored::<Other>(id, ingredient, &columns, Other);
+        assert_eq!(refused.err(), Some(RestoreAllocationError::OtherType));
+        assert_eq!(table.page_count(), 1);
     }
 }
