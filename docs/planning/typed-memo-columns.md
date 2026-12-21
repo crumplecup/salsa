@@ -1,6 +1,6 @@
 # Typed memo columns
 
-Status: exploration. Nothing here is built. Written after `take_typed` added one `unsafe` block (`23fc19c1`) and the direction was set to
+Status: built (`f3287306`, `f2ef3f4c`; results in the section at the end). Written after `take_typed` added one `unsafe` block (`23fc19c1`) and the direction was set to
 remove unsafe rather than add it.
 
 ## Why
@@ -138,3 +138,20 @@ interplay, persistence and accounting walks, and the real cost of an unbounded d
 4. Delete the table, `MemoEntryType`, `MemoIndex`, `take_typed`, `replace_typed`'s cast, `DummyMemo`; census.
 
 Fallback if (1) regresses past what is acceptable: keep the table and make `replace` and `take_typed` share one audited site.
+
+## Built (2026-12-20)
+
+The order above was followed in one step (the table and the column cannot both be the store). What differs from the prototype:
+
+- A struct's pages are found by `SlotGuard`, which only `Table` makes, and the column reads and publishes through it; a guard of a struct the
+  query is not of panics (`Column::not_of_a_struct`), as an index of another struct did before. That remains a panic to remove with a typed
+  struct ingredient.
+- The directory holds its pages without a once-cell (a page is made with the ones before it); this took 4 instructions per fetch.
+- `StructColumns` replaces `MemoTableTypes`: it is what a struct ingredient keeps to tear down, trace and account for the memos of a slot
+  without a memo type (`ErasedColumn`).
+
+Measured (instructions per cached fetch, callgrind, one codegen unit, `benches/checkpoints/2026-12-20-fetch_path.tsv`): default 179.03 to
+191.03, persistence 233.03 to 252.03. The model said 47 against 49 for the whole of a fetch; the real path has the table's page lookup and the
+column's directory lookup, both `boxcar`, and the guard carries four words of position. `creation` and `memo_layers` do not move. The fetch
+is the one place the change is not neutral, and the next thing to do about it is to measure it on a real workload (RA), with the cache
+effects the instruction count cannot show (the model says last-level misses halve with four queries per struct and rise 22% in L1 with one).

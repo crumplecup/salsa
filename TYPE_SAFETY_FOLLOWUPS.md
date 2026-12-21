@@ -70,6 +70,19 @@ traces, exchanges, installs itself) or carries typed handles that the typed side
 
 ## Done
 
+- [x] Memos are typed columns (`f3287306`..`f2ef3f4c`, plan and prototype numbers in `docs/planning/typed-memo-columns.md`): each query owns
+  a `Column<Memo<C>>`, found by the position a `SlotGuard` (the read-lock proof) or `SlotGuardMut` (the exclusive proof) carries, so a memo is
+  never recovered by type. Gone: `MemoTableWithTypes`, `MemoEntryType`, the `TypeId` compare on every get and insert, `DummyMemo`,
+  `from_dummy`/`to_dyn_fn`, `MemoIndex`, `MemoIngredientIndex`, `take_typed` and its `unsafe`, `type_assert_failed`, `ErasedMemo`'s
+  `TypeId`-free downcast is now a safe `Any` upcast. Census (`2026-12-20-safety_census.tsv`, `3c288f41` to `f3287306`): `unsafe_block`
+  170 to 135, `unsafe_fn` 50 to 35, `panic_explicit` 66 to 62, `panic_assert` 57 to 50, `panic_expect` 57 to 56, `panic_unwrap` 33 to 28.
+  What remains of unsafe is `table/column.rs` (a published entry's deref, `Box::from_raw` of a displaced or dropped memo).
+  Cost (`benches/checkpoints/2026-12-20-fetch_path.tsv`, instructions per cached fetch): default 179.03 to 191.03 (+6.7%), persistence
+  233.03 to 252.03 (+8.2%); `creation` and `memo_layers` are neutral (+0.005%, -0.4%, -0.25%). A slot of a struct that has no query is 40
+  bytes smaller (interned 48 to 40), and `ErasedMemo` is 24 bytes, not 32. **Open: the fetch hit is not neutral.** The extra is the second
+  directory lookup (boxcar, about 10 instructions) and a few for the guard's position; the prototype's flat model hid both. Not yet measured
+  on real patterns: cache misses with several queries per struct, sparse memos (the column page is allocated where one slot has a memo), and the
+  accounting of column pages (`size_of_metadata` no longer includes any memo table, so the pages of a column are in no report).
 - [x] A layer holds typed sets of memos that put themselves back (`23fc19c1`, after `c2ae79b0` and `ee27d79c`): the ingredient makes a
   `MemoSlots<C>` whose entries carry the `MemoIndex<Memo<C>>` of their slot, and the set swaps, traces and diverts its memos itself. Gone:
   `replace_owned_memo` (and its two rejection tests: a memo of another query cannot be given to a set), `keep_taken` (which dropped a

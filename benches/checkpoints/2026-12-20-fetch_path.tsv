@@ -1,0 +1,7 @@
+label	case	instructions_per_fetch
+3c288f41	fetch_cached_default	179.03
+3c288f41	fetch_cached_persistence	233.03
+ca6fda8c	fetch_cached_default	195.03
+ca6fda8c	fetch_cached_persistence	256.03
+f2ef3f4c	fetch_cached_default	191.03
+f2ef3f4c	fetch_cached_persistence	252.03

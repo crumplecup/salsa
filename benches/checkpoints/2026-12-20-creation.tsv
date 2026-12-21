@@ -1,3 +1,7 @@
 label	case	instructions
 063f7147	tracked_create_many	92682670
 46948e0e	tracked_create_many	92680570
+3c288f41	tracked_create_many_3samples	88907874
+f2ef3f4c	tracked_create_many_3samples	88912074
+3c288f41	tracked_reuse_many_3samples	89030135
+f2ef3f4c	tracked_reuse_many_3samples	89035010
