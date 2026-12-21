@@ -44,7 +44,8 @@ RULES = [
     (r"src/sync\.rs", r"more threads run at once", "keep:limit"),
     (r"src/table\.rs", r"allocated index does not match", "keep:internal"),
     (r"src/table\.rs", r"an inspected slot is an initialized one|unreachable!\(\)", "type:liveness token"),
-    (r"src/table\.rs", r"out of bounds access|page has slot type", "type:identity (storage brand)"),
+    # the plain door: a handle of another database is a misuse of the plain API, whose typed door is `Session::adopt`
+    (r"src/table\.rs", r"out of bounds access|page has slot type", "keep:misuse"),
     (r"src/tracked_struct\.rs", r"the free list owns deleted slots", "type:identity (storage brand)"),
     (r"src/tracked_struct\.rs", r"write lock taken", "type:liveness token"),
     (r"src/zalsa\.rs", r"columns are registered on the ingredient of a struct", "type:ingredient capability"),
@@ -75,7 +76,7 @@ RULES = [
     (r"src/(function|function/replaced)\.rs", r"belongs to another storage|registered query view must match", "type:identity (storage brand)"),
     (r"src/(views|ownership)\.rs", r"registered database view|cast that was just registered|view|resolver", "type:identity (storage brand)"),
     (r"src/zalsa/exclusive\.rs", r"assert", "type:identity (storage brand)"),
-    (r"src/table\.rs", r"is uninitialized", "type:identity (storage brand)"),
+    (r"src/table\.rs", r"is uninitialized", "keep:misuse"),
     # --- memo types of a table (L2)
     (r"src/table/memo(/storage)?\.rs", r"registered memo type|inconsistent type-id|memo types already|NonNull::new|encode|from_storage_ptr|inline\.index|memo_ptr", "type:memo types"),
     # --- a handle that is made once
