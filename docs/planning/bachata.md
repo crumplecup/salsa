@@ -340,8 +340,10 @@ claim guard turns into one cold give-up because it runs in a drop).
 **`adopt` (done).** The missing contract was "this id is a slot of this kind in this storage". The kind says which slot types are its
 own (`Shape::holds_slot_type`; a supertype's `is_slot_type` is any of its variants'), the table answers for the id without trusting it,
 and `adopt` returns `UnknownStruct` at the door; a struct that a macro has just made goes through `adopt_made_slot`, which needs no
-look. It costs +18 instructions per adopt (`benches/door.rs`: 46.0 -> 64.0 with `detach`), because the guard still asserts the page type
-itself. Removing that means a guard minted from the checked page, which is the next place the proof can be passed on instead of redone.
+look. Checking and then asking for the guard looked at the page twice and cost +18 instructions per adopt (`benches/door.rs`: 46.0 -> 64.0 with
+`detach`). The missing token was the page itself: `Table::guard_if_of` looks once and mints the guard from what it found, through the
+same `lock_checked` as the panicking guard, which brings it to 44.5 (-3.3% against the door that panicked). A type-safety change that
+costs instructions has a token missing; the cost is the measure of where.
 
 ## Then, in order
 
