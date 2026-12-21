@@ -1375,7 +1375,7 @@ where
     #[cfg(feature = "persistence")]
     fn deserialize(
         &mut self,
-        zalsa: &mut Zalsa,
+        zalsa: crate::zalsa::Decoding<'_>,
         deserializer: &mut dyn erased_serde::Deserializer,
     ) -> Result<(), erased_serde::Error> {
         let deserialize = persistence::DeserializeIngredient {
@@ -1850,7 +1850,6 @@ mod persistence {
 
     use super::{AtomicDurability, AtomicRevision, Configuration, IngredientImpl, LruEntry, Value};
     use crate::plumbing::Ingredient;
-    use crate::zalsa::Zalsa;
     use crate::{Durability, Revision};
 
     pub(super) struct SerializeIngredient<'db, C>
@@ -2029,7 +2028,7 @@ mod persistence {
     where
         C: Configuration,
     {
-        pub zalsa: &'db mut Zalsa,
+        pub zalsa: crate::zalsa::Decoding<'db>,
         pub ingredient: &'db mut IngredientImpl<C>,
         /// Whether the values are saved as bytes of their own: set from the deserializer that reads them.
         pub blobs: bool,
@@ -2065,7 +2064,7 @@ mod persistence {
             M: de::MapAccess<'de>,
         {
             let DeserializeIngredient {
-                zalsa,
+                mut zalsa,
                 ingredient,
                 blobs,
             } = self;

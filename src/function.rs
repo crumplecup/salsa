@@ -1459,7 +1459,7 @@ where
     #[cfg(feature = "persistence")]
     fn deserialize(
         &mut self,
-        zalsa: &mut Zalsa,
+        zalsa: crate::zalsa::Decoding<'_>,
         deserializer: &mut dyn erased_serde::Deserializer,
     ) -> Result<(), erased_serde::Error> {
         let deserialize = persistence::DeserializeIngredient {
@@ -2894,7 +2894,7 @@ mod persistence {
     where
         C: Configuration,
     {
-        pub zalsa: &'db mut Zalsa,
+        pub zalsa: crate::zalsa::Decoding<'db>,
         pub ingredient: &'db mut IngredientImpl<C>,
         /// Whether the memos are saved as bytes of their own: set from the deserializer that reads them.
         pub blobs: bool,
@@ -2973,7 +2973,6 @@ mod persistence {
 
                         restoring
                             .zalsa()
-                            .exclusive_memos()
                             .restore_memo(ingredient, ingredient_index, id, memo)
                             .map_err(crate::restore::state_error)?;
                     }

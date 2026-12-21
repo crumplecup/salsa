@@ -590,7 +590,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     #[cfg(feature = "persistence")]
     fn deserialize(
         &mut self,
-        _zalsa: &mut Zalsa,
+        _zalsa: crate::zalsa::Decoding<'_>,
         _deserializer: &mut dyn erased_serde::Deserializer,
     ) -> Result<(), erased_serde::Error> {
         Err(<erased_serde::Error as serde::de::Error>::custom(

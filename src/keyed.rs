@@ -436,7 +436,7 @@ impl Ingredient for KeyedIngredient {
     #[cfg(feature = "persistence")]
     fn deserialize(
         &mut self,
-        _zalsa: &mut Zalsa,
+        _zalsa: crate::zalsa::Decoding<'_>,
         deserializer: &mut dyn erased_serde::Deserializer,
     ) -> Result<(), erased_serde::Error> {
         use serde::de::Error as _;

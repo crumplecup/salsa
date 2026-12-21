@@ -291,6 +291,7 @@ mod generation;
 mod marker;
 #[cfg(feature = "triomphe")]
 mod pinned;
+mod registry;
 #[cfg(feature = "persistence")]
 mod restore;
 #[cfg(feature = "persistence")]

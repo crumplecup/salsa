@@ -243,14 +243,14 @@ impl<'de, A: VariantAccess<'de>> VariantAccess<'de> for Capture<'_, A, A::Error>
 
 pub(crate) fn deserialize_ingredient<'de, D: de::Deserializer<'de>>(
     ingredient: &mut dyn crate::ingredient::Ingredient,
-    zalsa: &mut crate::zalsa::Zalsa,
+    decoding: crate::zalsa::Decoding<'_>,
     deserializer: D,
 ) -> Result<(), D::Error> {
     let error = RefCell::new(None);
     let deserializer = Capture::new(deserializer, &error);
     let deserializer = &mut <dyn erased_serde::Deserializer>::erase(deserializer);
     let result = ingredient
-        .deserialize(zalsa, deserializer)
+        .deserialize(decoding, deserializer)
         .map_err(de::Error::custom);
     finish(result, error)
 }

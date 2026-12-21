@@ -956,16 +956,17 @@ mod persistence {
             let zalsa = self.zalsa_mut();
             let index = restore_ingredient_index(zalsa, index)?;
             zalsa.invalidate_memo_layers();
-            let mut ingredient = zalsa.take_ingredient(index);
             let started = std::time::Instant::now();
-            let result = DeserializeIngredient(&mut *ingredient, zalsa).deserialize(deserializer);
+            let (mut ingredient, decoding) = zalsa.decoding(index);
+            let result =
+                DeserializeIngredient(ingredient.ingredient(), decoding).deserialize(deserializer);
+            let name = ingredient.ingredient().debug_name();
             crate::tracing::event!(
                 DEBUG,
-                ingredient = ingredient.debug_name(),
+                ingredient = name,
                 micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
                 "deserialized an ingredient"
             );
-            zalsa.replace_ingredient(index, ingredient);
             #[cfg(feature = "accumulator")]
             if result.is_ok() {
                 zalsa.exclusive_memos().finish_restoring_accumulators(index);
@@ -1259,10 +1260,9 @@ mod persistence {
                 crate::stamps::Restoring::enter(self.header.runtime.current_revision());
             let _blobs = crate::blob::Reading::enter(self.header._format.blobs());
             let index = IngredientIndex::new(index); // validated by begin_restore
-            let mut ingredient = staged.take_ingredient(index);
+            let (mut ingredient, decoding) = staged.decoding(index);
             let result =
-                DeserializeIngredient(&mut *ingredient, &mut staged).deserialize(deserializer);
-            staged.replace_ingredient(index, ingredient);
+                DeserializeIngredient(ingredient.ingredient(), decoding).deserialize(deserializer);
             errors.finish(result)?;
             #[cfg(feature = "accumulator")]
             staged
@@ -1551,22 +1551,22 @@ mod persistence {
                 }
                 previous_kind = kind;
 
-                // Remove the ingredient temporarily, to avoid holding an overlapping mutable borrow
-                // to the ingredient as well as the database.
-                let mut ingredient = zalsa.take_ingredient(index);
-
+                // The ingredient is held exclusively beside what its decode may use of the rest of the storage: nothing is
+                // taken out of the registry.
+                //
                 // Deserialize the ingredient, and say how long it took: which ingredient a restore
                 // waits for is not otherwise visible.
                 let started = std::time::Instant::now();
-                let result = access.next_value_seed(DeserializeIngredient(&mut *ingredient, zalsa));
+                let (mut ingredient, decoding) = zalsa.decoding(index);
+                let result = access
+                    .next_value_seed(DeserializeIngredient(ingredient.ingredient(), decoding));
+                let name = ingredient.ingredient().debug_name();
                 crate::tracing::event!(
                     DEBUG,
-                    ingredient = ingredient.debug_name(),
+                    ingredient = name,
                     micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
                     "deserialized an ingredient"
                 );
-
-                zalsa.replace_ingredient(index, ingredient);
                 result?;
                 #[cfg(feature = "accumulator")]
                 zalsa.exclusive_memos().finish_restoring_accumulators(index);
@@ -1587,7 +1587,7 @@ mod persistence {
         }
     }
 
-    struct DeserializeIngredient<'db>(&'db mut dyn Ingredient, &'db mut Zalsa);
+    struct DeserializeIngredient<'db>(&'db mut dyn Ingredient, crate::zalsa::Decoding<'db>);
 
     impl<'de> serde::de::DeserializeSeed<'de> for DeserializeIngredient<'_> {
         type Value = ();

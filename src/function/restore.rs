@@ -7,7 +7,6 @@ use serde::de;
 
 use crate::flatten::SavedSets;
 use crate::function::layers::Layers;
-use crate::zalsa::Zalsa;
 use crate::zalsa_local::QueryEdge;
 use crate::{DependencyRestoreError, Id};
 
@@ -23,7 +22,7 @@ pub(super) enum Entry {
 
 /// The state of reading the map of one ingredient.
 pub(super) struct Restoring<'a> {
-    zalsa: &'a mut Zalsa,
+    zalsa: crate::zalsa::Decoding<'a>,
     blobs: bool,
     /// The sets the memos' dependencies are saved as, until the last memo is read.
     _sets: crate::flatten::RestoringSets,
@@ -46,7 +45,7 @@ fn key_of<E: de::Error>(text: &str, what: &'static str) -> Result<Id, E> {
 }
 
 impl<'a> Restoring<'a> {
-    pub(super) fn new(zalsa: &'a mut Zalsa, blobs: bool) -> Self {
+    pub(super) fn new(zalsa: crate::zalsa::Decoding<'a>, blobs: bool) -> Self {
         Self {
             zalsa,
             blobs,
@@ -59,8 +58,8 @@ impl<'a> Restoring<'a> {
     }
 
     /// The storage the memos are put in.
-    pub(super) fn zalsa(&mut self) -> &mut Zalsa {
-        self.zalsa
+    pub(super) fn zalsa(&mut self) -> &mut crate::zalsa::Decoding<'a> {
+        &mut self.zalsa
     }
 
     fn install<E: de::Error>(&mut self) -> Result<(), E> {
@@ -68,7 +67,7 @@ impl<'a> Restoring<'a> {
             SavedSets::install(
                 self.universe.take().unwrap_or_default(),
                 self.sets.take().unwrap_or_default(),
-                &mut self.zalsa.store.restored_dependency_sets,
+                self.zalsa.restored_dependency_sets(),
             )
             .map_err(crate::restore::dependency_error)?,
         );

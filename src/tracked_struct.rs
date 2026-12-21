@@ -1505,7 +1505,7 @@ where
     #[cfg(feature = "persistence")]
     fn deserialize(
         &mut self,
-        zalsa: &mut Zalsa,
+        zalsa: crate::zalsa::Decoding<'_>,
         deserializer: &mut dyn erased_serde::Deserializer,
     ) -> Result<(), erased_serde::Error> {
         let deserialize = persistence::DeserializeIngredient {
@@ -2123,16 +2123,17 @@ mod slot_lifecycle_tests {
         duplicate.updated_at = OptionalAtomicRevision::new(None);
         {
             let zalsa = db.zalsa_mut_for_inspection();
-            let mut erased = zalsa.take_ingredient(index);
-            let ingredient = erased.assert_type_mut::<IngredientImpl<Output<'static>>>();
-            FreeSlot::restore(ingredient, zalsa, id, value).unwrap();
+            let (mut held, mut decoding) = zalsa.decoding(index);
+            let ingredient = held
+                .ingredient()
+                .assert_type_mut::<IngredientImpl<Output<'static>>>();
+            FreeSlot::restore(ingredient, &mut decoding, id, value).unwrap();
             assert_eq!(ingredient.free_list.len(), 1);
             assert!(matches!(
-                FreeSlot::restore(ingredient, zalsa, id, duplicate),
+                FreeSlot::restore(ingredient, &mut decoding, id, duplicate),
                 Err(slot::RestoreSlotError::OutOfOrder(_))
             ));
             assert_eq!(ingredient.free_list.len(), 1);
-            zalsa.replace_ingredient(index, erased);
         }
         let new = replacement(&db);
         assert_eq!(new.as_id(), id.next_generation().unwrap());
@@ -2152,14 +2153,17 @@ mod slot_lifecycle_tests {
         let far = Id::from_bits(u64::from(u32::MAX));
         let zalsa = db.zalsa_mut_for_inspection();
         let pages = zalsa.table().page_count();
-        let mut erased = zalsa.take_ingredient(index);
-        let ingredient = erased.assert_type_mut::<IngredientImpl<Output<'static>>>();
-        assert_eq!(
-            FreeSlot::restore(ingredient, zalsa, far, value),
-            Err(slot::RestoreSlotError::PageOutOfRange)
-        );
+        {
+            let (mut held, mut decoding) = zalsa.decoding(index);
+            let ingredient = held
+                .ingredient()
+                .assert_type_mut::<IngredientImpl<Output<'static>>>();
+            assert_eq!(
+                FreeSlot::restore(ingredient, &mut decoding, far, value),
+                Err(slot::RestoreSlotError::PageOutOfRange)
+            );
+        }
         assert_eq!(zalsa.table().page_count(), pages);
-        zalsa.replace_ingredient(index, erased);
     }
 
     #[test]
@@ -2399,7 +2403,6 @@ mod persistence {
 
     use super::{Configuration, IngredientImpl, Value};
     use crate::revision::OptionalAtomicRevision;
-    use crate::zalsa::Zalsa;
     use crate::{Durability, Id};
 
     pub(super) struct SerializeIngredient<'db, C>
@@ -2559,7 +2562,7 @@ mod persistence {
     where
         C: Configuration,
     {
-        pub zalsa: &'db mut Zalsa,
+        pub zalsa: crate::zalsa::Decoding<'db>,
         pub ingredient: &'db mut IngredientImpl<C>,
         /// Whether the values are saved as bytes of their own: set from the deserializer that reads them.
         pub blobs: bool,
@@ -2595,7 +2598,7 @@ mod persistence {
             M: de::MapAccess<'de>,
         {
             let DeserializeIngredient {
-                zalsa,
+                mut zalsa,
                 ingredient,
                 blobs,
             } = self;
@@ -2629,7 +2632,7 @@ mod persistence {
                     dormant: std::sync::atomic::AtomicBool::new(value.dormant),
                 };
 
-                super::FreeSlot::restore(ingredient, zalsa, id, value).map_err(|error| {
+                super::FreeSlot::restore(ingredient, &mut zalsa, id, value).map_err(|error| {
                     match error {
                         super::slot::RestoreSlotError::PageOutOfRange => de::Error::custom(format_args!(
                             "tracked struct `{}`: the serialized id {id:?} (slot {}, generation {}) is in a page past the last that a table can have",

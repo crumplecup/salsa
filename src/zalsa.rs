@@ -175,7 +175,7 @@ impl IngredientIndex {
 /// What a restore replaces is here too, which the table's contents are the data of: whose they are, what is
 /// known of them, and which values were spilled from them.
 pub(crate) struct Store {
-    ingredients_vec: Vec<Box<dyn Ingredient>>,
+    ingredients_vec: crate::registry::Registry,
 
     /// The runtime for this particular salsa database handle.
     /// Each handle gets its own runtime, but the runtimes have shared state between them.
@@ -215,6 +215,86 @@ impl CurrentRevision {
     #[inline]
     pub fn revision(self) -> Revision {
         self.0
+    }
+}
+
+/// What decoding one ingredient may use of its storage: the guarantees of the decode, each a piece of the storage that the decode
+/// holds and nothing else of it.
+///
+/// The ingredient being decoded is not here: it is the [`Lease`](crate::registry::Lease) that [`Zalsa::decoding`] gives beside this.
+/// The other ingredients are read through [`Others`], where the held one is a `match` arm and not a lookup that can fail. The rest of the
+/// storage is not here at all, so decoding cannot reach it, and cannot look up the ingredient it holds.
+#[doc(hidden)]
+#[cfg(feature = "persistence")]
+pub struct Decoding<'z> {
+    table: &'z mut Table,
+    nonce: crate::nonce::Nonce<StorageNonce>,
+    restored_dependency_sets: &'z mut Vec<std::sync::Arc<crate::flatten::RestoredSet>>,
+    memo_ingredient_indices: &'z [Vec<IngredientIndex>],
+    owner_index: &'z std::sync::Arc<crate::ownership::OwnerIndex>,
+    others: crate::registry::Others<'z>,
+}
+
+#[cfg(feature = "persistence")]
+impl Decoding<'_> {
+    pub(crate) fn table_mut(&mut self) -> &mut Table {
+        self.table
+    }
+
+    pub(crate) fn nonce(&self) -> crate::nonce::Nonce<StorageNonce> {
+        self.nonce
+    }
+
+    pub(crate) fn restored_dependency_sets(
+        &mut self,
+    ) -> &mut Vec<std::sync::Arc<crate::flatten::RestoredSet>> {
+        self.restored_dependency_sets
+    }
+
+    /// Install a decoded memo of `ingredient`, the one that is held. Validate both the serialized input mapping and the slot generation
+    /// before publication.
+    pub(crate) fn restore_memo<C: crate::function::Configuration>(
+        &mut self,
+        ingredient: &crate::function::IngredientImpl<C>,
+        input: u32,
+        id: Id,
+        memo: crate::function::Memo<C>,
+    ) -> Result<(), crate::RestoreStateError> {
+        use crate::ingredient::Ingredient;
+        use crate::registry::Pick;
+
+        let query = ingredient.ingredient_index();
+        let invalid_key = || crate::RestoreStateError::InvalidMemoKey {
+            query: query.as_u32(),
+            input,
+            key: id,
+        };
+        if input > IngredientIndex::MAX_INDEX {
+            return Err(invalid_key());
+        }
+        let input = IngredientIndex::new(input);
+        // The key of a memo is of an input that is not the query itself: the held index is a `match` arm.
+        let Pick::Other(other) = self.others.classify(input) else {
+            return Err(invalid_key());
+        };
+        let Some(input_ingredient) = self.others.try_get(other) else {
+            return Err(invalid_key());
+        };
+        if self.table.initialized_ingredient_index(id) != Some(input)
+            || !self
+                .memo_ingredient_indices
+                .get(input.as_u32() as usize)
+                .is_some_and(|queries| queries.contains(&query))
+            || !input_ingredient
+                .inspect_slot_matches(exclusive::SlotsStable::of_exclusive(self.table), id)
+        {
+            return Err(invalid_key());
+        }
+        memo.attach_restored_ownership(self.owner_index, DatabaseKeyIndex::new(query, id));
+        let (_, mut guard) = self.table.ingredient_and_guard_mut(id);
+        use crate::table::memo::HasColumn;
+        drop(ingredient.column().replace(&mut guard, Box::new(memo)));
+        Ok(())
     }
 }
 
@@ -355,7 +435,7 @@ impl Zalsa {
             jar_map: HashMap::default(),
             ingredient_to_id_struct_type_id_map: Default::default(),
             store: Store {
-                ingredients_vec: Vec::new(),
+                ingredients_vec: crate::registry::Registry::new(),
                 runtime: Runtime::default(),
                 nonce: NONCE.nonce(),
                 #[cfg(feature = "persistence")]
@@ -426,7 +506,7 @@ impl Zalsa {
             .store
             .ingredients_vec
             .iter()
-            .zip(&mut staged.store.ingredients_vec)
+            .zip(staged.store.ingredients_vec.iter_mut())
         {
             source
                 .as_persist()
@@ -632,7 +712,7 @@ impl Zalsa {
                 .is_tracked_struct()
     }
 
-    /// Panic unless `ingredient` is one of this storage's own.
+    /// Panic unless `ingredient` is one of this storage's own: the registry does not move, so it is at its own index or it is not here.
     #[inline]
     pub(crate) fn assert_ingredient<I: Ingredient + ?Sized>(&self, ingredient: &I) {
         let index = ingredient.ingredient_index().as_u32() as usize;
@@ -643,27 +723,13 @@ impl Zalsa {
             .get(index)
             .is_some_and(|owned| std::ptr::addr_eq(&**owned, ingredient))
         {
-            self.assert_ingredient_elsewhere(ingredient);
+            Self::ingredient_of_another_database();
         }
     }
 
-    /// An ingredient not at its index is one of this storage's only while restoration has
-    /// removed the ingredient being decoded: the ones after it are shifted left until it is
-    /// returned.
     #[cold]
     #[inline(never)]
-    fn assert_ingredient_elsewhere(&self, ingredient: *const ()) {
-        #[cfg(feature = "persistence")]
-        if self
-            .store
-            .ingredients_vec
-            .iter()
-            .any(|owned| std::ptr::addr_eq(&**owned, ingredient))
-        {
-            return;
-        }
-        #[cfg(not(feature = "persistence"))]
-        let _ = ingredient;
+    fn ingredient_of_another_database() -> ! {
         panic!("ingredient belongs to a different database");
     }
 
@@ -947,24 +1013,30 @@ impl Zalsa {
         (ingredient.as_mut(), &mut self.store.runtime)
     }
 
-    /// **NOT SEMVER STABLE**
-    #[doc(hidden)]
+    /// Exchanges the borrow of the storage for the guarantees of decoding the ingredient at `index`: an exclusive hold of that
+    /// ingredient, and what the decode may use of the rest. Nothing is taken out of the registry, so no position moves, and the borrows
+    /// ending is what puts everything back.
+    ///
+    /// # Panics
+    ///
+    /// If `index` names no ingredient: restore checks an index from outside before it asks (`restore_ingredient_index`).
     #[cfg(feature = "persistence")]
-    pub(crate) fn take_ingredient(&mut self, index: IngredientIndex) -> Box<dyn Ingredient> {
-        self.store.ingredients_vec.remove(index.as_u32() as usize)
-    }
-
-    /// **NOT SEMVER STABLE**
-    #[doc(hidden)]
-    #[cfg(feature = "persistence")]
-    pub(crate) fn replace_ingredient(
+    pub(crate) fn decoding(
         &mut self,
         index: IngredientIndex,
-        ingredient: Box<dyn Ingredient>,
-    ) {
-        self.store
-            .ingredients_vec
-            .insert(index.as_u32() as usize, ingredient);
+    ) -> (crate::registry::Lease<'_>, Decoding<'_>) {
+        let (lease, others) = self.store.ingredients_vec.split(index);
+        (
+            lease,
+            Decoding {
+                table: self.store.runtime.table_mut(),
+                nonce: self.store.nonce,
+                restored_dependency_sets: &mut self.store.restored_dependency_sets,
+                memo_ingredient_indices: &self.memo_ingredient_indices,
+                owner_index: &self.store.owner_index,
+                others,
+            },
+        )
     }
 
     /// This storage's current revision, as the proof that a table asks for.

@@ -85,6 +85,12 @@ pub struct SlotsStable<'table> {
 
 #[cfg(feature = "persistence")]
 impl<'table> SlotsStable<'table> {
+    /// The table, which the caller holds exclusively: nothing else can reuse a slot while that borrow lasts.
+    #[inline]
+    pub(crate) fn of_exclusive(table: &'table mut crate::table::Table) -> Self {
+        Self { table }
+    }
+
     /// The table, in which no slot is reused while `self` lives.
     #[inline]
     pub(crate) fn table(self) -> &'table crate::table::Table {
@@ -419,15 +425,6 @@ impl<'storage> MemoInspection<'storage> {
         self.zalsa
             .ingredients()
             .map(move |ingredient| inspection.inspected(ingredient))
-    }
-
-    /// The ingredient that this storage's own vector of ingredients holds at `position`: it is read out of the storage, so it is
-    /// its own and there is nothing to check. `position` is where the vector holds it, which is not its index while a restore has
-    /// taken the ingredient it decodes out of the vector (the ones after it are one place to the left).
-    #[cfg(feature = "persistence")]
-    pub(crate) fn ingredient_at_position(&self, position: usize) -> Option<Inspected<'storage>> {
-        let ingredient = self.zalsa.store.ingredients_vec.get(position)?;
-        Some(self.inspected(&**ingredient))
     }
 
     /// `ingredient` must be one of this storage's: it comes from it, or was checked.
@@ -920,60 +917,6 @@ impl<'storage> ExclusiveMemos<'storage> {
         })
     }
 
-    /// Install a decoded memo while its ingredient is temporarily outside storage.
-    /// Validate both the serialized input mapping and the slot generation before publication.
-    #[cfg(feature = "persistence")]
-    pub(crate) fn restore_memo<C: crate::function::Configuration>(
-        &mut self,
-        ingredient: &crate::function::IngredientImpl<C>,
-        input: u32,
-        id: Id,
-        memo: crate::function::Memo<C>,
-    ) -> Result<(), crate::RestoreStateError> {
-        use crate::ingredient::Ingredient;
-
-        let query = ingredient.ingredient_index();
-        let invalid_key = || crate::RestoreStateError::InvalidMemoKey {
-            query: query.as_u32(),
-            input,
-            key: id,
-        };
-        if input > IngredientIndex::MAX_INDEX {
-            return Err(invalid_key());
-        }
-        let input = IngredientIndex::new(input);
-        let inspection = self.inspection();
-        // `take_ingredient` removes the query from the vector during decoding;
-        // entries after it move left until `replace_ingredient` puts it back.
-        let position = input.as_u32() as usize - usize::from(input.as_u32() > query.as_u32());
-        let input_ingredient = inspection
-            .ingredient_at_position(position)
-            .filter(|ingredient| ingredient.ingredient_ref().ingredient_index() == input);
-        if self.zalsa.table().initialized_ingredient_index(id) != Some(input)
-            || !self
-                .zalsa
-                .memo_ingredient_indices
-                .get(input.as_u32() as usize)
-                .is_some_and(|queries| queries.contains(&query))
-            || !input_ingredient.is_some_and(|ingredient| ingredient.inspect_slot_matches(id))
-        {
-            return Err(invalid_key());
-        }
-        memo.attach_restored_ownership(
-            &self.zalsa.store.owner_index,
-            DatabaseKeyIndex::new(query, id),
-        );
-        let (_, mut guard) = self
-            .zalsa
-            .store
-            .runtime
-            .table_mut()
-            .ingredient_and_guard_mut(id);
-        use crate::table::memo::HasColumn;
-        drop(ingredient.column().replace(&mut guard, Box::new(memo)));
-        Ok(())
-    }
-
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
     pub(crate) fn finish_restoring_accumulators(&mut self, query: IngredientIndex) {
         let ids = self
@@ -1337,65 +1280,65 @@ mod field_inspection_tests {
         );
     }
 
-    /// While an ingredient is taken out for decoding, an index still finds the ingredient that has it: the registry does not move.
+    /// While one ingredient is held for decoding, an index still finds the ingredient that has it: the registry does not move, the
+    /// held index is the one `match` arm, and every other index finds its own.
     ///
-    /// Repro for bachata step 1 (`docs/planning/bachata.md`): `take_ingredient` removes the entry, so every later ingredient is found
-    /// one position early, and a lookup of such an index gives its neighbour without a panic.
+    /// The repro of bachata step 1 (`docs/planning/bachata.md`): when decoding took the ingredient out of the vector, every later one was
+    /// found one position early, and a lookup of such an index gave its neighbour without a panic.
     #[test]
     #[cfg(feature = "persistence")]
-    #[ignore = "bachata step 1: the registry shifts while an ingredient is taken out"]
-    fn an_index_finds_its_own_ingredient_while_another_is_taken_out() {
+    fn an_index_finds_its_own_ingredient_while_another_is_held() {
+        use crate::registry::Pick;
+
         let mut db = crate::DatabaseImpl::default();
         let setting = Setting::new(&db, 10);
         make(&db, setting);
         let index = db.zalsa().ingredient_index(setting.as_id());
         let storage = db.zalsa_mut_for_inspection();
-        let later = storage
-            .ingredients()
-            .map(|ingredient| ingredient.ingredient_index())
-            .find(|other| other.as_u32() > index.as_u32())
-            .expect("an ingredient is registered after the setting's");
-        let taken = storage.take_ingredient(index);
-        let found = storage.lookup_ingredient(later).ingredient_index();
-        storage.replace_ingredient(index, taken);
-        assert_eq!(found, later, "the lookup of {later:?} gave {found:?}");
+        let count = storage.ingredients().count();
+        assert!(
+            index.as_u32() as usize + 1 < count,
+            "an ingredient is registered after the setting's"
+        );
+        let (mut lease, others) = storage.store.ingredients_vec.split(index);
+        assert_eq!(lease.ingredient().ingredient_index(), index);
+        assert!(matches!(others.classify(index), Pick::Held(_)));
+        for raw in (0..count as u32).filter(|raw| *raw != index.as_u32()) {
+            let at = crate::IngredientIndex::new(raw);
+            let Pick::Other(other) = others.classify(at) else {
+                panic!("{at:?} is not the held index");
+            };
+            let found = others.try_get(other).expect("an index of the registry");
+            assert_eq!(found.ingredient_index(), at);
+        }
+        let past = crate::IngredientIndex::new(count as u32);
+        let Pick::Other(past) = others.classify(past) else {
+            panic!("an index past the last is not the held one");
+        };
+        assert!(others.try_get(past).is_none());
     }
 
+    /// An ingredient is one of the storage that holds it: its own are accepted, one of another storage is rejected.
     #[test]
     #[cfg(feature = "persistence")]
-    fn ingredient_provenance_survives_temporary_restoration_removal() {
+    fn the_registry_accepts_its_own_ingredients_and_rejects_a_foreign_one() {
         let mut db = crate::DatabaseImpl::default();
         let setting = Setting::new(&db, 10);
         make(&db, setting);
-        let index = db.zalsa().ingredient_index(setting.as_id());
         let other = crate::DatabaseImpl::default();
         let other_setting = Setting::new(&other, 20);
         make(&other, other_setting);
         let foreign = Output::ingredient(&other);
 
         let storage = db.zalsa_mut_for_inspection();
-        let removed = storage.take_ingredient(index);
+        for ingredient in &*storage.store.ingredients_vec {
+            storage.assert_ingredient(&**ingredient);
+        }
         assert!(
-            storage
-                .store
-                .ingredients_vec
-                .iter()
-                .any(|ingredient| { ingredient.ingredient_index().as_u32() > index.as_u32() })
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                storage.assert_ingredient(foreign as &dyn crate::ingredient::Ingredient);
+            }))
+            .is_err()
         );
-        for ingredient in &storage.store.ingredients_vec {
-            storage.assert_ingredient(&**ingredient);
-        }
-        for rejected in [&*removed, foreign as &dyn crate::ingredient::Ingredient] {
-            assert!(
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    storage.assert_ingredient(rejected);
-                }))
-                .is_err()
-            );
-        }
-        storage.replace_ingredient(index, removed);
-        for ingredient in &storage.store.ingredients_vec {
-            storage.assert_ingredient(&**ingredient);
-        }
     }
 }

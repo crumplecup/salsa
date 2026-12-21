@@ -949,7 +949,7 @@ impl Ingredient for RowsIngredient {
 
     fn deserialize(
         &mut self,
-        _zalsa: &mut Zalsa,
+        _zalsa: crate::zalsa::Decoding<'_>,
         deserializer: &mut dyn erased_serde::Deserializer,
     ) -> Result<(), erased_serde::Error> {
         let mut pages = Vec::new();

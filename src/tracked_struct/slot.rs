@@ -451,7 +451,7 @@ impl<C: Configuration> FreeSlot<C> {
     #[cfg(feature = "persistence")]
     pub fn restore(
         ingredient: &mut IngredientImpl<C>,
-        zalsa: &mut Zalsa,
+        zalsa: &mut crate::zalsa::Decoding<'_>,
         id: Id,
         value: Value<C>,
     ) -> Result<(), RestoreSlotError> {
