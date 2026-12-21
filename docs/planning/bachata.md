@@ -25,30 +25,76 @@ instructions, and none is accepted that is slower on a path that is hot in a rea
 | L4 protocol | claim, blocked-on edge, query origin shape, ownership once | 19 + 8 + 9 panic sites | the claim and edge panics, by tokens that only the protocol mints |
 | L5 sessions and boundaries | `Session`, `Branded`, restore, flatten | sessions typed; restore errors typed; `flatten::shared_set` panics | what is left at the edges |
 
-## Step 1: an ingredient index that the storage minted (L0)
+## How a step is designed
 
-Today a `Bound<I>` says an ingredient is of a storage, but the index that finds it is a number anyone can make (`IngredientIndex::new` is
-`pub(crate)`, and indices come out of keys, layers and saved state). Candidates, to be settled by reading the 103 call sites and not
-before:
+No step is built from a speculative design. Each starts from evidence that exists before the design does:
 
-- **A.** `IngredientIndex<S>` branded by the storage like `Bound`, so only the storage's registry makes one, and `lookup_ingredient`
-  becomes infallible for it. Persisted and layer-held indices are then the cold boundary: they are checked into the brand once, with a
-  typed error (`try_lookup_ingredient` is that boundary today).
+1. **A repro**: an (ignored, failing) unit test that shows the defect on the current code. The design is the one that makes it pass.
+2. **Reading the callers**: every site that the change touches is read and listed here, with what it assumes.
+3. **A prototype** where a question is still open: in `prototypes/` (untracked, never committed), measured or compiled against the real
+   types, until the open question has an answer. The answer goes into this document; the prototype stays out of git.
+4. **Then the change**, with the repro passing and the census and instruction counts taken.
+
+## Step 1: a registry that does not move, and a token for taking an ingredient out (L0)
+
+**Found by reading** (`src/zalsa.rs`, `src/database.rs`, `src/zalsa/exclusive.rs`, `src/tracked_struct.rs`):
+
+- Restore decodes an ingredient with `&mut dyn Ingredient` and `&mut Zalsa` at once, and the ingredient lives in the `Zalsa`, so it is
+  taken out of `ingredients_vec` (`Vec::remove`) and put back (`Vec::insert`). It is a borrow-splitting workaround. There are four
+  production sites (`database.rs` 959, 1262 and 1556; the exclusive restore) and several tests.
+- While one is out, every ingredient after it is one position to the left. `lookup_ingredient` does not panic for those indices; it
+  returns the neighbour. `assert_ingredient_elsewhere` (persistence only, a linear scan) and the hand-made arithmetic at
+  `exclusive.rs:912` (`input - (input > query)`) exist to live with this.
+- `replace_ingredient(index, ingredient)` takes the two apart: nothing says the ingredient is the one taken from that index, and
+  nothing makes the put-back happen on an early return.
+- A new ingredient's index is predicted before it exists (`insert_jar` passes `len` to `create_ingredients`) and asserted afterwards.
+
+**The change to be tested, not yet built:**
+
+- `take` leaves a placeholder (a zero-sized `Box<dyn Ingredient>`, which does not allocate) so that no position moves, and the hot
+  `lookup_ingredient` stays a plain index with no `Option`.
+- `take_ingredient` returns a `#[must_use]` `Taken` that carries its index, and `replace` takes only the `Taken`: an ingredient cannot
+  be put back anywhere else, and the index is not an argument to get wrong.
+- With positions fixed, the arithmetic at `exclusive.rs:912` and the scan in `assert_ingredient_elsewhere` have no reason to exist, and
+  `assert_ingredient` is one address compare.
+
+**Repros to write first** (each fails on the current code):
+
+1. During a take, `lookup_ingredient` of an index above the taken one returns the ingredient of that index.
+2. `replace` of an ingredient at the wrong index is not expressible.
+3. A restore that fails while an ingredient is out leaves the registry whole (the ingredient is back, or the failure says it is not).
+
+**Open questions, to be answered by reading and a prototype before the change:**
+
+- Does any caller, inside the window, look up the ingredient it holds (through `zalsa`) and so reach the placeholder? Candidates:
+  `database.rs:1262`, the exclusive restore, `statistics`. What should reaching it do: a typed error, or is it unreachable by the callers?
+- Is a placeholder `Box<dyn Ingredient>` of a ZST really free (no allocation, no cost in `assert_ingredient`'s compare)?
+- Can the placeholder be a real `Ingredient` impl without adding a method that is not meant to be called (the capability panics of L2
+  are the very thing this plan removes)? If not, the window is better modelled as `Option` on the cold paths only, with the hot path
+  reading through an unchecked proof that is established at the boundary: a prototype of both, compared in instructions and `.text`.
+
+## Step 2: an index that the registry minted (L0)
+
+On top of step 1: `Bound<I>` already says an ingredient is of a storage, but the index that finds it is a number anyone can make
+(`IngredientIndex::new` is `pub(crate)`, and indices come from keys, layers and saved state).
+
+- **A.** `IngredientIndex<S>` branded by the storage like `Bound`, so only the registry makes one, and `lookup_ingredient` is infallible
+  for it. Persisted and layer-held indices are checked into the brand once, at the cold boundary, with a typed error
+  (`try_lookup_ingredient` is that boundary today).
 - **B.** A typed index per kind, `FunctionIndex`, `StructIndex<T>`, minted by the registrant that knows the kind, so `lookup_function`'s
-  `expect` and `assert_type` disappear together. This is the deeper one: it is what pillar 7's `TypeId` compare closes with.
-- The two compose: A says which storage, B says which kind.
+  `expect` and `assert_type` disappear together. This is what pillar 7's `TypeId` compare closes with.
 
-Before building: what the `Id` and the `DatabaseKeyIndex` hold, since they are the long-lived carriers and a brand on them is a lifetime
-or a nonce; what a restore does with an index it reads; and the size of `IngredientIndex` in the hot structures (it is a `u32` and must
-stay one).
+Before building: what `Id` and `DatabaseKeyIndex` hold (they are the long-lived carriers, so a lifetime brand is out and a nonce is
+the question); what a restore does with an index it reads; and that `IngredientIndex` stays a `u32` in the hot structures. Its design
+comes from step 1's findings and from a prototype, not before.
 
-Gate: a repro test for each panic the step removes (an index from another storage, an index of the wrong kind); the census counts before
-and after; the fetch micro-benchmark and `wide_queries` instruction counts, default and persistence; `.text` and I1 misses beside the
-instructions (a saving that costs I1 misses is not a saving, see `benches/checkpoints/2026-12-20-guard_for_inline.tsv`).
+Gate for both steps: the repros pass; the census counts before and after; the fetch micro-benchmark and `wide_queries` instruction
+counts, default and persistence; `.text` and I1 misses beside the instructions (a saving that costs I1 misses is not a saving, see
+`benches/checkpoints/2026-12-20-guard_for_inline.tsv`).
 
 ## Then, in order
 
-2. L1: liveness as a type, so the infallible guard exists only for kinds that cannot be gone, and the boundary proofs of a plain fetch
+2. L1 (after step 2): liveness as a type, so the infallible guard exists only for kinds that cannot be gone, and the boundary proofs of a plain fetch
    (what is left of the +9 instructions on the persistence fetch) come from the typed index of step 1.
 3. L2: capability sub-traits, which step 1's per-kind index makes reachable without a runtime check.
 4. L4: protocol tokens.
