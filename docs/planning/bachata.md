@@ -366,24 +366,61 @@ What remains, and what each needs (none is a one-site token; each is a decision)
 - **`specify`** panics for misuse outside a tracked function or on a struct not created by it: the typed form is a `specify` that takes the
   `Query` of the running function.
 
-## Then, by pillar (what each removes)
+## The plan: pillars, waves, exit criteria (census at `78b34b53`)
 
-Each pillar is one missing contract with one token. Counts are text counts (unsafe sites per file) and include marker impls.
+Census now: 142 `unsafe {` blocks and 64 `unsafe impl`; 196 panic sites, of which 26 are unclassified, 24 `keep:misuse`, 22 storage
+brand, 18 `keep:internal`, 16 external (file formats), 14 `keep:limit`, 13 `keep:poison` (const asserts), 9 once, 6 origin shape,
+4 claim, 3 typed map, 2 typed index, 1 shard, 1 capability. Unsafe by file: `interned` 37, `table` 34, `trace` 32, `zalsa_local` 30,
+`salsa_value` 19, `views` 11, `function/delete` 11, `tracked_struct` 9, `zalsa` 8, `column` 8.
 
-1. **Identity: what an id is.** Plain `fetch` re-asserts the page type (`Table::guard`) and trusts the handle (`guard_of_live`). The
-   session path already carries the guard. For plain fetch the id has to carry its kind (`Id<S>`) and the storage has to be branded
-   (`prototypes/brand`): the kind alone does not remove the check, because a handle of another database has the same kind.
-2. **Liveness.** `Slot::lock` / `try_lock` (`table.rs`) and `assert_validated` (`interned.rs`): make the current-revision token the
-   only way to lock, so the assert is a type and kinds that cannot be gone have no `Gone` result.
-3. **Type.** Lifetime erasure in `interned.rs` (37 sites: `to_internal_data`, `value<'db>`) behind one guard-borrowed constructor;
-   the database cast in `views.rs` (11) from a caster minted by `Storage<Db>`. Marker impls (`trace.rs` 32, `salsa_value.rs` 19)
-   shrink by structural derivation, which lowers the count and not the risk.
-4. **Protocol.** `specify` takes the running `Query`; an output edge carries `DatabaseKeyIndex<OutputKind>` (changes the packed edge).
-5. **Layout.** The tag of `OriginAndExtra` / `allocate_derived_with_header` (`zalsa_local.rs`, 30): decode once into a borrowed
-   `Origin<'a>`, one unsafe for all variants; measure first, the packed layout is there for size.
-6. **Reclamation.** `function/delete.rs` (11): one `Reader<'e>` epoch token; some unsafe stays.
+Every item below is one missing contract, one ZST that proves it, one gate that is the only way to make the ZST, and the checks and
+panics that the ZST lets us delete from the inner path. Cost rule: instructions neutral or better; a regression means a token is missing.
 
-Setters on a frozen field are the one panic whose token is the public API: a setter that exists only for fields that can change.
+### Pillars
+
+| # | Pillar | Missing contract | Token (gate) | Removes | Needs | State |
+|---|--------|------------------|--------------|---------|-------|-------|
+| 1 | Identity | this id, handle, memo or ingredient is of *this* storage | storage brand `'b` on `Id<S>` and handles (minted by `Storage`, session-scoped; `prototypes/brand`) | 22 brand panics (`zalsa`, `exclusive`, `function`, `views`, `ownership`), the page-type assert in plain `fetch`, `guard_of_live` trust | L0 (done) | session path done; plain path not started |
+| 2 | Liveness | the slot is live in the current revision | a current-revision token is the only way to lock (`Slot::lock`, `assert_validated`) | `Gone` results for kinds that cannot be gone; `table` asserts; 5 unclassified `table` sites | 1 | session reads carry it; plain path not |
+| 3 | Type | the value has the type the column says | guard-borrowed constructors; `Storage<Db>` mints the db caster (`views.rs`) | `views` 11 unsafe + 3 expects; marker impls shrink by derivation (`trace` 32, `salsa_value` 19) | 1 | interned erasure done; `views`, markers not |
+| 4 | Protocol | this edge, claim or output is legal here | `Query` (done), `Made` (done), claim/blocked-edge token (done), typed output edge | 4 claim panics (done), `specify` panics, `type:query origin shape` 6 | 5 for origin | `Query`, `Made`, views for dependable/deletable/function done; typed output edge not |
+| 5 | Layout | the packed bytes are the variant that the tag says | one decoded `Origin<'a>` view, one unsafe for all variants | `zalsa_local` 30 -> about 6; 6 origin-shape panics | none | not started; packed layout is there for size, measure first |
+| 6 | Reclamation | nothing reads what is being freed | `Reader<'e>` epoch token; `Once` for single-owner slots | 9 once panics, `function/delete` 11 unsafe (some stays) | 1 | `Once` partly; `Reader` not |
+| 7 | Boundary | a caller cannot reach a panic | typed error at the cold door, or a type that has no such call | 24 `keep:misuse`; setters on frozen fields (`input_field.rs:126`), `accumulate` outside a query (`accumulator.rs:144`), `attach` | 4 | typed errors for query-less `with_query`, specify, persistence; the three above not |
+| 0 | Classification | every panic site has a class | a class in `panic_inventory.py` for each | the 26 unclassified; each becomes a pillar item or a named `keep:` | none | not started |
+
+### Waves (bottom up; each wave's exit is a census and an instruction table)
+
+- **Wave 0, classify (small, first).** Put all 26 unclassified sites in a class, so the denominator is honest. Exit: 0 unclassified.
+- **Wave 1, the keystone: storage brand on the plain path (pillar 1).** Port `prototypes/brand` (session-scoped brand) so `Id<S>` and
+  handles carry it and `Storage` is the only mint. Steps: (a) `Id<S>` carries the kind, (b) handle carries the brand, (c) plain
+  `fetch` takes the branded handle and drops the page assert, (d) memo records and `view_caster_in` use the brand. Exit: 22 brand
+  panics gone or moved to the one mint; plain `cached`/`tracked_reads` instructions equal or below the session path's.
+- **Wave 2, consumers of the brand (pillars 2, 3, 6).** Liveness token for `Slot::lock`/`assert_validated` (2); db caster minted by
+  `Storage<Db>` removes `views.rs` casts (3); `Reader<'e>` for `delete.rs` (6). Each is only possible with the brand, so none starts before wave 1.
+- **Wave 3, layout and edges (pillars 5, 4).** `Origin<'a>` decode view; then typed output edge, which changes the packed edge, so it
+  is measured on verify-heavy benches (`persistence_gain` restore/live, `wide_queries`) before it is kept.
+- **Wave 4, the boundary (pillar 7).** Frozen-field setters: a setter exists only for fields that can change (macro, public API), so the panic is a type error.
+  `accumulate` outside a query takes a `Query` (`accumulate_in`) as `specify_in` does. `attach` misuse becomes a typed error at the door.
+- **Wave 5, composition upward.** Port one RA hot path to session reads and push/repin to see the guarantee compose; local RA commits only.
+
+### What stays, by name
+
+`keep:limit` (14, id and edge-count limits), `keep:poison` (13, const asserts), external (16, file formats, which are typed errors at the
+loader), `keep:internal` (18, `debug_assert` candidates), and the unsafe that is the layout itself (`OriginAndExtra`, page memory).
+Each is a named floor, not a gap.
+
+### Per-step protocol
+
+Repro or unit test first (a prototype in `prototypes/`, never committed, when the design is new) -> change -> spot-check named tests ->
+small bench in instructions against the old binary -> fmt + clippy in 7 feature sets + shuttle cfg -> one commit with the census delta
+and no new unsafe -> push. Whole suite and Miri at the end of a wave only if unsafe changed.
+
+### Done so far
+
+Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
+`Query`/`Made` (specify looks for neither query nor struct); `with_query` typed; ingredient capabilities as views
+(`Dependable`, `Deletable`, function view; 12 panics); shuttle as `--cfg`; error sizes locked.
 
 ## Measuring in rust-analyzer
 
