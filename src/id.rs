@@ -28,13 +28,6 @@ pub struct Id<K = Erased> {
     kind: PhantomData<fn() -> K>,
 }
 
-const _: () = {
-    // A kind costs nothing: the same size, and `Option` still takes the niche.
-    assert!(size_of::<Id<Erased>>() == size_of::<Id<()>>());
-    assert!(size_of::<Id<()>>() == size_of::<Option<Id<()>>>());
-    assert!(align_of::<Id<()>>() == align_of::<Id>());
-};
-
 pub use crate::table::column::Erased;
 
 impl<K> Clone for Id<K> {
@@ -314,5 +307,25 @@ impl<T: FromId> FromIdWithDb for T {
     #[inline]
     fn from_id(id: Id, _zalsa: &Zalsa) -> Self {
         FromId::from_id(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::LayoutErrors;
+
+    /// A kind costs nothing: the same size as the plain id whatever the kind is, and `Option` still takes the niche.
+    #[test]
+    fn a_kind_costs_nothing() -> Result<(), LayoutErrors> {
+        let id = size_of::<Id>();
+        let mut errors = LayoutErrors::default();
+        errors.exactly::<Id<Erased>>(id);
+        errors.exactly::<Id<()>>(id);
+        errors.exactly::<Id<crate::table::column::One<u64>>>(id);
+        errors.exactly::<Option<Id<()>>>(id);
+        errors.exactly::<Option<Id<crate::table::column::One<u64>>>>(id);
+        assert_eq!(align_of::<Id<()>>(), align_of::<Id>());
+        errors.into_result()
     }
 }
