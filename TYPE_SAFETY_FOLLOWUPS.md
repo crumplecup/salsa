@@ -12,16 +12,41 @@ Each open item is a place where one of these is not yet carried by a type. Rust 
 or `unsafe`, so the rule behind all of them is that the typed side starts the operation, and what is erased either carries its behavior (it
 traces, exchanges, installs itself) or carries typed handles that the typed side minted when it built it.
 
-1. **Storage identity**: an ingredient, key or layer is of this storage (the nonce, `Bound`, the layer's `storage`). Open: `lookup_ingredient`
-   and `lookup_function` take a bare `IngredientIndex`.
-2. **Typed positions in erased containers**: `MemoIndex<M>`, `TypedSlot`, `OwnedAs<M>`; only the registrant mints one. Open: `replace_owned_memo`,
-   `keep_taken`, and the `TypeId` asserts of `OwnedMemo`, `ErasedRetiring::typed` and the queue's `push_erased`.
-3. **Erased objects that act for themselves**: `KeptFieldSet::exchange`, `Memo::trace_value`. The same open items as 2 are a break of this rule.
-4. **Capabilities for exclusivity and time**: `MemoMutation`, `Expired`, the exclusive guards. Open: the `MemoSlot::new` lifetime (a revision
-   token).
-5. **Liveness of keys**: the generation. Open: `Table::memos` and `acquire_read_lock` rely on the caller holding a live key (a live-key token).
-6. **External data becomes typed values once**: restore validates and builds. Open: `flatten::shared_set` (a registry lookup by number that
-   panics when the set is gone).
+The trade that every pillar makes is the same, and it is not a count of lines: **a check is paid once, at the cold boundary where a thing
+is made or adopted, and the hot path is given a type that says it was paid.** `Session::adopt` pays the page, type and lock checks once and
+hands `fetch_in` a guard; `SlotGuard<Sh>` says which struct a slot is of, so a column does not compare it. A change is judged by where its
+checks went (instructions and cache misses on the hot path, panics and `unsafe` in the census), not by the number of lines it adds.
+
+Status after typed memo columns (`f3287306`..`8b6bacd1`) and typed guards (`d08cb240`); the panic classes are those of
+`benches/panic_inventory.py` over `src` and `components` (196 sites: 29 keep:misuse, 23 identity, 20 keep:internal, 19 protocol token,
+16 external, 15 unclassified, 15 keep:limit, 14 keep:poison, 14 ingredient capability, 9 ownership once, 8 query origin shape, 5 build, and
+11 smaller type classes).
+
+1. **Storage identity** (23 panic sites): an ingredient, key or layer is of this storage (the nonce, `Bound`, the layer's `storage`).
+   Open: `lookup_ingredient` and `lookup_function` take a bare `IngredientIndex`; `Zalsa::ingredient_index`'s "uninitialized" panics.
+   Closes with an index minted by the storage it indexes.
+2. **Typed positions in erased containers**: closed for memos. A column is the type it holds (`Column<M, Sh>`), `SlotGuard<Sh>` is the
+   position, `MemoIndex`, `take_typed`, `replace_owned_memo`, `keep_taken` and the `TypeId` asserts of the queue are gone. What is left of
+   the pillar: `Column::replace` and the `Many` match panic when a guard names a struct the query is not of (the supertype case:
+   a typed variant index would turn the match into an index), and `column.rs`'s four `unsafe` sites (the entry deref and three
+   `Box::from_raw`), which a typed container cannot remove without a once-cell per memo.
+3. **Erased objects that act for themselves**: `KeptFieldSet::exchange`, `Memo::trace_value`, `ErasedColumn`. Open: the **ingredient
+   capability** panics (14 sites: `Ingredient`'s default methods that panic for a kind that lacks the capability, "nothing should ever
+   depend on an input struct directly"). Closes with capability sub-traits that the caller reaches through the typed accessor
+   (`as_function` is the model), so the call cannot be made.
+4. **Capabilities for exclusivity and time**: `MemoMutation`, `SlotGuardMut`, `Expired`, the exclusive guards. The `MemoSlot::new` lifetime
+   item is closed by the guard's borrow of `'db`. Open: **protocol tokens** (19 sites: claim, blocked-on edge, "cancelled" flows).
+5. **Liveness of keys**: the generation. `SlotGuard` is the token that a slot was locked or validated, but `Table::guard` (infallible)
+   and `try_guard` are still two functions the caller picks between; `acquire_read_lock` panics on the infallible path. Closes with the
+   shape saying whether a struct can be gone (`CAN_BE_GONE` as a type, so the infallible guard exists only for kinds that cannot).
+6. **External data becomes typed values once**: restore validates and builds (16 external sites are typed errors). Open:
+   `flatten::shared_set` (a registry lookup by number that panics when the set is gone).
+7. **Boundary proofs for the hot path** (new, from the columns): checks that remain on a plain fetch because nothing upstream proves them:
+   the `TypeId` compare of `assert_type` (5 instructions), the `slot < allocated` bound, the page's presence flags in the directory, the
+   null entry. Each closes by an id or handle that carries what the boundary established (a `Branded` key already does for sessions).
+   This is where instructions are won, and the plain fetch is +9 over the old table in the persistence build until it is done.
+8. **Shapes of data** (8 sites: query origin kind, "belongs to function memos"): a typed origin instead of an expectation about which
+   variant it is.
 
 ## Open
 
@@ -44,8 +69,8 @@ traces, exchanges, installs itself) or carries typed handles that the typed side
 
 - [ ] **`Slot::try_memos` for tracked structs** (`src/tracked_struct.rs`) uses the same `unsafe` as `memos` (`memos_unchecked` after taking the
   read lock). Miri has not been run over the change; run it at the end of the plan, and prove the diff of `unsafe` is only that shape.
-- [ ] The `unsafe` in `MemoSlot::new` callers (`memo_slot`, `try_memo_slot`) rests on "memos live until the end of the revision". Close with:
-  the lifetime of the slot tied to a revision token, not asserted in a comment.
+- [ ] **Miri over `column.rs` and the guards** at the end of the plan: the four `unsafe` sites of the column (entry deref, `Box::from_raw` of a
+  displaced, dropped and replaced memo) rest on "a memo is freed only under exclusive access"; prove the diff of `unsafe` is only that shape.
 
 ## Not tested, said where it was claimed
 
