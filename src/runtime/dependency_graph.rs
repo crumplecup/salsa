@@ -13,6 +13,23 @@ use crate::tracing;
 type QueryDependents = FxHashMap<DatabaseKeyIndex, SmallVec<[ThreadNo; 4]>>;
 type TransferredDependents = FxHashMap<DatabaseKeyIndex, SmallSet<DatabaseKeyIndex, 4>>;
 
+/// Takes `query` out of the dependents of `owner`, whose lock it was transferred to. Every transfer to `owner` is registered as one of
+/// its dependents in the same step (`transfer_lock`), so the dependent is there: its absence is a graph that was left half-updated,
+/// which no step does.
+fn forget_dependent(
+    dependents: &mut TransferredDependents,
+    owner: DatabaseKeyIndex,
+    query: DatabaseKeyIndex,
+) {
+    let found = dependents
+        .get_mut(&owner)
+        .is_some_and(|dependents| dependents.remove(&query));
+    debug_assert!(
+        found,
+        "{query:?} was transferred to {owner:?}, so it is one of its dependents"
+    );
+}
+
 #[derive(Debug, Default)]
 pub(super) struct DependencyGraph {
     /// A `(K -> V)` pair in this map indicates that the runtime
@@ -137,7 +154,11 @@ impl DependencyGraph {
     /// This will cause it resume execution (though it will have to grab
     /// the lock on this data structure first, to recover the wait result).
     fn unblock_runtime(&mut self, id: ThreadNo, wait_result: WaitResult) {
-        let edge = self.edges.remove(&id).expect("not blocked");
+        // Whoever is in `query_dependents` has an edge, put there in the same step as the entry (`add_edge`).
+        let Some(edge) = self.edges.remove(&id) else {
+            debug_assert!(false, "{id:?} is woken but is not blocked");
+            return;
+        };
         self.wait_results.insert(id, wait_result);
 
         // Now that we have inserted the `wait_results`,
@@ -173,10 +194,7 @@ impl DependencyGraph {
         if let Some((_, owner)) = self.transferred.remove(&database_key) {
             // If this query previously transferred its lock ownership to another query, remove
             // it from that queries dependents as it is now completing.
-            self.transferred_dependents
-                .get_mut(&owner)
-                .unwrap()
-                .remove(&database_key);
+            forget_dependent(&mut self.transferred_dependents, owner, database_key);
         }
 
         unblock_recursive(self, database_key, wait_result);
@@ -184,10 +202,7 @@ impl DependencyGraph {
 
     pub(super) fn undo_transfer_lock(&mut self, database_key: DatabaseKeyIndex) {
         if let Some((_, owner)) = self.transferred.remove(&database_key) {
-            self.transferred_dependents
-                .get_mut(&owner)
-                .unwrap()
-                .remove(&database_key);
+            forget_dependent(&mut self.transferred_dependents, owner, database_key);
         }
     }
 
@@ -269,10 +284,7 @@ impl DependencyGraph {
                 let &(old_owner_thread, old_owner) = entry.get();
 
                 // For the example below, remove `d` from `b`'s dependents.`
-                dg.transferred_dependents
-                    .get_mut(&old_owner)
-                    .unwrap()
-                    .remove(&query);
+                forget_dependent(&mut dg.transferred_dependents, old_owner, query);
 
                 entry.insert((new_owner_thread, new_owner));
 
@@ -300,10 +312,7 @@ impl DependencyGraph {
                         );
 
                         // Remove `a` from the dependents of `d` and remove the mapping from `a -> d`.
-                        dg.transferred_dependents
-                            .get_mut(&query)
-                            .unwrap()
-                            .remove(&source);
+                        forget_dependent(&mut dg.transferred_dependents, query, source);
 
                         // if the old mapping was `c -> d` and we now insert `d -> c`, remove `c -> d`
                         if old_owner == new_owner {
@@ -313,8 +322,8 @@ impl DependencyGraph {
                             // add an edge from `a` to `b`
                             entry.insert((old_owner_thread, old_owner));
                             dg.transferred_dependents
-                                .get_mut(&old_owner)
-                                .unwrap()
+                                .entry(old_owner)
+                                .or_default()
                                 .push(source);
                         }
 
@@ -395,7 +404,10 @@ impl DependencyGraph {
         if let Some((query, query_dependents_index)) =
             find_blocked_thread(self, source_query, new_owner_id)
         {
-            let blocked_threads = self.query_dependents.get_mut(&query).unwrap();
+            // `find_blocked_thread` found the index in this very list, which nothing has touched since.
+            let Some(blocked_threads) = self.query_dependents.get_mut(&query) else {
+                return;
+            };
 
             let thread_id = blocked_threads.swap_remove(query_dependents_index);
             if blocked_threads.is_empty() {
@@ -417,7 +429,14 @@ impl DependencyGraph {
             tracing::trace!("update_transferred_edges({query:?}");
             if let Some(dependents) = query_dependents.get(&query) {
                 for dependent in dependents.iter() {
-                    let edge = edges.get_mut(dependent).unwrap();
+                    // A thread in `query_dependents` has an edge (`add_edge`).
+                    let Some(edge) = edges.get_mut(dependent) else {
+                        debug_assert!(
+                            false,
+                            "{dependent:?} is blocked on {query:?} but has no edge"
+                        );
+                        continue;
+                    };
 
                     tracing::trace!(
                         "Rewrite edge from {:?} to {new_owner_thread:?}",
