@@ -819,9 +819,9 @@ where
         zalsa.assert_ingredient(self);
         zalsa
             .table()
-            .slot_ids_of::<Value<C>>()
-            .filter_map(move |index| {
-                let slot = ValidatedSlot::current(self, zalsa, index.erase())?;
+            .slots_of::<Value<C>>()
+            .filter_map(move |(_, value)| {
+                let slot = ValidatedSlot::current(self, zalsa, value)?;
                 Some(StructEntry {
                     key: self.database_key_index(slot.id()),
                     slot,

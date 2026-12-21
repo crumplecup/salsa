@@ -30,10 +30,16 @@ impl<'db, C: Configuration> ValidatedSlot<'db, C> {
         Some(slot)
     }
 
-    /// Capture the generation currently occupying an enumerated slot. Selection
-    /// and retention happen under the same lock, so reuse cannot race between them.
-    pub fn current(ingredient: &IngredientImpl<C>, zalsa: &'db Zalsa, index: Id) -> Option<Self> {
-        Self::retain(ingredient, zalsa, index, None)
+    /// Capture the generation currently occupying an enumerated slot, which the enumeration stands on: it visits the slots of this
+    /// ingredient's type in `zalsa`'s table, so it is not looked for again. Selection and retention happen under the same lock, so
+    /// reuse cannot race between them.
+    pub fn current(
+        ingredient: &IngredientImpl<C>,
+        zalsa: &'db Zalsa,
+        value: &'db Value<C>,
+    ) -> Option<Self> {
+        zalsa.assert_ingredient(ingredient);
+        Self::retain_value(ingredient, zalsa, value, None)
     }
 
     fn retain(
@@ -46,11 +52,21 @@ impl<'db, C: Configuration> ValidatedSlot<'db, C> {
         if zalsa.table().initialized_ingredient_index(index) != Some(ingredient.ingredient_index) {
             return None;
         }
+        let value = zalsa.table().get::<Value<C>>(index);
+        Self::retain_value(ingredient, zalsa, value, expected)
+    }
+
+    /// Validate and retain the generation that occupies `value`, which is of `ingredient`.
+    fn retain_value(
+        ingredient: &IngredientImpl<C>,
+        zalsa: &'db Zalsa,
+        value: &'db Value<C>,
+        expected: Option<Id>,
+    ) -> Option<Self> {
         let revision = zalsa.current_revision();
         if C::REVISIONS != IMMORTAL {
             ingredient.revision_queue.record(revision);
         }
-        let value = zalsa.table().get::<Value<C>>(index);
         let id = {
             let _shard = ingredient.shards[value.shard as usize].lock();
             // SAFETY: The slot belongs to this ingredient, and its shard lock

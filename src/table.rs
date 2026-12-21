@@ -758,12 +758,8 @@ impl Table {
             .map_err(|_| RestoreAllocationError::Full)
     }
 
-    /// Enumerate initialized slot IDs without borrowing their mutable contents.
-    pub(crate) fn slot_ids_of<T: Slot>(&self) -> impl Iterator<Item = Id<One<T>>> + '_ {
-        self.typed_slots::<T>().map(|(id, _)| id)
-    }
-
-    /// Enumerate the initialized slots as pointers, which is what the iteration stands on, so that the slot need not be looked for again.
+    /// Enumerate the initialized slots as pointers, without borrowing their mutable contents, which is what the iteration stands on, so
+    /// that the slot need not be looked for again.
     pub(crate) fn slot_ptrs_of<T: Slot>(
         &self,
     ) -> impl Iterator<Item = (Id<One<T>>, SlotPtr<'_, T>)> + '_ {
@@ -1226,7 +1222,13 @@ mod tests {
             .map(|(id, slot)| (id, slot.0))
             .collect();
         assert_eq!(seen, made.iter().copied().zip(0..3).collect::<Vec<_>>());
-        assert_eq!(table.slot_ids_of::<One>().collect::<Vec<_>>(), made);
+        assert_eq!(
+            table
+                .slot_ptrs_of::<One>()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            made
+        );
         assert_eq!(table.slot_ptrs_of::<Other>().count(), 1);
     }
 

@@ -1432,7 +1432,7 @@ where
 
     #[cfg(feature = "persistence")]
     fn slot_count(&self, zalsa: &Zalsa) -> Option<u64> {
-        Some(zalsa.table().slot_ids_of::<Value<C>>().count() as u64)
+        Some(zalsa.table().slot_ptrs_of::<Value<C>>().count() as u64)
     }
 
     fn is_persistable(&self) -> bool {
