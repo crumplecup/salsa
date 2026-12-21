@@ -138,8 +138,9 @@ impl<'db> Resident<'db> {
     ) -> &'db V {
         // SAFETY: the caster is from the cache of the ingredient that this was given to, and the ingredient is of the storage of
         // `db` (`Located` found it there and gave it this), so the cast in it was made by that storage, or is the one it was
-        // filled with from it. A storage registers casts only from the type of the database that it is in (`Views::add` asserts
-        // it), which `ZalsaDatabase` promises `db` is, as the `#[salsa::db]` macro writes it from that storage.
+        // filled with from it. A storage registers casts only from the type of the database that it is in (only a `Storage<Db>`
+        // has the `ViewsOf<Db>` that registers them), which `ZalsaDatabase` promises `db` is, as the `#[salsa::db]` macro writes it from
+        // that storage.
         unsafe { caster.downcast_unchecked(self.0.db) }
     }
 

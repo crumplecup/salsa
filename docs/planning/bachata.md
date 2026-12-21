@@ -533,6 +533,23 @@ construction phase, not part of the jars'; a struct used on a database that was 
 still reaches `jar_not_registered`, because the constructors are infallible. A database that names its jars in its type is the way to close
 that one.
 
+Where Wave 1 stands after this stretch (2026-12-21): the registry is built by a registrar and sealed; jars bring their dependencies;
+restore makes no holes; the per-struct query list and the id-type map are gone (the page answers both); a number from outside is admitted
+once; views register through a storage-minted `ViewsOf<Db>`. Four brand-class rows are left, and what each needs:
+
+- `table.rs` `foreign_handle` (x2): an id of another storage reaching this table. The plain door cannot know without a brand on the id or a
+  nonce on the handle (about 5 of 180 instructions per fetch measured); the typed doors (`Resident`, `Bound`) already do not have it. Needs a
+  decision on the nonce, or on monomorphizing the plain door over the database type so the brand is a type.
+- `zalsa.rs` `jar_not_registered`: `Struct::new(&db, ..)` on a database that was not given the struct's jar (only possible without
+  `inventory`, or with a builder that left it out). Two ways to close it, and both change the public shape: `Storage<Db>` names its jar set in
+  its type, so `Struct::new` requires `Db: Has<Jar>` (compile error instead of panic, no cost), or the constructors return a typed
+  error (a cost in every caller). The first is the type-state design this plan asks for; it needs the builder (`Storage::builder().ingredient::<I>()`)
+  to produce a `Storage` whose type lists what it was given, which `#[salsa::db]` then has to name.
+- `views.rs` `downcaster_for` and `function.rs` `view_unregistered` (the persistence + accumulator paths): "this view is registered" is a
+  protocol between the application (it registers the trait's cast, by calling a query that takes it or `zalsa_register_downcaster`) and
+  salsa. The typed form is a `ViewReady<View>` that only `init_view_casters` (returning the functions whose view is missing, as an error) mints,
+  taken by the persisted-accumulator reads. That moves an obligation from a panic message into the signature of those reads.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
