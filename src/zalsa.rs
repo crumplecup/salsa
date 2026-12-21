@@ -1042,12 +1042,10 @@ impl Zalsa {
     pub fn lookup_jar_by_type<J: Jar>(&self) -> IngredientIndex {
         let jar_type_id = TypeId::of::<J>();
 
-        *self.jar_map.get(&jar_type_id).unwrap_or_else(|| {
-            panic!(
-                "ingredient `{}` was not registered",
-                std::any::type_name::<J>()
-            )
-        })
+        match self.jar_map.get(&jar_type_id) {
+            Some(index) => *index,
+            None => jar_not_registered(std::any::type_name::<J>()),
+        }
     }
 
     /// The index of the jar `J` in this storage, if it was registered: for a door that is given a jar from outside, which is to say so and
@@ -1063,10 +1061,10 @@ impl Zalsa {
         jar_type_id: TypeId,
         jar_type_name: &'static str,
     ) -> IngredientIndex {
-        *self
-            .jar_map
-            .get(&jar_type_id)
-            .unwrap_or_else(|| panic!("ingredient `{jar_type_name}` was not registered"))
+        match self.jar_map.get(&jar_type_id) {
+            Some(index) => *index,
+            None => jar_not_registered(jar_type_name),
+        }
     }
 
     fn insert_jar(&mut self, jar: ErasedJar) {
@@ -1108,19 +1106,20 @@ impl Zalsa {
             .insert(index, (jar.id_struct_type_id)());
     }
 
+    /// The first ingredient of the jar `J`, exclusively, with the runtime: the jar and its ingredient are found by one look, so a jar that
+    /// this storage does not have is the one failure, and no index is handed out to be looked up again.
+    ///
     /// **NOT SEMVER STABLE**
     #[doc(hidden)]
-    pub fn lookup_ingredient_mut(
-        &mut self,
-        index: IngredientIndex,
-    ) -> (&mut dyn Ingredient, &mut Runtime) {
-        let index = index.as_u32() as usize;
+    pub fn lookup_jar_ingredient_mut<J: Jar>(&mut self) -> (&mut dyn Ingredient, &mut Runtime) {
         let ingredient = self
-            .store
-            .ingredients_vec
-            .get_mut(index)
-            .unwrap_or_else(|| panic!("index `{index}` is uninitialized"));
-        (ingredient.as_mut(), &mut self.store.runtime)
+            .jar_map
+            .get(&TypeId::of::<J>())
+            .and_then(|index| self.store.ingredients_vec.get_mut(index.as_u32() as usize));
+        match ingredient {
+            Some(ingredient) => (ingredient.as_mut(), &mut self.store.runtime),
+            None => jar_not_registered(std::any::type_name::<J>()),
+        }
     }
 
     /// Exchanges the borrow of the storage for the guarantees of decoding the ingredient at `index`: an exclusive hold of that
@@ -1983,4 +1982,13 @@ impl Drop for SaveEnds<'_> {
     fn drop(&mut self) {
         crate::rows::RowsIngredient::table_of(self.0).forget_decided();
     }
+}
+
+/// The one failure of finding a jar: this storage does not have it, which is a jar that was not registered (a database that was not given
+/// it, or a build without `inventory` that has not met it yet).
+#[cold]
+#[inline(never)]
+#[track_caller]
+fn jar_not_registered(name: &str) -> ! {
+    panic!("ingredient `{name}` was not registered")
 }

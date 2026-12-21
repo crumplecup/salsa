@@ -73,10 +73,8 @@ src/zalsa.rs:244	type:identity (storage brand)	assert	assert!(v <= Self::MAX_IND
 src/zalsa.rs:599	type:ingredient capability	expect	.expect("columns are registered on the ingredient of a struct")
 src/zalsa.rs:813	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
 src/zalsa.rs:1036	type:identity (storage brand)	expect	.expect("should have the ingredient index available")
-src/zalsa.rs:1046	type:identity (storage brand)	panic	panic!(
-src/zalsa.rs:1069	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("ingredient `{jar_type_name}` was not registered"))
-src/zalsa.rs:1095	keep:internal	assert_eq	assert_eq!(
-src/zalsa.rs:1122	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{index}` is uninitialized"));
+src/zalsa.rs:1093	keep:internal	assert_eq	assert_eq!(
+src/zalsa.rs:1993	type:identity (storage brand)	panic	panic!("ingredient `{name}` was not registered")
 src/zalsa_local.rs:197	keep:misuse	assert	assert!(!slot.busy.replace(true), "this scratch is already in use");
 src/zalsa_local.rs:244	keep:misuse	assert	assert!(!slot.busy.get(), "this scratch is already in use");
 src/zalsa_local.rs:456	keep:misuse	panic	panic!("can only use `specify` inside a tracked function");

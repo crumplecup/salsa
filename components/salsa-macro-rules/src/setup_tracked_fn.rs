@@ -350,8 +350,7 @@ macro_rules! setup_tracked_fn {
                 pub fn fn_ingredient_mut(db: &mut dyn $Db) -> &mut $zalsa::function::IngredientImpl<Self> {
                     let view = *<dyn $Db as $Db>::zalsa_register_downcaster(db);
                     let zalsa_mut = db.zalsa_mut();
-                    let index = zalsa_mut.lookup_jar_by_type::<$fn_name>();
-                    let (ingredient, _) = zalsa_mut.lookup_ingredient_mut(index);
+                    let (ingredient, _) = zalsa_mut.lookup_jar_ingredient_mut::<$fn_name>();
                     let ingredient = ingredient.assert_type_mut::<$zalsa::function::IngredientImpl<Self>>();
                     ingredient.get_or_init(|| view);
                     ingredient
