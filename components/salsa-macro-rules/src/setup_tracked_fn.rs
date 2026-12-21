@@ -347,12 +347,12 @@ macro_rules! setup_tracked_fn {
                     // `function::IngredientImpl<$Configuration>`, which the cache looks at before it
                     // keeps it.
                     let ingredient = $FN_CACHE.get_or_create::<$fn_name, 0>(zalsa);
-                    ingredient.get_or_init(|| *<dyn $Db as $Db>::zalsa_register_downcaster(db));
+                    ingredient.get_or_init(|| <dyn $Db as $Db>::zalsa_register_downcaster(db));
                     ingredient
                 }
 
                 pub fn fn_ingredient_mut(db: &mut dyn $Db) -> &mut $zalsa::function::IngredientImpl<Self> {
-                    let view = *<dyn $Db as $Db>::zalsa_register_downcaster(db);
+                    let view = <dyn $Db as $Db>::zalsa_register_downcaster(db);
                     let zalsa_mut = db.zalsa_mut();
                     let (ingredient, _) = zalsa_mut.lookup_jar_ingredient_mut::<$fn_name>();
                     let ingredient = ingredient.assert_type_mut::<$zalsa::function::IngredientImpl<Self>>();

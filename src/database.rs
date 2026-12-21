@@ -441,8 +441,8 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     #[cold]
     #[inline(never)]
     #[doc(hidden)]
-    fn zalsa_register_downcaster(&self) -> &DatabaseDownCaster<dyn Database> {
-        self.zalsa().views().downcaster_for::<dyn Database>()
+    fn zalsa_register_downcaster(&self) -> DatabaseDownCaster<dyn Database> {
+        *self.zalsa().views().downcaster_for::<dyn Database>()
         // The no-op downcaster is special cased in view caster construction.
     }
 

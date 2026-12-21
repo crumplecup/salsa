@@ -57,7 +57,7 @@ impl<'z, Db: Database> ViewsOf<'z, Db> {
     pub fn add<DbView: ?Sized + Any>(
         self,
         func: for<'db> fn(&'db Db) -> &'db DbView,
-    ) -> &'z DatabaseDownCaster<DbView> {
+    ) -> DatabaseDownCaster<DbView> {
         self.views.add::<Db, DbView>(func)
     }
 
@@ -87,11 +87,19 @@ struct Registered {
 }
 
 impl Registered {
-    fn new<Concrete: 'static, DbView: ?Sized + Any>(func: ViewCoercion<Concrete, DbView>) -> Self {
-        Self {
-            target_type_id: TypeId::of::<DbView>(),
-            caster: ViewCaster::new::<Concrete, DbView>(func),
-        }
+    /// A registered cast of `Concrete` to `DbView`, and the typed caster of it: the one that was made is what is given, so nothing finds it
+    /// again afterwards.
+    fn new<Concrete: 'static, DbView: ?Sized + Any>(
+        func: ViewCoercion<Concrete, DbView>,
+    ) -> (Self, DatabaseDownCaster<DbView>) {
+        let (caster, typed) = ViewCaster::new::<Concrete, DbView>(func);
+        (
+            Self {
+                target_type_id: TypeId::of::<DbView>(),
+                caster,
+            },
+            typed,
+        )
     }
 
     /// This cast as the cast of `DbView`, when `DbView` is what it casts to.
@@ -151,7 +159,7 @@ type ViewCoercion<Concrete, DbView> = for<'db> fn(&'db Concrete) -> &'db DbView;
 impl ViewCaster {
     fn new<Concrete: 'static, DbView: ?Sized + Any>(
         func: ViewCoercion<Concrete, DbView>,
-    ) -> ViewCaster {
+    ) -> (ViewCaster, DatabaseDownCaster<DbView>) {
         // SAFETY: Function pointers are ABI-compatible when their arguments and returns are.
         // `RawDatabase` is a transparent `NonNull<()>`, compatible with `&Concrete` because both
         // are thin pointers, and `NonNull<DbView>` is compatible with `&DbView`. Callers pass a
@@ -159,7 +167,7 @@ impl ViewCaster {
         let caster = unsafe {
             mem::transmute::<ViewCoercion<Concrete, DbView>, DatabaseDownCasterSig<DbView>>(func)
         };
-        ViewCaster {
+        let erased = ViewCaster {
             meta: || ViewMeta {
                 #[cfg(feature = "persistence")]
                 source_type_id: TypeId::of::<Concrete>(),
@@ -170,7 +178,10 @@ impl ViewCaster {
             cast: unsafe {
                 mem::transmute::<DatabaseDownCasterSig<DbView>, ErasedDatabaseDownCasterSig>(caster)
             },
-        }
+        };
+        // The typed caster is this very cast, which is of `DbView`: said here, where both are made, and not found again by its type.
+        let typed = DatabaseDownCaster(*erased.cached(), PhantomData);
+        (erased, typed)
     }
 }
 
@@ -279,7 +290,7 @@ impl<DbView: ?Sized + Any> DatabaseDownCaster<DbView> {
 impl Views {
     pub(crate) fn new<Db: Database>() -> Self {
         let view_casters = boxcar::Vec::new();
-        view_casters.push(Registered::new::<Db, dyn Database>(|db| db));
+        view_casters.push(Registered::new::<Db, dyn Database>(|db| db).0);
         Self { view_casters }
     }
 
@@ -288,17 +299,14 @@ impl Views {
     fn add<Concrete: 'static, DbView: ?Sized + Any>(
         &self,
         func: for<'db> fn(&'db Concrete) -> &'db DbView,
-    ) -> &DatabaseDownCaster<DbView> {
+    ) -> DatabaseDownCaster<DbView> {
         if let Some(caster) = self.try_downcaster_for::<DbView>() {
-            return caster;
+            return *caster;
         }
 
-        let idx = self
-            .view_casters
-            .push(Registered::new::<Concrete, DbView>(func));
-        self.view_casters[idx]
-            .typed::<DbView>()
-            .expect("the cast that was just registered is of the view it was registered for")
+        let (registered, caster) = Registered::new::<Concrete, DbView>(func);
+        self.view_casters.push(registered);
+        caster
     }
 
     /// The downcaster to `dyn DbView` if one has been registered, and `None` if not.

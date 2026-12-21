@@ -512,7 +512,10 @@ Views, built (1) (same day, census 132 -> 131): `ViewsOf<'_, Db>` is the registr
 `Storage<Db>::views_of` (a storage is made for its `Db`) and handed out by `ZalsaDatabase::views_of`; `#[salsa::db]` registers with
 `views(self).add::<dyn Trait>(|db| db)`, so `Views::add` is private, has no `Concrete` parameter, and the `assert_eq` of the source type is
 a type equation. `Views` no longer stores its source `TypeId`. (The two trybuild snapshots of `specify` that named
-`IngredientImpl<C>` were stale since `Bound` and are blessed.) What remains, (2) and (3) below, is one problem with a known shape and not three: the registry of
+`IngredientImpl<C>` were stale since `Bound` and are blessed.) (2) is built too (census 131 -> 130): the typed caster is made where the cast is (`ViewCaster::new` returns both), and `add` and
+`zalsa_register_downcaster` give it by value (it is `Copy`, two words, and every caller dereferenced it), so nothing is found again by
+its type after it was pushed and the `expect` and the second `unsafe` it would have needed are not there. What remains, (3) below, is
+one problem: the registry of
 casts from the concrete database to `dyn View` is keyed by a runtime type and filled by the first query that takes the view. (1) The
 `assert_eq` of the source type in `Views::add` is the proof that `Concrete` is the type the storage was made for: a `Views<Db>` minted
 by `Storage<Db>` (a `repr(transparent)` over the untyped one), handed out by a `ViewsOf<Db>` door that `#[salsa::db]` calls with `Self`, so

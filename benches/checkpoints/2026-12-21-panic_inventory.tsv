@@ -65,8 +65,7 @@ src/tracked_struct.rs:931	keep:poison	expect	.expect("generation maximum was che
 src/tracked_struct.rs:1175	keep:misuse	panic	panic!("tracked struct is deleted, replaced, or write-locked")
 src/tracked_struct.rs:1243	keep:misuse	expect	.expect("tracked entry is deleted, replaced, or write-locked");
 src/tracked_struct.rs:1689	type:liveness token	panic	panic!("write lock taken; value leaked across threads or user functions not deterministic")
-src/views.rs:301	type:identity (storage brand)	expect	.expect("the cast that was just registered is of the view it was registered for")
-src/views.rs:325	type:identity (storage brand)	panic	panic!(
+src/views.rs:333	type:identity (storage brand)	panic	panic!(
 src/zalsa.rs:801	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
 src/zalsa.rs:1971	type:identity (storage brand)	panic	panic!("ingredient `{name}` was not registered")
 src/zalsa_local.rs:197	keep:misuse	assert	assert!(!slot.busy.replace(true), "this scratch is already in use");
