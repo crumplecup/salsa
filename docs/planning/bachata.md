@@ -463,6 +463,27 @@ struct still gets the struct at the lower index, adding twice is a no-op, and th
 - A page records an `IngredientIndex<Struct>`, so the readers index the per-struct tables with the page's own tag; only a snapshot's
   number goes through admit. The jar list is still sorted structs first, so indices of existing databases do not move.
 
+#### Registrar: done, and what stopped the struct kind (2026-12-21)
+
+Pushed: the registrar and its sealing (`1870cd27`), jars bring their dependencies (`ba5263bd`: a function alone on a database without
+`inventory` works, which panicked before), and a struct is made with the cell its columns are given to (`19332415`: `PageOwner`,
+`as_page_owner_mut`, one expect and one assert are gone; census 137 -> 135). `fetch_path` 967,859 throughout.
+
+Stopped, with the reason: the struct kind of index on a page (`IngredientIndex<Struct>`, so `memo_ingredient_indices`, `functions_for_input`,
+`memo_key_input` and `lookup_page_type_id` take a page's own tag instead of `.get(n)` / `.expect`). A page of the table cannot say its owner
+for free, because restore fills the holes of the page vector with dummy pages (`push_uninit_page`, `DummySlot`, owner index 0) until the page
+it wants, and `force_page` replaces them: a hole is a page whose owner is not known yet, and a typed owner has no honest value for it. An
+`Option` owner is a check on the hot `ingredient_index(id)` path; index 0 is the placeholder this plan rejects. The fix is in restore, not in
+the table: the snapshot has to say the owner of each page before pages are allocated, so that no hole is made. That is a persistence format
+and decode change (no compatibility path is needed), and it is the next item for the page owner, the page-typed readers and
+`lookup_page_type_id`.
+
+Not touched by the registrar, and why: the views (`views.rs`, `function.rs` `view_unregistered`) are registered lazily at run time by the
+first query that takes them (`init_view_casters`, `zalsa_register_downcaster`), so they are a second dynamic registry with its own
+construction phase, not part of the jars'; a struct used on a database that was not given its jar (`Struct::new(&db)` with no `inventory`)
+still reaches `jar_not_registered`, because the constructors are infallible. A database that names its jars in its type is the way to close
+that one.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
