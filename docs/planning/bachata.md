@@ -345,6 +345,26 @@ look. Checking and then asking for the guard looked at the page twice and cost +
 same `lock_checked` as the panicking guard, which brings it to 44.5 (-3.3% against the door that panicked). A type-safety change that
 costs instructions has a token missing; the cost is the measure of where.
 
+## Step 4: what is left after the cheap tier (census at `ec579a3d`..HEAD)
+
+Unsafe is unchanged (136 blocks, 35 fns, 5 traits, 24 impls; the lock block moved into `lock_checked`). Panic census from `807cb9ca`:
+`unwrap` 28 -> 21, `expect` 57 -> 51, `assert` 50 -> 48, `debug_assert` 44 -> 51, explicit 62 -> 62. Also done: `Resettable` view
+replaces the `requires_reset`/`reset` pair that panicked if they disagreed.
+
+What remains, and what each needs (none is a one-site token; each is a decision):
+
+- **Plain `fetch` trusts a handle** (`guard_of_live`, and the page-type assert in `Table::guard` on every fetch). Removing both needs the
+  struct id branded by its storage, or the handle carrying its guard; the session path already does the latter (`fetch_in`).
+- **Output hooks** (`mark_validated_output`, `remove_stale_output`) panic for a kind without outputs. The edge would carry the kind of its
+  target (`DatabaseKeyIndex<OutputKind>`, minted by the tracked-struct and `specify` constructors, validated when a saved edge is
+  restored), which changes the packed edge.
+- **`ErasedMemo::downcast`** (persistence save paths) trusts that the key's ingredient is `self`; the typed form is the column's own
+  `Memo<C>`, reached through the inspection with the ingredient as argument, in both read modes.
+- **Setters** panic on a frozen (`NEVER_CHANGE`) field: reachable from user code, and typed only by changing the `to` / `set_x` API, which
+  every consumer of the fork calls. That is a decision about the public surface, not a refactor.
+- **`specify`** panics for misuse outside a tracked function or on a struct not created by it: the typed form is a `specify` that takes the
+  `Query` of the running function.
+
 ## Then, in order
 
 2. L1 (after step 2): liveness as a type, so the infallible guard exists only for kinds that cannot be gone, and the boundary proofs of a plain fetch
