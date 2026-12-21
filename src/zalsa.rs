@@ -1769,17 +1769,20 @@ impl Zalsa {
 
     #[inline(always)]
     pub fn event(&self, event: &dyn Fn() -> crate::Event) {
-        if self.event_callback.is_some() {
-            self.event_cold(event);
+        if let Some(callback) = &self.event_callback {
+            Self::event_cold(callback, event);
         }
     }
 
-    // Avoid inlining, as events are typically only enabled for debugging purposes.
+    // Avoid inlining, as events are typically only enabled for debugging purposes. It is given the callback that the caller found, so
+    // there is nothing to look for again.
     #[cold]
     #[inline(never)]
-    pub fn event_cold(&self, event: &dyn Fn() -> crate::Event) {
-        let event_callback = self.event_callback.as_ref().unwrap();
-        event_callback(event());
+    fn event_cold(
+        callback: &(dyn Fn(crate::Event) + Send + Sync),
+        event: &dyn Fn() -> crate::Event,
+    ) {
+        callback(event());
     }
 }
 
