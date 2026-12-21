@@ -10,10 +10,10 @@ src/container.rs:573	external	expect	let mut block = vec![0; usize::try_from(blo
 src/cycle.rs:417	keep:internal	assert_eq	assert_eq!(
 src/database.rs:1382	external	expect	let serializer = serializer.take().expect(
 src/database.rs:1394	external	expect	result.expect("`Ingredient::serialize` must invoke the serialization callback")
-src/error_sizes.rs:19	keep:poison	assert	const _: () = assert!(size_of::<$error>() == size_of::<usize>(), "an error returned by value is one pointer");
-src/error_sizes.rs:20	keep:poison	assert	const _: () = assert!(size_of::<Result<(), $error>>() == size_of::<usize>(), "its result has no tag of its own");
-src/error_sizes.rs:21	keep:poison	assert	const _: () = assert!(size_of::<Result<u64, $error>>() <= 2 * size_of::<usize>());
-src/error_sizes.rs:28	keep:poison	assert	const _: () = assert!(size_of::<$error>() <= $bytes, "this error has grown: box it, or read src/error_sizes.rs");
+src/error_sizes.rs:19	compile-time proof	assert	const _: () = assert!(size_of::<$error>() == size_of::<usize>(), "an error returned by value is one pointer");
+src/error_sizes.rs:20	compile-time proof	assert	const _: () = assert!(size_of::<Result<(), $error>>() == size_of::<usize>(), "its result has no tag of its own");
+src/error_sizes.rs:21	compile-time proof	assert	const _: () = assert!(size_of::<Result<u64, $error>>() <= 2 * size_of::<usize>());
+src/error_sizes.rs:28	compile-time proof	assert	const _: () = assert!(size_of::<$error>() <= $bytes, "this error has grown: box it, or read src/error_sizes.rs");
 src/flatten.rs:191	external	expect	*span = u32::try_from(end - u64::from(*before)).expect("fewer than 2^32 edges");
 src/flatten.rs:787	external	expect	let number = u32::try_from(self.edges.len()).expect("fewer than 2^32 persisted edges");
 src/flatten.rs:1474	external	panic	.unwrap_or_else(|| panic!("a live memo must own its restored set {number}"))
@@ -23,18 +23,21 @@ src/function.rs:987	type:identity (storage brand)	panic	panic!(
 src/function.rs:1127	type:identity (storage brand)	panic	panic!("recorded memo belongs to another storage");
 src/function.rs:2145	type:persist capability	assert	assert!(
 src/hash.rs:21	keep:internal	unreachable	unreachable!("`TypeId` calls `write_u64`");
-src/id.rs:91	external	expect	Self::try_from_bits(bits).expect("attempted to create invalid `Id`")
+src/id.rs:33	compile-time proof	assert	assert!(size_of::<Id<Erased>>() == size_of::<Id<()>>());
+src/id.rs:34	compile-time proof	assert	assert!(size_of::<Id<()>>() == size_of::<Option<Id<()>>>());
+src/id.rs:35	compile-time proof	assert	assert!(align_of::<Id<()>>() == align_of::<Id>());
+src/id.rs:138	external	expect	Self::try_from_bits(bits).expect("attempted to create invalid `Id`")
 src/ingredient.rs:599	type:ingredient capability	unimplemented	unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
 src/ingredient.rs:877	type:typed ingredient index	assert_eq	assert_eq!(
 src/ingredient.rs:912	type:typed ingredient index	assert_eq	assert_eq!(
 src/ingredient_cache.rs:282	keep:poison	assert	const _: () = assert!(
 src/input.rs:246	keep:misuse	assert_ne	assert_ne!(
 src/interned.rs:54	keep:limit	unwrap	const REVISIONS: NonZeroUsize = NonZeroUsize::new(DEFAULT_REVISIONS).unwrap();
-src/interned.rs:1065	keep:internal	assert	assert!(last_interned_at < current_revision);
-src/interned.rs:1088	keep:internal	unwrap	cursor.remove().unwrap();
-src/interned.rs:1114	keep:internal	panic	.unwrap_or_else(|_| panic!("interned value in LRU so must be in key_map"))
-src/interned.rs:1152	type:shard member	assert_eq	assert_eq!(
-src/interned.rs:1489	keep:misuse	panic	panic!(
+src/interned.rs:1066	keep:internal	assert	assert!(last_interned_at < current_revision);
+src/interned.rs:1089	keep:internal	unwrap	cursor.remove().unwrap();
+src/interned.rs:1115	keep:internal	panic	.unwrap_or_else(|_| panic!("interned value in LRU so must be in key_map"))
+src/interned.rs:1153	type:shard member	assert_eq	assert_eq!(
+src/interned.rs:1490	keep:misuse	panic	panic!(
 src/nonce.rs:31	keep:limit	expect	let next = value.checked_add(1).expect("storage nonce exhausted");
 src/nonce.rs:43	keep:limit	unwrap	Nonce(NonZeroU32::new(value).unwrap(), self.phantom)
 src/ownership.rs:63	type:ownership once	assert	assert!(
@@ -63,11 +66,11 @@ src/table.rs:230	keep:limit	assert	assert!(idx < MAX_PAGES, "the table has no ro
 src/table.rs:279	keep:poison	assert	assert!(idx < PAGE_LEN);
 src/table.rs:696	type:liveness token	unreachable	|| unreachable!("an inspected slot is an initialized one"),
 src/table.rs:730	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{}` is uninitialized", page_index.0));
-src/table.rs:936	keep:poison	expect	.expect("collected exactly PAGE_LEN entries");
-src/table.rs:956	type:identity (storage brand)	assert	assert!(
-src/table.rs:1031	keep:internal	panic	panic!(
-src/table.rs:1067	type:identity (storage brand)	panic	panic!("`{id:?}` {reason}: it is a handle of another database")
-src/table.rs:1086	type:liveness token	unreachable	unreachable!()
+src/table.rs:939	keep:poison	expect	.expect("collected exactly PAGE_LEN entries");
+src/table.rs:959	type:identity (storage brand)	assert	assert!(
+src/table.rs:1034	keep:internal	panic	panic!(
+src/table.rs:1070	type:identity (storage brand)	panic	panic!("`{id:?}` {reason}: it is a handle of another database")
+src/table.rs:1089	type:liveness token	unreachable	unreachable!()
 src/tracked_struct.rs:530	keep:misuse	expect	.expect("cannot create a tracked struct disambiguator outside of a tracked function")
 src/tracked_struct.rs:544	keep:misuse	expect	.expect("identity was reserved when creating this tracked struct")
 src/tracked_struct.rs:547	keep:misuse	expect	.expect("cannot store a tracked struct ID outside of a tracked function");

@@ -1167,9 +1167,9 @@ where
         zalsa.assert_ingredient(self);
         zalsa
             .table()
-            .slot_ids_of::<Value<C>>()
-            .filter_map(move |id| {
-                let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
+            .slot_ptrs_of::<Value<C>>()
+            .filter_map(move |(id, slot)| {
+                let metadata = SlotMetadata::<C>::of(slot);
                 // Deleted values remain allocated for reuse with `updated_at == None`; a dormant one is allocated and not there.
                 if metadata.updated_at.load().is_none() || metadata.holds_dormant() {
                     return None;
@@ -1179,7 +1179,7 @@ where
                     zalsa,
                     phantom: PhantomData,
                     key: self.database_key_index(
-                        id.with_generation(
+                        id.erase().with_generation(
                             metadata
                                 .generation
                                 .load(std::sync::atomic::Ordering::Acquire),

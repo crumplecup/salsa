@@ -339,7 +339,7 @@ impl<C: Configuration> IngredientImpl<C> {
             .slots_of::<Value<C>>()
             .map(|(id, value)| StructEntry {
                 value,
-                key: self.database_key_index(id),
+                key: self.database_key_index(id.erase()),
             })
     }
 
@@ -669,7 +669,11 @@ mod persistence {
             let zalsa = self.inspection.storage();
 
             let blobs = crate::blob::writing();
-            let entries: Vec<(Id, &Value<C>)> = zalsa.table().slots_of::<Value<C>>().collect();
+            let entries: Vec<(Id, &Value<C>)> = zalsa
+                .table()
+                .slots_of::<Value<C>>()
+                .map(|(id, value)| (id.erase(), value))
+                .collect();
 
             // How the state this was restored from cut the entries into chunks, when it said: a run of entries that is
             // one of them and that nothing has written since is one entry, a marker that says which (see

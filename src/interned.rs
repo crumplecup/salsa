@@ -821,7 +821,7 @@ where
             .table()
             .slot_ids_of::<Value<C>>()
             .filter_map(move |index| {
-                let slot = ValidatedSlot::current(self, zalsa, index)?;
+                let slot = ValidatedSlot::current(self, zalsa, index.erase())?;
                 Some(StructEntry {
                     key: self.database_key_index(slot.id()),
                     slot,
@@ -1316,7 +1316,7 @@ where
             .storage()
             .table()
             .slots_of::<Value<C>>()
-            .map(|(id, value)| value.memory_usage(inspection, id))
+            .map(|(id, value)| value.memory_usage(inspection, id.erase()))
             .collect();
 
         Some(memory_usage)

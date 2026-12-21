@@ -35,6 +35,8 @@ SITE = re.compile(
 # (path regex, text regex, class). The first rule that matches both is the class. The text is the line and the two
 # after it (a message is often on the next line).
 RULES = [
+    # a layout assertion in a `const _` block is a proof at compile time: it cannot panic at run time, so it is not a panic site
+    (r"src/(id|error_sizes)\.rs", r"size_of|align_of", "compile-time proof"),
     # --- read one by one (wave 0 of the plan); by what the message says, so that a moved line stays classified
     (r"src/frozen\.rs", r"the two types are not the same size", "keep:poison"),
     (r"src/function\.rs", r"was reached before its database view", "type:identity (storage brand)"),

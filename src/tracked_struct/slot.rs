@@ -30,7 +30,7 @@ impl<'db, C: Configuration> SlotMetadata<'db, C> {
     }
 
     /// The metadata of the slot `data` points to.
-    fn of(data: SlotPtr<'db, Value<C>>) -> Self {
+    pub(super) fn of(data: SlotPtr<'db, Value<C>>) -> Self {
         let data = data.as_ptr();
         // SAFETY: `data` is an initialized slot of this type that lives for `'db`, which is what a `SlotPtr` says. These
         // fields are never exclusively borrowed or replaced during shared database access,

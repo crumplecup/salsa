@@ -759,26 +759,38 @@ impl Table {
     }
 
     /// Enumerate initialized slot IDs without borrowing their mutable contents.
-    pub(crate) fn slot_ids_of<T: Slot>(&self) -> impl Iterator<Item = Id> + '_ {
-        ErasedSlots {
-            pages: self.pages.iter(),
-            current_page: None,
-            slot_type_id: TypeId::of::<T>(),
-        }
-        .map(|(id, _)| id)
+    pub(crate) fn slot_ids_of<T: Slot>(&self) -> impl Iterator<Item = Id<One<T>>> + '_ {
+        self.typed_slots::<T>().map(|(id, _)| id)
     }
 
-    pub(crate) fn slots_of<T: Slot>(&self) -> impl Iterator<Item = (Id, &T)> + '_ {
-        ErasedSlots {
+    /// Enumerate the initialized slots as pointers, which is what the iteration stands on, so that the slot need not be looked for again.
+    pub(crate) fn slot_ptrs_of<T: Slot>(
+        &self,
+    ) -> impl Iterator<Item = (Id<One<T>>, SlotPtr<'_, T>)> + '_ {
+        self.typed_slots::<T>().map(|(id, ptr)| {
+            (
+                id,
+                SlotPtr {
+                    ptr,
+                    table: PhantomData,
+                },
+            )
+        })
+    }
+
+    pub(crate) fn slots_of<T: Slot>(&self) -> impl Iterator<Item = (Id<One<T>>, &T)> + '_ {
+        self.typed_slots::<T>().map(|(id, slot)| {
+            // SAFETY: `TypedSlots` only visits pages of slots of type `T` and only returns
+            // pointers to initialized slots.
+            (id, unsafe { &*slot })
+        })
+    }
+
+    fn typed_slots<T: Slot>(&self) -> TypedSlots<'_, T> {
+        TypedSlots {
             pages: self.pages.iter(),
             current_page: None,
-            slot_type_id: TypeId::of::<T>(),
         }
-        .map(|(id, slot)| {
-            // SAFETY: `ErasedSlots` only visits pages whose `TypeId` matches `T` and only returns
-            // pointers to initialized slots.
-            (id, unsafe { &*slot.cast::<T>() })
-        })
     }
 
     #[cold]
@@ -811,14 +823,13 @@ impl Table {
     }
 }
 
-struct ErasedSlots<'db> {
+struct TypedSlots<'db, T: Slot> {
     pages: boxcar::vec::Iter<'db, Page>,
-    current_page: Option<(PageIndex, &'db Page, std::ops::Range<usize>)>,
-    slot_type_id: TypeId,
+    current_page: Option<(PageIndex, PageView<'db, T>, std::ops::Range<usize>)>,
 }
 
-impl Iterator for ErasedSlots<'_> {
-    type Item = (Id, *mut ());
+impl<T: Slot> Iterator for TypedSlots<'_, T> {
+    type Item = (Id<One<T>>, *mut T);
 
     fn next(&mut self) -> Option<Self::Item> {
         loop {
@@ -827,27 +838,17 @@ impl Iterator for ErasedSlots<'_> {
             {
                 // The range was clamped to the page when it became current, so this keeps every index.
                 let slot_index = SlotIndex::masked(slot_index);
-                let id = make_id(*page_index, slot_index);
-
-                // SAFETY: `slot_index` is below the initialized length captured when the page
-                // became current, so the resulting pointer is within the page allocation.
-                let slot = unsafe {
-                    page.data
-                        .as_ptr()
-                        .byte_add(slot_index.0 * page.slot_vtable.layout.size())
+                // The range is within the initialized length captured when the page became current, which only grows.
+                let Some(slot) = page.slot_ptr(slot_index) else {
+                    continue;
                 };
-
-                return Some((id, slot));
+                return Some((make_id(*page_index, slot_index).of_page(page), slot));
             }
 
             self.current_page = self.pages.find_map(|(page_index, page)| {
-                (page.slot_type_id == self.slot_type_id).then(|| {
-                    (
-                        PageIndex::existing(page_index),
-                        page,
-                        0..(page.allocated.load(Ordering::Acquire) as usize).min(PAGE_LEN),
-                    )
-                })
+                let page = page.view_as::<T>()?;
+                let slots = 0..(page.0.allocated.load(Ordering::Acquire) as usize).min(PAGE_LEN);
+                Some((PageIndex::existing(page_index), page, slots))
             });
             self.current_page.as_ref()?;
         }
@@ -855,16 +856,11 @@ impl Iterator for ErasedSlots<'_> {
 }
 
 impl<'db, T: Slot> PageView<'db, T> {
-    /// The initialized slot `slot` of this page.
+    /// The initialized slot `slot` of this page, if it is one of the initialized ones.
     ///
     /// The page's type is `T` because this is a `PageView<T>`, and `page_data` is the initialized
     /// part of the page, so indexing it is the check that the slot is initialized. Only this slot is
     /// borrowed: others may be updated concurrently.
-    ///
-    /// # Panics
-    ///
-    /// If `slot` is not an initialized slot of this page.
-    /// The slot, if it is one of the initialized ones.
     #[inline]
     fn get(&self, slot: SlotIndex) -> Option<&'db T> {
         let entry = self.page_data().get(slot.0)?.get().cast::<T>();
@@ -872,6 +868,13 @@ impl<'db, T: Slot> PageView<'db, T> {
         // `Release` store that follows its initialization; slots are never uninitialized again while
         // the page is borrowed.
         Some(unsafe { &*entry })
+    }
+
+    /// A pointer to the slot, if it is one of the initialized ones: no reference is made to it, so a slot whose parts are written under
+    /// their own locks can be named while they are.
+    #[inline]
+    fn slot_ptr(&self, slot: SlotIndex) -> Option<*mut T> {
+        Some(self.page_data().get(slot.0)?.get().cast::<T>())
     }
 
     #[inline]
@@ -1180,6 +1183,51 @@ mod tests {
             .expect("a fresh page has room");
         assert_eq!(split_id(id.erase()).0, page);
         assert_eq!(id.erase().index(), 0);
+    }
+
+    /// The slots that the iteration visits are those of its type, and their ids are the ones the allocation gave.
+    #[test]
+    fn iteration_yields_the_typed_ids_that_allocation_gave() {
+        struct One(u32);
+        struct Other;
+        // SAFETY: Test-only slots, which are never locked.
+        unsafe impl Slot for One {
+            unsafe fn lock(_: *const Self, _: CurrentRevision) {
+                unreachable!()
+            }
+        }
+        // SAFETY: As above.
+        unsafe impl Slot for Other {
+            unsafe fn lock(_: *const Self, _: CurrentRevision) {
+                unreachable!()
+            }
+        }
+        let table = Table::default();
+        let ingredient = IngredientIndex::new(0);
+        let page = table.push_page::<One>(ingredient, StructColumns::default().shared());
+        let other = table.push_page::<Other>(ingredient, StructColumns::default().shared());
+        let mut writer = PageWriter { page };
+        let mut made = Vec::new();
+        for n in 0..3 {
+            let (id, _) = table
+                .page::<One>(page)
+                .allocate(&mut writer, |_| One(n))
+                .ok()
+                .expect("a fresh page has room");
+            made.push(id);
+        }
+        table
+            .page::<Other>(other)
+            .allocate(&mut PageWriter { page: other }, |_| Other)
+            .ok()
+            .expect("a fresh page has room");
+        let seen: Vec<_> = table
+            .slots_of::<One>()
+            .map(|(id, slot)| (id, slot.0))
+            .collect();
+        assert_eq!(seen, made.iter().copied().zip(0..3).collect::<Vec<_>>());
+        assert_eq!(table.slot_ids_of::<One>().collect::<Vec<_>>(), made);
+        assert_eq!(table.slot_ptrs_of::<Other>().count(), 1);
     }
 
     /// A saved state that puts a slot of one type in a page of another is an error of the state, and nothing is written to the page.
