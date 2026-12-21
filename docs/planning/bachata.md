@@ -66,8 +66,13 @@ No step is built from a speculative design. Each starts from evidence that exist
 
 **Open questions, to be answered by reading and a prototype before the change:**
 
-- Does any caller, inside the window, look up the ingredient it holds (through `zalsa`) and so reach the placeholder? Candidates:
-  `database.rs:1262`, the exclusive restore, `statistics`. What should reaching it do: a typed error, or is it unreachable by the callers?
+- ~~Does any caller, inside the window, look up the ingredient it holds (through `zalsa`)?~~ **Answered by a probe** (`prototypes/registry/
+  probe-taken-lookup.patch`, untracked: a static that `take_ingredient` sets and `lookup_ingredient`, `lookup_ingredient_mut` and
+  `try_lookup_ingredient` assert against): no. Across 178 tests (`--lib`, `persistence`, `persistence_restoring`, `memory-usage`,
+  `layer_roots`) nothing asks for the taken ingredient while it is out. The sites that index `ingredients_vec` directly (`new_revision`,
+  `evict_lru`) run outside the window. The one reader that does depend on the shift is `inspection.ingredient_at_position` with the hand
+  arithmetic at `exclusive.rs:912`: with a hole it needs no arithmetic and finds the placeholder only for the taken index itself, which it
+  compares by index and rejects. So reaching the placeholder is a bug in the caller, and the placeholder can say so.
 - Is a placeholder `Box<dyn Ingredient>` of a ZST really free (no allocation, no cost in `assert_ingredient`'s compare)?
 - Can the placeholder be a real `Ingredient` impl without adding a method that is not meant to be called (the capability panics of L2
   are the very thing this plan removes)? If not, the window is better modelled as `Option` on the cold paths only, with the hot path
