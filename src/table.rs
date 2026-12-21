@@ -332,6 +332,27 @@ impl Table {
         (slot.0 < page.allocated.load(Ordering::Acquire) as usize).then_some(page.ingredient)
     }
 
+    /// The owner of the page of `id`, and the columns of the queries of the owner's slots, if `id` is an initialized slot of this table:
+    /// what a saved memo's key is checked against, without trusting the key.
+    #[cfg(feature = "persistence")]
+    #[inline]
+    pub(crate) fn initialized_owner(&self, id: Id) -> Option<(IngredientIndex, &StructColumns)> {
+        if id.index() as usize / PAGE_LEN >= MAX_PAGES {
+            return None;
+        }
+        let (page, slot) = split_id(id);
+        let page = self.pages.get(page.0)?;
+        (slot.0 < page.allocated.load(Ordering::Acquire) as usize)
+            .then_some((page.ingredient, &page.columns))
+    }
+
+    /// The columns of the queries of the slots of the page of `id`, which a handle of this table has (see [`Self::page_of`]).
+    #[cfg(feature = "persistence")]
+    #[inline]
+    pub(crate) fn columns_of(&self, id: Id) -> &StructColumns {
+        &self.page_of(id).columns
+    }
+
     /// The type of the slots of the page of `id`, if `id` is an initialized slot of this table: what an id that was not made by this
     /// table's storage may not be.
     #[inline]

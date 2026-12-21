@@ -1219,6 +1219,10 @@ where
     fn push_empty_page(&self, table: &crate::table::Table) {
         table.push_restored_page::<Value<C>>(self.ingredient_index, &self.columns);
     }
+
+    fn columns(&self) -> &crate::table::column::StructColumns {
+        &self.columns
+    }
 }
 
 impl<C> Ingredient for IngredientImpl<C>

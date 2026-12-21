@@ -420,16 +420,10 @@ impl<'db> MemoReader<'db> {
             MemoReadMode::Snapshot(inspection) => inspection.keys(query),
             MemoReadMode::Current(db) => db
                 .zalsa()
-                .memo_ingredient_indices
-                .iter()
-                .enumerate()
-                .filter(|(_, queries)| queries.contains(&query))
+                .struct_owners()
+                .filter(|(_, columns)| columns.has_query(query))
                 .flat_map(|(input, _)| {
-                    crate::ingredient::LinkedZalsa::new(
-                        db.zalsa(),
-                        IngredientIndex::new(input as u32),
-                    )
-                    .shared_memo_ids()
+                    crate::ingredient::LinkedZalsa::new(db.zalsa(), input).shared_memo_ids()
                 })
                 .collect(),
         }
@@ -487,14 +481,12 @@ impl<'storage> MemoInspection<'storage> {
         let Some(_function) = self.ingredient(key.ingredient_index()).as_function() else {
             return false;
         };
-        let input = self.zalsa.ingredient_index(key.key_index()).as_u32() as usize;
-        let Some(queries) = self.zalsa.memo_ingredient_indices.get(input) else {
-            return false;
-        };
-        queries.contains(&key.ingredient_index())
-            && self
-                .ingredient(IngredientIndex::new(input as u32))
-                .inspect_slot_matches(key.key_index())
+        let input = self.zalsa.ingredient_index(key.key_index());
+        self.zalsa
+            .table()
+            .columns_of(key.key_index())
+            .has_query(key.ingredient_index())
+            && self.ingredient(input).inspect_slot_matches(key.key_index())
     }
 
     /// Validate an interned dependency as ordinary verification does, including keeping
@@ -527,11 +519,11 @@ impl<'storage> MemoInspection<'storage> {
         let Some(function) = self.ingredient(query).as_function() else {
             return;
         };
-        for (input, queries) in self.zalsa.memo_ingredient_indices.iter().enumerate() {
-            if !queries.contains(&query) {
+        for (input, columns) in self.zalsa.struct_owners() {
+            if !columns.has_query(query) {
                 continue;
             }
-            let ingredient = self.ingredient(IngredientIndex::new(input as u32));
+            let ingredient = self.ingredient(input);
             for id in ingredient.inspect_ids() {
                 if let Some(memo) = function.inspected_memo(id) {
                     each(id, memo);
@@ -559,12 +551,9 @@ impl<'storage> MemoInspection<'storage> {
     #[cfg(feature = "persistence")]
     pub(crate) fn keys(&self, query: IngredientIndex) -> Vec<Id> {
         let mut keys = Vec::new();
-        for (input, queries) in self.zalsa.memo_ingredient_indices.iter().enumerate() {
-            if queries.contains(&query) {
-                keys.extend(
-                    self.ingredient(IngredientIndex::new(input as u32))
-                        .inspect_ids(),
-                );
+        for (input, columns) in self.zalsa.struct_owners() {
+            if columns.has_query(query) {
+                keys.extend(self.ingredient(input).inspect_ids());
             }
         }
         keys
@@ -1053,17 +1042,8 @@ impl<'storage> ExclusiveMemos<'storage> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(super) fn functions_for_input(&self, index: usize) -> Vec<IngredientIndex> {
-        self.zalsa
-            .memo_ingredient_indices
-            .get(index)
-            .cloned()
-            .unwrap_or_default()
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(super) fn ingredient_index(&self, id: Id) -> IngredientIndex {
-        self.zalsa.ingredient_index(id)
+    pub(super) fn functions_for_input(&self, key: Id) -> Vec<IngredientIndex> {
+        self.zalsa.table().columns_of(key).queries().collect()
     }
 
     #[cfg(feature = "persistence")]

@@ -340,7 +340,6 @@ impl CurrentRevision {
 pub struct Decoding<'z> {
     table: &'z mut Table,
     restored_dependency_sets: &'z mut Vec<std::sync::Arc<crate::flatten::RestoredSet>>,
-    memo_ingredient_indices: &'z [Vec<IngredientIndex>],
     owner_index: &'z std::sync::Arc<crate::ownership::OwnerIndex>,
     others: crate::registry::Others<'z>,
 }
@@ -386,11 +385,10 @@ impl Decoding<'_> {
         let Some(input_ingredient) = self.others.try_get(other) else {
             return Err(invalid_key());
         };
-        if self.table.initialized_ingredient_index(id) != Some(input)
-            || !self
-                .memo_ingredient_indices
-                .get(input.as_u32() as usize)
-                .is_some_and(|queries| queries.contains(&query))
+        if !self
+            .table
+            .initialized_owner(id)
+            .is_some_and(|(owner, columns)| owner == input && columns.has_query(query))
             || !input_ingredient
                 .inspect_slot_matches(exclusive::SlotsStable::of_exclusive(self.table), id)
         {
@@ -418,12 +416,6 @@ pub struct Zalsa {
     /// Values that belong to this storage and are not a query's result, by their type: made when first asked for.
     #[cfg(feature = "persistence")]
     extensions: std::sync::Mutex<FxHashMap<TypeId, std::sync::Arc<dyn Any + Send + Sync>>>,
-
-    /// Map from the [`IngredientIndex::as_usize`][] of a salsa struct to a list of
-    /// [ingredient-indices](`IngredientIndex`) for tracked functions that have this salsa struct
-    /// as input.
-    #[cfg(feature = "persistence")]
-    memo_ingredient_indices: Vec<Vec<IngredientIndex>>,
 
     /// The revision a memo layer began recording in.
     #[cfg(feature = "persistence")]
@@ -567,7 +559,6 @@ impl Zalsa {
             ingredients_requiring_reset: sealed.requiring_reset,
             scratch_epoch: 0,
             #[cfg(feature = "persistence")]
-            memo_ingredient_indices: sealed.memo_ingredient_indices,
             #[cfg(feature = "persistence")]
             layer_started: Revision::start(),
             #[cfg(feature = "persistence")]
@@ -821,13 +812,22 @@ impl Zalsa {
                 .is_tracked_struct()
     }
 
+    /// The ingredients that own pages of the table (inputs, interned and tracked structs) with the columns of the queries that have memos
+    /// in their slots: what a scan of a query's keys goes over.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn struct_owners(
+        &self,
+    ) -> impl Iterator<Item = (IngredientIndex, &crate::table::column::StructColumns)> {
+        self.ingredients().filter_map(|ingredient| {
+            let owner = ingredient.as_page_owner()?;
+            Some((ingredient.ingredient_index(), owner.columns()))
+        })
+    }
+
     #[cfg(feature = "persistence")]
     pub(crate) fn memo_key_input(&self, key: DatabaseKeyIndex) -> Option<IngredientIndex> {
-        let input = self.table().initialized_ingredient_index(key.key_index())?;
-        self.memo_ingredient_indices
-            .get(input.as_u32() as usize)?
-            .contains(&key.ingredient_index())
-            .then_some(input)
+        let (input, columns) = self.table().initialized_owner(key.key_index())?;
+        columns.has_query(key.ingredient_index()).then_some(input)
     }
 
     /// Returns the ingredient at the given index.
@@ -1115,7 +1115,6 @@ impl Zalsa {
             Decoding {
                 table: self.store.runtime.table_mut(),
                 restored_dependency_sets: &mut self.store.restored_dependency_sets,
-                memo_ingredient_indices: &self.memo_ingredient_indices,
                 owner_index: &self.store.owner_index,
                 others,
             },
@@ -1229,8 +1228,7 @@ impl Zalsa {
             .collect();
         let mut cursor = 0;
         while let Some(&key) = keys.get(cursor) {
-            let index = memos.ingredient_index(key).as_u32() as usize;
-            for ingredient in memos.functions_for_input(index) {
+            for ingredient in memos.functions_for_input(key) {
                 let Some(memo) = memos.get(DatabaseKeyIndex::new(ingredient, key)) else {
                     continue;
                 };
@@ -1468,13 +1466,7 @@ impl Zalsa {
     pub fn forget_memos_for_inputs(&mut self, inputs: &[Id]) -> u64 {
         let mut planned = Vec::new();
         for &key in inputs {
-            let index = self.ingredient_index(key).as_u32() as usize;
-            for &ingredient in self
-                .memo_ingredient_indices
-                .get(index)
-                .into_iter()
-                .flatten()
-            {
+            for ingredient in self.table().columns_of(key).queries() {
                 if self.lookup_ingredient(ingredient).as_function().is_some() {
                     planned.push(DatabaseKeyIndex::new(ingredient, key));
                 }
@@ -1566,8 +1558,7 @@ impl Zalsa {
                 if !seen.insert(key) {
                     return false;
                 }
-                let index = memos.ingredient_index(key).as_u32() as usize;
-                memos.functions_for_input(index).into_iter().any(|index| {
+                memos.functions_for_input(key).into_iter().any(|index| {
                     if !only.is_empty() && !only.contains(&memos.debug_name(index)) {
                         return false;
                     }

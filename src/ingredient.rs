@@ -289,6 +289,9 @@ impl<'a> Linked<'a> {
 pub trait PageOwner {
     /// Pushes an empty page of this ingredient's slots, the next page of `table`.
     fn push_empty_page(&self, table: &crate::table::Table);
+
+    /// The columns of the queries that have memos in the slots of this ingredient, which its pages share.
+    fn columns(&self) -> &crate::table::column::StructColumns;
 }
 
 /// What an ingredient does when a query that made one of its entries does not make it any more.

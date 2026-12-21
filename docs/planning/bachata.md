@@ -490,6 +490,12 @@ true owner, so the next step (`IngredientIndex<Struct>` on `Page`, and the `.get
 formats, saves again to the same bytes, and creates new structs where they would have been without a restore. Census 135 -> 134 (the
 `DummySlot::lock` `unreachable!`); `fetch_path` 967,859.
 
+`memo_ingredient_indices` is retired (same day): it was the list of queries per struct, registered in the same loop as the struct's
+columns, so it was the columns' own `ingredient()` kept a second time and read with `.get(n)`. The readers (`memo_key_input`, the memo-key
+check of a restore, `forget_memos_for_inputs`, `functions_for_input`, `is_memo_slot`) now ask the page of the key for its columns
+(`Table::initialized_owner`, `Table::columns_of`), and the scans of a query's keys go over the ingredients that own pages
+(`Zalsa::struct_owners`, through `PageOwner::columns`). No vector, no registrar field, no `register_function_of`, no `Decoding` field.
+
 Not touched by the registrar, and why: the views (`views.rs`, `function.rs` `view_unregistered`) are registered lazily at run time by the
 first query that takes them (`init_view_casters`, `zalsa_register_downcaster`), so they are a second dynamic registry with its own
 construction phase, not part of the jars'; a struct used on a database that was not given its jar (`Struct::new(&db)` with no `inventory`)

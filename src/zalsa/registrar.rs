@@ -25,8 +25,6 @@ pub struct Registrar {
     #[cfg(feature = "persistence")]
     jars: Vec<ErasedJar>,
     requiring_reset: Vec<IngredientIndex>,
-    #[cfg(feature = "persistence")]
-    memo_ingredient_indices: Vec<Vec<IngredientIndex>>,
     columns: FxHashMap<IngredientIndex, StructRow>,
 }
 
@@ -45,8 +43,6 @@ pub(crate) struct Sealed {
     #[cfg(feature = "persistence")]
     pub(crate) jars: Vec<ErasedJar>,
     pub(crate) requiring_reset: Vec<IngredientIndex>,
-    #[cfg(feature = "persistence")]
-    pub(crate) memo_ingredient_indices: Vec<Vec<IngredientIndex>>,
 }
 
 impl Registrar {
@@ -58,8 +54,6 @@ impl Registrar {
             #[cfg(feature = "persistence")]
             jars: Vec::new(),
             requiring_reset: Vec::new(),
-            #[cfg(feature = "persistence")]
-            memo_ingredient_indices: Vec::new(),
             columns: FxHashMap::default(),
         }
     }
@@ -132,20 +126,6 @@ impl Registrar {
             .push(column);
     }
 
-    /// Says that the function at `ingredient_index` has memos in the slots of the struct at `struct_ingredient_index`.
-    #[cfg(feature = "persistence")]
-    pub(crate) fn register_function_of(
-        &mut self,
-        struct_ingredient_index: IngredientIndex,
-        ingredient_index: IngredientIndex,
-    ) {
-        let idx = struct_ingredient_index.as_u32() as usize;
-        if self.memo_ingredient_indices.len() <= idx {
-            self.memo_ingredient_indices.resize_with(idx + 1, Vec::new);
-        }
-        self.memo_ingredient_indices[idx].push(ingredient_index);
-    }
-
     /// Ends the registration: the columns of each struct are given to it once, and shared with every page of it.
     pub(crate) fn seal(self) -> Sealed {
         for row in self.columns.into_values() {
@@ -158,8 +138,6 @@ impl Registrar {
             #[cfg(feature = "persistence")]
             jars: self.jars,
             requiring_reset: self.requiring_reset,
-            #[cfg(feature = "persistence")]
-            memo_ingredient_indices: self.memo_ingredient_indices,
         }
     }
 }

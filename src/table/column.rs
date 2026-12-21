@@ -537,6 +537,18 @@ impl StructColumns {
         self.shared.columns.get().map_or(&[], |columns| &**columns)
     }
 
+    /// The queries that have memos in the slots of the struct, in the order they were registered.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn queries(&self) -> impl Iterator<Item = IngredientIndex> + '_ {
+        self.columns().iter().map(|column| column.ingredient())
+    }
+
+    /// Whether `query` has memos in the slots of the struct.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn has_query(&self, query: IngredientIndex) -> bool {
+        self.queries().any(|queried| queried == query)
+    }
+
     /// Discard the memos of the slot that nothing else holds: each is taken out, in the order of the queries, and given with its query.
     pub(crate) fn discard_slot(
         &self,

@@ -721,8 +721,6 @@ where
         ));
         for struct_index in struct_indices.iter() {
             registrar.register_column(struct_index, column.clone());
-            #[cfg(feature = "persistence")]
-            registrar.register_function_of(struct_index, index);
         }
         Self {
             index: function_index,
