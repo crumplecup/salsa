@@ -731,12 +731,8 @@ impl Table {
         &mut self,
         id: Id,
     ) -> (IngredientIndex, SlotGuardMut<'_>) {
-        let (page_index, slot) = split_id(id);
-        let page = self
-            .pages
-            .get_mut(page_index.0)
-            .unwrap_or_else(|| panic!("index `{}` is uninitialized", page_index.0));
-        (page.ingredient, SlotGuardMut::new(page.pos(slot)))
+        let page = self.page_of(id);
+        (page.ingredient, SlotGuardMut::new(page.pos(split_id(id).1)))
     }
 
     /// Restore a saved slot: initialize the page that the saved `id` is in for `T` if it is not already,

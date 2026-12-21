@@ -53,12 +53,11 @@ src/table.rs:35	keep:limit	assert	const _: () = assert!(PAGE_LEN <= u32::MAX as 
 src/table.rs:230	keep:limit	assert	assert!(idx < MAX_PAGES, "the table has no room for another page");
 src/table.rs:279	keep:poison	assert	assert!(idx < PAGE_LEN);
 src/table.rs:705	type:liveness token	unreachable	|| unreachable!("an inspected slot is an initialized one"),
-src/table.rs:738	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{}` is uninitialized", page_index.0));
-src/table.rs:943	keep:poison	expect	.expect("collected exactly PAGE_LEN entries");
-src/table.rs:963	type:identity (storage brand)	assert	assert!(
-src/table.rs:1038	keep:internal	panic	panic!(
-src/table.rs:1074	type:identity (storage brand)	panic	panic!("`{id:?}` {reason}: it is a handle of another database")
-src/table.rs:1093	type:liveness token	unreachable	unreachable!()
+src/table.rs:939	keep:poison	expect	.expect("collected exactly PAGE_LEN entries");
+src/table.rs:959	type:identity (storage brand)	assert	assert!(
+src/table.rs:1034	keep:internal	panic	panic!(
+src/table.rs:1070	type:identity (storage brand)	panic	panic!("`{id:?}` {reason}: it is a handle of another database")
+src/table.rs:1089	type:liveness token	unreachable	unreachable!()
 src/tracked_struct.rs:530	keep:misuse	expect	.expect("cannot create a tracked struct disambiguator outside of a tracked function")
 src/tracked_struct.rs:544	keep:misuse	expect	.expect("identity was reserved when creating this tracked struct")
 src/tracked_struct.rs:547	keep:misuse	expect	.expect("cannot store a tracked struct ID outside of a tracked function");
