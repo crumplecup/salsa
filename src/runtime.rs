@@ -1,6 +1,7 @@
 use crossbeam_utils::CachePadded;
 
 use self::dependency_graph::DependencyGraph;
+pub(crate) use self::dependency_graph::NewOwnerNotBlocked;
 use crate::durability::Durability;
 use crate::function::{SyncGuard, SyncOwner};
 use crate::key::DatabaseKeyIndex;
@@ -429,7 +430,7 @@ impl Runtime {
         new_owner_key: DatabaseKeyIndex,
         new_owner_id: SyncOwner,
         guard: SyncGuard,
-    ) -> Option<WaitResult> {
+    ) -> Result<Option<WaitResult>, NewOwnerNotBlocked> {
         let dg = self.dependency_graph.lock();
         DependencyGraph::transfer_lock(
             dg,

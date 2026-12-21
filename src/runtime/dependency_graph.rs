@@ -58,6 +58,11 @@ pub(super) struct DependencyGraph {
     transferred_dependents: TransferredDependents,
 }
 
+/// The query that a lock is transferred to is not blocked on the lock, though it must be: it has no owner to be found, so the transfer
+/// has nothing to name. The caller has broken the protocol of `transfer_lock`, and it is the one that has to give up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NewOwnerNotBlocked;
+
 impl DependencyGraph {
     /// True if `from_id` depends on `to_id`.
     ///
@@ -250,7 +255,7 @@ impl DependencyGraph {
         new_owner: DatabaseKeyIndex,
         new_owner_id: SyncOwner,
         guard: SyncGuard,
-    ) -> Option<WaitResult> {
+    ) -> Result<Option<WaitResult>, NewOwnerNotBlocked> {
         let dg = &mut *me;
         let new_owner_thread = match new_owner_id {
             SyncOwner::Thread(thread) => thread,
@@ -258,7 +263,7 @@ impl DependencyGraph {
                 // Skip over `query` to skip over any existing mapping from `new_owner` to `query` that may
                 // exist from previous transfers.
                 dg.thread_id_of_transferred_query(new_owner, Some(query))
-                    .expect("new owner should be blocked on `query`")
+                    .ok_or(NewOwnerNotBlocked)?
             }
         };
 
@@ -276,7 +281,7 @@ impl DependencyGraph {
             std::collections::hash_map::Entry::Occupied(mut entry) => {
                 // If we transfer to the same owner as before, return immediately as this is a no-op.
                 if entry.get() == &(new_owner_thread, new_owner) {
-                    return None;
+                    return Ok(None);
                 }
 
                 // `Transfer `c -> b` after a previous `c -> d` mapping.
@@ -359,17 +364,17 @@ impl DependencyGraph {
                 crate::tracing::debug!(
                     "block_on: thread {current_thread:?} is blocking on {new_owner:?} in thread {new_owner_thread:?}",
                 );
-                return Some(Self::block_on(
+                return Ok(Some(Self::block_on(
                     me,
                     current_thread,
                     new_owner,
                     new_owner_thread,
                     guard,
-                ));
+                )));
             }
         }
 
-        None
+        Ok(None)
     }
 
     /// Finds the one query in the dependents of the `source_query` (the one that is transferred to a new owner)

@@ -532,10 +532,7 @@ impl<'me> ClaimGuard<'me> {
             .lookup_function(new_owner.ingredient_index())
             .mark_as_transfer_target(self.zalsa, new_owner.key_index())
         else {
-            let state = self.lock().take(self.cell);
-            self.release(state, WaitResult::Panicked);
-
-            panic!("new owner to be a locked query")
+            self.give_up_transfer()
         };
 
         let mut syncs = self.lock();
@@ -552,12 +549,27 @@ impl<'me> ClaimGuard<'me> {
             state.transferred().without_flag(ClaimState::CLAIMED_TWICE),
         );
 
-        self.zalsa.runtime().transfer_lock(
+        match self.zalsa.runtime().transfer_lock(
             self_key.erase(),
             new_owner.erase(),
             new_owner_thread_id,
             syncs,
-        )
+        ) {
+            Ok(waited) => waited,
+            Err(_not_blocked) => self.give_up_transfer(),
+        }
+    }
+
+    /// The query this lock was to go to is not locked, or is not blocked on it, which the one who asked for the transfer promised it
+    /// was. Whoever waits on this claim is told it panicked and the claim is released, as for any panic of its owner, and then this
+    /// panics. It is a drop that is running, so there is no one to give an error to.
+    #[cold]
+    #[inline(never)]
+    fn give_up_transfer(&self) -> ! {
+        let state = self.lock().take(self.cell);
+        self.release(state, WaitResult::Panicked);
+
+        panic!("the new owner of a transferred lock must be a locked query that is blocked on it")
     }
 
     /// Completes the claim on the memo, releasing or transferring its lock.
