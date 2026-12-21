@@ -202,7 +202,7 @@ macro_rules! setup_tracked_fn {
                             zalsa: &$zalsa::Zalsa
                         ) -> impl Iterator<Item = $zalsa::DatabaseKeyIndex> + '_ {
                             let ingredient_index = zalsa.lookup_jar_by_type::<$fn_name>().successor(0);
-                            <$Configuration>::intern_ingredient(zalsa).entries(zalsa).map(|entry| entry.key())
+                            $zalsa::interned::IngredientImpl::entries(<$Configuration>::intern_ingredient_bound_(zalsa)).map(|entry| entry.key())
                         }
 
                         #[inline]
@@ -368,10 +368,17 @@ macro_rules! setup_tracked_fn {
                     fn intern_ingredient_<'z>(
                         zalsa: &'z $zalsa::Zalsa
                     ) -> &'z $zalsa::interned::IngredientImpl<$Configuration> {
+                        Self::intern_ingredient_bound_(zalsa).ingredient()
+                    }
+
+                    #[inline]
+                    fn intern_ingredient_bound_<'z>(
+                        zalsa: &'z $zalsa::Zalsa
+                    ) -> $zalsa::Bound<'z, $zalsa::interned::IngredientImpl<$Configuration>> {
                         // When an interner is needed, the ingredient at offset 1 in `$fn_name` is
                         // said to have type `interned::IngredientImpl<$Configuration>`, which the
                         // cache looks at before it keeps it.
-                        $INTERN_CACHE.get_or_create::<$fn_name, 1>(zalsa).ingredient()
+                        $INTERN_CACHE.get_or_create::<$fn_name, 1>(zalsa)
                     }
                 }
             }
@@ -662,7 +669,7 @@ macro_rules! setup_tracked_fn {
                             }
                         };
 
-                        $Configuration::fn_ingredient($db).accumulated_by::<A>($db, key)
+                        $Configuration::fn_ingredient_($db, $db.zalsa()).accumulated_by::<A>($db, key)
                     }
 
                     /// Reads accumulated values, returning errors from persisted
@@ -685,7 +692,7 @@ macro_rules! setup_tracked_fn {
                             }
                         };
 
-                        $Configuration::fn_ingredient($db).try_accumulated_by::<A>($db, key)
+                        $Configuration::fn_ingredient_($db, $db.zalsa()).try_accumulated_by::<A>($db, key)
                     }
                 }
 
@@ -696,7 +703,7 @@ macro_rules! setup_tracked_fn {
                         value: $output_ty,
                     ) {
                         let key = $zalsa::AsId::as_id(&($($input_id),*));
-                        $Configuration::fn_ingredient($db).specify_and_record(
+                        $Configuration::fn_ingredient_($db, $db.zalsa()).specify_and_record(
                             $db,
                             key,
                             value,
@@ -713,7 +720,7 @@ macro_rules! setup_tracked_fn {
                         value: $output_ty,
                     ) {
                         let key = $zalsa::AsId::as_id(&($($input_id.id()),*));
-                        $Configuration::fn_ingredient(query.db()).specify_made(query, key, value)
+                        $Configuration::fn_ingredient_(query.db(), query.zalsa()).specify_made(query, key, value)
                     }
                 }
 
@@ -735,6 +742,13 @@ macro_rules! setup_tracked_fn {
                         zalsa: &$zalsa::Zalsa,
                     ) -> &$zalsa::interned::IngredientImpl<$Configuration> {
                         $Configuration::intern_ingredient_(zalsa)
+                    }
+
+                    #[inline]
+                    fn intern_ingredient_bound_(
+                        zalsa: &$zalsa::Zalsa,
+                    ) -> $zalsa::Bound<'_, $zalsa::interned::IngredientImpl<$Configuration>> {
+                        $Configuration::intern_ingredient_bound_(zalsa)
                     }
                 }
 

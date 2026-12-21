@@ -3,13 +3,13 @@
 //! What is kept does not depend on the query's types: the generic side of a query tells [`keep_variants`] what it has through [`KeepSource`] and
 //! [`KeptMemo`], and what is decided about each result is compiled once, not once for each query.
 
-use crate::Database;
 use crate::Id;
 use crate::function::layers::Layers;
 use crate::function::memo::MemoHeader;
 use crate::function::sync::{ClaimResult, Reentrancy};
 #[cfg(feature = "accumulator")]
 use crate::function::{accumulator_graph, contribution_snapshot};
+use crate::ingredient_cache::Bound;
 use crate::key::DatabaseKeyIndex;
 use crate::zalsa::{IngredientIndex, Zalsa};
 use crate::zalsa_local::ZalsaLocal;
@@ -42,21 +42,22 @@ pub(super) trait KeepSource {
         reentrant: Reentrancy,
     ) -> Option<ClaimResult<'db>>;
     /// Whether the database can be asked about this query at all.
-    fn has_view(&self, database: &dyn Database) -> bool;
+    fn has_view(&self, database: crate::ingredient::OwnDatabase<'_>) -> bool;
     /// Verify, running nothing, that the result of `id` is the answer to the values in force.
-    fn verify(&self, database: &dyn Database, id: Id);
+    fn verify(&self, database: crate::ingredient::OwnDatabase<'_>, id: Id);
     fn memo<'z>(&'z self, zalsa: &'z Zalsa, id: Id) -> Option<&'z dyn KeptMemo>;
 }
 
 pub(super) fn keep_variants(
     source: &dyn KeepSource,
-    database: &dyn Database,
+    own: crate::ingredient::OwnDatabase<'_>,
     pass: &crate::variants::KeepPass,
 ) -> (u64, u64) {
     let (persist, name, layers) = (source.persists(), source.name(), source.layers());
     // Only what the accumulators of a query are saved with is asked of the query by its index.
     #[cfg(feature = "accumulator")]
     let index = source.index();
+    let database = own.database();
     let zalsa = database.zalsa();
     if !layers.recording.load(std::sync::atomic::Ordering::Acquire) {
         return (0, 0);
@@ -77,7 +78,7 @@ pub(super) fn keep_variants(
     if keys.is_empty() {
         return (0, 0);
     }
-    if !source.has_view(database) {
+    if !source.has_view(own) {
         return (0, 0);
     }
     for id in keys {
@@ -91,7 +92,7 @@ pub(super) fn keep_variants(
         }
         // Verified, running nothing: a memo is kept as the answer to the values in force, and one computed before they were written, and not asked for since,
         // is the answer to the values before them.
-        source.verify(database, id);
+        source.verify(own, id);
         // A metadata-only native memo can be current while a scalar
         // reader still needs to reconstruct its value. Hold the creator's
         // claim while capturing fields, rather than assuming verification
@@ -374,14 +375,18 @@ impl<C: super::Configuration> KeepSource for super::IngredientImpl<C> {
         )
     }
 
-    fn has_view(&self, database: &dyn Database) -> bool {
-        crate::views::try_view::<C::DbView>(database).is_some()
+    fn has_view(&self, database: crate::ingredient::OwnDatabase<'_>) -> bool {
+        database.view(&self.view_caster).is_some()
     }
 
-    fn verify(&self, database: &dyn Database, id: Id) {
-        if let Some(view) = crate::views::try_view::<C::DbView>(database) {
-            let zalsa = database.zalsa();
-            self.maybe_changed_after(view, id, zalsa.current_revision());
+    fn verify(&self, database: crate::ingredient::OwnDatabase<'_>, id: Id) {
+        if let Some(view) = database.view(&self.view_caster) {
+            Self::maybe_changed_after(
+                Bound::of_own(database, self),
+                view,
+                id,
+                database.storage().current_revision(),
+            );
         }
     }
 

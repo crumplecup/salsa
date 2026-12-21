@@ -421,8 +421,11 @@ where
         }
     }
     /// Validate an interned identity and retain it for this revision under its shard lock.
-    fn validate_interned_key(&self, zalsa: &Zalsa, input: Id) -> VerifyResult {
-        VerifyResult::changed_if(ValidatedSlot::new(self, zalsa, input).is_none())
+    fn validate_interned_key(
+        bound: crate::ingredient_cache::Bound<'_, Self>,
+        input: Id,
+    ) -> VerifyResult {
+        VerifyResult::changed_if(ValidatedSlot::new(bound, input).is_none())
     }
 
     /// Returns the shard for a given hash.
@@ -815,15 +818,17 @@ where
     }
 
     /// Returns all data corresponding to the interned struct.
-    pub fn entries<'db>(&'db self, zalsa: &'db Zalsa) -> impl Iterator<Item = StructEntry<'db, C>> {
-        zalsa.assert_ingredient(self);
-        zalsa
+    pub fn entries<'db>(
+        bound: crate::ingredient_cache::Bound<'db, Self>,
+    ) -> impl Iterator<Item = StructEntry<'db, C>> {
+        bound
+            .zalsa()
             .table()
             .slots_of::<Value<C>>()
             .filter_map(move |(_, value)| {
-                let slot = ValidatedSlot::current(self, zalsa, value)?;
+                let slot = ValidatedSlot::current(bound, value)?;
                 Some(StructEntry {
-                    key: self.database_key_index(slot.id()),
+                    key: bound.database_key_index(slot.id()),
                     slot,
                 })
             })
@@ -1265,11 +1270,10 @@ where
     /// it was read for (the arguments of a query among them).
     #[cfg(feature = "persistence")]
     fn fingerprint(&self, db: crate::ingredient::OwnDatabase<'_>, input: Id) -> Option<u64> {
-        let zalsa = db.storage();
         if !C::PERSIST {
             return None;
         }
-        let slot = ValidatedSlot::new(self, zalsa, input)?;
+        let slot = ValidatedSlot::new(crate::ingredient_cache::Bound::of_own(db, self), input)?;
         if C::REVISIONS == IMMORTAL {
             return Some(0);
         }
@@ -1290,8 +1294,7 @@ where
         input: Id,
         _revision: Revision,
     ) -> VerifyResult {
-        let zalsa = at.zalsa();
-        self.validate_interned_key(zalsa, input)
+        Self::validate_interned_key(crate::ingredient_cache::Bound::of_own(at, self), input)
     }
 
     fn debug_name(&self) -> &'static str {
@@ -1372,7 +1375,7 @@ where
         inspection: crate::zalsa::IngredientInspection<'_>,
         id: Id,
     ) -> bool {
-        self.validate_interned_key(inspection.storage(), id)
+        Self::validate_interned_key(crate::ingredient_cache::Bound::of_own(inspection, self), id)
             .is_unchanged()
     }
     fn answers_without_a_revision(&self) -> bool {
@@ -1420,14 +1423,14 @@ impl<C> crate::ingredient::PersistIngredient for IngredientImpl<C>
 where
     C: Configuration,
 {
-    fn shared_memo_ids(&self, zalsa: &Zalsa) -> Vec<Id> {
-        self.entries(zalsa)
+    fn shared_memo_ids(&self, zalsa: crate::ingredient::OwnZalsa<'_>) -> Vec<Id> {
+        Self::entries(crate::ingredient_cache::Bound::of_own(zalsa, self))
             .map(|entry| entry.key.key_index())
             .collect()
     }
     /// Validate the immutable identity independently of any value codec.
     fn key_is_there(&self, zalsa: crate::ingredient::OwnZalsa<'_>, input: Id) -> bool {
-        self.validate_interned_key(zalsa.zalsa(), input)
+        Self::validate_interned_key(crate::ingredient_cache::Bound::of_own(zalsa, self), input)
             .is_unchanged()
     }
     fn unchanged_since_restore(&self) -> bool {

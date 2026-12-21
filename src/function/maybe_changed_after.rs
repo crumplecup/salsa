@@ -116,12 +116,13 @@ where
     C: Configuration,
 {
     pub(super) fn maybe_changed_after<'db>(
-        &'db self,
+        bound: Bound<'db, Self>,
         db: &'db C::DbView,
         id: Id,
         revision: Revision,
     ) -> VerifyResult {
-        let (zalsa, zalsa_local) = db.zalsas();
+        let (this, zalsa) = (bound.ingredient(), bound.zalsa());
+        let (_, zalsa_local) = db.zalsas();
         zalsa.unwind_if_revision_cancelled(zalsa_local);
 
         // The slot is stable across retries, but its contents can change while
@@ -131,13 +132,13 @@ where
         // struct after the query that made it ran again and did not make it again. What is gone has changed.
         //
         // A kind of struct that is never deleted has no stale key: for it, the answer is always the slot.
-        let Ok(memo_slot) = self.memo_slot(zalsa, id) else {
+        let Ok(memo_slot) = this.memo_slot(zalsa, id) else {
             return VerifyResult::changed();
         };
         loop {
             crate::tracing::debug!(
                 "{database_key_index:?}: maybe_changed_after(revision = {revision:?})",
-                database_key_index = self.database_key_index(id)
+                database_key_index = this.database_key_index(id)
             );
 
             // Check if we have a verified version: this is the hot path.
@@ -147,7 +148,7 @@ where
             };
 
             let header = memo.header();
-            if self.shallow_verify_final_memo(
+            if this.shallow_verify_final_memo(
                 zalsa,
                 id,
                 header,
@@ -161,11 +162,11 @@ where
                 };
             }
 
-            if let Some(result) = self.maybe_changed_after_cold(
-                zalsa,
+            if let Some(result) = Self::maybe_changed_after_cold(
+                bound,
                 zalsa_local,
                 db,
-                self.database_key_index(id),
+                this.database_key_index(id),
                 revision,
                 &memo_slot,
             ) {
@@ -175,14 +176,14 @@ where
     }
 
     fn maybe_changed_after_cold<'db>(
-        &'db self,
-        zalsa: &'db Zalsa,
+        bound: Bound<'db, Self>,
         zalsa_local: &'db ZalsaLocal,
         db: &'db C::DbView,
         database_key_index: DatabaseKeyIndex,
         revision: Revision,
         memo_slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<VerifyResult> {
+        let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         enum ColdResult<'db> {
             Retry,
             Verified(VerifyResult),
@@ -260,7 +261,7 @@ where
         }
 
         match inner(
-            &self.sync_table,
+            &this.sync_table,
             zalsa,
             zalsa_local,
             crate::database::AsDynDatabase::as_dyn_database(db),
@@ -286,13 +287,10 @@ where
                     return Some(VerifyResult::changed());
                 }
 
-                // Re-executing is the cold end of verifying, and the ingredient is not given
-                // with the storage, so what is shown here is checked once, before the query runs.
-                let this = Bound::checked(zalsa, self);
-                let Ok(slot) = TypedSlot::open(this, database_key_index.key_index()) else {
+                let Ok(slot) = TypedSlot::open(bound, database_key_index.key_index()) else {
                     return Some(VerifyResult::changed());
                 };
-                let memo = this.execute(db, claim_guard, Some(old_memo), &slot)?;
+                let memo = bound.execute(db, claim_guard, Some(old_memo), &slot)?;
                 let changed_at = memo.header.revisions.changed_at;
 
                 // Always assume that a provisional value has changed.

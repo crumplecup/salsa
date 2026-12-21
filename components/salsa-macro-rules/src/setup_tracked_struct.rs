@@ -280,10 +280,10 @@ macro_rules! setup_tracked_struct {
                 }
 
                 fn ingredient_(zalsa: &$zalsa::Zalsa) -> &$zalsa_struct::IngredientImpl<Self> {
-                    Self::ingredient_bound_(zalsa).ingredient()
+                    Self::ingredient_bound(zalsa).ingredient()
                 }
 
-                fn ingredient_bound_(zalsa: &$zalsa::Zalsa) -> $zalsa::Bound<'_, $zalsa_struct::IngredientImpl<Self>> {
+                pub fn ingredient_bound(zalsa: &$zalsa::Zalsa) -> $zalsa::Bound<'_, $zalsa_struct::IngredientImpl<Self>> {
                     static CACHE: $zalsa::IngredientCache<$zalsa_struct::IngredientImpl<$Configuration>> =
                         $zalsa::IngredientCache::new();
 
@@ -318,7 +318,7 @@ macro_rules! setup_tracked_struct {
                     zalsa: &$zalsa::Zalsa
                 ) -> impl Iterator<Item = $zalsa::DatabaseKeyIndex> + '_ {
                     let ingredient_index = zalsa.lookup_jar_by_type::<$zalsa_struct::JarImpl<$Configuration>>();
-                    <$Configuration>::ingredient_(zalsa).entries(zalsa).map(|entry| entry.key())
+                    $zalsa_struct::IngredientImpl::entries(<$Configuration>::ingredient_bound(zalsa)).map(|entry| entry.key())
                 }
 
                 #[inline]
@@ -418,7 +418,7 @@ macro_rules! setup_tracked_struct {
                     $Db: ?Sized + $zalsa::Database,
                 {
                     let (zalsa, zalsa_local) = db.zalsas();
-                    $Configuration::ingredient_bound_(zalsa).new_struct(
+                    $Configuration::ingredient_bound(zalsa).new_struct(
                         zalsa_local,
                         ($($field_id,)*)
                     )
@@ -434,7 +434,7 @@ macro_rules! setup_tracked_struct {
                 where
                     $Db: ?Sized + $zalsa::Database,
                 {
-                    let this = $Configuration::ingredient_bound_(query.zalsa()).new_struct(
+                    let this = $Configuration::ingredient_bound(query.zalsa()).new_struct(
                         query.zalsa_local(),
                         ($($field_id,)*)
                     );

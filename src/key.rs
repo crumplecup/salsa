@@ -30,25 +30,6 @@ impl<'db> DbAndStorage<'db> {
     pub(crate) fn zalsa(self) -> &'db Zalsa {
         self.zalsa
     }
-
-    /// The database as `V`, by the cast that its own storage registered for `V`.
-    ///
-    /// # Panics
-    ///
-    /// If its storage has no view registered for `V`.
-    #[cfg(feature = "accumulator")]
-    #[inline]
-    pub(crate) fn view<V: ?Sized + std::any::Any>(self) -> &'db V {
-        // SAFETY: `zalsa` is the storage of `db`, and a storage registers casts only from the type of the
-        // database that it is in (`Views::add` asserts it), which `ZalsaDatabase` promises `db` is, as the
-        // `#[salsa::db]` macro writes it from that storage.
-        unsafe {
-            self.zalsa
-                .views()
-                .downcaster_for::<V>()
-                .downcast_unchecked(self.db)
-        }
-    }
 }
 
 impl<'db> DbAndStorage<'db> {
@@ -80,6 +61,12 @@ pub(crate) struct Located<'db> {
 }
 
 impl<'db> Located<'db> {
+    /// The proof that the ingredient was found in the storage of the database.
+    #[cfg(all(feature = "accumulator", not(feature = "persistence")))]
+    pub(crate) fn resident(self) -> Resident<'db> {
+        self.at
+    }
+
     /// The ingredient, and the proof that it was found in the storage of the database.
     #[cfg(feature = "persistence")]
     pub(crate) fn into_parts(self) -> (&'db dyn crate::ingredient::Ingredient, Resident<'db>) {
@@ -271,16 +258,14 @@ impl DatabaseKeyIndex {
 
     /// Deletes the tracked struct that `executor` made and does not make any more.
     pub(crate) fn delete_stale_struct(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex) {
-        let ingredient = zalsa.lookup_ingredient(self.ingredient_index());
-        let Some(deletable) = ingredient.as_deletable() else {
-            // Only a tracked struct is in the identity map of a query.
-            debug_assert!(
-                false,
-                "{ingredient:?} is made by a query and cannot be deleted"
-            );
-            return;
-        };
-        deletable.delete_stale(zalsa, executor, self.key_index());
+        let ingredient = crate::ingredient::LinkedZalsa::new(zalsa, self.ingredient_index());
+        // Only a tracked struct is in the identity map of a query.
+        let deleted = ingredient.delete_stale(executor, self.key_index());
+        debug_assert!(
+            deleted,
+            "{:?} is made by a query and cannot be deleted",
+            self.ingredient_index()
+        );
     }
 
     /// The value that `database_key_index` specified is valid in the current revision.

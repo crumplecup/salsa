@@ -195,17 +195,16 @@ pub(super) struct WriteSlotData<'guard, 'db, C: Configuration> {
 }
 
 impl<'db, C: Configuration> WriteSlot<'db, C> {
-    /// The slot must be one that `ingredient` made: it is looked up by the ingredient's index and
-    /// its list of memo types, which is what the guard's memo clearing uses, so an ingredient of
-    /// another storage gets [`WriteSlotError::Missing`]. Retirement also relies on `ingredient`
-    /// being `zalsa`'s own: `new_struct` is given the ingredient as `Bound` to its storage, and
-    /// `delete_entity` checks it ([`Zalsa::assert_ingredient`]).
+    /// The slot must be one that the ingredient made: it is looked up by the ingredient's index and
+    /// its list of memo types, which is what the guard's memo clearing uses, so an id of a slot that is
+    /// another ingredient's gets [`WriteSlotError::Missing`]. Retirement relies on the ingredient being
+    /// the storage's own, which the `Bound` says: nothing is checked.
     #[inline]
     pub fn new(
-        ingredient: &'db IngredientImpl<C>,
-        zalsa: &'db Zalsa,
+        bound: crate::ingredient_cache::Bound<'db, IngredientImpl<C>>,
         id: Id,
     ) -> Result<Self, WriteSlotError> {
+        let (ingredient, zalsa) = (bound.ingredient(), bound.zalsa());
         let Some(data) = zalsa.table().get_raw_of::<Value<C>>(
             id,
             ingredient.ingredient_index,

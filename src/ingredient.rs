@@ -75,13 +75,11 @@ impl<'a> OwnDatabase<'a> {
 
 /// A storage that is the one an ingredient was found in (see [`OwnDatabase`]); only [`LinkedZalsa`] makes one.
 #[doc(hidden)]
-#[cfg(feature = "persistence")]
 #[derive(Clone, Copy)]
 pub struct OwnZalsa<'a> {
     zalsa: &'a Zalsa,
 }
 
-#[cfg(feature = "persistence")]
 impl<'a> OwnZalsa<'a> {
     /// The storage.
     pub(crate) fn zalsa(self) -> &'a Zalsa {
@@ -91,13 +89,11 @@ impl<'a> OwnZalsa<'a> {
 
 /// An ingredient with the storage it is found in: the way to call what reads through the storage.
 #[doc(hidden)]
-#[cfg(feature = "persistence")]
 pub struct LinkedZalsa<'a> {
     ingredient: &'a dyn Ingredient,
     zalsa: OwnZalsa<'a>,
 }
 
-#[cfg(feature = "persistence")]
 impl<'a> LinkedZalsa<'a> {
     /// The ingredient at `index` of `zalsa`.
     pub fn new(zalsa: &'a Zalsa, index: IngredientIndex) -> Self {
@@ -107,20 +103,62 @@ impl<'a> LinkedZalsa<'a> {
         }
     }
 
+    /// Every ingredient of `zalsa`, each with the storage it was found in.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn all(zalsa: &'a Zalsa) -> impl Iterator<Item = LinkedZalsa<'a>> {
+        zalsa.ingredients().map(move |ingredient| LinkedZalsa {
+            ingredient,
+            zalsa: OwnZalsa { zalsa },
+        })
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn init_view_caster(&self) {
+        self.ingredient.init_view_caster(self.zalsa);
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn debug_name(&self) -> &'static str {
+        self.ingredient.debug_name()
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn live_struct_ids(&self) -> Vec<Id> {
+        self.ingredient.live_struct_ids(self.zalsa)
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn shared_memo_ids(&self) -> Vec<Id> {
+        self.ingredient.as_persist().shared_memo_ids(self.zalsa)
+    }
+
+    /// Deletes the stale entry of the ingredient, if it is one that a query makes: said as `false` if it is not.
+    pub(crate) fn delete_stale(&self, executor: DatabaseKeyIndex, stale_key: Id) -> bool {
+        let Some(deletable) = self.ingredient.as_deletable() else {
+            return false;
+        };
+        deletable.delete_stale(self.zalsa, executor, stale_key);
+        true
+    }
+
+    #[cfg(feature = "persistence")]
     pub(crate) fn set_dormant(&self, id: Id) {
         self.ingredient.set_dormant(self.zalsa, id);
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn key_is_there(&self, input: Id) -> bool {
         self.ingredient.as_persist().key_is_there(self.zalsa, input)
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn prepare_memo_key(&self, input: Id) -> bool {
         self.ingredient
             .as_persist()
             .prepare_memo_key(self.zalsa, input)
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn tracked_output_stamps(&self, id: Id) -> Option<Box<[Revision]>> {
         self.ingredient
             .as_persist()
@@ -252,7 +290,7 @@ pub trait PageOwner {
 pub trait Deletable {
     /// Invoked when `stale_key` was made by `executor` in a previous revision, but is NOT made in the current one: this clears out
     /// the stale value so others cannot read it.
-    fn delete_stale(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex, stale_key: Id);
+    fn delete_stale(&self, zalsa: OwnZalsa<'_>, executor: DatabaseKeyIndex, stale_key: Id);
 }
 
 /// What an ingredient that a query can read does for the walks that flatten the dependencies of a memo: save time, and cycles.
@@ -450,7 +488,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
-        self.accumulated(crate::key::DbAndStorage::new(db.database()), key_index)
+        self.accumulated(db.at, key_index)
     }
 
     /// What values were accumulated during the creation of the value at `key_index`
@@ -462,13 +500,13 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     #[cfg(feature = "accumulator")]
     fn accumulated<'db>(
         &'db self,
-        db: crate::key::DbAndStorage<'db>,
+        at: crate::key::Resident<'db>,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
-        let _ = (db, key_index);
+        let _ = (at, key_index);
         (
             None,
             crate::accumulator::accumulated_map::InputAccumulatedValues::Empty,
@@ -503,7 +541,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// The ids of the structs of this ingredient that exist, or none for what is not a tracked struct. Read from the table:
     /// nothing is read of a struct or marked as read.
     #[cfg(feature = "persistence")]
-    fn live_struct_ids(&self, _zalsa: &Zalsa) -> Vec<Id> {
+    fn live_struct_ids(&self, _zalsa: OwnZalsa<'_>) -> Vec<Id> {
         Vec::new()
     }
 
@@ -570,7 +608,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// Set up a tracked function from the views the database has registered, so that a memo that
     /// depends on it can be verified before anything has called it. Does nothing for the others,
     /// and for a function whose view has not been registered.
-    fn init_view_caster(&self, _zalsa: &Zalsa) {}
+    fn init_view_caster(&self, _zalsa: OwnZalsa<'_>) {}
 
     #[cfg(feature = "persistence")]
     /// Require replay while retaining the memo's payload and output identities.
@@ -731,7 +769,7 @@ pub trait PersistIngredient: Ingredient {
     /// Enumerate keys whose slots support shared memo traversal. Other keys are
     /// left to ordinary verification, which validates their creating queries.
     #[doc(hidden)]
-    fn shared_memo_ids(&self, _zalsa: &Zalsa) -> Vec<Id> {
+    fn shared_memo_ids(&self, _zalsa: OwnZalsa<'_>) -> Vec<Id> {
         Vec::new()
     }
     /// What the memo of `input` read, for a query that is not saved: a dependency on it is a dependency on these. `None` for anything else, which is depended on as it is.

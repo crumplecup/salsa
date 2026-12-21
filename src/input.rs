@@ -520,8 +520,8 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
 
 #[cfg(feature = "persistence")]
 impl<C: Configuration> crate::ingredient::PersistIngredient for IngredientImpl<C> {
-    fn shared_memo_ids(&self, zalsa: &Zalsa) -> Vec<Id> {
-        self.entries(zalsa)
+    fn shared_memo_ids(&self, zalsa: crate::ingredient::OwnZalsa<'_>) -> Vec<Id> {
+        self.entries(zalsa.zalsa())
             .map(|entry| entry.key.key_index())
             .collect()
     }

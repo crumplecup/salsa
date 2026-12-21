@@ -153,30 +153,30 @@ where
     /// Accumulators live in the memo header, independently of an evicted value.
     #[cfg(feature = "accumulator")]
     pub(super) fn refresh_accumulated_memo<'db>(
-        &'db self,
+        bound: Bound<'db, Self>,
         db: &'db C::DbView,
-        zalsa: &'db Zalsa,
         zalsa_local: &'db ZalsaLocal,
         id: Id,
     ) -> &'db Memo<C> {
-        self.refresh_memo_for::<false>(db, zalsa, zalsa_local, id)
+        Self::refresh_memo_for::<false>(bound, db, zalsa_local, id)
     }
 
     #[cfg(feature = "accumulator")]
     #[inline(always)]
     fn refresh_memo_for<'db, const NEEDS_VALUE: bool>(
-        &'db self,
+        this: Bound<'db, Self>,
         db: &'db C::DbView,
-        zalsa: &'db Zalsa,
         zalsa_local: &'db ZalsaLocal,
         id: Id,
     ) -> &'db Memo<C> {
         // Resolve the table once, but reload the pointer after acquiring the claim.
         // Keep retries out of the first probe so a hit can return directly.
-        let this = Bound::checked(zalsa, self);
         let slot = TypedSlot::of_live(this, id);
 
-        if let Some(memo) = self.fetch_hot::<NEEDS_VALUE>(zalsa, id, &slot) {
+        if let Some(memo) = this
+            .ingredient()
+            .fetch_hot::<NEEDS_VALUE>(this.zalsa(), id, &slot)
+        {
             return memo;
         }
         this.refresh_memo_cold::<NEEDS_VALUE>(db, zalsa_local, id)
@@ -310,7 +310,13 @@ where
 
         #[cfg(all(feature = "persistence", feature = "accumulator"))]
         if !NEEDS_VALUE
-            && let Some(memo) = this.matching_variant::<false>(db, &claim_guard, opt_old_memo, slot)
+            && let Some(memo) = IngredientImpl::matching_variant::<false>(
+                self,
+                db,
+                &claim_guard,
+                opt_old_memo,
+                slot,
+            )
         {
             return Some(memo);
         }

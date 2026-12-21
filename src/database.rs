@@ -677,9 +677,8 @@ mod persistence {
         /// registered yet must still be registered, with `zalsa_register_downcaster` of its
         /// trait, before a restored memo reaches a function that takes it.
         pub fn init_view_casters(&self) {
-            let zalsa = self.zalsa();
-            for ingredient in zalsa.ingredients() {
-                ingredient.init_view_caster(zalsa);
+            for ingredient in crate::ingredient::LinkedZalsa::all(self.zalsa()) {
+                ingredient.init_view_caster();
             }
         }
 

@@ -31,9 +31,10 @@ fn execute() {
     let interned2 = InternedStruct::new(&db, "Salsa2".to_string());
 
     // test interned structs
-    let interned = InternedStruct::ingredient(db.zalsa())
-        .entries(db.zalsa())
-        .collect::<Vec<_>>();
+    let interned = salsa::plumbing::interned::IngredientImpl::entries(
+        InternedStruct::ingredient_bound(db.zalsa()),
+    )
+    .collect::<Vec<_>>();
 
     assert_eq!(interned.len(), 2);
     assert_eq!(interned[0].as_struct(), interned1);
@@ -56,9 +57,10 @@ fn execute() {
     let tracked1 = tracked_fn(&db, input1);
     assert_eq!(tracked1.field(&db), 44);
 
-    let tracked = TrackedStruct::ingredient(&db)
-        .entries(db.zalsa())
-        .collect::<Vec<_>>();
+    let tracked = salsa::plumbing::tracked_struct::IngredientImpl::entries(
+        TrackedStruct::ingredient_bound(db.zalsa()),
+    )
+    .collect::<Vec<_>>();
 
     assert_eq!(tracked.len(), 1);
     assert_eq!(tracked[0].as_struct(), tracked1);

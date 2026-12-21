@@ -425,10 +425,11 @@ impl<'db> MemoReader<'db> {
                 .enumerate()
                 .filter(|(_, queries)| queries.contains(&query))
                 .flat_map(|(input, _)| {
-                    db.zalsa()
-                        .lookup_ingredient(IngredientIndex::new(input as u32))
-                        .as_persist()
-                        .shared_memo_ids(db.zalsa())
+                    crate::ingredient::LinkedZalsa::new(
+                        db.zalsa(),
+                        IngredientIndex::new(input as u32),
+                    )
+                    .shared_memo_ids()
                 })
                 .collect(),
         }
@@ -1383,29 +1384,5 @@ mod field_inspection_tests {
             panic!("an index past the last is not the held one");
         };
         assert!(others.try_get(past).is_none());
-    }
-
-    /// An ingredient is one of the storage that holds it: its own are accepted, one of another storage is rejected.
-    #[test]
-    #[cfg(feature = "persistence")]
-    fn the_registry_accepts_its_own_ingredients_and_rejects_a_foreign_one() {
-        let mut db = crate::DatabaseImpl::default();
-        let setting = Setting::new(&db, 10);
-        make(&db, setting);
-        let other = crate::DatabaseImpl::default();
-        let other_setting = Setting::new(&other, 20);
-        make(&other, other_setting);
-        let foreign = Output::ingredient(&other);
-
-        let storage = db.zalsa_mut_for_inspection();
-        for ingredient in &*storage.store.ingredients_vec {
-            storage.assert_ingredient(&**ingredient);
-        }
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                storage.assert_ingredient(foreign as &dyn crate::ingredient::Ingredient);
-            }))
-            .is_err()
-        );
     }
 }

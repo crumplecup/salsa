@@ -457,12 +457,12 @@ where
     /// that is being computed or looked at, which is what a result whose reads lead back to it comes to.
     #[cfg(feature = "persistence")]
     pub(super) fn give_back_into_empty_slot<'db>(
-        &'db self,
+        bound: Bound<'db, Self>,
         db: &'db C::DbView,
-        zalsa: &'db crate::zalsa::Zalsa,
         id: crate::Id,
     ) {
-        if !self
+        let (this, zalsa) = (bound.ingredient(), bound.zalsa());
+        if !this
             .layers
             .has_variants
             .load(std::sync::atomic::Ordering::Acquire)
@@ -470,14 +470,14 @@ where
         {
             return;
         }
-        let Ok(slot) = self.memo_slot(zalsa, id) else {
+        let Ok(slot) = this.memo_slot(zalsa, id) else {
             return;
         };
         if slot.get().is_some() {
             return;
         }
         let zalsa_local = crate::plumbing::ZalsaDatabase::zalsa_local(db);
-        let crate::function::sync::ClaimResult::Claimed(claim) = self.sync_table.try_claim(
+        let crate::function::sync::ClaimResult::Claimed(claim) = this.sync_table.try_claim(
             zalsa,
             zalsa_local,
             id,
@@ -486,8 +486,8 @@ where
         ) else {
             return;
         };
-        if self.get_memo_from_table_for(zalsa, id).is_none() {
-            self.matching_variant::<true>(db, &claim, None, &slot);
+        if this.get_memo_from_table_for(zalsa, id).is_none() {
+            Self::matching_variant::<true>(bound, db, &claim, None, &slot);
         }
     }
 
@@ -496,20 +496,20 @@ where
     #[cfg(feature = "persistence")]
     #[inline]
     pub(super) fn matching_variant<'db, const NEEDS_VALUE: bool>(
-        &'db self,
+        bound: Bound<'db, Self>,
         db: &'db C::DbView,
         claim: &ClaimGuard<'db>,
         opt_old_memo: Option<&'db Memo<C>>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
-        if !self
+        if !bound
             .layers
             .has_variants
             .load(std::sync::atomic::Ordering::Acquire)
         {
             return None;
         }
-        self.find_matching_variant(db, claim, opt_old_memo, NEEDS_VALUE, slot)
+        Self::find_matching_variant(bound, db, claim, opt_old_memo, NEEDS_VALUE, slot)
     }
 
     /// [`Self::matching_variant`] once a result is kept: out of line, so that executing a query
@@ -518,21 +518,21 @@ where
     #[cold]
     #[inline(never)]
     fn find_matching_variant<'db>(
-        &'db self,
+        bound: Bound<'db, Self>,
         db: &'db C::DbView,
         claim: &ClaimGuard<'db>,
         opt_old_memo: Option<&'db Memo<C>>,
         needs_value: bool,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
-        let zalsa = claim.zalsa();
+        let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         let id = claim.database_key_index().key_index();
         // Taken out while it is looked at: fetching what it read runs queries, which look at their own.
-        let Some(mut kept) = VariantSearch::new(&self.variants, id) else {
+        let Some(mut kept) = VariantSearch::new(&this.variants, id) else {
             crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "nothing is kept for this key, which is computed");
             return None;
         };
-        self.decode_kept(id, &mut kept.entries);
+        this.decode_kept(id, &mut kept.entries);
         let views: Vec<Option<KeptView<'_>>> = kept
             .entries
             .iter()
@@ -585,7 +585,7 @@ where
         };
         drop(kept);
         let mut saved = taken.saved;
-        self.touched.touch();
+        this.touched.touch();
         let mut memo = *boxed;
         if !C::PERSIST {
             // This value was never fingerprinted for held tracked IDs. Do not
@@ -594,7 +594,7 @@ where
         }
         adopt_read(&mut memo.header, &read, zalsa, searched, &mut saved);
         {
-            let mut given_back = self
+            let mut given_back = this
                 .layers
                 .cold
                 .given_back
@@ -619,7 +619,7 @@ where
             memo.header.revisions.changed_at = old.header.revisions.changed_at;
         }
         crate::tracing::diag!(DEBUG, target: "salsa::variants", query = C::DEBUG_NAME, key = id.as_bits(), "a kept result is given back: everything it read holds what it held");
-        Some(Bound::checked(zalsa, self).insert_memo(id, memo, slot))
+        Some(bound.insert_memo(id, memo, slot))
     }
 }
 
@@ -658,7 +658,9 @@ where
 
         // A kept result whose dependencies all hold what they held is the answer, and is not computed again.
         #[cfg(feature = "persistence")]
-        if let Some(memo) = this.matching_variant::<true>(db, &claim_guard, opt_old_memo, slot) {
+        if let Some(memo) =
+            IngredientImpl::matching_variant::<true>(self, db, &claim_guard, opt_old_memo, slot)
+        {
             return Some(memo);
         }
 

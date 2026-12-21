@@ -22,20 +22,52 @@ impl<I: ?Sized> Clone for Bound<'_, I> {
 
 impl<I: ?Sized> Copy for Bound<'_, I> {}
 
-impl<'z, I: crate::ingredient::Ingredient + ?Sized> Bound<'z, I> {
-    /// The ingredient with the storage it is shown to be of: for a caller that is given both and no proof.
-    ///
-    /// # Panics
-    ///
-    /// If the ingredient is not one of the storage's own.
-    #[inline]
-    pub(crate) fn checked(zalsa: &'z Zalsa, ingredient: &'z I) -> Self {
-        zalsa.assert_ingredient(ingredient);
-        Self { zalsa, ingredient }
+/// A proof, made by the lookup that found an ingredient in a storage, that a storage is the one the ingredient is in.
+pub(crate) trait OwnStorage<'z>: Copy {
+    fn own_storage(self) -> &'z Zalsa;
+}
+
+impl<'z> OwnStorage<'z> for crate::ingredient::OwnZalsa<'z> {
+    #[inline(always)]
+    fn own_storage(self) -> &'z Zalsa {
+        self.zalsa()
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<'z> OwnStorage<'z> for crate::ingredient::OwnDatabase<'z> {
+    #[inline(always)]
+    fn own_storage(self) -> &'z Zalsa {
+        self.storage()
+    }
+}
+
+impl<'z> OwnStorage<'z> for crate::key::Resident<'z> {
+    #[inline(always)]
+    fn own_storage(self) -> &'z Zalsa {
+        self.zalsa()
+    }
+}
+
+#[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
+impl<'z> OwnStorage<'z> for crate::zalsa::IngredientInspection<'z> {
+    #[inline(always)]
+    fn own_storage(self) -> &'z Zalsa {
+        self.storage()
     }
 }
 
 impl<'z, I: ?Sized> Bound<'z, I> {
+    /// The ingredient that a method was called on, with the storage it was given as the one the ingredient was found in (`own`: an
+    /// [`OwnStorage`], which only the lookups that find an ingredient in a storage make): the pair is the one the call gave.
+    #[inline(always)]
+    pub(crate) fn of_own(own: impl OwnStorage<'z>, ingredient: &'z I) -> Self {
+        Self {
+            zalsa: own.own_storage(),
+            ingredient,
+        }
+    }
+
     /// The storage that has the ingredient.
     #[inline(always)]
     pub fn zalsa(self) -> &'z Zalsa {

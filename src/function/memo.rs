@@ -1385,8 +1385,7 @@ mod publication_tests {
             zalsa.current_revision(),
             QueryRevisions::empty(),
         ));
-        let this = crate::ingredient_cache::Bound::checked(zalsa, ingredient.ingredient());
-        let slot = TypedSlot::of_live(this, key.as_id());
+        let slot = TypedSlot::of_live(ingredient, key.as_id());
         let (replacement, retired) =
             ingredient.insert_memo_into_table_for(key.as_id(), memo, &slot);
         let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1406,32 +1405,6 @@ mod publication_tests {
         assert_eq!(original, "original");
         assert_eq!(replacement.value().unwrap(), "replacement");
         assert_eq!(latest.value().unwrap(), "latest");
-    }
-
-    #[test]
-    fn publication_rejects_a_foreign_ingredient_before_replacing_any_memo() {
-        let owner = crate::DatabaseImpl::default();
-        let key = Key::new(&owner);
-        let original = payload(&owner, key);
-        let ingredient = payload::fn_ingredient_(&owner, owner.zalsa());
-        let other = crate::DatabaseImpl::default();
-        let other_key = Key::new(&other);
-        let other_original = payload(&other, other_key);
-        let memo = Box::new(Memo::new(
-            Some("foreign".to_owned()),
-            other.zalsa().current_revision(),
-            QueryRevisions::empty(),
-        ));
-        let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            // The ingredient is another storage's: it cannot be shown to be this one's.
-            let this =
-                crate::ingredient_cache::Bound::checked(other.zalsa(), ingredient.ingredient());
-            let slot = TypedSlot::of_live(this, other_key.as_id());
-            this.insert_memo_into_table_for(other_key.as_id(), memo, &slot)
-        }));
-        assert!(rejected.is_err());
-        assert_eq!(original, "original");
-        assert_eq!(other_original, "original");
     }
 }
 

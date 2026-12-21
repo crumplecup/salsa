@@ -8,27 +8,27 @@ src/container.rs:537	external	expect	let length = u64::from_le_bytes(trailer[..8
 src/container.rs:538	external	expect	let hash = u64::from_le_bytes(trailer[8..16].try_into().expect("eight bytes"));
 src/container.rs:573	external	expect	let mut block = vec![0; usize::try_from(block_end - start).expect("a block fits")];
 src/cycle.rs:417	keep:internal	assert_eq	assert_eq!(
-src/database.rs:1382	external	expect	let serializer = serializer.take().expect(
-src/database.rs:1394	external	expect	result.expect("`Ingredient::serialize` must invoke the serialization callback")
+src/database.rs:1381	external	expect	let serializer = serializer.take().expect(
+src/database.rs:1393	external	expect	result.expect("`Ingredient::serialize` must invoke the serialization callback")
 src/flatten.rs:191	external	expect	*span = u32::try_from(end - u64::from(*before)).expect("fewer than 2^32 edges");
 src/flatten.rs:787	external	expect	let number = u32::try_from(self.edges.len()).expect("fewer than 2^32 persisted edges");
 src/flatten.rs:1474	external	panic	.unwrap_or_else(|| panic!("a live memo must own its restored set {number}"))
 src/frozen.rs:279	keep:poison	assert	::core::assert!(
 src/function.rs:980	type:identity (storage brand)	panic	panic!(
-src/function.rs:2130	type:persist capability	assert	assert!(
+src/function.rs:2135	type:persist capability	assert	assert!(
 src/hash.rs:21	keep:internal	unreachable	unreachable!("`TypeId` calls `write_u64`");
 src/id.rs:131	external	expect	Self::try_from_bits(bits).expect("attempted to create invalid `Id`")
-src/ingredient.rs:604	type:ingredient capability	unimplemented	unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
-src/ingredient.rs:882	type:typed ingredient index	assert_eq	assert_eq!(
-src/ingredient.rs:917	type:typed ingredient index	assert_eq	assert_eq!(
-src/ingredient_cache.rs:282	keep:poison	assert	const _: () = assert!(
+src/ingredient.rs:642	type:ingredient capability	unimplemented	unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
+src/ingredient.rs:920	type:typed ingredient index	assert_eq	assert_eq!(
+src/ingredient.rs:955	type:typed ingredient index	assert_eq	assert_eq!(
+src/ingredient_cache.rs:314	keep:poison	assert	const _: () = assert!(
 src/input.rs:246	keep:misuse	assert_ne	assert_ne!(
 src/interned.rs:54	keep:limit	unwrap	const REVISIONS: NonZeroUsize = NonZeroUsize::new(DEFAULT_REVISIONS).unwrap();
-src/interned.rs:1066	keep:internal	assert	assert!(last_interned_at < current_revision);
-src/interned.rs:1089	keep:internal	unwrap	cursor.remove().unwrap();
-src/interned.rs:1115	keep:internal	panic	.unwrap_or_else(|_| panic!("interned value in LRU so must be in key_map"))
-src/interned.rs:1153	type:shard member	assert_eq	assert_eq!(
-src/interned.rs:1490	keep:misuse	panic	panic!(
+src/interned.rs:1071	keep:internal	assert	assert!(last_interned_at < current_revision);
+src/interned.rs:1094	keep:internal	unwrap	cursor.remove().unwrap();
+src/interned.rs:1120	keep:internal	panic	.unwrap_or_else(|_| panic!("interned value in LRU so must be in key_map"))
+src/interned.rs:1158	type:shard member	assert_eq	assert_eq!(
+src/interned.rs:1493	keep:misuse	panic	panic!(
 src/nonce.rs:31	keep:limit	expect	let next = value.checked_add(1).expect("storage nonce exhausted");
 src/nonce.rs:43	keep:limit	unwrap	Nonce(NonZeroU32::new(value).unwrap(), self.phantom)
 src/ownership.rs:201	type:ownership once	expect	.expect("ownership publication token exhausted");
@@ -62,22 +62,21 @@ src/tracked_struct.rs:530	keep:misuse	expect	.expect("cannot create a tracked st
 src/tracked_struct.rs:544	keep:misuse	expect	.expect("identity was reserved when creating this tracked struct")
 src/tracked_struct.rs:547	keep:misuse	expect	.expect("cannot store a tracked struct ID outside of a tracked function");
 src/tracked_struct.rs:808	type:liveness token	expect	.expect("a deleted slot of the free list is free to be reused");
-src/tracked_struct.rs:928	keep:poison	expect	.expect("generation maximum was checked before updating");
-src/tracked_struct.rs:1168	keep:misuse	panic	panic!("tracked struct is deleted, replaced, or write-locked")
-src/tracked_struct.rs:1234	keep:misuse	expect	.expect("tracked entry is deleted, replaced, or write-locked");
-src/tracked_struct.rs:1671	type:liveness token	panic	panic!("write lock taken; value leaked across threads or user functions not deterministic")
+src/tracked_struct.rs:930	keep:poison	expect	.expect("generation maximum was checked before updating");
+src/tracked_struct.rs:1174	keep:misuse	panic	panic!("tracked struct is deleted, replaced, or write-locked")
+src/tracked_struct.rs:1242	keep:misuse	expect	.expect("tracked entry is deleted, replaced, or write-locked");
+src/tracked_struct.rs:1685	type:liveness token	panic	panic!("write lock taken; value leaked across threads or user functions not deterministic")
 src/views.rs:261	type:identity (storage brand)	assert_eq	assert_eq!(
 src/views.rs:275	type:identity (storage brand)	expect	.expect("the cast that was just registered is of the view it was registered for")
 src/views.rs:299	type:identity (storage brand)	panic	panic!(
 src/zalsa.rs:244	type:identity (storage brand)	assert	assert!(v <= Self::MAX_INDEX);
 src/zalsa.rs:599	type:ingredient capability	expect	.expect("columns are registered on the ingredient of a struct")
 src/zalsa.rs:813	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
-src/zalsa.rs:857	type:identity (storage brand)	panic	panic!("ingredient belongs to a different database");
-src/zalsa.rs:1057	type:identity (storage brand)	expect	.expect("should have the ingredient index available")
-src/zalsa.rs:1067	type:identity (storage brand)	panic	panic!(
-src/zalsa.rs:1090	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("ingredient `{jar_type_name}` was not registered"))
-src/zalsa.rs:1116	keep:internal	assert_eq	assert_eq!(
-src/zalsa.rs:1143	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{index}` is uninitialized"));
+src/zalsa.rs:1036	type:identity (storage brand)	expect	.expect("should have the ingredient index available")
+src/zalsa.rs:1046	type:identity (storage brand)	panic	panic!(
+src/zalsa.rs:1069	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("ingredient `{jar_type_name}` was not registered"))
+src/zalsa.rs:1095	keep:internal	assert_eq	assert_eq!(
+src/zalsa.rs:1122	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{index}` is uninitialized"));
 src/zalsa_local.rs:197	keep:misuse	assert	assert!(!slot.busy.replace(true), "this scratch is already in use");
 src/zalsa_local.rs:244	keep:misuse	assert	assert!(!slot.busy.get(), "this scratch is already in use");
 src/zalsa_local.rs:456	keep:misuse	panic	panic!("can only use `specify` inside a tracked function");
@@ -102,21 +101,21 @@ src/function/delete.rs:753	type:ownership once	expect	.expect("memo ownership is
 src/function/delete.rs:760	type:ownership once	expect	.expect("memo ownership is transferred once")
 src/function/delete.rs:791	type:ownership once	expect	.expect("memo ownership is transferred once")
 src/function/delete.rs:798	type:ownership once	expect	.expect("memo ownership is transferred once")
-src/function/execute.rs:873	type:protocol token (claim / blocked edge)	unreachable	unreachable!(
-src/function/execute.rs:885	type:protocol token (claim / blocked edge)	expect	let last_provisional_value = last_provisional_value.expect(
-src/function/execute.rs:1255	keep:internal	panic	panic!("{database_key_index:?}: execute: too many cycle iterations")
-src/function/execute.rs:1276	keep:internal	panic	panic!(
-src/function/execute.rs:1473	type:typed ingredient index	expect	.expect("cycle head memo must have been created during the execution");
-src/function/execute.rs:1489	keep:internal	assert	assert!(provisional_status.is_provisional());
-src/function/execute.rs:1502	keep:internal	assert_eq	assert_eq!(
-src/function/execute.rs:1564	keep:limit	panic	panic!("{database_key_index:?}: execute: too many cycle iterations")
-src/function/execute.rs:1684	keep:limit	panic	panic!("{me:?}: execute: too many cycle iterations")
-src/function/execute.rs:1727	keep:misuse	panic	panic!(
-src/function/execute.rs:1764	keep:internal	assert	assert!(
-src/function/fetch.rs:340	keep:misuse	panic	panic!(
-src/function/fetch.rs:418	keep:misuse	assert	assert!(
-src/function/maybe_changed_after.rs:668	keep:misuse	panic	panic!(
-src/function/maybe_changed_after.rs:900	type:typed ingredient index	expect	.expect("cycle head memo to exist")
+src/function/execute.rs:875	type:protocol token (claim / blocked edge)	unreachable	unreachable!(
+src/function/execute.rs:887	type:protocol token (claim / blocked edge)	expect	let last_provisional_value = last_provisional_value.expect(
+src/function/execute.rs:1257	keep:internal	panic	panic!("{database_key_index:?}: execute: too many cycle iterations")
+src/function/execute.rs:1278	keep:internal	panic	panic!(
+src/function/execute.rs:1475	type:typed ingredient index	expect	.expect("cycle head memo must have been created during the execution");
+src/function/execute.rs:1491	keep:internal	assert	assert!(provisional_status.is_provisional());
+src/function/execute.rs:1504	keep:internal	assert_eq	assert_eq!(
+src/function/execute.rs:1566	keep:limit	panic	panic!("{database_key_index:?}: execute: too many cycle iterations")
+src/function/execute.rs:1686	keep:limit	panic	panic!("{me:?}: execute: too many cycle iterations")
+src/function/execute.rs:1729	keep:misuse	panic	panic!(
+src/function/execute.rs:1766	keep:internal	assert	assert!(
+src/function/fetch.rs:346	keep:misuse	panic	panic!(
+src/function/fetch.rs:424	keep:misuse	assert	assert!(
+src/function/maybe_changed_after.rs:666	keep:misuse	panic	panic!(
+src/function/maybe_changed_after.rs:898	type:typed ingredient index	expect	.expect("cycle head memo to exist")
 src/function/save.rs:258	keep:limit	expect	u32::try_from(restored_count + added.len() - 1).expect("fewer than 2^32 sets")
 src/function/save.rs:304	keep:internal	expect	ordered_keys.push(keys[entry].take().expect("each entry is placed once"));
 src/function/specify.rs:129	type:liveness token	panic	panic!("cannot specify a value for a struct that is gone: {gone:?}")
@@ -135,6 +134,6 @@ src/runtime/dependency_graph.rs:129	type:protocol token (claim / blocked edge)	a
 src/table/column.rs:149	type:typed ingredient index	panic	panic!("a query of the slots of one type is of one struct ingredient, not {structs:?}")
 src/table/column.rs:196	type:typed ingredient index	panic	panic!(
 src/table/column.rs:509	keep:internal	assert	assert!(
-src/tracked_struct/slot.rs:246	type:ownership once	unwrap	.unwrap();
-src/tracked_struct/slot.rs:325	type:ownership once	expect	.expect("the write guard owns this slot's lock");
-src/tracked_struct/slot.rs:477	type:ownership once	expect	.expect("the free-slot owner excludes writers");
+src/tracked_struct/slot.rs:245	type:ownership once	unwrap	.unwrap();
+src/tracked_struct/slot.rs:324	type:ownership once	expect	.expect("the write guard owns this slot's lock");
+src/tracked_struct/slot.rs:476	type:ownership once	expect	.expect("the free-slot owner excludes writers");

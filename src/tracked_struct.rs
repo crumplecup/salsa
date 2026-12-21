@@ -723,7 +723,7 @@ where
                 id = this.database_key_index(id)
             );
 
-            let update_result = this.update(zalsa, id, &current_deps, fields);
+            let update_result = Self::update(bound, id, &current_deps, fields);
             crate::tracing::diag!(TRACE, target: "salsa::create",
                 struct_kind = C::DEBUG_NAME,
                 id = id.as_bits(),
@@ -828,14 +828,16 @@ where
     /// a later dependency may have caused the creator to execute again after
     /// another query borrowed those fields (see the preverify/leaked-data tests).
     fn update<'db>(
-        &'db self,
-        zalsa: &'db Zalsa,
+        bound: crate::ingredient_cache::Bound<'db, Self>,
         id: Id,
         current_deps: &Stamp,
         fields: C::Fields<'db>,
     ) -> Result<Id, C::Fields<'db>> {
-        self.touched.touch();
-        let mut slot = match WriteSlot::new(self, zalsa, id) {
+        let this = bound.ingredient();
+        #[cfg(feature = "persistence")]
+        let zalsa = bound.zalsa();
+        this.touched.touch();
+        let mut slot = match WriteSlot::new(bound, id) {
             Ok(slot) => slot,
             Err(WriteSlotError::ReadLocked) => {
                 // The current-revision read lock also prevents generation changes.
@@ -865,7 +867,7 @@ where
         if id.generation() == u32::MAX {
             crate::tracing::info!(
                 "leaking tracked struct {:?} due to generation overflow",
-                self.database_key_index(id)
+                this.database_key_index(id)
             );
             slot.publish();
             return Err(fields);
@@ -874,10 +876,10 @@ where
 
         // Capture a layer's original fields while the guard excludes readers.
         #[cfg(feature = "persistence")]
-        if self.keeping.load(std::sync::atomic::Ordering::Acquire)
-            && let Some(cloner) = self.cloner.get()
+        if this.keeping.load(std::sync::atomic::Ordering::Acquire)
+            && let Some(cloner) = this.cloner.get()
         {
-            self.kept
+            this.kept
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .entry(id)
@@ -983,24 +985,28 @@ where
     }
 
     #[inline]
-    fn delete_what_was_deferred(&self, zalsa: &Zalsa) {
-        if self.has_deferred.load(std::sync::atomic::Ordering::Acquire) {
-            self.delete_what_was_deferred_cold(zalsa);
+    fn delete_what_was_deferred(bound: crate::ingredient_cache::Bound<'_, Self>) {
+        if bound
+            .has_deferred
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            Self::delete_what_was_deferred_cold(bound);
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn delete_what_was_deferred_cold(&self, zalsa: &Zalsa) {
+    fn delete_what_was_deferred_cold(bound: crate::ingredient_cache::Bound<'_, Self>) {
+        let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         let current = zalsa.current_revision();
-        let ready: Vec<Id> = match self.deferred_deletions.lock() {
+        let ready: Vec<Id> = match this.deferred_deletions.lock() {
             Ok(mut deferred) if deferred.iter().any(|(_, asked)| *asked < current) => {
                 let (ready, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut *deferred)
                     .into_iter()
                     .partition(|(_, asked)| *asked < current);
                 *deferred = waiting;
                 if deferred.is_empty() {
-                    self.has_deferred
+                    this.has_deferred
                         .store(false, std::sync::atomic::Ordering::Release);
                 }
                 ready.into_iter().map(|(id, _)| id).collect()
@@ -1008,7 +1014,7 @@ where
             _ => return,
         };
         for id in ready {
-            self.delete_entity(zalsa, id);
+            Self::delete_entity(bound, id);
         }
     }
 
@@ -1022,19 +1028,19 @@ where
     /// Using this method on an entity id that MAY be used in the current revision will lead to
     /// unspecified results (but not UB). See [`InternedIngredient::delete_index`] for more
     /// discussion and important considerations.
-    pub(crate) fn delete_entity(&self, zalsa: &Zalsa, id: Id) {
-        zalsa.assert_ingredient(self);
-        self.delete_what_was_deferred(zalsa);
+    pub(crate) fn delete_entity(bound: crate::ingredient_cache::Bound<'_, Self>, id: Id) {
+        let (this, zalsa) = (bound.ingredient(), bound.zalsa());
+        Self::delete_what_was_deferred(bound);
         zalsa.event(&|| {
             Event::new(crate::EventKind::DidDiscard {
-                key: self.database_key_index(id),
+                key: this.database_key_index(id),
             })
         });
 
-        self.touched.touch();
-        match WriteSlot::new(self, zalsa, id) {
+        this.touched.touch();
+        match WriteSlot::new(bound, id) {
             Ok(slot) => slot.retire(),
-            Err(WriteSlotError::ReadLocked) => self.defer_deletion(zalsa, id),
+            Err(WriteSlotError::ReadLocked) => this.defer_deletion(zalsa, id),
             Err(reason) => {
                 crate::tracing::diag!(DEBUG, target: "salsa::discard",
                     struct_kind = C::DEBUG_NAME,
@@ -1172,8 +1178,10 @@ where
 
     /// Enumerate live entry handles without locking their fields. Accessing an
     /// entry's value takes a revision read lock and checks that its ID is current.
-    pub fn entries<'db>(&'db self, zalsa: &'db Zalsa) -> impl Iterator<Item = StructEntry<'db, C>> {
-        zalsa.assert_ingredient(self);
+    pub fn entries<'db>(
+        bound: crate::ingredient_cache::Bound<'db, Self>,
+    ) -> impl Iterator<Item = StructEntry<'db, C>> {
+        let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         zalsa
             .table()
             .slot_ptrs_of::<Value<C>>()
@@ -1187,7 +1195,7 @@ where
                 Some(StructEntry {
                     zalsa,
                     phantom: PhantomData,
-                    key: self.database_key_index(
+                    key: this.database_key_index(
                         id.erase().with_generation(
                             metadata
                                 .generation
@@ -1269,7 +1277,7 @@ where
 {
     #[cfg(feature = "persistence")]
     fn inspect_ids(&self, inspection: crate::zalsa::IngredientInspection<'_>) -> Vec<Id> {
-        self.entries(inspection.storage())
+        Self::entries(crate::ingredient_cache::Bound::of_own(inspection, self))
             .map(|entry| entry.key.key_index())
             .collect()
     }
@@ -1281,7 +1289,7 @@ where
         tracer: &mut dyn crate::Tracer,
     ) {
         // The inspection excludes writers and slot reuse, so no field is read while it changes.
-        for entry in self.entries(inspection.storage()) {
+        for entry in Self::entries(crate::ingredient_cache::Bound::of_own(inspection, self)) {
             let id = entry.key.key_index();
             let value = entry.zalsa.table().get::<Value<C>>(id);
             C::trace_fields(value.fields(), tracer);
@@ -1410,8 +1418,7 @@ where
         &self,
         inspection: crate::zalsa::IngredientInspection<'_>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
-        let memory_usage = self
-            .entries(inspection.storage())
+        let memory_usage = Self::entries(crate::ingredient_cache::Bound::of_own(inspection, self))
             .map(|entry| {
                 // Do not read-lock fields just to inspect allocation sizes.
                 // The inspection already excludes writers.
@@ -1432,8 +1439,8 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn live_struct_ids(&self, zalsa: &Zalsa) -> Vec<Id> {
-        self.entries(zalsa)
+    fn live_struct_ids(&self, zalsa: crate::ingredient::OwnZalsa<'_>) -> Vec<Id> {
+        Self::entries(crate::ingredient_cache::Bound::of_own(zalsa, self))
             .map(|entry| entry.key().key_index())
             .collect()
     }
@@ -1499,7 +1506,14 @@ impl<C> crate::ingredient::Deletable for IngredientImpl<C>
 where
     C: Configuration,
 {
-    fn delete_stale(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex, stale_key: crate::Id) {
+    fn delete_stale(
+        &self,
+        zalsa: crate::ingredient::OwnZalsa<'_>,
+        executor: DatabaseKeyIndex,
+        stale_key: crate::Id,
+    ) {
+        let bound = crate::ingredient_cache::Bound::of_own(zalsa, self);
+        let zalsa = bound.zalsa();
         // Said as an event, so that a struct that something else made again, and found deleted, can be
         // traced to the memo that deleted it.
         crate::tracing::diag!(DEBUG, target: "salsa::discard",
@@ -1513,7 +1527,7 @@ where
         // `executor` creates a tracked struct `salsa_output_key`,
         // but it did not in the current revision.
         // In that case, we can delete `stale_key` and any data associated with it.
-        self.delete_entity(zalsa, stale_key)
+        Self::delete_entity(bound, stale_key)
     }
 }
 
@@ -1957,8 +1971,8 @@ mod slot_lifecycle_tests {
         let id = original(&db, source).unwrap().as_id();
         source.set_present(&mut db).to(false);
         assert!(original(&db, source).is_none());
-        let ingredient = Output::ingredient(&db);
-        let bound = crate::ingredient_cache::Bound::checked(db.zalsa(), ingredient);
+        let ingredient = Output::ingredient_bound(db.zalsa());
+        let bound = ingredient;
         let free = IngredientImpl::pop_free(bound).unwrap();
         assert_eq!(
             free.reuse(replacement_value(&db, id)),
@@ -2100,15 +2114,15 @@ mod slot_lifecycle_tests {
         let source = Source::new(&db, true);
         let id = original(&db, source).unwrap().as_id();
         source.set_present(&mut db).to(false);
-        let ingredient = Output::ingredient(&db);
-        let mut slot = WriteSlot::new(ingredient, db.zalsa(), id).unwrap();
+        let ingredient = Output::ingredient_bound(db.zalsa());
+        let mut slot = WriteSlot::new(ingredient, id).unwrap();
         slot.data().fields.1 = "updated through the guard".into();
         assert!(ReadSlot::<Output<'static>>::new(db.zalsa(), id).is_none());
         assert_eq!(
-            WriteSlot::new(ingredient, db.zalsa(), id).err(),
+            WriteSlot::new(ingredient, id).err(),
             Some(WriteSlotError::DeletedOrLocked)
         );
-        ingredient.delete_entity(db.zalsa(), id);
+        IngredientImpl::delete_entity(ingredient, id);
         assert!(ingredient.free_list.is_empty());
         assert_eq!(slot.publish(), id);
         let fields = ReadSlot::<Output<'static>>::new(db.zalsa(), id)
@@ -2116,10 +2130,10 @@ mod slot_lifecycle_tests {
             .fields;
         assert_eq!(fields.1, "updated through the guard");
         assert_eq!(
-            WriteSlot::new(ingredient, db.zalsa(), id).err(),
+            WriteSlot::new(ingredient, id).err(),
             Some(WriteSlotError::ReadLocked)
         );
-        ingredient.delete_entity(db.zalsa(), id);
+        IngredientImpl::delete_entity(ingredient, id);
         assert!(ingredient.free_list.is_empty());
         assert_eq!(fields.1, "updated through the guard");
     }
@@ -2130,7 +2144,7 @@ mod slot_lifecycle_tests {
         let source = Source::new(&db, true);
         let id = original(&db, source).unwrap().as_id();
         source.set_present(&mut db).to(false);
-        let ingredient = Output::ingredient(&db);
+        let ingredient = Output::ingredient_bound(db.zalsa());
         let barrier = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {
             let reader_db = db.clone();
@@ -2145,7 +2159,7 @@ mod slot_lifecycle_tests {
                 read.is_some()
             });
             barrier.wait();
-            let acquired = match WriteSlot::new(ingredient, db.zalsa(), id) {
+            let acquired = match WriteSlot::new(ingredient, id) {
                 Ok(mut slot) => {
                     slot.data().fields.1 = "writer won".into();
                     barrier.wait();
@@ -2176,15 +2190,15 @@ mod slot_lifecycle_tests {
         let source = Source::new(&db, true);
         let id = original(&db, source).unwrap().as_id();
         source.set_present(&mut db).to(false);
-        let ingredient = Output::ingredient(&db);
+        let ingredient = Output::ingredient_bound(db.zalsa());
         let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut slot = WriteSlot::new(ingredient, db.zalsa(), id).unwrap();
+            let mut slot = WriteSlot::new(ingredient, id).unwrap();
             slot.data().fields.1 = "partially updated".into();
             panic!("a field comparison or layer cloner panicked");
         }));
         assert!(failed.is_err());
         assert!(ReadSlot::<Output<'static>>::new(db.zalsa(), id).is_none());
-        ingredient.delete_entity(db.zalsa(), id);
+        IngredientImpl::delete_entity(ingredient, id);
         assert!(ingredient.free_list.is_empty());
         assert_ne!(replacement(&db).as_id().index(), id.index());
     }
@@ -2198,14 +2212,14 @@ mod slot_lifecycle_tests {
         assert!(original(&db, source).is_none());
         let new = replacement(&db).as_id();
         assert_eq!(new.index(), id.index());
-        let ingredient = Output::ingredient(&db);
+        let ingredient = Output::ingredient_bound(db.zalsa());
         assert_eq!(
-            WriteSlot::new(ingredient, db.zalsa(), id).err(),
+            WriteSlot::new(ingredient, id).err(),
             Some(WriteSlotError::Replaced)
         );
         for invalid in [source.as_id(), Id::from_bits(u64::from(u32::MAX))] {
             assert_eq!(
-                WriteSlot::new(ingredient, db.zalsa(), invalid).err(),
+                WriteSlot::new(ingredient, invalid).err(),
                 Some(WriteSlotError::Missing)
             );
         }
@@ -2224,7 +2238,7 @@ mod slot_lifecycle_tests {
         let source = Source::new(&db, true);
         let old = original(&db, source).unwrap().as_id();
         source.set_present(&mut db).to(false);
-        let ingredient = Output::ingredient(&db);
+        let ingredient = Output::ingredient_bound(db.zalsa());
         let metadata = SlotMetadata::<Output<'static>>::new(db.zalsa().table(), old);
         assert!(original(&db, source).is_none());
         assert_eq!(metadata.existence(old), crate::Existence::Deleted);
@@ -2296,7 +2310,9 @@ mod slot_lifecycle_tests {
         let source = Source::new(&db, true);
         let old = original(&db, source).unwrap().as_id();
         source.set_present(&mut db).to(false);
-        let entry = Output::ingredient(&db).entries(db.zalsa()).next().unwrap();
+        let entry = IngredientImpl::entries(Output::ingredient_bound(db.zalsa()))
+            .next()
+            .unwrap();
         assert_eq!(entry.key().key_index(), old);
         assert!(original(&db, source).is_none());
         let new = replacement(&db).as_id();
@@ -2313,7 +2329,9 @@ mod slot_lifecycle_tests {
         let source = Source::new(&db, true);
         let old = original(&db, source).unwrap().as_id();
         source.set_present(&mut db).to(false);
-        let entry = Output::ingredient(&db).entries(db.zalsa()).next().unwrap();
+        let entry = IngredientImpl::entries(Output::ingredient_bound(db.zalsa()))
+            .next()
+            .unwrap();
         let fields = entry.value().fields();
         assert_eq!(fields.1, "first");
         assert!(original(&db, source).is_none());

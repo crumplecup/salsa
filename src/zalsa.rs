@@ -836,27 +836,6 @@ impl Zalsa {
                 .is_tracked_struct()
     }
 
-    /// Panic unless `ingredient` is one of this storage's own: the registry does not move, so it is at its own index or it is not here.
-    #[inline]
-    pub(crate) fn assert_ingredient<I: Ingredient + ?Sized>(&self, ingredient: &I) {
-        let index = ingredient.ingredient_index().as_u32() as usize;
-        let ingredient = std::ptr::from_ref(ingredient).cast::<()>();
-        if !self
-            .store
-            .ingredients_vec
-            .get(index)
-            .is_some_and(|owned| std::ptr::addr_eq(&**owned, ingredient))
-        {
-            Self::ingredient_of_another_database();
-        }
-    }
-
-    #[cold]
-    #[inline(never)]
-    fn ingredient_of_another_database() -> ! {
-        panic!("ingredient belongs to a different database");
-    }
-
     #[cfg(feature = "persistence")]
     pub(crate) fn memo_key_input(&self, key: DatabaseKeyIndex) -> Option<IngredientIndex> {
         let input = self.table().initialized_ingredient_index(key.key_index())?;
@@ -1311,9 +1290,9 @@ impl Zalsa {
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
     pub fn live_struct_ids(&self, name: &str) -> Vec<Id> {
-        self.ingredients()
+        crate::ingredient::LinkedZalsa::all(self)
             .filter(|ingredient| ingredient.debug_name() == name)
-            .flat_map(|ingredient| ingredient.live_struct_ids(self))
+            .flat_map(|ingredient| ingredient.live_struct_ids())
             .collect()
     }
 

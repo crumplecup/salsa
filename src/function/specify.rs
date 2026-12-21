@@ -13,17 +13,18 @@ use crate::zalsa::{Zalsa, ZalsaDatabase};
 use crate::zalsa_local::{OriginAndExtra, QueryOriginRef, QueryRevisions};
 use crate::{DatabaseKeyIndex, Id};
 
-impl<C> IngredientImpl<C>
+impl<'db, C> Bound<'db, IngredientImpl<C>>
 where
     C: Configuration,
 {
     /// Specify the value for `key` *and* record that we did so.
     /// Used for explicit calls to `specify`, but not needed for pre-declared tracked struct fields.
-    pub fn specify_and_record<'db>(&'db self, db: &'db C::DbView, key: Id, value: C::Output<'db>)
+    pub fn specify_and_record(self, db: &'db C::DbView, key: Id, value: C::Output<'db>)
     where
         C::Input<'db>: TrackedStructInDb,
     {
-        let (zalsa, zalsa_local) = db.zalsas();
+        let zalsa = self.zalsa();
+        let (_, zalsa_local) = db.zalsas();
 
         // Classification reads belong to the assigning frame's normal dependencies, so they are made before what the query has
         // seen is read.
@@ -36,7 +37,6 @@ where
         let input_key = <C::Input<'db>>::database_key_index(zalsa, key);
         let (active_query_key, current_deps, cycle_heads) = zalsa_local.specify_context(input_key);
         self.specify_with(
-            zalsa,
             zalsa_local,
             key,
             value,
@@ -49,8 +49,8 @@ where
     /// As [`Self::specify_and_record`], for a struct that the running query made, and which `query` is the proof of: that a query
     /// is running, and that it made the struct, is said by the types of `query` and `made`, and the stack of queries is not
     /// asked whether either is so. The running query is read for what it has seen so far, which is not known before.
-    pub fn specify_made<'db>(
-        &'db self,
+    pub fn specify_made(
+        self,
         query: &crate::session::Query<'db, '_, C::DbView>,
         key: Id,
         value: C::Output<'db>,
@@ -64,7 +64,6 @@ where
             crate::ownership::resolve_ownership(query.db(), zalsa, self.database_key_index(key));
         let context = zalsa_local.running_context(query.running(), zalsa.current_revision());
         self.specify_with(
-            zalsa,
             zalsa_local,
             key,
             value,
@@ -78,9 +77,8 @@ where
     /// far, and the cycles it is in.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn specify_with<'db>(
-        &'db self,
-        zalsa: &'db Zalsa,
+    fn specify_with(
+        self,
         zalsa_local: &'db crate::zalsa_local::ZalsaLocal,
         key: Id,
         value: C::Output<'db>,
@@ -119,16 +117,18 @@ where
         // - a result that is verified in the current revision, because it was set, which will use the set value
         // - a result that is NOT verified and has untracked inputs, which will re-execute (and likely panic)
 
+        let zalsa = self.zalsa();
+        let ingredient = self.ingredient();
         let revision = zalsa.current_revision();
         let database_key_index = self.database_key_index(key);
 
         zalsa.unwind_if_revision_cancelled(zalsa_local);
         // The key is of a struct that the running query made, which `specify_context` checked above: its slot is there to be had.
-        let this = Bound::checked(zalsa, self);
+        let this = self;
         let slot = TypedSlot::open(this, key).unwrap_or_else(|gone| {
             panic!("cannot specify a value for a struct that is gone: {gone:?}")
         });
-        let _claim_guard = match self.sync_table.try_claim(
+        let _claim_guard = match ingredient.sync_table.try_claim(
             zalsa,
             zalsa_local,
             key,
@@ -144,7 +144,7 @@ where
 
         // Re-read the memo after claiming the query so that no concurrent execution or
         // specification can replace it while we decide whether to keep or overwrite it.
-        let old_memo = self.get_memo_from_table_for(zalsa, key);
+        let old_memo = ingredient.get_memo_from_table_for(zalsa, key);
 
         if let Some(old_memo) = old_memo
             && old_memo.header.verified_at.load() == revision
@@ -192,7 +192,7 @@ where
             completed_query
                 .stale_tracked_structs
                 .extend_from_slice(old_memo.header.revisions.tracked_struct_ids());
-            self.backdate_if_appropriate(
+            ingredient.backdate_if_appropriate(
                 old_memo,
                 database_key_index,
                 &mut completed_query.revisions,

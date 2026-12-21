@@ -245,13 +245,16 @@ macro_rules! setup_interned_struct {
 
             impl $Configuration {
                 pub fn ingredient(zalsa: &$zalsa::Zalsa) -> &$zalsa_struct::IngredientImpl<Self> {
+                    Self::ingredient_bound(zalsa).ingredient()
+                }
+
+                pub fn ingredient_bound(zalsa: &$zalsa::Zalsa) -> $zalsa::Bound<'_, $zalsa_struct::IngredientImpl<Self>> {
                     static CACHE: $zalsa::IngredientCache<$zalsa_struct::IngredientImpl<$Configuration>> =
                         $zalsa::IngredientCache::new();
 
                     // The ingredient at offset 0 in `JarImpl<$Configuration>` is said to have type
                     // `IngredientImpl<$Configuration>`, which the cache looks at before it keeps it.
                     CACHE.get_or_create::<$zalsa_struct::JarImpl<$Configuration>, 0>(zalsa)
-                        .ingredient()
                 }
             }
 
@@ -292,7 +295,7 @@ macro_rules! setup_interned_struct {
                     zalsa: &$zalsa::Zalsa
                 ) -> impl Iterator<Item = $zalsa::DatabaseKeyIndex> + '_ {
                     let ingredient_index = zalsa.lookup_jar_by_type::<$zalsa_struct::JarImpl<$Configuration>>();
-                    <$Configuration>::ingredient(zalsa).entries(zalsa).map(|entry| entry.key())
+                    $zalsa_struct::IngredientImpl::entries(<$Configuration>::ingredient_bound(zalsa)).map(|entry| entry.key())
                 }
 
                 #[inline]

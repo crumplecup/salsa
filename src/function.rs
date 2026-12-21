@@ -1013,9 +1013,8 @@ where
         let view = db
             .view(&self.view_caster)
             .unwrap_or_else(|| Self::view_unregistered());
-        let (zalsa, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(view);
-        &self
-            .refresh_accumulated_memo(view, zalsa, zalsa_local, key_index)
+        let (_, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(view);
+        &Self::refresh_accumulated_memo(Bound::of_own(db, self), view, zalsa_local, key_index)
             .header
             .revisions
     }
@@ -1231,12 +1230,13 @@ where
         // What is compared with may never have been asked for in this process, which is what sets a query up: set up here, if its view is registered, and told nothing of
         // if not.
         let view = db.view(&self.view_caster)?;
+        let bound = Bound::of_own(db, self);
         // An empty slot (a flip's result that the swap took out) is filled from what was kept for it, if that matches: what a result read is the same whether or not
         // something else has asked for it first.
-        self.give_back_into_empty_slot(view, zalsa, input);
+        Self::give_back_into_empty_slot(bound, view, input);
         // Up to date first: verified, or run. Not fetched as a reader would fetch it: the one comparing holds its claim, and a fetch that runs a query which reads it
         // back is a cycle. A slot that is still empty has nothing to run from and is taken as changed.
-        self.maybe_changed_after(view, input, zalsa.current_revision());
+        Self::maybe_changed_after(bound, view, input, zalsa.current_revision());
         let memo = self.get_memo_from_table_for(zalsa, input)?;
         // What could not be brought up to date (a capture runs nothing) holds no value to tell of.
         if !memo.header.is_verified_at(zalsa.current_revision()) {
@@ -1265,7 +1265,7 @@ where
         revision: Revision,
     ) -> VerifyResult {
         let db = at.view(&self.view_caster);
-        self.maybe_changed_after(db, input, revision)
+        Self::maybe_changed_after(Bound::of_own(at, self), db, input, revision)
     }
 
     fn as_function(&self) -> Option<FunctionIngredientRef<'_>> {
@@ -1309,20 +1309,20 @@ where
         let view = db
             .view(&self.view_caster)
             .unwrap_or_else(|| Self::view_unregistered());
-        self.accumulated_map(view, key_index)
+        Bound::of_own(db, self).accumulated_map(view, key_index)
     }
 
     #[cfg(feature = "accumulator")]
     fn accumulated<'db>(
         &'db self,
-        db: crate::key::DbAndStorage<'db>,
+        at: crate::key::Resident<'db>,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
-        let db = db.view::<C::DbView>();
-        self.accumulated_map(db, key_index)
+        let db = at.view(&self.view_caster);
+        Bound::of_own(at, self).accumulated_map(db, key_index)
     }
 
     fn is_persistable(&self) -> bool {
@@ -1330,12 +1330,10 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn init_view_caster(&self, zalsa: &Zalsa) {
+    fn init_view_caster(&self, zalsa: crate::ingredient::OwnZalsa<'_>) {
         if self.view_caster.get().is_none()
-            && let Some(caster) = zalsa.views().try_downcaster_for::<C::DbView>()
+            && let Some(caster) = zalsa.zalsa().views().try_downcaster_for::<C::DbView>()
         {
-            // `zalsa` is a separate argument here, unlike a view through an `OwnDatabase`, so it is the one place that checks.
-            zalsa.assert_ingredient(self);
             self.view_caster.get_or_init(|| *caster);
         }
     }
@@ -1659,7 +1657,7 @@ where
         database: crate::ingredient::OwnDatabase<'_>,
         pass: &crate::variants::KeepPass,
     ) -> (u64, u64) {
-        keep::keep_variants(self, database.database(), pass)
+        keep::keep_variants(self, database, pass)
     }
 }
 
@@ -1784,6 +1782,7 @@ where
         if !C::PERSIST {
             return;
         }
+        let own = db;
         let Some(db) = db.view(&self.view_caster) else {
             return;
         };
@@ -1815,7 +1814,12 @@ where
             }
             // Verifying marks the memo verified now if nothing it depends on changed; if
             // something did, the query runs again and its memo is replaced.
-            match self.maybe_changed_after(db, entry.key_index(), verified_at) {
+            match Self::maybe_changed_after(
+                Bound::of_own(own, self),
+                db,
+                entry.key_index(),
+                verified_at,
+            ) {
                 VerifyResult::Changed => changed += 1,
                 VerifyResult::Unchanged { .. } => unchanged += 1,
             }
@@ -1865,10 +1869,11 @@ where
         if !memo.should_serialize() || memo.header.is_verified_at(zalsa.current_revision()) {
             return;
         }
+        let own = db;
         let Some(db) = db.view(&self.view_caster) else {
             return;
         };
-        self.maybe_changed_after(db, input, verified_at);
+        Self::maybe_changed_after(Bound::of_own(own, self), db, input, verified_at);
     }
     fn all_verified_now(&self, zalsa: &Zalsa) -> bool {
         if !C::PERSIST {

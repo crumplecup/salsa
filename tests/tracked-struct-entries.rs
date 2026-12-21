@@ -32,7 +32,10 @@ mod deleted {
         input.set_enabled(&mut db).to(false);
         assert!(maybe_entity(&db, input).is_none());
 
-        assert_eq!(Entity::ingredient(&db).entries(db.zalsa()).count(), 0);
+        assert_eq!(
+            <Entity as salsa::plumbing::SalsaStructInDb>::entries(db.zalsa()).count(),
+            0
+        );
     }
 }
 
@@ -64,7 +67,10 @@ mod stale {
 
         input.set_value(&mut db).to(2);
 
-        assert_eq!(Entity::ingredient(&db).entries(db.zalsa()).count(), 1);
+        assert_eq!(
+            <Entity as salsa::plumbing::SalsaStructInDb>::entries(db.zalsa()).count(),
+            1
+        );
         assert_eq!(make_entity(&db, input).value(&db), 2);
     }
 }

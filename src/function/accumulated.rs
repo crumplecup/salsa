@@ -2,18 +2,19 @@ use crate::accumulator::accumulated_map::{AccumulatedMap, InputAccumulatedValues
 use crate::accumulator::{self};
 use crate::function::{Configuration, IngredientImpl};
 use crate::hash::FxHashSet;
+use crate::ingredient_cache::Bound;
 use crate::zalsa::ZalsaDatabase;
 use crate::zalsa_local::QueryOriginRef;
 use crate::{AccumulatorReadError, DatabaseKeyIndex, Id};
 
-impl<C> IngredientImpl<C>
+impl<'db, C> Bound<'db, IngredientImpl<C>>
 where
     C: Configuration,
 {
     /// Helper used by `accumulate` functions. Computes the results accumulated by `database_key_index`
     /// and its inputs.
     #[track_caller]
-    pub fn accumulated_by<'db, A>(&'db self, db: &'db C::DbView, key: Id) -> Vec<&'db A>
+    pub fn accumulated_by<A>(self, db: &'db C::DbView, key: Id) -> Vec<&'db A>
     where
         A: accumulator::Accumulator,
     {
@@ -26,15 +27,16 @@ where
     /// Fallible accumulator traversal. Query execution and cancellation retain
     /// their usual semantics; only saved accumulator payload errors are returned.
     #[track_caller]
-    pub fn try_accumulated_by<'db, A>(
-        &'db self,
+    pub fn try_accumulated_by<A>(
+        self,
         db: &'db C::DbView,
         key: Id,
     ) -> Result<Vec<&'db A>, AccumulatorReadError>
     where
         A: accumulator::Accumulator,
     {
-        let (zalsa, zalsa_local) = db.zalsas();
+        let zalsa = self.zalsa();
+        let (_, zalsa_local) = db.zalsas();
         zalsa.unwind_if_revision_cancelled(zalsa_local);
 
         // NOTE: We don't have a precise way to track accumulated values at present,
@@ -71,7 +73,7 @@ where
         // Diagnostics remain available even when an unrelated spilled value
         // cannot be read or decoded. Keep the native query edge as well as the
         // untracked read above: enclosing queries inherit this contributor graph.
-        let memo = self.refresh_accumulated_memo(db, zalsa, zalsa_local, key);
+        let memo = IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local, key);
         self.record_memo_read(zalsa_local, key, memo);
 
         // The database with its storage, made once for the whole walk.
@@ -122,7 +124,10 @@ where
             let (accumulated_map, input) =
                 (revisions.accumulated(), revisions.accumulated_inputs.load());
             #[cfg(not(feature = "persistence"))]
-            let (accumulated_map, input) = ingredient.accumulated(db_storage, k.key_index());
+            let (accumulated_map, input) = ingredient.accumulated(
+                db_storage.ingredient(k.ingredient_index()).resident(),
+                k.key_index(),
+            );
             #[cfg(feature = "persistence")]
             if let Some(snapshot) = revisions.contribution_snapshot() {
                 snapshot.extend(accumulator.index(), &mut visited, &mut output)?;
@@ -174,13 +179,13 @@ where
         Ok(output)
     }
 
-    pub(super) fn accumulated_map<'db>(
-        &'db self,
+    pub(super) fn accumulated_map(
+        self,
         db: &'db C::DbView,
         key: Id,
     ) -> (Option<&'db AccumulatedMap>, InputAccumulatedValues) {
-        let (zalsa, zalsa_local) = db.zalsas();
-        let memo = self.refresh_accumulated_memo(db, zalsa, zalsa_local, key);
+        let (_, zalsa_local) = db.zalsas();
+        let memo = IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local, key);
         (
             memo.header.revisions.accumulated(),
             memo.header.revisions.accumulated_inputs.load(),
@@ -188,8 +193,8 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn retained_contributions<'db>(
-        &'db self,
+    fn retained_contributions(
+        self,
         db: &'db C::DbView,
         key: Id,
     ) -> Option<&'db super::contribution_snapshot::ContributionSnapshot> {
@@ -204,13 +209,14 @@ where
         {
             return None;
         }
+        let this = self.ingredient();
         let candidates: Vec<_> = {
-            let mut variants = self
+            let mut variants = this
                 .variants
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let variants = variants.get_mut(&key)?;
-            self.decode_kept(key, variants);
+            this.decode_kept(key, variants);
             variants
                 .iter()
                 .filter_map(|variant| variant.held.as_ref()?.0.contribution_snapshot.clone())
@@ -220,7 +226,7 @@ where
             snapshot.matches(crate::database::AsDynDatabase::as_dyn_database(db))
         })?;
         {
-            let mut variants = self
+            let mut variants = this
                 .variants
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -238,7 +244,7 @@ where
             }
         }
         // Repeated diagnostic reads share one anchor until the next revision.
-        let reads = self.contribution_reads.get_or_init(Default::default);
+        let reads = this.contribution_reads.get_or_init(Default::default);
         if let Some((_, held)) = reads
             .iter()
             .find(|(_, held)| std::sync::Arc::ptr_eq(held, &snapshot))

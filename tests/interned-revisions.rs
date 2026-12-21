@@ -503,10 +503,10 @@ fn enumerated_entries_remain_live_during_interning() {
         Interned::new(&db, BadHash(999));
     }
 
-    let entry = Interned::ingredient(db.zalsa())
-        .entries(db.zalsa())
-        .find(|entry| entry.key().key_index() == first_id)
-        .unwrap();
+    let entry =
+        salsa::plumbing::interned::IngredientImpl::entries(Interned::ingredient_bound(db.zalsa()))
+            .find(|entry| entry.key().key_index() == first_id)
+            .unwrap();
 
     let replacement = intern(&db, Input::new(&db, 1));
     assert_ne!(entry.key().key_index().index(), replacement.as_id().index());
