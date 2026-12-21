@@ -207,6 +207,7 @@ where
                 zalsa,
                 zalsa_local,
                 database_key_index.key_index(),
+                memo_slot.claim_cell(),
                 Reentrancy::Deny,
             ) {
                 ClaimResult::Claimed(guard) => guard,
@@ -888,10 +889,7 @@ fn validate_same_iteration(
         let head_key_index = head_database_key.key_index();
         let function = zalsa.lookup_function(head_database_key.ingredient_index());
 
-        match function
-            .sync_table()
-            .peek_claim(zalsa, head_key_index, Reentrancy::Deny)
-        {
+        match function.peek_claim(zalsa, head_key_index, Reentrancy::Deny) {
             ClaimResult::Claimed(()) => return false,
             ClaimResult::Running(running) => {
                 crate::tracing::trace!("Ingredient {head_database_key:?} is running: {running:?}");

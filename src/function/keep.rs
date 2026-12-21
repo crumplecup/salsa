@@ -7,11 +7,12 @@ use crate::Database;
 use crate::Id;
 use crate::function::layers::Layers;
 use crate::function::memo::MemoHeader;
-use crate::function::sync::{ClaimResult, Reentrancy, SyncTable};
+use crate::function::sync::{ClaimResult, Reentrancy};
 #[cfg(feature = "accumulator")]
 use crate::function::{accumulator_graph, contribution_snapshot};
 use crate::key::DatabaseKeyIndex;
 use crate::zalsa::{IngredientIndex, Zalsa};
+use crate::zalsa_local::ZalsaLocal;
 
 /// A memo as keeping sees it: its header, whether it holds a value or bytes, and the structs its value names.
 pub(super) trait KeptMemo {
@@ -31,7 +32,15 @@ pub(super) trait KeepSource {
     fn layers(&self) -> &Layers;
     /// The keys of the memos that a layer being recorded has, or a log of.
     fn recorded_keys(&self) -> Vec<Id>;
-    fn sync_table(&self) -> &SyncTable;
+    /// Claims the query at `key` if nothing is computing it, as [`SyncTable::try_claim`] does, or says that it is not to be had: the
+    /// struct is gone, or the query is being computed.
+    fn try_claim<'db>(
+        &'db self,
+        zalsa: &'db Zalsa,
+        zalsa_local: &'db ZalsaLocal,
+        key: Id,
+        reentrant: Reentrancy,
+    ) -> Option<ClaimResult<'db>>;
     /// Whether the database can be asked about this query at all.
     fn has_view(&self, database: &dyn Database) -> bool;
     /// Verify, running nothing, that the result of `id` is the answer to the values in force.
@@ -87,7 +96,7 @@ pub(super) fn keep_variants(
         // reader still needs to reconstruct its value. Hold the creator's
         // claim while capturing fields, rather than assuming verification
         // alone prevents a concurrent reconstruction from writing them.
-        let ClaimResult::Claimed(capture_claim) = source.sync_table().try_claim(
+        let Some(ClaimResult::Claimed(capture_claim)) = source.try_claim(
             zalsa,
             crate::zalsa::ZalsaDatabase::zalsa_local(database),
             id,
@@ -351,8 +360,18 @@ impl<C: super::Configuration> KeepSource for super::IngredientImpl<C> {
         &self.layers
     }
 
-    fn sync_table(&self) -> &SyncTable {
-        &self.sync_table
+    fn try_claim<'db>(
+        &'db self,
+        zalsa: &'db Zalsa,
+        zalsa_local: &'db ZalsaLocal,
+        key: Id,
+        reentrant: Reentrancy,
+    ) -> Option<ClaimResult<'db>> {
+        let slot = self.memo_slot(zalsa, key).ok()?;
+        Some(
+            self.sync_table
+                .try_claim(zalsa, zalsa_local, key, slot.claim_cell(), reentrant),
+        )
     }
 
     fn has_view(&self, database: &dyn Database) -> bool {

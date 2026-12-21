@@ -85,6 +85,12 @@ impl<'a, M: Memo, Sh: Shape> TypedSlot<'a, M, Sh> {
         }
     }
 
+    /// The cell of the claim of this query at this slot: the slot is held, so the struct is live, and the cell is the one of this key.
+    #[inline(always)]
+    pub(crate) fn claim_cell(&self) -> &'a crate::table::column::ClaimCell {
+        self.column.claim_cell(&self.guard)
+    }
+
     /// The memo, if one has been published.
     #[inline(always)]
     pub(crate) fn get(&self) -> Option<&'a M> {

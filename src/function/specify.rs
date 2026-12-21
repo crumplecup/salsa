@@ -66,17 +66,24 @@ where
         let database_key_index = self.database_key_index(key);
 
         zalsa.unwind_if_revision_cancelled(zalsa_local);
-        let _claim_guard =
-            match self
-                .sync_table
-                .try_claim(zalsa, zalsa_local, key, Reentrancy::Deny)
-            {
-                ClaimResult::Claimed(guard) => guard,
-                ClaimResult::Running(_) | ClaimResult::Cycle { .. } => {
-                    // The one-shot query is already running and therefore wins this revision.
-                    return;
-                }
-            };
+        // The key is of a struct that the running query made, which `specify_context` checked above: its slot is there to be had.
+        let this = Bound::checked(zalsa, self);
+        let slot = TypedSlot::open(this, key).unwrap_or_else(|gone| {
+            panic!("cannot specify a value for a struct that is gone: {gone:?}")
+        });
+        let _claim_guard = match self.sync_table.try_claim(
+            zalsa,
+            zalsa_local,
+            key,
+            slot.claim_cell(),
+            Reentrancy::Deny,
+        ) {
+            ClaimResult::Claimed(guard) => guard,
+            ClaimResult::Running(_) | ClaimResult::Cycle { .. } => {
+                // The one-shot query is already running and therefore wins this revision.
+                return;
+            }
+        };
 
         // Re-read the memo after claiming the query so that no concurrent execution or
         // specification can replace it while we decide whether to keep or overwrite it.
@@ -146,11 +153,6 @@ where
             memo.tracing_debug(),
             key
         );
-        // The key is of a struct that the running query made, which `specify_context` checked above: its slot is there to be had.
-        let this = Bound::checked(zalsa, self);
-        let slot = TypedSlot::open(this, key).unwrap_or_else(|gone| {
-            panic!("cannot specify a value for a struct that is gone: {gone:?}")
-        });
         this.insert_memo(key, memo, &slot);
 
         // Record that the current query *specified* a value for this cell.

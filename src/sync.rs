@@ -10,6 +10,75 @@ pub(crate) fn current_thread_id() -> thread::ThreadId {
     ID.with(|id| *id)
 }
 
+/// The number that salsa gives a thread the first time the thread claims or blocks: what a claim cell can hold, and what the
+/// dependency graph names a thread by. [`ThreadNo::id`] gives the standard id back, for an event.
+///
+/// A number is never given to another thread, so one that is held anywhere names the thread it was given to.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct ThreadNo(std::num::NonZeroU32);
+
+impl std::fmt::Debug for ThreadNo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:?}", self.id())
+    }
+}
+
+/// The standard ids of the threads that were given a number, by number less one. Only a thread that is new to salsa takes the lock,
+/// and an event that names a thread reads it.
+static THREAD_IDS: std::sync::Mutex<Vec<thread::ThreadId>> = std::sync::Mutex::new(Vec::new());
+
+impl ThreadNo {
+    /// The number of the thread that asks, which is given on the first ask.
+    #[inline]
+    pub(crate) fn current() -> Self {
+        crate::sync::thread_local! {
+            static NO: ThreadNo = ThreadNo::given_to_current();
+        }
+        NO.with(|no| *no)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn given_to_current() -> Self {
+        let mut ids = THREAD_IDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ids.push(thread::current().id());
+        // The length after a push is not zero, so the only way to fail is a number that does not fit.
+        let number = u32::try_from(ids.len())
+            .ok()
+            .and_then(std::num::NonZeroU32::new)
+            .unwrap_or_else(|| too_many_threads());
+        Self(number)
+    }
+
+    /// The number, for a cell that holds one.
+    #[inline(always)]
+    pub(crate) const fn get(self) -> u32 {
+        self.0.get()
+    }
+
+    /// The thread that has this number, from a cell that held one.
+    #[inline(always)]
+    pub(crate) const fn from_cell(number: std::num::NonZeroU32) -> Self {
+        Self(number)
+    }
+
+    /// The standard id of the thread.
+    pub(crate) fn id(self) -> thread::ThreadId {
+        let ids = THREAD_IDS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ids[(self.0.get() - 1) as usize]
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn too_many_threads() -> ! {
+    panic!("more threads than a thread number can name were given a number")
+}
+
 pub(crate) fn max_parallelism() -> usize {
     static MAX_PARALLELISM: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
 

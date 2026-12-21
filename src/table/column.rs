@@ -12,7 +12,7 @@ use std::marker::PhantomData;
 
 use crate::IngredientIndex;
 use crate::sync::Arc;
-use crate::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+use crate::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use crate::table::memo::Memo;
 use crate::table::{PAGE_LEN, SlotIndex};
 use std::sync::OnceLock;
@@ -208,18 +208,45 @@ impl SlotGuardMut<'_> {
 /// A column page: the memos of the slots of one page of a struct ingredient.
 struct ColumnPage<M> {
     entries: [AtomicPtr<M>; PAGE_LEN],
+    /// The claim of each slot: who is computing the memo of the slot, if anyone. A separate array, so that a read of a memo does not
+    /// share its cache lines with the cells of claims, which only a query that is run or verified takes.
+    claims: [ClaimCell; PAGE_LEN],
+}
+
+/// The word that says whether a query is claimed at one slot, and by whom. It is a word and nothing more here: what its bits are is
+/// for the one that makes claims ([`crate::function::ClaimGuard`]), which is the only one that reads or writes it, and only while it
+/// holds the lock of the shard that the key of the claim is in.
+#[derive(Default)]
+pub(crate) struct ClaimCell(AtomicU64);
+
+impl ClaimCell {
+    const fn new() -> Self {
+        Self(AtomicU64::new(0))
+    }
+
+    /// The word of the cell.
+    #[inline(always)]
+    pub(crate) fn word(&self) -> &AtomicU64 {
+        &self.0
+    }
 }
 
 impl<M> ColumnPage<M> {
     fn new() -> Box<Self> {
         Box::new(Self {
             entries: [const { AtomicPtr::new(std::ptr::null_mut()) }; PAGE_LEN],
+            claims: [const { ClaimCell::new() }; PAGE_LEN],
         })
     }
 
     #[inline(always)]
     fn entry(&self, slot: SlotIndex) -> &AtomicPtr<M> {
         slot.entry_of(&self.entries)
+    }
+
+    #[inline(always)]
+    fn claim(&self, slot: SlotIndex) -> &ClaimCell {
+        slot.entry_of(&self.claims)
     }
 }
 
@@ -325,6 +352,19 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
         // storage (a displaced one when it retires, the rest when the struct is torn down or the column dropped), and the guard
         // holds the borrow `'db` of the storage that excludes it.
         unsafe { memo.as_ref() }
+    }
+
+    /// The cell of the claim of the query at the guarded slot: the page is made if there is none, as a publication would make it.
+    ///
+    /// The guard is what says that the struct is live, so there is one cell for each key that can be claimed, and none for a key of
+    /// a struct that is gone.
+    pub(crate) fn claim_cell<'db>(&'db self, guard: &SlotGuard<'db, Sh>) -> &'db ClaimCell {
+        let dir = Sh::typed_dir(&self.dirs, guard.pos);
+        let page = match dir.page(guard.pos.local()) {
+            Some(page) => page,
+            None => dir.page_or_create(guard.pos),
+        };
+        page.claim(guard.pos.slot)
     }
 
     /// Publish a memo at the guarded slot, and say the memo it displaced, which readers may still borrow.

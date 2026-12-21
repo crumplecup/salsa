@@ -481,6 +481,7 @@ where
             zalsa,
             zalsa_local,
             id,
+            slot.claim_cell(),
             crate::function::sync::Reentrancy::Deny,
         ) else {
             return;
@@ -1417,11 +1418,7 @@ fn outer_cycle(
             let function = zalsa.lookup_function(head.database_key_index.ingredient_index());
 
             matches!(
-                function.sync_table().peek_claim(
-                    zalsa,
-                    head.database_key_index.key_index(),
-                    Reentrancy::Deny,
-                ),
+                function.peek_claim(zalsa, head.database_key_index.key_index(), Reentrancy::Deny,),
                 ClaimResult::Cycle { inner: false }
             )
         })

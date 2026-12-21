@@ -186,12 +186,20 @@ pub(crate) struct ErasedMemo<'db> {
 /// A slot that gives its memo without its query: what code that is one copy for every query is given.
 pub(super) trait ErasedSlot<'db> {
     fn get_erased(&self) -> Option<ErasedMemo<'db>>;
+
+    /// The cell of the claim of the query at the slot.
+    fn claim_cell(&self) -> &'db crate::table::column::ClaimCell;
 }
 
 impl<'db, C: Configuration> ErasedSlot<'db> for TypedSlot<'db, Memo<C>, C::StructShape> {
     #[inline(always)]
     fn get_erased(&self) -> Option<ErasedMemo<'db>> {
         self.get().map(ErasedMemo::of)
+    }
+
+    #[inline(always)]
+    fn claim_cell(&self) -> &'db crate::table::column::ClaimCell {
+        TypedSlot::claim_cell(self)
     }
 }
 

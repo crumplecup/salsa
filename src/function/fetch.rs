@@ -275,10 +275,13 @@ where
         let zalsa = self.zalsa();
         let function_key = this.function_key(id);
         // Try to claim this query: if someone else has claimed it already, go back and start again.
-        let claim_guard = match this
-            .sync_table
-            .try_claim(zalsa, zalsa_local, id, Reentrancy::Allow)
-        {
+        let claim_guard = match this.sync_table.try_claim(
+            zalsa,
+            zalsa_local,
+            id,
+            slot.claim_cell(),
+            Reentrancy::Allow,
+        ) {
             ClaimResult::Claimed(guard) => guard,
             ClaimResult::Running(blocked_on) => {
                 let _ = blocked_on.block_on(zalsa);

@@ -133,10 +133,12 @@ mod tests {
 
     fn claim(db: &crate::DatabaseImpl, source: Source) -> ClaimGuard<'_> {
         let function = make::fn_ingredient_(db, db.zalsa()).ingredient();
+        let slot = function.memo_slot(db.zalsa(), source.as_id()).unwrap();
         let ClaimResult::Claimed(claim) = function.sync_table.try_claim(
             db.zalsa(),
             db.zalsa_local(),
             source.as_id(),
+            slot.claim_cell(),
             Reentrancy::Deny,
         ) else {
             panic!("the fixture query is idle");
@@ -198,10 +200,13 @@ mod tests {
             let other_source = Source::new(&other, "other".into());
             make(&other, other_source);
             let foreign = make::fn_ingredient_(&other, other.zalsa());
+            let own = make::fn_ingredient_(&db, db.zalsa()).ingredient();
+            let slot = own.memo_slot(db.zalsa(), source.as_id()).unwrap();
             let ClaimResult::Claimed(claim) = foreign.sync_table.try_claim(
                 db.zalsa(),
                 db.zalsa_local(),
                 source.as_id(),
+                slot.claim_cell(),
                 Reentrancy::Deny,
             ) else {
                 panic!("the fixture query is idle");

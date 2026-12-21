@@ -5,8 +5,7 @@ use crate::durability::Durability;
 use crate::function::{SyncGuard, SyncOwner};
 use crate::key::DatabaseKeyIndex;
 use crate::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-use crate::sync::thread::ThreadId;
-use crate::sync::{Mutex, current_thread_id};
+use crate::sync::{Mutex, ThreadNo};
 use crate::table::Table;
 use crate::zalsa::Zalsa;
 use crate::{Cancelled, Event, EventKind, Revision};
@@ -88,9 +87,9 @@ pub(super) struct BlockOnTransferredOwner<'me> {
     /// The query that we're trying to claim.
     database_key: DatabaseKeyIndex,
     /// The thread that currently owns the lock for the transferred query.
-    other_id: ThreadId,
+    other_id: ThreadNo,
     /// The current thread that is trying to claim the transferred query.
-    thread_id: ThreadId,
+    thread_id: ThreadNo,
 }
 
 impl<'me> BlockOnTransferredOwner<'me> {
@@ -113,8 +112,8 @@ struct BlockedOnInner<'me> {
     dg: crate::sync::MutexGuard<'me, DependencyGraph>,
     query_mutex_guard: SyncGuard<'me>,
     database_key: DatabaseKeyIndex,
-    other_id: ThreadId,
-    thread_id: ThreadId,
+    other_id: ThreadNo,
+    thread_id: ThreadNo,
 }
 
 impl Running<'_> {
@@ -137,7 +136,7 @@ impl Running<'_> {
 
         zalsa.event(&|| {
             Event::new(EventKind::WillBlockOn {
-                other_thread_id: other_id,
+                other_thread_id: other_id.id(),
                 database_key,
             })
         });
@@ -312,10 +311,10 @@ impl Runtime {
     pub(crate) fn block<'a>(
         &'a self,
         database_key: DatabaseKeyIndex,
-        other_id: ThreadId,
+        other_id: ThreadNo,
         query_mutex_guard: SyncGuard<'a>,
     ) -> BlockResult<'a> {
-        let thread_id = current_thread_id();
+        let thread_id = ThreadNo::current();
         // Cycle in the same thread.
         if thread_id == other_id {
             return BlockResult::Cycle;
@@ -347,7 +346,7 @@ impl Runtime {
     pub(super) fn block_transferred(
         &self,
         query: DatabaseKeyIndex,
-        current_id: ThreadId,
+        current_id: ThreadNo,
     ) -> BlockTransferredResult<'_> {
         let dg = self.dependency_graph.lock();
 
@@ -432,7 +431,7 @@ impl Runtime {
         DependencyGraph::transfer_lock(
             dg,
             query,
-            current_thread_id(),
+            ThreadNo::current(),
             new_owner_key,
             new_owner_id,
             guard,

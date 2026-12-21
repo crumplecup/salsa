@@ -7,11 +7,10 @@ use crate::function::{SyncGuard, SyncOwner};
 use crate::key::DatabaseKeyIndex;
 use crate::runtime::WaitResult;
 use crate::runtime::dependency_graph::edge::EdgeCondvar;
-use crate::sync::MutexGuard;
-use crate::sync::thread::ThreadId;
+use crate::sync::{MutexGuard, ThreadNo};
 use crate::tracing;
 
-type QueryDependents = FxHashMap<DatabaseKeyIndex, SmallVec<[ThreadId; 4]>>;
+type QueryDependents = FxHashMap<DatabaseKeyIndex, SmallVec<[ThreadNo; 4]>>;
 type TransferredDependents = FxHashMap<DatabaseKeyIndex, SmallSet<DatabaseKeyIndex, 4>>;
 
 #[derive(Debug, Default)]
@@ -22,19 +21,19 @@ pub(super) struct DependencyGraph {
     /// will result).
     edges: Edges,
 
-    /// Encodes the `ThreadId` that are blocked waiting for the result
+    /// Encodes the `ThreadNo` that are blocked waiting for the result
     /// of a given query.
     query_dependents: QueryDependents,
 
     /// When a key K completes which had dependent queries Qs blocked on it,
     /// it stores its `WaitResult` here. As they wake up, each query Q in Qs will
     /// come here to fetch their results.
-    wait_results: FxHashMap<ThreadId, WaitResult>,
+    wait_results: FxHashMap<ThreadNo, WaitResult>,
 
     /// A `K -> Q` pair indicates that the query `K`'s lock is now owned by the query
     /// `Q`. It's important that `transferred` always forms a tree (must be acyclic),
     /// or else deadlock will result.
-    transferred: FxHashMap<DatabaseKeyIndex, (ThreadId, DatabaseKeyIndex)>,
+    transferred: FxHashMap<DatabaseKeyIndex, (ThreadNo, DatabaseKeyIndex)>,
 
     /// A `K -> [Q]` pair indicates that the query `K` owns the locks of
     /// `Q`. This is the reverse mapping of `transferred` to allow efficient unlocking
@@ -46,7 +45,7 @@ impl DependencyGraph {
     /// True if `from_id` depends on `to_id`.
     ///
     /// (i.e., there is a path from `from_id` to `to_id` in the graph.)
-    pub(super) fn depends_on(&self, from_id: ThreadId, to_id: ThreadId) -> bool {
+    pub(super) fn depends_on(&self, from_id: ThreadNo, to_id: ThreadNo) -> bool {
         self.edges.depends_on(from_id, to_id)
     }
 
@@ -65,9 +64,9 @@ impl DependencyGraph {
     /// * `held_mutex` is a read lock (or stronger) on `database_key`
     pub(super) fn block_on<QueryMutexGuard>(
         mut me: MutexGuard<'_, Self>,
-        from_id: ThreadId,
+        from_id: ThreadNo,
         database_key: DatabaseKeyIndex,
-        to_id: ThreadId,
+        to_id: ThreadNo,
         query_mutex_guard: QueryMutexGuard,
     ) -> WaitResult {
         let cvar = std::pin::pin!(EdgeCondvar::default());
@@ -100,9 +99,9 @@ impl DependencyGraph {
     /// [`Self::wait_results`] entry has been inserted.
     unsafe fn add_edge(
         &mut self,
-        from_id: ThreadId,
+        from_id: ThreadNo,
         database_key: DatabaseKeyIndex,
-        to_id: ThreadId,
+        to_id: ThreadNo,
         cvar: Pin<&EdgeCondvar>,
     ) {
         assert_ne!(from_id, to_id);
@@ -137,7 +136,7 @@ impl DependencyGraph {
     /// Unblock the runtime with the given id with the given wait-result.
     /// This will cause it resume execution (though it will have to grab
     /// the lock on this data structure first, to recover the wait result).
-    fn unblock_runtime(&mut self, id: ThreadId, wait_result: WaitResult) {
+    fn unblock_runtime(&mut self, id: ThreadNo, wait_result: WaitResult) {
         let edge = self.edges.remove(&id).expect("not blocked");
         self.wait_results.insert(id, wait_result);
 
@@ -200,7 +199,7 @@ impl DependencyGraph {
         &self,
         database_key: DatabaseKeyIndex,
         skip_over: Option<DatabaseKeyIndex>,
-    ) -> Option<ThreadId> {
+    ) -> Option<ThreadNo> {
         let &(mut resolved_thread, owner) = self.transferred.get(&database_key)?;
 
         let mut current_owner = owner;
@@ -232,7 +231,7 @@ impl DependencyGraph {
     pub(super) fn transfer_lock(
         mut me: MutexGuard<Self>,
         query: DatabaseKeyIndex,
-        current_thread: ThreadId,
+        current_thread: ThreadNo,
         new_owner: DatabaseKeyIndex,
         new_owner_id: SyncOwner,
         guard: SyncGuard,
@@ -366,7 +365,7 @@ impl DependencyGraph {
 
     /// Finds the one query in the dependents of the `source_query` (the one that is transferred to a new owner)
     /// on which the `new_owner_id` thread blocks on and unblocks it, to ensure progress.
-    fn unblock_transfer_target(&mut self, source_query: DatabaseKeyIndex, new_owner_id: ThreadId) {
+    fn unblock_transfer_target(&mut self, source_query: DatabaseKeyIndex, new_owner_id: ThreadNo) {
         /// Finds the thread that's currently blocking the `new_owner_id` thread.
         ///
         /// Returns `Some` if there's such a thread where the first element is the query
@@ -375,7 +374,7 @@ impl DependencyGraph {
         fn find_blocked_thread(
             me: &DependencyGraph,
             query: DatabaseKeyIndex,
-            new_owner_id: ThreadId,
+            new_owner_id: ThreadNo,
         ) -> Option<(DatabaseKeyIndex, usize)> {
             if let Some(blocked_threads) = me.query_dependents.get(&query) {
                 for (i, id) in blocked_threads.iter().copied().enumerate() {
@@ -407,13 +406,13 @@ impl DependencyGraph {
         }
     }
 
-    fn update_transferred_edges(&mut self, query: DatabaseKeyIndex, new_owner_thread: ThreadId) {
+    fn update_transferred_edges(&mut self, query: DatabaseKeyIndex, new_owner_thread: ThreadNo) {
         fn update_transferred_edges(
             edges: &mut Edges,
             query_dependents: &QueryDependents,
             transferred_dependents: &TransferredDependents,
             query: DatabaseKeyIndex,
-            new_owner_thread: ThreadId,
+            new_owner_thread: ThreadNo,
         ) {
             tracing::trace!("update_transferred_edges({query:?}");
             if let Some(dependents) = query_dependents.get(&query) {
@@ -456,10 +455,10 @@ impl DependencyGraph {
 }
 
 #[derive(Debug, Default)]
-struct Edges(FxHashMap<ThreadId, edge::Edge>);
+struct Edges(FxHashMap<ThreadNo, edge::Edge>);
 
 impl Edges {
-    fn depends_on(&self, from_id: ThreadId, to_id: ThreadId) -> bool {
+    fn depends_on(&self, from_id: ThreadNo, to_id: ThreadNo) -> bool {
         let mut p = from_id;
         while let Some(q) = self.0.get(&p).map(|edge| edge.blocked_on_id) {
             if q == to_id {
@@ -471,19 +470,19 @@ impl Edges {
         p == to_id
     }
 
-    fn get_mut(&mut self, id: &ThreadId) -> Option<&mut edge::Edge> {
+    fn get_mut(&mut self, id: &ThreadNo) -> Option<&mut edge::Edge> {
         self.0.get_mut(id)
     }
 
-    fn contains_key(&self, id: &ThreadId) -> bool {
+    fn contains_key(&self, id: &ThreadNo) -> bool {
         self.0.contains_key(id)
     }
 
-    fn insert(&mut self, id: ThreadId, edge: edge::Edge) {
+    fn insert(&mut self, id: ThreadNo, edge: edge::Edge) {
         self.0.insert(id, edge);
     }
 
-    fn remove(&mut self, id: &ThreadId) -> Option<edge::Edge> {
+    fn remove(&mut self, id: &ThreadNo) -> Option<edge::Edge> {
         self.0.remove(id)
     }
 }
@@ -554,8 +553,7 @@ where
 }
 
 mod edge {
-    use crate::sync::thread::ThreadId;
-    use crate::sync::{Condvar, MutexGuard};
+    use crate::sync::{Condvar, MutexGuard, ThreadNo};
 
     use std::pin::Pin;
 
@@ -574,7 +572,7 @@ mod edge {
 
     #[derive(Debug)]
     pub(super) struct Edge {
-        pub(super) blocked_on_id: ThreadId,
+        pub(super) blocked_on_id: ThreadNo,
 
         /// Signalled whenever a query with dependents completes.
         /// Allows those dependents to check if they are ready to unblock.
@@ -586,7 +584,7 @@ mod edge {
         /// # SAFETY
         ///
         /// The caller must ensure that the [`EdgeCondvar`] is kept alive until the [`Edge`] is dropped.
-        pub(super) unsafe fn new(blocked_on_id: ThreadId, condvar: Pin<&EdgeCondvar>) -> Self {
+        pub(super) unsafe fn new(blocked_on_id: ThreadNo, condvar: Pin<&EdgeCondvar>) -> Self {
             Self {
                 blocked_on_id,
                 // SAFETY: The caller is responsible for ensuring that the `EdgeCondvar` outlives the `Edge`.

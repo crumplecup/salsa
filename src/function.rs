@@ -300,8 +300,24 @@ impl<'db> FunctionIngredientRef<'db> {
         self.ingredient.memo(zalsa, input)
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn sync_table(&self) -> &'db SyncTable {
         self.ingredient.sync_table()
+    }
+
+    /// Whether the query at `key` is claimed, as [`SyncTable::peek_claim`] says: a struct that is gone has no claim.
+    pub(crate) fn peek_claim(
+        &self,
+        zalsa: &'db Zalsa,
+        key: Id,
+        reentrant: Reentrancy,
+    ) -> ClaimResult<'db, ()> {
+        self.ingredient.peek_claim(zalsa, key, reentrant)
+    }
+
+    /// Marks the query at `key` as a transfer target, and says which thread owns it: `None` if it is not claimed.
+    pub(crate) fn mark_as_transfer_target(&self, zalsa: &'db Zalsa, key: Id) -> Option<SyncOwner> {
+        self.ingredient.mark_as_transfer_target(zalsa, key)
     }
 
     #[cfg(feature = "persistence")]
@@ -390,7 +406,20 @@ pub(crate) trait FunctionIngredient: Send + Sync {
         input: Id,
     ) -> Option<ErasedMemo<'db>>;
 
+    #[cfg(feature = "persistence")]
     fn sync_table(&self) -> &SyncTable;
+
+    /// As [`SyncTable::peek_claim`] for the query at `key`, whose cell is found by its slot: the key of a struct that is gone is not
+    /// claimed.
+    fn peek_claim<'db>(
+        &'db self,
+        zalsa: &'db Zalsa,
+        key: Id,
+        reentrant: Reentrancy,
+    ) -> ClaimResult<'db, ()>;
+
+    /// As [`SyncTable::mark_as_transfer_target`] for the query at `key`.
+    fn mark_as_transfer_target<'db>(&'db self, zalsa: &'db Zalsa, key: Id) -> Option<SyncOwner>;
 
     /// Takes the memo of this query out of the slot that `guard` holds, as what every memo is.
     #[cfg(feature = "persistence")]
@@ -944,8 +973,30 @@ where
         self.column.get_checked(&guard).map(ErasedMemo::of)
     }
 
+    #[cfg(feature = "persistence")]
     fn sync_table(&self) -> &SyncTable {
         &self.sync_table
+    }
+
+    fn peek_claim<'db>(
+        &'db self,
+        zalsa: &'db Zalsa,
+        key: Id,
+        reentrant: Reentrancy,
+    ) -> ClaimResult<'db, ()> {
+        match self.memo_slot(zalsa, key) {
+            Ok(slot) => self
+                .sync_table
+                .peek_claim(zalsa, key, slot.claim_cell(), reentrant),
+            // A struct that is gone is not computing anything.
+            Err(_) => ClaimResult::Claimed(()),
+        }
+    }
+
+    fn mark_as_transfer_target<'db>(&'db self, zalsa: &'db Zalsa, key: Id) -> Option<SyncOwner> {
+        let slot = self.memo_slot(zalsa, key).ok()?;
+        self.sync_table
+            .mark_as_transfer_target(key, slot.claim_cell())
     }
 
     #[cfg(feature = "persistence")]
