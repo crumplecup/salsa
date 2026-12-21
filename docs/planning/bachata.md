@@ -368,9 +368,10 @@ What remains, and what each needs (none is a one-site token; each is a decision)
 
 ## The plan: pillars, waves, exit criteria (census at `78b34b53`)
 
-Census now: 142 `unsafe {` blocks and 64 `unsafe impl`; 196 panic sites, of which 26 are unclassified, 24 `keep:misuse`, 22 storage
-brand, 18 `keep:internal`, 16 external (file formats), 14 `keep:limit`, 13 `keep:poison` (const asserts), 9 once, 6 origin shape,
-4 claim, 3 typed map, 2 typed index, 1 shard, 1 capability. Unsafe by file: `interned` 37, `table` 34, `trace` 32, `zalsa_local` 30,
+Census now: 142 `unsafe {` blocks and 64 `unsafe impl`; 159 panic sites, none unclassified (wave 0 done): 26 storage brand, 24
+`keep:misuse`, 21 `keep:internal`, 16 external (file formats), 15 `keep:limit`, 14 `keep:poison` (const asserts), 9 once, 8 typed
+ingredient index, 8 origin shape, 6 claim, 4 liveness, 3 typed map, 2 persist capability, 2 ingredient capability, 1 shard.
+Unsafe by file: `interned` 37, `table` 34, `trace` 32, `zalsa_local` 30,
 `salsa_value` 19, `views` 11, `function/delete` 11, `tracked_struct` 9, `zalsa` 8, `column` 8.
 
 Every item below is one missing contract, one ZST that proves it, one gate that is the only way to make the ZST, and the checks and
@@ -391,7 +392,7 @@ panics that the ZST lets us delete from the inner path. Cost rule: instructions 
 
 ### Waves (bottom up; each wave's exit is a census and an instruction table)
 
-- **Wave 0, classify (small, first).** Put all 26 unclassified sites in a class, so the denominator is honest. Exit: 0 unclassified.
+- **Wave 0, classify. Done.** All 26 unclassified sites read and classified by message text (`benches/panic_inventory.py`; list in `benches/checkpoints/2026-12-21-panic_inventory.tsv`).
 - **Wave 1, the keystone: storage brand on the plain path (pillar 1).** Port `prototypes/brand` (session-scoped brand) so `Id<S>` and
   handles carry it and `Storage` is the only mint. Steps: (a) `Id<S>` carries the kind, (b) handle carries the brand, (c) plain
   `fetch` takes the branded handle and drops the page assert, (d) memo records and `view_caster_in` use the brand. Exit: 22 brand

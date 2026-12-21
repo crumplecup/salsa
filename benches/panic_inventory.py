@@ -35,6 +35,27 @@ SITE = re.compile(
 # (path regex, text regex, class). The first rule that matches both is the class. The text is the line and the two
 # after it (a message is often on the next line).
 RULES = [
+    # --- read one by one (wave 0 of the plan); by what the message says, so that a moved line stays classified
+    (r"src/frozen\.rs", r"the two types are not the same size", "keep:poison"),
+    (r"src/function\.rs", r"was reached before its database view", "type:identity (storage brand)"),
+    (r"src/function\.rs", r"must be persistable", "type:persist capability"),
+    (r"src/ingredient\.rs", r"self\.type_id\(\)|Any::type_id\(self\)", "type:typed ingredient index"),
+    (r"src/registry\.rs", r"names an entry of the registry", "type:typed ingredient index"),
+    (r"src/sync\.rs", r"more threads run at once", "keep:limit"),
+    (r"src/table\.rs", r"allocated index does not match", "keep:internal"),
+    (r"src/table\.rs", r"an inspected slot is an initialized one|unreachable!\(\)", "type:liveness token"),
+    (r"src/table\.rs", r"out of bounds access|page has slot type", "type:identity (storage brand)"),
+    (r"src/tracked_struct\.rs", r"the free list owns deleted slots", "type:identity (storage brand)"),
+    (r"src/tracked_struct\.rs", r"write lock taken", "type:liveness token"),
+    (r"src/zalsa\.rs", r"columns are registered on the ingredient of a struct", "type:ingredient capability"),
+    (r"src/zalsa\.rs", r"is of a function ingredient", "type:typed ingredient index"),
+    (r"src/zalsa\.rs", r"expected_index\.as_u32\(\) as usize", "keep:internal"),
+    (r"src/zalsa_local\.rs", r"mismatched push and pop|last_mut\(\)\.unwrap\(\)", "type:protocol token (claim / blocked edge)"),
+    (r"src/function/specify\.rs", r"cannot specify a value for a struct that is gone", "type:liveness token"),
+    (r"src/function/specify\.rs", r"Assigned\(by_query\) => assert_eq|expected a query assigned by", "type:query origin shape"),
+    (r"src/input/input_field\.rs", r"must be persistable", "type:persist capability"),
+    (r"src/table/column\.rs", r"a query of the slots of one type is of one struct|a query has no memos in the struct", "type:typed ingredient index"),
+    (r"src/table/column\.rs", r"self\.shared\.columns\.get\(\)\.is_none\(\)", "keep:internal"),
     # --- external data: a typed error
     (r"src/(flatten|rows|container|blob|restore|database)\.rs", r"restored set|every number below|built above|trailer|eight bytes|a block fits|fewer than 2\^32 (persisted )?edges|fewer than 4 GiB|fewer than 2\^32 rows|format errors|an ingredient is (saved|restored)|serialization callback|serializer\.take", "external"),
     (r"src/id\.rs", r"invalid `Id`", "external"),
