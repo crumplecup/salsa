@@ -73,10 +73,24 @@ No step is built from a speculative design. Each starts from evidence that exist
   `evict_lru`) run outside the window. The one reader that does depend on the shift is `inspection.ingredient_at_position` with the hand
   arithmetic at `exclusive.rs:912`: with a hole it needs no arithmetic and finds the placeholder only for the taken index itself, which it
   compares by index and rejects. So reaching the placeholder is a bug in the caller, and the placeholder can say so.
-- Is a placeholder `Box<dyn Ingredient>` of a ZST really free (no allocation, no cost in `assert_ingredient`'s compare)?
-- Can the placeholder be a real `Ingredient` impl without adding a method that is not meant to be called (the capability panics of L2
-  are the very thing this plan removes)? If not, the window is better modelled as `Option` on the cold paths only, with the hot path
-  reading through an unchecked proof that is established at the boundary: a prototype of both, compared in instructions and `.text`.
+- **What a placeholder would cost** (read, not prototyped): `Ingredient` has 21 required methods, so a placeholder `impl` is 21 stubs, each
+  a panic or a made-up value. That is the L2 problem (panicking capability methods) added to fix L0, and it is the wrong trade.
+- **What decode actually uses of `Zalsa`** (read from the `persistence` modules of `input`, `interned`, `function`, `tracked_struct`, and
+  the shared `persistence::DeserializeIngredient`): `table()`, `chunk_plan_of`, `current_revision`, `has_accumulators`, and
+  `return_save_flattener`. The `lookup_ingredient` calls in `function.rs` (2014, 2507, 2564) are `flat_of` and `flatten_memo`, the save
+  side. With the probe above, that says decode never needs the registry.
+
+**Option C, the one the evidence points to: the window is a type, not a hole.** Decode is given a view of the storage *without* the
+registry (`Rest<'a>`: the table, the runtime, the plan), and the registry is borrowed separately (`Zalsa::split(&mut self) ->
+(&mut Registry, Rest<'_>)`). The ingredient is then borrowed from the registry for the decode with no `remove` and no `insert`:
+positions never move, there is no placeholder, there is no `Taken`, no put-back to forget, and "decode looks up the ingredient it holds"
+does not compile. What it costs is the signature of `Ingredient::deserialize` (five impls, one shared helper), and whatever of `Zalsa`'s
+methods decode uses having to be reachable from `Rest`.
+
+To prototype before deciding (`prototypes/registry/`): a `Rest` over the real `Zalsa` fields in a scratch copy of the five decode
+paths, to see which `Zalsa` methods they need that `Rest` lacks, and how many lines move. If that is small, C replaces the `Taken` token
+of the first cut; if decode turns out to need the registry after all (the probe says it does not, in 178 tests), `Taken` with `Option` on
+the cold path remains.
 
 ## Step 2: an index that the registry minted (L0)
 
