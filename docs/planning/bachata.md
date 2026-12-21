@@ -292,6 +292,42 @@ the check has nothing left to do:
 - **Capability and function index (L2).** The token is the typed index, which exists; what it cannot carry is that the registry slot holds
   that kind, which needs the kind in the storage (an entry enum per kind), cheap on the cold paths that use it.
 
+## Step 3: liveness and claims as tokens (L1, L4), done
+
+The pattern applied twice, each time starting from what a caller *has* and making the check take it as an argument.
+
+**Liveness** (`671ad9a8`, `4b…` follows it). The missing contract was "this id names a slot that is not gone", which every caller of a memo
+read assumed. The proof already existed as a value: a `SlotGuard` is made only by the slot's own protocol (the read lock, the validation),
+so holding one says the struct is live. What was missing was gating its mint. `SalsaStructInDb::Fate` (`Immortal` for inputs and interned
+values, `Mortal` for tracked structs, joined for a supertype) says whether an id of the kind can be stale; `Fate::open` gives the guard
+for a kind that is never gone and the checked one for a kind that can be; `Zalsa::guard_of_live` (the infallible mint) is named for what
+it trusts and is reached only from `fetch` (the handle is the proof) and the session door. Everything that writes a memo (`insert_memo`,
+`matching_variant`, the poison guard) takes the `TypedSlot` of the running query. A key from a dependency, an output or a cycle head
+that names a gone struct now reads as no memo, where it panicked. No flag is branched on any more (`KEY_CAN_BE_STALE` is gone).
+
+**Claims** (`87d7e98`). The missing contract was "an entry exists for this claim while its guard does". The guard carried the key, so
+every release re-found the entry by probe and `expect`ed it. It now carries the *cell*: the claim state is a word in the column page
+beside the memo pointer, readable only through `SyncGuard` (the lock of the shard of its key), so the guard is the proof that cells are
+not raced. A cell exists only for a key whose slot could be opened, so a gone struct cannot reach a claim: the liveness token composes
+into the claim token. Threads are named by `ThreadNo` because a cell holds a number.
+
+| | before | after |
+|---|---|---|
+| `claim_path`, default | 2503.9 | 2385.8 (-4.7%) |
+| `claim_path`, persistence | 2826.3 | 2742.2 (-3.0%) |
+| `fetch_path` hit, default / persistence | 180.03 / 242.03 | 180.03 / 242.03 |
+| unsafe (block, fn, trait, impl) | 136, 35, 5, 24 | 136, 35, 5, 24 |
+| `expect` / explicit panic / `debug_assert` | 57 / 62 / 44 | 53 / 64 / 48 |
+
+Costs: a column page doubles (8 bytes of claim per slot, 16 KiB for 1024 slots), which is storage and not on the fetch path; the column
+pages are not yet in memory accounting. The two added explicit panics are cold and named (`too_many_threads`, a detached handle of a gone
+struct); the five `claimed once` expects are `debug_assert`s on what the guard's own cell holds.
+
+**What this composes into next.** `Live` is now what a claim, a memo write and an output validation all take, so the same guard can
+carry the *dependency graph's* proof (the 14 `unwrap`s of `dependency_graph.rs` are map lookups for a blocked thread and a transferred
+query, which a `Blocked` token minted by `block` and consumed by unblock would carry), and the `Mortal` fate is the place where a
+fetch of a tracked-struct query would take a `Handle` instead of a bare `Id`.
+
 ## Then, in order
 
 2. L1 (after step 2): liveness as a type, so the infallible guard exists only for kinds that cannot be gone, and the boundary proofs of a plain fetch
