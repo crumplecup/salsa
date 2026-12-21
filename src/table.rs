@@ -307,8 +307,17 @@ impl Table {
     /// Returns the [`IngredientIndex`] for an [`Id`].
     #[inline]
     pub fn ingredient_index(&self, id: Id) -> IngredientIndex {
-        let (page_idx, _) = split_id(id);
-        self.pages[page_idx.0].ingredient
+        self.page_of(id).ingredient
+    }
+
+    /// The page that `id` names, which a handle of this table has: an id of another table may name no page here, and the plain door says so
+    /// ([`foreign_handle`]).
+    #[inline]
+    fn page_of(&self, id: Id) -> &Page {
+        match self.pages.get(split_id(id).0.0) {
+            Some(page) => page,
+            None => foreign_handle(self, id, None),
+        }
     }
 
     /// Find an initialized slot's ingredient without trusting a serialized ID.
@@ -658,8 +667,8 @@ impl Table {
         id: Id,
         current_revision: CurrentRevision,
     ) -> Result<SlotGuard<'_, Many>, crate::Gone> {
-        let (page_index, slot) = split_id(id);
-        let page = &self.pages[page_index.0];
+        let (_, slot) = split_id(id);
+        let page = self.page_of(id);
         // SAFETY: The slot is this page's, and the proof is of the revision of the database.
         unsafe { page.try_lock(slot, current_revision, id)? };
         Ok(SlotGuard::new(page.pos(slot)))
@@ -675,8 +684,8 @@ impl Table {
         id: Id,
         current_revision: CurrentRevision,
     ) -> SlotGuard<'_, Many> {
-        let (page_index, slot) = split_id(id);
-        let page = &self.pages[page_index.0];
+        let (_, slot) = split_id(id);
+        let page = self.page_of(id);
         // SAFETY: The slot is this page's, and the proof is of the revision of the database.
         unsafe { page.lock(slot, current_revision) };
         SlotGuard::new(page.pos(slot))
@@ -689,8 +698,8 @@ impl Table {
         inspection: &crate::zalsa::MemoInspection<'storage>,
         id: Id,
     ) -> SlotGuard<'storage> {
-        let (page_index, slot) = split_id(id);
-        let page = &inspection.storage().table().pages[page_index.0];
+        let (_, slot) = split_id(id);
+        let page = inspection.storage().table().page_of(id);
         // The inspection borrows the storage's exclusive guard, which excludes slot reuse and deletion for `'storage`.
         page.checked_pos(slot).map_or_else(
             || unreachable!("an inspected slot is an initialized one"),
@@ -704,8 +713,7 @@ impl Table {
         inspection: &crate::zalsa::MemoInspection<'storage>,
         id: Id,
     ) -> &'storage StructColumns {
-        let (page_index, _) = split_id(id);
-        &inspection.storage().table().pages[page_index.0].columns
+        &inspection.storage().table().page_of(id).columns
     }
 
     /// The guard of the slot that `exclusion` holds, to change: while it is held, no reference to a memo of this slot is live, or can be
@@ -714,8 +722,8 @@ impl Table {
         &'a self,
         exclusion: &'a mut impl SlotExclusion,
     ) -> SlotGuardMut<'a> {
-        let (page_index, slot) = split_id(exclusion.slot());
-        SlotGuardMut::new(self.pages[page_index.0].pos(slot))
+        let id = exclusion.slot();
+        SlotGuardMut::new(self.page_of(id).pos(split_id(id).1))
     }
 
     /// Get the ingredient index and exclusive guard associated with `id`: exclusive access to the table excludes every reader.
