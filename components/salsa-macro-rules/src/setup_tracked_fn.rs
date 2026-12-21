@@ -218,6 +218,11 @@ macro_rules! setup_tracked_fn {
 
 
                         #[inline]
+                        fn guard_if_of(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Option<$zalsa::SlotGuard<'_, Self::Shape>> {
+                            zalsa.guard_if_of::<$zalsa::interned::Value<$Configuration>>(id)
+                        }
+
+                        #[inline]
                         fn guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
                             zalsa.guard::<$zalsa::interned::Value<$Configuration>>(id)
                         }

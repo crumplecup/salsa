@@ -721,9 +721,20 @@ impl Zalsa {
         T::guard(self, id)
     }
 
+    /// The guard of the slot `id` names if it is an initialized slot of the type `T` here, as [`Zalsa::guard`] for an id that was not
+    /// made by this storage.
+    #[inline]
+    pub fn guard_if_of<T: crate::table::Slot>(
+        &self,
+        id: Id,
+    ) -> Option<SlotGuard<'_, crate::table::column::One<T>>> {
+        self.table()
+            .guard_if_of::<T>(id, self.current_revision_of_storage())
+    }
+
     /// Whether `id` is an initialized slot of the kind `T` in this storage, which is what a handle that was made elsewhere may not be.
     #[inline]
-    pub(crate) fn names_a<T: SalsaStructInDb>(&self, id: Id) -> bool {
+    pub fn names_a<T: SalsaStructInDb>(&self, id: Id) -> bool {
         self.table()
             .initialized_slot_type(id)
             .is_some_and(T::is_slot_type)

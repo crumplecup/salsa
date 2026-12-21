@@ -159,6 +159,16 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             }
 
             #[inline]
+            fn guard_if_of(zalsa: &zalsa::Zalsa, id: zalsa::Id) -> ::core::option::Option<zalsa::SlotGuard<'_, Self::Shape>> {
+                // Any variant's slot is a slot of the supertype, whichever page it is in.
+                if zalsa.names_a::<Self>(id) {
+                    ::core::option::Option::Some(zalsa.dyn_guard(id))
+                } else {
+                    ::core::option::Option::None
+                }
+            }
+
+            #[inline]
             fn guard(zalsa: &zalsa::Zalsa, id: zalsa::Id) -> zalsa::SlotGuard<'_, Self::Shape> {
                 // Note that we need to use `dyn_guard` here, as the `Id` could map to any variant
                 // of the supertype enum.

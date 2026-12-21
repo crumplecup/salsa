@@ -561,7 +561,38 @@ impl Table {
         let page = self.pages[page_index.0].assert_type::<T>();
         // Index the initialized slots, as `get` does: a raw pointer, without a reference to the slot.
         let slot_ptr = page.page_data()[slot.0].get().cast::<T>();
+        Self::lock_checked(page, slot, slot_ptr, current_revision)
+    }
 
+    /// As [`Self::guard`], for an id that this table may not have made: the guard if `id` is an initialized slot whose type is `T`,
+    /// and nothing otherwise. The page is looked at once, and what is found is what the guard is made from.
+    #[inline]
+    pub(crate) fn guard_if_of<T: Slot>(
+        &self,
+        id: Id,
+        current_revision: CurrentRevision,
+    ) -> Option<SlotGuard<'_, One<T>>> {
+        if id.index() as usize / PAGE_LEN >= MAX_PAGES {
+            return None;
+        }
+        let (page_index, slot) = split_id(id);
+        let page = self.pages.get(page_index.0)?;
+        if page.slot_type_id != TypeId::of::<T>() {
+            return None;
+        }
+        let page = PageView::<T>(page, PhantomData);
+        let slot_ptr = page.page_data().get(slot.0)?.get().cast::<T>();
+        Some(Self::lock_checked(page, slot, slot_ptr, current_revision))
+    }
+
+    /// The guard of a slot of a page whose type and initialized slot were checked.
+    #[inline(always)]
+    fn lock_checked<'a, T: Slot>(
+        page: PageView<'a, T>,
+        slot: SlotIndex,
+        slot_ptr: *mut T,
+        current_revision: CurrentRevision,
+    ) -> SlotGuard<'a, One<T>> {
         // SAFETY: The page type and initialized slot were checked, and the proof is of this database's
         // current revision. Pass a raw slot pointer so tracked structs can acquire their read lock before
         // any whole-slot borrow.

@@ -165,6 +165,10 @@ pub trait SalsaStructInDb: Sized {
         <Self::Shape as crate::table::column::Shape>::holds_slot_type(slot)
     }
 
+    /// The guard of the slot `id` names, if `id` is an initialized slot of this kind in this storage, and nothing if it is not (it was
+    /// made by another database): the page is looked at once, and the guard is made from what was found.
+    fn guard_if_of(zalsa: &Zalsa, id: Id) -> Option<SlotGuard<'_, Self::Shape>>;
+
     /// Return the guard of the slot of `id`, which the columns of the queries are read with.
     fn guard(zalsa: &Zalsa, id: Id) -> SlotGuard<'_, Self::Shape>;
 

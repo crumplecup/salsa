@@ -437,12 +437,9 @@ fn adopt_to<'s, 'b, S: SalsaStructInDb + AsId>(
     key: S,
 ) -> Result<Branded<'s, 'b, S>, UnknownStruct> {
     let id = key.as_id();
-    if !zalsa.names_a::<S>(id) {
-        return Err(UnknownStruct);
-    }
     Ok(Branded {
         id,
-        guard: zalsa.guard_of_live::<S>(id),
+        guard: S::guard_if_of(zalsa, id).ok_or(UnknownStruct)?,
         _brand: Brand(PhantomData),
         _of: PhantomData,
     })

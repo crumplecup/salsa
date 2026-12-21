@@ -1511,6 +1511,10 @@ mod _memory_usage {
             unimplemented!()
         }
 
+        fn guard_if_of(_: &Zalsa, _: Id) -> Option<SlotGuard<'_, Self::Shape>> {
+            unimplemented!()
+        }
+
         type Fate = crate::salsa_struct::Immortal;
 
         fn try_guard(_: &Zalsa, _: Id) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone> {

@@ -334,6 +334,11 @@ macro_rules! setup_tracked_struct {
 
 
                 #[inline]
+                fn guard_if_of(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Option<$zalsa::SlotGuard<'_, Self::Shape>> {
+                    zalsa.guard_if_of::<$zalsa_struct::Value<$Configuration>>(id)
+                }
+
+                #[inline]
                 fn guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
                     zalsa.guard::<$zalsa_struct::Value<$Configuration>>(id)
                 }
