@@ -296,7 +296,7 @@ the check has nothing left to do:
 
 The pattern applied twice, each time starting from what a caller *has* and making the check take it as an argument.
 
-**Liveness** (`671ad9a8`, `4b…` follows it). The missing contract was "this id names a slot that is not gone", which every caller of a memo
+**Liveness** (`671ad9a8`, then `ec579a3d`). The missing contract was "this id names a slot that is not gone", which every caller of a memo
 read assumed. The proof already existed as a value: a `SlotGuard` is made only by the slot's own protocol (the read lock, the validation),
 so holding one says the struct is live. What was missing was gating its mint. `SalsaStructInDb::Fate` (`Immortal` for inputs and interned
 values, `Mortal` for tracked structs, joined for a supertype) says whether an id of the kind can be stale; `Fate::open` gives the guard
