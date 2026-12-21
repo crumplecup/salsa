@@ -328,6 +328,22 @@ carry the *dependency graph's* proof (the 14 `unwrap`s of `dependency_graph.rs` 
 query, which a `Blocked` token minted by `block` and consumed by unblock would carry), and the `Mortal` fate is the place where a
 fetch of a tracked-struct query would take a `Handle` instead of a bare `Id`.
 
+## Step 3, continued: panics that a caller can reach are typed errors
+
+The rule that came out of review: a panic is either reachable from caller state (then it is a typed error at the cold door), or it is
+salsa's own protocol (then a token makes it unrepresentable, and what is left is a `debug_assert`), or it is neither (then it is a named
+cold failure of a design that cannot run out). Done: `attach` and `to_db` return `AttachError` / `OtherStorage` (one byte, in
+`error_sizes.rs`); `ThreadNo` is given back when its thread ends, so there is no counter to exhaust; the dependency graph has no
+`unwrap`/`expect` (its map mirrors say so once, in `forget_dependent`, and `transfer_lock` returns `NewOwnerNotBlocked`, which the
+claim guard turns into one cold give-up because it runs in a drop).
+
+**Open, and why.** `Session::adopt` of a handle from *another database* still reaches the table's page-type assert. A typed door needs the
+kind to say which slot types are its own: for a concrete struct that is its `Value<C>`, and for a supertype it is the union of its
+variants', which `LEAF_TYPE_IDS` does not give (those are the handle types, not the slot types). So the missing contract is an associated
+`SlotTypes` of the kind (a `Shape` that can say whether a page's slot type is of it); with that, `adopt` becomes `Result` at the door
+and the table's `assert_type` is unreachable from it. That touches five macro sites and 71 callers, so it is its own step, measured on
+`wide_queries`, which adopts in a loop.
+
 ## Then, in order
 
 2. L1 (after step 2): liveness as a type, so the infallible guard exists only for kinds that cannot be gone, and the boundary proofs of a plain fetch
