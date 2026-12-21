@@ -1,7 +1,7 @@
 error: lifetime may not live long enough
   --> tests/compile-fail/query_key_escapes.rs:11:46
    |
-11 |     let kept = salsa::with_query(db, |query| Node::new_in(query, 1).key());
+11 |     let kept = salsa::with_query(db, |query| Node::new_in(query, 1).key()).unwrap();
    |                                       ------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
    |                                       |    |
    |                                       |    return type of closure is Branded<'_, '2, Node<'_>, salsa::plumbing::One<salsa::plumbing::tracked_struct::Value<Node<'_>>>>

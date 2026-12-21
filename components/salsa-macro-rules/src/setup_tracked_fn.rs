@@ -702,6 +702,19 @@ macro_rules! setup_tracked_fn {
                     }
                 }
 
+                $zalsa::macro_if! { $is_specifiable =>
+                    /// As `specify`, for a struct that the running query made: `query` is the proof that one is running, and `made`
+                    /// that it made the struct, so neither is looked for, and a struct that it did not make is not accepted.
+                    pub fn specify_in<$db_lt, '__salsa_b>(
+                        query: &$zalsa::Query<$db_lt, '__salsa_b, dyn $Db>,
+                        $($input_id: $zalsa::Made<$db_lt, '__salsa_b, $interned_input_ty>,)*
+                        value: $output_ty,
+                    ) {
+                        let key = $zalsa::AsId::as_id(&($($input_id.id()),*));
+                        $Configuration::fn_ingredient(query.db()).specify_made(query, key, value)
+                    }
+                }
+
                 $(
                     /// Sets the eviction capacity. Zero disables eviction.
                     ///

@@ -28,6 +28,7 @@ fn many_doubles(db: &dyn Database, cell: Cell) -> u32 {
         let doubled = double::in_query(query, key);
         (0..1000).map(|_| *doubled).sum()
     })
+    .unwrap()
 }
 
 #[test]
@@ -85,6 +86,7 @@ fn many_triples(db: &dyn Database, cell: Cell) -> u32 {
         let quadrupled = Cell::__salsa_fn_quadrupled().read(query, key);
         (0..100).map(|_| *tripled + *quadrupled).sum()
     })
+    .unwrap()
 }
 
 #[test]

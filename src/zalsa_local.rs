@@ -467,6 +467,39 @@ impl ZalsaLocal {
         )
     }
 
+    /// What the running query has seen so far, for a `specify` that has the proof of it: the proof says a query is running, so
+    /// there is nothing to check but what it has read, which is the one thing that is not known before. `running` is that query,
+    /// as the proof has it.
+    ///
+    /// The proof is made only while a query runs and a query leaves the stack after its body, so an empty stack is a defect of salsa
+    /// and a `debug_assert`; what is then given is the stamp of a read that nothing can vouch for (the lowest durability, changed now),
+    /// which a query that reads it runs again for and never trusts.
+    #[inline]
+    pub(crate) fn running_context(
+        &self,
+        running: DatabaseKeyIndex,
+        revision: Revision,
+    ) -> (DatabaseKeyIndex, Stamp, CycleHeads) {
+        let stack = self.query_stack.borrow();
+        match stack.last() {
+            Some(query) => (running, query.stamp(), query.cycle_heads().clone()),
+            None => {
+                debug_assert!(
+                    false,
+                    "the proof of a running query is held, but {running:?} is not on the stack"
+                );
+                (
+                    running,
+                    Stamp {
+                        durability: Durability::MIN,
+                        changed_at: revision,
+                    },
+                    CycleHeads::default(),
+                )
+            }
+        }
+    }
+
     /// Add an output to the current query's list of dependencies
     ///
     /// Returns `Err` if not in a query.

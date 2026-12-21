@@ -26,9 +26,13 @@ fn make_node(db: &dyn Database, cell: Cell) -> Detached<Node<'static>> {
         MADE.fetch_add(1, Ordering::SeqCst);
         let node = Node::new_in(query, *cell.value(db) + 100);
         // It is read in the query that made it, from the slot that was kept.
-        assert_eq!(*Node::weight_in(node, query), *cell.value(db) + 100);
+        assert_eq!(
+            *Node::weight_in(node.slotted(), query),
+            *cell.value(db) + 100
+        );
         query.detach(node.key())
     })
+    .unwrap()
 }
 
 /// A query that finds it again, for the database it is running with, and reads it.
@@ -72,8 +76,10 @@ fn a_query_that_reads_what_another_made_is_run_again_when_its_input_changes() {
 }
 
 #[test]
-#[should_panic(expected = "outside of a tracked function")]
 fn a_query_is_not_what_a_plain_call_has() {
     let db = salsa::DatabaseImpl::default();
-    salsa::with_query(&db as &dyn Database, |_query| ());
+    assert_eq!(
+        salsa::with_query(&db as &dyn Database, |_query| ()),
+        Err(salsa::NoQueryRunning)
+    );
 }

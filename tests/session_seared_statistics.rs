@@ -21,6 +21,7 @@ fn read_each_time(db: &dyn Database, cell: Cell) -> u32 {
         let key = query.adopt(cell).unwrap();
         (0..100).map(|_| double::in_session(query, key)).sum()
     })
+    .unwrap()
 }
 
 /// Reads it once.
@@ -31,6 +32,7 @@ fn read_once(db: &dyn Database, cell: Cell) -> u32 {
         let doubled = double::in_query(query, key);
         (0..100).map(|_| *doubled).sum()
     })
+    .unwrap()
 }
 
 fn reads_of_double() -> (u64, u64) {

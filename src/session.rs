@@ -175,18 +175,36 @@ where
 ///
 /// It is made by [`with_query`]. Everything a [`Session`] does it does, and it is the one that makes
 /// tracked structs, which are made by the query that is running and no other.
-pub struct Query<'s, 'b, Db: ?Sized>(Session<'s, 'b, Db>);
+pub struct Query<'s, 'b, Db: ?Sized> {
+    session: Session<'s, 'b, Db>,
+    /// The query that is running: found once, at the door, so nothing that the token is the proof of looks for it again.
+    running: crate::DatabaseKeyIndex,
+}
 
 impl<'s, 'b, Db: ?Sized> std::ops::Deref for Query<'s, 'b, Db> {
     type Target = Session<'s, 'b, Db>;
 
     #[inline(always)]
     fn deref(&self) -> &Session<'s, 'b, Db> {
-        &self.0
+        &self.session
     }
 }
 
 impl<'s, 'b, Db: ?Sized + Database> Query<'s, 'b, Db> {
+    /// The query that is running.
+    #[inline(always)]
+    pub fn running(&self) -> crate::DatabaseKeyIndex {
+        self.running
+    }
+
+    /// A struct that this query's storage has just made, as the proof that the running query made it: for the code that a macro writes
+    /// where a tracked struct is made. A struct that was made anywhere else is not given to it.
+    #[doc(hidden)]
+    #[inline]
+    pub fn made<S: SlotStruct>(&self, made: S) -> Made<'s, 'b, S> {
+        Made(self.session.adopt_made_slot(made))
+    }
+
     /// The value of the query of `C` for `key`, seared: kept with the proof that this query read it.
     ///
     /// A read of a value is what gives the running query a dependency on it, and a value that was read
@@ -203,7 +221,7 @@ impl<'s, 'b, Db: ?Sized + Database> Query<'s, 'b, Db> {
         C: Configuration<DbView = Db>,
     {
         Seared {
-            value: self.0.fetch::<C>(ingredient, key),
+            value: self.session.fetch::<C>(ingredient, key),
             _brand: Brand(PhantomData),
         }
     }
@@ -293,26 +311,45 @@ impl<T: ?Sized + std::fmt::Debug> std::fmt::Debug for Seared<'_, '_, T> {
 /// Unlike [`with_session`], this does not catch a cancellation, which is what a query does: it unwinds,
 /// to the boundary of the job that is running it.
 ///
-/// # Panics
+/// # Errors
 ///
-/// If no query is running on this thread, which is the one thing looked at here.
-pub fn with_query<'s, Db, R>(db: &'s Db, body: impl for<'b> FnOnce(&Query<'s, 'b, Db>) -> R) -> R
+/// [`NoQueryRunning`] if no query is running on this thread, which is the one thing looked at here: what is
+/// asked of the [`Query`] after that is asked of the proof, and not of the stack of queries.
+pub fn with_query<'s, Db, R>(
+    db: &'s Db,
+    body: impl for<'b> FnOnce(&Query<'s, 'b, Db>) -> R,
+) -> Result<R, NoQueryRunning>
 where
     Db: ?Sized + Database,
 {
     crate::attach::attach_query(db, |zalsa, zalsa_local| {
-        assert!(
-            zalsa_local.try_with_query_stack(|stack| !stack.is_empty()) == Some(true),
-            "a query's keys were asked for outside of a tracked function"
-        );
-        body(&Query(Session {
-            db,
-            zalsa,
-            zalsa_local,
-            _brand: Brand(PhantomData),
+        let (running, _) = zalsa_local.active_query().ok_or(NoQueryRunning)?;
+        Ok(body(&Query {
+            session: Session {
+                db,
+                zalsa,
+                zalsa_local,
+                _brand: Brand(PhantomData),
+            },
+            running,
         }))
     })
 }
+
+/// [`with_query`] was asked outside of a tracked function: no query is running on this thread, so there is nothing for a [`Query`] to be
+/// the proof of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoQueryRunning;
+
+impl std::fmt::Display for NoQueryRunning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "no query is running on this thread: a query's token is made inside a tracked function",
+        )
+    }
+}
+
+impl std::error::Error for NoQueryRunning {}
 
 /// A revision's worth of work, shared by the jobs that run for it: the conductor of its players.
 ///
@@ -573,6 +610,41 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
         C: Configuration<DbView = Db>,
     {
         ingredient(self.db, self.zalsa).fetch_in(self.db, self.zalsa_local, key.id, key.guard)
+    }
+}
+
+/// A tracked struct that the running query made, and which of its query it is the proof of: it is made by the `new_in` of the struct and
+/// by nothing else, and its brand is the query's, so it does not leave the query it was made in.
+///
+/// What `specify` is allowed on is exactly this: a struct that the running query made. The key of a struct from anywhere else (read from
+/// a query, or adopted) is not a `Made`, so `specify_in` takes this and looks nowhere.
+pub struct Made<'s, 'b, S: SlotStruct>(Slotted<'s, 'b, S>);
+
+impl<S: SlotStruct> Clone for Made<'_, '_, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S: SlotStruct> Copy for Made<'_, '_, S> {}
+
+impl<'s, 'b, S: SlotStruct> Made<'s, 'b, S> {
+    /// The struct as a slot that the query read-locked, for the getters of it that read in a session.
+    #[inline(always)]
+    pub fn slotted(self) -> Slotted<'s, 'b, S> {
+        self.0
+    }
+
+    /// The key, for the queries that take one.
+    #[inline(always)]
+    pub fn key(self) -> Branded<'s, 'b, S> {
+        self.0.key()
+    }
+
+    /// The id of the struct.
+    #[inline(always)]
+    pub fn id(self) -> Id {
+        self.0.id()
     }
 }
 

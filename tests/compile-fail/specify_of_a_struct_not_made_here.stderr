@@ -1,0 +1,16 @@
+error[E0308]: mismatched types
+  --> tests/compile-fail/specify_of_a_struct_not_made_here.rs:30:34
+   |
+30 |         extra::specify_in(query, adopted, 1);
+   |         -----------------        ^^^^^^^ expected `Made<'_, '_, Node<'_>>`, found `Slotted<'_, '_, Node<'_>>`
+   |         |
+   |         arguments to this function are incorrect
+   |
+   = note: expected struct `Made<'_, '_, Node<'_>>`
+              found struct `Slotted<'_, '_, Node<'_>>`
+note: associated function defined here
+  --> tests/compile-fail/specify_of_a_struct_not_made_here.rs:13:1
+   |
+13 | #[salsa::tracked(specify)]
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+   = note: this error originates in the macro `salsa::plumbing::setup_tracked_fn` which comes from the expansion of the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)

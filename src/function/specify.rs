@@ -1,10 +1,12 @@
 #[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::active_query::CompletedQuery;
+use crate::cycle::CycleHeads;
 use crate::function::memo::{ErasedMemo, Memo};
 use crate::function::sync::{ClaimResult, Reentrancy};
 use crate::function::{Configuration, IngredientImpl};
 use crate::ingredient_cache::Bound;
+use crate::runtime::Stamp;
 use crate::table::memo::TypedSlot;
 use crate::tracked_struct::TrackedStructInDb;
 use crate::zalsa::{Zalsa, ZalsaDatabase};
@@ -23,11 +25,68 @@ where
     {
         let (zalsa, zalsa_local) = db.zalsas();
 
-        // Classification reads belong to the assigning frame's normal dependencies.
+        // Classification reads belong to the assigning frame's normal dependencies, so they are made before what the query has
+        // seen is read.
         #[cfg(feature = "persistence")]
         let ownership =
             crate::ownership::resolve_ownership(db, zalsa, self.database_key_index(key));
 
+        // `specify` only works if the key is a tracked struct created in the current query: which is looked for, here, because
+        // nothing says it.
+        let input_key = <C::Input<'db>>::database_key_index(zalsa, key);
+        let (active_query_key, current_deps, cycle_heads) = zalsa_local.specify_context(input_key);
+        self.specify_with(
+            zalsa,
+            zalsa_local,
+            key,
+            value,
+            (active_query_key, current_deps, cycle_heads),
+            #[cfg(feature = "persistence")]
+            ownership,
+        );
+    }
+
+    /// As [`Self::specify_and_record`], for a struct that the running query made, and which `query` is the proof of: that a query
+    /// is running, and that it made the struct, is said by the types of `query` and `made`, and the stack of queries is not
+    /// asked whether either is so. The running query is read for what it has seen so far, which is not known before.
+    pub fn specify_made<'db>(
+        &'db self,
+        query: &crate::session::Query<'db, '_, C::DbView>,
+        key: Id,
+        value: C::Output<'db>,
+    ) where
+        C::Input<'db>: TrackedStructInDb,
+    {
+        let zalsa = query.zalsa();
+        let zalsa_local = query.zalsa_local();
+        #[cfg(feature = "persistence")]
+        let ownership =
+            crate::ownership::resolve_ownership(query.db(), zalsa, self.database_key_index(key));
+        let context = zalsa_local.running_context(query.running(), zalsa.current_revision());
+        self.specify_with(
+            zalsa,
+            zalsa_local,
+            key,
+            value,
+            context,
+            #[cfg(feature = "persistence")]
+            ownership,
+        );
+    }
+
+    /// What `specify` does, once it has the key of the struct and what the running query is: the key of it, what it has seen so
+    /// far, and the cycles it is in.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn specify_with<'db>(
+        &'db self,
+        zalsa: &'db Zalsa,
+        zalsa_local: &'db crate::zalsa_local::ZalsaLocal,
+        key: Id,
+        value: C::Output<'db>,
+        (active_query_key, current_deps, cycle_heads): (DatabaseKeyIndex, Stamp, CycleHeads),
+        #[cfg(feature = "persistence")] ownership: Option<Box<crate::ownership::MemoOwnership>>,
+    ) {
         // `specify` only works if the key is a tracked struct created in the current query.
         //
         // The reason is this. We want to ensure that the same result is reached regardless of
@@ -40,8 +99,6 @@ where
         // * Q4 invokes Q2 and then Q1
         //
         // Now, if We invoke Q3 first, We get one result for Q2, but if We invoke Q4 first, We get a different value. That's no good.
-        let input_key = <C::Input<'db>>::database_key_index(zalsa, key);
-        let (active_query_key, current_deps, cycle_heads) = zalsa_local.specify_context(input_key);
 
         // Subtle: we treat the "input" to a set query as if it were
         // volatile.

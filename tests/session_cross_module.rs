@@ -128,6 +128,7 @@ fn reads_in_a_query(db: &dyn Database, cell: Cell) -> u32 {
         let tripled = triple::in_query(query, query.adopt(cell).unwrap());
         *doubled + *tripled
     })
+    .unwrap()
 }
 
 #[test]

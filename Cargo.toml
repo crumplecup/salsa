@@ -121,6 +121,10 @@ name = "door"
 harness = false
 
 [[bench]]
+name = "specify"
+harness = false
+
+[[bench]]
 name = "verify_edges"
 harness = false
 

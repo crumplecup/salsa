@@ -424,13 +424,13 @@ macro_rules! setup_tracked_struct {
                     )
                 }
 
-                /// Makes the struct in the running query that `query` is the proof of, and gives back the key of
-                /// it, which is of that query and cannot leave it.
+                /// Makes the struct in the running query that `query` is the proof of, and gives back the proof that the
+                /// query made it ([`salsa::Made`]), which is also its key and its slot, and is of that query and cannot leave it.
                 #[allow(non_snake_case)]
                 pub fn $new_fn_in<'b, $Db>(
                     query: &$zalsa::Query<$db_lt, 'b, $Db>,
                     $($field_id: $field_ty),*
-                ) -> $zalsa::Slotted<$db_lt, 'b, Self>
+                ) -> $zalsa::Made<$db_lt, 'b, Self>
                 where
                     $Db: ?Sized + $zalsa::Database,
                 {
@@ -438,7 +438,7 @@ macro_rules! setup_tracked_struct {
                         query.zalsa_local(),
                         ($($field_id,)*)
                     );
-                    query.adopt_made_slot(this)
+                    query.made(this)
                 }
 
                 $(

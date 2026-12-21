@@ -454,8 +454,8 @@ pub use self::salsa_value::{Retained, SalsaValue};
 #[cfg(feature = "persistence")]
 pub use self::save::{SaveError, SaveErrorKind};
 pub use self::session::{
-    AttachError, Branded, Detached, Movement, OtherStorage, Query, Seared, Session, Slotted,
-    UnknownStruct, with_movement, with_query, with_session,
+    AttachError, Branded, Detached, Made, Movement, NoQueryRunning, OtherStorage, Query, Seared,
+    Session, Slotted, UnknownStruct, with_movement, with_query, with_session,
 };
 pub use self::storage::{Storage, StorageHandle};
 pub use self::trace::{Handle, Trace, Tracer};
@@ -536,7 +536,7 @@ pub mod plumbing {
     };
     #[cfg(feature = "persistence")]
     pub use crate::save::SaveContext;
-    pub use crate::session::{Branded, KeyedFn, Query, Seared, Session, Slotted, TrackedFn};
+    pub use crate::session::{Branded, KeyedFn, Made, Query, Seared, Session, Slotted, TrackedFn};
     pub use crate::storage::{HasStorage, Storage};
     pub use crate::table::column::{Many, One, Shape, SlotGuard};
     pub use crate::trace::dispatch::{Dispatch as TraceDispatch, Fallback as TraceFallback};
