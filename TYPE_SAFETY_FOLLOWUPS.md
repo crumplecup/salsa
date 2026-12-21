@@ -8,6 +8,8 @@ when it is found; move it to Done with the commit when it is closed.
 
 ## The pillars
 
+The order they are done in, bottom of the stack first, is in `docs/planning/bachata.md`.
+
 Each open item is a place where one of these is not yet carried by a type. Rust cannot go from a `dyn` back to a concrete type without `Any`
 or `unsafe`, so the rule behind all of them is that the typed side starts the operation, and what is erased either carries its behavior (it
 traces, exchanges, installs itself) or carries typed handles that the typed side minted when it built it.
