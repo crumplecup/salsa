@@ -709,7 +709,7 @@ where
     }
 
     pub fn new(
-        zalsa: &mut Zalsa,
+        registrar: &mut crate::zalsa::Registrar,
         index: IngredientIndex,
         struct_indices: crate::memo_ingredient_indices::IngredientIndices,
         eviction_capacity: usize,
@@ -720,7 +720,9 @@ where
             struct_indices.iter(),
         ));
         for struct_index in struct_indices.iter() {
-            zalsa.register_column(struct_index, index, column.clone());
+            registrar.register_column(struct_index, column.clone());
+            #[cfg(feature = "persistence")]
+            registrar.register_function_of(struct_index, index);
         }
         Self {
             index: function_index,

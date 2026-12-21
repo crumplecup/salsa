@@ -827,7 +827,7 @@ impl HasJar for RowsHasJar {
 
 impl Jar for RowsJar {
     fn create_ingredients(
-        _zalsa: &mut Zalsa,
+        _registrar: &mut crate::zalsa::Registrar,
         first_index: IngredientIndex,
     ) -> Vec<Box<dyn Ingredient>> {
         vec![Box::new(RowsIngredient {

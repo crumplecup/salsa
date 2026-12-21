@@ -1,9 +1,13 @@
 #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
 mod exclusive;
+mod registrar;
+
 #[cfg(feature = "persistence")]
 pub(crate) use exclusive::{MemoReclamation, OwnReclamation};
 #[cfg(feature = "persistence")]
 pub(crate) use exclusive::{MemoSlotSet, OwnedFields, OwnedSlots};
+#[doc(hidden)]
+pub use registrar::Registrar;
 
 #[cfg(feature = "persistence")]
 pub use exclusive::ExclusiveMemo;
@@ -38,7 +42,7 @@ use crate::ingredient::{Ingredient, Jar};
 use crate::plumbing::SalsaStructInDb;
 use crate::runtime::Runtime;
 use crate::table::Table;
-use crate::table::column::{ErasedColumn, SlotGuard};
+use crate::table::column::SlotGuard;
 use crate::views::Views;
 use crate::zalsa_local::ZalsaLocal;
 use crate::{Database, Durability, Id, Revision};
@@ -112,6 +116,19 @@ static NONCE: crate::nonce::NonceGenerator<StorageNonce> = crate::nonce::NonceGe
 /// outside) can say.
 #[doc(hidden)]
 pub trait Kind: kind::Sealed {}
+
+/// What a jar's struct is looked up in: the registrar while the storage is made, and the storage once it is.
+#[doc(hidden)]
+pub trait JarIndices {
+    /// The index of the first ingredient of the jar `J`.
+    fn lookup_jar_by_type<J: Jar>(&self) -> IngredientIndex;
+}
+
+impl JarIndices for Zalsa {
+    fn lookup_jar_by_type<J: Jar>(&self) -> IngredientIndex {
+        Zalsa::lookup_jar_by_type::<J>(self)
+    }
+}
 
 mod kind {
     pub trait Sealed {}
@@ -418,10 +435,8 @@ pub struct Zalsa {
     /// Map from the [`IngredientIndex::as_usize`][] of a salsa struct to a list of
     /// [ingredient-indices](`IngredientIndex`) for tracked functions that have this salsa struct
     /// as input.
+    #[cfg(feature = "persistence")]
     memo_ingredient_indices: Vec<Vec<IngredientIndex>>,
-
-    /// The column of each of those functions, in the same order: what acts on the memos of a salsa struct without their type.
-    columns: Vec<Vec<crate::sync::Arc<dyn ErasedColumn>>>,
 
     /// The revision a memo layer began recording in.
     #[cfg(feature = "persistence")]
@@ -529,15 +544,27 @@ impl Zalsa {
         event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
         jars: Vec<ErasedJar>,
     ) -> Self {
-        let mut zalsa = Self {
+        let mut registrar = Registrar::new();
+        for jar in jars {
+            registrar.insert_jar(jar);
+        }
+        let sealed = registrar.seal();
+
+        #[cfg(all(feature = "accumulator", feature = "persistence"))]
+        let has_accumulators = sealed
+            .ingredients
+            .iter()
+            .any(|ingredient| ingredient.is_accumulator());
+
+        Self {
             _exists: crate::database::Exists::new(),
             views_of,
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
-            has_accumulators: false,
-            jar_map: HashMap::default(),
-            ingredient_to_id_struct_type_id_map: Default::default(),
+            has_accumulators,
+            jar_map: sealed.jar_map,
+            ingredient_to_id_struct_type_id_map: sealed.id_struct_types,
             store: Store {
-                ingredients_vec: crate::registry::Registry::new(),
+                ingredients_vec: sealed.ingredients,
                 runtime: Runtime::default(),
                 nonce: NONCE.nonce(),
                 #[cfg(feature = "persistence")]
@@ -550,11 +577,11 @@ impl Zalsa {
                 owner_index: Default::default(),
             },
             #[cfg(feature = "persistence")]
-            jars: Vec::new(),
-            ingredients_requiring_reset: Vec::new(),
+            jars: sealed.jars,
+            ingredients_requiring_reset: sealed.requiring_reset,
             scratch_epoch: 0,
-            memo_ingredient_indices: Default::default(),
-            columns: Default::default(),
+            #[cfg(feature = "persistence")]
+            memo_ingredient_indices: sealed.memo_ingredient_indices,
             #[cfg(feature = "persistence")]
             layer_started: Revision::start(),
             #[cfg(feature = "persistence")]
@@ -572,32 +599,7 @@ impl Zalsa {
             chunk_plan: std::sync::Mutex::new(Default::default()),
             #[cfg(feature = "persistence")]
             extensions: std::sync::Mutex::new(FxHashMap::default()),
-        };
-
-        for jar in jars {
-            zalsa.insert_jar(jar);
         }
-
-        #[cfg(all(feature = "accumulator", feature = "persistence"))]
-        {
-            let has_accumulators = zalsa
-                .ingredients()
-                .any(|ingredient| ingredient.is_accumulator());
-            zalsa.has_accumulators = has_accumulators;
-        }
-
-        // The columns of each struct are given to it once, and shared with every page of it.
-        for (key, columns) in zalsa.columns.iter().enumerate() {
-            if columns.is_empty() {
-                continue;
-            }
-            zalsa.store.ingredients_vec[key]
-                .as_page_owner_mut()
-                .expect("columns are registered on the ingredient of a struct")
-                .initialize_columns(columns.clone());
-        }
-
-        zalsa
     }
 
     /// Build empty storage with the same ingredient layout and host policies.
@@ -998,22 +1000,6 @@ impl Zalsa {
             zalsa_local.unwind_pending_write();
         }
     }
-
-    /// Register the column of the memos of the query `ingredient_index` with the struct that it is of.
-    pub(crate) fn register_column(
-        &mut self,
-        struct_ingredient_index: IngredientIndex,
-        ingredient_index: IngredientIndex,
-        column: crate::sync::Arc<dyn ErasedColumn>,
-    ) {
-        let idx = struct_ingredient_index.as_u32() as usize;
-        if self.memo_ingredient_indices.len() <= idx {
-            self.memo_ingredient_indices.resize_with(idx + 1, Vec::new);
-            self.columns.resize_with(idx + 1, Vec::new);
-        }
-        self.memo_ingredient_indices[idx].push(ingredient_index);
-        self.columns[idx].push(column);
-    }
 }
 
 /// Semver unstable APIs used by the macro expansions
@@ -1062,45 +1048,6 @@ impl Zalsa {
             Some(index) => *index,
             None => jar_not_registered(jar_type_name),
         }
-    }
-
-    fn insert_jar(&mut self, jar: ErasedJar) {
-        let jar_type_id = (jar.type_id)();
-
-        let index = IngredientIndex::new(self.store.ingredients_vec.len() as u32);
-
-        if self.jar_map.contains_key(&jar_type_id) {
-            return;
-        }
-
-        #[cfg(feature = "persistence")]
-        self.jars.push(jar);
-
-        let ingredients = (jar.create_ingredients)(self, index);
-        for mut ingredient in ingredients {
-            let expected_index = ingredient.ingredient_index();
-            if ingredient.as_resettable_mut().is_some() {
-                self.ingredients_requiring_reset.push(expected_index);
-            }
-
-            crate::statistics::note_ingredient_name(expected_index, ingredient.debug_name());
-            self.store.ingredients_vec.push(ingredient);
-
-            let actual_index = self.store.ingredients_vec.len() - 1;
-            assert_eq!(
-                expected_index.as_u32() as usize,
-                actual_index,
-                "ingredient `{:?}` was predicted to have index `{:?}` but actually has index `{:?}`",
-                self.store.ingredients_vec[actual_index],
-                expected_index.as_u32(),
-                actual_index,
-            );
-        }
-
-        self.jar_map.insert(jar_type_id, index);
-
-        self.ingredient_to_id_struct_type_id_map
-            .insert(index, (jar.id_struct_type_id)());
     }
 
     /// The first ingredient of the jar `J`, exclusively, with the runtime: the jar and its ingredient are found by one look, so a jar that
@@ -1769,7 +1716,7 @@ pub struct ErasedJar {
     type_id: fn() -> TypeId,
     type_name: fn() -> &'static str,
     id_struct_type_id: fn() -> TypeId,
-    create_ingredients: fn(&mut Zalsa, IngredientIndex) -> Vec<Box<dyn Ingredient>>,
+    create_ingredients: fn(&mut Registrar, IngredientIndex) -> Vec<Box<dyn Ingredient>>,
 }
 
 /// The kind of an `Jar`.

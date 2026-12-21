@@ -114,7 +114,7 @@ impl<A: Accumulator> Default for JarImpl<A> {
 
 impl<A: Accumulator> Jar for JarImpl<A> {
     fn create_ingredients(
-        _zalsa: &mut Zalsa,
+        _registrar: &mut crate::zalsa::Registrar,
         first_index: IngredientIndex,
     ) -> Vec<Box<dyn Ingredient>> {
         vec![Box::new(<IngredientImpl<A>>::new(first_index))]

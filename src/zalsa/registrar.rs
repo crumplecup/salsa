@@ -1,0 +1,158 @@
+//! The construction of a storage's ingredients: what is registered, in what order, and what the registered things were told of each other.
+//!
+//! A [`Registrar`] is the only thing that adds an ingredient. It is made before the [`Zalsa`](super::Zalsa) it is for, and [`seal`](Registrar::seal)
+//! is what it ends in: the [`Sealed`] it makes has no way to add anything, so that a storage's ingredients, jars and per-struct tables do not
+//! grow after the storage is made is a fact of the types, not of the one loop that calls `insert_jar`.
+
+use std::any::TypeId;
+use std::hash::BuildHasherDefault;
+
+use hashbrown::HashMap;
+use rustc_hash::FxHashMap;
+
+use super::{ErasedJar, JarIndices};
+use crate::hash::TypeIdHasher;
+use crate::ingredient::Jar;
+use crate::registry::Registry;
+use crate::table::column::ErasedColumn;
+use crate::zalsa::IngredientIndex;
+
+/// The registration of a storage's jars.
+pub struct Registrar {
+    ingredients: Registry,
+    jar_map: HashMap<TypeId, IngredientIndex, BuildHasherDefault<TypeIdHasher>>,
+    id_struct_types: FxHashMap<IngredientIndex, TypeId>,
+    #[cfg(feature = "persistence")]
+    jars: Vec<ErasedJar>,
+    requiring_reset: Vec<IngredientIndex>,
+    #[cfg(feature = "persistence")]
+    memo_ingredient_indices: Vec<Vec<IngredientIndex>>,
+    columns: Vec<Vec<crate::sync::Arc<dyn ErasedColumn>>>,
+}
+
+/// What a [`Registrar`] ends in: the ingredients and what was learned of them, with no way to add to them.
+pub(crate) struct Sealed {
+    pub(crate) ingredients: Registry,
+    pub(crate) jar_map: HashMap<TypeId, IngredientIndex, BuildHasherDefault<TypeIdHasher>>,
+    pub(crate) id_struct_types: FxHashMap<IngredientIndex, TypeId>,
+    #[cfg(feature = "persistence")]
+    pub(crate) jars: Vec<ErasedJar>,
+    pub(crate) requiring_reset: Vec<IngredientIndex>,
+    #[cfg(feature = "persistence")]
+    pub(crate) memo_ingredient_indices: Vec<Vec<IngredientIndex>>,
+}
+
+impl Registrar {
+    pub(crate) fn new() -> Self {
+        Self {
+            ingredients: Registry::new(),
+            jar_map: HashMap::default(),
+            id_struct_types: FxHashMap::default(),
+            #[cfg(feature = "persistence")]
+            jars: Vec::new(),
+            requiring_reset: Vec::new(),
+            #[cfg(feature = "persistence")]
+            memo_ingredient_indices: Vec::new(),
+            columns: Vec::new(),
+        }
+    }
+
+    /// Adds the ingredients of `jar`, once: a jar that is in is not added again.
+    pub(crate) fn insert_jar(&mut self, jar: ErasedJar) {
+        let jar_type_id = (jar.type_id)();
+
+        let index = IngredientIndex::new(self.ingredients.len() as u32);
+
+        if self.jar_map.contains_key(&jar_type_id) {
+            return;
+        }
+
+        #[cfg(feature = "persistence")]
+        self.jars.push(jar);
+
+        let ingredients = (jar.create_ingredients)(self, index);
+        for mut ingredient in ingredients {
+            let expected_index = ingredient.ingredient_index();
+            if ingredient.as_resettable_mut().is_some() {
+                self.requiring_reset.push(expected_index);
+            }
+
+            crate::statistics::note_ingredient_name(expected_index, ingredient.debug_name());
+            self.ingredients.push(ingredient);
+
+            let actual_index = self.ingredients.len() - 1;
+            assert_eq!(
+                expected_index.as_u32() as usize,
+                actual_index,
+                "ingredient `{:?}` was predicted to have index `{:?}` but actually has index `{:?}`",
+                self.ingredients[actual_index],
+                expected_index.as_u32(),
+                actual_index,
+            );
+        }
+
+        self.jar_map.insert(jar_type_id, index);
+
+        self.id_struct_types
+            .insert(index, (jar.id_struct_type_id)());
+    }
+
+    /// Gives the struct at `struct_ingredient_index` a column: what acts on the memos of a function in the struct's slots without their type.
+    pub(crate) fn register_column(
+        &mut self,
+        struct_ingredient_index: IngredientIndex,
+        column: crate::sync::Arc<dyn ErasedColumn>,
+    ) {
+        let idx = struct_ingredient_index.as_u32() as usize;
+        if self.columns.len() <= idx {
+            self.columns.resize_with(idx + 1, Vec::new);
+        }
+        self.columns[idx].push(column);
+    }
+
+    /// Says that the function at `ingredient_index` has memos in the slots of the struct at `struct_ingredient_index`.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn register_function_of(
+        &mut self,
+        struct_ingredient_index: IngredientIndex,
+        ingredient_index: IngredientIndex,
+    ) {
+        let idx = struct_ingredient_index.as_u32() as usize;
+        if self.memo_ingredient_indices.len() <= idx {
+            self.memo_ingredient_indices.resize_with(idx + 1, Vec::new);
+        }
+        self.memo_ingredient_indices[idx].push(ingredient_index);
+    }
+
+    /// Ends the registration: the columns of each struct are given to it once, and shared with every page of it.
+    pub(crate) fn seal(mut self) -> Sealed {
+        for (key, columns) in self.columns.iter().enumerate() {
+            if columns.is_empty() {
+                continue;
+            }
+            self.ingredients[key]
+                .as_page_owner_mut()
+                .expect("columns are registered on the ingredient of a struct")
+                .initialize_columns(columns.clone());
+        }
+        Sealed {
+            ingredients: self.ingredients,
+            jar_map: self.jar_map,
+            id_struct_types: self.id_struct_types,
+            #[cfg(feature = "persistence")]
+            jars: self.jars,
+            requiring_reset: self.requiring_reset,
+            #[cfg(feature = "persistence")]
+            memo_ingredient_indices: self.memo_ingredient_indices,
+        }
+    }
+}
+
+impl JarIndices for Registrar {
+    fn lookup_jar_by_type<J: Jar>(&self) -> IngredientIndex {
+        match self.jar_map.get(&TypeId::of::<J>()) {
+            Some(index) => *index,
+            None => super::jar_not_registered(std::any::type_name::<J>()),
+        }
+    }
+}

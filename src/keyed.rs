@@ -45,7 +45,7 @@ impl HasJar for KeyedHasJar {
 
 impl Jar for KeyedJar {
     fn create_ingredients(
-        _zalsa: &mut Zalsa,
+        _registrar: &mut crate::zalsa::Registrar,
         first_index: IngredientIndex,
     ) -> Vec<Box<dyn Ingredient>> {
         vec![Box::new(KeyedIngredient::new(first_index))]

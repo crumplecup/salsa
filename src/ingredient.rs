@@ -18,7 +18,7 @@ pub trait Jar: Any {
     ///
     /// All subsequent ingredients will be assigned contiguous indices.
     fn create_ingredients(
-        zalsa: &mut Zalsa,
+        registrar: &mut crate::zalsa::Registrar,
         first_index: IngredientIndex,
     ) -> Vec<Box<dyn Ingredient>>;
 

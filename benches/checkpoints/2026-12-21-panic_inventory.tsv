@@ -14,14 +14,14 @@ src/flatten.rs:191	external	expect	*span = u32::try_from(end - u64::from(*before
 src/flatten.rs:787	external	expect	let number = u32::try_from(self.edges.len()).expect("fewer than 2^32 persisted edges");
 src/flatten.rs:1474	external	panic	.unwrap_or_else(|| panic!("a live memo must own its restored set {number}"))
 src/frozen.rs:279	keep:poison	assert	::core::assert!(
-src/function.rs:980	type:identity (storage brand)	panic	panic!(
-src/function.rs:2135	type:persist capability	assert	assert!(
+src/function.rs:982	type:identity (storage brand)	panic	panic!(
+src/function.rs:2137	type:persist capability	assert	assert!(
 src/hash.rs:21	keep:internal	unreachable	unreachable!("`TypeId` calls `write_u64`");
 src/id.rs:131	external	expect	Self::try_from_bits(bits).expect("attempted to create invalid `Id`")
 src/ingredient.rs:642	type:ingredient capability	unimplemented	unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
 src/ingredient.rs:920	type:typed ingredient index	assert_eq	assert_eq!(
 src/ingredient.rs:955	type:typed ingredient index	assert_eq	assert_eq!(
-src/ingredient_cache.rs:314	keep:poison	assert	const _: () = assert!(
+src/ingredient_cache.rs:313	keep:poison	assert	const _: () = assert!(
 src/input.rs:246	keep:misuse	assert_ne	assert_ne!(
 src/interned.rs:54	keep:limit	unwrap	const REVISIONS: NonZeroUsize = NonZeroUsize::new(DEFAULT_REVISIONS).unwrap();
 src/interned.rs:1071	keep:internal	assert	assert!(last_interned_at < current_revision);
@@ -69,12 +69,10 @@ src/tracked_struct.rs:1685	type:liveness token	panic	panic!("write lock taken; v
 src/views.rs:261	type:identity (storage brand)	assert_eq	assert_eq!(
 src/views.rs:275	type:identity (storage brand)	expect	.expect("the cast that was just registered is of the view it was registered for")
 src/views.rs:299	type:identity (storage brand)	panic	panic!(
-src/zalsa.rs:244	type:identity (storage brand)	assert	assert!(v <= Self::MAX_INDEX);
-src/zalsa.rs:599	type:ingredient capability	expect	.expect("columns are registered on the ingredient of a struct")
-src/zalsa.rs:813	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
-src/zalsa.rs:1036	type:identity (storage brand)	expect	.expect("should have the ingredient index available")
-src/zalsa.rs:1093	keep:internal	assert_eq	assert_eq!(
-src/zalsa.rs:1993	type:identity (storage brand)	panic	panic!("ingredient `{name}` was not registered")
+src/zalsa.rs:261	type:identity (storage brand)	assert	assert!(v <= Self::MAX_INDEX);
+src/zalsa.rs:812	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
+src/zalsa.rs:1019	type:identity (storage brand)	expect	.expect("should have the ingredient index available")
+src/zalsa.rs:1937	type:identity (storage brand)	panic	panic!("ingredient `{name}` was not registered")
 src/zalsa_local.rs:197	keep:misuse	assert	assert!(!slot.busy.replace(true), "this scratch is already in use");
 src/zalsa_local.rs:244	keep:misuse	assert	assert!(!slot.busy.get(), "this scratch is already in use");
 src/zalsa_local.rs:456	keep:misuse	panic	panic!("can only use `specify` inside a tracked function");
@@ -84,13 +82,13 @@ src/zalsa_local.rs:845	type:query origin shape	expect	.expect("contribution snap
 src/zalsa_local.rs:1704	keep:limit	expect	.expect("exceeded more than `u32::MAX` query edges; this should never happen");
 src/zalsa_local.rs:1777	type:query origin shape	unwrap	self.extra_mut().unwrap()
 src/zalsa_local.rs:1788	type:query origin shape	panic	QueryOriginKind::Assigned => panic!("assigned query origins have no edges"),
-src/zalsa_local.rs:1866	type:query origin shape	unreachable	QueryOriginKind::Assigned => unreachable!(),
-src/zalsa_local.rs:2110	keep:limit	panic	Err(_) => panic!("slice allocation is too large"),
-src/zalsa_local.rs:2114	keep:limit	panic	Err(_) => panic!("slice-with-header allocation is too large"),
-src/zalsa_local.rs:2176	keep:internal	assert	assert!(
-src/zalsa_local.rs:2201	keep:internal	assert_eq	assert_eq!(
-src/zalsa_local.rs:2600	type:protocol token (claim / blocked edge)	assert_eq	assert_eq!(stack.len(), self.push_len, "mismatched push and pop");
-src/zalsa_local.rs:2601	type:protocol token (claim / blocked edge)	unwrap	f(stack.last_mut().unwrap())
+src/zalsa_local.rs:1865	type:query origin shape	unreachable	QueryOriginKind::Assigned => unreachable!(),
+src/zalsa_local.rs:2109	keep:limit	panic	Err(_) => panic!("slice allocation is too large"),
+src/zalsa_local.rs:2113	keep:limit	panic	Err(_) => panic!("slice-with-header allocation is too large"),
+src/zalsa_local.rs:2175	keep:internal	assert	assert!(
+src/zalsa_local.rs:2200	keep:internal	assert_eq	assert_eq!(
+src/zalsa_local.rs:2596	type:protocol token (claim / blocked edge)	assert_eq	assert_eq!(stack.len(), self.push_len, "mismatched push and pop");
+src/zalsa_local.rs:2597	type:protocol token (claim / blocked edge)	unwrap	f(stack.last_mut().unwrap())
 src/accumulator/accumulated.rs:86	type:typed map	unwrap	Ok(self.as_dyn_any().downcast_ref().unwrap())
 src/accumulator/accumulated.rs:92	type:typed map	unwrap	.unwrap()
 src/accumulator/accumulated.rs:147	type:typed map	unwrap	Ok(decoded.as_dyn_any().downcast_ref().unwrap())
@@ -135,3 +133,5 @@ src/table/column.rs:509	keep:internal	assert	assert!(
 src/tracked_struct/slot.rs:245	type:ownership once	unwrap	.unwrap();
 src/tracked_struct/slot.rs:324	type:ownership once	expect	.expect("the write guard owns this slot's lock");
 src/tracked_struct/slot.rs:476	type:ownership once	expect	.expect("the free-slot owner excludes writers");
+src/zalsa/registrar.rs:84	keep:internal	assert_eq	assert_eq!(
+src/zalsa/registrar.rs:135	type:ingredient capability	expect	.expect("columns are registered on the ingredient of a struct")

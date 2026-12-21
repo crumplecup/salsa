@@ -121,7 +121,7 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             };
 
             #[inline]
-            fn lookup_ingredient_index(__zalsa: &zalsa::Zalsa) -> zalsa::IngredientIndices {
+            fn lookup_ingredient_index(__zalsa: &impl zalsa::JarIndices) -> zalsa::IngredientIndices {
                 zalsa::assert_supertype_no_overlap(
                     stringify!(#enum_name),
                     &[#( <#variant_types_static as zalsa::SalsaStructInDb>::LEAF_TYPE_IDS ),*],

@@ -194,7 +194,7 @@ macro_rules! setup_tracked_fn {
                     impl $zalsa::SalsaStructInDb for $InternedData<'_> {
                         const LEAF_TYPE_IDS: &'static [$zalsa::TypeId] = &[$zalsa::TypeId::of::<$InternedData>()];
 
-                        fn lookup_ingredient_index(aux: &$zalsa::Zalsa) -> $zalsa::IngredientIndices {
+                        fn lookup_ingredient_index(aux: &impl $zalsa::JarIndices) -> $zalsa::IngredientIndices {
                             $zalsa::IngredientIndices::empty()
                         }
 
@@ -604,7 +604,7 @@ macro_rules! setup_tracked_fn {
 
             impl $zalsa::Jar for $fn_name {
                 fn create_ingredients(
-                    zalsa: &mut $zalsa::Zalsa,
+                    registrar: &mut $zalsa::Registrar,
                     first_index: $zalsa::IngredientIndex,
                 ) -> Vec<Box<dyn $zalsa::Ingredient>> {
                     let struct_index: $zalsa::IngredientIndices = $zalsa::macro_if! {
@@ -613,7 +613,7 @@ macro_rules! setup_tracked_fn {
                         } else {
                             // Note that struct ingredients are created before tracked functions,
                             // so this cannot panic.
-                            <$InternedData as $zalsa::SalsaStructInDb>::lookup_ingredient_index(zalsa)
+                            <$InternedData as $zalsa::SalsaStructInDb>::lookup_ingredient_index(&*registrar)
                         }
                     };
 
@@ -624,7 +624,7 @@ macro_rules! setup_tracked_fn {
                     }
 
                     let fn_ingredient = <$zalsa::function::IngredientImpl<$Configuration>>::new(
-                        zalsa,
+                        registrar,
                         first_index,
                         struct_index,
                         $capacity,
