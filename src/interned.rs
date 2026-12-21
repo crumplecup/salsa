@@ -720,6 +720,7 @@ where
         // Insert the newly allocated value.
         locked.insert(hash, value);
 
+        let id = id.erase();
         let index = self.database_key_index(id);
 
         // Record a dependency on the newly interned value if its slot can be reused.
@@ -2120,7 +2121,7 @@ mod persistence {
                     .map_err(|error| crate::restore::allocation_error::<M::Error>(id, error))?;
 
                 if allocated_id.index() != id.index() {
-                    return Err(crate::restore::out_of_order_slot(id, allocated_id));
+                    return Err(crate::restore::out_of_order_slot(id, allocated_id.erase()));
                 }
 
                 // Insert the newly allocated value into our ingredient.

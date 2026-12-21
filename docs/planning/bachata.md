@@ -394,7 +394,7 @@ panics that the ZST lets us delete from the inner path. Cost rule: instructions 
 
 - **Wave 0, classify. Done.** All 26 unclassified sites read and classified by message text (`benches/panic_inventory.py`; list in `benches/checkpoints/2026-12-21-panic_inventory.tsv`).
 - **Wave 1, the keystone: storage brand on the plain path. In progress.** Port the brand so `Id<S>` and handles carry it and
-  `Storage` is the only mint. Steps: (a) `Id<S>` carries the kind, (b) the handle carries the brand, (c) plain `fetch` takes the
+  `Storage` is the only mint. Steps: (a) `Id<K>` carries the slot shape (`One<T>`), minted by the page that allocates the slot (so no lookup, and no erased id is re-checked); `allocate` returns it, and erasure remains only where an id comes from outside (restore, `Detached`, `adopt`) — done for allocation, next is the handles holding it, (b) the handle carries the brand, (c) plain `fetch` takes the
   branded handle and drops the page assert, (d) memo records and the view cast use the brand. This is done for its type safety: the
   panic and the check are removed by a type, whatever the instruction count says. Done so far by tokens, on the way: 5 asserts that
   compared an erased ingredient to the one called (`OwnMemo`, `OwnOutput`), 2 expects and a second type compare on the cold view

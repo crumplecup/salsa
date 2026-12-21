@@ -1,5 +1,6 @@
 use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
+use std::marker::PhantomData;
 use std::num::NonZeroU32;
 
 use crate::zalsa::Zalsa;
@@ -17,10 +18,50 @@ use crate::zalsa::Zalsa;
 ///
 /// As an end-user of `Salsa` you will generally not use `Id` directly,
 /// it is wrapped in new types.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Id {
+///
+/// An `Id<K>` names a slot of the shape `K` (`One<T>`: a slot of type `T`): a page makes one when it allocates the slot, so it needs no
+/// look to know it. The plain `Id` is of no shape in particular (`Erased`), which is what an id is when it comes from outside (a saved
+/// state, a handle of another database) and has not been let in. It is the same size as an `Id`, and has the same niche.
+pub struct Id<K = Erased> {
     index: NonZeroU32,
     generation: u32,
+    kind: PhantomData<fn() -> K>,
+}
+
+const _: () = {
+    // A kind costs nothing: the same size, and `Option` still takes the niche.
+    assert!(size_of::<Id<Erased>>() == size_of::<Id<()>>());
+    assert!(size_of::<Id<()>>() == size_of::<Option<Id<()>>>());
+    assert!(align_of::<Id<()>>() == align_of::<Id>());
+};
+
+pub use crate::table::column::Erased;
+
+impl<K> Clone for Id<K> {
+    #[inline]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<K> Copy for Id<K> {}
+impl<K> PartialEq for Id<K> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index && self.generation == other.generation
+    }
+}
+impl<K> Eq for Id<K> {}
+impl<K> PartialOrd for Id<K> {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl<K> Ord for Id<K> {
+    #[inline]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.index, self.generation).cmp(&(other.index, other.generation))
+    }
 }
 
 impl Id {
@@ -47,6 +88,7 @@ impl Id {
             // SAFETY: Caller obligation.
             index: unsafe { NonZeroU32::new_unchecked(index + 1) },
             generation: 0,
+            kind: PhantomData,
         }
     }
 
@@ -59,6 +101,7 @@ impl Id {
         Id {
             index: NonZeroU32::MIN.saturating_add(index),
             generation: 0,
+            kind: PhantomData,
         }
     }
 
@@ -78,7 +121,11 @@ impl Id {
         let index = unsafe { NonZeroU32::new_unchecked(bits as u32) };
         let generation = (bits >> 32) as u32;
 
-        Id { index, generation }
+        Id {
+            index,
+            generation,
+            kind: PhantomData,
+        }
     }
 
     /// Create a `salsa::Id` from a `u64` value.
@@ -99,7 +146,49 @@ impl Id {
         };
         let generation = (bits >> 32) as u32;
 
-        Some(Id { index, generation })
+        Some(Id {
+            index,
+            generation,
+            kind: PhantomData,
+        })
+    }
+
+    /// The id of an index word (see [`Self::index_word`]) and a generation.
+    #[inline]
+    pub(crate) const fn of_parts(index_word: NonZeroU32, generation: u32) -> Self {
+        Id {
+            index: index_word,
+            generation,
+            kind: PhantomData,
+        }
+    }
+}
+
+impl Id {
+    /// This id as that of a slot of type `T`, given the page of `T` that it was made from: only the table makes a `PageView`, and it
+    /// makes this id of the slot that it allocates in it.
+    #[inline]
+    pub(crate) fn of_page<T: crate::table::Slot>(
+        self,
+        _page: &crate::table::PageView<'_, T>,
+    ) -> Id<crate::table::column::One<T>> {
+        Id {
+            index: self.index,
+            generation: self.generation,
+            kind: PhantomData,
+        }
+    }
+}
+
+impl<K> Id<K> {
+    /// This id as one of no kind in particular.
+    #[inline]
+    pub const fn erase(self) -> Id {
+        Id {
+            index: self.index,
+            generation: self.generation,
+            kind: PhantomData,
+        }
     }
 
     /// Return a `u64` representation of this `Id`.
@@ -113,7 +202,7 @@ impl Id {
     /// Returns `None` if the generation would overflow, i.e. the current generation
     /// is `u32::MAX`.
     #[inline]
-    pub fn next_generation(self) -> Option<Id> {
+    pub fn next_generation(self) -> Option<Self> {
         self.generation()
             .checked_add(1)
             .map(|generation| self.with_generation(generation))
@@ -125,10 +214,11 @@ impl Id {
     /// but will differ from other identifiers of the slot based on the
     /// provided generation.
     #[inline]
-    pub const fn with_generation(self, generation: u32) -> Id {
+    pub const fn with_generation(self, generation: u32) -> Self {
         Id {
             index: self.index,
             generation,
+            kind: PhantomData,
         }
     }
 
@@ -137,15 +227,6 @@ impl Id {
     #[inline]
     pub(crate) const fn index_word(self) -> NonZeroU32 {
         self.index
-    }
-
-    /// The id of an index word (see [`Self::index_word`]) and a generation.
-    #[inline]
-    pub(crate) const fn of_parts(index_word: NonZeroU32, generation: u32) -> Self {
-        Id {
-            index: index_word,
-            generation,
-        }
     }
 
     /// Return the index portion of this `Id`.
@@ -161,7 +242,7 @@ impl Id {
     }
 }
 
-impl Hash for Id {
+impl<K> Hash for Id<K> {
     fn hash<H: Hasher>(&self, state: &mut H) {
         // Convert to a `u64` to avoid dispatching multiple calls to `H::write`.
         state.write_u64(self.as_bits());
@@ -189,7 +270,7 @@ impl<'de> serde::Deserialize<'de> for Id {
     }
 }
 
-impl Debug for Id {
+impl<K> Debug for Id<K> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.generation() == 0 {
             write!(f, "Id({:x})", self.index())

@@ -199,7 +199,7 @@ impl<C: Configuration> IngredientImpl<C> {
             )
         });
 
-        (FromIdWithDb::from_id(id, zalsa), value)
+        (FromIdWithDb::from_id(id.erase(), zalsa), value)
     }
 
     /// Change the value of the field `field_index` to a new value.
@@ -843,7 +843,7 @@ mod persistence {
                             .map_err(|error| {
                                 crate::restore::allocation_error::<M::Error>(id, error)
                             })?;
-                        Ok((allocated, ()))
+                        Ok((allocated.erase(), ()))
                     },
                 )?;
 

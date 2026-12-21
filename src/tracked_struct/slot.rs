@@ -471,7 +471,7 @@ impl<C: Configuration> FreeSlot<C> {
                 RestoreAllocationError::OtherType => RestoreSlotError::PageOfOtherType,
             })?;
         if allocated.index() != id.index() {
-            return Err(RestoreSlotError::OutOfOrder(allocated));
+            return Err(RestoreSlotError::OutOfOrder(allocated.erase()));
         }
         if deleted {
             ingredient.free_list.push(Self {

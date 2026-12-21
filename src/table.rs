@@ -537,7 +537,7 @@ impl Table {
         &'db self,
         writer: &mut PageWriter,
         value: V,
-    ) -> Result<(Id, &'db T), V>
+    ) -> Result<(Id<One<T>>, &'db T), V>
     where
         V: FnOnce(Id) -> T,
     {
@@ -745,7 +745,7 @@ impl Table {
         ingredient: IngredientIndex,
         columns: &StructColumns,
         value: T,
-    ) -> Result<(Id, &T), RestoreAllocationError> {
+    ) -> Result<(Id<One<T>>, &T), RestoreAllocationError> {
         let page_idx = PageIndex::restored(id).ok_or(RestoreAllocationError::OutOfRange)?;
         self.force_page::<T>(page_idx, ingredient, columns)?;
         // `&mut self` makes this the unique writer to the page, which is what a writer of it says.
@@ -887,7 +887,7 @@ impl<'db, T: Slot> PageView<'db, T> {
     ///
     /// Only [`Table::allocate`] and [`Table::allocate_restored`] call it, each with the page of `writer`.
     #[inline]
-    fn allocate<V>(&self, writer: &mut PageWriter, value: V) -> Result<(Id, &'db T), V>
+    fn allocate<V>(&self, writer: &mut PageWriter, value: V) -> Result<(Id<One<T>>, &'db T), V>
     where
         V: FnOnce(Id) -> T,
     {
@@ -916,7 +916,7 @@ impl<'db, T: Slot> PageView<'db, T> {
             .allocated
             .store((index + 1) as u32, Ordering::Release);
 
-        Ok((id, value))
+        Ok((id.of_page(self), value))
     }
 }
 
@@ -1158,6 +1158,28 @@ mod tests {
         );
         assert_eq!(refused.err(), Some(RestoreAllocationError::OutOfRange));
         assert_eq!(table.page_count(), 0);
+    }
+
+    /// An id that a page made for the slot it allocated is of that slot's type, and is the same id.
+    #[test]
+    fn an_allocated_id_is_of_the_type_of_its_page() {
+        struct One;
+        // SAFETY: A test-only slot, which is never locked.
+        unsafe impl Slot for One {
+            unsafe fn lock(_: *const Self, _: CurrentRevision) {
+                unreachable!()
+            }
+        }
+        let table = Table::default();
+        let page =
+            table.push_page::<One>(IngredientIndex::new(0), StructColumns::default().shared());
+        let (id, _): (Id<column::One<One>>, _) = table
+            .page::<One>(page)
+            .allocate(&mut PageWriter { page }, |_| One)
+            .ok()
+            .expect("a fresh page has room");
+        assert_eq!(split_id(id.erase()).0, page);
+        assert_eq!(id.erase().index(), 0);
     }
 
     /// A saved state that puts a slot of one type in a page of another is an error of the state, and nothing is written to the page.

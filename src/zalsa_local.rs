@@ -326,7 +326,7 @@ impl ZalsaLocal {
         ingredient: IngredientIndex,
         columns: &StructColumns,
         mut value: impl FnOnce(Id) -> T,
-    ) -> (Id, &'db T) {
+    ) -> (Id<crate::table::column::One<T>>, &'db T) {
         // Fast-path, we already have an unfilled page available.
         if let Some(writer) = self.most_recent_pages.borrow_mut().get_mut(&ingredient) {
             match zalsa.table().allocate(writer, value) {
@@ -346,7 +346,7 @@ impl ZalsaLocal {
         ingredient: IngredientIndex,
         columns: &StructColumns,
         mut value: impl FnOnce(Id) -> T,
-    ) -> (Id, &'db T) {
+    ) -> (Id<crate::table::column::One<T>>, &'db T) {
         let mut most_recent_pages = self.most_recent_pages.borrow_mut();
 
         // Find the most recent page, pushing a page if needed

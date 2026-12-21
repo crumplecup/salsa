@@ -7,7 +7,7 @@ mod sealed {
 
 pub trait SingletonChoice: sealed::Sealed + Default {
     /// Runs `cb`, which makes the one input, and gives what it made with the id.
-    fn with_scope<T>(&self, cb: impl FnOnce() -> (Id, T)) -> (Id, T);
+    fn with_scope<K, T>(&self, cb: impl FnOnce() -> (Id<K>, T)) -> (Id<K>, T);
     /// As [`Self::with_scope`], for a value that is restored from a file: a second one is the error that
     /// `duplicate` makes, and not a panic, because the file is not a user of the API.
     #[cfg(feature = "persistence")]
@@ -24,7 +24,7 @@ pub struct Singleton {
 }
 impl sealed::Sealed for Singleton {}
 impl SingletonChoice for Singleton {
-    fn with_scope<T>(&self, cb: impl FnOnce() -> (Id, T)) -> (Id, T) {
+    fn with_scope<K, T>(&self, cb: impl FnOnce() -> (Id<K>, T)) -> (Id<K>, T) {
         if self.index.load(Ordering::Acquire) != 0 {
             panic!("singleton struct may not be duplicated");
         }
@@ -71,7 +71,7 @@ impl Default for Singleton {
 pub struct NotSingleton;
 impl sealed::Sealed for NotSingleton {}
 impl SingletonChoice for NotSingleton {
-    fn with_scope<T>(&self, cb: impl FnOnce() -> (Id, T)) -> (Id, T) {
+    fn with_scope<K, T>(&self, cb: impl FnOnce() -> (Id<K>, T)) -> (Id<K>, T) {
         cb()
     }
     #[cfg(feature = "persistence")]

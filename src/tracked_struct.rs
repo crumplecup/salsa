@@ -811,7 +811,7 @@ where
         let (id, _) =
             zalsa_local.allocate::<Value<C>>(zalsa, self.ingredient_index, &self.columns, value);
 
-        id
+        id.erase()
     }
 
     /// Update an earlier incarnation through a generation-checked write guard.
