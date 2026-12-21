@@ -1820,8 +1820,7 @@ impl OriginAndExtra {
                         }
                     }
                 };
-                // SAFETY: Assigned origins initialize metadata from a valid ingredient index.
-                let ingredient = unsafe { IngredientIndex::new_unchecked(self.metadata) };
+                let ingredient = IngredientIndex::from_stored(self.metadata);
                 QueryOriginRef::Assigned(DatabaseKeyIndex::new(ingredient, index))
             }
             QueryOriginKind::Derived | QueryOriginKind::DerivedUntracked => {
@@ -2420,10 +2419,7 @@ impl PackedQueryEdge {
         QueryEdge {
             index: self.index,
             generation: self.metadata & Self::GENERATION_MASK,
-            // SAFETY: `metadata` was built from an `IngredientIndex` in `PackedQueryEdge::new`.
-            ingredient: unsafe {
-                IngredientIndex::new_unchecked(self.metadata >> Self::INGREDIENT_SHIFT)
-            },
+            ingredient: IngredientIndex::from_stored(self.metadata >> Self::INGREDIENT_SHIFT),
         }
     }
 }

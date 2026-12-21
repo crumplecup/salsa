@@ -178,8 +178,7 @@ mod imp {
                 .as_u32();
             };
 
-            // SAFETY: `ingredient_index` is initialized from a valid `IngredientIndex`.
-            let ingredient_index = unsafe { IngredientIndex::new_unchecked(ingredient_index) };
+            let ingredient_index = IngredientIndex::from_stored(ingredient_index);
 
             // SAFETY: There are a two cases here:
             // - The jar was looked up because the data was uncached. In this case,
@@ -329,8 +328,7 @@ mod imp {
 
             // Unpack our `u64` into the nonce and index.
             //
-            // SAFETY: The lower bits of `cached_data` are initialized from a valid `IngredientIndex`.
-            let index = unsafe { IngredientIndex::new_unchecked(cached_data as u32) };
+            let index = IngredientIndex::from_stored(cached_data as u32);
 
             let nonce = (cached_data >> u32::BITS) as u32;
 

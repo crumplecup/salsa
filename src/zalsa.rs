@@ -245,14 +245,11 @@ impl IngredientIndex {
         Self(v, std::marker::PhantomData)
     }
 
-    /// Create an ingredient index from a `u32`, without performing validating
-    /// that the index is valid.
-    ///
-    /// # Safety
-    ///
-    /// The index must be less than or equal to `IngredientIndex::MAX_INDEX`.
-    pub(crate) const unsafe fn new_unchecked(v: u32) -> Self {
-        Self(v, std::marker::PhantomData)
+    /// The index that was stored as a `u32` (in a cache, or packed in an origin or an edge): every bit pattern is taken to the capacity of the
+    /// type, which a stored index was made within, so nothing is asserted and nothing is trusted.
+    #[inline(always)]
+    pub(crate) const fn from_stored(v: u32) -> Self {
+        Self(v & Self::MAX_INDEX, std::marker::PhantomData)
     }
 
     pub fn successor(self, index: usize) -> Self {
