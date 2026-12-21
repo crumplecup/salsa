@@ -508,7 +508,11 @@ six places that checked it by hand and then asserted it again; a number the stor
 registrar counts with `from_stored`, and an overflow past 2^31 ingredients is held by the check that an ingredient has the index it was
 given. Census 133 -> 132; `fetch_path` 967,859.
 
-Views, which remain (`views.rs` x3, `function.rs` `view_unregistered`), are one problem with a known shape and not four: the registry of
+Views, built (1) (same day, census 132 -> 131): `ViewsOf<'_, Db>` is the registry of casts for the database type `Db`, minted only by
+`Storage<Db>::views_of` (a storage is made for its `Db`) and handed out by `ZalsaDatabase::views_of`; `#[salsa::db]` registers with
+`views(self).add::<dyn Trait>(|db| db)`, so `Views::add` is private, has no `Concrete` parameter, and the `assert_eq` of the source type is
+a type equation. `Views` no longer stores its source `TypeId`. (The two trybuild snapshots of `specify` that named
+`IngredientImpl<C>` were stale since `Bound` and are blessed.) What remains, (2) and (3) below, is one problem with a known shape and not three: the registry of
 casts from the concrete database to `dyn View` is keyed by a runtime type and filled by the first query that takes the view. (1) The
 `assert_eq` of the source type in `Views::add` is the proof that `Concrete` is the type the storage was made for: a `Views<Db>` minted
 by `Storage<Db>` (a `repr(transparent)` over the untyped one), handed out by a `ViewsOf<Db>` door that `#[salsa::db]` calls with `Self`, so

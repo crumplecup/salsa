@@ -43,8 +43,8 @@ src/rows.rs:334	external	expect	.expect("built above")
 src/runtime.rs:227	keep:misuse	assert_ne	assert_ne!(
 src/salsa_struct.rs:214	keep:misuse	assert	assert!(
 src/session.rs:567	keep:misuse	assert	assert!(
-src/storage.rs:181	keep:poison	unwrap	let zalsa = Arc::get_mut(&mut self.handle.zalsa_impl).unwrap();
-src/storage.rs:259	keep:poison	unwrap	Arc::get_mut(&mut storage.handle.zalsa_impl).unwrap()
+src/storage.rs:187	keep:poison	unwrap	let zalsa = Arc::get_mut(&mut self.handle.zalsa_impl).unwrap();
+src/storage.rs:272	keep:poison	unwrap	Arc::get_mut(&mut storage.handle.zalsa_impl).unwrap()
 src/sync.rs:115	keep:limit	panic	panic!("more threads run at once than a thread number can name")
 src/sync.rs:143	keep:poison	unwrap	self.0.lock().unwrap()
 src/sync.rs:147	keep:poison	unwrap	self.0.get_mut().unwrap()
@@ -65,11 +65,10 @@ src/tracked_struct.rs:931	keep:poison	expect	.expect("generation maximum was che
 src/tracked_struct.rs:1175	keep:misuse	panic	panic!("tracked struct is deleted, replaced, or write-locked")
 src/tracked_struct.rs:1243	keep:misuse	expect	.expect("tracked entry is deleted, replaced, or write-locked");
 src/tracked_struct.rs:1689	type:liveness token	panic	panic!("write lock taken; value leaked across threads or user functions not deterministic")
-src/views.rs:261	type:identity (storage brand)	assert_eq	assert_eq!(
-src/views.rs:275	type:identity (storage brand)	expect	.expect("the cast that was just registered is of the view it was registered for")
-src/views.rs:299	type:identity (storage brand)	panic	panic!(
-src/zalsa.rs:794	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
-src/zalsa.rs:1964	type:identity (storage brand)	panic	panic!("ingredient `{name}` was not registered")
+src/views.rs:301	type:identity (storage brand)	expect	.expect("the cast that was just registered is of the view it was registered for")
+src/views.rs:325	type:identity (storage brand)	panic	panic!(
+src/zalsa.rs:801	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
+src/zalsa.rs:1971	type:identity (storage brand)	panic	panic!("ingredient `{name}` was not registered")
 src/zalsa_local.rs:197	keep:misuse	assert	assert!(!slot.busy.replace(true), "this scratch is already in use");
 src/zalsa_local.rs:244	keep:misuse	assert	assert!(!slot.busy.get(), "this scratch is already in use");
 src/zalsa_local.rs:456	keep:misuse	panic	panic!("can only use `specify` inside a tracked function");

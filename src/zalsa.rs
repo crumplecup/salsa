@@ -72,6 +72,12 @@ pub unsafe trait ZalsaDatabase: Any {
     #[doc(hidden)]
     fn zalsa(&self) -> &Zalsa;
 
+    /// Plumbing method: the registry of views of the storage of this database, for this type: what its storage was made for.
+    #[doc(hidden)]
+    fn views_of(&self) -> crate::views::ViewsOf<'_, Self>
+    where
+        Self: Sized + Database;
+
     /// Plumbing method: Access the internal salsa methods for mutating the database.
     ///
     /// **WARNING:** Triggers cancellation to other database handles.
@@ -98,8 +104,9 @@ pub unsafe trait ZalsaDatabase: Any {
     fn zalsa_local(&self) -> &ZalsaLocal;
 }
 
-pub fn views<Db: ?Sized + Database>(db: &Db) -> &Views {
-    db.zalsa().views()
+/// The registry of views of the storage of `db`, for the type of `db`: what a cast registered in it is of.
+pub fn views<Db: Database>(db: &Db) -> crate::views::ViewsOf<'_, Db> {
+    db.views_of()
 }
 /// Nonce type representing the underlying database storage.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]

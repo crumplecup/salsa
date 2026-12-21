@@ -24,8 +24,58 @@ pub fn try_view<View: ?Sized + Any>(db: &dyn Database) -> Option<&View> {
 /// None of these types are known at compilation time, they are all checked
 /// dynamically through `TypeId` magic.
 pub struct Views {
-    source_type_id: TypeId,
     view_casters: boxcar::Vec<Registered>,
+}
+
+/// The registry of views of a storage of the database type `Db`, which only a `Storage<Db>` has (see
+/// [`Storage::views_of`](crate::storage::Storage)): so that a cast registered in it is of `Db`, which no check says and no panic can
+/// refuse.
+pub struct ViewsOf<'z, Db> {
+    views: &'z Views,
+    of: PhantomData<fn() -> Db>,
+}
+
+impl<'z, Db: Database> ViewsOf<'z, Db> {
+    /// The views of a storage that was made for `Db`: the only caller is the storage's.
+    pub(crate) fn of_storage(views: &'z Views) -> Self {
+        Self {
+            views,
+            of: PhantomData,
+        }
+    }
+
+    /// Add a new downcaster to `dyn DbView`, usually an ordinary trait coercion such as
+    /// `|db| db`. The coercion borrows the database, so the view cannot outlive it.
+    ///
+    /// ```compile_fail
+    /// // A raw-pointer cast cannot be registered: it could fabricate a view.
+    /// fn register<Db: salsa::Database>(db: &Db) {
+    ///     let cast: fn(std::ptr::NonNull<u32>) -> std::ptr::NonNull<u32> = |pointer| pointer;
+    ///     salsa::plumbing::views(db).add::<u32>(cast);
+    /// }
+    /// ```
+    pub fn add<DbView: ?Sized + Any>(
+        self,
+        func: for<'db> fn(&'db Db) -> &'db DbView,
+    ) -> &'z DatabaseDownCaster<DbView> {
+        self.views.add::<Db, DbView>(func)
+    }
+
+    /// The downcaster to `dyn DbView` if one has been registered, and `None` if not.
+    pub fn try_downcaster_for<DbView: ?Sized + Any>(
+        &self,
+    ) -> Option<&'z DatabaseDownCaster<DbView>> {
+        self.views.try_downcaster_for::<DbView>()
+    }
+
+    /// The downcaster to `dyn DbView`.
+    ///
+    /// # Panics
+    ///
+    /// If none has been registered.
+    pub fn downcaster_for<DbView: ?Sized + Any>(&self) -> &'z DatabaseDownCaster<DbView> {
+        self.views.downcaster_for::<DbView>()
+    }
 }
 
 /// A cast, with the type that it casts to beside it: looking up a cast of a type compares that, and does not
@@ -66,10 +116,7 @@ impl Clone for Views {
         for (_, registered) in self.view_casters.iter() {
             view_casters.push(*registered);
         }
-        Self {
-            source_type_id: self.source_type_id,
-            view_casters,
-        }
+        Self { view_casters }
     }
 }
 
@@ -231,38 +278,17 @@ impl<DbView: ?Sized + Any> DatabaseDownCaster<DbView> {
 
 impl Views {
     pub(crate) fn new<Db: Database>() -> Self {
-        let source_type_id = TypeId::of::<Db>();
         let view_casters = boxcar::Vec::new();
         view_casters.push(Registered::new::<Db, dyn Database>(|db| db));
-        Self {
-            source_type_id,
-            view_casters,
-        }
+        Self { view_casters }
     }
 
-    /// Add a new downcaster to `dyn DbView`, usually an ordinary trait coercion such as
-    /// `|db| db`. The coercion borrows the concrete database, so the view cannot outlive it.
-    ///
-    /// # Panics
-    ///
-    /// If `Concrete` is not the database type these views were created for.
-    ///
-    /// ```compile_fail
-    /// // A raw-pointer cast cannot be registered: it could fabricate a view.
-    /// fn register(db: &dyn salsa::Database) {
-    ///     let cast: fn(std::ptr::NonNull<u32>) -> std::ptr::NonNull<u32> = |pointer| pointer;
-    ///     salsa::plumbing::views(db).add::<u32, u32>(cast);
-    /// }
-    /// ```
-    pub fn add<Concrete: 'static, DbView: ?Sized + Any>(
+    /// Adds the downcaster to `dyn DbView` of the database type `Concrete`, which these views were created for: said by [`ViewsOf`], the
+    /// only caller.
+    fn add<Concrete: 'static, DbView: ?Sized + Any>(
         &self,
         func: for<'db> fn(&'db Concrete) -> &'db DbView,
     ) -> &DatabaseDownCaster<DbView> {
-        assert_eq!(
-            self.source_type_id,
-            TypeId::of::<Concrete>(),
-            "mismatched source type"
-        );
         if let Some(caster) = self.try_downcaster_for::<DbView>() {
             return caster;
         }
