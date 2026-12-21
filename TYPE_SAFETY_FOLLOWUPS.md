@@ -77,8 +77,9 @@ traces, exchanges, installs itself) or carries typed handles that the typed side
   `TypeId`-free downcast is now a safe `Any` upcast. Census (`2026-12-20-safety_census.tsv`, `3c288f41` to `f3287306`): `unsafe_block`
   170 to 135, `unsafe_fn` 50 to 35, `panic_explicit` 66 to 62, `panic_assert` 57 to 50, `panic_expect` 57 to 56, `panic_unwrap` 33 to 28.
   What remains of unsafe is `table/column.rs` (a published entry's deref, `Box::from_raw` of a displaced or dropped memo).
-  Cost (`benches/checkpoints/2026-12-20-fetch_path.tsv`, instructions per cached fetch): default 179.03 to 191.03 (+6.7%), persistence
-  233.03 to 252.03 (+8.2%); `creation` and `memo_layers` are neutral (+0.005%, -0.4%, -0.25%). A slot of a struct that has no query is 40
+  Cost (`benches/checkpoints/2026-12-20-fetch_path.tsv`, instructions per cached fetch): default 179.03 to 186.03 (+3.9%), persistence
+  233.03 to 249.03 (+6.9%) after reading the machine code of the hit (a slot kept in memory for a miss: 5 stores; a guard of three words
+  returned through memory: ~8); `creation` and `memo_layers` are neutral (+0.005%, -0.4%, -0.25%). A slot of a struct that has no query is 40
   bytes smaller (interned 48 to 40), and `ErasedMemo` is 24 bytes, not 32. **Open: the fetch hit is not neutral.** The extra is the second
   directory lookup (boxcar, about 10 instructions) and a few for the guard's position; the prototype's flat model hid both. Not yet measured
   on real patterns: cache misses with several queries per struct, sparse memos (the column page is allocated where one slot has a memo), and the
