@@ -3,6 +3,17 @@
 Bachata is the name of this fork of salsa (branch `detached-handle`) and of the plan to make it hold its own invariants in types.
 `TYPE_SAFETY_FOLLOWUPS.md` is the checklist of open items; this is the order they are done in and why.
 
+## The principle
+
+**Type-safe token exchange.** A guarantee is a type that only the code that establishes it can make; a function that needs the guarantee
+takes the token; and code that needs a stronger guarantee exchanges tokens it holds for the one it needs (a borrow for a lease and the
+others, a number for an `Index`, an `Index` for a `Held` or an `OtherIndex`). Guarantees compose by holding several tokens at once, and
+a token's lifetime ends when its guarantee does, so nothing has to be put back or checked again.
+
+The specific tokens, constructors and exchanges in this document are the current best design and are expected to change as the real
+code pushes back. The principle is the part that does not. A step that fakes an absence (a placeholder, a hole, an `Option` that is
+always `Some`) instead of exchanging tokens is not accepted.
+
 ## The rule of the order
 
 The most useful guarantee is the lowest one that can be given, because every layer above reads through it: a check that the bottom
