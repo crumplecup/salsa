@@ -249,6 +249,29 @@ Fetch hit instructions unchanged (180.03 default, 242.03 persistence); no new un
 **Left from step 2:** `lookup_function` still has one `expect` (an index that is a function but whose slot is not). Removing it needs
 per-kind storage in the registry, which is a layout change to measure before choosing.
 
+## L1, L2 and L4 read after step 2 (no code changed)
+
+Read before designing, as the rule of the order asks. What the callers say:
+
+- **Liveness (L1).** The infallible guard (`Zalsa::guard_for`) is called from `memo_slot` by about 25 sites; the stale-aware one
+  (`try_guard_for`) by exactly one, `maybe_changed_after`, behind `KEY_CAN_BE_STALE`. Every other caller holds a key that is live by a
+  proof that is not a value in salsa's types: the `'db` of the tracked struct handle the user passed (a struct is deleted only under
+  `&mut`), or the key of the query that is running. So the missing contract is real, but its proof is made at the macro boundary
+  (`setup_tracked_fn` hands `fetch` a bare `Id`), and a token for it means `fetch` takes a typed struct id instead of `Id`. That is the
+  `Id<S>` question of step 2's "where it composes upward", not a change to the guard. The session path already has the typed form
+  (`fetch_in` takes the guard the session found).
+- **Capabilities (L2).** The 14 default-panic methods are reached through `lookup_ingredient(..).as_function()` or an output edge. A
+  sub-trait moves the panic to an `Option` that is then unwrapped, unless the index is itself the proof, and step 2 made it so only for
+  function keys. What remains is the `expect` in `lookup_function`: it is true by the mint (only the function constructor makes an
+  `IngredientIndex<Function>`, the registry checks the index, `insert_jar`). Removing it needs a function-only storage with its own ordinal,
+  which changes the layout of every key; not worth it for 7 cold call sites. It stays, documented.
+- **Protocol (L4).** The claim panics are `find_mut(hash, key == self.key_index).expect("claimed once")`: a lookup that must succeed because
+  the `ClaimGuard` exists. A type removes it only if the guard holds a stable handle to its entry (a slab slot instead of a hash probe),
+  which is a data-structure change with its own measurement, not a token. The dependency-graph `unwrap`s are the same shape.
+
+So the type work that is left at these layers is bigger than a step each: a typed struct id at the macro boundary (L1), and stable entries
+for claims (L4). Both change a hot or contended structure, so each starts with a micro-bench and a prototype.
+
 ## Then, in order
 
 2. L1 (after step 2): liveness as a type, so the infallible guard exists only for kinds that cannot be gone, and the boundary proofs of a plain fetch
