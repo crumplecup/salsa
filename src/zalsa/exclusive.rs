@@ -572,9 +572,9 @@ impl MemoMutation<'_> {
 
     /// Puts `memo` in the slot of the column, which is of type `M` as the column is, and gives back the memo that was there. `published`
     /// is called with the memo that is in the slot, and the one it displaced.
-    pub(crate) fn replace<M: Memo>(
+    pub(crate) fn replace<M: Memo, Sh: crate::table::column::Shape>(
         self,
-        column: &crate::table::column::Column<M>,
+        column: &crate::table::column::Column<M, Sh>,
         memo: Box<M>,
         published: impl FnOnce(
             &mut M,
@@ -604,9 +604,9 @@ impl MemoMutation<'_> {
     }
 
     /// Takes the memo out of the slot of the column, which is of type `M` as the column is.
-    pub(crate) fn take<M: Memo>(
+    pub(crate) fn take<M: Memo, Sh: crate::table::column::Shape>(
         mut self,
-        column: &crate::table::column::Column<M>,
+        column: &crate::table::column::Column<M, Sh>,
     ) -> Option<Box<M>> {
         column.take(&mut self.guard)
     }

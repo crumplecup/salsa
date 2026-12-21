@@ -10,7 +10,7 @@ use rustc_hash::FxHashMap;
 
 use crate::sync::Mutex;
 use crate::sync::atomic::{AtomicU32, Ordering};
-use crate::table::column::{SlotGuard, SlotGuardMut, SlotPos, StructColumns};
+use crate::table::column::{Many, One, SlotGuard, SlotGuardMut, SlotPos, StructColumns};
 use crate::zalsa::CurrentRevision;
 use crate::{Id, IngredientIndex};
 
@@ -544,7 +544,7 @@ impl Table {
         &self,
         id: Id,
         current_revision: CurrentRevision,
-    ) -> SlotGuard<'_> {
+    ) -> SlotGuard<'_, One<T>> {
         let (page_index, slot) = split_id(id);
         let page = self.pages[page_index.0].assert_type::<T>();
         // Index the initialized slots, as `get` does: a raw pointer, without a reference to the slot.
@@ -569,7 +569,7 @@ impl Table {
         &self,
         id: Id,
         current_revision: CurrentRevision,
-    ) -> Result<SlotGuard<'_>, crate::Gone> {
+    ) -> Result<SlotGuard<'_, One<T>>, crate::Gone> {
         let (page_index, slot) = split_id(id);
         let page = self.pages[page_index.0].assert_type::<T>();
         let slot_ptr = page.page_data()[slot.0].get().cast::<T>();
@@ -585,7 +585,7 @@ impl Table {
         &self,
         id: Id,
         current_revision: CurrentRevision,
-    ) -> Result<SlotGuard<'_>, crate::Gone> {
+    ) -> Result<SlotGuard<'_, Many>, crate::Gone> {
         let (page_index, slot) = split_id(id);
         let page = &self.pages[page_index.0];
         // SAFETY: The slot is this page's, and the proof is of the revision of the database.
@@ -598,7 +598,11 @@ impl Table {
     /// Unlike [`Self::guard`], this does not require a concrete type, and instead uses dynamic dispatch.
     ///
     /// `current_revision` is the proof of the current revision of the database owning this table.
-    pub(crate) fn dyn_guard(&self, id: Id, current_revision: CurrentRevision) -> SlotGuard<'_> {
+    pub(crate) fn dyn_guard(
+        &self,
+        id: Id,
+        current_revision: CurrentRevision,
+    ) -> SlotGuard<'_, Many> {
         let (page_index, slot) = split_id(id);
         let page = &self.pages[page_index.0];
         // SAFETY: The slot is this page's, and the proof is of the revision of the database.

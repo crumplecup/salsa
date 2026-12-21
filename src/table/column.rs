@@ -22,7 +22,8 @@ use std::sync::OnceLock;
 ///
 /// Two words, of which the first holds both numbers of the page, so that a guard is passed and returned in registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SlotPos {
+#[doc(hidden)]
+pub struct SlotPos {
     page: u64,
     slot: SlotIndex,
 }
@@ -56,20 +57,133 @@ impl SlotPos {
 /// to the storage, which the borrow `'db` of the table excludes).
 ///
 /// Made only by the table, after the slot's own protocol (the read lock of a tracked struct, the validation of an interned one).
-#[derive(Clone, Copy, Debug)]
+/// It says, as its type, which struct ingredient the slot is of: `One<T>` for the slot of a `T`, which the table checked when it made
+/// the guard, `Many` for one of a set of structs, and [`Erased`] for one that nothing says. A column reads only the guards of the
+/// shape of its structs, so what it finds is the slot of a struct it has memos for, with nothing compared on the way.
 #[doc(hidden)]
-pub struct SlotGuard<'db> {
+pub struct SlotGuard<'db, Sh = Erased> {
     pos: SlotPos,
-    db: PhantomData<&'db ()>,
+    db: Held<'db, Sh>,
 }
 
-impl SlotGuard<'_> {
+impl<Sh> Clone for SlotGuard<'_, Sh> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<Sh> Copy for SlotGuard<'_, Sh> {}
+
+impl<Sh> std::fmt::Debug for SlotGuard<'_, Sh> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SlotGuard").field("pos", &self.pos).finish()
+    }
+}
+
+impl<'db, Sh> SlotGuard<'db, Sh> {
     pub(super) fn new(pos: SlotPos) -> Self {
         Self {
             pos,
             db: PhantomData,
         }
     }
+}
+
+/// What a guard holds of its lifetime and its shape: the borrow, and the shape as a type that is not stored.
+type Held<'db, Sh> = PhantomData<(&'db (), fn() -> Sh)>;
+
+/// The shape of a guard that says nothing of which struct its slot is of.
+#[doc(hidden)]
+pub struct Erased;
+
+/// The shape of the slot of a `T`, one struct ingredient: the type is what says which, as one storage has one ingredient of a type.
+#[doc(hidden)]
+pub struct One<T>(PhantomData<fn() -> T>);
+
+/// The shape of a slot of any of a set of struct ingredients (the variants of a supertype).
+#[doc(hidden)]
+pub struct Many;
+
+/// A shape of struct slots, and how a column of memos is laid out for it.
+#[doc(hidden)]
+pub trait Shape: 'static {
+    /// What a column of this shape finds its pages by.
+    type Dirs<M>: Send + Sync;
+
+    /// The directories of a column for the struct ingredients `structs`.
+    ///
+    /// # Panics
+    ///
+    /// If the shape is of one struct and these are not one.
+    fn dirs<M>(structs: &[IngredientIndex]) -> Self::Dirs<M>;
+
+    /// The directory of the struct ingredient that `pos` is of, if the column has one: for a guard that says nothing of it.
+    fn dir<M>(dirs: &Self::Dirs<M>, pos: SlotPos) -> Option<&Dir<M>>;
+
+    /// The directory for a guard of this shape.
+    fn typed_dir<M>(dirs: &Self::Dirs<M>, pos: SlotPos) -> &Dir<M>;
+}
+
+/// The directory of a column of one struct ingredient.
+#[doc(hidden)]
+pub struct OneDir<M> {
+    ingredient: IngredientIndex,
+    dir: Dir<M>,
+}
+
+impl<T: 'static> Shape for One<T> {
+    type Dirs<M> = OneDir<M>;
+
+    fn dirs<M>(structs: &[IngredientIndex]) -> OneDir<M> {
+        let [ingredient] = *structs else {
+            panic!("a query of the slots of one type is of one struct ingredient, not {structs:?}")
+        };
+        OneDir {
+            ingredient,
+            dir: Dir::default(),
+        }
+    }
+
+    fn dir<M>(dirs: &OneDir<M>, pos: SlotPos) -> Option<&Dir<M>> {
+        (dirs.ingredient.as_u32() == pos.ingredient_number()).then_some(&dirs.dir)
+    }
+
+    #[inline(always)]
+    fn typed_dir<M>(dirs: &OneDir<M>, _: SlotPos) -> &Dir<M> {
+        &dirs.dir
+    }
+}
+
+impl Shape for Many {
+    type Dirs<M> = Box<[(IngredientIndex, Dir<M>)]>;
+
+    fn dirs<M>(structs: &[IngredientIndex]) -> Self::Dirs<M> {
+        structs.iter().map(|&s| (s, Dir::default())).collect()
+    }
+
+    fn dir<M>(dirs: &Self::Dirs<M>, pos: SlotPos) -> Option<&Dir<M>> {
+        dirs.iter()
+            .find(|(s, _)| s.as_u32() == pos.ingredient_number())
+            .map(|(_, dir)| dir)
+    }
+
+    #[inline(always)]
+    fn typed_dir<M>(dirs: &Self::Dirs<M>, pos: SlotPos) -> &Dir<M> {
+        match Self::dir(dirs, pos) {
+            Some(dir) => dir,
+            None => not_of_a_struct(pos),
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn not_of_a_struct(pos: SlotPos) -> ! {
+    panic!(
+        "a query has no memos in the struct {:?}: it was made for other structs",
+        pos.ingredient()
+    )
 }
 
 /// The proof that nothing else holds the struct slot at a position, for `'a`: no reference to a memo at the position is live or
@@ -126,7 +240,7 @@ impl<M> Drop for ColumnPage<M> {
 ///
 /// A page is made when the first memo of it is, and so are the pages before it, which are empty: a read is of a page that is
 /// there or of none, and finds it by its number alone.
-struct Dir<M> {
+pub struct Dir<M> {
     pages: boxcar::Vec<Box<ColumnPage<M>>>,
 }
 
@@ -157,18 +271,10 @@ impl<M> Dir<M> {
     }
 }
 
-/// Where a column's directories are: one for a query of a single struct, one for each of the structs of an enum of them.
-// The one-struct case is by far the most common and is read on every fetch: it is kept inline, which is what the size is.
-#[allow(clippy::large_enum_variant)]
-enum Dirs<M> {
-    One(IngredientIndex, Dir<M>),
-    Many(Box<[(IngredientIndex, Dir<M>)]>),
-}
-
-/// The memos of one query, as the type they are.
-pub(crate) struct Column<M> {
+/// The memos of one query, as the type they are, for the slots of structs of the shape `Sh`.
+pub(crate) struct Column<M, Sh: Shape> {
     ingredient: IngredientIndex,
-    dirs: Dirs<M>,
+    dirs: Sh::Dirs<M>,
 }
 
 /// A memo that a column published and then displaced, which readers of the column may still borrow: dropping it leaks the
@@ -185,8 +291,12 @@ impl<M> Displaced<M> {
     }
 }
 
-impl<M: Memo> Column<M> {
+impl<M: Memo, Sh: Shape> Column<M, Sh> {
     /// The column of the memos of `ingredient`, which is of the structs `structs`.
+    ///
+    /// # Panics
+    ///
+    /// If the shape is of one struct and `structs` are not one.
     pub(crate) fn new(
         ingredient: IngredientIndex,
         structs: impl IntoIterator<Item = IngredientIndex>,
@@ -194,42 +304,22 @@ impl<M: Memo> Column<M> {
         let mut structs: Vec<IngredientIndex> = structs.into_iter().collect();
         structs.sort_unstable();
         structs.dedup();
-        let dirs = match *structs {
-            [only] => Dirs::One(only, Dir::default()),
-            _ => Dirs::Many(structs.into_iter().map(|s| (s, Dir::default())).collect()),
-        };
-        Self { ingredient, dirs }
-    }
-
-    #[inline(always)]
-    fn dir(&self, pos: SlotPos) -> &Dir<M> {
-        match &self.dirs {
-            Dirs::One(only, dir) if only.as_u32() == pos.ingredient_number() => dir,
-            Dirs::One(..) => self.not_of_a_struct(pos),
-            Dirs::Many(dirs) => match dirs
-                .iter()
-                .find(|(s, _)| s.as_u32() == pos.ingredient_number())
-            {
-                Some((_, dir)) => dir,
-                None => self.not_of_a_struct(pos),
-            },
+        Self {
+            ingredient,
+            dirs: Sh::dirs(&structs),
         }
     }
 
-    #[cold]
-    #[inline(never)]
-    fn not_of_a_struct(&self, pos: SlotPos) -> ! {
-        panic!(
-            "the query {:?} has no memos in the struct {:?}: it was made for other structs",
-            self.ingredient,
-            pos.ingredient()
-        )
+    /// The directory for a slot that no type says the struct of: none if the query is not of it.
+    #[inline(always)]
+    fn dir_of(&self, pos: SlotPos) -> Option<&Dir<M>> {
+        Sh::dir(&self.dirs, pos)
     }
 
     /// The memo at the guarded slot, if one was published.
     #[inline(always)]
-    pub(crate) fn get<'db>(&'db self, guard: &SlotGuard<'db>) -> Option<&'db M> {
-        let page = self.dir(guard.pos).page(guard.pos.local())?;
+    pub(crate) fn get<'db>(&'db self, guard: &SlotGuard<'db, Sh>) -> Option<&'db M> {
+        let page = Sh::typed_dir(&self.dirs, guard.pos).page(guard.pos.local())?;
         let memo = page.entry(guard.pos.slot).load(Ordering::Acquire);
         // SAFETY: A non-null entry is a `Box<M>` leaked by `publish`. A memo is freed only under exclusive access to the
         // storage (a displaced one when it retires, the rest when the struct is torn down or the column dropped), and the guard
@@ -240,10 +330,10 @@ impl<M: Memo> Column<M> {
     /// Publish a memo at the guarded slot, and say the memo it displaced, which readers may still borrow.
     pub(crate) fn publish<'db>(
         &'db self,
-        guard: &SlotGuard<'db>,
+        guard: &SlotGuard<'db, Sh>,
         memo: Box<M>,
     ) -> (&'db M, Option<Displaced<M>>) {
-        let dir = self.dir(guard.pos);
+        let dir = Sh::typed_dir(&self.dirs, guard.pos);
         let page = match dir.page(guard.pos.local()) {
             Some(page) => page,
             None => dir.page_or_create(guard.pos),
@@ -261,7 +351,9 @@ impl<M: Memo> Column<M> {
     /// Publish a memo at a slot that nothing else holds, and give back the memo it displaced: no reader borrows it.
     #[cfg(feature = "persistence")]
     pub(crate) fn replace(&self, guard: &mut SlotGuardMut<'_>, memo: Box<M>) -> Option<Box<M>> {
-        let dir = self.dir(guard.pos);
+        let dir = self
+            .dir_of(guard.pos)
+            .unwrap_or_else(|| not_of_a_struct(guard.pos));
         let page = match dir.page(guard.pos.local()) {
             Some(page) => page,
             None => dir.page_or_create(guard.pos),
@@ -274,9 +366,18 @@ impl<M: Memo> Column<M> {
         (!old.is_null()).then(|| unsafe { Box::from_raw(old) })
     }
 
+    /// The memo at a slot of a struct that nothing says, if the query is of it and one was published: the guard is compared with the
+    /// structs of the column, as a guard of its own shape needs no compare.
+    pub(crate) fn get_checked<'db>(&'db self, guard: &SlotGuard<'db, Erased>) -> Option<&'db M> {
+        let page = self.dir_of(guard.pos)?.page(guard.pos.local())?;
+        let memo = page.entry(guard.pos.slot).load(Ordering::Acquire);
+        // SAFETY: As in `get`.
+        unsafe { memo.as_ref() }
+    }
+
     /// Take the memo out of a slot that nothing else holds.
     pub(crate) fn take(&self, guard: &mut SlotGuardMut<'_>) -> Option<Box<M>> {
-        let page = self.dir(guard.pos).page(guard.pos.local())?;
+        let page = self.dir_of(guard.pos)?.page(guard.pos.local())?;
         let old = page
             .entry(guard.pos.slot)
             .swap(std::ptr::null_mut(), Ordering::AcqRel);
@@ -290,7 +391,7 @@ impl<M: Memo> Column<M> {
         guard: &mut SlotGuardMut<'_>,
         f: impl FnOnce(&mut M) -> R,
     ) -> Option<R> {
-        let page = self.dir(guard.pos).page(guard.pos.local())?;
+        let page = self.dir_of(guard.pos)?.page(guard.pos.local())?;
         let memo = page.entry(guard.pos.slot).load(Ordering::Acquire);
         // SAFETY: A non-null entry is a `Box<M>`, and the guard says that no other reference to it is live.
         let memo = unsafe { memo.as_mut() }?;
@@ -308,10 +409,10 @@ pub trait ErasedColumn: Send + Sync {
     fn take_erased(&self, guard: &mut SlotGuardMut<'_>) -> Option<Box<dyn Memo>>;
 
     /// The memo of the guarded slot, as what every memo is.
-    fn get_dyn<'db>(&'db self, guard: &SlotGuard<'db>) -> Option<&'db dyn Memo>;
+    fn get_dyn<'db>(&'db self, guard: &SlotGuard<'db, Erased>) -> Option<&'db dyn Memo>;
 }
 
-impl<M: Memo> ErasedColumn for Column<M> {
+impl<M: Memo, Sh: Shape> ErasedColumn for Column<M, Sh> {
     fn ingredient(&self) -> IngredientIndex {
         self.ingredient
     }
@@ -320,8 +421,8 @@ impl<M: Memo> ErasedColumn for Column<M> {
         Some(self.take(guard)? as Box<dyn Memo>)
     }
 
-    fn get_dyn<'db>(&'db self, guard: &SlotGuard<'db>) -> Option<&'db dyn Memo> {
-        Some(self.get(guard)? as &dyn Memo)
+    fn get_dyn<'db>(&'db self, guard: &SlotGuard<'db, Erased>) -> Option<&'db dyn Memo> {
+        Some(self.get_checked(guard)? as &dyn Memo)
     }
 }
 
@@ -400,7 +501,7 @@ impl StructColumns {
 
     /// Says every handle that each memo of the guarded slot holds.
     #[cfg(feature = "persistence")]
-    pub(crate) fn trace_slot(&self, guard: &SlotGuard<'_>, tracer: &mut dyn crate::Tracer) {
+    pub(crate) fn trace_slot(&self, guard: &SlotGuard<'_, Erased>, tracer: &mut dyn crate::Tracer) {
         for column in self.columns() {
             if let Some(memo) = column.get_dyn(guard) {
                 memo.trace_value(tracer);
@@ -412,7 +513,7 @@ impl StructColumns {
     #[cfg(feature = "salsa_unstable")]
     pub(crate) fn memory_usage_of_slot(
         &self,
-        guard: &SlotGuard<'_>,
+        guard: &SlotGuard<'_, Erased>,
     ) -> Vec<crate::database::MemoInfo> {
         self.columns()
             .iter()
@@ -469,7 +570,8 @@ mod tests {
     #[test]
     fn a_column_gives_back_what_was_published_where_it_was() {
         let drops = Arc::new(AtomicUsize::new(0));
-        let column = Column::<Probe>::new(IngredientIndex::new(9), [IngredientIndex::new(1)]);
+        let column =
+            Column::<Probe, One<Probe>>::new(IngredientIndex::new(9), [IngredientIndex::new(1)]);
         let (a, b) = (
             SlotGuard::new(pos(1, 0, 5)),
             SlotGuard::new(pos(1, 40, 127)),
@@ -496,7 +598,8 @@ mod tests {
     #[test]
     fn a_displaced_memo_is_given_not_freed_and_replace_gives_it_back_owned() {
         let drops = Arc::new(AtomicUsize::new(0));
-        let column = Column::<Probe>::new(IngredientIndex::new(9), [IngredientIndex::new(1)]);
+        let column =
+            Column::<Probe, One<Probe>>::new(IngredientIndex::new(9), [IngredientIndex::new(1)]);
         let guard = SlotGuard::new(pos(1, 2, 3));
         column.publish(&guard, probe(1, &drops));
         let (new, displaced) = column.publish(&guard, probe(2, &drops));
@@ -528,7 +631,7 @@ mod tests {
     #[test]
     fn a_column_of_an_enum_has_a_directory_for_each_struct_and_tears_down_erased() {
         let drops = Arc::new(AtomicUsize::new(0));
-        let column = Arc::new(Column::<Probe>::new(
+        let column = Arc::new(Column::<Probe, Many>::new(
             IngredientIndex::new(9),
             [IngredientIndex::new(2), IngredientIndex::new(1)],
         ));

@@ -80,7 +80,11 @@ pub trait Configuration: Any {
     /// The "salsa struct type" that this function is associated with.
     /// This can be just `salsa::Id` for functions that intern their arguments
     /// and are not clearly associated with any one salsa struct.
-    type SalsaStruct<'db>: SalsaStructInDb;
+    type SalsaStruct<'db>: SalsaStructInDb<Shape = Self::StructShape>;
+
+    /// The shape of the slots of the salsa struct (see [`SalsaStructInDb::Shape`]), which the column of the memos and the
+    /// guards that read it are of.
+    type StructShape: crate::table::column::Shape;
 
     /// The input to the function
     type Input<'db>: Send + Sync;
@@ -480,7 +484,7 @@ pub struct IngredientImpl<C: Configuration> {
     ///
     /// Shared with the storage, which registers it with each struct the query is of, so that what has no memo type (taking the
     /// memos of a struct that is deleted) has it.
-    column: crate::sync::Arc<crate::table::column::Column<Memo<C>>>,
+    column: crate::sync::Arc<crate::table::column::Column<Memo<C>, C::StructShape>>,
 
     /// The capacity the eviction policy was built with, for a save that keeps it. Kept out of the group above, so
     /// that a persistence build reads the same cache line a build without it does on a memo hit.
@@ -707,13 +711,19 @@ where
 }
 
 impl<C: Configuration> crate::table::memo::HasColumn<Memo<C>> for IngredientImpl<C> {
+    type Shape = C::StructShape;
+
     #[inline(always)]
-    fn column(&self) -> &crate::table::column::Column<Memo<C>> {
+    fn column(&self) -> &crate::table::column::Column<Memo<C>, C::StructShape> {
         &self.column
     }
 
     #[inline(always)]
-    fn guard<'z>(&self, zalsa: &'z Zalsa, id: Id) -> crate::table::column::SlotGuard<'z> {
+    fn guard<'z>(
+        &self,
+        zalsa: &'z Zalsa,
+        id: Id,
+    ) -> crate::table::column::SlotGuard<'z, C::StructShape> {
         zalsa.guard_for::<C::SalsaStruct<'_>>(id)
     }
 }
@@ -735,7 +745,7 @@ impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>> {
         self,
         key: DatabaseKeyIndex,
         mut memo: memo::Memo<C>,
-        slot: &TypedSlot<'db, Memo<C>>,
+        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> &'db memo::Memo<C> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
@@ -904,9 +914,7 @@ where
         // The inspection borrows this storage's exclusive guard for `'db`, so no query can execute, and no slot or memo can
         // be replaced, reused or freed for that lifetime.
         let guard = Table::inspected_guard(&inspection, input);
-        TypedSlot::from_parts(&self.column, guard)
-            .get()
-            .map(ErasedMemo::of)
+        self.column.get_checked(&guard).map(ErasedMemo::of)
     }
 
     fn sync_table(&self) -> &SyncTable {

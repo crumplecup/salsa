@@ -32,14 +32,14 @@ pub(super) struct MemoSlots<C: Configuration> {
     ingredient: IngredientIndex,
     entries: Vec<Entry<C>>,
     inbox: Arc<Inbox<C>>,
-    column: Arc<Column<Memo<C>>>,
+    column: Arc<Column<Memo<C>, C::StructShape>>,
 }
 
 impl<C: Configuration> MemoSlots<C> {
     pub(super) fn new(
         ingredient: IngredientIndex,
         inbox: Arc<Inbox<C>>,
-        column: Arc<Column<Memo<C>>>,
+        column: Arc<Column<Memo<C>, C::StructShape>>,
     ) -> Self {
         Self {
             ingredient,

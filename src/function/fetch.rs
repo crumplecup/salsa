@@ -45,7 +45,7 @@ where
         db: &'db C::DbView,
         zalsa_local: &'db ZalsaLocal,
         id: Id,
-        guard: crate::table::column::SlotGuard<'db>,
+        guard: crate::table::column::SlotGuard<'db, C::StructShape>,
     ) -> &'db C::Output<'db> {
         self.zalsa().unwind_if_revision_cancelled(zalsa_local);
 
@@ -67,7 +67,7 @@ where
         db: &'db C::DbView,
         zalsa_local: &'db ZalsaLocal,
         id: Id,
-        slot: TypedSlot<'db, Memo<C>>,
+        slot: TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> &'db C::Output<'db> {
         let this = self.ingredient();
         let zalsa = self.zalsa();
@@ -188,7 +188,7 @@ where
         &'db self,
         zalsa: &'db Zalsa,
         id: Id,
-        slot: &TypedSlot<'db, Memo<C>>,
+        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
         let memo = slot.get()?;
         if !super::memo::verified(zalsa, &memo.header, self.database_key_index(id)) {
@@ -206,7 +206,7 @@ where
         &'db self,
         zalsa: &'db Zalsa,
         id: Id,
-        slot: &TypedSlot<'db, Memo<C>>,
+        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
         self.verify_hit::<NEEDS_VALUE>(zalsa, id, slot.get())
     }
@@ -269,7 +269,7 @@ where
         zalsa_local: &'db ZalsaLocal,
         db: &'db C::DbView,
         id: Id,
-        slot: &TypedSlot<'db, Memo<C>>,
+        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
         let this = self.ingredient();
         let zalsa = self.zalsa();

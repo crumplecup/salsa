@@ -43,20 +43,22 @@ pub struct Session<'s, 'b, Db: ?Sized> {
 
 /// A salsa struct that was found to be a live slot of the storage of a session, and the memos of
 /// that slot: made by [`Session::adopt`] and nothing else.
-pub struct Branded<'s, 'b, S> {
+/// The shape is a parameter of its own, with the one `S` says as its default, so that the type stays covariant in what `S` borrows: a
+/// projection of `S` in a field would not.
+pub struct Branded<'s, 'b, S: SalsaStructInDb, Sh = <S as SalsaStructInDb>::Shape> {
     id: Id,
-    guard: SlotGuard<'s>,
+    guard: SlotGuard<'s, Sh>,
     _brand: Brand<'b>,
     _of: PhantomData<fn() -> S>,
 }
 
-impl<S> Clone for Branded<'_, '_, S> {
+impl<S: SalsaStructInDb, Sh> Clone for Branded<'_, '_, S, Sh> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<S> Copy for Branded<'_, '_, S> {}
+impl<S: SalsaStructInDb, Sh> Copy for Branded<'_, '_, S, Sh> {}
 
 /// A salsa struct named with no session and no borrow: `'static`, `Copy` and `Send`, so it can be kept
 /// in a memo, sent to a thread, or kept until a later revision. It says which storage it is of, and

@@ -214,15 +214,18 @@ macro_rules! setup_tracked_fn {
                             }
                         }
 
+                        type Shape = $zalsa::One<$zalsa::interned::Value<$Configuration>>;
+
+
                         #[inline]
-                        fn guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::SlotGuard<'_> {
+                        fn guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
                             zalsa.guard::<$zalsa::interned::Value<$Configuration>>(id)
                         }
 
                         const CAN_BE_GONE: bool = false;
 
                         #[inline]
-                        fn try_guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_>, $zalsa::Gone> {
+                        fn try_guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
                             zalsa.try_guard::<$zalsa::interned::Value<$Configuration>>(id)
                         }
                     }
@@ -491,6 +494,8 @@ macro_rules! setup_tracked_fn {
                 type DbView = dyn $Db;
 
                 type SalsaStruct<$db_lt> = $InternedData<$db_lt>;
+
+                type StructShape = <$InternedData<'static> as $zalsa::SalsaStructInDb>::Shape;
 
                 type Input<$db_lt> = ($($interned_input_ty),*);
 

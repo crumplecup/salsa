@@ -528,7 +528,7 @@ impl Zalsa {
     /// Out of line: a hit looks at it for the salsa struct a query is keyed by, which many queries
     /// share, so this is one copy for each such struct and not one for each query.
     #[cfg_attr(feature = "persistence", inline(never))]
-    pub(crate) fn guard_for<T: SalsaStructInDb>(&self, id: Id) -> SlotGuard<'_> {
+    pub(crate) fn guard_for<T: SalsaStructInDb>(&self, id: Id) -> SlotGuard<'_, T::Shape> {
         T::guard(self, id)
     }
 
@@ -537,7 +537,7 @@ impl Zalsa {
     pub(crate) fn try_guard_for<T: SalsaStructInDb>(
         &self,
         id: Id,
-    ) -> Result<SlotGuard<'_>, crate::Gone> {
+    ) -> Result<SlotGuard<'_, T::Shape>, crate::Gone> {
         T::try_guard(self, id)
     }
 
@@ -551,7 +551,10 @@ impl Zalsa {
     ///
     /// If `id` is out of bounds or the slot is not a `T`.
     #[inline]
-    pub fn guard<T: crate::table::Slot>(&self, id: Id) -> SlotGuard<'_> {
+    pub fn guard<T: crate::table::Slot>(
+        &self,
+        id: Id,
+    ) -> SlotGuard<'_, crate::table::column::One<T>> {
         self.table()
             .guard::<T>(id, self.current_revision_of_storage())
     }
@@ -559,14 +562,20 @@ impl Zalsa {
     /// As [`Zalsa::guard`], for an id that may be stale: the guard of the slot `id` names, or why it does not name what is
     /// in the slot now.
     #[inline]
-    pub fn try_guard<T: crate::table::Slot>(&self, id: Id) -> Result<SlotGuard<'_>, crate::Gone> {
+    pub fn try_guard<T: crate::table::Slot>(
+        &self,
+        id: Id,
+    ) -> Result<SlotGuard<'_, crate::table::column::One<T>>, crate::Gone> {
         self.table()
             .try_guard::<T>(id, self.current_revision_of_storage())
     }
 
     /// As [`Zalsa::try_guard`], of whatever type the slot is.
     #[inline]
-    pub fn try_dyn_guard(&self, id: Id) -> Result<SlotGuard<'_>, crate::Gone> {
+    pub fn try_dyn_guard(
+        &self,
+        id: Id,
+    ) -> Result<SlotGuard<'_, crate::table::column::Many>, crate::Gone> {
         self.table()
             .try_dyn_guard(id, self.current_revision_of_storage())
     }
@@ -574,7 +583,7 @@ impl Zalsa {
     /// The guard of the slot `id`, of whatever type the slot is: it picks the slot's own
     /// accessor at run time, as [`Zalsa::guard`] picks it from `T`.
     #[inline]
-    pub fn dyn_guard(&self, id: Id) -> SlotGuard<'_> {
+    pub fn dyn_guard(&self, id: Id) -> SlotGuard<'_, crate::table::column::Many> {
         self.table()
             .dyn_guard(id, self.current_revision_of_storage())
     }

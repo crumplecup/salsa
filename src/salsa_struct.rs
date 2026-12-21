@@ -95,8 +95,12 @@ pub trait SalsaStructInDb: Sized {
     /// available at compile time, while the `IngredientIndex` requires a runtime lookup.
     fn cast(id: Id, type_id: TypeId) -> Option<Self>;
 
+    /// Which struct ingredient the slots of this kind are of, as a type: what the columns of its queries are laid out by, and what
+    /// says that a guard of one is read with the column of a query of it.
+    type Shape: crate::table::column::Shape;
+
     /// Return the guard of the slot of `id`, which the columns of the queries are read with.
-    fn guard(zalsa: &Zalsa, id: Id) -> SlotGuard<'_>;
+    fn guard(zalsa: &Zalsa, id: Id) -> SlotGuard<'_, Self::Shape>;
 
     /// Whether the slot of a struct of this kind can be deleted or reused, so that an id of it is stale: only a tracked
     /// struct can. For a kind that cannot, a read of its memo table never needs to ask, and does not.
@@ -109,7 +113,7 @@ pub trait SalsaStructInDb: Sized {
     /// can be a salsa struct is never deleted while a database is used, and always gives its table.
     ///
     /// There is no default: whether the slot of a struct can be gone is for each kind to say.
-    fn try_guard(zalsa: &Zalsa, id: Id) -> Result<SlotGuard<'_>, crate::Gone>;
+    fn try_guard(zalsa: &Zalsa, id: Id) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone>;
 }
 
 /// Asserts that no two variants of a supertype enum transitively contain the same concrete

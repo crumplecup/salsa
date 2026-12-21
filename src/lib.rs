@@ -536,7 +536,7 @@ pub mod plumbing {
     pub use crate::save::SaveContext;
     pub use crate::session::{Branded, KeyedFn, Query, Seared, Session, Slotted, TrackedFn};
     pub use crate::storage::{HasStorage, Storage};
-    pub use crate::table::column::SlotGuard;
+    pub use crate::table::column::{Many, One, Shape, SlotGuard};
     pub use crate::trace::dispatch::{Dispatch as TraceDispatch, Fallback as TraceFallback};
     pub use crate::trace::{Trace, Tracer};
     pub use crate::tracked_struct::{TrackedStructInDb, update_field};

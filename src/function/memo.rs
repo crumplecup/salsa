@@ -82,7 +82,7 @@ impl<C: Configuration> IngredientImpl<C> {
         &'db self,
         zalsa: &'db Zalsa,
         id: Id,
-    ) -> Result<TypedSlot<'db, Memo<C>>, crate::Gone> {
+    ) -> Result<TypedSlot<'db, Memo<C>, C::StructShape>, crate::Gone> {
         let guard = zalsa.try_guard_for::<C::SalsaStruct<'_>>(id)?;
         Ok(TypedSlot::from_parts(&self.column, guard))
     }
@@ -90,7 +90,11 @@ impl<C: Configuration> IngredientImpl<C> {
     /// The slot of the memo of this query for the struct `id` (as a guard of its slot and the column of the query: the memo
     /// stays where it is for `'db`, because a replaced one is freed only under exclusive access to the storage).
     #[inline]
-    pub(super) fn memo_slot<'db>(&'db self, zalsa: &'db Zalsa, id: Id) -> TypedSlot<'db, Memo<C>> {
+    pub(super) fn memo_slot<'db>(
+        &'db self,
+        zalsa: &'db Zalsa,
+        id: Id,
+    ) -> TypedSlot<'db, Memo<C>, C::StructShape> {
         TypedSlot::from_parts(&self.column, zalsa.guard_for::<C::SalsaStruct<'_>>(id))
     }
 
@@ -98,7 +102,7 @@ impl<C: Configuration> IngredientImpl<C> {
     /// with an equivalent memo that has no value. If the memo is untracked
     /// or has values assigned as output of another query, this has no effect.
     pub(super) fn evict_value_from_memo_for(
-        column: &crate::table::column::Column<Memo<C>>,
+        column: &crate::table::column::Column<Memo<C>, C::StructShape>,
         guard: &mut SlotGuardMut<'_>,
     ) -> Eviction {
         let mut outcome = Eviction::Refused;
@@ -194,7 +198,7 @@ pub(super) trait ErasedSlot<'db> {
     fn get_erased(&self) -> Option<ErasedMemo<'db>>;
 }
 
-impl<'db, C: Configuration> ErasedSlot<'db> for TypedSlot<'db, Memo<C>> {
+impl<'db, C: Configuration> ErasedSlot<'db> for TypedSlot<'db, Memo<C>, C::StructShape> {
     #[inline(always)]
     fn get_erased(&self) -> Option<ErasedMemo<'db>> {
         self.get().map(ErasedMemo::of)
@@ -286,7 +290,7 @@ fn published(
 #[inline(always)]
 pub(super) fn publish_typed<'db, C: Configuration>(
     zalsa: &'db Zalsa,
-    slot: &crate::table::memo::TypedSlot<'db, Memo<C>>,
+    slot: &crate::table::memo::TypedSlot<'db, Memo<C>, C::StructShape>,
     memo: Memo<C>,
     key: DatabaseKeyIndex,
     ingredient: Retention<'db, Memo<C>>,
@@ -1489,6 +1493,7 @@ mod _memory_usage {
     struct DummyStruct;
 
     impl SalsaStructInDb for DummyStruct {
+        type Shape = crate::table::column::Many;
         const LEAF_TYPE_IDS: &'static [TypeId] = &[];
 
         fn lookup_ingredient_index(_: &Zalsa) -> IngredientIndices {
@@ -1499,13 +1504,13 @@ mod _memory_usage {
             unimplemented!()
         }
 
-        fn guard(_: &Zalsa, _: Id) -> SlotGuard<'_> {
+        fn guard(_: &Zalsa, _: Id) -> SlotGuard<'_, Self::Shape> {
             unimplemented!()
         }
 
         const CAN_BE_GONE: bool = false;
 
-        fn try_guard(_: &Zalsa, _: Id) -> Result<SlotGuard<'_>, crate::Gone> {
+        fn try_guard(_: &Zalsa, _: Id) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone> {
             unimplemented!()
         }
 
@@ -1524,6 +1529,7 @@ mod _memory_usage {
 
         type DbView = dyn Database;
         type SalsaStruct<'db> = DummyStruct;
+        type StructShape = crate::table::column::Many;
         type Input<'db> = ();
         type Output<'db> = NonZeroUsize;
         type Eviction = crate::function::eviction::NoopEviction;

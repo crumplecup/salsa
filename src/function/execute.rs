@@ -645,6 +645,7 @@ where
         #[cfg_attr(not(feature = "persistence"), allow(unused_variables))] slot: &TypedSlot<
             'db,
             Memo<C>,
+            C::StructShape,
         >,
     ) -> Option<&'db Memo<C>> {
         let this = self.ingredient();

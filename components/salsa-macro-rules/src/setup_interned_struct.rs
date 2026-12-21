@@ -304,15 +304,18 @@ macro_rules! setup_interned_struct {
                     }
                 }
 
+                type Shape = $zalsa::One<$zalsa_struct::Value<$Configuration>>;
+
+
                 #[inline]
-                fn guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::SlotGuard<'_> {
+                fn guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
                     zalsa.guard::<$zalsa_struct::Value<$Configuration>>(id)
                 }
 
                 const CAN_BE_GONE: bool = false;
 
                 #[inline]
-                fn try_guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_>, $zalsa::Gone> {
+                fn try_guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
                     zalsa.try_guard::<$zalsa_struct::Value<$Configuration>>(id)
                 }
             }
