@@ -14,6 +14,8 @@ pub use exclusive::MemoMutation;
 #[cfg(feature = "persistence")]
 pub use exclusive::MemoReader;
 #[cfg(feature = "persistence")]
+pub use exclusive::SlotsStable;
+#[cfg(feature = "persistence")]
 pub use exclusive::TrackedFieldMutation;
 #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
 pub use exclusive::{ExclusiveMemos, IngredientInspection, MemoInspection};

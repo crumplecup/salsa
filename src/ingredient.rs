@@ -234,11 +234,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// Whether `id` still names this slot's generation, without validating or reviving its key.
     #[doc(hidden)]
     #[cfg(feature = "persistence")]
-    fn inspect_slot_matches(
-        &self,
-        _inspection: crate::zalsa::IngredientInspection<'_>,
-        _id: Id,
-    ) -> bool {
+    fn inspect_slot_matches(&self, _slots: crate::zalsa::SlotsStable<'_>, _id: Id) -> bool {
         false
     }
 

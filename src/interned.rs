@@ -338,9 +338,9 @@ where
 
     /// The id of the value the initialized slot `slot` holds, in the inspected storage.
     #[cfg(feature = "persistence")]
-    fn inspected_id(inspection: &crate::zalsa::MemoInspection<'_>, slot: Id) -> Id {
-        let value = inspection.storage().table().get::<Value<C>>(slot);
-        // SAFETY: As for `inspected`: the inspection excludes slot reuse in its storage.
+    fn inspected_id(slots: crate::zalsa::SlotsStable<'_>, slot: Id) -> Id {
+        let value = slots.table().get::<Value<C>>(slot);
+        // SAFETY: As for `inspected`: `slots` says no slot of this table is reused while it lives, and reuse is the only writer of a slot's id.
         unsafe { *value.lru.id.get() }
     }
 
@@ -1249,20 +1249,11 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn inspect_slot_matches(
-        &self,
-        inspection: crate::zalsa::IngredientInspection<'_>,
-        id: Id,
-    ) -> bool {
-        if inspection
-            .storage()
-            .table()
-            .initialized_ingredient_index(id)
-            != Some(self.ingredient_index)
-        {
+    fn inspect_slot_matches(&self, slots: crate::zalsa::SlotsStable<'_>, id: Id) -> bool {
+        if slots.table().initialized_ingredient_index(id) != Some(self.ingredient_index) {
             return false;
         }
-        Value::<C>::inspected_id(&inspection, id) == id
+        Value::<C>::inspected_id(slots, id) == id
     }
 
     /// An interned value that is never reused is what it was for as long as the state is; the slot of one that may be reused is told by what it holds, which is what

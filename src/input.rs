@@ -423,12 +423,8 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
     }
 
     #[cfg(feature = "persistence")]
-    fn inspect_slot_matches(
-        &self,
-        inspection: crate::zalsa::IngredientInspection<'_>,
-        id: Id,
-    ) -> bool {
-        let _value = inspection.storage().table().get::<Value<C>>(id);
+    fn inspect_slot_matches(&self, slots: crate::zalsa::SlotsStable<'_>, id: Id) -> bool {
+        let _value = slots.table().get::<Value<C>>(id);
         id.generation() == 0
     }
 

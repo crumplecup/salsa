@@ -71,6 +71,39 @@ pub struct MemoInspection<'storage> {
     zalsa: &'storage Zalsa,
 }
 
+/// The table of a storage, in which no slot is reused while this lives.
+///
+/// This is all that what reads a slot's id or generation without validating it needs: the guarantee is of the table, not of the whole
+/// storage, so what holds the table and nothing else of the storage (a restore decoding one ingredient while it holds the rest in
+/// pieces) can have one. Only [`MemoInspection::slots_stable`] makes one, and the field is private to this module.
+#[doc(hidden)]
+#[cfg(feature = "persistence")]
+#[derive(Clone, Copy)]
+pub struct SlotsStable<'table> {
+    table: &'table crate::table::Table,
+}
+
+#[cfg(feature = "persistence")]
+impl<'table> SlotsStable<'table> {
+    /// The table, in which no slot is reused while `self` lives.
+    #[inline]
+    pub(crate) fn table(self) -> &'table crate::table::Table {
+        self.table
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<'storage> MemoInspection<'storage> {
+    /// The table of the inspected storage, as the guarantee that no slot of it is reused: the inspection excludes slot reuse, the only
+    /// writer of a slot's id.
+    #[inline]
+    pub(crate) fn slots_stable(&self) -> SlotsStable<'storage> {
+        SlotsStable {
+            table: self.zalsa.table(),
+        }
+    }
+}
+
 /// A [`MemoInspection`] that was made for one ingredient of its storage, and is given to that ingredient only.
 ///
 /// The ingredient methods that inspect (`serialize`, `trace_values`, ...) take this, not the inspection: they do not have to
@@ -108,7 +141,8 @@ impl<'a> Inspected<'a> {
     #[cfg(feature = "persistence")]
     #[inline]
     pub(crate) fn inspect_slot_matches(&self, id: Id) -> bool {
-        self.ingredient.inspect_slot_matches(self.inspection, id)
+        self.ingredient
+            .inspect_slot_matches(self.inspection.slots_stable(), id)
     }
 
     #[cfg(feature = "persistence")]
