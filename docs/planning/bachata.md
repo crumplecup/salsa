@@ -443,6 +443,26 @@ carry a nonce (about 5 of 180 instructions a cached fetch). Steps: gate the cons
 registry mints; `jar_map` of tags; the typed `ForeignIndex`; `RegistryFull`. Each measured with `fetch_path` at one codegen unit
 (reference 967,859 over 21 rounds).
 
+#### The registrar (the tree's construction phase)
+
+Facts that shaped it: `insert_jar` has one caller (the loop in `Zalsa::with_views`), so nothing registers after construction; only the
+tracked-function jar uses the `&mut Zalsa` that `Jar::create_ingredients` is given (to find its struct's index, which "cannot panic"
+because `jars.sort_by(kind)` puts structs first, and to `register_column` into two per-struct `Vec<Vec<_>>` that `resize_with`); the
+readers of those tables (restore decode, `memo_key_input`, `forget_memos_for_inputs`, `keys`, `is_memo_slot`) all take a struct index
+from a page or a snapshot and `.get(n)` it. Proved in `prototypes/registry/deps.rs` (untracked): a function jar added before its
+struct still gets the struct at the lower index, adding twice is a no-op, and the row is there when the column is registered.
+
+- `Registrar` owns the registry, `jar_map`, the id-struct map, `ingredients_requiring_reset`, the persistence jar list and the two
+  per-struct tables; it is built and sealed before `Zalsa` exists, and the sealed form has no growth API.
+- `Jar` has `type Kind`, `type Deps`, `dependencies(&mut Registrar) -> Deps` (adds what the jar needs, idempotently, before the jar takes
+  its first index) and `create(&mut Registrar, first: IngredientIndex<Kind>, Deps)`. A function jar's `Deps` are its structs' tags, so
+  there is no ordering to rely on and no missing struct. `IngredientIndex<Struct>` is a third sealed kind next to `AnyKind` and
+  `Function`, made by the registrar; `of_function_made_with` and its assert in `insert_jar` go.
+- `SalsaStructInDb::lookup_ingredient_index(&Zalsa)` splits: `register(&mut Registrar) -> IngredientIndices` (construction, infallible)
+  and the run-time read at `database.rs:587` (a boundary door, typed error).
+- A page records an `IngredientIndex<Struct>`, so the readers index the per-struct tables with the page's own tag; only a snapshot's
+  number goes through admit. The jar list is still sorted structs first, so indices of existing databases do not move.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
