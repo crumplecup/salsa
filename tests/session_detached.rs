@@ -57,7 +57,7 @@ fn what_was_detached_is_found_again_in_a_later_session() {
     .unwrap();
 
     let got = salsa::with_session(&db as &dyn Database, |session| {
-        let key = session.attach::<Cell>(kept);
+        let key = session.attach::<Cell>(kept).unwrap();
         double::in_session(session, key)
     })
     .unwrap();
@@ -76,7 +76,7 @@ fn a_handle_goes_to_another_thread_and_is_attached_by_a_player() {
                 .spawn(move || {
                     // The thread has only the handle, which is not borrowed from anything.
                     salsa::with_session(&handle as &dyn Database, |session| {
-                        let key = session.attach::<Cell>(kept);
+                        let key = session.attach::<Cell>(kept).unwrap();
                         double::in_session(session, key)
                     })
                     .unwrap()
@@ -103,9 +103,9 @@ fn a_handle_of_a_tracked_and_an_interned_struct_is_found_again() {
         })
         .unwrap();
     salsa::with_session(&db as &dyn Database, |session| {
-        let node_slot = session.slotted(session.attach::<Node<'_>>(node_kept));
+        let node_slot = session.slotted(session.attach::<Node<'_>>(node_kept).unwrap());
         assert_eq!(*Node::weight_in(node_slot, session), 105);
-        let name_slot = session.slotted(session.attach::<Name<'_>>(name_kept));
+        let name_slot = session.slotted(session.attach::<Name<'_>>(name_kept).unwrap());
         assert_eq!(Name::text_in(name_slot, session), "hello");
     })
     .unwrap();
@@ -131,7 +131,6 @@ fn the_same_struct_is_the_same_handle() {
 }
 
 #[test]
-#[should_panic(expected = "another storage")]
 fn a_handle_of_one_storage_is_not_attached_in_another() {
     let a = salsa::DatabaseImpl::default();
     let b = salsa::DatabaseImpl::default();
@@ -142,13 +141,14 @@ fn a_handle_of_one_storage_is_not_attached_in_another() {
         session.detach(session.adopt(cell))
     })
     .unwrap();
-    let _ = salsa::with_session(&b as &dyn Database, |session| {
-        let _ = session.attach::<Cell>(kept);
-    });
+    let attached = salsa::with_session(&b as &dyn Database, |session| {
+        session.attach::<Cell>(kept).err()
+    })
+    .unwrap();
+    assert_eq!(attached, Some(salsa::AttachError::OtherStorage));
 }
 
 #[test]
-#[should_panic(expected = "write lock taken")]
 fn a_handle_of_a_tracked_struct_that_no_longer_exists_is_not_attached() {
     let mut db = salsa::DatabaseImpl::default();
     let cell = Cell::new(&db, 5);
@@ -162,9 +162,11 @@ fn a_handle_of_a_tracked_struct_that_no_longer_exists_is_not_attached() {
     cell.set_value(&mut db).to(0);
     assert!(node_of(&db, cell).is_none());
 
-    let _ = salsa::with_session(&db as &dyn Database, |session| {
-        let _ = session.attach::<Node<'_>>(kept);
-    });
+    let attached = salsa::with_session(&db as &dyn Database, |session| {
+        session.attach::<Node<'_>>(kept).err()
+    })
+    .unwrap();
+    assert_eq!(attached, Some(salsa::AttachError::Deleted));
 }
 
 #[test]
@@ -184,14 +186,13 @@ fn a_handle_is_found_again_for_a_database_with_no_session() {
 
     // As a query body has it: a database, and no session.
     let dyn_db: &dyn Database = &db;
-    let node = node_kept.to_db(dyn_db);
+    let node = node_kept.to_db(dyn_db).unwrap();
     assert_eq!(*node.weight(dyn_db), 105);
-    assert_eq!(name_kept.to_db(dyn_db).text(dyn_db), "hello");
-    assert_eq!(*cell_kept.to_db(dyn_db).value(dyn_db), 5);
+    assert_eq!(name_kept.to_db(dyn_db).unwrap().text(dyn_db), "hello");
+    assert_eq!(*cell_kept.to_db(dyn_db).unwrap().value(dyn_db), 5);
 }
 
 #[test]
-#[should_panic(expected = "another storage")]
 fn a_handle_is_not_found_again_for_the_database_of_another_storage() {
     let a = salsa::DatabaseImpl::default();
     let b = salsa::DatabaseImpl::default();
@@ -201,5 +202,8 @@ fn a_handle_is_not_found_again_for_the_database_of_another_storage() {
         session.detach(session.adopt(cell))
     })
     .unwrap();
-    let _ = kept.to_db(&b as &dyn Database);
+    assert!(matches!(
+        kept.to_db(&b as &dyn Database),
+        Err(salsa::OtherStorage)
+    ));
 }

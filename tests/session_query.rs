@@ -35,7 +35,7 @@ fn make_node(db: &dyn Database, cell: Cell) -> Detached<Node<'static>> {
 #[salsa::tracked(returns(copy))]
 fn read_node(db: &dyn Database, cell: Cell) -> u32 {
     let handle = make_node(db, cell);
-    *handle.to_db(db).weight(db)
+    *handle.to_db(db).unwrap().weight(db)
 }
 
 #[test]
@@ -46,11 +46,11 @@ fn a_query_makes_a_struct_and_gives_back_a_handle_that_is_found_again() {
 
     // Found again with no session and no query, as the handle is data.
     let dyn_db: &dyn Database = &db;
-    assert_eq!(*handle.to_db(dyn_db).weight(dyn_db), 105);
+    assert_eq!(*handle.to_db(dyn_db).unwrap().weight(dyn_db), 105);
 
     // And in a session, where it is a key.
     let got = salsa::with_session(dyn_db, |session| {
-        let slot = session.slotted(session.attach::<Node<'_>>(handle));
+        let slot = session.slotted(session.attach::<Node<'_>>(handle).unwrap());
         *Node::weight_in(slot, session)
     })
     .unwrap();

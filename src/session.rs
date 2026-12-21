@@ -107,6 +107,16 @@ impl<D> Detached<D> {
     pub fn id(self) -> Id {
         self.id
     }
+
+    /// Whether the handle is of the storage of `zalsa`, which is all that a handle says of where it is from.
+    #[inline(always)]
+    fn of_storage(&self, zalsa: &Zalsa) -> Result<(), OtherStorage> {
+        if self.storage == zalsa.nonce() {
+            Ok(())
+        } else {
+            Err(OtherStorage)
+        }
+    }
 }
 
 impl<D: Detachable> Detached<D> {
@@ -114,16 +124,14 @@ impl<D: Detachable> Detached<D> {
     /// body, for one). The storage is looked at, and what is at the slot is looked at when it is read, as
     /// for any key.
     ///
-    /// # Panics
-    ///
-    /// If the handle is of another storage than `db`'s.
+    /// The handle is of another storage than `db`'s: that is the error.
     #[inline]
-    pub fn to_db<'db, Db: ?Sized + Database>(self, db: &'db Db) -> D::At<'db> {
-        assert!(
-            self.storage == db.zalsa().nonce(),
-            "a detached handle is of another storage than the database it was asked to be found in"
-        );
-        <D::At<'db> as crate::id::FromId>::from_id(self.id)
+    pub fn to_db<'db, Db: ?Sized + Database>(
+        self,
+        db: &'db Db,
+    ) -> Result<D::At<'db>, OtherStorage> {
+        self.of_storage(db.zalsa())?;
+        Ok(<D::At<'db> as crate::id::FromId>::from_id(self.id))
     }
 }
 
@@ -352,30 +360,74 @@ where
 
 /// The door of a detached handle, which is the same for a session and a movement: it is of this storage,
 /// and what is at its slot is looked at once.
-/// What a detached handle of a struct that is gone is given when it is attached: the panic that `attach` says it is.
-#[cold]
-#[inline(never)]
-fn attached_slot_is_gone(gone: crate::Gone) -> ! {
-    panic!("a detached handle names a struct that is no longer live: {gone:?}")
+/// The handle of a detached struct is of another storage than the one that was asked to find it: all that a handle says of where it is
+/// from is the identity of its storage, so no other storage can have it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OtherStorage;
+
+impl std::fmt::Display for OtherStorage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "a detached handle is of another storage than the one that was asked to find it",
+        )
+    }
+}
+
+impl std::error::Error for OtherStorage {}
+
+impl From<OtherStorage> for AttachError {
+    fn from(_: OtherStorage) -> Self {
+        Self::OtherStorage
+    }
+}
+
+/// Why a detached handle was not let in: what it names is not there to be found by the storage that was asked, as the handle may have
+/// been kept for longer than the struct was, or taken to another storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachError {
+    /// The handle is of another storage than the one that was asked to attach it.
+    OtherStorage,
+    /// The query that made the struct ran again and did not make it again.
+    Deleted,
+    /// The slot of the struct was reused for another struct.
+    Replaced,
+}
+
+impl std::fmt::Display for AttachError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::OtherStorage => {
+                "a detached handle is of another storage than the one that was asked to attach it"
+            }
+            Self::Deleted => "a detached handle names a struct that was deleted",
+            Self::Replaced => "a detached handle names a slot that was reused for another struct",
+        })
+    }
+}
+
+impl std::error::Error for AttachError {}
+
+impl From<crate::Gone> for AttachError {
+    fn from(gone: crate::Gone) -> Self {
+        match gone {
+            crate::Gone::Deleted => Self::Deleted,
+            crate::Gone::Replaced => Self::Replaced,
+        }
+    }
 }
 
 #[inline]
 fn attach_to<'s, 'b, S: Detachable>(
     zalsa: &'s Zalsa,
     detached: Detached<S::Static>,
-) -> Branded<'s, 'b, S> {
-    assert!(
-        detached.storage == zalsa.nonce(),
-        "a detached handle is of another storage than the session that was asked to attach it"
-    );
-    Branded {
+) -> Result<Branded<'s, 'b, S>, AttachError> {
+    detached.of_storage(zalsa)?;
+    Ok(Branded {
         id: detached.id,
-        guard: zalsa
-            .open_for::<S>(detached.id)
-            .unwrap_or_else(|gone| attached_slot_is_gone(gone)),
+        guard: zalsa.open_for::<S>(detached.id)?,
         _brand: Brand(PhantomData),
         _of: PhantomData,
-    }
+    })
 }
 
 /// What a job gave back, and what was raised on its thread while it ran.
@@ -423,9 +475,12 @@ impl<'s, 'b> Movement<'s, 'b> {
     }
 
     /// The door for what was detached: it is found again in this movement's storage, and what is not of
-    /// it is not let in. As [`Self::adopt`], it is looked at once for every player.
+    /// it is not let in, nor is a struct that is gone. As [`Self::adopt`], it is looked at once for every player.
     #[inline]
-    pub fn attach<S: Detachable>(&self, detached: Detached<S::Static>) -> Branded<'s, 'b, S> {
+    pub fn attach<S: Detachable>(
+        &self,
+        detached: Detached<S::Static>,
+    ) -> Result<Branded<'s, 'b, S>, AttachError> {
         attach_to(self.zalsa, detached)
     }
 
@@ -666,10 +721,13 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
         }
     }
 
-    /// The door for what was detached, in this session's storage: it panics, as [`Self::adopt`] does,
-    /// when what is asked for is not of it, and when it is no longer a live slot.
+    /// The door for what was detached, in this session's storage: what is not of it is not let in, nor is a struct that is no
+    /// longer a live slot.
     #[inline]
-    pub fn attach<S: Detachable>(&self, detached: Detached<S::Static>) -> Branded<'s, 'b, S> {
+    pub fn attach<S: Detachable>(
+        &self,
+        detached: Detached<S::Static>,
+    ) -> Result<Branded<'s, 'b, S>, AttachError> {
         attach_to(self.zalsa, detached)
     }
 

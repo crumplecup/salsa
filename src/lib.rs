@@ -454,8 +454,8 @@ pub use self::salsa_value::{Retained, SalsaValue};
 #[cfg(feature = "persistence")]
 pub use self::save::{SaveError, SaveErrorKind};
 pub use self::session::{
-    Branded, Detached, Movement, Query, Seared, Session, Slotted, with_movement, with_query,
-    with_session,
+    AttachError, Branded, Detached, Movement, OtherStorage, Query, Seared, Session, Slotted,
+    with_movement, with_query, with_session,
 };
 pub use self::storage::{Storage, StorageHandle};
 pub use self::trace::{Handle, Trace, Tracer};

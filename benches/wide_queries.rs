@@ -292,7 +292,7 @@ fn run_attached(db: &dyn Database, kept: &[salsa::Detached<Cell>], types: usize)
     salsa::with_session(db, |session| {
         let mut sum = 0_u32;
         for &detached in kept {
-            let cell = session.attach::<Cell>(black_box(detached));
+            let cell = session.attach::<Cell>(black_box(detached)).unwrap();
             for query in &QUERIES_IN[..types] {
                 sum = sum.wrapping_add(query(session, cell));
             }
