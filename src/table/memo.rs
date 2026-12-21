@@ -29,8 +29,14 @@ pub(crate) trait HasColumn<M: Memo> {
     /// The column of the memos, as the type they are.
     fn column(&self) -> &Column<M, Self::Shape>;
 
-    /// The guard of the slot of the salsa struct `id` that the query is of, in the storage `zalsa`.
-    fn guard<'z>(&self, zalsa: &'z Zalsa, id: Id) -> SlotGuard<'z, Self::Shape>;
+    /// The guard of the slot of the salsa struct `id` that the query is of, in the storage `zalsa`, for a caller that holds a handle of
+    /// the struct: a struct is deleted only when the database is borrowed mutably, so what a handle names is not gone.
+    fn guard_of_live<'z>(&self, zalsa: &'z Zalsa, id: Id) -> SlotGuard<'z, Self::Shape>;
+
+    /// The guard of the slot of the salsa struct `id`, or why it names none now: for a caller whose `id` may be stale (the key of a
+    /// dependency, of an output, of a cycle head).
+    fn open<'z>(&self, zalsa: &'z Zalsa, id: Id)
+    -> Result<SlotGuard<'z, Self::Shape>, crate::Gone>;
 }
 
 /// The memo of a query for one struct: the column of the query and the guard of the struct's slot, which is all that reading, publishing
@@ -41,14 +47,24 @@ pub(crate) struct TypedSlot<'a, M, Sh: Shape> {
 }
 
 impl<'a, M: Memo, Sh: Shape> TypedSlot<'a, M, Sh> {
-    /// The slot of `id` for the memo of an ingredient, in the storage it is bound to.
+    /// The slot of `id` for the memo of an ingredient, in the storage it is bound to, for a caller that holds a handle of the struct.
     #[inline(always)]
-    pub(crate) fn new<I: HasColumn<M, Shape = Sh>>(ingredient: Bound<'a, I>, id: Id) -> Self {
-        let guard = ingredient.guard(ingredient.zalsa(), id);
+    pub(crate) fn of_live<I: HasColumn<M, Shape = Sh>>(ingredient: Bound<'a, I>, id: Id) -> Self {
+        let guard = ingredient.guard_of_live(ingredient.zalsa(), id);
         Self::at(ingredient, guard)
     }
 
-    /// [`Self::new`] for a caller that has the guard of the slot, which was found in the storage the ingredient is bound to.
+    /// The slot of `id` for the memo of an ingredient, or why `id` names none now: for a caller whose `id` may be stale.
+    #[inline(always)]
+    pub(crate) fn open<I: HasColumn<M, Shape = Sh>>(
+        ingredient: Bound<'a, I>,
+        id: Id,
+    ) -> Result<Self, crate::Gone> {
+        let guard = ingredient.open(ingredient.zalsa(), id)?;
+        Ok(Self::at(ingredient, guard))
+    }
+
+    /// [`Self::of_live`] for a caller that has the guard of the slot, which was found in the storage the ingredient is bound to.
     #[inline(always)]
     pub(crate) fn at<I: HasColumn<M, Shape = Sh>>(
         ingredient: Bound<'a, I>,

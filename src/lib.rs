@@ -527,7 +527,8 @@ pub mod plumbing {
     pub use crate::revision::{AtomicRevision, Revision};
     pub use crate::runtime::{Runtime, Stamp, stamp};
     pub use crate::salsa_struct::{
-        Detachable, SalsaStructInDb, SlotStruct, assert_supertype_no_overlap,
+        CanBeGone, Detachable, Fate, FateOf, Immortal, Mortal, SalsaStructInDb, SlotStruct,
+        assert_supertype_no_overlap,
     };
     pub use crate::salsa_value::Retained;
     pub use crate::salsa_value::helper::{

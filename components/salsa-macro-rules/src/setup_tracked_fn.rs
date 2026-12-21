@@ -222,7 +222,7 @@ macro_rules! setup_tracked_fn {
                             zalsa.guard::<$zalsa::interned::Value<$Configuration>>(id)
                         }
 
-                        const CAN_BE_GONE: bool = false;
+                        type Fate = $zalsa::Immortal;
 
                         #[inline]
                         fn try_guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {

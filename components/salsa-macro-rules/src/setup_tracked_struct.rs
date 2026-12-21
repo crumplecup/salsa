@@ -338,7 +338,7 @@ macro_rules! setup_tracked_struct {
                     zalsa.guard::<$zalsa_struct::Value<$Configuration>>(id)
                 }
 
-                const CAN_BE_GONE: bool = true;
+                type Fate = $zalsa::Mortal;
 
                 #[inline]
                 fn try_guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {

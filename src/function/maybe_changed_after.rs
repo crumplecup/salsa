@@ -130,14 +130,9 @@ where
         // The key may be stale: a memo that depends on a query of a tracked struct is verified through the key of that
         // struct after the query that made it ran again and did not make it again. What is gone has changed.
         //
-        // A kind of struct that is never deleted has no stale key to look for, and is read as it always was.
-        let memo_slot = if Self::KEY_CAN_BE_STALE {
-            let Ok(memo_slot) = self.try_memo_slot(zalsa, id) else {
-                return VerifyResult::changed();
-            };
-            memo_slot
-        } else {
-            self.memo_slot(zalsa, id)
+        // A kind of struct that is never deleted has no stale key: for it, the answer is always the slot.
+        let Ok(memo_slot) = self.memo_slot(zalsa, id) else {
+            return VerifyResult::changed();
         };
         loop {
             crate::tracing::debug!(
@@ -299,7 +294,9 @@ where
                 // Re-executing is the cold end of verifying, and the ingredient is not given
                 // with the storage, so what is shown here is checked once, before the query runs.
                 let this = Bound::checked(zalsa, self);
-                let slot = TypedSlot::new(this, database_key_index.key_index());
+                let Ok(slot) = TypedSlot::open(this, database_key_index.key_index()) else {
+                    return Some(VerifyResult::changed());
+                };
                 let memo = this.execute(db, claim_guard, Some(old_memo), &slot)?;
                 let changed_at = memo.header.revisions.changed_at;
 

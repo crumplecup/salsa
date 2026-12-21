@@ -713,22 +713,22 @@ impl Zalsa {
         self.store.runtime.table_mut()
     }
 
-    /// Returns the guard of the slot of the salsa struct with the given id
-    ///
-    /// Out of line: a hit looks at it for the salsa struct a query is keyed by, which many queries
-    /// share, so this is one copy for each such struct and not one for each query.
+    /// The guard of the slot of a struct that the caller knows is live: it holds a handle of it for `'db` (a tracked struct is
+    /// deleted only when the database is borrowed mutably), or it is the query that is running for it. This is the one way to take
+    /// the slot of a struct that can be gone without asking whether it is.
     #[cfg_attr(feature = "persistence", inline(never))]
-    pub(crate) fn guard_for<T: SalsaStructInDb>(&self, id: Id) -> SlotGuard<'_, T::Shape> {
+    pub(crate) fn guard_of_live<T: SalsaStructInDb>(&self, id: Id) -> SlotGuard<'_, T::Shape> {
         T::guard(self, id)
     }
 
-    /// As [`Self::guard_for`], for an id that may be stale: what is not there to read is an error.
+    /// The guard of the slot `id` names, or why it names none now: for a caller that holds no handle of the struct, so that the id
+    /// may be stale.
     #[cfg_attr(feature = "persistence", inline(never))]
-    pub(crate) fn try_guard_for<T: SalsaStructInDb>(
+    pub(crate) fn open_for<T: SalsaStructInDb>(
         &self,
         id: Id,
     ) -> Result<SlotGuard<'_, T::Shape>, crate::Gone> {
-        T::try_guard(self, id)
+        T::open(self, id)
     }
 
     /// The guard of the slot `id`, which holds a `T`.

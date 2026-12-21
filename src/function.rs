@@ -729,19 +729,28 @@ impl<C: Configuration> crate::table::memo::HasColumn<Memo<C>> for IngredientImpl
     }
 
     #[inline(always)]
-    fn guard<'z>(
+    fn guard_of_live<'z>(
         &self,
         zalsa: &'z Zalsa,
         id: Id,
     ) -> crate::table::column::SlotGuard<'z, C::StructShape> {
-        zalsa.guard_for::<C::SalsaStruct<'_>>(id)
+        zalsa.guard_of_live::<C::SalsaStruct<'_>>(id)
+    }
+
+    #[inline(always)]
+    fn open<'z>(
+        &self,
+        zalsa: &'z Zalsa,
+        id: Id,
+    ) -> Result<crate::table::column::SlotGuard<'z, C::StructShape>, crate::Gone> {
+        zalsa.open_for::<C::SalsaStruct<'_>>(id)
     }
 }
 
 impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>> {
     #[cfg(feature = "persistence")]
     fn insert_memo(self, id: Id, memo: memo::Memo<C>) -> &'db memo::Memo<C> {
-        let slot = TypedSlot::new(self, id);
+        let slot = TypedSlot::of_live(self, id);
         self.insert_memo_at(self.database_key_index(id), memo, &slot)
     }
 
@@ -912,7 +921,7 @@ where
     }
 
     fn memo<'db>(&'db self, zalsa: &'db Zalsa, input: Id) -> Option<ErasedMemo<'db>> {
-        self.memo_slot(zalsa, input).get().map(ErasedMemo::of)
+        self.memo_slot(zalsa, input).ok()?.get().map(ErasedMemo::of)
     }
 
     #[cfg(feature = "persistence")]
@@ -1179,12 +1188,12 @@ where
         output_key: crate::Id,
     ) {
         let database_key_index = self.database_key_index(output_key);
-        let memo_slot = self.memo_slot(zalsa, output_key);
+        let memo_slot = self.memo_slot(zalsa, output_key).ok();
         specify::validate_specified_value(
             zalsa,
             executor,
             database_key_index,
-            memo_slot.get().map(ErasedMemo::of),
+            memo_slot.and_then(|slot| slot.get()).map(ErasedMemo::of),
         );
     }
 

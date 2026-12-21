@@ -352,6 +352,13 @@ where
 
 /// The door of a detached handle, which is the same for a session and a movement: it is of this storage,
 /// and what is at its slot is looked at once.
+/// What a detached handle of a struct that is gone is given when it is attached: the panic that `attach` says it is.
+#[cold]
+#[inline(never)]
+fn attached_slot_is_gone(gone: crate::Gone) -> ! {
+    panic!("a detached handle names a struct that is no longer live: {gone:?}")
+}
+
 #[inline]
 fn attach_to<'s, 'b, S: Detachable>(
     zalsa: &'s Zalsa,
@@ -363,7 +370,9 @@ fn attach_to<'s, 'b, S: Detachable>(
     );
     Branded {
         id: detached.id,
-        guard: zalsa.guard_for::<S>(detached.id),
+        guard: zalsa
+            .open_for::<S>(detached.id)
+            .unwrap_or_else(|gone| attached_slot_is_gone(gone)),
         _brand: Brand(PhantomData),
         _of: PhantomData,
     }
@@ -387,7 +396,7 @@ impl<'s, 'b> Movement<'s, 'b> {
         let id = key.as_id();
         Branded {
             id,
-            guard: self.zalsa.guard_for::<S>(id),
+            guard: self.zalsa.guard_of_live::<S>(id),
             _brand: Brand(PhantomData),
             _of: PhantomData,
         }
@@ -466,7 +475,7 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
         let id = key.as_id();
         Branded {
             id,
-            guard: self.zalsa.guard_for::<S>(id),
+            guard: self.zalsa.guard_of_live::<S>(id),
             _brand: Brand(PhantomData),
             _of: PhantomData,
         }
@@ -631,7 +640,7 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
     fn adopt_known<S: SalsaStructInDb>(&self, id: Id) -> Branded<'s, 'b, S> {
         Branded {
             id,
-            guard: self.zalsa.guard_for::<S>(id),
+            guard: self.zalsa.guard_of_live::<S>(id),
             _brand: Brand(PhantomData),
             _of: PhantomData,
         }

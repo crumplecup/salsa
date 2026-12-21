@@ -3,7 +3,66 @@ use std::any::TypeId;
 use crate::memo_ingredient_indices::IngredientIndices;
 use crate::table::column::SlotGuard;
 use crate::zalsa::Zalsa;
-use crate::{DatabaseKeyIndex, Id};
+use crate::{DatabaseKeyIndex, Gone, Id};
+
+mod fate_sealed {
+    pub trait Sealed {}
+}
+
+/// What can become of the slot of a salsa struct: whether an id of it can be stale. It is a type, so that what a caller must do
+/// before it reads a slot by an id is decided by the kind and not by a flag that a caller may forget to look at.
+pub trait Fate: fate_sealed::Sealed + 'static {
+    /// Whether an id of this kind can name a struct that is gone.
+    const CAN_BE_GONE: bool;
+
+    /// The guard of the slot `id` names, which is the proof that it is not gone: asked for no more than the kind needs (for a
+    /// kind that is never gone, the slot is the one `id` names; for a kind that can be, the slot is checked to be).
+    fn open<S: SalsaStructInDb>(zalsa: &Zalsa, id: Id) -> Result<SlotGuard<'_, S::Shape>, Gone>;
+}
+
+/// The fate of a kind whose slots are never deleted or reused while a database is used: inputs and interned values.
+pub struct Immortal;
+
+/// The fate of a kind whose slots can be deleted and reused: a tracked struct is deleted when the query that made it runs
+/// again and does not make it again.
+pub struct Mortal;
+
+impl fate_sealed::Sealed for Immortal {}
+impl fate_sealed::Sealed for Mortal {}
+
+impl Fate for Immortal {
+    const CAN_BE_GONE: bool = false;
+
+    #[inline(always)]
+    fn open<S: SalsaStructInDb>(zalsa: &Zalsa, id: Id) -> Result<SlotGuard<'_, S::Shape>, Gone> {
+        Ok(S::guard(zalsa, id))
+    }
+}
+
+impl Fate for Mortal {
+    const CAN_BE_GONE: bool = true;
+
+    #[inline(always)]
+    fn open<S: SalsaStructInDb>(zalsa: &Zalsa, id: Id) -> Result<SlotGuard<'_, S::Shape>, Gone> {
+        S::try_guard(zalsa, id)
+    }
+}
+
+/// `true` or `false` as a type, so that a supertype can say that its fate is the one of its variants joined.
+pub struct CanBeGone<const CAN_BE_GONE: bool>;
+
+/// The fate that a flag says.
+pub trait FateOf {
+    type Fate: Fate;
+}
+
+impl FateOf for CanBeGone<false> {
+    type Fate = Immortal;
+}
+
+impl FateOf for CanBeGone<true> {
+    type Fate = Mortal;
+}
 
 /// A salsa struct whose slot a session can find once and read from: what that is is the kind's own (an
 /// input's slot with its ingredient, an interned value that was validated, a tracked struct that was
@@ -102,11 +161,21 @@ pub trait SalsaStructInDb: Sized {
     /// Return the guard of the slot of `id`, which the columns of the queries are read with.
     fn guard(zalsa: &Zalsa, id: Id) -> SlotGuard<'_, Self::Shape>;
 
-    /// Whether the slot of a struct of this kind can be deleted or reused, so that an id of it is stale: only a tracked
-    /// struct can. For a kind that cannot, a read of its memo table never needs to ask, and does not.
+    /// What can become of the slot of a struct of this kind: only a tracked struct can be deleted or reused, so that an id of it
+    /// is stale. For a kind that cannot, a read of its memo table never needs to ask, and does not.
     ///
     /// There is no default: it is for each kind to say.
-    const CAN_BE_GONE: bool;
+    type Fate: Fate;
+
+    /// Whether the slot of a struct of this kind can be deleted or reused, so that an id of it is stale.
+    const CAN_BE_GONE: bool = <Self::Fate as Fate>::CAN_BE_GONE;
+
+    /// The guard of the slot `id` names, or why it names none now: the way to a slot for a caller that has no proof that `id` is
+    /// not stale, which for a kind that is never gone is always the guard.
+    #[inline(always)]
+    fn open(zalsa: &Zalsa, id: Id) -> Result<SlotGuard<'_, Self::Shape>, Gone> {
+        <Self::Fate as Fate>::open::<Self>(zalsa, id)
+    }
 
     /// Return the memo table associated with `id`, or why `id` no longer names a struct: a tracked struct is deleted when
     /// the query that made it runs again and does not make it again, and its slot waits to be reused. Everything else that

@@ -38,7 +38,7 @@ impl<'db, C: Configuration> crate::ingredient_cache::Bound<'db, IngredientImpl<C
         let zalsa = self.zalsa();
         let this = self.ingredient();
         this.touched.touch();
-        let (new, old) = TypedSlot::new(self, id).publish(memo);
+        let (new, old) = TypedSlot::of_live(self, id).publish(memo);
         // The guard immediately queues the displaced allocation, including on unwinding.
         let old = old.map(|old| {
             let old = super::delete::SharedBox::displaced(old, zalsa);
@@ -69,33 +69,22 @@ impl<C: Configuration> IngredientImpl<C> {
         zalsa: &'db Zalsa,
         id: Id,
     ) -> Option<&'db Memo<C>> {
-        self.memo_slot(zalsa, id).get()
-    }
-
-    /// Whether the struct that this query is of can be gone, so that a key of it may be stale.
-    pub(super) const KEY_CAN_BE_STALE: bool =
-        <C::SalsaStruct<'static> as crate::plumbing::SalsaStructInDb>::CAN_BE_GONE;
-
-    /// As [`Self::memo_slot`], for a key that may be stale: the slot of the struct it names, or why it names none now. A memo
-    /// that depends on a query of a tracked struct is verified through that key after the struct is gone.
-    pub(super) fn try_memo_slot<'db>(
-        &'db self,
-        zalsa: &'db Zalsa,
-        id: Id,
-    ) -> Result<TypedSlot<'db, Memo<C>, C::StructShape>, crate::Gone> {
-        let guard = zalsa.try_guard_for::<C::SalsaStruct<'_>>(id)?;
-        Ok(TypedSlot::from_parts(&self.column, guard))
+        self.memo_slot(zalsa, id).ok()?.get()
     }
 
     /// The slot of the memo of this query for the struct `id` (as a guard of its slot and the column of the query: the memo
-    /// stays where it is for `'db`, because a replaced one is freed only under exclusive access to the storage).
+    /// stays where it is for `'db`, because a replaced one is freed only under exclusive access to the storage), or why `id`
+    /// names none now. A key that is read from a dependency, an output or a cycle head may be of a struct that is gone, and a
+    /// memo that depends on a query of a tracked struct is verified through that key after the struct is gone. For a struct that
+    /// is never gone the answer is always the slot.
     #[inline]
     pub(super) fn memo_slot<'db>(
         &'db self,
         zalsa: &'db Zalsa,
         id: Id,
-    ) -> TypedSlot<'db, Memo<C>, C::StructShape> {
-        TypedSlot::from_parts(&self.column, zalsa.guard_for::<C::SalsaStruct<'_>>(id))
+    ) -> Result<TypedSlot<'db, Memo<C>, C::StructShape>, crate::Gone> {
+        let guard = zalsa.open_for::<C::SalsaStruct<'_>>(id)?;
+        Ok(TypedSlot::from_parts(&self.column, guard))
     }
 
     /// Evicts the existing memo for the given key, replacing it
@@ -1508,7 +1497,7 @@ mod _memory_usage {
             unimplemented!()
         }
 
-        const CAN_BE_GONE: bool = false;
+        type Fate = crate::salsa_struct::Immortal;
 
         fn try_guard(_: &Zalsa, _: Id) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone> {
             unimplemented!()

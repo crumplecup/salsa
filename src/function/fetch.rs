@@ -33,7 +33,7 @@ where
         )
         .entered();
 
-        let slot = TypedSlot::new(self, id);
+        let slot = TypedSlot::of_live(self, id);
         self.read_slot(db, zalsa_local, id, slot)
     }
 
@@ -174,7 +174,7 @@ where
         // Resolve the table once, but reload the pointer after acquiring the claim.
         // Keep retries out of the first probe so a hit can return directly.
         let this = Bound::checked(zalsa, self);
-        let slot = TypedSlot::new(this, id);
+        let slot = TypedSlot::of_live(this, id);
 
         if let Some(memo) = self.fetch_hot::<NEEDS_VALUE>(zalsa, id, &slot) {
             return memo;
@@ -249,7 +249,7 @@ where
         id: Id,
     ) -> &'db Memo<C> {
         // Found again, here: a hit is not given the slot, so it is never kept in memory for a miss that may not come.
-        let slot = &TypedSlot::new(self, id);
+        let slot = &TypedSlot::of_live(self, id);
         let this = self.ingredient();
         let zalsa = self.zalsa();
         loop {
