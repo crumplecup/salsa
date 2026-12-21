@@ -110,6 +110,36 @@ it holds**, and that is also the only reader that depends on the shift (the arit
 `DecodeEnv` from disjoint fields and see whether `ExclusiveMemos::restore_memo` can run on it. If it can, the change is the size of the
 five decoders plus `restore_memo`; if it cannot, D with the `Rest` split is the design and its cost is measured first.
 
+## Step 1 as guarantees: ZSTs issued through private constructors
+
+The method (the user's, for the whole plan): name each guarantee, make it a type that only the code that establishes it can make
+(a private constructor, so holding one is the proof), and compose a guarantee by issuing the tokens it needs where it is needed.
+Placeholders, holes and put-backs are dropped as concepts: they fake an absence, and the code then has to check it hit the fake. A
+borrow split exchanges one borrow for several, and the borrow ending is the return.
+
+| guarantee | type | issued by | what it removes |
+|---|---|---|---|
+| a number names an entry of this registry | `Index` | `Registry::push`, `Registry::admit` (the cold boundary for a number from outside) | the bare-number lookup |
+| the registry only grows, so an `Index` stays valid | no way to shrink it | the type has no `remove` | `take`/`replace`, `assert_ingredient_elsewhere`, the shifted positions |
+| this entry is exclusively held | `Lease` | `Registry::split` | the `remove` and `insert`, the put-back |
+| the others are reachable, read-only, without the held one | `Others` | `Registry::split` | the arithmetic at `exclusive.rs:914` |
+| this index is the held one | `Held` (a ZST, `classify` only) | `Others::classify` | the `None`, `Option` and `Taken` of the first cut |
+| this index is not the held one | `OtherIndex<'o>` | `Others::classify` | the fallible lookup of another entry |
+| the new entry has the index it was built for | `push` hands the index to the builder | `Registry::push` | the predicted-then-asserted index of `insert_jar` (a check remains until step 2) |
+
+**Prototyped** (`prototypes/registry/registry.rs`, untracked; `rustc --test` into `target/`): the positions test (the step 1 repro:
+every other index finds its own ingredient while one is held), the held index as a `match` arm, the registry whole when the borrows
+end, and an outside number admitted once or refused. **Compile-fail, checked by hand with `rustc`**: a plain `Index` cannot be looked
+up in `Others` (E0308); `Held`, `OtherIndex` and `Index` cannot be forged (E0423); the registry cannot be used while the lease lives
+(E0502).
+
+**What the prototype does not settle**, to be answered against the real `Zalsa`:
+- The three borrows (lease, `Others`, and the rest of the storage) at once. `Registry::split` is a field-split; the rest of `Zalsa` has
+  to be borrowable beside it: D' (disjoint fields in one function) or D (`Zalsa { registry, rest }`).
+- `Index` is not branded to a registry: an `Index` of another database indexes out of bounds. That is step 2 (a nonce brand like
+  `Bound`'s), and `get` is infallible only after it.
+- Real `Ingredient` has no `index()` that a builder can be trusted with; `push` still asserts what the builder returned.
+
 ## Step 2: an index that the registry minted (L0)
 
 On top of step 1: `Bound<I>` already says an ingredient is of a storage, but the index that finds it is a number anyone can make
