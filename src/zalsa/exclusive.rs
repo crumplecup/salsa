@@ -16,7 +16,6 @@ use crate::{DatabaseKeyIndex, IngredientIndex, Revision};
 #[cfg(feature = "persistence")]
 use rustc_hash::FxHashMap;
 
-#[cfg(feature = "persistence")]
 use super::Zalsa;
 
 /// What a layer holds of the memos of one query, for the keys it has a memo or an empty slot for.
