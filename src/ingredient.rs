@@ -42,6 +42,8 @@ pub struct Location {
 #[derive(Clone, Copy)]
 pub struct OwnDatabase<'a> {
     db: &'a dyn Database,
+    /// The proof, made by the same [`crate::key::Located`] that the ingredient came from, that the ingredient is of the storage of `db`.
+    at: crate::key::Resident<'a>,
 }
 
 #[cfg(feature = "persistence")]
@@ -53,7 +55,16 @@ impl<'a> OwnDatabase<'a> {
 
     /// The storage of the database, which has the ingredient.
     pub(crate) fn storage(self) -> &'a Zalsa {
-        self.db.zalsa()
+        self.at.zalsa()
+    }
+
+    /// The database as `V`, by the cast that `cache` (the ingredient's) holds, filled from the storage if it is empty; `None` if the
+    /// storage has no view registered for `V`. The ingredient that is given this is the one that was found in the storage.
+    pub(crate) fn view<V: ?Sized + std::any::Any>(
+        self,
+        cache: &std::sync::OnceLock<crate::views::DatabaseDownCaster<V>>,
+    ) -> Option<&'a V> {
+        self.at.try_view(cache)
     }
 }
 
@@ -124,9 +135,12 @@ pub struct Linked<'a> {
 impl<'a> Linked<'a> {
     /// The ingredient at `index` of the storage of `db`.
     pub fn new(db: &'a dyn Database, index: IngredientIndex) -> Self {
+        let (ingredient, at) = crate::key::DbAndStorage::new(db)
+            .ingredient(index)
+            .into_parts();
         Self {
-            ingredient: db.zalsa().lookup_ingredient(index),
-            db: OwnDatabase { db },
+            ingredient,
+            db: OwnDatabase { db, at },
         }
     }
 
@@ -137,10 +151,15 @@ impl<'a> Linked<'a> {
 
     /// Every ingredient of the storage of `db`.
     pub(crate) fn all(db: &'a dyn Database) -> impl Iterator<Item = Linked<'a>> {
-        db.zalsa().ingredients().map(move |ingredient| Linked {
-            ingredient,
-            db: OwnDatabase { db },
-        })
+        crate::key::DbAndStorage::new(db)
+            .ingredients()
+            .map(move |located| {
+                let (ingredient, at) = located.into_parts();
+                Linked {
+                    ingredient,
+                    db: OwnDatabase { db, at },
+                }
+            })
     }
 
     pub(crate) fn ingredient(&self) -> &'a dyn Ingredient {

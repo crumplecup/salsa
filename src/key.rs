@@ -52,6 +52,15 @@ impl<'db> DbAndStorage<'db> {
 }
 
 impl<'db> DbAndStorage<'db> {
+    /// Every ingredient of this storage, as [`Self::ingredient`] finds one.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn ingredients(self) -> impl Iterator<Item = Located<'db>> {
+        self.zalsa.ingredients().map(move |ingredient| Located {
+            ingredient,
+            at: Resident(self),
+        })
+    }
+
     /// The ingredient at `index` of this storage, as it is asked about an edge: it is read out of this storage, and nothing else
     /// makes a [`Located`], so what the ingredient is given is the proof that it is this storage's own.
     #[inline]
@@ -68,6 +77,14 @@ impl<'db> DbAndStorage<'db> {
 pub(crate) struct Located<'db> {
     ingredient: &'db dyn crate::ingredient::Ingredient,
     at: Resident<'db>,
+}
+
+impl<'db> Located<'db> {
+    /// The ingredient, and the proof that it was found in the storage of the database.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn into_parts(self) -> (&'db dyn crate::ingredient::Ingredient, Resident<'db>) {
+        (self.ingredient, self.at)
+    }
 }
 
 impl Located<'_> {
@@ -108,11 +125,46 @@ impl<'db> Resident<'db> {
             Some(caster) => caster,
             None => self.fill(cache),
         };
-        // SAFETY: the cache is the ingredient's, and the ingredient is of the storage of `db` (`Located` found it there and gave
-        // it this), so the cast in it was made by that storage, or is the one it was filled with from it. A storage registers
-        // casts only from the type of the database that it is in (`Views::add` asserts it), which `ZalsaDatabase` promises `db`
-        // is, as the `#[salsa::db]` macro writes it from that storage.
+        self.cast(caster)
+    }
+
+    /// [`Self::view`], or `None` if the storage has no view registered for `V` (and the cache is empty): a restored memo can be
+    /// verified before the view of its query is, and then there is nothing to verify it with.
+    #[cfg(feature = "persistence")]
+    #[inline]
+    pub(crate) fn try_view<V: ?Sized + std::any::Any>(
+        self,
+        cache: &std::sync::OnceLock<crate::views::DatabaseDownCaster<V>>,
+    ) -> Option<&'db V> {
+        let caster = match cache.get() {
+            Some(caster) => caster,
+            None => self.try_fill(cache)?,
+        };
+        Some(self.cast(caster))
+    }
+
+    /// The database as the view `caster` casts to.
+    #[inline(always)]
+    fn cast<V: ?Sized + std::any::Any>(
+        self,
+        caster: &crate::views::DatabaseDownCaster<V>,
+    ) -> &'db V {
+        // SAFETY: the caster is from the cache of the ingredient that this was given to, and the ingredient is of the storage of
+        // `db` (`Located` found it there and gave it this), so the cast in it was made by that storage, or is the one it was
+        // filled with from it. A storage registers casts only from the type of the database that it is in (`Views::add` asserts
+        // it), which `ZalsaDatabase` promises `db` is, as the `#[salsa::db]` macro writes it from that storage.
         unsafe { caster.downcast_unchecked(self.0.db) }
+    }
+
+    #[cfg(feature = "persistence")]
+    #[cold]
+    #[inline(never)]
+    fn try_fill<V: ?Sized + std::any::Any>(
+        self,
+        cache: &std::sync::OnceLock<crate::views::DatabaseDownCaster<V>>,
+    ) -> Option<&crate::views::DatabaseDownCaster<V>> {
+        let caster = self.0.zalsa.views().try_downcaster_for::<V>()?;
+        Some(cache.get_or_init(|| *caster))
     }
 
     #[cold]

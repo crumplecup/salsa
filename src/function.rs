@@ -980,28 +980,7 @@ impl<C: Configuration> IngredientImpl<C> {
         }
     }
 
-    /// The view caster, taken from `zalsa`'s registered views if nothing has called this query
-    /// yet: a restored memo can be verified, or its contributions walked, before then.
-    #[cfg(all(feature = "accumulator", feature = "persistence"))]
-    #[inline]
-    fn view_caster_in(&self, zalsa: &Zalsa) -> &DatabaseDownCaster<C::DbView> {
-        match self.view_caster.get() {
-            Some(caster) => caster,
-            None => self.init_view_caster_from(zalsa),
-        }
-    }
-
-    #[cfg(feature = "persistence")]
-    #[cold]
-    fn init_view_caster_from(&self, zalsa: &Zalsa) -> &DatabaseDownCaster<C::DbView> {
-        zalsa.assert_ingredient(self);
-        match zalsa.views().try_downcaster_for::<C::DbView>() {
-            Some(caster) => self.view_caster.get_or_init(|| *caster),
-            None => Self::view_unregistered(),
-        }
-    }
-
-    #[cfg(feature = "persistence")]
+    #[cfg(all(feature = "persistence", feature = "accumulator"))]
     #[cold]
     #[inline(never)]
     fn view_unregistered() -> ! {
@@ -1038,11 +1017,9 @@ where
         db: crate::ingredient::OwnDatabase<'db>,
         key_index: Id,
     ) -> &'db crate::zalsa_local::QueryRevisions {
-        let (zalsa, db) = (db.storage(), db.database());
-        let view = self
-            .view_caster_in(zalsa)
-            .try_downcast(db)
-            .expect("registered query view must match its owning database");
+        let view = db
+            .view(&self.view_caster)
+            .unwrap_or_else(|| Self::view_unregistered());
         let (zalsa, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(view);
         &self
             .refresh_accumulated_memo(view, zalsa, zalsa_local, key_index)
@@ -1268,8 +1245,7 @@ where
         }
         // What is compared with may never have been asked for in this process, which is what sets a query up: set up here, if its view is registered, and told nothing of
         // if not.
-        Ingredient::init_view_caster(self, zalsa);
-        let view = self.view_caster.get()?.try_downcast(db.database())?;
+        let view = db.view(&self.view_caster)?;
         // An empty slot (a flip's result that the swap took out) is filled from what was kept for it, if that matches: what a result read is the same whether or not
         // something else has asked for it first.
         self.give_back_into_empty_slot(view, zalsa, input);
@@ -1345,11 +1321,9 @@ where
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
-        let (zalsa, db) = (db.storage(), db.database());
-        let view = self
-            .view_caster_in(zalsa)
-            .try_downcast(db)
-            .expect("registered query view must match its owning database");
+        let view = db
+            .view(&self.view_caster)
+            .unwrap_or_else(|| Self::view_unregistered());
         self.accumulated_map(view, key_index)
     }
 
@@ -1373,9 +1347,11 @@ where
     #[cfg(feature = "persistence")]
     fn init_view_caster(&self, zalsa: &Zalsa) {
         if self.view_caster.get().is_none()
-            && zalsa.views().try_downcaster_for::<C::DbView>().is_some()
+            && let Some(caster) = zalsa.views().try_downcaster_for::<C::DbView>()
         {
-            self.init_view_caster_from(zalsa);
+            // `zalsa` is a separate argument here, unlike a view through an `OwnDatabase`, so it is the one place that checks.
+            zalsa.assert_ingredient(self);
+            self.view_caster.get_or_init(|| *caster);
         }
     }
 
@@ -1803,30 +1779,27 @@ where
         }
     }
     fn verify_persisted_by_closure(&self, own: crate::ingredient::OwnDatabase<'_>) {
-        let (zalsa, db) = (own.storage(), own.database());
         // Flattened value dependencies cannot update accumulator summaries. Use
         // native verification without running queries when accumulators are enabled.
         #[cfg(feature = "accumulator")]
-        if zalsa.has_accumulators() {
+        if own.storage().has_accumulators() {
             crate::tracing::diag!(DEBUG, target: "salsa::persistence", ingredient = C::DEBUG_NAME, strategy = "native_accumulators", "verification preserves the accumulator contributor graph");
             crate::function::maybe_changed_after::running_nothing(|| {
                 crate::ingredient::PersistIngredient::verify_persisted(self, own, 0, 1);
             });
             return;
         }
-        Ingredient::init_view_caster(self, zalsa);
-        let Some(db) = crate::views::try_view::<C::DbView>(db) else {
+        let Some(db) = own.view(&self.view_caster) else {
             return;
         };
         persistence::verify_by_closure(self, crate::database::AsDynDatabase::as_dyn_database(db));
     }
     fn verify_persisted(&self, db: crate::ingredient::OwnDatabase<'_>, part: usize, parts: usize) {
-        let (zalsa, db) = (db.storage(), db.database());
+        let zalsa = db.storage();
         if !C::PERSIST {
             return;
         }
-        Ingredient::init_view_caster(self, zalsa);
-        let Some(db) = crate::views::try_view::<C::DbView>(db) else {
+        let Some(db) = db.view(&self.view_caster) else {
             return;
         };
         let started = std::time::Instant::now();
@@ -1892,7 +1865,7 @@ where
         }
     }
     fn verify_persisted_key(&self, db: crate::ingredient::OwnDatabase<'_>, input: Id) {
-        let (zalsa, db) = (db.storage(), db.database());
+        let zalsa = db.storage();
         let Some(input_ingredient) = zalsa.memo_key_input(self.database_key_index(input)) else {
             return;
         };
@@ -1907,7 +1880,7 @@ where
         if !memo.should_serialize() || memo.header.is_verified_at(zalsa.current_revision()) {
             return;
         }
-        let Some(db) = crate::views::try_view::<C::DbView>(db) else {
+        let Some(db) = db.view(&self.view_caster) else {
             return;
         };
         self.maybe_changed_after(db, input, verified_at);
