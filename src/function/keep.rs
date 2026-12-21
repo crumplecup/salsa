@@ -367,8 +367,7 @@ impl<C: super::Configuration> KeepSource for super::IngredientImpl<C> {
     }
 
     fn memo<'z>(&'z self, zalsa: &'z Zalsa, id: Id) -> Option<&'z dyn KeptMemo> {
-        let memo =
-            self.get_memo_from_table_for(zalsa, id, self.memo_ingredient_index(zalsa, id))?;
+        let memo = self.get_memo_from_table_for(zalsa, id)?;
         Some(memo)
     }
 }

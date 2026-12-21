@@ -6,15 +6,15 @@ use std::mem::MaybeUninit;
 use std::ptr::{self, NonNull};
 use std::slice;
 
-use memo::MemoTable;
 use rustc_hash::FxHashMap;
 
 use crate::sync::Mutex;
 use crate::sync::atomic::{AtomicU32, Ordering};
-use crate::table::memo::{MemoTableTypes, MemoTableWithTypes, MemoTableWithTypesMut};
+use crate::table::column::{SlotGuard, SlotGuardMut, SlotPos, StructColumns};
 use crate::zalsa::CurrentRevision;
 use crate::{Id, IngredientIndex};
 
+pub(crate) mod column;
 pub(crate) mod memo;
 
 /// Why a saved slot could not be given a place in the table.
@@ -84,7 +84,8 @@ pub struct Table {
 /// Implementors of this trait need to make sure that their type is unique with respect to
 /// their owning ingredient as the allocation strategy relies on this.
 pub unsafe trait Slot: Any + Send + Sync {
-    /// Access the [`MemoTable`][] for this slot.
+    /// Hold this slot for as long as the memos at its position are borrowed: whatever the struct's protocol is (the read lock of a
+    /// tracked struct, the validation of an interned value) so that it cannot be deleted or reused meanwhile.
     ///
     /// `current_revision` is the proof of the current revision of the database containing this slot, which only that
     /// database makes.
@@ -92,128 +93,82 @@ pub unsafe trait Slot: Any + Send + Sync {
     /// # Safety
     ///
     /// `slot` must point to an initialized `Self` of the table of that database.
-    unsafe fn memos(slot: *const Self, current_revision: CurrentRevision) -> *const MemoTable;
+    unsafe fn lock(slot: *const Self, current_revision: CurrentRevision);
 
-    /// As [`Self::memos`], for the slot that `id` names: the memo table, or why `id` does not name the struct in the slot now.
+    /// As [`Self::lock`], for the slot that `id` names: held, or why `id` does not name the struct in the slot now.
     ///
     /// A slot that cannot be deleted or reused is always the one `id` names.
     ///
     /// # Safety
     ///
-    /// As [`Self::memos`].
-    unsafe fn try_memos(
+    /// As [`Self::lock`].
+    unsafe fn try_lock(
         slot: *const Self,
         current_revision: CurrentRevision,
         id: Id,
-    ) -> Result<*const MemoTable, crate::Gone> {
+    ) -> Result<(), crate::Gone> {
         let _ = id;
-        // SAFETY: The caller's obligation is that of `memos`.
-        Ok(unsafe { Self::memos(slot, current_revision) })
+        // SAFETY: The caller's obligation is that of `lock`.
+        unsafe { Self::lock(slot, current_revision) };
+        Ok(())
     }
-
-    /// Access the memo table without validating or locking the slot.
-    ///
-    /// # Safety
-    ///
-    /// `slot` must be initialized and remain alive without reuse or destruction of its memo
-    /// storage for the entire lifetime of any references obtained through the returned pointer.
-    ///
-    /// Implementations must project the slot's own memo storage while preserving the input
-    /// pointer's provenance, including permission to mutate it when `slot` comes from exclusive
-    /// table access. Do not form an intermediate mutable reference to the whole slot: ingredients
-    /// may retain pointers to its other fields even while the table is exclusively borrowed.
-    unsafe fn memos_unchecked(slot: *const Self) -> *const MemoTable;
-
-    /// Mutably access the [`MemoTable`] for this slot.
-    fn memos_mut(&mut self) -> &mut MemoTable;
 }
 
-/// [Slot::memos]
-type SlotMemosFnErased =
-    unsafe fn(*const (), current_revision: CurrentRevision) -> *const MemoTable;
-/// [Slot::try_memos]
-type SlotTryMemosFnErased = unsafe fn(
-    *const (),
-    current_revision: CurrentRevision,
-    id: Id,
-) -> Result<*const MemoTable, crate::Gone>;
-/// [Slot::memos_unchecked]
-type SlotMemosUncheckedFnErased = unsafe fn(*const ()) -> *const MemoTable;
-
-/// [`Slot::memos`] for a slot that is erased: what [`SlotVTable`] holds, in place of a cast of the
-/// function's type.
+/// [`Slot::lock`] for a slot that is erased: what [`SlotVTable`] holds, in place of a cast of the slot.
 ///
 /// # Safety
 ///
 /// `slot` points to a `T`, and `current_revision` is that of the database that owns it.
-unsafe fn memos_of<T: Slot>(
-    slot: *const (),
-    current_revision: CurrentRevision,
-) -> *const MemoTable {
+unsafe fn lock_of<T: Slot>(slot: *const (), current_revision: CurrentRevision) {
     // SAFETY: The caller says that `slot` is a `T` and gives the revision.
-    unsafe { T::memos(slot.cast::<T>(), current_revision) }
+    unsafe { T::lock(slot.cast::<T>(), current_revision) }
 }
 
-/// [`Slot::try_memos`] for a slot that is erased.
+/// [`Slot::try_lock`] for a slot that is erased.
 ///
 /// # Safety
 ///
 /// `slot` points to a `T`, and `current_revision` is that of the database that owns it.
-unsafe fn try_memos_of<T: Slot>(
+unsafe fn try_lock_of<T: Slot>(
     slot: *const (),
     current_revision: CurrentRevision,
     id: Id,
-) -> Result<*const MemoTable, crate::Gone> {
+) -> Result<(), crate::Gone> {
     // SAFETY: The caller says that `slot` is a `T` and gives the revision.
-    unsafe { T::try_memos(slot.cast::<T>(), current_revision, id) }
-}
-
-/// [`Slot::memos_unchecked`] for a slot that is erased.
-///
-/// # Safety
-///
-/// `slot` points to an initialized `T`, with the conditions of [`Slot::memos_unchecked`].
-unsafe fn memos_unchecked_of<T: Slot>(slot: *const ()) -> *const MemoTable {
-    // SAFETY: The caller says that `slot` is an initialized `T`, and the rest.
-    unsafe { T::memos_unchecked(slot.cast::<T>()) }
+    unsafe { T::try_lock(slot.cast::<T>(), current_revision, id) }
 }
 
 struct SlotVTable {
     layout: Layout,
     /// [`Slot`] methods
-    memos: SlotMemosFnErased,
-    try_memos: SlotTryMemosFnErased,
-    memos_unchecked: SlotMemosUncheckedFnErased,
+    lock: unsafe fn(*const (), CurrentRevision),
+    try_lock: unsafe fn(*const (), CurrentRevision, Id) -> Result<(), crate::Gone>,
     /// The type name of what is stored as entries in data.
     type_name: fn() -> &'static str,
     /// A drop impl to call when the own page drops
     /// SAFETY: The caller is required to supply a valid pointer to a `Box<PageDataEntry<T>>`, and
-    /// the correct initialized length and memo types.
-    drop_impl: unsafe fn(data: *mut (), initialized: usize, memo_types: &MemoTableTypes),
+    /// the correct initialized length.
+    drop_impl: unsafe fn(data: *mut (), initialized: usize),
 }
 
 impl SlotVTable {
     const fn of<T: Slot>() -> &'static Self {
         const {
             &Self {
-                drop_impl: |data, initialized, memo_types| {
+                drop_impl: |data, initialized| {
                     // SAFETY: The caller is required to provide a valid data pointer.
                     let data = unsafe { Box::from_raw(data.cast::<PageData<T>>()) };
                     for i in 0..initialized {
                         let item = data[i].get().cast::<T>();
-                        // SAFETY: The caller is required to provide a valid initialized length.
-                        // Destroying the page excludes readers of its memos.
-                        unsafe {
-                            memo_types.attach_memos_mut((*item).memos_mut()).drop();
-                            ptr::drop_in_place(item);
-                        }
+                        // SAFETY: The caller is required to provide a valid initialized length. The memos of
+                        // the slot are in the columns of the queries, which free what they hold when they drop.
+                        unsafe { ptr::drop_in_place(item) };
                     }
                 },
                 layout: Layout::new::<T>(),
                 type_name: std::any::type_name::<T>,
-                memos: memos_of::<T>,
-                try_memos: try_memos_of::<T>,
-                memos_unchecked: memos_unchecked_of::<T>,
+                lock: lock_of::<T>,
+                try_lock: try_lock_of::<T>,
             }
         }
     }
@@ -239,7 +194,12 @@ struct Page {
     // FIXME: Move this into SlotVTable once const stable
     slot_type_id: TypeId,
 
-    memo_types: MemoTableTypes,
+    /// The columns of the queries of this page's ingredient, and what makes this page's number among its pages: which one this
+    /// is says whose page it is (see [`StructColumns::is_same`]).
+    columns: StructColumns,
+
+    /// The number of this page among the pages of its ingredient, which is how the columns find it.
+    local: u32,
 }
 
 // SAFETY: `Page` is `Send` as we make sure to only ever store `Slot` types in it which
@@ -306,7 +266,7 @@ pub(crate) struct PageWriter {
     page: PageIndex,
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SlotIndex(usize);
 
 impl SlotIndex {
@@ -322,6 +282,13 @@ impl SlotIndex {
     #[inline]
     fn masked(idx: usize) -> Self {
         Self(idx & PAGE_LEN_MASK)
+    }
+
+    /// The entry of this slot in an array that has one for each slot of a page. The index is masked, which the compiler sees is
+    /// in the array, so there is no check.
+    #[inline(always)]
+    fn entry_of<T>(self, entries: &[T; PAGE_LEN]) -> &T {
+        &entries[self.0 & PAGE_LEN_MASK]
     }
 }
 
@@ -358,22 +325,20 @@ impl Table {
     /// serialized ID: one lookup for what [`Self::initialized_ingredient_index`] and
     /// [`Self::get_raw`] check together. Generation validation remains the ingredient's responsibility.
     ///
-    /// `memo_types` is the ingredient's list of memo types, and the page must hold that same list: it
-    /// is what the page's memos were made with, so an ingredient of another storage that has this
-    /// ingredient's index cannot be taken for the owner of the slot, and what is done to the slot's
-    /// memos through the ingredient's list is done with the types they have.
+    /// `columns` is the ingredient's, and the page must hold that same one: so an ingredient of another storage that has this
+    /// ingredient's index cannot be taken for the owner of the slot.
     pub(crate) fn get_raw_of<T: Slot>(
         &self,
         id: Id,
         ingredient: IngredientIndex,
-        memo_types: &MemoTableTypes,
+        columns: &StructColumns,
     ) -> Option<SlotPtr<'_, T>> {
         if id.index() as usize / PAGE_LEN >= MAX_PAGES {
             return None;
         }
         let (page, slot) = split_id(id);
         let page = self.pages.get(page.0)?;
-        if page.ingredient != ingredient || !page.memo_types.is_same_list(memo_types) {
+        if page.ingredient != ingredient || !page.columns.is_same(columns) {
             return None;
         }
         let page = page.assert_type::<T>();
@@ -486,7 +451,7 @@ impl Table {
         &mut self,
         page_idx: PageIndex,
         ingredient: IngredientIndex,
-        memo_types: &MemoTableTypes,
+        columns: &StructColumns,
     ) {
         let page = self.pages.get_mut(page_idx.0);
 
@@ -494,7 +459,7 @@ impl Table {
             Some(page) => {
                 // Initialize the page if was created using `push_uninit_page`.
                 if page.slot_type_id == TypeId::of::<DummySlot>() {
-                    *page = Page::new::<T>(ingredient, memo_types.shared());
+                    *page = Page::new::<T>(ingredient, columns.shared());
                 }
 
                 // Ensure the page has the correct type.
@@ -509,7 +474,7 @@ impl Table {
                     self.push_uninit_page();
                 }
 
-                let allocated_idx = self.push_page::<T>(ingredient, memo_types.shared());
+                let allocated_idx = self.push_page::<T>(ingredient, columns.shared());
                 assert_eq!(
                     allocated_idx, page_idx,
                     "allocated index does not match requested index"
@@ -523,10 +488,10 @@ impl Table {
     pub(crate) fn push_writer<T: Slot>(
         &self,
         ingredient: IngredientIndex,
-        memo_types: MemoTableTypes,
+        columns: StructColumns,
     ) -> PageWriter {
         PageWriter {
-            page: self.push_page::<T>(ingredient, memo_types),
+            page: self.push_page::<T>(ingredient, columns),
         }
     }
 
@@ -550,12 +515,8 @@ impl Table {
 
     /// Allocate a new page for the given ingredient and with slots of type `T`
     #[inline]
-    fn push_page<T: Slot>(
-        &self,
-        ingredient: IngredientIndex,
-        memo_types: MemoTableTypes,
-    ) -> PageIndex {
-        PageIndex::pushed(self.pages.push(Page::new::<T>(ingredient, memo_types)))
+    fn push_page<T: Slot>(&self, ingredient: IngredientIndex, columns: StructColumns) -> PageIndex {
+        PageIndex::pushed(self.pages.push(Page::new::<T>(ingredient, columns)))
     }
 
     /// Allocate an uninitialized page.
@@ -566,11 +527,12 @@ impl Table {
         // that were not serialized should be negligible.
         PageIndex::pushed(self.pages.push(Page::new::<DummySlot>(
             IngredientIndex::new(0),
-            MemoTableTypes::default(),
+            StructColumns::default(),
         )))
     }
 
-    /// Get the memo table associated with `id` for the concrete type `T`.
+    /// The guard of the slot `id` names, of the concrete type `T`: the slot is held (by its own protocol) for as long as the guard
+    /// is, so the memos that the columns have at it can be read.
     ///
     /// `current_revision` is the proof of the current revision of the database owning this table.
     ///
@@ -578,116 +540,122 @@ impl Table {
     ///
     /// If `page` is out of bounds or the type `T` is incorrect.
     #[inline]
-    pub(crate) fn memos<T: Slot>(
+    pub(crate) fn guard<T: Slot>(
         &self,
         id: Id,
         current_revision: CurrentRevision,
-    ) -> MemoTableWithTypes<'_> {
-        let (page, slot) = split_id(id);
-        let page = self.pages[page.0].assert_type::<T>();
+    ) -> SlotGuard<'_> {
+        let (page_index, slot) = split_id(id);
+        let page = self.pages[page_index.0].assert_type::<T>();
         // Index the initialized slots, as `get` does: a raw pointer, without a reference to the slot.
-        let slot = page.page_data()[slot.0].get().cast::<T>();
+        let slot_ptr = page.page_data()[slot.0].get().cast::<T>();
 
         // SAFETY: The page type and initialized slot were checked, and the proof is of this database's
-        // current revision. Pass a raw slot pointer so
-        // tracked structs can acquire their read lock before any whole-slot borrow.
-        let memos = unsafe { &*T::memos(slot, current_revision) };
+        // current revision. Pass a raw slot pointer so tracked structs can acquire their read lock before
+        // any whole-slot borrow.
+        unsafe { T::lock(slot_ptr, current_revision) };
 
-        page.0.with_memo_types(memos)
+        SlotGuard::new(page.0.pos(page_index, slot))
     }
 
-    /// As [`Self::memos`], for a struct that may be gone: the memo table of the slot `id` names, or why it does not name what is
-    /// in the slot now. A tracked struct that was deleted has no memo table to give, and one that was replaced has another's.
+    /// As [`Self::guard`], for a struct that may be gone: the guard of the slot `id` names, or why it does not name what is
+    /// in the slot now. A tracked struct that was deleted has nothing to give, and one that was replaced has another's.
     ///
     /// # Panics
     ///
     /// If `page` is out of bounds or the type `T` is incorrect.
     #[inline]
-    pub(crate) fn try_memos<T: Slot>(
+    pub(crate) fn try_guard<T: Slot>(
         &self,
         id: Id,
         current_revision: CurrentRevision,
-    ) -> Result<MemoTableWithTypes<'_>, crate::Gone> {
-        let (page, slot) = split_id(id);
-        let page = self.pages[page.0].assert_type::<T>();
-        let slot = page.page_data()[slot.0].get().cast::<T>();
+    ) -> Result<SlotGuard<'_>, crate::Gone> {
+        let (page_index, slot) = split_id(id);
+        let page = self.pages[page_index.0].assert_type::<T>();
+        let slot_ptr = page.page_data()[slot.0].get().cast::<T>();
 
         // SAFETY: The page type and initialized slot were checked, and the proof is of this database's current revision.
-        let memos = unsafe { &*T::try_memos(slot, current_revision, id)? };
+        unsafe { T::try_lock(slot_ptr, current_revision, id)? };
 
-        Ok(page.0.with_memo_types(memos))
+        Ok(SlotGuard::new(page.0.pos(page_index, slot)))
     }
 
-    /// As [`Self::try_memos`], without a concrete type.
-    pub(crate) fn try_dyn_memos(
+    /// As [`Self::try_guard`], without a concrete type.
+    pub(crate) fn try_dyn_guard(
         &self,
         id: Id,
         current_revision: CurrentRevision,
-    ) -> Result<MemoTableWithTypes<'_>, crate::Gone> {
-        let (page, slot) = split_id(id);
-        let page = &self.pages[page.0];
+    ) -> Result<SlotGuard<'_>, crate::Gone> {
+        let (page_index, slot) = split_id(id);
+        let page = &self.pages[page_index.0];
         // SAFETY: The slot is this page's, and the proof is of the revision of the database.
-        unsafe { page.try_memos(slot, current_revision, id) }
+        unsafe { page.try_lock(slot, current_revision, id)? };
+        Ok(SlotGuard::new(page.pos(page_index, slot)))
     }
 
-    /// Get the memo table associated with `id`.
+    /// The guard of the slot `id` names.
     ///
-    /// Unlike `Table::memos`, this does not require a concrete type, and instead uses dynamic
-    /// dispatch.
+    /// Unlike [`Self::guard`], this does not require a concrete type, and instead uses dynamic dispatch.
     ///
     /// `current_revision` is the proof of the current revision of the database owning this table.
-    pub(crate) fn dyn_memos(
-        &self,
-        id: Id,
-        current_revision: CurrentRevision,
-    ) -> MemoTableWithTypes<'_> {
-        let (page, slot) = split_id(id);
-        let page = &self.pages[page.0];
+    pub(crate) fn dyn_guard(&self, id: Id, current_revision: CurrentRevision) -> SlotGuard<'_> {
+        let (page_index, slot) = split_id(id);
+        let page = &self.pages[page_index.0];
         // SAFETY: The slot is this page's, and the proof is of the revision of the database.
-        unsafe { page.memos(slot, current_revision) }
+        unsafe { page.lock(slot, current_revision) };
+        SlotGuard::new(page.pos(page_index, slot))
     }
 
-    /// Get the memo table of `id` without validating or locking its slot. The inspection keeps
-    /// the slot alive, without reuse or destruction of its memo storage, for its storage borrow.
+    /// The guard of the slot `id` names, without validating or locking it. The inspection keeps the slot alive, without
+    /// reuse or deletion, for its storage borrow.
     #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
-    pub(crate) fn inspected_memos<'storage>(
+    pub(crate) fn inspected_guard<'storage>(
         inspection: &crate::zalsa::MemoInspection<'storage>,
         id: Id,
-    ) -> MemoTableWithTypes<'storage> {
-        let (page, slot) = split_id(id);
-        let page = &inspection.storage().table().pages[page.0];
-        // SAFETY: The inspection borrows the storage's exclusive guard, which excludes slot reuse and
-        // destruction for `'storage`.
-        unsafe { page.memos_unchecked(slot) }
+    ) -> SlotGuard<'storage> {
+        let (page_index, slot) = split_id(id);
+        let page = &inspection.storage().table().pages[page_index.0];
+        // The inspection borrows the storage's exclusive guard, which excludes slot reuse and deletion for `'storage`.
+        page.checked_pos(page_index, slot).map_or_else(
+            || unreachable!("an inspected slot is an initialized one"),
+            SlotGuard::new,
+        )
     }
 
-    /// The memo table of the slot that `exclusion` holds, to change: the table is read from the page of the slot, and the
-    /// list of types is the page's own, so a table is never changed with the types of another.
-    pub(crate) fn exclusive_memos<'a>(
+    /// The columns of the ingredient of the slot `id`, which the memos of the slot are in.
+    #[cfg(feature = "salsa_unstable")]
+    pub(crate) fn inspected_columns<'storage>(
+        inspection: &crate::zalsa::MemoInspection<'storage>,
+        id: Id,
+    ) -> &'storage StructColumns {
+        let (page_index, _) = split_id(id);
+        &inspection.storage().table().pages[page_index.0].columns
+    }
+
+    /// The guard of the slot that `exclusion` holds, to change: while it is held, no reference to a memo of this slot is live, or can be
+    /// made, and it is borrowed mutably here, so this is the only view of the memos that it allows.
+    pub(crate) fn exclusive_guard<'a>(
         &'a self,
         exclusion: &'a mut impl SlotExclusion,
-    ) -> MemoTableWithTypesMut<'a> {
-        let (page, slot) = split_id(exclusion.slot());
-        // SAFETY: `exclusion` is what the trait says: while it is held, no reference to a memo of this slot is live,
-        // or can be made, and it is borrowed mutably here, so this is the only view of the memos that it allows.
-        unsafe { self.pages[page.0].memos_mut(slot) }
+    ) -> SlotGuardMut<'a> {
+        let (page_index, slot) = split_id(exclusion.slot());
+        SlotGuardMut::new(self.pages[page_index.0].pos(page_index, slot))
     }
 
-    /// Get the ingredient index and memo table associated with `id`.
-    pub(crate) fn ingredient_and_memos_mut(
+    /// Get the ingredient index and exclusive guard associated with `id`: exclusive access to the table excludes every reader.
+    pub(crate) fn ingredient_and_guard_mut(
         &mut self,
         id: Id,
-    ) -> (IngredientIndex, MemoTableWithTypesMut<'_>) {
-        let (page, slot) = split_id(id);
-        let page_index = page.0;
+    ) -> (IngredientIndex, SlotGuardMut<'_>) {
+        let (page_index, slot) = split_id(id);
         let page = self
             .pages
-            .get_mut(page_index)
-            .unwrap_or_else(|| panic!("index `{page_index}` is uninitialized"));
-        let ingredient = page.ingredient;
-        // SAFETY: Memo readers borrow the storage that owns this table, so exclusive table access
-        // excludes them for the returned view's lifetime.
-        (ingredient, unsafe { page.memos_mut(slot) })
+            .get_mut(page_index.0)
+            .unwrap_or_else(|| panic!("index `{}` is uninitialized", page_index.0));
+        (
+            page.ingredient,
+            SlotGuardMut::new(page.pos(page_index, slot)),
+        )
     }
 
     /// Restore a saved slot: initialize the page that the saved `id` is in for `T` if it is not already,
@@ -702,11 +670,11 @@ impl Table {
         &mut self,
         id: Id,
         ingredient: IngredientIndex,
-        memo_types: &MemoTableTypes,
+        columns: &StructColumns,
         value: T,
     ) -> Result<(Id, &T), RestoreAllocationError> {
         let page_idx = PageIndex::restored(id).ok_or(RestoreAllocationError::PageOutOfRange)?;
-        self.force_page::<T>(page_idx, ingredient, memo_types);
+        self.force_page::<T>(page_idx, ingredient, columns);
         // `&mut self` makes this the unique writer to the page, which is what a writer of it says.
         let mut writer = PageWriter { page: page_idx };
         self.page::<T>(page_idx)
@@ -742,13 +710,13 @@ impl Table {
     pub(crate) fn fetch_or_push_writer<T: Slot>(
         &self,
         ingredient: IngredientIndex,
-        memo_types: impl FnOnce() -> MemoTableTypes,
+        columns: impl FnOnce() -> StructColumns,
     ) -> PageWriter {
         if let Some(writer) = self.take_non_full_page(ingredient) {
             return writer;
         }
 
-        self.push_writer::<T>(ingredient, memo_types())
+        self.push_writer::<T>(ingredient, columns())
     }
 
     fn take_non_full_page(&self, ingredient: IngredientIndex) -> Option<PageWriter> {
@@ -877,7 +845,7 @@ impl<'db, T: Slot> PageView<'db, T> {
 
 impl Page {
     #[inline]
-    fn new<T: Slot>(ingredient: IngredientIndex, memo_types: MemoTableTypes) -> Self {
+    fn new<T: Slot>(ingredient: IngredientIndex, columns: StructColumns) -> Self {
         #[cfg(not(feature = "shuttle"))]
         let data: Box<PageData<T>> =
             Box::new([const { UnsafeCell::new(MaybeUninit::uninit()) }; PAGE_LEN]);
@@ -892,7 +860,8 @@ impl Page {
 
         Self {
             ingredient,
-            memo_types,
+            local: columns.next_local(),
+            columns,
             slot_vtable: SlotVTable::of::<T>(),
             slot_type_id: TypeId::of::<T>(),
             allocated: AtomicU32::new(0),
@@ -920,10 +889,20 @@ impl Page {
         }
     }
 
-    /// The memo table of `slot`, with the list of memo types that this page was made with.
-    ///
-    /// The two are of one page: the table is read from this page's own slot, and the list is the
-    /// page's own, so a table is never shown with the types of another.
+    /// The position of `slot` of this page, which is page number `page_index`.
+    #[inline]
+    fn pos(&self, page_index: PageIndex, slot: SlotIndex) -> SlotPos {
+        SlotPos::new(self.ingredient, self.local, page_index, slot)
+    }
+
+    /// As [`Self::pos`], if `slot` is an initialized slot of this page.
+    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
+    fn checked_pos(&self, page_index: PageIndex, slot: SlotIndex) -> Option<SlotPos> {
+        ((slot.0 as u32) < self.allocated.load(Ordering::Acquire))
+            .then(|| self.pos(page_index, slot))
+    }
+
+    /// Hold `slot`, by its protocol (see [`Slot::lock`]).
     ///
     /// # Safety
     ///
@@ -933,76 +912,27 @@ impl Page {
     ///
     /// If `slot` is not an initialized slot of this page.
     #[inline]
-    unsafe fn memos(
-        &self,
-        slot: SlotIndex,
-        current_revision: CurrentRevision,
-    ) -> MemoTableWithTypes<'_> {
+    unsafe fn lock(&self, slot: SlotIndex, current_revision: CurrentRevision) {
         // SAFETY: `get` checks that the slot is an initialized one of this page, which is a `slot_vtable`
         // slot, and the caller gives the revision.
-        let memos = unsafe { &*(self.slot_vtable.memos)(self.get(slot), current_revision) };
-        self.with_memo_types(memos)
+        unsafe { (self.slot_vtable.lock)(self.get(slot), current_revision) }
     }
 
-    /// As [`Self::memos`], for the slot that `id` names, or why `id` does not name what is in it.
+    /// As [`Self::lock`], for the slot that `id` names, or why `id` does not name what is in it.
     ///
     /// # Safety
     ///
-    /// As [`Self::memos`].
+    /// As [`Self::lock`].
     #[inline]
-    unsafe fn try_memos(
+    unsafe fn try_lock(
         &self,
         slot: SlotIndex,
         current_revision: CurrentRevision,
         id: Id,
-    ) -> Result<MemoTableWithTypes<'_>, crate::Gone> {
+    ) -> Result<(), crate::Gone> {
         // SAFETY: `get` checks that the slot is an initialized one of this page, which is a `slot_vtable`
         // slot, and the caller gives the revision.
-        let memos = unsafe { (self.slot_vtable.try_memos)(self.get(slot), current_revision, id)? };
-        // SAFETY: The pointer is to the memo table of the slot, which is alive and locked.
-        Ok(self.with_memo_types(unsafe { &*memos }))
-    }
-
-    /// As [`Self::memos`], without validating or locking the slot.
-    ///
-    /// # Safety
-    ///
-    /// As [`Slot::memos_unchecked`]: the slot remains alive, and its memo storage is not reused or
-    /// destroyed, for the lifetime of any reference that is got through the table.
-    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
-    #[inline]
-    unsafe fn memos_unchecked(&self, slot: SlotIndex) -> MemoTableWithTypes<'_> {
-        // SAFETY: `get` checks that the slot is an initialized one of this page; the rest is the caller's.
-        let memos = unsafe { &*(self.slot_vtable.memos_unchecked)(self.get(slot)) };
-        self.with_memo_types(memos)
-    }
-
-    /// As [`Self::memos_unchecked`], to change.
-    ///
-    /// # Safety
-    ///
-    /// As [`Self::memos_unchecked`], and no reference to a memo in the table is live, or made
-    /// other than through the view, while it is: an exclusive borrow of the page does not
-    /// exclude them, because memos are separate allocations that readers borrow through the storage.
-    #[inline]
-    unsafe fn memos_mut(&self, slot: SlotIndex) -> MemoTableWithTypesMut<'_> {
-        // Project only the memo storage, preserving pointers that the ingredient retains to other
-        // fields (e.g. the interner's hash map and LRU): a whole-slot `&mut` would invalidate them.
-        // SAFETY: `get` checks that the slot is an initialized one of this page; the rest is the caller's.
-        let memos = unsafe { &mut *(self.slot_vtable.memos_unchecked)(self.get(slot)).cast_mut() };
-        // `memos` is the memo table of a slot of this page, whose list this is; the caller excludes the
-        // references that the view could invalidate.
-        self.memo_types.attach_memos_mut(memos)
-    }
-
-    /// `memos`, which is the memo table of a slot of this page, shown with this page's list of types.
-    #[inline]
-    fn with_memo_types<'a>(&'a self, memos: &'a MemoTable) -> MemoTableWithTypes<'a> {
-        // Every caller reads `memos` from a slot of this page, and the page's slots are made
-        // with this list, which is never replaced, so every access of the table uses the same list. `'a`
-        // is the borrow of the page, which is a borrow of the table that is of one storage: memos
-        // displaced through the view are retired against that storage.
-        self.memo_types.attach_memos(memos)
+        unsafe { (self.slot_vtable.try_lock)(self.get(slot), current_revision, id) }
     }
 
     #[inline]
@@ -1030,7 +960,7 @@ impl Drop for Page {
     fn drop(&mut self) {
         let len = *self.allocated.get_mut() as usize;
         // SAFETY: We supply the data pointer and the initialized length
-        unsafe { (self.slot_vtable.drop_impl)(self.data.as_ptr(), len, &self.memo_types) };
+        unsafe { (self.slot_vtable.drop_impl)(self.data.as_ptr(), len) };
     }
 }
 
@@ -1039,15 +969,7 @@ struct DummySlot;
 
 // SAFETY: The `DummySlot type is private.
 unsafe impl Slot for DummySlot {
-    unsafe fn memos(_: *const Self, _: CurrentRevision) -> *const MemoTable {
-        unreachable!()
-    }
-
-    unsafe fn memos_unchecked(_: *const Self) -> *const MemoTable {
-        unreachable!()
-    }
-
-    fn memos_mut(&mut self) -> &mut MemoTable {
+    unsafe fn lock(_: *const Self, _: CurrentRevision) {
         unreachable!()
     }
 }
@@ -1118,7 +1040,7 @@ mod tests {
         let refused = table.allocate_restored::<DummySlot>(
             Id::from_bits(u64::from(u32::MAX)),
             IngredientIndex::new(0),
-            &MemoTableTypes::default(),
+            &StructColumns::default(),
             DummySlot,
         );
         assert_eq!(refused.err(), Some(RestoreAllocationError::PageOutOfRange));

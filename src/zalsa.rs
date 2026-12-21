@@ -34,7 +34,7 @@ use crate::ingredient::{Ingredient, Jar};
 use crate::plumbing::SalsaStructInDb;
 use crate::runtime::Runtime;
 use crate::table::Table;
-use crate::table::memo::{MemoEntryType, MemoTableTypes, MemoTableWithTypes};
+use crate::table::column::{ErasedColumn, SlotGuard};
 use crate::views::Views;
 use crate::zalsa_local::ZalsaLocal;
 use crate::{Database, Durability, Id, Revision};
@@ -160,23 +160,6 @@ impl IngredientIndex {
     }
 }
 
-/// A special secondary index *just* for ingredients that attach
-/// "memos" to salsa structs (currently: just tracked functions).
-#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct MemoIngredientIndex(u32);
-
-impl MemoIngredientIndex {
-    pub(crate) fn from_usize(u: usize) -> Self {
-        assert!(u <= u32::MAX as usize);
-        MemoIngredientIndex(u as u32)
-    }
-
-    #[inline]
-    pub(crate) fn as_usize(self) -> usize {
-        self.0 as usize
-    }
-}
-
 /// The ingredients of a storage and the runtime whose table they keep pointers into.
 ///
 /// Interned values, tracked structs and the pages' memo types are all reached through pointers that an
@@ -253,9 +236,8 @@ pub struct Zalsa {
     /// as input.
     memo_ingredient_indices: Vec<Vec<IngredientIndex>>,
 
-    /// What is stored at each of those indices, as it was registered with it: the type of a memo table's slot
-    /// is this, and nothing else says it.
-    memo_types: Vec<Vec<MemoEntryType>>,
+    /// The column of each of those functions, in the same order: what acts on the memos of a salsa struct without their type.
+    columns: Vec<Vec<crate::sync::Arc<dyn ErasedColumn>>>,
 
     /// The revision a memo layer began recording in.
     #[cfg(feature = "persistence")]
@@ -388,7 +370,7 @@ impl Zalsa {
             ingredients_requiring_reset: Vec::new(),
             scratch_epoch: 0,
             memo_ingredient_indices: Default::default(),
-            memo_types: Default::default(),
+            columns: Default::default(),
             #[cfg(feature = "persistence")]
             layer_started: Revision::start(),
             #[cfg(feature = "persistence")]
@@ -420,17 +402,15 @@ impl Zalsa {
             zalsa.has_accumulators = has_accumulators;
         }
 
-        // The function indices for each key are already in memo-slot order.
-        // Build a single immutable slice, shared with every page for that key.
-        for (key, types) in zalsa.memo_types.iter().enumerate() {
-            if types.is_empty() {
+        // The columns of each struct are given to it once, and shared with every page of it.
+        for (key, columns) in zalsa.columns.iter().enumerate() {
+            if columns.is_empty() {
                 continue;
             }
-            let types = MemoTableTypes::new(types.iter().copied());
             zalsa.store.ingredients_vec[key]
                 .as_page_owner_mut()
-                .expect("memo types are registered on the ingredient of a struct")
-                .initialize_memo_types(types);
+                .expect("columns are registered on the ingredient of a struct")
+                .initialize_columns(columns.clone());
         }
 
         zalsa
@@ -543,25 +523,25 @@ impl Zalsa {
         self.store.runtime.table_mut()
     }
 
-    /// Returns the [`MemoTable`][] for the salsa struct with the given id
+    /// Returns the guard of the slot of the salsa struct with the given id
     ///
     /// Out of line: a hit looks at it for the salsa struct a query is keyed by, which many queries
     /// share, so this is one copy for each such struct and not one for each query.
     #[cfg_attr(feature = "persistence", inline(never))]
-    pub(crate) fn memo_table_for<T: SalsaStructInDb>(&self, id: Id) -> MemoTableWithTypes<'_> {
-        T::memo_table(self, id)
+    pub(crate) fn guard_for<T: SalsaStructInDb>(&self, id: Id) -> SlotGuard<'_> {
+        T::guard(self, id)
     }
 
-    /// As [`Self::memo_table_for`], for an id that may be stale: what is not there to read is an error.
+    /// As [`Self::guard_for`], for an id that may be stale: what is not there to read is an error.
     #[cfg_attr(feature = "persistence", inline(never))]
-    pub(crate) fn try_memo_table_for<T: SalsaStructInDb>(
+    pub(crate) fn try_guard_for<T: SalsaStructInDb>(
         &self,
         id: Id,
-    ) -> Result<MemoTableWithTypes<'_>, crate::Gone> {
-        T::try_memo_table(self, id)
+    ) -> Result<SlotGuard<'_>, crate::Gone> {
+        T::try_guard(self, id)
     }
 
-    /// The memo table of the slot `id`, which holds a `T`.
+    /// The guard of the slot `id`, which holds a `T`.
     ///
     /// The table asks for the current revision of the database that owns it, so that a tracked struct
     /// can tell whether its slot is still live. This storage is that owner and knows its own revision,
@@ -571,35 +551,32 @@ impl Zalsa {
     ///
     /// If `id` is out of bounds or the slot is not a `T`.
     #[inline]
-    pub fn memos<T: crate::table::Slot>(&self, id: Id) -> MemoTableWithTypes<'_> {
+    pub fn guard<T: crate::table::Slot>(&self, id: Id) -> SlotGuard<'_> {
         self.table()
-            .memos::<T>(id, self.current_revision_of_storage())
+            .guard::<T>(id, self.current_revision_of_storage())
     }
 
-    /// As [`Zalsa::memos`], for an id that may be stale: the memo table of the slot `id` names, or why it does not name what is
+    /// As [`Zalsa::guard`], for an id that may be stale: the guard of the slot `id` names, or why it does not name what is
     /// in the slot now.
     #[inline]
-    pub fn try_memos<T: crate::table::Slot>(
-        &self,
-        id: Id,
-    ) -> Result<MemoTableWithTypes<'_>, crate::Gone> {
+    pub fn try_guard<T: crate::table::Slot>(&self, id: Id) -> Result<SlotGuard<'_>, crate::Gone> {
         self.table()
-            .try_memos::<T>(id, self.current_revision_of_storage())
+            .try_guard::<T>(id, self.current_revision_of_storage())
     }
 
-    /// As [`Zalsa::try_memos`], of whatever type the slot is.
+    /// As [`Zalsa::try_guard`], of whatever type the slot is.
     #[inline]
-    pub fn try_dyn_memos(&self, id: Id) -> Result<MemoTableWithTypes<'_>, crate::Gone> {
+    pub fn try_dyn_guard(&self, id: Id) -> Result<SlotGuard<'_>, crate::Gone> {
         self.table()
-            .try_dyn_memos(id, self.current_revision_of_storage())
+            .try_dyn_guard(id, self.current_revision_of_storage())
     }
 
-    /// The memo table of the slot `id`, of whatever type the slot is: it picks the slot's own
-    /// accessor at run time, as [`Zalsa::memos`] picks it from `T`.
+    /// The guard of the slot `id`, of whatever type the slot is: it picks the slot's own
+    /// accessor at run time, as [`Zalsa::guard`] picks it from `T`.
     #[inline]
-    pub fn dyn_memos(&self, id: Id) -> MemoTableWithTypes<'_> {
+    pub fn dyn_guard(&self, id: Id) -> SlotGuard<'_> {
         self.table()
-            .dyn_memos(id, self.current_revision_of_storage())
+            .dyn_guard(id, self.current_revision_of_storage())
     }
 
     /// Returns the ingredient at the given index, or panics if it is out-of-bounds.
@@ -705,15 +682,6 @@ impl Zalsa {
                 .get_unchecked(index.as_u32() as usize)
                 .as_ref()
         }
-    }
-
-    pub(crate) fn ingredient_index_for_memo(
-        &self,
-        struct_ingredient_index: IngredientIndex,
-        memo_ingredient_index: MemoIngredientIndex,
-    ) -> IngredientIndex {
-        self.memo_ingredient_indices[struct_ingredient_index.as_u32() as usize]
-            [memo_ingredient_index.as_usize()]
     }
 
     /// The query whose value is the saved fingerprint of the value of `query`, if there is one.
@@ -854,23 +822,20 @@ impl Zalsa {
         }
     }
 
-    pub(crate) fn next_memo_ingredient_index(
+    /// Register the column of the memos of the query `ingredient_index` with the struct that it is of.
+    pub(crate) fn register_column(
         &mut self,
         struct_ingredient_index: IngredientIndex,
         ingredient_index: IngredientIndex,
-        entry: MemoEntryType,
-    ) -> MemoIngredientIndex {
+        column: crate::sync::Arc<dyn ErasedColumn>,
+    ) {
         let idx = struct_ingredient_index.as_u32() as usize;
         if self.memo_ingredient_indices.len() <= idx {
             self.memo_ingredient_indices.resize_with(idx + 1, Vec::new);
-            self.memo_types.resize_with(idx + 1, Vec::new);
+            self.columns.resize_with(idx + 1, Vec::new);
         }
-        let memo_ingredients = &mut self.memo_ingredient_indices[idx];
-        let mi = MemoIngredientIndex::from_usize(memo_ingredients.len());
-        memo_ingredients.push(ingredient_index);
-        self.memo_types[idx].push(entry);
-
-        mi
+        self.memo_ingredient_indices[idx].push(ingredient_index);
+        self.columns[idx].push(column);
     }
 }
 

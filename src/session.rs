@@ -22,7 +22,7 @@ use crate::ingredient_cache::Bound;
 use crate::input;
 use crate::nonce::Nonce;
 use crate::salsa_struct::{Detachable, SalsaStructInDb, SlotStruct};
-use crate::table::memo::MemoTableWithTypes;
+use crate::table::column::SlotGuard;
 use crate::zalsa::{StorageNonce, Zalsa};
 use crate::zalsa_local::ZalsaLocal;
 use crate::{Database, Id};
@@ -45,7 +45,7 @@ pub struct Session<'s, 'b, Db: ?Sized> {
 /// that slot: made by [`Session::adopt`] and nothing else.
 pub struct Branded<'s, 'b, S> {
     id: Id,
-    table: MemoTableWithTypes<'s>,
+    guard: SlotGuard<'s>,
     _brand: Brand<'b>,
     _of: PhantomData<fn() -> S>,
 }
@@ -361,7 +361,7 @@ fn attach_to<'s, 'b, S: Detachable>(
     );
     Branded {
         id: detached.id,
-        table: zalsa.memo_table_for::<S>(detached.id),
+        guard: zalsa.guard_for::<S>(detached.id),
         _brand: Brand(PhantomData),
         _of: PhantomData,
     }
@@ -385,7 +385,7 @@ impl<'s, 'b> Movement<'s, 'b> {
         let id = key.as_id();
         Branded {
             id,
-            table: self.zalsa.memo_table_for::<S>(id),
+            guard: self.zalsa.guard_for::<S>(id),
             _brand: Brand(PhantomData),
             _of: PhantomData,
         }
@@ -464,7 +464,7 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
         let id = key.as_id();
         Branded {
             id,
-            table: self.zalsa.memo_table_for::<S>(id),
+            guard: self.zalsa.guard_for::<S>(id),
             _brand: Brand(PhantomData),
             _of: PhantomData,
         }
@@ -483,7 +483,7 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
     where
         C: Configuration<DbView = Db>,
     {
-        ingredient(self.db, self.zalsa).fetch_in(self.db, self.zalsa_local, key.id, key.table)
+        ingredient(self.db, self.zalsa).fetch_in(self.db, self.zalsa_local, key.id, key.guard)
     }
 }
 
@@ -629,7 +629,7 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
     fn adopt_known<S: SalsaStructInDb>(&self, id: Id) -> Branded<'s, 'b, S> {
         Branded {
             id,
-            table: self.zalsa.memo_table_for::<S>(id),
+            guard: self.zalsa.guard_for::<S>(id),
             _brand: Brand(PhantomData),
             _of: PhantomData,
         }

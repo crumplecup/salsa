@@ -1,17 +1,15 @@
-use std::any::TypeId;
+use std::any::Any;
 use std::fmt::{Debug, Formatter};
-use std::marker::PhantomData;
-use std::ptr::NonNull;
 
 use crate::cycle::{CycleHeads, empty_cycle_heads};
 #[cfg(feature = "persistence")]
 use crate::function::maybe_changed_after::ShallowUpdate;
 use crate::function::{Configuration, IngredientImpl};
 use crate::key::DatabaseKeyIndex;
-use crate::memo_ingredient_indices::MemoIndex;
 use crate::revision::AtomicRevision;
 use crate::sync::atomic::Ordering;
-use crate::table::memo::{DummyMemo, MemoSlot, MemoTableWithTypesMut, ToDynMemo};
+use crate::table::column::SlotGuardMut;
+use crate::table::memo::TypedSlot;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::{QueryOriginRef, QueryRevisions};
 use crate::{Event, EventKind, Id, Revision};
@@ -33,7 +31,6 @@ impl<'db, C: Configuration> crate::ingredient_cache::Bound<'db, IngredientImpl<C
         self,
         id: Id,
         memo: Box<Memo<C>>,
-        memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> (
         &'db Memo<C>,
         Option<super::delete::RetireOnDrop<'db, Memo<C>>>,
@@ -41,9 +38,7 @@ impl<'db, C: Configuration> crate::ingredient_cache::Bound<'db, IngredientImpl<C
         let zalsa = self.zalsa();
         let this = self.ingredient();
         this.touched.touch();
-        let (new, old) = zalsa
-            .memo_table_for::<C::SalsaStruct<'_>>(id)
-            .insert(memo_ingredient_index.untyped(), memo);
+        let (new, old) = TypedSlot::new(self, id).publish(memo);
         // The guard immediately queues the displaced allocation, including on unwinding.
         let old = old.map(|old| {
             let old = super::delete::SharedBox::displaced(old, zalsa);
@@ -73,9 +68,8 @@ impl<C: Configuration> IngredientImpl<C> {
         &'db self,
         zalsa: &'db Zalsa,
         id: Id,
-        memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> Option<&'db Memo<C>> {
-        self.memo_slot(zalsa, id, memo_ingredient_index).get()
+        self.memo_slot(zalsa, id).get()
     }
 
     /// Whether the struct that this query is of can be gone, so that a key of it may be stale.
@@ -85,40 +79,27 @@ impl<C: Configuration> IngredientImpl<C> {
     /// As [`Self::memo_slot`], for a key that may be stale: the slot of the struct it names, or why it names none now. A memo
     /// that depends on a query of a tracked struct is verified through that key after the struct is gone.
     pub(super) fn try_memo_slot<'db>(
-        &self,
+        &'db self,
         zalsa: &'db Zalsa,
         id: Id,
-        memo_ingredient_index: MemoIndex<Memo<C>>,
-    ) -> Result<MemoSlot<'db>, crate::Gone> {
-        let table = zalsa.try_memo_table_for::<C::SalsaStruct<'_>>(id)?;
-        // SAFETY: The table stores 'static memos (to support `Any`), but the memos remain valid
-        // for `'db` because dropping them is delayed until the end of the revision.
-        Ok(unsafe { MemoSlot::new(table, memo_ingredient_index.untyped()) })
+    ) -> Result<TypedSlot<'db, Memo<C>>, crate::Gone> {
+        let guard = zalsa.try_guard_for::<C::SalsaStruct<'_>>(id)?;
+        Ok(TypedSlot::from_parts(&self.column, guard))
     }
 
+    /// The slot of the memo of this query for the struct `id` (as a guard of its slot and the column of the query: the memo
+    /// stays where it is for `'db`, because a replaced one is freed only under exclusive access to the storage).
     #[inline]
-    pub(super) fn memo_slot<'db>(
-        &self,
-        zalsa: &'db Zalsa,
-        id: Id,
-        memo_ingredient_index: MemoIndex<Memo<C>>,
-    ) -> MemoSlot<'db> {
-        // SAFETY: The table stores 'static memos (to support `Any`), but the memos remain valid
-        // for `'db` because dropping them is delayed until the end of the revision.
-        unsafe {
-            MemoSlot::new(
-                zalsa.memo_table_for::<C::SalsaStruct<'_>>(id),
-                memo_ingredient_index.untyped(),
-            )
-        }
+    pub(super) fn memo_slot<'db>(&'db self, zalsa: &'db Zalsa, id: Id) -> TypedSlot<'db, Memo<C>> {
+        TypedSlot::from_parts(&self.column, zalsa.guard_for::<C::SalsaStruct<'_>>(id))
     }
 
     /// Evicts the existing memo for the given key, replacing it
     /// with an equivalent memo that has no value. If the memo is untracked
     /// or has values assigned as output of another query, this has no effect.
     pub(super) fn evict_value_from_memo_for(
-        table: MemoTableWithTypesMut<'_>,
-        memo_ingredient_index: MemoIndex<Memo<C>>,
+        column: &crate::table::column::Column<Memo<C>>,
+        guard: &mut SlotGuardMut<'_>,
     ) -> Eviction {
         let mut outcome = Eviction::Refused;
         let map = |memo: &mut Memo<C>| {
@@ -134,7 +115,7 @@ impl<C: Configuration> IngredientImpl<C> {
             memo.detach_if_no_ram_payload();
         };
 
-        table.map_memo(memo_ingredient_index.untyped(), map);
+        column.map(guard, map);
         outcome
     }
 }
@@ -201,25 +182,23 @@ pub(super) enum SpilledAt {
     Held(Box<[u8]>),
 }
 
-/// A shared, type-erased handle to a [`Memo`].
-///
-/// `data` points to the base address of the `Memo<C>` allocation with spatial provenance
-/// covering the entire allocation, which remains valid for shared access for `'db`, even after
-/// replacement. `to_dyn_fn` and `type_id` describe the same `C`.
+/// A shared handle to a [`Memo`] that does not say its query: the header, which every memo has, and the memo as what every memo is.
 #[derive(Clone, Copy)]
 pub(crate) struct ErasedMemo<'db> {
-    /// A pointer to the base address of the [`Memo`] allocation, with spatial provenance covering
-    /// the entire allocation.
-    data: NonNull<DummyMemo>,
+    header: &'db MemoHeader,
+    memo: &'db dyn crate::table::memo::Memo,
+}
 
-    /// Coerces `data` to a trait object using the vtable for its concrete memo type.
-    to_dyn_fn: ToDynMemo,
+/// A slot that gives its memo without its query: what code that is one copy for every query is given.
+pub(super) trait ErasedSlot<'db> {
+    fn get_erased(&self) -> Option<ErasedMemo<'db>>;
+}
 
-    /// The concrete memo type, used to assert that downcasts match the registered memo type.
-    type_id: TypeId,
-
-    /// Binds shared access to the allocation lifetime.
-    _lifetime: PhantomData<&'db ()>,
+impl<'db, C: Configuration> ErasedSlot<'db> for TypedSlot<'db, Memo<C>> {
+    #[inline(always)]
+    fn get_erased(&self) -> Option<ErasedMemo<'db>> {
+        self.get().map(ErasedMemo::of)
+    }
 }
 
 /// [`verify_header`], in one copy for every query: each query has its own fetch, and everything a fetch
@@ -267,26 +246,23 @@ enum ErasedReplaced {
     ToLayers(Option<super::delete::OwnedMemo>),
 }
 
-/// Publish `memo` in `table`, which is what every query does when it has run, in one copy for every
-/// query: the query knows its type only as far as it makes the allocation, and what is done with it
-/// does not depend on it. A memo that has no value is published the same.
+/// What publishing a memo does once the table holds it, which is what every query does when it has run, in one copy for every
+/// query: it is given what the memo displaced, without its type. A memo that has no value is the same.
 ///
 /// With one copy in the instruction cache and not one for each query, a query that is run again
 /// ends with something that is already warm.
 #[cfg(feature = "persistence")]
 #[inline(never)]
-fn publish_memo<'db>(
-    zalsa: &'db Zalsa,
-    memo: super::delete::Publication<'db>,
+fn published(
+    old: Option<super::delete::OwnedMemo>,
     ingredient: ErasedRetention<'_>,
-) -> (NonNull<DummyMemo>, ErasedReplaced) {
+) -> ErasedReplaced {
     let ErasedRetention {
         touched,
         deleted,
         layers,
     } = ingredient;
     touched.touch();
-    let (new, old) = memo.publish(zalsa);
     // The guard queues the displaced allocation, including on unwinding.
     let old = old.map(|old| super::delete::RetireErasedOnDrop::new(deleted, old));
     if let Some(old) = &old
@@ -297,16 +273,12 @@ fn publish_memo<'db>(
     if !layers.recording.load(Ordering::Acquire)
         && !layers.has_pending_variants.load(Ordering::Acquire)
     {
-        return (new, ErasedReplaced::Retired);
+        return ErasedReplaced::Retired;
     }
-    (
-        new,
-        ErasedReplaced::ToLayers(old.map(|old| old.into_inner())),
-    )
+    ErasedReplaced::ToLayers(old.map(|old| old.into_inner()))
 }
 
-/// [`publish_memo`] for a memo of `C` that has not been boxed: it makes the allocation, and gives
-/// the memo as the one the table now holds. What was boxed and what it is read as are one type, here.
+/// Publish a memo of `C` that has not been boxed: it makes the allocation, and gives the memo as the one the table now holds.
 ///
 /// The table, and the queue that retains what the memo displaces, are borrowed for `'db`, so the
 /// memo is valid for as long.
@@ -327,17 +299,20 @@ pub(super) fn publish_typed<'db, C: Configuration>(
     {
         ownership.attach(&zalsa.store.owner_index, key);
     }
-    let owned = super::delete::SharedBox::from_box(Box::new(memo)).erase_as();
-    // The publication is of a `Memo<C>` (the slot is of one), and so is the queue of the retention, so the queue is given only what the
-    // publication displaced, which is of the type registered at the slot: what comes back as displaced is a `Memo<C>`.
+    let (new, displaced) = slot.publish(Box::new(memo));
+    // What the publication displaced is a `Memo<C>`, as the column of the slot holds only memos of its query.
+    let old = displaced.map(|displaced| {
+        super::delete::SharedBox::displaced(displaced, zalsa)
+            .erase_as()
+            .into_erased()
+    });
     let Retention {
         touched,
         deleted,
         layers,
     } = ingredient;
-    let (new, replaced) = publish_memo(
-        zalsa,
-        owned.at(slot),
+    let replaced = published(
+        old,
         ErasedRetention {
             touched,
             deleted: deleted.erased(),
@@ -350,10 +325,7 @@ pub(super) fn publish_typed<'db, C: Configuration>(
             Replaced::ToLayers(old.map(super::delete::OwnedAs::<Memo<C>>::displaced_by_publishing))
         }
     };
-    // SAFETY: `new` is the base address of the `Box<Memo<C>>` made above, which the table holds and
-    // keeps valid for `'db`: a memo it displaces is retired in the queue of `ingredient`, which
-    // frees it only under exclusive access, and the table is borrowed for `'db`.
-    (unsafe { new.cast::<Memo<C>>().as_ref() }, replaced)
+    (new, replaced)
 }
 
 /// Whether `header` is the header of a current answer, which is then as recent as can be said.
@@ -419,42 +391,25 @@ impl MemoHeader {
 }
 
 impl<'memo> ErasedMemo<'memo> {
-    /// Constructs an erased handle from a memo allocation pointer and its type metadata.
-    ///
-    /// # Safety
-    ///
-    /// `data` must point to the base address of a live, aligned `Memo<C>` allocation, have
-    /// spatial provenance covering the entire allocation, and remain valid for shared access for
-    /// `'memo`. `to_dyn_fn` must be the trait-object coercion for `Memo<C>`, and `type_id` must be
-    /// `TypeId::of::<Memo<C>>()` for that same `C`.
-    #[inline]
-    pub(crate) unsafe fn from_raw_parts(
-        data: NonNull<DummyMemo>,
-        to_dyn_fn: ToDynMemo,
-        type_id: TypeId,
-    ) -> Self {
+    /// The handle of a memo.
+    #[inline(always)]
+    pub(crate) fn of<C: Configuration>(memo: &'memo Memo<C>) -> Self {
         Self {
-            data,
-            to_dyn_fn,
-            type_id,
-            _lifetime: PhantomData,
+            header: &memo.header,
+            memo,
         }
     }
 
-    /// Returns the configuration-independent header without a table lookup.
+    /// Returns the configuration-independent header.
     #[inline(always)]
     pub(crate) fn header(self) -> &'memo MemoHeader {
-        // SAFETY: `data` points to the base address of a `Memo` allocation valid for `'memo`, with
-        // spatial provenance covering the allocation, and `Memo::header` has offset zero.
-        unsafe { self.data.cast::<MemoHeader>().as_ref() }
+        self.header
     }
 
     /// Returns whether the memo currently contains a value.
     #[inline]
     pub(super) fn has_value(self) -> bool {
-        // SAFETY: `to_dyn_fn` matches the concrete memo allocation, which is valid for shared
-        // access for `'memo`.
-        unsafe { (self.to_dyn_fn)(self.data).as_ref() }.has_value()
+        self.memo.has_value()
     }
 
     /// A final value that can be read now without verifying dependencies.
@@ -469,19 +424,12 @@ impl<'memo> ErasedMemo<'memo> {
     ///
     /// # Panics
     ///
-    /// Panics if the memo was created for a different configuration, matching
-    /// [`MemoTableWithTypes::get`](crate::table::memo::MemoTableWithTypes::get).
+    /// Panics if the memo was created for a different configuration.
     #[inline]
     pub(super) fn downcast<C: Configuration>(self) -> &'memo Memo<C> {
-        assert_eq!(
-            self.type_id,
-            TypeId::of::<Memo<C>>(),
-            "ErasedMemo downcast with the wrong configuration",
-        );
-
-        // SAFETY: The type check proves that `data` points to `Memo<C>`; the handle guarantees
-        // that the allocation is valid for shared access for `'memo`.
-        unsafe { self.data.cast::<Memo<C>>().as_ref() }
+        let memo: &'memo dyn Any = self.memo;
+        memo.downcast_ref::<Memo<C>>()
+            .expect("ErasedMemo downcast with the wrong configuration")
     }
 }
 
@@ -1456,14 +1404,12 @@ mod publication_tests {
         let original = payload(&db, key);
         let zalsa = db.zalsa();
         let ingredient = payload::fn_ingredient_(&db, zalsa);
-        let index = ingredient.memo_ingredient_index(zalsa, key.as_id());
         let memo = Box::new(Memo::new(
             Some("replacement".to_owned()),
             zalsa.current_revision(),
             QueryRevisions::empty(),
         ));
-        let (replacement, retired) =
-            ingredient.insert_memo_into_table_for(key.as_id(), memo, index);
+        let (replacement, retired) = ingredient.insert_memo_into_table_for(key.as_id(), memo);
         let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _retired = retired;
             panic!("interrupted before choosing a retention path");
@@ -1476,7 +1422,7 @@ mod publication_tests {
             zalsa.current_revision(),
             QueryRevisions::empty(),
         ));
-        let (latest, retired) = ingredient.insert_memo_into_table_for(key.as_id(), memo, index);
+        let (latest, retired) = ingredient.insert_memo_into_table_for(key.as_id(), memo);
         drop(retired);
         assert_eq!(original, "original");
         assert_eq!(replacement.value().unwrap(), "replacement");
@@ -1492,7 +1438,6 @@ mod publication_tests {
         let other = crate::DatabaseImpl::default();
         let other_key = Key::new(&other);
         let other_original = payload(&other, other_key);
-        let index = ingredient.memo_ingredient_index(owner.zalsa(), key.as_id());
         let memo = Box::new(Memo::new(
             Some("foreign".to_owned()),
             other.zalsa().current_revision(),
@@ -1501,7 +1446,7 @@ mod publication_tests {
         let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             // The ingredient is another storage's: it cannot be shown to be this one's.
             crate::ingredient_cache::Bound::checked(other.zalsa(), ingredient.ingredient())
-                .insert_memo_into_table_for(other_key.as_id(), memo, index)
+                .insert_memo_into_table_for(other_key.as_id(), memo)
         }));
         assert!(rejected.is_err());
         assert_eq!(original, "original");
@@ -1513,8 +1458,8 @@ mod publication_tests {
 mod _memory_usage {
     use crate::cycle::CycleRecoveryStrategy;
     use crate::ingredient::Location;
-    use crate::plumbing::{self, IngredientIndices, MemoIngredientSingletonIndex, SalsaStructInDb};
-    use crate::table::memo::MemoTableWithTypes;
+    use crate::plumbing::{self, IngredientIndices, SalsaStructInDb};
+    use crate::table::column::SlotGuard;
     use crate::zalsa::Zalsa;
     use crate::{Database, Id};
 
@@ -1539,12 +1484,11 @@ mod _memory_usage {
     const _: [(); std::mem::size_of::<super::Memo<DummyConfiguration>>()] =
         [(); std::mem::size_of::<[usize; 5]>()];
     const _: [(); std::mem::size_of::<super::ErasedMemo<'static>>()] =
-        [(); std::mem::size_of::<[usize; 4]>()];
+        [(); std::mem::size_of::<[usize; 3]>()];
 
     struct DummyStruct;
 
     impl SalsaStructInDb for DummyStruct {
-        type MemoIngredientMap = MemoIngredientSingletonIndex;
         const LEAF_TYPE_IDS: &'static [TypeId] = &[];
 
         fn lookup_ingredient_index(_: &Zalsa) -> IngredientIndices {
@@ -1555,13 +1499,13 @@ mod _memory_usage {
             unimplemented!()
         }
 
-        fn memo_table(_: &Zalsa, _: Id) -> MemoTableWithTypes<'_> {
+        fn guard(_: &Zalsa, _: Id) -> SlotGuard<'_> {
             unimplemented!()
         }
 
         const CAN_BE_GONE: bool = false;
 
-        fn try_memo_table(_: &Zalsa, _: Id) -> Result<MemoTableWithTypes<'_>, crate::Gone> {
+        fn try_guard(_: &Zalsa, _: Id) -> Result<SlotGuard<'_>, crate::Gone> {
             unimplemented!()
         }
 

@@ -1,7 +1,7 @@
 use std::any::TypeId;
 
-use crate::memo_ingredient_indices::{IngredientIndices, MemoIngredientMap};
-use crate::table::memo::MemoTableWithTypes;
+use crate::memo_ingredient_indices::IngredientIndices;
+use crate::table::column::SlotGuard;
 use crate::zalsa::Zalsa;
 use crate::{DatabaseKeyIndex, Id};
 
@@ -27,8 +27,6 @@ pub trait Detachable: SalsaStructInDb + crate::id::AsId {
 }
 
 pub trait SalsaStructInDb: Sized {
-    type MemoIngredientMap: MemoIngredientMap;
-
     /// The type IDs of all concrete (leaf) salsa struct types that this type can contain.
     ///
     /// For concrete salsa structs (input/tracked/interned), this is a single-element slice
@@ -97,8 +95,8 @@ pub trait SalsaStructInDb: Sized {
     /// available at compile time, while the `IngredientIndex` requires a runtime lookup.
     fn cast(id: Id, type_id: TypeId) -> Option<Self>;
 
-    /// Return the memo table associated with `id`.
-    fn memo_table(zalsa: &Zalsa, id: Id) -> MemoTableWithTypes<'_>;
+    /// Return the guard of the slot of `id`, which the columns of the queries are read with.
+    fn guard(zalsa: &Zalsa, id: Id) -> SlotGuard<'_>;
 
     /// Whether the slot of a struct of this kind can be deleted or reused, so that an id of it is stale: only a tracked
     /// struct can. For a kind that cannot, a read of its memo table never needs to ask, and does not.
@@ -111,7 +109,7 @@ pub trait SalsaStructInDb: Sized {
     /// can be a salsa struct is never deleted while a database is used, and always gives its table.
     ///
     /// There is no default: whether the slot of a struct can be gone is for each kind to say.
-    fn try_memo_table(zalsa: &Zalsa, id: Id) -> Result<MemoTableWithTypes<'_>, crate::Gone>;
+    fn try_guard(zalsa: &Zalsa, id: Id) -> Result<SlotGuard<'_>, crate::Gone>;
 }
 
 /// Asserts that no two variants of a supertype enum transitively contain the same concrete

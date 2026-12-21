@@ -17,16 +17,12 @@ use crate::hash::{FxHashSet, FxIndexSet};
 use crate::ingredient::Ingredient;
 use crate::ingredient_cache::Bound;
 use crate::key::DatabaseKeyIndex;
-use crate::memo_ingredient_indices::MemoIndex;
 use crate::plumbing;
 use crate::salsa_struct::SalsaStructInDb;
 use crate::table::Table;
 #[cfg(feature = "persistence")]
 use crate::table::memo::TypedSlot;
-use crate::table::memo::{MemoSlot, MemoTableWithTypes};
 use crate::views::DatabaseDownCaster;
-#[cfg(feature = "persistence")]
-use crate::zalsa::MemoIngredientIndex;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{Cycle, Id, Revision};
@@ -305,10 +301,12 @@ impl<'db> FunctionIngredientRef<'db> {
         self.ingredient.sync_table()
     }
 
-    /// Where this query's memo for `input` is in the memo table of `input`.
     #[cfg(feature = "persistence")]
-    pub(crate) fn memo_index_for(&self, zalsa: &Zalsa, input: Id) -> MemoIngredientIndex {
-        self.ingredient.memo_index_for(zalsa, input)
+    pub(crate) fn take_erased(
+        &self,
+        guard: &mut crate::table::column::SlotGuardMut<'_>,
+    ) -> Option<Box<dyn crate::table::memo::Memo>> {
+        self.ingredient.take_erased(guard)
     }
 
     #[cfg(feature = "persistence")]
@@ -391,9 +389,12 @@ pub(crate) trait FunctionIngredient: Send + Sync {
 
     fn sync_table(&self) -> &SyncTable;
 
-    /// Where this query's memo for `input` is in the memo table of `input`.
+    /// Takes the memo of this query out of the slot that `guard` holds, as what every memo is.
     #[cfg(feature = "persistence")]
-    fn memo_index_for(&self, zalsa: &Zalsa, input: Id) -> MemoIngredientIndex;
+    fn take_erased(
+        &self,
+        guard: &mut crate::table::column::SlotGuardMut<'_>,
+    ) -> Option<Box<dyn crate::table::memo::Memo>>;
 
     /// Start or stop keeping the memos that running a query again replaces (see `Zalsa::record_memo_layer`).
     #[cfg(feature = "persistence")]
@@ -475,15 +476,11 @@ pub struct IngredientImpl<C: Configuration> {
     /// Used to construct `DatabaseKeyIndex` values.
     index: IngredientIndex,
 
-    /// The index for the memo/sync tables
+    /// The memos of this query, as the type they are: found by the position of the slot of the struct they are of.
     ///
-    /// This may be a [`crate::memo_ingredient_indices::MemoIngredientSingletonIndex`] or a
-    /// [`crate::memo_ingredient_indices::MemoIngredientIndices`], depending on whether the
-    /// tracked function's struct is a plain salsa struct or an enum `#[derive(Supertype)]`.
-    memo_ingredient_indices: crate::memo_ingredient_indices::TypedMemoMap<
-        <C::SalsaStruct<'static> as SalsaStructInDb>::MemoIngredientMap,
-        Memo<C>,
-    >,
+    /// Shared with the storage, which registers it with each struct the query is of, so that what has no memo type (taking the
+    /// memos of a struct that is deleted) has it.
+    column: crate::sync::Arc<crate::table::column::Column<Memo<C>>>,
 
     /// The capacity the eviction policy was built with, for a save that keeps it. Kept out of the group above, so
     /// that a persistence build reads the same cache line a build without it does on a memo hit.
@@ -643,16 +640,21 @@ where
     }
 
     pub fn new(
+        zalsa: &mut Zalsa,
         index: IngredientIndex,
-        memo_ingredient_indices: crate::memo_ingredient_indices::TypedMemoMap<
-            <C::SalsaStruct<'static> as SalsaStructInDb>::MemoIngredientMap,
-            Memo<C>,
-        >,
+        struct_indices: crate::memo_ingredient_indices::IngredientIndices,
         eviction_capacity: usize,
     ) -> Self {
+        let column = crate::sync::Arc::new(crate::table::column::Column::new(
+            index,
+            struct_indices.iter(),
+        ));
+        for struct_index in struct_indices.iter() {
+            zalsa.register_column(struct_index, index, column.clone());
+        }
         Self {
             index,
-            memo_ingredient_indices,
+            column,
             eviction: C::Eviction::new(eviction_capacity),
             #[cfg(feature = "persistence")]
             eviction_capacity,
@@ -704,22 +706,15 @@ where
     }
 }
 
-impl<C: Configuration> crate::table::memo::RegisteredMemos<Memo<C>> for IngredientImpl<C> {
+impl<C: Configuration> crate::table::memo::HasColumn<Memo<C>> for IngredientImpl<C> {
     #[inline(always)]
-    fn registered_slot<'z>(
-        &self,
-        zalsa: &'z Zalsa,
-        id: Id,
-    ) -> (MemoTableWithTypes<'z>, MemoIndex<Memo<C>>) {
-        (
-            zalsa.memo_table_for::<C::SalsaStruct<'_>>(id),
-            self.memo_ingredient_index(zalsa, id),
-        )
+    fn column(&self) -> &crate::table::column::Column<Memo<C>> {
+        &self.column
     }
 
     #[inline(always)]
-    fn registered_index(&self, zalsa: &Zalsa, id: Id) -> MemoIndex<Memo<C>> {
-        self.memo_ingredient_index(zalsa, id)
+    fn guard<'z>(&self, zalsa: &'z Zalsa, id: Id) -> crate::table::column::SlotGuard<'z> {
+        zalsa.guard_for::<C::SalsaStruct<'_>>(id)
     }
 }
 
@@ -765,12 +760,10 @@ impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>> {
     #[cfg(not(feature = "persistence"))]
     fn insert_memo(self, id: Id, mut memo: memo::Memo<C>) -> &'db memo::Memo<C> {
         let this = self.ingredient();
-        let memo_ingredient_index = this.memo_ingredient_index(self.zalsa(), id);
         if let Some(tracked_struct_ids) = memo.header.revisions.tracked_struct_ids_mut() {
             tracked_struct_ids.shrink_to_fit();
         }
-        let (memo, replaced) =
-            self.insert_memo_into_table_for(id, Box::new(memo), memo_ingredient_index);
+        let (memo, replaced) = self.insert_memo_into_table_for(id, Box::new(memo));
         if let Some(old_value) = replaced {
             this.deleted_entries.push_owned(old_value.into_inner());
         }
@@ -854,11 +847,6 @@ impl<C: Configuration> IngredientImpl<C> {
         }
     }
 
-    #[inline]
-    pub(crate) fn memo_ingredient_index(&self, zalsa: &Zalsa, id: Id) -> MemoIndex<Memo<C>> {
-        self.memo_ingredient_indices.get_zalsa_id(zalsa, id)
-    }
-
     /// The view caster, taken from `zalsa`'s registered views if nothing has called this query
     /// yet: a restored memo can be verified, or its contributions walked, before then.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
@@ -904,16 +892,7 @@ where
     }
 
     fn memo<'db>(&'db self, zalsa: &'db Zalsa, input: Id) -> Option<ErasedMemo<'db>> {
-        // SAFETY: `self` is borrowed for `'db`, so `deleted_entries` retains every allocation
-        // observed in this slot for that lifetime.
-        let memo_slot = unsafe {
-            MemoSlot::new(
-                zalsa.memo_table_for::<C::SalsaStruct<'_>>(input),
-                self.memo_ingredient_index(zalsa, input).untyped(),
-            )
-        };
-
-        memo_slot.get_erased()
+        self.memo_slot(zalsa, input).get().map(ErasedMemo::of)
     }
 
     #[cfg(feature = "persistence")]
@@ -922,17 +901,12 @@ where
         inspection: crate::zalsa::IngredientInspection<'db>,
         input: Id,
     ) -> Option<ErasedMemo<'db>> {
-        let zalsa = inspection.storage();
-        // SAFETY: The inspection borrows this storage's exclusive guard for `'db`, so no query
-        // can execute, and no slot or memo can be replaced, reused or freed for that lifetime.
-        let memo_slot = unsafe {
-            MemoSlot::new(
-                Table::inspected_memos(&inspection, input),
-                self.memo_ingredient_index(zalsa, input).untyped(),
-            )
-        };
-
-        memo_slot.get_erased()
+        // The inspection borrows this storage's exclusive guard for `'db`, so no query can execute, and no slot or memo can
+        // be replaced, reused or freed for that lifetime.
+        let guard = Table::inspected_guard(&inspection, input);
+        TypedSlot::from_parts(&self.column, guard)
+            .get()
+            .map(ErasedMemo::of)
     }
 
     fn sync_table(&self) -> &SyncTable {
@@ -940,8 +914,13 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn memo_index_for(&self, zalsa: &Zalsa, input: Id) -> MemoIngredientIndex {
-        self.memo_ingredient_index(zalsa, input).untyped()
+    fn take_erased(
+        &self,
+        guard: &mut crate::table::column::SlotGuardMut<'_>,
+    ) -> Option<Box<dyn crate::table::memo::Memo>> {
+        self.column
+            .take(guard)
+            .map(|memo| memo as Box<dyn crate::table::memo::Memo>)
     }
 
     #[cfg(feature = "persistence")]
@@ -965,11 +944,11 @@ where
         created: &crate::hash::FxHashSet<Id>,
         emptied: Vec<Id>,
     ) -> (Option<crate::zalsa::OwnedSlots>, Vec<Id>) {
-        let zalsa = access.access().storage();
         self.layers
             .recording
             .store(false, std::sync::atomic::Ordering::Release);
-        let mut slots = layer_slots::MemoSlots::new(self.index, self.kept_inbox.clone());
+        let mut slots =
+            layer_slots::MemoSlots::new(self.index, self.kept_inbox.clone(), self.column.clone());
         // What the memos were before the flip, for a key that had one then: the first memo replaced for a key is the one that was there before,
         // and the later ones are the flipped state's own steps. A key that got its memo during the flip had none.
         let mut seen = rustc_hash::FxHashSet::default();
@@ -984,16 +963,16 @@ where
                     panic!("recorded memo belongs to another storage");
                 });
             if seen.insert(id) && !created.contains(&id) {
-                slots.put(id, self.memo_ingredient_index(zalsa, id), Some(boxed));
+                slots.put(id, Some(boxed));
             }
         }
         for id in emptied {
-            slots.put(id, self.memo_ingredient_index(zalsa, id), None);
+            slots.put(id, None);
         }
         let (put_back, stale) = self.take_replaced_struct_makers(access);
         for (id, boxed) in put_back {
             if !created.contains(&id) {
-                slots.put(id, self.memo_ingredient_index(zalsa, id), Some(boxed));
+                slots.put(id, Some(boxed));
             }
         }
         (Some(Box::new(slots)), stale)
@@ -1002,13 +981,13 @@ where
     #[cfg(feature = "persistence")]
     fn empty_slots(
         &self,
-        access: crate::zalsa::OwnReclamation<'_, '_>,
+        _access: crate::zalsa::OwnReclamation<'_, '_>,
         ids: Vec<Id>,
     ) -> crate::zalsa::OwnedSlots {
-        let zalsa = access.access().storage();
-        let mut slots = layer_slots::MemoSlots::new(self.index, self.kept_inbox.clone());
+        let mut slots =
+            layer_slots::MemoSlots::new(self.index, self.kept_inbox.clone(), self.column.clone());
         for id in ids {
-            slots.put(id, self.memo_ingredient_index(zalsa, id), None);
+            slots.put(id, None);
         }
         Box::new(slots)
     }
@@ -1038,8 +1017,7 @@ where
         zalsa: &'db Zalsa,
         input: Id,
     ) -> Option<ProvisionalStatus<'db>> {
-        let memo =
-            self.get_memo_from_table_for(zalsa, input, self.memo_ingredient_index(zalsa, input))?;
+        let memo = self.get_memo_from_table_for(zalsa, input)?;
 
         if !memo.holds_value() && memo.header.may_be_provisional() {
             return Some(ProvisionalStatus::Poisoned {
@@ -1104,8 +1082,7 @@ where
         // Up to date first: verified, or run. Not fetched as a reader would fetch it: the one comparing holds its claim, and a fetch that runs a query which reads it
         // back is a cycle. A slot that is still empty has nothing to run from and is taken as changed.
         self.maybe_changed_after(view, input, zalsa.current_revision());
-        let memo =
-            self.get_memo_from_table_for(zalsa, input, self.memo_ingredient_index(zalsa, input))?;
+        let memo = self.get_memo_from_table_for(zalsa, input)?;
         // What could not be brought up to date (a capture runs nothing) holds no value to tell of.
         if !memo.header.is_verified_at(zalsa.current_revision()) {
             return None;
@@ -1177,10 +1154,14 @@ where
         executor: DatabaseKeyIndex,
         output_key: crate::Id,
     ) {
-        let memo_ingredient_index = self.memo_ingredient_index(zalsa, output_key);
         let database_key_index = self.database_key_index(output_key);
-        let memo_slot = self.memo_slot(zalsa, output_key, memo_ingredient_index);
-        specify::validate_specified_value(zalsa, executor, database_key_index, memo_slot);
+        let memo_slot = self.memo_slot(zalsa, output_key);
+        specify::validate_specified_value(
+            zalsa,
+            executor,
+            database_key_index,
+            memo_slot.get().map(ErasedMemo::of),
+        );
     }
 
     fn remove_stale_output(
@@ -1217,13 +1198,11 @@ where
             reads.clear();
         }
         let (mut nominated, mut dropped, mut no_value, mut refused) = (0_u64, 0_u64, 0_u64, 0_u64);
+        let column = &*self.column;
         self.eviction.for_each_evicted(|evict| {
-            let (ingredient_index, memos) = table.ingredient_and_memos_mut(evict);
+            let (_, mut guard) = table.ingredient_and_guard_mut(evict);
             nominated += 1;
-            match Self::evict_value_from_memo_for(
-                memos,
-                self.memo_ingredient_indices.get(ingredient_index),
-            ) {
+            match Self::evict_value_from_memo_for(column, &mut guard) {
                 memo::Eviction::Dropped => dropped += 1,
                 memo::Eviction::NoValue => no_value += 1,
                 memo::Eviction::Refused => refused += 1,
@@ -1423,8 +1402,7 @@ where
                     return true;
                 }
                 return <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa).any(|entry| {
-                    let memo_index = self.memo_ingredient_indices.get(entry.ingredient_index());
-                    self.get_memo_from_table_for(zalsa, entry.key_index(), memo_index)
+                    self.get_memo_from_table_for(zalsa, entry.key_index())
                         .is_some_and(|memo| {
                             self.should_serialize_contributions(zalsa, entry.key_index(), memo)
                         })
@@ -1447,10 +1425,7 @@ where
 
         // We only serialize the query if there are any memos associated with it.
         for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
-            let memo_ingredient_index = self.memo_ingredient_indices.get(entry.ingredient_index());
-
-            let memo =
-                self.get_memo_from_table_for(zalsa, entry.key_index(), memo_ingredient_index);
+            let memo = self.get_memo_from_table_for(zalsa, entry.key_index());
 
             if memo.is_some_and(|memo| memo.should_serialize()) {
                 return true;
@@ -1582,8 +1557,7 @@ where
         if C::PERSIST {
             return None;
         }
-        let memo =
-            self.get_memo_from_table_for(zalsa, input, self.memo_ingredient_index(zalsa, input))?;
+        let memo = self.get_memo_from_table_for(zalsa, input)?;
         match memo.header.origin() {
             crate::zalsa_local::QueryOriginRef::Derived(edges) => Some(edges.iter().collect()),
             _ => None,
@@ -1700,10 +1674,7 @@ where
         let started = std::time::Instant::now();
         let (mut memos, mut current, mut unchanged, mut changed) = (0u64, 0u64, 0u64, 0u64);
         for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
-            let memo_ingredient_index = self.memo_ingredient_indices.get(entry.ingredient_index());
-            let Some(memo) =
-                self.get_memo_from_table_for(zalsa, entry.key_index(), memo_ingredient_index)
-            else {
+            let Some(memo) = self.get_memo_from_table_for(zalsa, entry.key_index()) else {
                 continue;
             };
             let verified_at = memo.header.verified_at.load();
@@ -1754,9 +1725,8 @@ where
         }
         let current = zalsa.current_revision();
         for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
-            let memo_ingredient_index = self.memo_ingredient_indices.get(entry.ingredient_index());
             if self
-                .get_memo_from_table_for(zalsa, entry.key_index(), memo_ingredient_index)
+                .get_memo_from_table_for(zalsa, entry.key_index())
                 .is_some_and(|memo| memo.should_serialize() && !memo.header.is_verified_at(current))
             {
                 into.push(self.database_key_index(entry.key_index()));
@@ -1771,8 +1741,7 @@ where
         if !crate::ingredient::LinkedZalsa::new(zalsa, input_ingredient).prepare_memo_key(input) {
             return;
         }
-        let memo_ingredient_index = self.memo_ingredient_index(zalsa, input);
-        let Some(memo) = self.get_memo_from_table_for(zalsa, input, memo_ingredient_index) else {
+        let Some(memo) = self.get_memo_from_table_for(zalsa, input) else {
             return;
         };
         let verified_at = memo.header.verified_at.load();
@@ -1791,9 +1760,7 @@ where
         }
         let current = zalsa.current_revision();
         for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
-            let memo_ingredient_index = self.memo_ingredient_indices.get(entry.ingredient_index());
-            let memo =
-                self.get_memo_from_table_for(zalsa, entry.key_index(), memo_ingredient_index);
+            let memo = self.get_memo_from_table_for(zalsa, entry.key_index());
             if let Some(memo) = memo
                 && memo.should_serialize()
                 && !memo.header.is_verified_at(current)
@@ -2066,11 +2033,8 @@ mod persistence {
 
             // The memos that are saved, as the key each is saved under.
             let memo_of = |entry: &crate::key::DatabaseKeyIndex| {
-                let memo_ingredient_index = ingredient
-                    .memo_ingredient_indices
-                    .get(entry.ingredient_index());
                 ingredient
-                    .get_memo_from_table_for(zalsa, entry.key_index(), memo_ingredient_index)
+                    .get_memo_from_table_for(zalsa, entry.key_index())
                     .filter(|memo| {
                         if C::PERSIST {
                             memo.should_serialize()

@@ -1,11 +1,12 @@
 #[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::cycle::{CycleHeads, CycleRecoveryStrategy, ProvisionalStatus};
+use crate::function::memo::ErasedSlot;
 use crate::function::memo::{ErasedMemo, MemoHeader};
 use crate::function::sync::{ClaimGuard, ClaimResult};
 use crate::function::{Configuration, IngredientImpl, Reentrancy, SyncTable};
 use crate::ingredient_cache::Bound;
-use crate::table::memo::{MemoSlot, TypedSlot};
+use crate::table::memo::TypedSlot;
 use std::sync::atomic::Ordering;
 
 use crate::key::DatabaseKeyIndex;
@@ -121,7 +122,6 @@ where
         revision: Revision,
     ) -> VerifyResult {
         let (zalsa, zalsa_local) = db.zalsas();
-        let memo_ingredient_index = self.memo_ingredient_index(zalsa, id);
         zalsa.unwind_if_revision_cancelled(zalsa_local);
 
         // The slot is stable across retries, but its contents can change while
@@ -132,12 +132,12 @@ where
         //
         // A kind of struct that is never deleted has no stale key to look for, and is read as it always was.
         let memo_slot = if Self::KEY_CAN_BE_STALE {
-            let Ok(memo_slot) = self.try_memo_slot(zalsa, id, memo_ingredient_index) else {
+            let Ok(memo_slot) = self.try_memo_slot(zalsa, id) else {
                 return VerifyResult::changed();
             };
             memo_slot
         } else {
-            self.memo_slot(zalsa, id, memo_ingredient_index)
+            self.memo_slot(zalsa, id)
         };
         loop {
             crate::tracing::debug!(
@@ -179,14 +179,14 @@ where
         }
     }
 
-    fn maybe_changed_after_cold(
-        &self,
-        zalsa: &Zalsa,
-        zalsa_local: &ZalsaLocal,
-        db: &C::DbView,
+    fn maybe_changed_after_cold<'db>(
+        &'db self,
+        zalsa: &'db Zalsa,
+        zalsa_local: &'db ZalsaLocal,
+        db: &'db C::DbView,
         database_key_index: DatabaseKeyIndex,
         revision: Revision,
-        memo_slot: &MemoSlot<'_>,
+        memo_slot: &dyn ErasedSlot<'db>,
     ) -> Option<VerifyResult> {
         enum ColdResult<'db> {
             Retry,
@@ -203,7 +203,7 @@ where
             zalsa: &'db Zalsa,
             zalsa_local: &'db ZalsaLocal,
             db: &'db dyn crate::Database,
-            memo_slot: &MemoSlot<'db>,
+            memo_slot: &dyn ErasedSlot<'db>,
             database_key_index: DatabaseKeyIndex,
             revision: Revision,
             cycle_recovery_strategy: CycleRecoveryStrategy,

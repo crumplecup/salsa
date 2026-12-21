@@ -89,8 +89,6 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
     let salsa_struct_in_db = quote! {
         impl #impl_generics zalsa::SalsaStructInDb for #enum_name #type_generics
         #where_clause {
-            type MemoIngredientMap = zalsa::MemoIngredientIndices;
-
             const LEAF_TYPE_IDS: &'static [zalsa::TypeId] = {
                 // Get each variant's leaf type IDs as consts.
                 // We use the 'static version of variant types since consts
@@ -154,18 +152,18 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             }
 
             #[inline]
-            fn memo_table(zalsa: &zalsa::Zalsa, id: zalsa::Id) -> zalsa::MemoTableWithTypes<'_> {
-                // Note that we need to use `dyn_memos` here, as the `Id` could map to any variant
+            fn guard(zalsa: &zalsa::Zalsa, id: zalsa::Id) -> zalsa::SlotGuard<'_> {
+                // Note that we need to use `dyn_guard` here, as the `Id` could map to any variant
                 // of the supertype enum.
-                zalsa.dyn_memos(id)
+                zalsa.dyn_guard(id)
             }
 
             // A supertype can be gone if one of its variants can.
             const CAN_BE_GONE: bool = false #( || <#variant_types as zalsa::SalsaStructInDb>::CAN_BE_GONE )*;
 
             #[inline]
-            fn try_memo_table(zalsa: &zalsa::Zalsa, id: zalsa::Id) -> ::core::result::Result<zalsa::MemoTableWithTypes<'_>, zalsa::Gone> {
-                zalsa.try_dyn_memos(id)
+            fn try_guard(zalsa: &zalsa::Zalsa, id: zalsa::Id) -> ::core::result::Result<zalsa::SlotGuard<'_>, zalsa::Gone> {
+                zalsa.try_dyn_guard(id)
             }
         }
     };

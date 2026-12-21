@@ -15,7 +15,7 @@ use crate::ingredient::Ingredient;
 use crate::input::singleton::{Singleton, SingletonChoice};
 use crate::key::DatabaseKeyIndex;
 use crate::plumbing::{self, Jar, ZalsaLocal};
-use crate::table::memo::{MemoTable, MemoTableTypes};
+use crate::table::column::StructColumns;
 use crate::table::{Slot, Table};
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
@@ -121,7 +121,7 @@ impl<C: Configuration> Jar for JarImpl<C> {
 pub struct IngredientImpl<C: Configuration> {
     ingredient_index: IngredientIndex,
     singleton: C::Singleton,
-    memo_table_types: MemoTableTypes,
+    columns: StructColumns,
     touched: crate::generation::Touched,
     /// The entries written since the ingredient was restored.
     dirty: crate::generation::Dirty,
@@ -135,7 +135,7 @@ impl<C: Configuration> IngredientImpl<C> {
         Self {
             ingredient_index: index,
             singleton: Default::default(),
-            memo_table_types: MemoTableTypes::default(),
+            columns: StructColumns::default(),
             touched: Default::default(),
             dirty: Default::default(),
             durability_changed: Default::default(),
@@ -189,14 +189,16 @@ impl<C: Configuration> IngredientImpl<C> {
     ) -> (C::Struct, &'db Value<C>) {
         self.touched.touch();
         let (id, value) = self.singleton.with_scope(|| {
-            zalsa_local.allocate(zalsa, self.ingredient_index, &self.memo_table_types, |_| {
-                Value::<C> {
+            zalsa_local.allocate(
+                zalsa,
+                self.ingredient_index,
+                &self.columns,
+                |_| Value::<C> {
                     fields,
                     revisions,
                     durabilities,
-                    memos: MemoTable::default(),
-                }
-            })
+                },
+            )
         });
 
         (FromIdWithDb::from_id(id, zalsa), value)
@@ -383,16 +385,19 @@ where
 }
 
 impl<C: Configuration> crate::ingredient::PageOwner for IngredientImpl<C> {
-    fn initialize_memo_types(&mut self, types: MemoTableTypes) {
-        self.memo_table_types.initialize(types);
+    fn initialize_columns(
+        &mut self,
+        columns: Vec<crate::sync::Arc<dyn crate::table::column::ErasedColumn>>,
+    ) {
+        self.columns.initialize(columns);
     }
 }
 
 impl<C: Configuration> IngredientImpl<C> {
-    /// The memo types of the pages this ingredient allocates.
+    /// The columns of the queries of the structs of this ingredient, which its pages share.
     #[cfg(feature = "persistence")]
-    pub(crate) fn memo_table_types(&self) -> &MemoTableTypes {
-        &self.memo_table_types
+    pub(crate) fn columns(&self) -> &StructColumns {
+        &self.columns
     }
 }
 
@@ -412,8 +417,8 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
     ) {
         // An input holds no handle (its fields are `'static`), and queries of it keep their memos in its slot.
         for entry in self.entries(inspection.storage()) {
-            crate::table::Table::inspected_memos(&inspection, entry.key.key_index())
-                .trace_memos(&inspection, tracer);
+            let guard = crate::table::Table::inspected_guard(&inspection, entry.key.key_index());
+            self.columns.trace_slot(&guard, tracer);
         }
     }
 
@@ -604,9 +609,6 @@ where
 
     /// Durabilities of the fields.
     durabilities: C::Durabilities,
-
-    /// Memos
-    memos: MemoTable,
 }
 
 impl<C> Value<C>
@@ -630,12 +632,11 @@ where
         id: Id,
     ) -> crate::database::SlotInfo {
         let heap_size = C::heap_size(&self.fields);
-        let (memo_array_bytes, memos) = inspection.memo_memory_usage(id);
+        let memos = inspection.memo_memory_usage(id);
 
         crate::database::SlotInfo {
             debug_name: C::DEBUG_NAME,
-            size_of_metadata: std::mem::size_of::<Self>() - std::mem::size_of::<C::Fields>()
-                + memo_array_bytes,
+            size_of_metadata: std::mem::size_of::<Self>() - std::mem::size_of::<C::Fields>(),
             size_of_fields: std::mem::size_of::<C::Fields>(),
             heap_size_of_fields: heap_size,
             memos,
@@ -653,23 +654,8 @@ where
     C: Configuration,
 {
     #[inline(always)]
-    unsafe fn memos(
-        this: *const Self,
-        _current_revision: crate::zalsa::CurrentRevision,
-    ) -> *const crate::table::memo::MemoTable {
-        // SAFETY: The caller provides a valid slot pointer; input slots are not reused or deleted.
-        unsafe { Self::memos_unchecked(this) }
-    }
-
-    #[inline(always)]
-    unsafe fn memos_unchecked(this: *const Self) -> *const crate::table::memo::MemoTable {
-        // SAFETY: The caller provides an initialized slot and prevents reuse and deletion.
-        unsafe { &raw const (*this).memos }
-    }
-
-    #[inline(always)]
-    fn memos_mut(&mut self) -> &mut crate::table::memo::MemoTable {
-        &mut self.memos
+    unsafe fn lock(_this: *const Self, _current_revision: crate::zalsa::CurrentRevision) {
+        // Input slots are not reused or deleted.
     }
 }
 
@@ -684,7 +670,6 @@ mod persistence {
     use crate::Id;
     use crate::input::singleton::SingletonChoice;
     use crate::plumbing::Ingredient;
-    use crate::table::memo::MemoTable;
     use crate::zalsa::Zalsa;
 
     pub(super) struct SerializeIngredient<'db, C>
@@ -787,7 +772,6 @@ mod persistence {
                 fields,
                 revisions,
                 durabilities,
-                memos: _,
             } = self;
 
             value.serialize_field("durabilities", &durabilities)?;
@@ -864,7 +848,6 @@ mod persistence {
                     fields: value.fields.0,
                     revisions: value.revisions,
                     durabilities: value.durabilities,
-                    memos: MemoTable::default(),
                 };
 
                 // Initialize the slot, and the page that holds it if it is the first.
@@ -876,7 +859,7 @@ mod persistence {
                             .allocate_restored::<Value<C>>(
                                 id,
                                 ingredient.ingredient_index(),
-                                ingredient.memo_table_types(),
+                                ingredient.columns(),
                                 value,
                             )
                             .map_err(|error| {

@@ -522,10 +522,7 @@ pub mod plumbing {
     pub use crate::ingredient_cache::{Bound, IngredientCache};
     pub use crate::interned::{HashEqLike, Lookup};
     pub use crate::key::DatabaseKeyIndex;
-    pub use crate::memo_ingredient_indices::{
-        IngredientIndices, MemoIngredientIndices, MemoIngredientMap, MemoIngredientSingletonIndex,
-        NewMemoIngredientIndices, TypedMemoMap,
-    };
+    pub use crate::memo_ingredient_indices::IngredientIndices;
     pub use crate::revision::{AtomicRevision, Revision};
     pub use crate::runtime::{Runtime, Stamp, stamp};
     pub use crate::salsa_struct::{
@@ -539,7 +536,7 @@ pub mod plumbing {
     pub use crate::save::SaveContext;
     pub use crate::session::{Branded, KeyedFn, Query, Seared, Session, Slotted, TrackedFn};
     pub use crate::storage::{HasStorage, Storage};
-    pub use crate::table::memo::MemoTableWithTypes;
+    pub use crate::table::column::SlotGuard;
     pub use crate::trace::dispatch::{Dispatch as TraceDispatch, Fallback as TraceFallback};
     pub use crate::trace::{Trace, Tracer};
     pub use crate::tracked_struct::{TrackedStructInDb, update_field};
@@ -615,7 +612,6 @@ pub mod plumbing {
         pub use crate::function::Sieve;
         pub use crate::function::{Configuration, IngredientImpl, Memo};
         pub use crate::function::{EvictionPolicy, HasCapacity, Lru, NoopEviction};
-        pub use crate::table::memo::MemoEntryType;
     }
 
     pub mod tracked_struct {

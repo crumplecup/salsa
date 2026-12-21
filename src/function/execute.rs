@@ -9,7 +9,6 @@ use crate::hash::{FxHashSet, FxIndexMap, FxIndexSet};
 #[cfg(feature = "persistence")]
 use crate::ingredient::Linked;
 use crate::ingredient_cache::Bound;
-use crate::memo_ingredient_indices::MemoIndex;
 use crate::plumbing::ZalsaLocal;
 use crate::sync::thread;
 use crate::table::memo::TypedSlot;
@@ -471,11 +470,7 @@ where
         {
             return;
         }
-        let memo_ingredient_index = self.memo_ingredient_index(zalsa, id);
-        if self
-            .get_memo_from_table_for(zalsa, id, memo_ingredient_index)
-            .is_some()
-        {
+        if self.get_memo_from_table_for(zalsa, id).is_some() {
             return;
         }
         let zalsa_local = crate::plumbing::ZalsaDatabase::zalsa_local(db);
@@ -487,10 +482,7 @@ where
         ) else {
             return;
         };
-        if self
-            .get_memo_from_table_for(zalsa, id, memo_ingredient_index)
-            .is_none()
-        {
+        if self.get_memo_from_table_for(zalsa, id).is_none() {
             self.matching_variant::<true>(db, &claim, None);
         }
     }
@@ -649,7 +641,11 @@ where
         db: &'db C::DbView,
         mut claim_guard: ClaimGuard<'db>,
         opt_old_memo: Option<&'db Memo<C>>,
-        slot: &TypedSlot<'db, Memo<C>>,
+        // Only a build that keeps results publishes into the slot it was given; the other finds it again by the key.
+        #[cfg_attr(not(feature = "persistence"), allow(unused_variables))] slot: &TypedSlot<
+            'db,
+            Memo<C>,
+        >,
     ) -> Option<&'db Memo<C>> {
         let this = self.ingredient();
         let database_key_index = claim_guard.database_key_index();
@@ -662,8 +658,6 @@ where
         if let Some(memo) = this.matching_variant::<true>(db, &claim_guard, opt_old_memo) {
             return Some(memo);
         }
-
-        let memo_ingredient_index = slot.index();
 
         crate::tracing::info!(
             "{:?}: executing query (depth {})",
@@ -701,12 +695,7 @@ where
                 let _cancellation_guard =
                     DisableLocalCancellationGuard::new(claim_guard.zalsa_local());
 
-                self.execute_maybe_iterate(
-                    db,
-                    opt_old_memo,
-                    &mut claim_guard,
-                    memo_ingredient_index,
-                )
+                self.execute_maybe_iterate(db, opt_old_memo, &mut claim_guard)
             }
         };
 
@@ -762,7 +751,6 @@ where
         db: &'db C::DbView,
         opt_old_memo: Option<&'db Memo<C>>,
         claim_guard: &mut ClaimGuard<'db>,
-        memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> (C::Output<'db>, CompletedQuery) {
         claim_guard.set_release_mode(ReleaseMode::Default);
 
@@ -876,14 +864,12 @@ where
                 // This is our first time around the loop; a provisional value must have been
                 // inserted into the memo table when the cycle was hit, so let's pull our
                 // initial provisional value from there.
-                let memo = this
-                    .get_memo_from_table_for(zalsa, id, memo_ingredient_index)
-                    .unwrap_or_else(|| {
-                        unreachable!(
-                            "{database_key_index:#?} is a cycle head, \
+                let memo = this.get_memo_from_table_for(zalsa, id).unwrap_or_else(|| {
+                    unreachable!(
+                        "{database_key_index:#?} is a cycle head, \
                                         but no provisional memo found"
-                        )
-                    });
+                    )
+                });
 
                 debug_assert!(memo.header.may_be_provisional());
                 memo

@@ -5,7 +5,6 @@ use crate::function::memo::Memo;
 use crate::function::sync::ClaimResult;
 use crate::function::{Configuration, IngredientImpl, Reentrancy};
 use crate::ingredient_cache::Bound;
-use crate::memo_ingredient_indices::MemoIndex;
 use crate::table::memo::TypedSlot;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::ZalsaLocal;
@@ -46,7 +45,7 @@ where
         db: &'db C::DbView,
         zalsa_local: &'db ZalsaLocal,
         id: Id,
-        table: crate::table::memo::MemoTableWithTypes<'db>,
+        guard: crate::table::column::SlotGuard<'db>,
     ) -> &'db C::Output<'db> {
         self.zalsa().unwind_if_revision_cancelled(zalsa_local);
 
@@ -57,7 +56,7 @@ where
         )
         .entered();
 
-        let slot = TypedSlot::at(self, table, id);
+        let slot = TypedSlot::at(self, guard);
         self.read_slot(db, zalsa_local, id, slot)
     }
 
@@ -285,13 +284,7 @@ where
                 return None;
             }
             ClaimResult::Cycle { .. } => {
-                return Some(self.fetch_cold_cycle(
-                    zalsa_local,
-                    db,
-                    id,
-                    database_key_index,
-                    slot.index(),
-                ));
+                return Some(self.fetch_cold_cycle(zalsa_local, db, id, database_key_index));
             }
         };
 
@@ -332,7 +325,6 @@ where
         db: &'db C::DbView,
         id: Id,
         database_key_index: DatabaseKeyIndex,
-        memo_ingredient_index: MemoIndex<Memo<C>>,
     ) -> &'db Memo<C> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
@@ -351,9 +343,8 @@ where
                 // check if there's a provisional value for this query
                 // Note we don't `validate_may_be_provisional` the memo here as we want to reuse an
                 // existing provisional memo if it exists
-                let last_provisional_memo = this
-                    .get_memo_from_table_for(zalsa, id, memo_ingredient_index)
-                    .filter(|memo| {
+                let last_provisional_memo =
+                    this.get_memo_from_table_for(zalsa, id).filter(|memo| {
                         memo.header.verified_at.load() == zalsa.current_revision()
                             && memo.header.may_be_provisional()
                             && memo.header.revisions.iteration().cancellation_count()

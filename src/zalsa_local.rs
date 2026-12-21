@@ -25,7 +25,7 @@ use crate::cycle::{AtomicIterationStamp, CycleHeads, IterationStamp, empty_cycle
 use crate::durability::Durability;
 use crate::key::DatabaseKeyIndex;
 use crate::runtime::Stamp;
-use crate::table::memo::MemoTableTypes;
+use crate::table::column::StructColumns;
 use crate::table::{PageWriter, Slot, Table};
 use crate::tracked_struct::{Identity, IdentityMap};
 use crate::zalsa::{IngredientIndex, Zalsa};
@@ -324,7 +324,7 @@ impl ZalsaLocal {
         &self,
         zalsa: &'db Zalsa,
         ingredient: IngredientIndex,
-        memo_types: &MemoTableTypes,
+        columns: &StructColumns,
         mut value: impl FnOnce(Id) -> T,
     ) -> (Id, &'db T) {
         // Fast-path, we already have an unfilled page available.
@@ -335,7 +335,7 @@ impl ZalsaLocal {
             }
         }
 
-        self.allocate_cold(zalsa, ingredient, memo_types, value)
+        self.allocate_cold(zalsa, ingredient, columns, value)
     }
 
     #[cold]
@@ -344,7 +344,7 @@ impl ZalsaLocal {
         &self,
         zalsa: &'db Zalsa,
         ingredient: IngredientIndex,
-        memo_types: &MemoTableTypes,
+        columns: &StructColumns,
         mut value: impl FnOnce(Id) -> T,
     ) -> (Id, &'db T) {
         let mut most_recent_pages = self.most_recent_pages.borrow_mut();
@@ -353,7 +353,7 @@ impl ZalsaLocal {
         let writer = most_recent_pages.entry(ingredient).or_insert_with(|| {
             zalsa
                 .table()
-                .fetch_or_push_writer::<T>(ingredient, || memo_types.shared())
+                .fetch_or_push_writer::<T>(ingredient, || columns.shared())
         });
 
         loop {
@@ -368,9 +368,7 @@ impl ZalsaLocal {
                 // it is unlikely that there is a non-full one available.
                 Err(v) => {
                     value = v;
-                    *writer = zalsa
-                        .table()
-                        .push_writer::<T>(ingredient, memo_types.shared());
+                    *writer = zalsa.table().push_writer::<T>(ingredient, columns.shared());
                 }
             }
         }

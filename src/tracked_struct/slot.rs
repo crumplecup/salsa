@@ -209,7 +209,7 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
         let Some(data) = zalsa.table().get_raw_of::<Value<C>>(
             id,
             ingredient.ingredient_index,
-            &ingredient.memo_table_types,
+            &ingredient.columns,
         ) else {
             return Err(WriteSlotError::Missing);
         };
@@ -306,15 +306,12 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
 
     /// Discard this incarnation's memos and the outputs they created.
     pub fn clear_memos(&mut self) {
-        let ingredient = self.ingredient;
         let zalsa = self.zalsa;
         let id = self.id;
-        // The table is the slot's own, read from its page with the page's list of types, and the guard is the
-        // claim on it.
-        let mut table = zalsa.table().exclusive_memos(self);
-        table.take_memos(|memo_ingredient_index, memo| {
-            let ingredient_index =
-                zalsa.ingredient_index_for_memo(ingredient.ingredient_index, memo_ingredient_index);
+        // The guard is the claim on the slot's memos, which the write guard of the slot is.
+        let columns = &self.ingredient.columns;
+        let mut guard = zalsa.table().exclusive_guard(self);
+        columns.discard_slot(&mut guard, |ingredient_index, memo| {
             let executor = crate::DatabaseKeyIndex::new(ingredient_index, id);
             zalsa.event(&|| crate::Event::new(crate::EventKind::DidDiscard { key: executor }));
             memo.remove_outputs(zalsa, executor);
@@ -402,7 +399,7 @@ impl<C: Configuration> FreeSlot<C> {
         let Some(data) = zalsa.table().get_raw_of::<Value<C>>(
             self.id,
             ingredient.ingredient_index,
-            &ingredient.memo_table_types,
+            &ingredient.columns,
         ) else {
             return Err(ReuseSlotError::InvalidSlot);
         };
@@ -428,7 +425,6 @@ impl<C: Configuration> FreeSlot<C> {
             }
             (*data).durability = replacement.durability;
             (*data).fields = replacement.fields;
-            (*data).memos = replacement.memos;
         }
         for index in 0..C::TRACKED_FIELD_INDICES.len() {
             metadata.revisions[index].store(replacement.revisions[index].load());
@@ -465,7 +461,7 @@ impl<C: Configuration> FreeSlot<C> {
             .allocate_restored::<Value<C>>(
                 id,
                 ingredient.ingredient_index,
-                &ingredient.memo_table_types,
+                &ingredient.columns,
                 value,
             )
             .map_err(|error| match error {

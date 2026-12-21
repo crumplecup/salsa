@@ -1,11 +1,10 @@
 #[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::active_query::CompletedQuery;
-use crate::function::memo::Memo;
+use crate::function::memo::{ErasedMemo, Memo};
 use crate::function::sync::{ClaimResult, Reentrancy};
 use crate::function::{Configuration, IngredientImpl};
 use crate::ingredient_cache::Bound;
-use crate::table::memo::MemoSlot;
 use crate::tracked_struct::TrackedStructInDb;
 use crate::zalsa::{Zalsa, ZalsaDatabase};
 use crate::zalsa_local::{OriginAndExtra, QueryOriginRef, QueryRevisions};
@@ -64,7 +63,6 @@ where
 
         let revision = zalsa.current_revision();
         let database_key_index = self.database_key_index(key);
-        let memo_ingredient_index = self.memo_ingredient_index(zalsa, key);
 
         zalsa.unwind_if_revision_cancelled(zalsa_local);
         let _claim_guard =
@@ -81,7 +79,7 @@ where
 
         // Re-read the memo after claiming the query so that no concurrent execution or
         // specification can replace it while we decide whether to keep or overwrite it.
-        let old_memo = self.get_memo_from_table_for(zalsa, key, memo_ingredient_index);
+        let old_memo = self.get_memo_from_table_for(zalsa, key);
 
         if let Some(old_memo) = old_memo
             && old_memo.header.verified_at.load() == revision
@@ -160,9 +158,9 @@ pub(super) fn validate_specified_value(
     zalsa: &Zalsa,
     executor: DatabaseKeyIndex,
     database_key_index: DatabaseKeyIndex,
-    memo_slot: MemoSlot<'_>,
+    memo: Option<ErasedMemo<'_>>,
 ) {
-    let Some(memo) = memo_slot.get_erased() else {
+    let Some(memo) = memo else {
         return;
     };
     let header = memo.header();

@@ -17,7 +17,6 @@ use crate::{DatabaseKeyIndex, IngredientIndex, Revision};
 use rustc_hash::FxHashMap;
 
 #[cfg(feature = "persistence")]
-use super::MemoIngredientIndex;
 use super::Zalsa;
 
 /// What a layer holds of the memos of one query, for the keys it has a memo or an empty slot for.
@@ -210,10 +209,6 @@ pub(crate) struct InspectedFunction<'a> {
 impl<'a> InspectedFunction<'a> {
     pub(crate) fn inspected_memo(&self, input: Id) -> Option<ErasedMemo<'a>> {
         self.function.inspected_memo(self.inspection, input)
-    }
-
-    pub(crate) fn function_ref(&self) -> &crate::function::FunctionIngredientRef<'a> {
-        &self.function
     }
 }
 
@@ -413,46 +408,35 @@ impl<'storage> MemoInspection<'storage> {
         }
     }
 
-    /// The heap size of the entry array of the memo table of the slot `slot`, and the memory usage
-    /// of each memo in it. The table is this storage's own, with the types its page was made with.
+    /// The memory usage of each memo of the slot `slot`. The columns are this storage's own, those of the page of the slot.
     #[cfg(feature = "salsa_unstable")]
-    pub(crate) fn memo_memory_usage(&self, slot: Id) -> (usize, Vec<crate::database::MemoInfo>) {
-        let memos = crate::table::Table::inspected_memos(self, slot);
-        // SAFETY: The inspection keeps the storage exclusively borrowed, so no memo in the table
-        // can be replaced or freed while it is measured.
-        unsafe { memos.memory_usage() }
+    pub(crate) fn memo_memory_usage(&self, slot: Id) -> Vec<crate::database::MemoInfo> {
+        // The inspection keeps the storage exclusively borrowed, so no memo can be replaced or freed while it is measured.
+        crate::table::Table::inspected_columns(self, slot)
+            .memory_usage_of_slot(&crate::table::Table::inspected_guard(self, slot))
     }
 
     #[cfg(feature = "persistence")]
     pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<ErasedMemo<'storage>> {
-        self.slot_index(key)?;
+        self.is_memo_slot(key).then_some(())?;
         let function = self.ingredient(key.ingredient_index()).as_function()?;
         function.inspected_memo(key.key_index())
     }
 
+    /// Whether `key` is the slot of a struct that the query of `key` is of, which is a struct of the storage that is as `key` says.
     #[cfg(feature = "persistence")]
-    fn slot_index(&self, key: DatabaseKeyIndex) -> Option<MemoIngredientIndex> {
-        let function = self.ingredient(key.ingredient_index()).as_function()?;
+    fn is_memo_slot(&self, key: DatabaseKeyIndex) -> bool {
+        let Some(_function) = self.ingredient(key.ingredient_index()).as_function() else {
+            return false;
+        };
         let input = self.zalsa.ingredient_index(key.key_index()).as_u32() as usize;
-        if !self
-            .zalsa
-            .memo_ingredient_indices
-            .get(input)?
-            .contains(&key.ingredient_index())
-        {
-            return None;
-        }
-        if !self
-            .ingredient(IngredientIndex::new(input as u32))
-            .inspect_slot_matches(key.key_index())
-        {
-            return None;
-        }
-        Some(
-            function
-                .function_ref()
-                .memo_index_for(self.zalsa, key.key_index()),
-        )
+        let Some(queries) = self.zalsa.memo_ingredient_indices.get(input) else {
+            return false;
+        };
+        queries.contains(&key.ingredient_index())
+            && self
+                .ingredient(IngredientIndex::new(input as u32))
+                .inspect_slot_matches(key.key_index())
     }
 
     /// Validate an interned dependency as ordinary verification does, including keeping
@@ -556,14 +540,13 @@ pub struct ExclusiveMemo<'guard> {
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
 pub struct MemoMutation<'guard> {
-    table: crate::table::memo::MemoTableWithTypesMut<'guard>,
+    guard: crate::table::column::SlotGuardMut<'guard>,
     ingredient: &'guard dyn crate::ingredient::Ingredient,
     #[cfg(feature = "persistence")]
     owner_index: &'guard std::sync::Arc<crate::ownership::OwnerIndex>,
     #[cfg(feature = "persistence")]
     storage: u32,
     key: DatabaseKeyIndex,
-    index: MemoIngredientIndex,
 }
 
 /// Exclusive access to the table of a storage, for the sets of fields that the storage's ingredients made to put back. It is made from the
@@ -588,11 +571,11 @@ impl MemoMutation<'_> {
         self.key
     }
 
-    /// Puts `memo` in the slot at `index`, which is of type `M` as the index is, and gives back the memo that was there. `published` is
-    /// called with the memo that is in the slot, and the one it displaced.
-    pub(crate) fn replace_typed<M: Memo>(
+    /// Puts `memo` in the slot of the column, which is of type `M` as the column is, and gives back the memo that was there. `published`
+    /// is called with the memo that is in the slot, and the one it displaced.
+    pub(crate) fn replace<M: Memo>(
         self,
-        index: crate::memo_ingredient_indices::MemoIndex<M>,
+        column: &crate::table::column::Column<M>,
         memo: Box<M>,
         published: impl FnOnce(
             &mut M,
@@ -602,26 +585,31 @@ impl MemoMutation<'_> {
         ),
     ) -> Option<Box<M>> {
         let Self {
-            mut table,
+            mut guard,
             owner_index,
             key,
             ingredient,
             ..
         } = self;
         ingredient.touch_memos();
-        let old = table.replace(index.untyped(), memo);
-        table.map_memo::<M, _>(index.untyped(), |memo| {
+        let old = column.replace(&mut guard, memo);
+        column.map(&mut guard, |memo| {
             published(memo, old.as_deref(), owner_index, key);
         });
         old
     }
 
-    /// Takes the memo out of the slot at `index`, which is of type `M` as the index is.
-    pub(crate) fn take_typed<M: Memo>(
-        self,
-        index: crate::memo_ingredient_indices::MemoIndex<M>,
+    /// Takes the memo of the query of this mutation out of its slot, as what every memo is.
+    pub(crate) fn take_erased(mut self) -> Option<Box<dyn Memo>> {
+        self.ingredient.as_function()?.take_erased(&mut self.guard)
+    }
+
+    /// Takes the memo out of the slot of the column, which is of type `M` as the column is.
+    pub(crate) fn take<M: Memo>(
+        mut self,
+        column: &crate::table::column::Column<M>,
     ) -> Option<Box<M>> {
-        self.table.take_typed(index)
+        column.take(&mut self.guard)
     }
 
     #[cfg(feature = "persistence")]
@@ -636,7 +624,9 @@ impl MemoMutation<'_> {
             "ingredient belongs to a different memo mutation"
         );
         assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
-        self.table.map_memo(self.index, action)
+        use crate::table::memo::HasColumn;
+        let mut this = self;
+        ingredient.column().map(&mut this.guard, action)
     }
 
     /// [`Self::with_memo`], with the spill storage the memo's value is spilled to.
@@ -663,9 +653,16 @@ impl MemoMutation<'_> {
             "ingredient belongs to a different memo mutation"
         );
         assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
-        self.table.map_memo(self.index, |memo| {
-            action(memo, self.owner_index, self.storage)
-        })
+        use crate::table::memo::HasColumn;
+        let Self {
+            mut guard,
+            owner_index,
+            storage,
+            ..
+        } = self;
+        ingredient
+            .column()
+            .map(&mut guard, |memo| action(memo, owner_index, storage))
     }
 }
 
@@ -857,7 +854,9 @@ impl<'storage> ExclusiveMemos<'storage> {
 
     #[cfg(feature = "persistence")]
     pub(crate) fn mutation(&mut self, key: DatabaseKeyIndex) -> Option<MemoMutation<'_>> {
-        let index = self.slot_index(key)?;
+        if !self.is_memo_slot(key) {
+            return None;
+        }
         #[cfg(feature = "persistence")]
         let storage = self.zalsa.spill_storage();
         // Split the storage into independent borrows. The table's safe mutation
@@ -874,18 +873,17 @@ impl<'storage> ExclusiveMemos<'storage> {
             ..
         } = &mut *self.zalsa;
         let ingredient = &*ingredients_vec[key.ingredient_index().as_u32() as usize];
-        let (_, table) = runtime
+        let (_, guard) = runtime
             .table_mut()
-            .ingredient_and_memos_mut(key.key_index());
+            .ingredient_and_guard_mut(key.key_index());
         Some(MemoMutation {
-            table,
+            guard,
             ingredient,
             #[cfg(feature = "persistence")]
             owner_index,
             #[cfg(feature = "persistence")]
             storage,
             key,
-            index,
         })
     }
 
@@ -928,18 +926,18 @@ impl<'storage> ExclusiveMemos<'storage> {
         {
             return Err(invalid_key());
         }
-        let index = ingredient.memo_ingredient_index(self.zalsa, id).untyped();
         memo.attach_restored_ownership(
             &self.zalsa.store.owner_index,
             DatabaseKeyIndex::new(query, id),
         );
-        let (_, mut table) = self
+        let (_, mut guard) = self
             .zalsa
             .store
             .runtime
             .table_mut()
-            .ingredient_and_memos_mut(id);
-        drop(table.replace(index, Box::new(memo)));
+            .ingredient_and_guard_mut(id);
+        use crate::table::memo::HasColumn;
+        drop(ingredient.column().replace(&mut guard, Box::new(memo)));
         Ok(())
     }
 
@@ -1035,8 +1033,8 @@ impl<'storage> ExclusiveMemos<'storage> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(super) fn slot_index(&self, key: DatabaseKeyIndex) -> Option<MemoIngredientIndex> {
-        self.inspection().slot_index(key)
+    pub(super) fn is_memo_slot(&self, key: DatabaseKeyIndex) -> bool {
+        self.inspection().is_memo_slot(key)
     }
 
     #[cfg(feature = "persistence")]
@@ -1125,15 +1123,7 @@ impl<'storage> ExclusiveMemos<'storage> {
     /// the caller chooses the lifecycle policy (a layer swap or forgetting in a new revision).
     #[cfg(feature = "persistence")]
     pub(super) fn take(&mut self, key: DatabaseKeyIndex) -> Option<Box<dyn Memo>> {
-        let index = self.slot_index(key)?;
-        // The checked function/input mapping supplies the index for this table.
-        self.zalsa
-            .store
-            .runtime
-            .table_mut()
-            .ingredient_and_memos_mut(key.key_index())
-            .1
-            .take_memo(index)
+        self.mutation(key)?.take_erased()
     }
 
     /// Whether the memo at `root` read, directly or through the memos it read, something that changed after

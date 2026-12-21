@@ -485,17 +485,8 @@ impl<T> SharedBox<T> {
 
     /// Take ownership of an allocation displaced from one of `zalsa`'s memo slots. Its
     /// published aliases borrow `zalsa` and cannot survive its next exclusive revision change.
-    #[cfg(any(
-        not(feature = "persistence"),
-        all(
-            test,
-            feature = "macros",
-            feature = "inventory",
-            not(feature = "shuttle")
-        )
-    ))]
     pub(super) fn displaced(
-        value: crate::table::memo::Displaced<T>,
+        value: crate::table::column::Displaced<T>,
         zalsa: &crate::zalsa::Zalsa,
     ) -> Self {
         #[cfg(not(feature = "persistence"))]
@@ -593,20 +584,6 @@ impl<T> SharedBox<T> {
     }
 }
 
-/// The allocation of an [`OwnedMemo`] given up to be published: made by no one but the owner, so
-/// that what is published is what the owner was.
-#[cfg(feature = "persistence")]
-pub(crate) struct Leaked {
-    memo: NonNull<crate::table::memo::DummyMemo>,
-}
-
-#[cfg(feature = "persistence")]
-impl Leaked {
-    pub(crate) fn into_memo(self) -> NonNull<crate::table::memo::DummyMemo> {
-        self.memo
-    }
-}
-
 /// An [`OwnedMemo`] that is known to own an `M`: the type it forgot is kept in the type of the token,
 /// and only an owner of an `M` is made one.
 #[cfg(feature = "persistence")]
@@ -614,13 +591,9 @@ pub(super) struct OwnedAs<M>(OwnedMemo, std::marker::PhantomData<fn() -> M>);
 
 #[cfg(feature = "persistence")]
 impl<M: crate::table::memo::Memo> OwnedAs<M> {
-    /// This memo, to be published in `slot`: the slot is the position registered for the type of the
-    /// memo in its table, so the table is not asked what type is there.
-    pub(super) fn at<'a>(self, slot: &crate::table::memo::TypedSlot<'a, M>) -> Publication<'a> {
-        Publication {
-            owner: self.0,
-            at: slot.registered(),
-        }
+    /// The memo as an owner that does not say its type, to be given to what does not depend on it.
+    pub(super) fn into_erased(self) -> OwnedMemo {
+        self.0
     }
 
     /// The same ownership as a [`SharedBox`] of the type it is known to be of.
@@ -639,41 +612,6 @@ impl<M: crate::table::memo::Memo> OwnedAs<M> {
     /// published at, and so an `M`. Only the function that publishes an `M` and takes back what it displaced says so.
     pub(super) fn displaced_by_publishing(displaced: OwnedMemo) -> Self {
         Self(displaced, std::marker::PhantomData)
-    }
-}
-
-/// An [`OwnedMemo`] with the table and position it is published at, which are of its type: made only
-/// by [`OwnedAs::at`], from a slot of that type.
-#[cfg(feature = "persistence")]
-pub(super) struct Publication<'a> {
-    owner: OwnedMemo,
-    at: crate::table::memo::Registered<'a>,
-}
-
-#[cfg(feature = "persistence")]
-impl Publication<'_> {
-    /// Publish the memo, and give the memo it displaced, of the same type, to the caller.
-    ///
-    /// The returned pointer is the one the table holds, which covers the whole allocation.
-    pub(super) fn publish(
-        self,
-        zalsa: &crate::zalsa::Zalsa,
-    ) -> (NonNull<crate::table::memo::DummyMemo>, Option<OwnedMemo>) {
-        let Self { owner, at } = self;
-        let vtable = owner.vtable;
-        let value = owner.into_raw();
-        let new = value.cast();
-        // `value` is the allocation of the `Box<T>` the owner held alone, which `into_raw` released
-        // without freeing: nothing but the table owns it from here on.
-        let old = at.publish(crate::table::memo::Unpublished::from_leaked(Leaked {
-            memo: new,
-        }));
-        let old = old.map(|old| OwnedMemo {
-            value: Owned::new(old.cast()),
-            vtable,
-            publication: Some((zalsa.nonce(), zalsa.current_revision())),
-        });
-        (new, old)
     }
 }
 

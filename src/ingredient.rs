@@ -6,7 +6,6 @@ use crate::Database;
 use crate::function::{FunctionIngredientRef, VerifyResult};
 use crate::hash::{FxHashSet, FxIndexSet};
 use crate::table::Table;
-use crate::table::memo::MemoTableTypes;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa, transmute_data_mut_ptr, transmute_data_ptr};
 use crate::zalsa_local::QueryEdge;
 use crate::{DatabaseKeyIndex, Id, Revision};
@@ -213,7 +212,10 @@ impl<'a> Linked<'a> {
 #[doc(hidden)]
 pub trait PageOwner {
     /// Called after all jars are registered, before allocating any pages.
-    fn initialize_memo_types(&mut self, types: MemoTableTypes);
+    fn initialize_columns(
+        &mut self,
+        columns: Vec<crate::sync::Arc<dyn crate::table::column::ErasedColumn>>,
+    );
 }
 
 pub trait Ingredient: Any + fmt::Debug + Send + Sync {

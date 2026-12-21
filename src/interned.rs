@@ -22,7 +22,7 @@ use crate::plumbing::{self, Jar, ZalsaLocal};
 use crate::revision::AtomicRevision;
 use crate::sync::{Arc, Mutex, max_parallelism};
 use crate::table::Slot;
-use crate::table::memo::{MemoTable, MemoTableTypes};
+use crate::table::column::StructColumns;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{DatabaseKeyIndex, Event, EventKind, Id, Revision};
@@ -118,7 +118,7 @@ pub struct IngredientImpl<C: Configuration> {
     /// A queue of recent revisions in which values were interned.
     revision_queue: RevisionQueue,
 
-    memo_table_types: MemoTableTypes,
+    columns: StructColumns,
 
     touched: crate::generation::Touched,
 
@@ -151,11 +151,9 @@ impl Default for IngredientShard {
 unsafe impl Send for IngredientShard {}
 
 // SAFETY: `shard` is immutable. LRU links and IDs are protected by the shard lock.
-// Revision and durability are atomic and only published after the fields and memos are ready.
+// Revision and durability are atomic and only published after the fields are ready.
 // `fields` is mutated only while holding that lock after stale-slot reuse guarantees no references
 // remain, and is read only while holding the lock or after `assert_validated` prevents reuse.
-// `memos` supports concurrent shared access, and is mutated only with
-// exclusive access or after stale-slot reuse guarantees no shared references remain.
 unsafe impl<C: Configuration> Sync for Value<C> {}
 
 intrusive_adapter!(LruEntryAdapter = UnsafeRef<LruEntry>: LruEntry { link => LinkedListLink });
@@ -201,12 +199,6 @@ where
     /// These are valid for read-only access as long as the lock is held
     /// or the value has been validated in the current revision.
     fields: UnsafeCell<C::Fields<'static>>,
-
-    /// Memos attached to this interned value.
-    ///
-    /// This is valid for read-only access as long as the lock is held
-    /// or the value has been validated in the current revision.
-    memos: UnsafeCell<MemoTable>,
 
     /// The minimum durability of all inputs consumed by the creator query.
     ///
@@ -375,13 +367,12 @@ where
         id: Id,
     ) -> crate::database::SlotInfo {
         let heap_size = C::heap_size(self.fields());
-        let (memo_array_bytes, memos) = inspection.memo_memory_usage(id);
+        let memos = inspection.memo_memory_usage(id);
 
         crate::database::SlotInfo {
             debug_name: C::DEBUG_NAME,
             size_of_metadata: std::mem::size_of::<Self>()
-                - std::mem::size_of::<C::Fields<'static>>()
-                + memo_array_bytes,
+                - std::mem::size_of::<C::Fields<'static>>(),
             size_of_fields: std::mem::size_of::<C::Fields<'static>>(),
             heap_size_of_fields: heap_size,
             memos,
@@ -421,7 +412,7 @@ where
         Self {
             ingredient_index,
             hasher: FxBuildHasher,
-            memo_table_types: MemoTableTypes::default(),
+            columns: StructColumns::default(),
             revision_queue: RevisionQueue::new(C::REVISIONS),
             shift,
             shards,
@@ -710,23 +701,21 @@ where
         let fields = key.into_owned();
 
         let shard = locked.index();
-        let (id, value) =
-            zalsa_local.allocate(zalsa, self.ingredient_index, &self.memo_table_types, |id| {
-                Value::<C> {
-                    shard,
-                    lru: LruEntry {
-                        link: LinkedListLink::new(),
-                        id: UnsafeCell::new(id),
-                        last_interned_at: AtomicRevision::new(last_interned_at),
-                    },
-                    // SAFETY: We call `from_internal_data` to restore the correct lifetime before access.
-                    fields: UnsafeCell::new(unsafe { self.to_internal_data(fields) }),
-                    memos: UnsafeCell::new(MemoTable::default()),
-                    durability: AtomicDurability::new(durability),
-                    #[cfg(feature = "persistence")]
-                    changed: std::sync::atomic::AtomicBool::new(true),
-                }
-            });
+        let (id, value) = zalsa_local.allocate(zalsa, self.ingredient_index, &self.columns, |id| {
+            Value::<C> {
+                shard,
+                lru: LruEntry {
+                    link: LinkedListLink::new(),
+                    id: UnsafeCell::new(id),
+                    last_interned_at: AtomicRevision::new(last_interned_at),
+                },
+                // SAFETY: We call `from_internal_data` to restore the correct lifetime before access.
+                fields: UnsafeCell::new(unsafe { self.to_internal_data(fields) }),
+                durability: AtomicDurability::new(durability),
+                #[cfg(feature = "persistence")]
+                changed: std::sync::atomic::AtomicBool::new(true),
+            }
+        });
 
         // Insert the newly allocated value.
         locked.insert(hash, value);
@@ -755,39 +744,22 @@ where
 
     /// Clears the memos of the slot that `exclusion` holds, which this ingredient made.
     ///
-    /// The table is the slot's own, read from its page with the page's list of types: its entries determine how
-    /// to drop each memo, and its length the size of the allocation to free.
+    /// The columns are those of this ingredient's own queries, and the guard is the claim on the slot.
     pub(crate) fn clear_memos(
         &self,
         zalsa: &Zalsa,
         exclusion: &mut impl crate::table::SlotExclusion,
     ) {
-        /// Clears the given memo table without depending on `C`.
-        fn inner(
-            zalsa: &Zalsa,
-            ingredient_index: IngredientIndex,
-            mut table: crate::table::memo::MemoTableWithTypesMut<'_>,
-            id: Id,
-        ) {
-            table.take_memos(|memo_ingredient_index, memo| {
-                let ingredient_index =
-                    zalsa.ingredient_index_for_memo(ingredient_index, memo_ingredient_index);
-
+        let id = exclusion.slot();
+        let mut guard = zalsa.table().exclusive_guard(exclusion);
+        self.columns
+            .discard_slot(&mut guard, |ingredient_index, memo| {
                 let executor = DatabaseKeyIndex::new(ingredient_index, id);
 
                 zalsa.event(&|| Event::new(EventKind::DidDiscard { key: executor }));
 
                 memo.remove_outputs(zalsa, executor);
             });
-        }
-
-        let id = exclusion.slot();
-        inner(
-            zalsa,
-            self.ingredient_index,
-            zalsa.table().exclusive_memos(exclusion),
-            id,
-        )
     }
 
     /// Returns the database key index for an interned value with the given id.
@@ -1229,8 +1201,11 @@ impl<C> crate::ingredient::PageOwner for IngredientImpl<C>
 where
     C: Configuration,
 {
-    fn initialize_memo_types(&mut self, types: MemoTableTypes) {
-        self.memo_table_types.initialize(types);
+    fn initialize_columns(
+        &mut self,
+        columns: Vec<crate::sync::Arc<dyn crate::table::column::ErasedColumn>>,
+    ) {
+        self.columns.initialize(columns);
     }
 }
 
@@ -1240,8 +1215,8 @@ where
 {
     /// The memo types of the pages this ingredient allocates.
     #[cfg(feature = "persistence")]
-    pub(crate) fn memo_table_types(&self) -> &MemoTableTypes {
-        &self.memo_table_types
+    pub(crate) fn columns(&self) -> &StructColumns {
+        &self.columns
     }
 }
 
@@ -1266,7 +1241,10 @@ where
         for (id, value) in Value::<C>::inspected(&inspection) {
             C::trace_fields(value.fields_ref(), tracer);
             // The memos of queries that are asked of this value are in its slot: found here, once, and not by each query.
-            crate::table::Table::inspected_memos(&inspection, id).trace_memos(&inspection, tracer);
+            self.columns.trace_slot(
+                &crate::table::Table::inspected_guard(&inspection, id),
+                tracer,
+            );
         }
     }
 
@@ -1479,25 +1457,10 @@ where
     C: Configuration,
 {
     #[inline(always)]
-    unsafe fn memos(
-        this: *const Self,
-        current_revision: crate::zalsa::CurrentRevision,
-    ) -> *const crate::table::memo::MemoTable {
+    unsafe fn lock(this: *const Self, current_revision: crate::zalsa::CurrentRevision) {
         // SAFETY: The caller provides a valid slot pointer and its database's current revision.
         unsafe { (*this).assert_validated(current_revision.revision()) };
-        // SAFETY: The assertion ensures the slot cannot be reused while its memos are borrowed.
-        unsafe { Self::memos_unchecked(this) }
-    }
-
-    #[inline(always)]
-    unsafe fn memos_unchecked(this: *const Self) -> *const crate::table::memo::MemoTable {
-        // SAFETY: The caller provides an initialized slot and prevents reuse.
-        unsafe { (*this).memos.get() }
-    }
-
-    #[inline(always)]
-    fn memos_mut(&mut self) -> &mut crate::table::memo::MemoTable {
-        self.memos.get_mut()
+        // The assertion ensures the slot cannot be reused while its memos are borrowed.
     }
 }
 
@@ -1896,7 +1859,6 @@ mod persistence {
 
     use super::{AtomicDurability, AtomicRevision, Configuration, IngredientImpl, LruEntry, Value};
     use crate::plumbing::Ingredient;
-    use crate::table::memo::MemoTable;
     use crate::zalsa::Zalsa;
     use crate::{Durability, Revision};
 
@@ -2031,7 +1993,6 @@ mod persistence {
                 lru,
                 durability,
                 shard: _,
-                memos: _,
                 changed: _,
             } = self.0;
             let LruEntry {
@@ -2144,7 +2105,6 @@ mod persistence {
                         ),
                     },
                     fields: UnsafeCell::new(value.fields.0),
-                    memos: UnsafeCell::new(MemoTable::default()),
                     durability: AtomicDurability::new(value.durability),
                     changed: std::sync::atomic::AtomicBool::new(false),
                 };
@@ -2155,7 +2115,7 @@ mod persistence {
                     .allocate_restored::<Value<C>>(
                         id,
                         ingredient.ingredient_index(),
-                        ingredient.memo_table_types(),
+                        ingredient.columns(),
                         value,
                     )
                     .map_err(|error| crate::restore::allocation_error::<M::Error>(id, error))?;
@@ -2210,7 +2170,7 @@ mod _static_assertions {
 
     const _: [(); mem::size_of::<LruEntry>()] = [(); mem::size_of::<[usize; 4]>()];
 
-    const _: [(); mem::size_of::<Value<DummyConfiguration>>()] = [(); mem::size_of::<[usize; 6]>()];
+    const _: [(); mem::size_of::<Value<DummyConfiguration>>()] = [(); mem::size_of::<[usize; 5]>()];
 
     struct DummyConfiguration;
 

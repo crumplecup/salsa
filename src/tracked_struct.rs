@@ -24,7 +24,7 @@ use crate::salsa_struct::SalsaStructInDb;
 use crate::table::Slot;
 #[cfg(feature = "persistence")]
 use crate::table::Table;
-use crate::table::memo::{MemoTable, MemoTableTypes};
+use crate::table::column::StructColumns;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{Durability, Event, Id, Revision};
@@ -253,7 +253,7 @@ where
     #[cfg(feature = "persistence")]
     has_restored: std::sync::atomic::AtomicBool,
 
-    memo_table_types: MemoTableTypes,
+    columns: StructColumns,
 
     /// How the values of the fields are copied, for a struct whose fields a layer puts back (see `Database::keep_fields_over_layers`).
     #[cfg(feature = "persistence")]
@@ -626,13 +626,9 @@ where
     /// but they do not change within a particular revision.
     ///
     /// TODO: Consider whether we need a more explicit aliasing barrier or whether
-    /// this should be restructured (e.g., with a nested struct for `fields` + `memos`)
+    /// this should be restructured (e.g., with a nested struct for `fields` + the revisions)
     /// to make the aliasing guarantees more obvious. See PR #741 for prior discussion.
     fields: C::Fields<'static>,
-
-    /// Memo table storing the results of query functions etc.
-    /*unsafe */
-    memos: MemoTable,
 
     /// Whether what is saved of this slot is not what the state the database was restored from holds: it was
     /// allocated, deleted, or had a field or its generation changed since. A restored slot is not changed, and a
@@ -671,7 +667,7 @@ where
             restored: Default::default(),
             #[cfg(feature = "persistence")]
             has_restored: std::sync::atomic::AtomicBool::new(false),
-            memo_table_types: MemoTableTypes::default(),
+            columns: StructColumns::default(),
             #[cfg(feature = "persistence")]
             cloner: Default::default(),
             #[cfg(feature = "persistence")]
@@ -794,7 +790,6 @@ where
             revisions: C::new_revisions(current_deps.changed_at),
 
             fields: C::fields_erasure().erase(fields),
-            memos: MemoTable::default(),
             #[cfg(feature = "persistence")]
             changed: std::sync::atomic::AtomicBool::new(true),
             #[cfg(feature = "persistence")]
@@ -814,12 +809,8 @@ where
                 .expect("the free list owns deleted slots in this storage");
         }
 
-        let (id, _) = zalsa_local.allocate::<Value<C>>(
-            zalsa,
-            self.ingredient_index,
-            &self.memo_table_types,
-            value,
-        );
+        let (id, _) =
+            zalsa_local.allocate::<Value<C>>(zalsa, self.ingredient_index, &self.columns, value);
 
         id
     }
@@ -1241,8 +1232,11 @@ impl<C> crate::ingredient::PageOwner for IngredientImpl<C>
 where
     C: Configuration,
 {
-    fn initialize_memo_types(&mut self, types: MemoTableTypes) {
-        self.memo_table_types.initialize(types);
+    fn initialize_columns(
+        &mut self,
+        columns: Vec<crate::sync::Arc<dyn crate::table::column::ErasedColumn>>,
+    ) {
+        self.columns.initialize(columns);
     }
 }
 
@@ -1284,7 +1278,10 @@ where
             let id = entry.key.key_index();
             let value = entry.zalsa.table().get::<Value<C>>(id);
             C::trace_fields(value.fields(), tracer);
-            crate::table::Table::inspected_memos(&inspection, id).trace_memos(&inspection, tracer);
+            self.columns.trace_slot(
+                &crate::table::Table::inspected_guard(&inspection, id),
+                tracer,
+            );
         }
         // What a layer being recorded has taken out of the structs to put back: the fields as they were, which are not in the structs.
         for kept in self
@@ -1725,12 +1722,11 @@ where
         id: Id,
     ) -> crate::database::SlotInfo {
         let heap_size = C::heap_size(self.fields());
-        let (memo_array_bytes, memos) = inspection.memo_memory_usage(id);
+        let memos = inspection.memo_memory_usage(id);
 
         crate::database::SlotInfo {
             debug_name: C::DEBUG_NAME,
-            size_of_metadata: mem::size_of::<Self>() - mem::size_of::<C::Fields<'static>>()
-                + memo_array_bytes,
+            size_of_metadata: mem::size_of::<Self>() - mem::size_of::<C::Fields<'static>>(),
             size_of_fields: mem::size_of::<C::Fields<'static>>(),
             heap_size_of_fields: heap_size,
             memos,
@@ -1744,24 +1740,19 @@ where
     C: Configuration,
 {
     #[inline(always)]
-    unsafe fn memos(
-        this: *const Self,
-        current_revision: crate::zalsa::CurrentRevision,
-    ) -> *const crate::table::memo::MemoTable {
+    unsafe fn lock(this: *const Self, current_revision: crate::zalsa::CurrentRevision) {
         // Acquiring the read lock here with the current revision to ensure that there
         // is no danger of a race when deleting a tracked struct.
         // SAFETY: `this` is a valid pointer given the caller obligation
         unsafe { acquire_read_lock(&(*this).updated_at, current_revision.revision()) };
-        // SAFETY: `this` is valid, and the read lock prevents slot reuse and deletion.
-        unsafe { Self::memos_unchecked(this) }
     }
 
     #[inline(always)]
-    unsafe fn try_memos(
+    unsafe fn try_lock(
         this: *const Self,
         current_revision: crate::zalsa::CurrentRevision,
         id: Id,
-    ) -> Result<*const crate::table::memo::MemoTable, crate::Gone> {
+    ) -> Result<(), crate::Gone> {
         // SAFETY: `this` is valid given the caller obligation.
         let updated_at = unsafe { &(*this).updated_at };
         if updated_at.load() != Some(current_revision.revision()) {
@@ -1779,19 +1770,7 @@ where
         {
             return Err(crate::Gone::Replaced);
         }
-        // SAFETY: `this` is valid, and the read lock prevents slot reuse and deletion.
-        Ok(unsafe { Self::memos_unchecked(this) })
-    }
-
-    #[inline(always)]
-    unsafe fn memos_unchecked(this: *const Self) -> *const crate::table::memo::MemoTable {
-        // SAFETY: The caller provides an initialized slot and prevents reuse and deletion.
-        unsafe { &raw const (*this).memos }
-    }
-
-    #[inline(always)]
-    fn memos_mut(&mut self) -> &mut crate::table::memo::MemoTable {
-        &mut self.memos
+        Ok(())
     }
 }
 
@@ -1984,7 +1963,6 @@ mod slot_lifecycle_tests {
                 db.zalsa().current_revision(),
             ),
             fields: ("replacement".into(), "owned fields".into()),
-            memos: MemoTable::default(),
             #[cfg(feature = "persistence")]
             changed: std::sync::atomic::AtomicBool::new(true),
             #[cfg(feature = "persistence")]
@@ -2425,7 +2403,6 @@ mod persistence {
 
     use super::{Configuration, IngredientImpl, Value};
     use crate::revision::OptionalAtomicRevision;
-    use crate::table::memo::MemoTable;
     use crate::zalsa::Zalsa;
     use crate::{Durability, Id};
 
@@ -2550,7 +2527,6 @@ mod persistence {
                 generation: _,
                 revisions,
                 fields: _,
-                memos: _,
                 changed: _,
                 dormant,
             } = self;
@@ -2653,7 +2629,6 @@ mod persistence {
                     durability: value.durability,
                     revisions: value.revisions,
                     fields: value.fields.0,
-                    memos: MemoTable::default(),
                     changed: std::sync::atomic::AtomicBool::new(false),
                     dormant: std::sync::atomic::AtomicBool::new(value.dormant),
                 };

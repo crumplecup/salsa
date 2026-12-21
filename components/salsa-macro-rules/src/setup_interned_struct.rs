@@ -282,7 +282,6 @@ macro_rules! setup_interned_struct {
             }
 
             impl< $($db_lt_arg)? > $zalsa::SalsaStructInDb for $Struct< $($db_lt_arg)? > {
-                type MemoIngredientMap = $zalsa::MemoIngredientSingletonIndex;
                 const LEAF_TYPE_IDS: &'static [$zalsa::TypeId] = &[$zalsa::TypeId::of::<$Struct>()];
 
                 fn lookup_ingredient_index(aux: &$zalsa::Zalsa) -> $zalsa::IngredientIndices {
@@ -306,15 +305,15 @@ macro_rules! setup_interned_struct {
                 }
 
                 #[inline]
-                fn memo_table(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::MemoTableWithTypes<'_> {
-                    zalsa.memos::<$zalsa_struct::Value<$Configuration>>(id)
+                fn guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::SlotGuard<'_> {
+                    zalsa.guard::<$zalsa_struct::Value<$Configuration>>(id)
                 }
 
                 const CAN_BE_GONE: bool = false;
 
                 #[inline]
-                fn try_memo_table(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Result<$zalsa::MemoTableWithTypes<'_>, $zalsa::Gone> {
-                    zalsa.try_memos::<$zalsa_struct::Value<$Configuration>>(id)
+                fn try_guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_>, $zalsa::Gone> {
+                    zalsa.try_guard::<$zalsa_struct::Value<$Configuration>>(id)
                 }
             }
 
