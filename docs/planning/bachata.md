@@ -259,7 +259,10 @@ Read before designing, as the rule of the order asks. What the callers say:
   `&mut`), or the key of the query that is running. So the missing contract is real, but its proof is made at the macro boundary
   (`setup_tracked_fn` hands `fetch` a bare `Id`), and a token for it means `fetch` takes a typed struct id instead of `Id`. That is the
   `Id<S>` question of step 2's "where it composes upward", not a change to the guard. The session path already has the typed form
-  (`fetch_in` takes the guard the session found).
+  (`fetch_in` takes the guard the session found). Note what a typed struct id would *not* prove: an id of a handle of database X
+  used in database Y names Y's page at that position, whose slot type can differ, so `assert_type` is what keeps that sound today. Removing
+  it needs the id branded by its storage, the brand step 2's reading judged to buy little elsewhere; here it would buy a check and an `unsafe`
+  obligation's worth of soundness, so it is a deliberate trade, not a free one.
 - **Capabilities (L2).** The 14 default-panic methods are reached through `lookup_ingredient(..).as_function()` or an output edge. A
   sub-trait moves the panic to an `Option` that is then unwrapped, unless the index is itself the proof, and step 2 made it so only for
   function keys. What remains is the `expect` in `lookup_function`: it is true by the mint (only the function constructor makes an
