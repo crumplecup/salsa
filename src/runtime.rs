@@ -136,7 +136,10 @@ impl Running<'_> {
 
         zalsa.event(&|| {
             Event::new(EventKind::WillBlockOn {
-                other_thread_id: other_id.id(),
+                // The thread that is blocked on runs, so it has an id; the current thread is only what an id that is gone is given.
+                other_thread_id: other_id
+                    .id()
+                    .unwrap_or_else(|| crate::sync::thread::current().id()),
                 database_key,
             })
         });

@@ -727,13 +727,34 @@ mod tests {
     fn a_thread_has_one_number_which_gives_its_standard_id_back() {
         let me = ThreadNo::current();
         assert_eq!(me, ThreadNo::current());
-        assert_eq!(me.id(), std::thread::current().id());
-        let (number, id) =
-            std::thread::spawn(|| (ThreadNo::current(), std::thread::current().id()))
-                .join()
-                .unwrap();
-        assert_eq!(number.id(), id);
-        assert_ne!(number.id(), me.id());
+        assert_eq!(me.id(), Some(std::thread::current().id()));
+        // While the other thread runs its number names it, and is not mine.
+        let (number, id) = std::thread::spawn(|| {
+            let number = ThreadNo::current();
+            assert_eq!(number.id(), Some(std::thread::current().id()));
+            (number, std::thread::current().id())
+        })
+        .join()
+        .unwrap();
+        assert_ne!(number, me);
+        assert_ne!(id, std::thread::current().id());
+    }
+
+    #[test]
+    fn numbers_are_given_back_when_threads_end() {
+        // Each thread ends before the next begins, so the numbers in use stay few however many threads there have been.
+        let most = (0..5_000)
+            .map(|_| {
+                std::thread::spawn(|| ThreadNo::current().get())
+                    .join()
+                    .unwrap()
+            })
+            .max()
+            .unwrap();
+        assert!(
+            most < 1_000,
+            "{most} numbers were needed for threads that ran one at a time"
+        );
     }
 
     #[test]
