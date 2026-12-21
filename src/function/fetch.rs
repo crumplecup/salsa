@@ -95,7 +95,7 @@ where
                 // not by looking again.
                 None => {
                     crate::statistics::note_fetch_cold(this.index);
-                    let memo = self.refresh_memo_cold::<true>(db, zalsa_local, id, &slot);
+                    let memo = self.refresh_memo_cold::<true>(db, zalsa_local, id);
                     this.eviction.record_use(id);
                     memo.header.record_read(zalsa_local, key);
                     memo
@@ -110,7 +110,7 @@ where
             }
             None => {
                 crate::statistics::note_fetch_cold(this.index);
-                self.refresh_memo_cold::<true>(db, zalsa_local, id, &slot)
+                self.refresh_memo_cold::<true>(db, zalsa_local, id)
             }
         };
 
@@ -179,7 +179,7 @@ where
         if let Some(memo) = self.fetch_hot::<NEEDS_VALUE>(zalsa, id, &slot) {
             return memo;
         }
-        this.refresh_memo_cold::<NEEDS_VALUE>(db, zalsa_local, id, &slot)
+        this.refresh_memo_cold::<NEEDS_VALUE>(db, zalsa_local, id)
     }
 
     #[cfg(feature = "persistence")]
@@ -247,8 +247,9 @@ where
         db: &'db C::DbView,
         zalsa_local: &'db ZalsaLocal,
         id: Id,
-        slot: &TypedSlot<'db, Memo<C>>,
     ) -> &'db Memo<C> {
+        // Found again, here: a hit is not given the slot, so it is never kept in memory for a miss that may not come.
+        let slot = &TypedSlot::new(self, id);
         let this = self.ingredient();
         let zalsa = self.zalsa();
         loop {

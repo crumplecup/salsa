@@ -14,33 +14,40 @@ use crate::IngredientIndex;
 use crate::sync::Arc;
 use crate::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 use crate::table::memo::Memo;
-use crate::table::{PAGE_LEN, PageIndex, SlotIndex};
+use crate::table::{PAGE_LEN, SlotIndex};
 use std::sync::OnceLock;
 
 /// The position of a struct slot in the columns: what the page of the slot says (which ingredient it is of, and its number among
 /// the pages of that ingredient), and the slot within the page.
+///
+/// Two words, of which the first holds both numbers of the page, so that a guard is passed and returned in registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct SlotPos {
-    ingredient: IngredientIndex,
-    local: u32,
-    page: PageIndex,
+    page: u64,
     slot: SlotIndex,
 }
 
 impl SlotPos {
     /// Made by the table from the page of a slot.
-    pub(super) fn new(
-        ingredient: IngredientIndex,
-        local: u32,
-        page: PageIndex,
-        slot: SlotIndex,
-    ) -> Self {
+    pub(super) fn new(ingredient: IngredientIndex, local: u32, slot: SlotIndex) -> Self {
         Self {
-            ingredient,
-            local,
-            page,
+            page: (u64::from(ingredient.as_u32()) << 32) | u64::from(local),
             slot,
         }
+    }
+
+    #[inline(always)]
+    fn ingredient_number(self) -> u32 {
+        (self.page >> 32) as u32
+    }
+
+    fn ingredient(self) -> IngredientIndex {
+        IngredientIndex::new(self.ingredient_number())
+    }
+
+    #[inline(always)]
+    fn local(self) -> u32 {
+        self.page as u32
     }
 }
 
@@ -142,7 +149,7 @@ impl<M> Dir<M> {
     #[cold]
     fn page_or_create(&self, pos: SlotPos) -> &ColumnPage<M> {
         loop {
-            if let Some(page) = self.pages.get(pos.local as usize) {
+            if let Some(page) = self.pages.get(pos.local() as usize) {
                 return page;
             }
             self.pages.push(ColumnPage::new());
@@ -197,9 +204,12 @@ impl<M: Memo> Column<M> {
     #[inline(always)]
     fn dir(&self, pos: SlotPos) -> &Dir<M> {
         match &self.dirs {
-            Dirs::One(only, dir) if *only == pos.ingredient => dir,
+            Dirs::One(only, dir) if only.as_u32() == pos.ingredient_number() => dir,
             Dirs::One(..) => self.not_of_a_struct(pos),
-            Dirs::Many(dirs) => match dirs.iter().find(|(s, _)| *s == pos.ingredient) {
+            Dirs::Many(dirs) => match dirs
+                .iter()
+                .find(|(s, _)| s.as_u32() == pos.ingredient_number())
+            {
                 Some((_, dir)) => dir,
                 None => self.not_of_a_struct(pos),
             },
@@ -211,14 +221,15 @@ impl<M: Memo> Column<M> {
     fn not_of_a_struct(&self, pos: SlotPos) -> ! {
         panic!(
             "the query {:?} has no memos in the struct {:?}: it was made for other structs",
-            self.ingredient, pos.ingredient
+            self.ingredient,
+            pos.ingredient()
         )
     }
 
     /// The memo at the guarded slot, if one was published.
     #[inline(always)]
     pub(crate) fn get<'db>(&'db self, guard: &SlotGuard<'db>) -> Option<&'db M> {
-        let page = self.dir(guard.pos).page(guard.pos.local)?;
+        let page = self.dir(guard.pos).page(guard.pos.local())?;
         let memo = page.entry(guard.pos.slot).load(Ordering::Acquire);
         // SAFETY: A non-null entry is a `Box<M>` leaked by `publish`. A memo is freed only under exclusive access to the
         // storage (a displaced one when it retires, the rest when the struct is torn down or the column dropped), and the guard
@@ -233,7 +244,7 @@ impl<M: Memo> Column<M> {
         memo: Box<M>,
     ) -> (&'db M, Option<Displaced<M>>) {
         let dir = self.dir(guard.pos);
-        let page = match dir.page(guard.pos.local) {
+        let page = match dir.page(guard.pos.local()) {
             Some(page) => page,
             None => dir.page_or_create(guard.pos),
         };
@@ -251,7 +262,7 @@ impl<M: Memo> Column<M> {
     #[cfg(feature = "persistence")]
     pub(crate) fn replace(&self, guard: &mut SlotGuardMut<'_>, memo: Box<M>) -> Option<Box<M>> {
         let dir = self.dir(guard.pos);
-        let page = match dir.page(guard.pos.local) {
+        let page = match dir.page(guard.pos.local()) {
             Some(page) => page,
             None => dir.page_or_create(guard.pos),
         };
@@ -265,7 +276,7 @@ impl<M: Memo> Column<M> {
 
     /// Take the memo out of a slot that nothing else holds.
     pub(crate) fn take(&self, guard: &mut SlotGuardMut<'_>) -> Option<Box<M>> {
-        let page = self.dir(guard.pos).page(guard.pos.local)?;
+        let page = self.dir(guard.pos).page(guard.pos.local())?;
         let old = page
             .entry(guard.pos.slot)
             .swap(std::ptr::null_mut(), Ordering::AcqRel);
@@ -279,7 +290,7 @@ impl<M: Memo> Column<M> {
         guard: &mut SlotGuardMut<'_>,
         f: impl FnOnce(&mut M) -> R,
     ) -> Option<R> {
-        let page = self.dir(guard.pos).page(guard.pos.local)?;
+        let page = self.dir(guard.pos).page(guard.pos.local())?;
         let memo = page.entry(guard.pos.slot).load(Ordering::Acquire);
         // SAFETY: A non-null entry is a `Box<M>`, and the guard says that no other reference to it is live.
         let memo = unsafe { memo.as_mut() }?;
@@ -444,7 +455,6 @@ mod tests {
         SlotPos::new(
             IngredientIndex::new(ingredient),
             local,
-            PageIndex::existing(local as usize + 3),
             SlotIndex::new(slot),
         )
     }

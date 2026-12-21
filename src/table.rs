@@ -555,7 +555,7 @@ impl Table {
         // any whole-slot borrow.
         unsafe { T::lock(slot_ptr, current_revision) };
 
-        SlotGuard::new(page.0.pos(page_index, slot))
+        SlotGuard::new(page.0.pos(slot))
     }
 
     /// As [`Self::guard`], for a struct that may be gone: the guard of the slot `id` names, or why it does not name what is
@@ -577,7 +577,7 @@ impl Table {
         // SAFETY: The page type and initialized slot were checked, and the proof is of this database's current revision.
         unsafe { T::try_lock(slot_ptr, current_revision, id)? };
 
-        Ok(SlotGuard::new(page.0.pos(page_index, slot)))
+        Ok(SlotGuard::new(page.0.pos(slot)))
     }
 
     /// As [`Self::try_guard`], without a concrete type.
@@ -590,7 +590,7 @@ impl Table {
         let page = &self.pages[page_index.0];
         // SAFETY: The slot is this page's, and the proof is of the revision of the database.
         unsafe { page.try_lock(slot, current_revision, id)? };
-        Ok(SlotGuard::new(page.pos(page_index, slot)))
+        Ok(SlotGuard::new(page.pos(slot)))
     }
 
     /// The guard of the slot `id` names.
@@ -603,7 +603,7 @@ impl Table {
         let page = &self.pages[page_index.0];
         // SAFETY: The slot is this page's, and the proof is of the revision of the database.
         unsafe { page.lock(slot, current_revision) };
-        SlotGuard::new(page.pos(page_index, slot))
+        SlotGuard::new(page.pos(slot))
     }
 
     /// The guard of the slot `id` names, without validating or locking it. The inspection keeps the slot alive, without
@@ -616,7 +616,7 @@ impl Table {
         let (page_index, slot) = split_id(id);
         let page = &inspection.storage().table().pages[page_index.0];
         // The inspection borrows the storage's exclusive guard, which excludes slot reuse and deletion for `'storage`.
-        page.checked_pos(page_index, slot).map_or_else(
+        page.checked_pos(slot).map_or_else(
             || unreachable!("an inspected slot is an initialized one"),
             SlotGuard::new,
         )
@@ -639,7 +639,7 @@ impl Table {
         exclusion: &'a mut impl SlotExclusion,
     ) -> SlotGuardMut<'a> {
         let (page_index, slot) = split_id(exclusion.slot());
-        SlotGuardMut::new(self.pages[page_index.0].pos(page_index, slot))
+        SlotGuardMut::new(self.pages[page_index.0].pos(slot))
     }
 
     /// Get the ingredient index and exclusive guard associated with `id`: exclusive access to the table excludes every reader.
@@ -652,10 +652,7 @@ impl Table {
             .pages
             .get_mut(page_index.0)
             .unwrap_or_else(|| panic!("index `{}` is uninitialized", page_index.0));
-        (
-            page.ingredient,
-            SlotGuardMut::new(page.pos(page_index, slot)),
-        )
+        (page.ingredient, SlotGuardMut::new(page.pos(slot)))
     }
 
     /// Restore a saved slot: initialize the page that the saved `id` is in for `T` if it is not already,
@@ -891,15 +888,14 @@ impl Page {
 
     /// The position of `slot` of this page, which is page number `page_index`.
     #[inline]
-    fn pos(&self, page_index: PageIndex, slot: SlotIndex) -> SlotPos {
-        SlotPos::new(self.ingredient, self.local, page_index, slot)
+    fn pos(&self, slot: SlotIndex) -> SlotPos {
+        SlotPos::new(self.ingredient, self.local, slot)
     }
 
     /// As [`Self::pos`], if `slot` is an initialized slot of this page.
     #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
-    fn checked_pos(&self, page_index: PageIndex, slot: SlotIndex) -> Option<SlotPos> {
-        ((slot.0 as u32) < self.allocated.load(Ordering::Acquire))
-            .then(|| self.pos(page_index, slot))
+    fn checked_pos(&self, slot: SlotIndex) -> Option<SlotPos> {
+        ((slot.0 as u32) < self.allocated.load(Ordering::Acquire)).then(|| self.pos(slot))
     }
 
     /// Hold `slot`, by its protocol (see [`Slot::lock`]).
