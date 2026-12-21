@@ -331,31 +331,30 @@ impl<'db, C: Configuration> WriteSlot<'db, C> {
         self.mark_changed();
         // Cleanup is complete and the revision stamp remains None. Publishing
         // the free-list entry transfers the sole right to reuse this slot.
-        self.ingredient.free_list.push(FreeSlot {
+        self.ingredient.free_list.push(RetiredSlot {
             id: self.id,
-            #[cfg(feature = "persistence")]
-            storage: self.zalsa.nonce(),
             configuration: std::marker::PhantomData,
         });
     }
 }
 
-/// The sole right to reuse a deleted slot. Only completed retirement or fresh
-/// restoration can create it; consuming it prevents duplicate reuse.
-pub(super) struct FreeSlot<C: Configuration> {
+/// A deleted slot that waits in the free list of its ingredient: only the id, which is all that the list holds. The right to reuse it is
+/// a [`FreeSlot`], which the list gives to the ingredient in its own storage (see [`IngredientImpl::pop_free`]).
+pub(super) struct RetiredSlot<C: Configuration> {
     id: Id,
-    /// The storage whose ingredient retired the slot. Restoration moves ingredients between
-    /// storages; without `persistence` an ingredient stays in the storage it was made in, and
-    /// a free slot leaves only the free list of the ingredient that retired it.
-    #[cfg(feature = "persistence")]
-    storage: crate::nonce::Nonce<crate::zalsa::StorageNonce>,
     configuration: std::marker::PhantomData<fn() -> C>,
+}
+
+/// The sole right to reuse a deleted slot. Only a pop of the free list of an ingredient that is `Bound` to its storage makes one, and it
+/// holds that `Bound`: what it is reused in is the ingredient it came out of, in the storage that has the ingredient, so there is no other
+/// ingredient or storage to give it, and nothing to check. Consuming it prevents duplicate reuse.
+pub(super) struct FreeSlot<'z, C: Configuration> {
+    id: Id,
+    bound: crate::ingredient_cache::Bound<'z, IngredientImpl<C>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ReuseSlotError {
-    #[cfg(feature = "persistence")]
-    ForeignStorage,
     InvalidSlot,
     InvalidReplacement,
 }
@@ -369,7 +368,53 @@ pub(super) enum RestoreSlotError {
     OutOfOrder(Id),
 }
 
-impl<C: Configuration> FreeSlot<C> {
+impl<C: Configuration> RetiredSlot<C> {
+    /// The right to reuse this slot in `bound`'s ingredient, which the list that held it is the free list of.
+    pub(super) fn into_free<'z>(
+        self,
+        bound: crate::ingredient_cache::Bound<'z, IngredientImpl<C>>,
+    ) -> FreeSlot<'z, C> {
+        FreeSlot { id: self.id, bound }
+    }
+
+    /// Initialize a fresh restored slot before minting any reuse capability.
+    /// Accepting the value by ownership and allocating it here prevents callers
+    /// from constructing multiple capabilities for an existing deleted ID.
+    #[cfg(feature = "persistence")]
+    pub fn restore(
+        ingredient: &mut IngredientImpl<C>,
+        zalsa: &mut crate::zalsa::Decoding<'_>,
+        id: Id,
+        value: Value<C>,
+    ) -> Result<(), RestoreSlotError> {
+        let deleted = value.updated_at.load().is_none();
+        let (allocated, _) = zalsa
+            .table_mut()
+            .allocate_restored::<Value<C>>(
+                id,
+                ingredient.ingredient_index,
+                &ingredient.columns,
+                value,
+            )
+            .map_err(|error| match error {
+                RestoreAllocationError::OutOfRange => RestoreSlotError::PageOutOfRange,
+                RestoreAllocationError::Full => RestoreSlotError::PageFull,
+                RestoreAllocationError::OtherType => RestoreSlotError::PageOfOtherType,
+            })?;
+        if allocated.index() != id.index() {
+            return Err(RestoreSlotError::OutOfOrder(allocated.erase()));
+        }
+        if deleted {
+            ingredient.free_list.push(Self {
+                id,
+                configuration: std::marker::PhantomData,
+            });
+        }
+        Ok(())
+    }
+}
+
+impl<C: Configuration> FreeSlot<'_, C> {
     pub fn retired_id(&self) -> Id {
         self.id
     }
@@ -378,23 +423,10 @@ impl<C: Configuration> FreeSlot<C> {
         self.id.next_generation()
     }
 
-    /// Put `replacement` in this free slot. `ingredient` must be `zalsa`'s own.
-    pub fn reuse(
-        self,
-        ingredient: &IngredientImpl<C>,
-        zalsa: &Zalsa,
-        replacement: Value<C>,
-    ) -> Result<Id, ReuseSlotError> {
-        #[cfg(feature = "persistence")]
-        if self.storage != zalsa.nonce() {
-            return Err(ReuseSlotError::ForeignStorage);
-        }
-        // The caller has checked that `ingredient` is `zalsa`'s, or has it `Bound` to it, as `new_struct` does before it
-        // allocates.
-        debug_assert!({
-            zalsa.assert_ingredient(ingredient);
-            true
-        });
+    /// Put `replacement` in this free slot, of the ingredient that it came out of the free list of.
+    pub fn reuse(self, replacement: Value<C>) -> Result<Id, ReuseSlotError> {
+        let ingredient = self.bound.ingredient();
+        let zalsa = self.bound.zalsa();
         // One checked lookup: the slot is initialized and belongs to this ingredient, so it
         // holds a `Value<C>`.
         let Some(data) = zalsa.table().get_raw_of::<Value<C>>(
@@ -444,42 +476,5 @@ impl<C: Configuration> FreeSlot<C> {
             .compare_exchange(None, Some(zalsa.current_revision()))
             .expect("the free-slot owner excludes writers");
         Ok(id)
-    }
-
-    /// Initialize a fresh restored slot before minting any reuse capability.
-    /// Accepting the value by ownership and allocating it here prevents callers
-    /// from constructing multiple capabilities for an existing deleted ID.
-    #[cfg(feature = "persistence")]
-    pub fn restore(
-        ingredient: &mut IngredientImpl<C>,
-        zalsa: &mut crate::zalsa::Decoding<'_>,
-        id: Id,
-        value: Value<C>,
-    ) -> Result<(), RestoreSlotError> {
-        let deleted = value.updated_at.load().is_none();
-        let (allocated, _) = zalsa
-            .table_mut()
-            .allocate_restored::<Value<C>>(
-                id,
-                ingredient.ingredient_index,
-                &ingredient.columns,
-                value,
-            )
-            .map_err(|error| match error {
-                RestoreAllocationError::OutOfRange => RestoreSlotError::PageOutOfRange,
-                RestoreAllocationError::Full => RestoreSlotError::PageFull,
-                RestoreAllocationError::OtherType => RestoreSlotError::PageOfOtherType,
-            })?;
-        if allocated.index() != id.index() {
-            return Err(RestoreSlotError::OutOfOrder(allocated.erase()));
-        }
-        if deleted {
-            ingredient.free_list.push(Self {
-                id,
-                storage: zalsa.nonce(),
-                configuration: std::marker::PhantomData,
-            });
-        }
-        Ok(())
     }
 }

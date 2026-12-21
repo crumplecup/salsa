@@ -338,7 +338,6 @@ impl CurrentRevision {
 #[cfg(feature = "persistence")]
 pub struct Decoding<'z> {
     table: &'z mut Table,
-    nonce: crate::nonce::Nonce<StorageNonce>,
     restored_dependency_sets: &'z mut Vec<std::sync::Arc<crate::flatten::RestoredSet>>,
     memo_ingredient_indices: &'z [Vec<IngredientIndex>],
     owner_index: &'z std::sync::Arc<crate::ownership::OwnerIndex>,
@@ -349,10 +348,6 @@ pub struct Decoding<'z> {
 impl Decoding<'_> {
     pub(crate) fn table_mut(&mut self) -> &mut Table {
         self.table
-    }
-
-    pub(crate) fn nonce(&self) -> crate::nonce::Nonce<StorageNonce> {
-        self.nonce
     }
 
     pub(crate) fn restored_dependency_sets(
@@ -1159,7 +1154,6 @@ impl Zalsa {
             lease,
             Decoding {
                 table: self.store.runtime.table_mut(),
-                nonce: self.store.nonce,
                 restored_dependency_sets: &mut self.store.restored_dependency_sets,
                 memo_ingredient_indices: &self.memo_ingredient_indices,
                 owner_index: &self.store.owner_index,

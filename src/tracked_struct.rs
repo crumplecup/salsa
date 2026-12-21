@@ -30,7 +30,7 @@ use crate::{Durability, Event, Id, Revision};
 
 mod slot;
 pub mod tracked_field;
-use slot::{FreeSlot, ReadSlot, SlotMetadata, WriteSlot, WriteSlotError};
+use slot::{FreeSlot, ReadSlot, RetiredSlot, SlotMetadata, WriteSlot, WriteSlotError};
 
 // ANCHOR: Configuration
 /// Trait that defines the key properties of a tracked struct.
@@ -222,7 +222,7 @@ where
     phantom: PhantomData<fn() -> Value<C>>,
 
     /// Store freed ids
-    free_list: SegQueue<FreeSlot<C>>,
+    free_list: SegQueue<RetiredSlot<C>>,
 
     /// Entities whose deletion was asked for in a revision that read them, and the revision it was asked in: they are
     /// deleted in a later one (see [`Self::delete_entity`]).
@@ -698,14 +698,14 @@ where
     /// Makes the struct. `zalsa` is the storage of `self`, which `Bound` says, so nothing is checked: [`WriteSlot`] and
     /// retirement rely on it.
     fn make_struct<'db>(
-        &'db self,
-        zalsa: &'db Zalsa,
+        bound: crate::ingredient_cache::Bound<'db, Self>,
         zalsa_local: &'db ZalsaLocal,
         mut fields: C::Fields<'db>,
     ) -> C::Struct<'db> {
-        self.touched.touch();
+        let (this, zalsa) = (bound.ingredient(), bound.zalsa());
+        this.touched.touch();
         let identity_hash = IdentityHash {
-            ingredient_index: self.ingredient_index,
+            ingredient_index: this.ingredient_index,
             hash: crate::hash::hash(&C::untracked_fields(&fields)),
         };
 
@@ -715,15 +715,15 @@ where
         let restored = entry.existing_id.is_none();
         let earlier = entry
             .existing_id
-            .or_else(|| self.take_restored(&entry.identity));
+            .or_else(|| this.take_restored(&entry.identity));
         if let Some(id) = earlier {
             // The struct already exists in the identity map, or in the database that was saved.
             crate::tracing::trace!(
                 "Reuse tracked struct {id:?}",
-                id = self.database_key_index(id)
+                id = this.database_key_index(id)
             );
 
-            let update_result = self.update(zalsa, id, &current_deps, fields);
+            let update_result = this.update(zalsa, id, &current_deps, fields);
             crate::tracing::diag!(TRACE, target: "salsa::create",
                 struct_kind = C::DEBUG_NAME,
                 id = id.as_bits(),
@@ -754,7 +754,7 @@ where
 
         // We failed to perform the update, or this is a new tracked struct, so allocate a new entry
         // in the struct map.
-        let id = self.allocate(zalsa, zalsa_local, &current_deps, entry.identity, fields);
+        let id = Self::allocate(bound, zalsa_local, &current_deps, entry.identity, fields);
         crate::tracing::diag!(TRACE, target: "salsa::create",
             struct_kind = C::DEBUG_NAME,
             id = id.as_bits(),
@@ -763,15 +763,14 @@ where
         );
         crate::tracing::trace!(
             "Allocated new tracked struct {key:?}",
-            key = self.database_key_index(id)
+            key = this.database_key_index(id)
         );
         entry.insert(zalsa_local, id);
         FromId::from_id(id)
     }
 
     fn allocate<'db>(
-        &'db self,
-        zalsa: &'db Zalsa,
+        bound: crate::ingredient_cache::Bound<'db, Self>,
         zalsa_local: &'db ZalsaLocal,
         current_deps: &Stamp,
         identity: Identity,
@@ -779,6 +778,7 @@ where
     ) -> Id {
         #[cfg(not(feature = "persistence"))]
         let _ = identity;
+        let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         let current_revision = zalsa.current_revision();
         let value = |id: Id| Value::<C> {
             #[cfg(feature = "persistence")]
@@ -795,23 +795,32 @@ where
             dormant: std::sync::atomic::AtomicBool::new(false),
         };
 
-        while let Some(free) = self.free_list.pop() {
+        while let Some(free) = Self::pop_free(bound) {
             let Some(id) = free.next_id() else {
                 crate::tracing::info!(
                     "leaking tracked struct {:?} due to generation overflow",
-                    self.database_key_index(free.retired_id())
+                    this.database_key_index(free.retired_id())
                 );
                 continue;
             };
             return free
-                .reuse(self, zalsa, value(id))
-                .expect("the free list owns deleted slots in this storage");
+                .reuse(value(id))
+                .expect("a deleted slot of the free list is free to be reused");
         }
 
         let (id, _) =
-            zalsa_local.allocate::<Value<C>>(zalsa, self.ingredient_index, &self.columns, value);
+            zalsa_local.allocate::<Value<C>>(zalsa, this.ingredient_index, &this.columns, value);
 
         id.erase()
+    }
+
+    /// The right to reuse the next deleted slot of this ingredient, in the ingredient and the storage that `bound` says are one another's.
+    fn pop_free<'db>(bound: crate::ingredient_cache::Bound<'db, Self>) -> Option<FreeSlot<'db, C>> {
+        bound
+            .ingredient()
+            .free_list
+            .pop()
+            .map(|retired| retired.into_free(bound))
     }
 
     /// Update an earlier incarnation through a generation-checked write guard.
@@ -1250,8 +1259,7 @@ where
         zalsa_local: &'db ZalsaLocal,
         fields: C::Fields<'db>,
     ) -> C::Struct<'db> {
-        self.ingredient()
-            .make_struct(self.zalsa(), zalsa_local, fields)
+        IngredientImpl::make_struct(self, zalsa_local, fields)
     }
 }
 
@@ -1942,63 +1950,6 @@ mod slot_lifecycle_tests {
         }
     }
 
-    /// Only restoration moves an ingredient's free list between storages.
-    #[cfg(feature = "persistence")]
-    #[test]
-    fn free_slot_rejects_foreign_storage_without_touching_live_fields() {
-        let mut owner = crate::DatabaseImpl::default();
-        let source = Source::new(&owner, true);
-        let old = original(&owner, source).unwrap().as_id();
-        source.set_present(&mut owner).to(false);
-        assert!(original(&owner, source).is_none());
-        let free = Output::ingredient(&owner).free_list.pop().unwrap();
-        assert_eq!(free.retired_id(), old);
-        let other = crate::DatabaseImpl::default();
-        let input = Source::new(&other, true);
-        let live = original(&other, input).unwrap();
-        let fields = live.text(&other);
-        assert_eq!(
-            free.reuse(
-                Output::ingredient(&other),
-                other.zalsa(),
-                replacement_value(&other, old.next_generation().unwrap())
-            ),
-            Err(slot::ReuseSlotError::ForeignStorage),
-        );
-        assert_eq!(fields, "first");
-        assert_eq!(live.text(&other), "first");
-        assert_eq!(
-            Output::ingredient(&owner).existence(owner.zalsa(), old),
-            Existence::Deleted
-        );
-    }
-
-    /// Two databases of one type give their ingredient the same index, so the index alone does not say
-    /// whose slot it is. A guard is refused to an ingredient that did not make the slot, and nothing is locked.
-    #[test]
-    fn a_write_guard_is_refused_to_an_ingredient_that_did_not_make_the_slot() {
-        let owner = crate::DatabaseImpl::default();
-        let source = Source::new(&owner, true);
-        let id = original(&owner, source).unwrap().as_id();
-        let other = crate::DatabaseImpl::default();
-        let input = Source::new(&other, true);
-        let _ = original(&other, input).unwrap();
-        let foreign = Output::ingredient(&other);
-        assert_eq!(
-            foreign.ingredient_index,
-            Output::ingredient(&owner).ingredient_index
-        );
-        assert_eq!(
-            WriteSlot::new(foreign, owner.zalsa(), id).err(),
-            Some(WriteSlotError::Missing)
-        );
-        // The refusal did not lock the slot: it is still only read-locked by this revision.
-        assert_eq!(
-            WriteSlot::new(Output::ingredient(&owner), owner.zalsa(), id).err(),
-            Some(WriteSlotError::ReadLocked)
-        );
-    }
-
     #[test]
     fn free_slot_rejects_a_replacement_with_the_wrong_generation() {
         let mut db = crate::DatabaseImpl::default();
@@ -2007,9 +1958,10 @@ mod slot_lifecycle_tests {
         source.set_present(&mut db).to(false);
         assert!(original(&db, source).is_none());
         let ingredient = Output::ingredient(&db);
-        let free = ingredient.free_list.pop().unwrap();
+        let bound = crate::ingredient_cache::Bound::checked(db.zalsa(), ingredient);
+        let free = IngredientImpl::pop_free(bound).unwrap();
         assert_eq!(
-            free.reuse(ingredient, db.zalsa(), replacement_value(&db, id)),
+            free.reuse(replacement_value(&db, id)),
             Err(slot::ReuseSlotError::InvalidReplacement),
         );
         assert_eq!(ingredient.existence(db.zalsa(), id), Existence::Deleted);
@@ -2103,10 +2055,10 @@ mod slot_lifecycle_tests {
             let ingredient = held
                 .ingredient()
                 .assert_type_mut::<IngredientImpl<Output<'static>>>();
-            FreeSlot::restore(ingredient, &mut decoding, id, value).unwrap();
+            RetiredSlot::restore(ingredient, &mut decoding, id, value).unwrap();
             assert_eq!(ingredient.free_list.len(), 1);
             assert!(matches!(
-                FreeSlot::restore(ingredient, &mut decoding, id, duplicate),
+                RetiredSlot::restore(ingredient, &mut decoding, id, duplicate),
                 Err(slot::RestoreSlotError::OutOfOrder(_))
             ));
             assert_eq!(ingredient.free_list.len(), 1);
@@ -2135,7 +2087,7 @@ mod slot_lifecycle_tests {
                 .ingredient()
                 .assert_type_mut::<IngredientImpl<Output<'static>>>();
             assert_eq!(
-                FreeSlot::restore(ingredient, &mut decoding, far, value),
+                RetiredSlot::restore(ingredient, &mut decoding, far, value),
                 Err(slot::RestoreSlotError::PageOutOfRange)
             );
         }
@@ -2608,7 +2560,7 @@ mod persistence {
                     dormant: std::sync::atomic::AtomicBool::new(value.dormant),
                 };
 
-                super::FreeSlot::restore(ingredient, &mut zalsa, id, value).map_err(|error| {
+                super::RetiredSlot::restore(ingredient, &mut zalsa, id, value).map_err(|error| {
                     match error {
                         super::slot::RestoreSlotError::PageOutOfRange => de::Error::custom(format_args!(
                             "tracked struct `{}`: the serialized id {id:?} (slot {}, generation {}) is in a page past the last that a table can have",

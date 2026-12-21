@@ -67,23 +67,23 @@ src/table.rs:1093	type:liveness token	unreachable	unreachable!()
 src/tracked_struct.rs:530	keep:misuse	expect	.expect("cannot create a tracked struct disambiguator outside of a tracked function")
 src/tracked_struct.rs:544	keep:misuse	expect	.expect("identity was reserved when creating this tracked struct")
 src/tracked_struct.rs:547	keep:misuse	expect	.expect("cannot store a tracked struct ID outside of a tracked function");
-src/tracked_struct.rs:808	type:identity (storage brand)	expect	.expect("the free list owns deleted slots in this storage");
-src/tracked_struct.rs:919	keep:poison	expect	.expect("generation maximum was checked before updating");
-src/tracked_struct.rs:1159	keep:misuse	panic	panic!("tracked struct is deleted, replaced, or write-locked")
-src/tracked_struct.rs:1225	keep:misuse	expect	.expect("tracked entry is deleted, replaced, or write-locked");
-src/tracked_struct.rs:1663	type:liveness token	panic	panic!("write lock taken; value leaked across threads or user functions not deterministic")
+src/tracked_struct.rs:808	type:liveness token	expect	.expect("a deleted slot of the free list is free to be reused");
+src/tracked_struct.rs:928	keep:poison	expect	.expect("generation maximum was checked before updating");
+src/tracked_struct.rs:1168	keep:misuse	panic	panic!("tracked struct is deleted, replaced, or write-locked")
+src/tracked_struct.rs:1234	keep:misuse	expect	.expect("tracked entry is deleted, replaced, or write-locked");
+src/tracked_struct.rs:1671	type:liveness token	panic	panic!("write lock taken; value leaked across threads or user functions not deterministic")
 src/views.rs:261	type:identity (storage brand)	assert_eq	assert_eq!(
 src/views.rs:275	type:identity (storage brand)	expect	.expect("the cast that was just registered is of the view it was registered for")
 src/views.rs:299	type:identity (storage brand)	panic	panic!(
 src/zalsa.rs:244	type:identity (storage brand)	assert	assert!(v <= Self::MAX_INDEX);
-src/zalsa.rs:604	type:ingredient capability	expect	.expect("columns are registered on the ingredient of a struct")
-src/zalsa.rs:818	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
-src/zalsa.rs:862	type:identity (storage brand)	panic	panic!("ingredient belongs to a different database");
-src/zalsa.rs:1062	type:identity (storage brand)	expect	.expect("should have the ingredient index available")
-src/zalsa.rs:1072	type:identity (storage brand)	panic	panic!(
-src/zalsa.rs:1088	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("ingredient `{jar_type_name}` was not registered"))
-src/zalsa.rs:1114	keep:internal	assert_eq	assert_eq!(
-src/zalsa.rs:1141	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{index}` is uninitialized"));
+src/zalsa.rs:599	type:ingredient capability	expect	.expect("columns are registered on the ingredient of a struct")
+src/zalsa.rs:813	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
+src/zalsa.rs:857	type:identity (storage brand)	panic	panic!("ingredient belongs to a different database");
+src/zalsa.rs:1057	type:identity (storage brand)	expect	.expect("should have the ingredient index available")
+src/zalsa.rs:1067	type:identity (storage brand)	panic	panic!(
+src/zalsa.rs:1083	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("ingredient `{jar_type_name}` was not registered"))
+src/zalsa.rs:1109	keep:internal	assert_eq	assert_eq!(
+src/zalsa.rs:1136	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{index}` is uninitialized"));
 src/zalsa_local.rs:197	keep:misuse	assert	assert!(!slot.busy.replace(true), "this scratch is already in use");
 src/zalsa_local.rs:244	keep:misuse	assert	assert!(!slot.busy.get(), "this scratch is already in use");
 src/zalsa_local.rs:456	keep:misuse	panic	panic!("can only use `specify` inside a tracked function");
@@ -143,4 +143,4 @@ src/table/column.rs:196	type:typed ingredient index	panic	panic!(
 src/table/column.rs:509	keep:internal	assert	assert!(
 src/tracked_struct/slot.rs:246	type:ownership once	unwrap	.unwrap();
 src/tracked_struct/slot.rs:325	type:ownership once	expect	.expect("the write guard owns this slot's lock");
-src/tracked_struct/slot.rs:445	type:ownership once	expect	.expect("the free-slot owner excludes writers");
+src/tracked_struct/slot.rs:477	type:ownership once	expect	.expect("the free-slot owner excludes writers");
