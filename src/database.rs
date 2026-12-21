@@ -858,6 +858,7 @@ mod persistence {
             header(&SerializeHeader {
                 format: &format,
                 runtime: zalsa.runtime(),
+                pages: zalsa.page_owners(),
                 ingredients: ingredients
                     .iter()
                     .map(|i| i.ingredient_ref().ingredient_index().as_u32())
@@ -953,6 +954,11 @@ mod persistence {
             let _restoring = crate::stamps::Restoring::enter(header.runtime.current_revision());
             let _blobs = crate::blob::Reading::enter(header._format.blobs());
             let zalsa = self.zalsa_mut();
+            // The pages the header lists are made before the first slot is written; once they are, this finds them there, so each segment
+            // may be the first this database is given.
+            zalsa
+                .restore_pages(&header.pages)
+                .map_err(crate::restore::state_error)?;
             let index = restore_ingredient_index(zalsa, index)?;
             zalsa.invalidate_memo_layers();
             let started = std::time::Instant::now();
@@ -1035,6 +1041,9 @@ mod persistence {
                 previous_kind = kind;
             }
             let staged = zalsa.stage_restore();
+            staged
+                .restore_pages(&header.pages)
+                .map_err(|error| errors.state(error))?;
             Ok(RestoreTransaction {
                 db: self,
                 staged: Some(staged),
@@ -1097,8 +1106,8 @@ mod persistence {
     //
     // Every stamp (the revision a memo was verified at, a slot interned at, an input changed at) is written as
     // the first revision when it says only that the thing was current as of the save, and the state is read back so (see
-    // `stamps`). The number is also how the entries of each ingredient are saved: 2 as the fields they are made of, which
-    // is what a serializer for people to read (JSON) writes, and 3 as bytes of their own (see `blob`), which is what any
+    // `stamps`). The number is also how the entries of each ingredient are saved: 4 as the fields they are made of, which
+    // is what a serializer for people to read (JSON) writes, and 5 as bytes of their own (see `blob`), which is what any
     // other writes. A restore does what the number says, so what it reads from may be any deserializer, and a state of
     // another number is refused: a state of another build is saved again.
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1126,8 +1135,8 @@ mod persistence {
     impl serde::Serialize for FormatVersion {
         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
             serializer.serialize_u32(match self {
-                Self::Fields => 2,
-                Self::Blobs => 3,
+                Self::Fields => 4,
+                Self::Blobs => 5,
             })
         }
     }
@@ -1135,8 +1144,8 @@ mod persistence {
     impl<'de> serde::Deserialize<'de> for FormatVersion {
         fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
             match <u32 as serde::Deserialize>::deserialize(deserializer)? {
-                2 => Ok(Self::Fields),
-                3 => Ok(Self::Blobs),
+                4 => Ok(Self::Fields),
+                5 => Ok(Self::Blobs),
                 _ => Err(de::Error::custom("unsupported Salsa ownership format")),
             }
         }
@@ -1206,6 +1215,8 @@ mod persistence {
         #[serde(rename = "format")]
         _format: FormatVersion,
         runtime: Runtime,
+        /// The owner of each page of the table, in the order of the pages: what a restore makes before it writes a slot.
+        pages: Vec<u32>,
         #[serde(default)]
         ingredients: Option<Vec<u32>>,
     }
@@ -1303,6 +1314,7 @@ mod persistence {
     struct SerializeHeader<'db> {
         format: &'db RecordedFormat,
         runtime: &'db Runtime,
+        pages: Vec<u32>,
         ingredients: Vec<u32>,
     }
 
@@ -1311,6 +1323,7 @@ mod persistence {
     pub struct SerializeDatabase<'db> {
         format: WrittenFormat,
         runtime: &'db Runtime,
+        pages: Vec<u32>,
         ingredients: SerializeIngredients<'db>,
     }
 
@@ -1328,6 +1341,7 @@ mod persistence {
             Self {
                 format: WrittenFormat,
                 runtime: zalsa.runtime(),
+                pages: zalsa.page_owners(),
                 ingredients: SerializeIngredients(inspection, errors),
             }
         }
@@ -1399,6 +1413,7 @@ mod persistence {
     enum DatabaseField {
         Format,
         Runtime,
+        Pages,
         Ingredients,
     }
 
@@ -1413,7 +1428,11 @@ mod persistence {
         {
             // Note that we have to deserialize using a manual visitor here because the
             // `Deserialize` derive does not support fields that use `DeserializeSeed`.
-            deserializer.deserialize_struct("Database", &["format", "runtime", "ingredients"], self)
+            deserializer.deserialize_struct(
+                "Database",
+                &["format", "runtime", "pages", "ingredients"],
+                self,
+            )
         }
     }
 
@@ -1434,11 +1453,17 @@ mod persistence {
             let mut runtime: Runtime = seq
                 .next_element()?
                 .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+            let pages: Vec<u32> = seq
+                .next_element()?
+                .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+            self.0
+                .restore_pages(&pages)
+                .map_err(crate::restore::state_error)?;
             let _restoring = crate::stamps::Restoring::enter(runtime.current_revision());
             let _blobs = crate::blob::Reading::enter(format.blobs());
             let () = seq
                 .next_element_seed(DeserializeIngredients(self.0))?
-                .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                .ok_or_else(|| de::Error::invalid_length(3, &self))?;
 
             self.0.runtime_mut().deserialize_from(&mut runtime);
             Ok(())
@@ -1450,6 +1475,7 @@ mod persistence {
         {
             let mut format = None;
             let mut runtime = None;
+            let mut pages_restored = false;
             let mut ingredients = None;
 
             while let Some(key) = map.next_key()? {
@@ -1467,7 +1493,22 @@ mod persistence {
 
                         runtime = Some(map.next_value()?);
                     }
+                    DatabaseField::Pages => {
+                        if pages_restored {
+                            return Err(serde::de::Error::duplicate_field("pages"));
+                        }
+                        let pages = map.next_value::<Vec<u32>>()?;
+                        self.0
+                            .restore_pages(&pages)
+                            .map_err(crate::restore::state_error)?;
+                        pages_restored = true;
+                    }
                     DatabaseField::Ingredients => {
+                        if !pages_restored {
+                            return Err(de::Error::custom(
+                                "the pages must come before the ingredients",
+                            ));
+                        }
                         if format.is_none() {
                             return Err(de::Error::missing_field("format before ingredients"));
                         }
@@ -1494,6 +1535,7 @@ mod persistence {
             let _ = format.ok_or_else(|| de::Error::missing_field("format"))?;
             let mut runtime = runtime.ok_or_else(|| serde::de::Error::missing_field("runtime"))?;
             let () = ingredients.ok_or_else(|| serde::de::Error::missing_field("ingredients"))?;
+            debug_assert!(pages_restored, "the ingredients came after the pages");
 
             self.0.runtime_mut().deserialize_from(&mut runtime);
 

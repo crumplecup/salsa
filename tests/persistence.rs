@@ -85,7 +85,7 @@ fn everything() {
 
     let expected = expect![[r#"
         {
-          "format": 2,
+          "format": 4,
           "runtime": {
             "revisions": [
               1,
@@ -93,6 +93,9 @@ fn everything() {
               1
             ]
           },
+          "pages": [
+            0
+          ],
           "ingredients": {
             "0": {
               "1": {
@@ -136,7 +139,7 @@ fn everything() {
 
     let expected = expect![[r#"
         {
-          "format": 2,
+          "format": 4,
           "runtime": {
             "revisions": [
               1,
@@ -144,6 +147,14 @@ fn everything() {
               1
             ]
           },
+          "pages": [
+            0,
+            2,
+            20,
+            4,
+            6,
+            8
+          ],
           "ingredients": {
             "0": {
               "1": {
@@ -401,7 +412,7 @@ fn partial_query() {
         serde_json::to_string_pretty(&<dyn salsa::Database>::as_serialize(&mut db)).unwrap();
     let expected = expect![[r#"
         {
-          "format": 2,
+          "format": 4,
           "runtime": {
             "revisions": [
               1,
@@ -409,6 +420,9 @@ fn partial_query() {
               1
             ]
           },
+          "pages": [
+            0
+          ],
           "ingredients": {
             "0": {
               "1": {
@@ -530,7 +544,7 @@ fn partial_query_interned() {
         serde_json::to_string_pretty(&<dyn salsa::Database>::as_serialize(&mut db)).unwrap();
     let expected = expect![[r#"
         {
-          "format": 2,
+          "format": 4,
           "runtime": {
             "revisions": [
               1,
@@ -538,6 +552,12 @@ fn partial_query_interned() {
               1
             ]
           },
+          "pages": [
+            0,
+            18,
+            16,
+            4
+          ],
           "ingredients": {
             "0": {
               "1": {
@@ -707,7 +727,7 @@ fn serialize_nothing() {
     // Empty ingredients should not be serialized.
     let expected = expect![[r#"
         {
-          "format": 2,
+          "format": 4,
           "runtime": {
             "revisions": [
               1,
@@ -715,6 +735,7 @@ fn serialize_nothing() {
               1
             ]
           },
+          "pages": [],
           "ingredients": {}
         }"#]];
 

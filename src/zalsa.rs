@@ -1052,6 +1052,51 @@ impl Zalsa {
         }
     }
 
+    /// Makes the pages that a saved state says it had, in their order, before any slot is written: the owner of each is an ingredient
+    /// that owns pages, and makes an empty page of its own slots. A page that this storage already has is the page, if it has the owner
+    /// that is said. So the page of every saved slot is there with its owner when the slot is restored, and nothing is made to stand
+    /// in for a page that is not there yet.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn restore_pages(&self, owners: &[u32]) -> Result<(), crate::RestoreStateError> {
+        use crate::RestoreStateError;
+        if owners.len() > Table::max_pages() {
+            return Err(RestoreStateError::TooManyPages {
+                count: owners.len(),
+            });
+        }
+        let count = self.store.ingredients_vec.len();
+        let table = self.table();
+        for (page, &owner) in owners.iter().enumerate() {
+            if owner > IngredientIndex::MAX_INDEX || owner as usize >= count {
+                return Err(RestoreStateError::InvalidIngredient {
+                    index: owner,
+                    count,
+                });
+            }
+            let index = IngredientIndex::new(owner);
+            if let Some(existing) = table.page_owner(page) {
+                if existing != index {
+                    return Err(RestoreStateError::PageOwnerMismatch { page, index: owner });
+                }
+                continue;
+            }
+            let Some(page_owner) = self.lookup_ingredient(index).as_page_owner() else {
+                return Err(RestoreStateError::NotPageOwner { page, index: owner });
+            };
+            page_owner.push_empty_page(table);
+        }
+        Ok(())
+    }
+
+    /// The owner of each page of the table, in the order of the pages, as a save says them.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn page_owners(&self) -> Vec<u32> {
+        self.table()
+            .page_owners()
+            .map(IngredientIndex::as_u32)
+            .collect()
+    }
+
     /// Exchanges the borrow of the storage for the guarantees of decoding the ingredient at `index`: an exclusive hold of that
     /// ingredient, and what the decode may use of the rest. Nothing is taken out of the registry, so no position moves, and the borrows
     /// ending is what puts everything back.

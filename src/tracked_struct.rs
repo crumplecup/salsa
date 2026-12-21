@@ -1265,6 +1265,16 @@ where
     }
 }
 
+#[cfg(feature = "persistence")]
+impl<C> crate::ingredient::PageOwner for IngredientImpl<C>
+where
+    C: Configuration,
+{
+    fn push_empty_page(&self, table: &crate::table::Table) {
+        table.push_restored_page::<Value<C>>(self.ingredient_index, &self.columns);
+    }
+}
+
 impl<C> Ingredient for IngredientImpl<C>
 where
     C: Configuration,
@@ -1400,6 +1410,11 @@ where
 
     fn jar_kind(&self) -> JarKind {
         JarKind::Struct
+    }
+
+    #[cfg(feature = "persistence")]
+    fn as_page_owner(&self) -> Option<&dyn crate::ingredient::PageOwner> {
+        Some(self)
     }
 
     /// Returns memory usage information about any tracked structs.
@@ -2055,6 +2070,8 @@ mod slot_lifecycle_tests {
         duplicate.updated_at = OptionalAtomicRevision::new(None);
         {
             let zalsa = db.zalsa_mut_for_inspection();
+            // The page of the saved slot is made first, as a restore makes the pages its state says.
+            zalsa.restore_pages(&[index.as_u32()]).unwrap();
             let (mut held, mut decoding) = zalsa.decoding(index);
             let ingredient = held
                 .ingredient()

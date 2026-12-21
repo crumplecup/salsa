@@ -21,7 +21,7 @@ pub(crate) mod memo;
 #[cfg(feature = "persistence")]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum RestoreAllocationError {
-    /// The id is in a page past the last that a table can have.
+    /// The id is in a page that the table does not have: past the last a table can have, or past those the saved state said it had.
     OutOfRange,
     /// The page has no room for another slot.
     Full,
@@ -477,52 +477,6 @@ impl Table {
         }
     }
 
-    /// Force initialize the page at the given index.
-    ///
-    /// If the page at the provided index was created using `push_uninit_page`, it
-    /// will be initialized using the provided ingredient data.
-    ///
-    /// Otherwise, the page will be allocated.
-    ///
-    /// A page that is of another type than `T` is an error of the state that the page is restored from.
-    #[cfg(feature = "persistence")]
-    #[inline]
-    pub(crate) fn force_page<T: Slot>(
-        &mut self,
-        page_idx: PageIndex,
-        ingredient: IngredientIndex,
-        columns: &StructColumns,
-    ) -> Result<(), RestoreAllocationError> {
-        let page = self.pages.get_mut(page_idx.0);
-
-        match page {
-            Some(page) => {
-                // Initialize the page if was created using `push_uninit_page`.
-                if page.slot_type_id == TypeId::of::<DummySlot>() {
-                    *page = Page::new::<T>(ingredient, columns.shared());
-                }
-
-                // Ensure the page has the correct type.
-                if page.view_as::<T>().is_none() {
-                    return Err(RestoreAllocationError::OtherType);
-                }
-            }
-
-            None => {
-                // Create dummy pages until we reach the page we want.
-                while self.page_count() < page_idx.as_usize() {
-                    // We make sure not to claim any intermediary pages for ourselves, as they may
-                    // be required by a different ingredient when it is deserialized.
-                    self.push_uninit_page();
-                }
-
-                // The page is looked up by `page_idx` and typed when it is written (`allocate_restored`), so where it lands is not asserted.
-                self.push_page::<T>(ingredient, columns.shared());
-            }
-        };
-        Ok(())
-    }
-
     /// Allocate a new page for the given ingredient and with slots of type `T`, and the right to write it.
     #[inline]
     pub(crate) fn push_writer<T: Slot>(
@@ -559,16 +513,33 @@ impl Table {
         PageIndex::pushed(self.pages.push(Page::new::<T>(ingredient, columns)))
     }
 
-    /// Allocate an uninitialized page.
+    /// The most pages a table can have.
     #[cfg(feature = "persistence")]
-    #[inline]
-    pub(crate) fn push_uninit_page(&self) -> PageIndex {
-        // Note that `DummySlot` is a ZST, so the memory wasted by any pages of ingredients
-        // that were not serialized should be negligible.
-        PageIndex::pushed(self.pages.push(Page::new::<DummySlot>(
-            IngredientIndex::new(0),
-            StructColumns::default(),
-        )))
+    pub(crate) const fn max_pages() -> usize {
+        MAX_PAGES
+    }
+
+    /// The owner of each page, in the order of the pages: what a save says, so that a restore makes the pages before it writes any.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn page_owners(&self) -> impl Iterator<Item = IngredientIndex> + '_ {
+        self.pages.iter().map(|(_, page)| page.ingredient)
+    }
+
+    /// The owner of the page numbered `page`, if there is one.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn page_owner(&self, page: usize) -> Option<IngredientIndex> {
+        self.pages.get(page).map(|page| page.ingredient)
+    }
+
+    /// Pushes an empty page of `T` slots for `ingredient`, the next page: restore makes the pages that a saved state says it had, in
+    /// their order, before it writes a slot, so that the page of every saved slot is there with its owner, and nothing is between.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn push_restored_page<T: Slot>(
+        &self,
+        ingredient: IngredientIndex,
+        columns: &StructColumns,
+    ) {
+        self.push_page::<T>(ingredient, columns.shared());
     }
 
     /// The guard of the slot `id` names, of the concrete type `T`: the slot is held (by its own protocol) for as long as the guard
@@ -735,9 +706,9 @@ impl Table {
         (page.ingredient, SlotGuardMut::new(page.pos(split_id(id).1)))
     }
 
-    /// Restore a saved slot: initialize the page that the saved `id` is in for `T` if it is not already,
-    /// as [`Self::force_page`] does, and put `value` in the page's next slot. The page is refused if it
-    /// is past the last a table can have, and so is the slot if the page is full.
+    /// Restore a saved slot: put `value` in the next slot of the page that the saved `id` is in, which the saved state made when it said
+    /// its pages ([`Self::push_restored_page`]). The page is refused if it is not one of them, and so is the slot if the page is full or
+    /// the page is of slots of another type.
     ///
     /// The exclusive borrow of the table is what makes the allocation safe: it makes this the only
     /// writer to every page and excludes every reader of the table, so nothing can allocate in the
@@ -746,17 +717,15 @@ impl Table {
     pub(crate) fn allocate_restored<T: Slot>(
         &mut self,
         id: Id,
-        ingredient: IngredientIndex,
-        columns: &StructColumns,
         value: T,
     ) -> Result<(Id<One<T>>, &T), RestoreAllocationError> {
         let page_idx = PageIndex::restored(id).ok_or(RestoreAllocationError::OutOfRange)?;
-        self.force_page::<T>(page_idx, ingredient, columns)?;
         // `&mut self` makes this the unique writer to the page, which is what a writer of it says.
         let mut writer = PageWriter { page: page_idx };
         self.pages
             .get(page_idx.0)
-            .and_then(Page::view_as::<T>)
+            .ok_or(RestoreAllocationError::OutOfRange)?
+            .view_as::<T>()
             .ok_or(RestoreAllocationError::OtherType)?
             .allocate(&mut writer, |_| value)
             .map_err(|_| RestoreAllocationError::Full)
@@ -1078,18 +1047,6 @@ impl Drop for Page {
     }
 }
 
-/// A placeholder type representing the slots of an uninitialized `Page`.
-#[cfg(feature = "persistence")]
-struct DummySlot;
-
-// SAFETY: The `DummySlot type is private.
-#[cfg(feature = "persistence")]
-unsafe impl Slot for DummySlot {
-    unsafe fn lock(_: *const Self, _: CurrentRevision) {
-        unreachable!()
-    }
-}
-
 fn make_id(page: PageIndex, slot: SlotIndex) -> Id {
     let page = page.0 as u32;
     let slot = slot.0 as u32;
@@ -1152,15 +1109,46 @@ mod tests {
         let past = Id::from_bits((MAX_PAGES * PAGE_LEN) as u64 + 1);
         assert_eq!(PageIndex::restored(past), None);
 
+        struct One;
+        // SAFETY: A test-only slot, which is never locked.
+        unsafe impl Slot for One {
+            unsafe fn lock(_: *const Self, _: CurrentRevision) {
+                unreachable!()
+            }
+        }
         let mut table = Table::default();
-        let refused = table.allocate_restored::<DummySlot>(
-            Id::from_bits(u64::from(u32::MAX)),
-            IngredientIndex::new(0),
-            &StructColumns::default(),
-            DummySlot,
-        );
+        let refused = table.allocate_restored::<One>(Id::from_bits(u64::from(u32::MAX)), One);
         assert_eq!(refused.err(), Some(RestoreAllocationError::OutOfRange));
         assert_eq!(table.page_count(), 0);
+    }
+
+    /// A saved slot is written in a page that the saved state said it had, and a slot of a page it did not say is refused, with no
+    /// page made for it: there is no hole to fill.
+    #[cfg(feature = "persistence")]
+    #[test]
+    fn a_saved_slot_in_a_page_that_was_not_made_is_refused_and_no_page_is_pushed() {
+        struct One;
+        // SAFETY: A test-only slot, which is never locked.
+        unsafe impl Slot for One {
+            unsafe fn lock(_: *const Self, _: CurrentRevision) {
+                unreachable!()
+            }
+        }
+        let mut table = Table::default();
+        let columns = StructColumns::default();
+        table.push_restored_page::<One>(IngredientIndex::new(0), &columns);
+        // The first id of the second page: there is one page.
+        let second = Id::from_bits(PAGE_LEN as u64 + 1);
+        let refused = table.allocate_restored::<One>(second, One);
+        assert_eq!(refused.err(), Some(RestoreAllocationError::OutOfRange));
+        assert_eq!(table.page_count(), 1);
+        assert!(
+            table
+                .allocate_restored::<One>(Id::from_bits(1), One)
+                .is_ok()
+        );
+        assert_eq!(table.page_owner(0), Some(IngredientIndex::new(0)));
+        assert_eq!(table.page_owner(1), None);
     }
 
     /// An id that a page made for the slot it allocated is of that slot's type, and is the same id.
@@ -1258,12 +1246,9 @@ mod tests {
         let id = Id::from_bits(1);
         let columns = StructColumns::default();
         let ingredient = IngredientIndex::new(0);
-        assert!(
-            table
-                .allocate_restored::<One>(id, ingredient, &columns, One)
-                .is_ok()
-        );
-        let refused = table.allocate_restored::<Other>(id, ingredient, &columns, Other);
+        table.push_restored_page::<One>(ingredient, &columns);
+        assert!(table.allocate_restored::<One>(id, One).is_ok());
+        let refused = table.allocate_restored::<Other>(id, Other);
         assert_eq!(refused.err(), Some(RestoreAllocationError::OtherType));
         assert_eq!(table.page_count(), 1);
     }

@@ -83,9 +83,10 @@ impl serde::Serialize for Snapshot {
                 map.end()
             }
         }
-        let mut tuple = serializer.serialize_tuple(3)?;
+        let mut tuple = serializer.serialize_tuple(4)?;
         tuple.serialize_element(&self.header["format"])?;
         tuple.serialize_element(&self.header["runtime"])?;
+        tuple.serialize_element(&self.header["pages"])?;
         tuple.serialize_element(&Ingredients(&self.segments))?;
         tuple.end()
     }

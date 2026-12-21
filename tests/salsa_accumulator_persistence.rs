@@ -3347,8 +3347,8 @@ impl SegmentSnapshot {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            r#"{{"format":{},"runtime":{},"ingredients":{{{ingredients}}}}}"#,
-            header["format"], header["runtime"]
+            r#"{{"format":{},"runtime":{},"pages":{},"ingredients":{{{ingredients}}}}}"#,
+            header["format"], header["runtime"], header["pages"]
         )
     }
 

@@ -283,6 +283,14 @@ impl<'a> Linked<'a> {
     }
 }
 
+/// What an ingredient that owns pages of the table does when a restore makes the pages that a saved state had.
+#[cfg(feature = "persistence")]
+#[doc(hidden)]
+pub trait PageOwner {
+    /// Pushes an empty page of this ingredient's slots, the next page of `table`.
+    fn push_empty_page(&self, table: &crate::table::Table);
+}
+
 /// What an ingredient does when a query that made one of its entries does not make it any more.
 #[doc(hidden)]
 pub trait Deletable {
@@ -461,6 +469,15 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// says it is reset and has nothing to do.
     #[doc(hidden)]
     fn as_resettable_mut(&mut self) -> Option<&mut dyn Resettable> {
+        None
+    }
+
+    /// Returns the view of this ingredient that owns pages of the table, if it does: the inputs, the interned and the tracked structs. The
+    /// others (functions, fields, accumulators, the keyed and row ingredients) own none, so a saved state that says one of them owns a
+    /// page is refused.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn as_page_owner(&self) -> Option<&dyn PageOwner> {
         None
     }
 

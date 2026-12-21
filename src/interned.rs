@@ -1211,14 +1211,13 @@ where
     }
 }
 
-impl<C> IngredientImpl<C>
+#[cfg(feature = "persistence")]
+impl<C> crate::ingredient::PageOwner for IngredientImpl<C>
 where
     C: Configuration,
 {
-    /// The memo types of the pages this ingredient allocates.
-    #[cfg(feature = "persistence")]
-    pub(crate) fn columns(&self) -> &StructColumns {
-        &self.columns
+    fn push_empty_page(&self, table: &crate::table::Table) {
+        table.push_restored_page::<Value<C>>(self.ingredient_index, &self.columns);
     }
 }
 
@@ -1299,6 +1298,11 @@ where
 
     fn jar_kind(&self) -> JarKind {
         JarKind::Struct
+    }
+
+    #[cfg(feature = "persistence")]
+    fn as_page_owner(&self) -> Option<&dyn crate::ingredient::PageOwner> {
+        Some(self)
     }
 
     /// Returns memory usage information about any interned values.
@@ -1854,7 +1858,6 @@ mod persistence {
     use serde::{Deserialize, de};
 
     use super::{AtomicDurability, AtomicRevision, Configuration, IngredientImpl, LruEntry, Value};
-    use crate::plumbing::Ingredient;
     use crate::{Durability, Revision};
 
     pub(super) struct SerializeIngredient<'db, C>
@@ -2104,15 +2107,10 @@ mod persistence {
                     changed: std::sync::atomic::AtomicBool::new(false),
                 };
 
-                // Initialize the slot, and the page that holds it if it is the first.
+                // Initialize the slot, in the page that the saved state made for it.
                 let (allocated_id, value) = zalsa
                     .table_mut()
-                    .allocate_restored::<Value<C>>(
-                        id,
-                        ingredient.ingredient_index(),
-                        ingredient.columns(),
-                        value,
-                    )
+                    .allocate_restored::<Value<C>>(id, value)
                     .map_err(|error| crate::restore::allocation_error::<M::Error>(id, error))?;
 
                 if allocated_id.index() != id.index() {

@@ -388,11 +388,10 @@ where
     }
 }
 
-impl<C: Configuration> IngredientImpl<C> {
-    /// The columns of the queries of the structs of this ingredient, which its pages share.
-    #[cfg(feature = "persistence")]
-    pub(crate) fn columns(&self) -> &StructColumns {
-        &self.columns
+#[cfg(feature = "persistence")]
+impl<C: Configuration> crate::ingredient::PageOwner for IngredientImpl<C> {
+    fn push_empty_page(&self, table: &crate::table::Table) {
+        table.push_restored_page::<Value<C>>(self.ingredient_index, &self.columns);
     }
 }
 
@@ -454,6 +453,11 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
 
     fn jar_kind(&self) -> JarKind {
         JarKind::Struct
+    }
+
+    #[cfg(feature = "persistence")]
+    fn as_page_owner(&self) -> Option<&dyn crate::ingredient::PageOwner> {
+        Some(self)
     }
 
     /// Returns memory usage information about any inputs.
@@ -641,7 +645,6 @@ mod persistence {
     use super::{Configuration, IngredientImpl, Value};
     use crate::Id;
     use crate::input::singleton::SingletonChoice;
-    use crate::plumbing::Ingredient;
 
     pub(super) struct SerializeIngredient<'db, C>
     where
@@ -825,18 +828,13 @@ mod persistence {
                     durabilities: value.durabilities,
                 };
 
-                // Initialize the slot, and the page that holds it if it is the first.
+                // Initialize the slot, in the page that the saved state made for it.
                 let (allocated_id, ()) = ingredient.singleton.try_with_scope(
                     || crate::restore::duplicate_singleton::<M::Error>(id),
                     || {
                         let (allocated, _) = zalsa
                             .table_mut()
-                            .allocate_restored::<Value<C>>(
-                                id,
-                                ingredient.ingredient_index(),
-                                ingredient.columns(),
-                                value,
-                            )
+                            .allocate_restored::<Value<C>>(id, value)
                             .map_err(|error| {
                                 crate::restore::allocation_error::<M::Error>(id, error)
                             })?;

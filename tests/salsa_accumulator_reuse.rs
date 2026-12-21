@@ -373,8 +373,8 @@ fn native_roundtrip(db: &mut Db, format: usize) -> Db {
             .collect::<Vec<_>>()
             .join(",");
         let text = format!(
-            r#"{{"format":{},"runtime":{},"ingredients":{{{parts}}}}}"#,
-            header["format"], header["runtime"]
+            r#"{{"format":{},"runtime":{},"pages":{},"ingredients":{{{parts}}}}}"#,
+            header["format"], header["runtime"], header["pages"]
         );
         if format == 4 {
             <dyn Database>::deserialize(

@@ -389,12 +389,7 @@ impl<C: Configuration> RetiredSlot<C> {
         let deleted = value.updated_at.load().is_none();
         let (allocated, _) = zalsa
             .table_mut()
-            .allocate_restored::<Value<C>>(
-                id,
-                ingredient.ingredient_index,
-                &ingredient.columns,
-                value,
-            )
+            .allocate_restored::<Value<C>>(id, value)
             .map_err(|error| match error {
                 RestoreAllocationError::OutOfRange => RestoreSlotError::PageOutOfRange,
                 RestoreAllocationError::Full => RestoreSlotError::PageFull,

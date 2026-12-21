@@ -113,8 +113,14 @@ pub enum RestoreStateError {
     InvalidId { bits: u64 },
     /// A saved durability is not one of the four.
     InvalidDurability { value: u8 },
-    /// A saved slot is in a page past the last that a table can have.
+    /// A saved slot is in a page that the saved state did not say it had: past the last that a table can have, or past the pages it listed.
     SlotOutOfRange { id: crate::Id },
+    /// The saved state lists more pages than a table can have.
+    TooManyPages { count: usize },
+    /// The saved state says that an ingredient owns a page, and it owns none: it is not an input, an interned or a tracked struct.
+    NotPageOwner { page: usize, index: u32 },
+    /// The saved state says that one ingredient owns a page that this database has already made for another.
+    PageOwnerMismatch { page: usize, index: u32 },
     /// A saved slot is in a page that has no room for it.
     PageFull { id: crate::Id },
     /// A saved slot is in a page of slots of another kind of struct.
@@ -158,7 +164,28 @@ impl fmt::Display for RestoreStateError {
                 write!(f, "saved durability {value} is not one of the four")
             }
             Self::SlotOutOfRange { id } => {
-                write!(f, "saved slot {id:?} is in a page past the last of a table")
+                write!(
+                    f,
+                    "saved slot {id:?} is in a page that the saved state did not say it had"
+                )
+            }
+            Self::TooManyPages { count } => {
+                write!(
+                    f,
+                    "the saved state lists {count} pages, more than a table can have"
+                )
+            }
+            Self::NotPageOwner { page, index } => {
+                write!(
+                    f,
+                    "the saved state says ingredient {index} owns page {page}, and it owns none"
+                )
+            }
+            Self::PageOwnerMismatch { page, index } => {
+                write!(
+                    f,
+                    "the saved state says ingredient {index} owns page {page}, which another owns"
+                )
             }
             Self::PageFull { id } => {
                 write!(f, "saved slot {id:?} is in a page that has no room for it")

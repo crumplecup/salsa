@@ -478,6 +478,18 @@ the table: the snapshot has to say the owner of each page before pages are alloc
 and decode change (no compatibility path is needed), and it is the next item for the page owner, the page-typed readers and
 `lookup_page_type_id`.
 
+Restore makes no holes (2026-12-21, next commit): the snapshot header says the owner of each page, in page order (`pages`, between
+`runtime` and `ingredients`, in the whole and the segmented formats; format numbers 4 and 5), and a restore makes every page first
+(`Zalsa::restore_pages`: the owner of the page is asked, through the `PageOwner` view that only the input, interned and tracked-struct
+ingredients answer, to push an empty page of its own slots). `allocate_restored` now only finds the page it is told of; `force_page`,
+`push_uninit_page` and `DummySlot` are gone, and a saved slot in a page the header did not list is a typed error
+(`SlotOutOfRange`), as are an owner that is not a page owner (`NotPageOwner`), an index that is not an ingredient, a page whose owner
+differs from the one already there (`PageOwnerMismatch`) and more pages than a table can have (`TooManyPages`). A page now always has its
+true owner, so the next step (`IngredientIndex<Struct>` on `Page`, and the `.get(n)` readers) has no hole left to stand in the way. Test:
+`tests/persistence_pages.rs` interleaves two struct ingredients' pages (an input on pages 0 and 2, a name on page 1), restores both
+formats, saves again to the same bytes, and creates new structs where they would have been without a restore. Census 135 -> 134 (the
+`DummySlot::lock` `unreachable!`); `fetch_path` 967,859.
+
 Not touched by the registrar, and why: the views (`views.rs`, `function.rs` `view_unregistered`) are registered lazily at run time by the
 first query that takes them (`init_view_casters`, `zalsa_register_downcaster`), so they are a second dynamic registry with its own
 construction phase, not part of the jars'; a struct used on a database that was not given its jar (`Struct::new(&db)` with no `inventory`)
