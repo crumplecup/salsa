@@ -138,7 +138,31 @@ mod tests {
         Output::new(db, "output".into(), source.value(db).clone())
     }
 
-    fn claim(db: &crate::DatabaseImpl, source: Source) -> ClaimGuard<'_> {
+    /// The database of these tests: with `inventory` every jar is registered, and without it these are, by hand.
+    #[salsa::db]
+    #[derive(Clone)]
+    struct TestDb {
+        storage: salsa::Storage<Self>,
+    }
+
+    #[salsa::db]
+    impl salsa::Database for TestDb {}
+
+    impl Default for TestDb {
+        fn default() -> Self {
+            #[cfg(feature = "inventory")]
+            let storage = salsa::Storage::default();
+            #[cfg(not(feature = "inventory"))]
+            let storage = salsa::Storage::builder()
+                .ingredient::<Source>()
+                .ingredient::<Output<'_>>()
+                .ingredient::<make>()
+                .build();
+            Self { storage }
+        }
+    }
+
+    fn claim(db: &TestDb, source: Source) -> ClaimGuard<'_> {
         let function = make::fn_ingredient_(db, db.zalsa()).ingredient();
         let slot = function.memo_slot(db.zalsa(), source.as_id()).unwrap();
         let ClaimResult::Claimed(claim) = function.sync_table.try_claim(
@@ -158,10 +182,10 @@ mod tests {
     #[test]
     fn output_fingerprint_is_of_its_own_ingredient() {
         crate::in_execution(|| {
-            let db = crate::DatabaseImpl::default();
+            let db = TestDb::default();
             let source = Source::new(&db, "first".into());
             make(&db, source);
-            let other = crate::DatabaseImpl::default();
+            let other = TestDb::default();
             let other_source = Source::new(&other, "other".into());
             let other_output = make(&other, other_source);
             let borrowed = other_output.value(&other);
@@ -179,7 +203,7 @@ mod tests {
     #[test]
     fn output_fingerprints_leave_fallback_fields_writable() {
         crate::in_execution(|| {
-            let mut db = crate::DatabaseImpl::default();
+            let mut db = TestDb::default();
             let source = Source::new(&db, "first".into());
             let old = make(&db, source).as_id();
             source.set_value(&mut db).to("second".into());
@@ -198,10 +222,10 @@ mod tests {
     #[test]
     fn output_membership_rejects_a_claim_from_foreign_synchronization() {
         crate::in_execution(|| {
-            let db = crate::DatabaseImpl::default();
+            let db = TestDb::default();
             let source = Source::new(&db, "first".into());
             make(&db, source);
-            let other = crate::DatabaseImpl::default();
+            let other = TestDb::default();
             let other_source = Source::new(&other, "other".into());
             make(&other, other_source);
             let foreign = make::fn_ingredient_(&other, other.zalsa());
@@ -223,7 +247,7 @@ mod tests {
     #[test]
     fn atomic_stamps_reject_missing_wrongly_typed_and_stale_slots() {
         crate::in_execution(|| {
-            let db = crate::DatabaseImpl::default();
+            let db = TestDb::default();
             let source = Source::new(&db, "first".into());
             let id = make(&db, source).as_id();
             let ingredient = crate::ingredient::LinkedZalsa::new(

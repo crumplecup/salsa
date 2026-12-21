@@ -129,10 +129,34 @@ mod tests {
         Symbol::new(db, SameShard(source.text(db).clone()))
     }
 
+    /// The database of these tests: with `inventory` every jar is registered, and without it these are, by hand.
+    #[salsa::db]
+    #[derive(Clone)]
+    struct TestDb {
+        storage: salsa::Storage<Self>,
+    }
+
+    #[salsa::db]
+    impl salsa::Database for TestDb {}
+
+    impl Default for TestDb {
+        fn default() -> Self {
+            #[cfg(feature = "inventory")]
+            let storage = salsa::Storage::default();
+            #[cfg(not(feature = "inventory"))]
+            let storage = salsa::Storage::builder()
+                .ingredient::<Source>()
+                .ingredient::<Symbol<'_>>()
+                .ingredient::<intern>()
+                .build();
+            Self { storage }
+        }
+    }
+
     #[test]
     fn retained_fields_survive_concurrent_reuse_pressure() {
         crate::in_execution(|| {
-            let mut db = crate::DatabaseImpl::default();
+            let mut db = TestDb::default();
             let source = Source::new(&db, "first".into());
             let id = intern(&db, source).as_id();
             source.set_text(&mut db).to("second".into());
@@ -151,7 +175,7 @@ mod tests {
     #[test]
     fn validation_rejects_missing_wrongly_typed_stale_and_future_ids() {
         crate::in_execution(|| {
-            let mut db = crate::DatabaseImpl::default();
+            let mut db = TestDb::default();
             let source = Source::new(&db, "first".into());
             let old = intern(&db, source).as_id();
             source.set_text(&mut db).to("second".into());
@@ -176,7 +200,7 @@ mod tests {
     #[test]
     fn validation_preserves_the_non_reusable_stamp() {
         crate::in_execution(|| {
-            let db = crate::DatabaseImpl::default();
+            let db = TestDb::default();
             let symbol = Symbol::new(&db, SameShard("outside a query".into()));
             let slot =
                 ValidatedSlot::new(Symbol::ingredient_bound(db.zalsa()), symbol.as_id()).unwrap();
@@ -192,7 +216,7 @@ mod tests {
     #[cfg(feature = "salsa_unstable")]
     fn entries_retain_the_selected_generation_after_the_entry_is_dropped() {
         crate::in_execution(|| {
-            let mut db = crate::DatabaseImpl::default();
+            let mut db = TestDb::default();
             let source = Source::new(&db, "first".into());
             let old = intern(&db, source).as_id();
             source.set_text(&mut db).to("second".into());
