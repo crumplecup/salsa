@@ -116,8 +116,11 @@ impl<M> Drop for ColumnPage<M> {
 }
 
 /// The pages of the column that are of one struct ingredient, by the number of the page among that ingredient's pages.
+///
+/// A page is made when the first memo of it is, and so are the pages before it, which are empty: a read is of a page that is
+/// there or of none, and finds it by its number alone.
 struct Dir<M> {
-    pages: boxcar::Vec<OnceLock<Box<ColumnPage<M>>>>,
+    pages: boxcar::Vec<Box<ColumnPage<M>>>,
 }
 
 impl<M> Default for Dir<M> {
@@ -131,20 +134,19 @@ impl<M> Default for Dir<M> {
 impl<M> Dir<M> {
     #[inline(always)]
     fn page(&self, local: u32) -> Option<&ColumnPage<M>> {
-        self.pages.get(local as usize)?.get().map(|page| &**page)
+        self.pages.get(local as usize).map(|page| &**page)
     }
 
-    /// The page, made if there is none: the cells up to `local` exist, made empty.
+    /// The page, made if there is none: the pages up to it exist, made empty. Another thread making one at the same time
+    /// leaves a page that no key is of yet, which is empty and found by its number as the others are.
     #[cold]
     fn page_or_create(&self, pos: SlotPos) -> &ColumnPage<M> {
-        while self.pages.count() <= pos.local as usize {
-            self.pages.push(OnceLock::new());
+        loop {
+            if let Some(page) = self.pages.get(pos.local as usize) {
+                return page;
+            }
+            self.pages.push(ColumnPage::new());
         }
-        let cell = self
-            .pages
-            .get(pos.local as usize)
-            .unwrap_or_else(|| unreachable!("the cell was just pushed"));
-        cell.get_or_init(|| ColumnPage::new())
     }
 }
 
