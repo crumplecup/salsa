@@ -327,6 +327,10 @@ pub fn changed_at(db: &dyn Database, key: Id) -> Revision {
 }
 
 impl Ingredient for KeyedIngredient {
+    fn as_dependable(&self) -> Option<&dyn crate::ingredient::Dependable> {
+        Some(self)
+    }
+
     #[cfg(feature = "persistence")]
     fn fingerprint(&self, db: crate::ingredient::OwnDatabase<'_>, input: Id) -> Option<u64> {
         self.holds(db.database(), input)
@@ -352,27 +356,6 @@ impl Ingredient for KeyedIngredient {
         revision: Revision,
     ) -> VerifyResult {
         VerifyResult::changed_if(self.changed_at(input) > revision)
-    }
-
-    #[cfg(feature = "persistence")]
-    fn collect_minimum_serialized_edges(
-        &self,
-        _reader: &crate::zalsa::MemoReader<'_>,
-        edge: QueryEdge,
-        serialized_edges: &mut FxIndexSet<QueryEdge>,
-        _flattener: &mut crate::flatten::EdgeFlattener,
-    ) {
-        serialized_edges.insert(edge);
-    }
-
-    fn flatten_cycle_head_dependencies(
-        &self,
-        _zalsa: &Zalsa,
-        id: Id,
-        flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
-        _seen: &mut FxHashSet<DatabaseKeyIndex>,
-    ) {
-        flattened_input_outputs.insert(QueryEdge::input(DatabaseKeyIndex::new(self.index, id)));
     }
 
     fn fmt_index(&self, index: Id, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -487,6 +470,29 @@ impl Ingredient for KeyedIngredient {
     }
     fn field_changed_at(&self, _zalsa: &Zalsa, id: Id) -> Option<Revision> {
         Some(self.changed_at(id))
+    }
+}
+
+impl crate::ingredient::Dependable for KeyedIngredient {
+    #[cfg(feature = "persistence")]
+    fn collect_minimum_serialized_edges(
+        &self,
+        _reader: &crate::zalsa::MemoReader<'_>,
+        edge: QueryEdge,
+        serialized_edges: &mut FxIndexSet<QueryEdge>,
+        _flattener: &mut crate::flatten::EdgeFlattener,
+    ) {
+        serialized_edges.insert(edge);
+    }
+
+    fn flatten_cycle_head_dependencies(
+        &self,
+        _zalsa: &Zalsa,
+        id: Id,
+        flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
+        _seen: &mut FxHashSet<DatabaseKeyIndex>,
+    ) {
+        flattened_input_outputs.insert(QueryEdge::input(DatabaseKeyIndex::new(self.index, id)));
     }
 }
 

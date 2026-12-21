@@ -1224,6 +1224,10 @@ impl<C> Ingredient for IngredientImpl<C>
 where
     C: Configuration,
 {
+    fn as_dependable(&self) -> Option<&dyn crate::ingredient::Dependable> {
+        Some(self)
+    }
+
     #[cfg(feature = "persistence")]
     fn inspect_ids(&self, inspection: crate::zalsa::IngredientInspection<'_>) -> Vec<Id> {
         Value::<C>::inspected(&inspection)
@@ -1287,36 +1291,6 @@ where
     ) -> VerifyResult {
         let zalsa = at.zalsa();
         self.validate_interned_key(zalsa, input)
-    }
-
-    #[cfg(feature = "persistence")]
-    fn collect_minimum_serialized_edges(
-        &self,
-        _reader: &crate::zalsa::MemoReader<'_>,
-        edge: QueryEdge,
-        serialized_edges: &mut FxIndexSet<QueryEdge>,
-        _flattener: &mut crate::flatten::EdgeFlattener,
-    ) {
-        if C::PERSIST && C::REVISIONS != IMMORTAL {
-            // If the interned struct is being persisted, it may be reachable through transitive queries.
-            // Additionally, interned struct dependencies are impure in that garbage collection can
-            // invalidate a dependency without a base input necessarily being updated. Thus, we must
-            // preserve the transitive dependency on the interned struct, if garbage collection is
-            // enabled.
-            serialized_edges.insert(edge);
-        }
-
-        // Otherwise, the dependency is covered by the base inputs.
-    }
-
-    fn flatten_cycle_head_dependencies(
-        &self,
-        _zalsa: &Zalsa,
-        id: Id,
-        flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
-        _seen: &mut FxHashSet<DatabaseKeyIndex>,
-    ) {
-        flattened_input_outputs.insert(QueryEdge::input(self.database_key_index(id)));
     }
 
     fn debug_name(&self) -> &'static str {
@@ -1402,6 +1376,41 @@ where
     }
     fn answers_without_a_revision(&self) -> bool {
         true
+    }
+}
+
+impl<C> crate::ingredient::Dependable for IngredientImpl<C>
+where
+    C: Configuration,
+{
+    #[cfg(feature = "persistence")]
+    fn collect_minimum_serialized_edges(
+        &self,
+        _reader: &crate::zalsa::MemoReader<'_>,
+        edge: QueryEdge,
+        serialized_edges: &mut FxIndexSet<QueryEdge>,
+        _flattener: &mut crate::flatten::EdgeFlattener,
+    ) {
+        if C::PERSIST && C::REVISIONS != IMMORTAL {
+            // If the interned struct is being persisted, it may be reachable through transitive queries.
+            // Additionally, interned struct dependencies are impure in that garbage collection can
+            // invalidate a dependency without a base input necessarily being updated. Thus, we must
+            // preserve the transitive dependency on the interned struct, if garbage collection is
+            // enabled.
+            serialized_edges.insert(edge);
+        }
+
+        // Otherwise, the dependency is covered by the base inputs.
+    }
+
+    fn flatten_cycle_head_dependencies(
+        &self,
+        _zalsa: &Zalsa,
+        id: Id,
+        flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
+        _seen: &mut FxHashSet<DatabaseKeyIndex>,
+    ) {
+        flattened_input_outputs.insert(QueryEdge::input(self.database_key_index(id)));
     }
 }
 

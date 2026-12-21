@@ -869,6 +869,10 @@ impl fmt::Debug for RowsIngredient {
 }
 
 impl Ingredient for RowsIngredient {
+    fn as_dependable(&self) -> Option<&dyn crate::ingredient::Dependable> {
+        Some(self)
+    }
+
     fn location(&self) -> &'static Location {
         &const {
             Location {
@@ -890,25 +894,6 @@ impl Ingredient for RowsIngredient {
     ) -> VerifyResult {
         // Nothing depends on a row: a value that names one is a value, and is as current as the memo that has it.
         VerifyResult::unchanged()
-    }
-
-    fn collect_minimum_serialized_edges(
-        &self,
-        _reader: &crate::zalsa::MemoReader<'_>,
-        edge: QueryEdge,
-        serialized_edges: &mut FxIndexSet<QueryEdge>,
-        _flattener: &mut crate::flatten::EdgeFlattener,
-    ) {
-        serialized_edges.insert(edge);
-    }
-
-    fn flatten_cycle_head_dependencies(
-        &self,
-        _zalsa: &Zalsa,
-        _id: Id,
-        _flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
-        _seen: &mut FxHashSet<DatabaseKeyIndex>,
-    ) {
     }
 
     fn fmt_index(&self, index: Id, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -975,6 +960,27 @@ impl Ingredient for RowsIngredient {
 
     fn field_changed_at(&self, _zalsa: &Zalsa, _id: Id) -> Option<Revision> {
         None
+    }
+}
+
+impl crate::ingredient::Dependable for RowsIngredient {
+    fn collect_minimum_serialized_edges(
+        &self,
+        _reader: &crate::zalsa::MemoReader<'_>,
+        edge: QueryEdge,
+        serialized_edges: &mut FxIndexSet<QueryEdge>,
+        _flattener: &mut crate::flatten::EdgeFlattener,
+    ) {
+        serialized_edges.insert(edge);
+    }
+
+    fn flatten_cycle_head_dependencies(
+        &self,
+        _zalsa: &Zalsa,
+        _id: Id,
+        _flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
+        _seen: &mut FxHashSet<DatabaseKeyIndex>,
+    ) {
     }
 }
 

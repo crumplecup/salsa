@@ -13,7 +13,7 @@ use thin_vec::ThinVec;
 use tracked_field::FieldIngredientImpl;
 
 use crate::function::VerifyResult;
-use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
+use crate::hash::FxHashMap;
 use crate::id::{AsId, FromId};
 use crate::ingredient::{Ingredient, Jar};
 use crate::key::DatabaseKeyIndex;
@@ -26,7 +26,6 @@ use crate::table::Slot;
 use crate::table::Table;
 use crate::table::column::StructColumns;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
-use crate::zalsa_local::QueryEdge;
 use crate::{Durability, Event, Id, Revision};
 
 mod slot;
@@ -1372,57 +1371,17 @@ where
     ) -> VerifyResult {
         // Any change to a tracked struct results in a new ID generation, so there
         // are no direct dependencies on the struct, only on its tracked fields.
-        panic!("nothing should ever depend on a tracked struct directly")
-    }
-
-    #[cfg(feature = "persistence")]
-    fn collect_minimum_serialized_edges(
-        &self,
-        _reader: &crate::zalsa::MemoReader<'_>,
-        _edge: QueryEdge,
-        _serialized_edges: &mut FxIndexSet<QueryEdge>,
-        _flattener: &mut crate::flatten::EdgeFlattener,
-    ) {
-        // Note that tracked structs are referenced by the identity map, but that
-        // only matters if we are serializing the creating query, in which case
-        // the dependency edge will be serialized directly.
-        //
-        // TODO: We could flatten the identity map here if the tracked struct is being
-        // persisted, in order to more aggressively preserve the tracked struct IDs if
-        // the transitive query is re-executed.
-        panic!("nothing should ever depend on a tracked struct directly")
-    }
-
-    fn flatten_cycle_head_dependencies(
-        &self,
-        _zalsa: &Zalsa,
-        _id: Id,
-        _flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
-        _seen: &mut FxHashSet<DatabaseKeyIndex>,
-    ) {
-        panic!("nothing should ever depend on a tracked struct directly")
-    }
-
-    fn remove_stale_output(
-        &self,
-        zalsa: &Zalsa,
-        executor: DatabaseKeyIndex,
-        stale_output_key: crate::Id,
-    ) {
-        // Said as an event, so that a struct that something else made again, and found deleted, can be
-        // traced to the memo that deleted it.
-        crate::tracing::diag!(DEBUG, target: "salsa::discard",
-            struct_kind = C::DEBUG_NAME,
-            id = stale_output_key.as_bits(),
-            executor_query = zalsa.lookup_ingredient(executor.ingredient_index()).debug_name(),
-            executor_key = executor.key_index().as_bits(),
-            "a tracked struct is deleted: its query does not make it any more"
+        // Nothing makes an edge to a tracked struct: what is read of one is a field. If one is found, what it holds is not known, which is
+        // what changed means: the query that has the edge runs again.
+        debug_assert!(
+            false,
+            "nothing should ever depend on a tracked struct directly"
         );
-        // This method is called when, in prior revisions,
-        // `executor` creates a tracked struct `salsa_output_key`,
-        // but it did not in the current revision.
-        // In that case, we can delete `stale_output_key` and any data associated with it.
-        self.delete_entity(zalsa, stale_output_key)
+        VerifyResult::changed()
+    }
+
+    fn as_deletable(&self) -> Option<&dyn crate::ingredient::Deletable> {
+        Some(self)
     }
 
     fn debug_name(&self) -> &'static str {
@@ -1525,6 +1484,28 @@ where
     #[cfg(feature = "persistence")]
     fn as_layered(&self) -> Option<&dyn crate::ingredient::LayeredIngredient> {
         Some(self)
+    }
+}
+
+impl<C> crate::ingredient::Deletable for IngredientImpl<C>
+where
+    C: Configuration,
+{
+    fn delete_stale(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex, stale_key: crate::Id) {
+        // Said as an event, so that a struct that something else made again, and found deleted, can be
+        // traced to the memo that deleted it.
+        crate::tracing::diag!(DEBUG, target: "salsa::discard",
+            struct_kind = C::DEBUG_NAME,
+            id = stale_key.as_bits(),
+            executor_query = zalsa.lookup_ingredient(executor.ingredient_index()).debug_name(),
+            executor_key = executor.key_index().as_bits(),
+            "a tracked struct is deleted: its query does not make it any more"
+        );
+        // This method is called when, in prior revisions,
+        // `executor` creates a tracked struct `salsa_output_key`,
+        // but it did not in the current revision.
+        // In that case, we can delete `stale_key` and any data associated with it.
+        self.delete_entity(zalsa, stale_key)
     }
 }
 

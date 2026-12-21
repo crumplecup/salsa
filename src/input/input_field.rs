@@ -45,6 +45,10 @@ impl<C> Ingredient for FieldIngredientImpl<C>
 where
     C: Configuration,
 {
+    fn as_dependable(&self) -> Option<&dyn crate::ingredient::Dependable> {
+        Some(self)
+    }
+
     #[cfg(feature = "persistence")]
     fn fingerprint(&self, db: crate::ingredient::OwnDatabase<'_>, input: Id) -> Option<u64> {
         let zalsa = db.storage();
@@ -70,6 +74,47 @@ where
         VerifyResult::changed_if(value.revisions[self.field_index] > revision)
     }
 
+    fn fmt_index(&self, index: crate::Id, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            fmt,
+            "{input}.{field}({id:?})",
+            input = C::DEBUG_NAME,
+            field = C::FIELD_DEBUG_NAMES[self.field_index],
+            id = index
+        )
+    }
+
+    fn debug_name(&self) -> &'static str {
+        C::FIELD_DEBUG_NAMES[self.field_index]
+    }
+
+    fn jar_kind(&self) -> JarKind {
+        JarKind::Struct
+    }
+
+    fn is_persistable(&self) -> bool {
+        // Input field dependencies are valid as long as the input is persistable.
+        C::PERSIST
+    }
+
+    fn should_serialize(&self, _zalsa: &Zalsa) -> bool {
+        // However, they are never serialized directly.
+        false
+    }
+
+    #[cfg(feature = "persistence")]
+    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
+        self
+    }
+    fn field_changed_at(&self, zalsa: &Zalsa, id: Id) -> Option<Revision> {
+        Some(<IngredientImpl<C>>::data(zalsa, id).revisions[self.field_index])
+    }
+}
+
+impl<C> crate::ingredient::Dependable for FieldIngredientImpl<C>
+where
+    C: Configuration,
+{
     #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
         &self,
@@ -108,42 +153,6 @@ where
         _seen: &mut FxHashSet<crate::DatabaseKeyIndex>,
     ) {
         flattened_input_outputs.insert(QueryEdge::input(self.database_key_index(id)));
-    }
-
-    fn fmt_index(&self, index: crate::Id, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            fmt,
-            "{input}.{field}({id:?})",
-            input = C::DEBUG_NAME,
-            field = C::FIELD_DEBUG_NAMES[self.field_index],
-            id = index
-        )
-    }
-
-    fn debug_name(&self) -> &'static str {
-        C::FIELD_DEBUG_NAMES[self.field_index]
-    }
-
-    fn jar_kind(&self) -> JarKind {
-        JarKind::Struct
-    }
-
-    fn is_persistable(&self) -> bool {
-        // Input field dependencies are valid as long as the input is persistable.
-        C::PERSIST
-    }
-
-    fn should_serialize(&self, _zalsa: &Zalsa) -> bool {
-        // However, they are never serialized directly.
-        false
-    }
-
-    #[cfg(feature = "persistence")]
-    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
-        self
-    }
-    fn field_changed_at(&self, zalsa: &Zalsa, id: Id) -> Option<Revision> {
-        Some(<IngredientImpl<C>>::data(zalsa, id).revisions[self.field_index])
     }
 }
 

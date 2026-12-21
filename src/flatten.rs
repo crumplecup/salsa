@@ -1238,8 +1238,18 @@ pub(crate) fn leaves_of(
             continue;
         }
 
+        let Some(dependable) = dependency.as_dependable() else {
+            // Nothing makes an edge to what a query cannot read, so this is a defect of the state that was read, or of salsa. What
+            // cannot be flattened is not trusted: the memo is verified, as one that met no memo is.
+            debug_assert!(
+                false,
+                "an edge to {dependency:?} that nothing can depend on"
+            );
+            closure.trusted = false;
+            continue;
+        };
         let mut added = std::mem::take(&mut flattener.scratch);
-        dependency.collect_minimum_serialized_edges(reader, dependency_edge, &mut added, flattener);
+        dependable.collect_minimum_serialized_edges(reader, dependency_edge, &mut added, flattener);
         // Read, and then emptied: `drain(..)` of the set works out how to take out a part of its table, and this is all of it.
         for &leaf in &added {
             let number = flattener.number(leaf);

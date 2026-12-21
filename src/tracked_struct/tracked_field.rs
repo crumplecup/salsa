@@ -50,6 +50,10 @@ impl<C> Ingredient for FieldIngredientImpl<C>
 where
     C: Configuration,
 {
+    fn as_dependable(&self) -> Option<&dyn crate::ingredient::Dependable> {
+        Some(self)
+    }
+
     #[cfg(feature = "persistence")]
     fn fingerprint(&self, db: crate::ingredient::OwnDatabase<'_>, input: Id) -> Option<u64> {
         let zalsa = db.storage();
@@ -75,31 +79,6 @@ where
         VerifyResult::changed_if(
             !metadata.is_present(input) || metadata.revisions[self.field_index].load() > revision,
         )
-    }
-
-    #[cfg(feature = "persistence")]
-    fn collect_minimum_serialized_edges(
-        &self,
-        _reader: &crate::zalsa::MemoReader<'_>,
-        edge: QueryEdge,
-        serialized_edges: &mut FxIndexSet<QueryEdge>,
-        _flattener: &mut crate::flatten::EdgeFlattener,
-    ) {
-        // A tracked field has no transitive dependencies, but it is not covered by the inputs of the
-        // query that made it: that query can run again to a value that is equal as a whole (the ids of
-        // its structs) while this field changed, and then it is the field that says so. A reader that
-        // is saved keeps its edge to the field.
-        serialized_edges.insert(edge);
-    }
-
-    fn flatten_cycle_head_dependencies(
-        &self,
-        _zalsa: &Zalsa,
-        id: Id,
-        flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
-        _seen: &mut FxHashSet<crate::DatabaseKeyIndex>,
-    ) {
-        flattened_input_outputs.insert(QueryEdge::input(self.database_key_index(id)));
     }
 
     fn fmt_index(&self, index: crate::Id, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -139,6 +118,36 @@ where
         metadata
             .is_present(id)
             .then(|| metadata.revisions[self.field_index].load())
+    }
+}
+
+impl<C> crate::ingredient::Dependable for FieldIngredientImpl<C>
+where
+    C: Configuration,
+{
+    #[cfg(feature = "persistence")]
+    fn collect_minimum_serialized_edges(
+        &self,
+        _reader: &crate::zalsa::MemoReader<'_>,
+        edge: QueryEdge,
+        serialized_edges: &mut FxIndexSet<QueryEdge>,
+        _flattener: &mut crate::flatten::EdgeFlattener,
+    ) {
+        // A tracked field has no transitive dependencies, but it is not covered by the inputs of the
+        // query that made it: that query can run again to a value that is equal as a whole (the ids of
+        // its structs) while this field changed, and then it is the field that says so. A reader that
+        // is saved keeps its edge to the field.
+        serialized_edges.insert(edge);
+    }
+
+    fn flatten_cycle_head_dependencies(
+        &self,
+        _zalsa: &Zalsa,
+        id: Id,
+        flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
+        _seen: &mut FxHashSet<crate::DatabaseKeyIndex>,
+    ) {
+        flattened_input_outputs.insert(QueryEdge::input(self.database_key_index(id)));
     }
 }
 

@@ -1789,7 +1789,14 @@ fn flatten_cycle_dependencies(
             QueryEdgeKind::Input => {
                 let input = edge.key();
                 let ingredient = zalsa.lookup_ingredient(input.ingredient_index());
-                ingredient.flatten_cycle_head_dependencies(
+                let Some(dependable) = ingredient.as_dependable() else {
+                    debug_assert!(
+                        false,
+                        "an edge to {ingredient:?} that nothing can depend on"
+                    );
+                    continue;
+                };
+                dependable.flatten_cycle_head_dependencies(
                     zalsa,
                     input.key_index(),
                     flattened,

@@ -9,7 +9,6 @@ pub mod singleton;
 use input_field::FieldIngredientImpl;
 
 use crate::function::VerifyResult;
-use crate::hash::{FxHashSet, FxIndexSet};
 use crate::id::{AsId, FromId, FromIdWithDb};
 use crate::ingredient::Ingredient;
 use crate::input::singleton::{Singleton, SingletonChoice};
@@ -18,7 +17,6 @@ use crate::plumbing::{self, Jar, ZalsaLocal};
 use crate::table::column::StructColumns;
 use crate::table::{Slot, Table};
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
-use crate::zalsa_local::QueryEdge;
 use crate::{Durability, Id, Revision, Runtime};
 
 /// An input struct, and the configuration of the ingredient that holds its fields.
@@ -444,28 +442,13 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
     ) -> VerifyResult {
         // Input ingredients are just a counter, they store no data, they are immortal.
         // Their *fields* are stored in function ingredients elsewhere.
-        panic!("nothing should ever depend on an input struct directly")
-    }
-
-    #[cfg(feature = "persistence")]
-    fn collect_minimum_serialized_edges(
-        &self,
-        _reader: &crate::zalsa::MemoReader<'_>,
-        _edge: QueryEdge,
-        _serialized_edges: &mut FxIndexSet<QueryEdge>,
-        _flattener: &mut crate::flatten::EdgeFlattener,
-    ) {
-        panic!("nothing should ever depend on an input struct directly")
-    }
-
-    fn flatten_cycle_head_dependencies(
-        &self,
-        _zalsa: &Zalsa,
-        _id: Id,
-        _flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
-        _seen: &mut FxHashSet<DatabaseKeyIndex>,
-    ) {
-        panic!("nothing should ever depend on an input struct directly")
+        // Nothing makes an edge to an input struct: what is read of one is a field. If one is found, what it holds is not known, which is
+        // what changed means: the query that has the edge runs again.
+        debug_assert!(
+            false,
+            "nothing should ever depend on an input struct directly"
+        );
+        VerifyResult::changed()
     }
 
     fn debug_name(&self) -> &'static str {

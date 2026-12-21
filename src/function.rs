@@ -296,6 +296,28 @@ impl<'db> FunctionIngredientRef<'db> {
         self.ingredient.accumulator_summary_changed();
     }
 
+    /// See [`FunctionIngredient::accumulated_revisions`].
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    #[allow(private_interfaces)]
+    pub(crate) fn accumulated_revisions(
+        &self,
+        db: crate::ingredient::OwnDatabase<'db>,
+        key_index: Id,
+    ) -> &'db crate::zalsa_local::QueryRevisions {
+        self.ingredient.accumulated_revisions(db, key_index)
+    }
+
+    /// See [`FunctionIngredient::mark_validated_output`].
+    pub(crate) fn mark_validated_output(
+        &self,
+        zalsa: &Zalsa,
+        executor: DatabaseKeyIndex,
+        output_key: Id,
+    ) {
+        self.ingredient
+            .mark_validated_output(zalsa, executor, output_key);
+    }
+
     pub(crate) fn memo(&self, zalsa: &'db Zalsa, input: Id) -> Option<ErasedMemo<'db>> {
         self.ingredient.memo(zalsa, input)
     }
@@ -397,6 +419,18 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     fn accumulator_summary_changed(&self);
 
     fn memo<'db>(&'db self, zalsa: &'db Zalsa, input: Id) -> Option<ErasedMemo<'db>>;
+
+    /// The value specified for `output_key` is valid in the current revision, as the query `executor` that specified it was found green.
+    fn mark_validated_output(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex, output_key: Id);
+
+    /// Refresh and borrow the revisions of the memo at `key_index` through its owning database, for the values that accumulated in it.
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    #[allow(private_interfaces)]
+    fn accumulated_revisions<'db>(
+        &'db self,
+        db: crate::ingredient::OwnDatabase<'db>,
+        key_index: Id,
+    ) -> &'db crate::zalsa_local::QueryRevisions;
 
     /// The memo for `input` while `inspection` excludes writes to this ingredient's storage.
     #[cfg(feature = "persistence")]
@@ -994,6 +1028,39 @@ where
         self.memo_of(zalsa, input).map(ErasedMemo::of)
     }
 
+    /// A query that specified the value for `output_key` was found green, so the value is valid in the current revision. A query that
+    /// specified it in one revision and does not in the next leaves the (now stale) memo: its `verified_at` has not changed, so it is
+    /// dirty if it is read, and there is nothing to remove.
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    #[allow(private_interfaces)]
+    fn accumulated_revisions<'db>(
+        &'db self,
+        db: crate::ingredient::OwnDatabase<'db>,
+        key_index: Id,
+    ) -> &'db crate::zalsa_local::QueryRevisions {
+        let (zalsa, db) = (db.storage(), db.database());
+        let view = self
+            .view_caster_in(zalsa)
+            .try_downcast(db)
+            .expect("registered query view must match its owning database");
+        let (zalsa, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(view);
+        &self
+            .refresh_accumulated_memo(view, zalsa, zalsa_local, key_index)
+            .header
+            .revisions
+    }
+
+    fn mark_validated_output(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex, output_key: Id) {
+        let database_key_index = self.database_key_index(output_key);
+        let memo_slot = self.memo_slot(zalsa, output_key).ok();
+        specify::validate_specified_value(
+            zalsa,
+            executor,
+            database_key_index,
+            memo_slot.and_then(|slot| slot.get()).map(ErasedMemo::of),
+        );
+    }
+
     #[cfg(feature = "persistence")]
     fn inspected_memo<'db>(
         &'db self,
@@ -1157,6 +1224,10 @@ impl<C> Ingredient for IngredientImpl<C>
 where
     C: Configuration,
 {
+    fn as_dependable(&self) -> Option<&dyn crate::ingredient::Dependable> {
+        Some(self)
+    }
+
     /// The memos in the slots are said by the struct that holds the slots. What is said here is what this query holds outside them: the memos a
     /// recorded layer took out of their slots to put back, and the results kept by what they read.
     #[cfg(feature = "persistence")]
@@ -1236,66 +1307,8 @@ where
         self.maybe_changed_after(db, input, revision)
     }
 
-    #[cfg(feature = "persistence")]
-    fn collect_minimum_serialized_edges(
-        &self,
-        reader: &crate::zalsa::MemoReader<'_>,
-        edge: QueryEdge,
-        serialized_edges: &mut FxIndexSet<QueryEdge>,
-        flattener: &mut EdgeFlattener,
-    ) {
-        if let Some((set, closure)) = crate::flatten::leaves_of(reader, edge, flattener) {
-            serialized_edges.extend(flattener.edges_of(&set));
-            flattener.carried.merge(closure);
-        }
-    }
-
     fn as_function(&self) -> Option<FunctionIngredientRef<'_>> {
         Some(FunctionIngredientRef::new(self))
-    }
-
-    fn flatten_cycle_head_dependencies(
-        &self,
-        zalsa: &Zalsa,
-        id: Id,
-        flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
-        seen: &mut FxHashSet<DatabaseKeyIndex>,
-    ) {
-        flatten_cycle_head_dependencies(
-            self,
-            zalsa,
-            self.database_key_index(id),
-            C::CYCLE_STRATEGY,
-            flattened_input_outputs,
-            seen,
-        );
-    }
-
-    fn mark_validated_output(
-        &self,
-        zalsa: &Zalsa,
-        executor: DatabaseKeyIndex,
-        output_key: crate::Id,
-    ) {
-        let database_key_index = self.database_key_index(output_key);
-        let memo_slot = self.memo_slot(zalsa, output_key).ok();
-        specify::validate_specified_value(
-            zalsa,
-            executor,
-            database_key_index,
-            memo_slot.and_then(|slot| slot.get()).map(ErasedMemo::of),
-        );
-    }
-
-    fn remove_stale_output(
-        &self,
-        _zalsa: &Zalsa,
-        _executor: DatabaseKeyIndex,
-        _stale_output_key: crate::Id,
-    ) {
-        // This function is invoked when a query Q specifies the value for `stale_output_key` in rev 1,
-        // but not in rev 2. We don't do anything in this case, we just leave the (now stale) memo.
-        // Since its `verified_at` field has not changed, it will be considered dirty if it is invoked.
     }
 
     fn as_resettable_mut(&mut self) -> Option<&mut dyn crate::ingredient::Resettable> {
@@ -1338,25 +1351,6 @@ where
             .try_downcast(db)
             .expect("registered query view must match its owning database");
         self.accumulated_map(view, key_index)
-    }
-
-    #[cfg(all(feature = "accumulator", feature = "persistence"))]
-    #[allow(private_interfaces)]
-    fn accumulated_revisions<'db>(
-        &'db self,
-        db: crate::ingredient::OwnDatabase<'db>,
-        key_index: Id,
-    ) -> &'db crate::zalsa_local::QueryRevisions {
-        let (zalsa, db) = (db.storage(), db.database());
-        let view = self
-            .view_caster_in(zalsa)
-            .try_downcast(db)
-            .expect("registered query view must match its owning database");
-        let (zalsa, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(view);
-        &self
-            .refresh_accumulated_memo(view, zalsa, zalsa_local, key_index)
-            .header
-            .revisions
     }
 
     #[cfg(feature = "accumulator")]
@@ -1561,6 +1555,42 @@ where
     #[cfg(feature = "persistence")]
     fn as_layered(&self) -> Option<&dyn crate::ingredient::LayeredIngredient> {
         Some(self)
+    }
+}
+
+impl<C> crate::ingredient::Dependable for IngredientImpl<C>
+where
+    C: Configuration,
+{
+    #[cfg(feature = "persistence")]
+    fn collect_minimum_serialized_edges(
+        &self,
+        reader: &crate::zalsa::MemoReader<'_>,
+        edge: QueryEdge,
+        serialized_edges: &mut FxIndexSet<QueryEdge>,
+        flattener: &mut EdgeFlattener,
+    ) {
+        if let Some((set, closure)) = crate::flatten::leaves_of(reader, edge, flattener) {
+            serialized_edges.extend(flattener.edges_of(&set));
+            flattener.carried.merge(closure);
+        }
+    }
+
+    fn flatten_cycle_head_dependencies(
+        &self,
+        zalsa: &Zalsa,
+        id: Id,
+        flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
+        seen: &mut FxHashSet<DatabaseKeyIndex>,
+    ) {
+        flatten_cycle_head_dependencies(
+            self,
+            zalsa,
+            self.database_key_index(id),
+            C::CYCLE_STRATEGY,
+            flattened_input_outputs,
+            seen,
+        );
     }
 }
 
@@ -1994,7 +2024,14 @@ fn flatten_cycle_head_dependencies(
         CycleRecoveryStrategy::Panic => {
             for input in inputs {
                 let ingredient = zalsa.lookup_ingredient(input.ingredient_index());
-                ingredient.flatten_cycle_head_dependencies(
+                let Some(dependable) = ingredient.as_dependable() else {
+                    debug_assert!(
+                        false,
+                        "an edge to {ingredient:?} that nothing can depend on"
+                    );
+                    continue;
+                };
+                dependable.flatten_cycle_head_dependencies(
                     zalsa,
                     input.key_index(),
                     flattened_input_outputs,
@@ -2718,7 +2755,16 @@ mod persistence {
                 }
             } else {
                 // Otherwise, serialize the minimum edges necessary to cover the dependency.
-                dependency.collect_minimum_serialized_edges(reader, edge, &mut own, flattener);
+                let Some(dependable) = dependency.as_dependable() else {
+                    // Nothing makes an edge to what a query cannot read: what cannot be flattened is not trusted.
+                    debug_assert!(
+                        false,
+                        "an edge to {dependency:?} that nothing can depend on"
+                    );
+                    closure.trusted = false;
+                    continue;
+                };
+                dependable.collect_minimum_serialized_edges(reader, edge, &mut own, flattener);
             }
         }
 

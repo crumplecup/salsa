@@ -179,8 +179,13 @@ impl<'a> Linked<'a> {
     pub(crate) fn accumulated_revisions(
         &self,
         key_index: Id,
-    ) -> &'a crate::zalsa_local::QueryRevisions {
-        self.ingredient.accumulated_revisions(self.db, key_index)
+    ) -> Option<&'a crate::zalsa_local::QueryRevisions> {
+        // What accumulates is a function's memo: a key of anything else has none.
+        Some(
+            self.ingredient
+                .as_function()?
+                .accumulated_revisions(self.db, key_index),
+        )
     }
 
     pub(crate) fn keep_variants(&self, pass: &crate::variants::KeepPass) -> Option<(u64, u64)> {
@@ -215,6 +220,58 @@ pub trait PageOwner {
     fn initialize_columns(
         &mut self,
         columns: Vec<crate::sync::Arc<dyn crate::table::column::ErasedColumn>>,
+    );
+}
+
+/// What an ingredient does when a query that made one of its entries does not make it any more.
+#[doc(hidden)]
+pub trait Deletable {
+    /// Invoked when `stale_key` was made by `executor` in a previous revision, but is NOT made in the current one: this clears out
+    /// the stale value so others cannot read it.
+    fn delete_stale(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex, stale_key: Id);
+}
+
+/// What an ingredient that a query can read does for the walks that flatten the dependencies of a memo: save time, and cycles.
+///
+/// It is a view that the ingredient gives out ([`Ingredient::as_dependable`]) and not methods of every ingredient, so an edge that
+/// reaches one that has none is an edge that nothing makes, and the walk that finds it says so where it finds it.
+#[doc(hidden)]
+pub trait Dependable {
+    /// Collects the minimum edges necessary to serialize a given dependency edge on this ingredient,
+    /// without necessarily serializing the dependency edge itself.
+    ///
+    /// This generally only returns any transitive input dependencies, i.e. the leaves of the dependency
+    /// tree, as most other fine-grained dependencies are covered by the inputs.
+    ///
+    /// Note that any ingredients returned by this function must be persistable.
+    ///
+    /// The reader supplies either exclusive snapshot access or checked revision access.
+    #[cfg(feature = "persistence")]
+    fn collect_minimum_serialized_edges(
+        &self,
+        reader: &crate::zalsa::MemoReader<'_>,
+        edge: QueryEdge,
+        serialized_edges: &mut FxIndexSet<QueryEdge>,
+        flattener: &mut crate::flatten::EdgeFlattener,
+    );
+
+    /// Flattens the dependencies of a query with cycle handling that participates in a cycle.
+    ///
+    /// This query recursively walks the dependency graph of `id` and flattens input dependencies
+    /// on provisional queries into `flattened_input_outputs`. Outputs aren't flattened because
+    /// outputs are owned by the creating query and not the cycle head.
+    ///
+    /// Flattening the dependencies is necessary because the memo's dependency graph only captures
+    /// the dependencies from the last iteration. It also ensures that the dependency graph doesn't
+    /// contain any cycles.
+    ///
+    /// See `cycle_dependency_order_different_entry_queries` and `cycle_left_recursive_query`.
+    fn flatten_cycle_head_dependencies(
+        &self,
+        zalsa: &Zalsa,
+        id: Id,
+        flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
+        seen: &mut FxHashSet<DatabaseKeyIndex>,
     );
 }
 
@@ -266,24 +323,6 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         input: Id,
         revision: Revision,
     ) -> VerifyResult;
-
-    /// Collects the minimum edges necessary to serialize a given dependency edge on this ingredient,
-    /// without necessarily serializing the dependency edge itself.
-    ///
-    /// This generally only returns any transitive input dependencies, i.e. the leaves of the dependency
-    /// tree, as most other fine-grained dependencies are covered by the inputs.
-    ///
-    /// Note that any ingredients returned by this function must be persistable.
-    ///
-    /// The reader supplies either exclusive snapshot access or checked revision access.
-    #[cfg(feature = "persistence")]
-    fn collect_minimum_serialized_edges(
-        &self,
-        reader: &crate::zalsa::MemoReader<'_>,
-        edge: QueryEdge,
-        serialized_edges: &mut FxIndexSet<QueryEdge>,
-        flattener: &mut crate::flatten::EdgeFlattener,
-    );
 
     /// A number standing for what a dependency on `input` holds now, brought up to date first: the same for the same value in any process of one saved state, in which
     /// interned ids are never reused. `None` for what cannot be told so, and a result that depends on it is not given back by it (see [`crate::variants`]).
@@ -338,21 +377,20 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         None
     }
 
-    /// Invoked when the value `output_key` should be marked as valid in the current revision.
-    /// This occurs because the value for `executor`, which generated it, was marked as valid
-    /// in the current revision.
-    fn mark_validated_output(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex, output_key: Id) {
-        let _ = (zalsa, executor, output_key);
-        unreachable!("only tracked struct and function ingredients can have validatable outputs")
+    /// Returns the view of this ingredient that deletes what a query made and does not make any more, if it has one: the tracked
+    /// structs, which a query makes and which are deleted when a later run of it does not. Nothing else is deleted that way (what a
+    /// query specifies stays, stale, until it is read again), so nothing else has the view, or a method for it.
+    #[doc(hidden)]
+    fn as_deletable(&self) -> Option<&dyn Deletable> {
+        None
     }
 
-    /// Invoked when the value `stale_output` was output by `executor` in a previous
-    /// revision, but was NOT output in the current revision.
-    ///
-    /// This hook is used to clear out the stale value so others cannot read it.
-    fn remove_stale_output(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex, stale_output_key: Id) {
-        let _ = (zalsa, executor, stale_output_key);
-        unreachable!("only tracked struct ingredients can have stale outputs")
+    /// Returns the view of this ingredient that says what it is when it is the target of an edge in a walk that flattens
+    /// dependencies, if it has one: the ingredients that a query can read. A struct that is only made (an input, a tracked struct, an
+    /// accumulator) is not read through its own key, so it has none, and has no methods that would panic for it.
+    #[doc(hidden)]
+    fn as_dependable(&self) -> Option<&dyn Dependable> {
+        None
     }
 
     /// Returns the [`IngredientIndex`] of this ingredient.
@@ -377,25 +415,6 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     fn fmt_index(&self, index: Id, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt_index(self.debug_name(), index, fmt)
     }
-    /// Flattens the dependencies of a query with cycle handling that participates in a cycle.
-    ///
-    /// This query recursively walks the dependency graph of `id` and flattens input dependencies
-    /// on provisional queries into `flattened_input_outputs`. Outputs aren't flattened because
-    /// outputs are owned by the creating query and not the cycle head.
-    ///
-    /// Flattening the dependencies is necessary because the memo's dependency graph only captures
-    /// the dependencies from the last iteration. It also ensures that the dependency graph doesn't
-    /// contain any cycles.
-    ///
-    /// See `cycle_dependency_order_different_entry_queries` and `cycle_left_recursive_query`.
-    fn flatten_cycle_head_dependencies(
-        &self,
-        zalsa: &Zalsa,
-        id: Id,
-        flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
-        seen: &mut FxHashSet<DatabaseKeyIndex>,
-    );
-
     /// Refresh and borrow accumulated values through their owning database ([`Linked::accumulated_in`]).
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     #[doc(hidden)]
@@ -408,24 +427,6 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
         self.accumulated(crate::key::DbAndStorage::new(db.database()), key_index)
-    }
-
-    /// The revisions of the memo of `key_index` once it is refreshed as [`Self::accumulated_in`] does, which is
-    /// what a walk of accumulated values reads of each query it visits.
-    ///
-    /// # Panics
-    ///
-    /// Panics if this ingredient is not a function.
-    #[cfg(all(feature = "accumulator", feature = "persistence"))]
-    #[allow(private_interfaces)]
-    #[doc(hidden)]
-    fn accumulated_revisions<'db>(
-        &'db self,
-        db: OwnDatabase<'db>,
-        key_index: Id,
-    ) -> &'db crate::zalsa_local::QueryRevisions {
-        let _ = (db, key_index);
-        unreachable!("only a function has memos that accumulate")
     }
 
     /// What values were accumulated during the creation of the value at `key_index`

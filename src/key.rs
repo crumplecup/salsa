@@ -217,20 +217,33 @@ impl DatabaseKeyIndex {
             .maybe_changed_after(self.key_index(), last_verified_at)
     }
 
-    pub(crate) fn remove_stale_output(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex) {
-        zalsa
-            .lookup_ingredient(self.ingredient_index())
-            .remove_stale_output(zalsa, executor, self.key_index())
+    /// Deletes the tracked struct that `executor` made and does not make any more.
+    pub(crate) fn delete_stale_struct(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex) {
+        let ingredient = zalsa.lookup_ingredient(self.ingredient_index());
+        let Some(deletable) = ingredient.as_deletable() else {
+            // Only a tracked struct is in the identity map of a query.
+            debug_assert!(
+                false,
+                "{ingredient:?} is made by a query and cannot be deleted"
+            );
+            return;
+        };
+        deletable.delete_stale(zalsa, executor, self.key_index());
     }
 
+    /// The value that `database_key_index` specified is valid in the current revision.
     pub(crate) fn mark_validated_output(
         &self,
         zalsa: &Zalsa,
         database_key_index: DatabaseKeyIndex,
     ) {
-        zalsa
-            .lookup_ingredient(self.ingredient_index())
-            .mark_validated_output(zalsa, database_key_index, self.key_index())
+        let ingredient = zalsa.lookup_ingredient(self.ingredient_index());
+        let Some(function) = ingredient.as_function() else {
+            // Only a query specifies a value.
+            debug_assert!(false, "{ingredient:?} specifies no value");
+            return;
+        };
+        function.mark_validated_output(zalsa, database_key_index, self.key_index());
     }
 }
 

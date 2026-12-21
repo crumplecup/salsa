@@ -8,12 +8,10 @@ use std::panic::UnwindSafe;
 use accumulated::{Accumulated, AnyAccumulated};
 
 use crate::function::VerifyResult;
-use crate::hash::{FxHashSet, FxIndexSet};
 use crate::ingredient::{Ingredient, Jar};
 use crate::plumbing::ZalsaLocal;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
-use crate::zalsa_local::QueryEdge;
-use crate::{Database, DatabaseKeyIndex, Id, Revision};
+use crate::{Database, Id, Revision};
 
 mod accumulated;
 pub(crate) mod accumulated_map;
@@ -172,18 +170,13 @@ impl<A: Accumulator> Ingredient for IngredientImpl<A> {
         _input: Id,
         _revision: Revision,
     ) -> VerifyResult {
-        panic!("nothing should ever depend on an accumulator directly")
-    }
-
-    #[cfg(feature = "persistence")]
-    fn collect_minimum_serialized_edges(
-        &self,
-        _reader: &crate::zalsa::MemoReader<'_>,
-        _edge: QueryEdge,
-        _serialized_edges: &mut FxIndexSet<QueryEdge>,
-        _flattener: &mut crate::flatten::EdgeFlattener,
-    ) {
-        panic!("nothing should ever depend on an accumulator directly")
+        // Nothing makes an edge to an accumulator: what is read of one is a field. If one is found, what it holds is not known, which is
+        // what changed means: the query that has the edge runs again.
+        debug_assert!(
+            false,
+            "nothing should ever depend on an accumulator directly"
+        );
+        VerifyResult::changed()
     }
 
     fn debug_name(&self) -> &'static str {
@@ -197,16 +190,6 @@ impl<A: Accumulator> Ingredient for IngredientImpl<A> {
     #[cfg(feature = "persistence")]
     fn is_accumulator(&self) -> bool {
         true
-    }
-
-    fn flatten_cycle_head_dependencies(
-        &self,
-        _zalsa: &Zalsa,
-        _id: Id,
-        _flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
-        _seen: &mut FxHashSet<DatabaseKeyIndex>,
-    ) {
-        panic!("nothing should ever depend on an accumulator directly")
     }
 
     #[cfg(feature = "persistence")]
