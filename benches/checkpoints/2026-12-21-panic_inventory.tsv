@@ -18,9 +18,9 @@ src/function.rs:980	type:identity (storage brand)	panic	panic!(
 src/function.rs:2130	type:persist capability	assert	assert!(
 src/hash.rs:21	keep:internal	unreachable	unreachable!("`TypeId` calls `write_u64`");
 src/id.rs:131	external	expect	Self::try_from_bits(bits).expect("attempted to create invalid `Id`")
-src/ingredient.rs:599	type:ingredient capability	unimplemented	unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
-src/ingredient.rs:877	type:typed ingredient index	assert_eq	assert_eq!(
-src/ingredient.rs:912	type:typed ingredient index	assert_eq	assert_eq!(
+src/ingredient.rs:604	type:ingredient capability	unimplemented	unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
+src/ingredient.rs:882	type:typed ingredient index	assert_eq	assert_eq!(
+src/ingredient.rs:917	type:typed ingredient index	assert_eq	assert_eq!(
 src/ingredient_cache.rs:282	keep:poison	assert	const _: () = assert!(
 src/input.rs:246	keep:misuse	assert_ne	assert_ne!(
 src/interned.rs:54	keep:limit	unwrap	const REVISIONS: NonZeroUsize = NonZeroUsize::new(DEFAULT_REVISIONS).unwrap();
@@ -31,10 +31,7 @@ src/interned.rs:1153	type:shard member	assert_eq	assert_eq!(
 src/interned.rs:1490	keep:misuse	panic	panic!(
 src/nonce.rs:31	keep:limit	expect	let next = value.checked_add(1).expect("storage nonce exhausted");
 src/nonce.rs:43	keep:limit	unwrap	Nonce(NonZeroU32::new(value).unwrap(), self.phantom)
-src/ownership.rs:63	type:ownership once	assert	assert!(
-src/ownership.rs:67	type:identity (storage brand)	assert	assert!(
-src/ownership.rs:75	type:identity (storage brand)	expect	.expect("ownership resolver requires a registered database view");
-src/ownership.rs:179	type:ownership once	expect	.expect("ownership publication token exhausted");
+src/ownership.rs:201	type:ownership once	expect	.expect("ownership publication token exhausted");
 src/registry.rs:47	type:typed ingredient index	expect	.expect("an ingredient index names an entry of the registry");
 src/restore.rs:307	external	unreachable	unreachable!("format errors are returned directly")
 src/revision.rs:30	keep:limit	unwrap	generation: const { NonZeroUsize::new(START).unwrap() },
@@ -79,9 +76,9 @@ src/zalsa.rs:813	type:typed ingredient index	expect	.expect("the key of a memo i
 src/zalsa.rs:857	type:identity (storage brand)	panic	panic!("ingredient belongs to a different database");
 src/zalsa.rs:1057	type:identity (storage brand)	expect	.expect("should have the ingredient index available")
 src/zalsa.rs:1067	type:identity (storage brand)	panic	panic!(
-src/zalsa.rs:1083	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("ingredient `{jar_type_name}` was not registered"))
-src/zalsa.rs:1109	keep:internal	assert_eq	assert_eq!(
-src/zalsa.rs:1136	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{index}` is uninitialized"));
+src/zalsa.rs:1090	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("ingredient `{jar_type_name}` was not registered"))
+src/zalsa.rs:1116	keep:internal	assert_eq	assert_eq!(
+src/zalsa.rs:1143	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{index}` is uninitialized"));
 src/zalsa_local.rs:197	keep:misuse	assert	assert!(!slot.busy.replace(true), "this scratch is already in use");
 src/zalsa_local.rs:244	keep:misuse	assert	assert!(!slot.busy.get(), "this scratch is already in use");
 src/zalsa_local.rs:456	keep:misuse	panic	panic!("can only use `specify` inside a tracked function");

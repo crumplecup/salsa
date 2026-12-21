@@ -92,9 +92,9 @@ fn owners(db: &dyn Database, id: Id) -> QueryOwnership {
 }
 
 fn register(db: &mut Db) {
-    salsa::register_query_ownership::<transient, dyn Database>(db, owners);
-    salsa::register_query_ownership::<persisted, dyn Database>(db, owners);
-    salsa::register_query_ownership::<volatile, dyn Database>(db, owners);
+    salsa::register_query_ownership::<transient, dyn Database>(db, owners).unwrap();
+    salsa::register_query_ownership::<persisted, dyn Database>(db, owners).unwrap();
+    salsa::register_query_ownership::<volatile, dyn Database>(db, owners).unwrap();
 }
 
 fn fixture() -> (Db, Id, Source, Id) {
@@ -315,9 +315,9 @@ fn interruptible(db: &dyn Database, arguments: Arguments<'_>) -> Payload {
 fn cycles_lru_panics_and_cancellation_leave_only_current_resident_links() {
     let _fixture = FIXTURE.lock().unwrap();
     let (mut db, root, source, key) = fixture();
-    salsa::register_query_ownership::<cycle, dyn Database>(&mut db, owners);
-    salsa::register_query_ownership::<limited, dyn Database>(&mut db, owners);
-    salsa::register_query_ownership::<interruptible, dyn Database>(&mut db, owners);
+    salsa::register_query_ownership::<cycle, dyn Database>(&mut db, owners).unwrap();
+    salsa::register_query_ownership::<limited, dyn Database>(&mut db, owners).unwrap();
+    salsa::register_query_ownership::<interruptible, dyn Database>(&mut db, owners).unwrap();
     assert_eq!(cycle(&db, Arguments::from_id(key)), 7);
     assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
     let report = salsa::retire_owned_values(&mut db, &[root]);
@@ -430,7 +430,8 @@ fn reused_owners(db: &dyn Database, id: Id) -> QueryOwnership {
 fn slot_reuse_detaches_old_generations_before_indexing_new_memos() {
     let _fixture = FIXTURE.lock().unwrap();
     let (mut db, root, source, _) = fixture();
-    salsa::register_query_ownership::<reused_payload, dyn Database>(&mut db, reused_owners);
+    salsa::register_query_ownership::<reused_payload, dyn Database>(&mut db, reused_owners)
+        .unwrap();
     let mut markers = Vec::new();
     let mut reused = false;
     for revision in 0..5 {
@@ -486,7 +487,7 @@ fn assigned_owners(db: &dyn Database, id: Id) -> QueryOwnership {
 fn assigned_values_refuse_retirement_without_changing_revision() {
     let _fixture = FIXTURE.lock().unwrap();
     let (mut db, root, source, _) = fixture();
-    salsa::register_query_ownership::<assigned, dyn Database>(&mut db, assigned_owners);
+    salsa::register_query_ownership::<assigned, dyn Database>(&mut db, assigned_owners).unwrap();
     let alive = Arc::downgrade(&assigned(&db, assign(&db, source)).alive);
     let revision = db.zalsa().current_revision();
     let report = salsa::retire_owned_values(&mut db, &[root]);
@@ -538,7 +539,7 @@ fn cancellable(db: &dyn Database, arguments: Arguments<'_>) -> Payload {
 fn retirement_cancels_an_inflight_query_before_mutating_storage() {
     let _fixture = FIXTURE.lock().unwrap();
     let (mut db, root, _, key) = fixture();
-    salsa::register_query_ownership::<cancellable, dyn Database>(&mut db, owners);
+    salsa::register_query_ownership::<cancellable, dyn Database>(&mut db, owners).unwrap();
     let (started, wait) = std::sync::mpsc::sync_channel(1);
     *STARTED.lock().unwrap() = Some(started);
     let other = db.clone();
@@ -577,7 +578,7 @@ fn fallback(_db: &dyn Database, _id: Id, _arguments: Arguments<'_>) -> u8 {
 fn immediate_cycle_fallback_has_one_current_membership() {
     let _fixture = FIXTURE.lock().unwrap();
     let (mut db, root, _, key) = fixture();
-    salsa::register_query_ownership::<immediate_fallback, dyn Database>(&mut db, owners);
+    salsa::register_query_ownership::<immediate_fallback, dyn Database>(&mut db, owners).unwrap();
     assert_eq!(immediate_fallback(&db, Arguments::from_id(key)), 0);
     assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
     assert_eq!(salsa::retire_owned_values(&mut db, &[root]).released, 1);

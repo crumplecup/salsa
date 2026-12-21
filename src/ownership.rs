@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use crate::database::AsDynDatabase;
 use crate::hash::FxHashMap;
-use crate::ingredient::Jar;
+use crate::ingredient::TrackedFnJar;
 use crate::zalsa::Zalsa;
 use crate::{Database, DatabaseKeyIndex, Id, IngredientIndex};
 
@@ -48,34 +48,56 @@ impl QueryOwnership {
 
 type Resolver = Box<dyn Fn(&dyn Database, Id) -> QueryOwnership + Send + Sync>;
 
+/// Why an argument resolver was not registered. What the registration is given is checked by the compiler where it can be (the jar is
+/// that of a tracked function: [`TrackedFnJar`]); what is left is state of the database, which is said here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnershipRegistrationError {
+    /// The query is not one of this database: its jar was not registered in it.
+    QueryNotRegistered,
+    /// The query has a resolver already.
+    AlreadyRegistered,
+}
+
+impl std::fmt::Display for OwnershipRegistrationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::QueryNotRegistered => "the query is not registered in this database",
+            Self::AlreadyRegistered => "the query has an ownership resolver already",
+        })
+    }
+}
+
+impl std::error::Error for OwnershipRegistrationError {}
+
 /// Register an argument resolver against a generated tracked-function jar type.
 ///
 /// Register once, before this query executes (also after restoring a database).
-/// `View` must be a registered database view, normally the query's database trait.
+/// `View` is normally the query's database trait, which a query that takes it registers when it first runs; a resolver whose view is not
+/// registered when it is asked declares nothing ([`QueryOwnership::Unclassified`]), and the payload is preserved.
 /// Registration is a cache policy change, not a semantic input edit.
 /// Resolvers may read argument and location records, but must not run analysis.
-pub fn register_query_ownership<Query: Jar, View: Database + ?Sized>(
+pub fn register_query_ownership<Query: TrackedFnJar, View: Database + ?Sized>(
     db: &mut impl Database,
     resolver: fn(&View, Id) -> QueryOwnership,
-) {
+) -> Result<(), OwnershipRegistrationError> {
     let zalsa = db.zalsa_mut();
-    let ingredient = zalsa.lookup_jar_by_type::<Query>();
-    assert!(
-        zalsa.lookup_ingredient(ingredient).as_function().is_some(),
-        "ownership requires a tracked-function jar"
-    );
-    assert!(
-        !zalsa.ownership_resolvers.contains_key(&ingredient),
-        "ownership resolver already registered"
-    );
+    let ingredient = zalsa
+        .try_lookup_jar_by_type::<Query>()
+        .ok_or(OwnershipRegistrationError::QueryNotRegistered)?;
+    if zalsa.ownership_resolvers.contains_key(&ingredient) {
+        return Err(OwnershipRegistrationError::AlreadyRegistered);
+    }
+    // The view is looked for when the resolver runs, not now: a view is registered by the first use of a query that takes it, which may
+    // be after this registration.
     zalsa.ownership_resolvers.insert(
         ingredient,
-        Box::new(move |db, id| {
-            let view = crate::views::try_view::<View>(db)
-                .expect("ownership resolver requires a registered database view");
-            resolver(view, id)
+        Box::new(move |db, id| match crate::views::try_view::<View>(db) {
+            Some(view) => resolver(view, id),
+            // Without the view there is no declaration, and what is not declared is preserved, never treated as shared.
+            None => QueryOwnership::Unclassified,
         }),
     );
+    Ok(())
 }
 
 /// Structural index accounting, independent of allocator measurements.

@@ -27,6 +27,11 @@ pub trait Jar: Any {
     fn id_struct_type_id() -> TypeId;
 }
 
+/// The jar of a tracked function: made only by the macro of tracked functions, so a door that wants a function (the registration of
+/// ownership) takes `J: TrackedFnJar` and a jar of anything else is refused by the compiler, instead of by a check of the ingredient
+/// at run time.
+pub trait TrackedFnJar: Jar {}
+
 pub struct Location {
     pub file: &'static str,
     pub line: u32,

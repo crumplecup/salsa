@@ -2168,7 +2168,8 @@ fn output_owner_variants_reattach_ownership_after_retirement() {
                 OwnedOutput<'static>,
                 (u32, u32),
             >(&mut db));
-            salsa::register_query_ownership::<output_owner, dyn TestDb>(&mut db, leaf_owner);
+            salsa::register_query_ownership::<output_owner, dyn TestDb>(&mut db, leaf_owner)
+                .unwrap();
             let owners = [State::get(&db).as_id()];
             salsa::activate_owner_roots(&mut db, &owners);
             capture_output_owner(&mut db, mode);
@@ -2977,8 +2978,10 @@ fn native_output_owners_reenter_after_variant_retirement() {
             spill.then(|| Arc::new(Store::default()) as Arc<dyn salsa::SpillStore>),
         );
         let mut db = new_db(3);
-        salsa::register_query_ownership::<side_output_variant, dyn TestDb>(&mut db, leaf_owner);
-        salsa::register_query_ownership::<side_output_producer, dyn TestDb>(&mut db, leaf_owner);
+        salsa::register_query_ownership::<side_output_variant, dyn TestDb>(&mut db, leaf_owner)
+            .unwrap();
+        salsa::register_query_ownership::<side_output_producer, dyn TestDb>(&mut db, leaf_owner)
+            .unwrap();
         let owners = [State::get(&db).as_id()];
         salsa::activate_owner_roots(&mut db, &owners);
         capture_side_output_variant(&mut db);
@@ -3017,8 +3020,9 @@ fn native_variant_reuse_reattaches_ownership_after_retirement() {
             spill.then(|| Arc::new(Store::default()) as Arc<dyn salsa::SpillStore>),
         );
         let mut db = new_db(3);
-        salsa::register_query_ownership::<native_variant, dyn TestDb>(&mut db, leaf_owner);
-        salsa::register_query_ownership::<native_producer, dyn TestDb>(&mut db, leaf_owner);
+        salsa::register_query_ownership::<native_variant, dyn TestDb>(&mut db, leaf_owner).unwrap();
+        salsa::register_query_ownership::<native_producer, dyn TestDb>(&mut db, leaf_owner)
+            .unwrap();
         let owners = [State::get(&db).as_id()];
         salsa::activate_owner_roots(&mut db, &owners);
         capture_native_variant(&mut db);
@@ -3086,7 +3090,7 @@ fn retiring_owned_values_preserves_native_contributions_and_reentry() {
             spill.then(|| Arc::new(Store::default()) as Arc<dyn salsa::SpillStore>),
         );
         let mut db = new_db(3);
-        salsa::register_query_ownership::<leaf, dyn TestDb>(&mut db, leaf_owner);
+        salsa::register_query_ownership::<leaf, dyn TestDb>(&mut db, leaf_owner).unwrap();
         let owners = [State::get(&db).as_id()];
         salsa::activate_owner_roots(&mut db, &owners);
         assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);

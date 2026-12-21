@@ -45,6 +45,7 @@ held_to!(
     crate::OtherStorage => 1,
     crate::UnknownStruct => 1,
     crate::NoQueryRunning => 1,
+    crate::OwnershipRegistrationError => 1,
     // Kinds and payloads: `Copy` descriptions that an error holds or gives out by `kind()`, never returned beside a value.
     crate::SpillErrorKind => 1,
     crate::SpillWriteErrorKind => 40,

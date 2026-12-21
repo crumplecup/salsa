@@ -201,7 +201,7 @@ fn accumulated_access_through_the_own_database_keeps_headers_usable() {
 #[test]
 fn verification_and_ownership_use_their_database_view() {
     fn check(mut db: impl View) {
-        salsa::register_query_ownership::<viewed, dyn View>(&mut db, classify);
+        salsa::register_query_ownership::<viewed, dyn View>(&mut db, classify).unwrap();
         let root = Root::new(&db, 0);
         salsa::activate_owner_roots(&mut db, &[root.as_id()]);
         let source = Source::new(&db, root, 10);

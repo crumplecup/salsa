@@ -594,6 +594,8 @@ macro_rules! setup_tracked_fn {
                 }
             }
 
+            impl $zalsa::TrackedFnJar for $fn_name {}
+
             impl $zalsa::Jar for $fn_name {
                 fn create_ingredients(
                     zalsa: &mut $zalsa::Zalsa,

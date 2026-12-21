@@ -1071,6 +1071,13 @@ impl Zalsa {
         })
     }
 
+    /// The index of the jar `J` in this storage, if it was registered: for a door that is given a jar from outside, which is to say so and
+    /// not to panic.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn try_lookup_jar_by_type<J: Jar>(&self) -> Option<IngredientIndex> {
+        self.jar_map.get(&TypeId::of::<J>()).copied()
+    }
+
     /// Type-erased jar lookup used by shared ingredient cache initialization.
     pub(crate) fn lookup_jar_by_type_id(
         &self,

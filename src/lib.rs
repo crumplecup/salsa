@@ -440,9 +440,10 @@ pub use self::key::DatabaseKeyIndex;
 pub use self::keyed::describer_executions;
 #[cfg(feature = "persistence")]
 pub use self::ownership::{
-    OwnerIndexLayout, OwnerIndexStats, OwnerRetirementError, OwnerRetirementReport, QueryOwnership,
-    activate_owner_roots, is_owner_root, owner_index_layout, owner_index_stats,
-    register_query_ownership, retire_owned_values, try_retire_owned_values,
+    OwnerIndexLayout, OwnerIndexStats, OwnerRetirementError, OwnerRetirementReport,
+    OwnershipRegistrationError, QueryOwnership, activate_owner_roots, is_owner_root,
+    owner_index_layout, owner_index_stats, register_query_ownership, retire_owned_values,
+    try_retire_owned_values,
 };
 #[cfg(feature = "persistence")]
 pub use self::restore::{
@@ -519,6 +520,7 @@ pub mod plumbing {
     pub use crate::ingredient::LayeredIngredient;
     #[cfg(feature = "persistence")]
     pub use crate::ingredient::PersistIngredient;
+    pub use crate::ingredient::TrackedFnJar;
     pub use crate::ingredient::{Ingredient, Jar, Location};
     #[cfg(feature = "persistence")]
     pub use crate::ingredient::{Linked, LinkedZalsa, OwnDatabase, OwnZalsa};
