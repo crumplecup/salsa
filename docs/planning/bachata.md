@@ -239,10 +239,15 @@ moves from every use to the boundary that mints the index.
 (capabilities are reached through the kind: `Index<Function>` has memo methods, `Index<Struct>` does not, so the default panicking
 methods of `Ingredient` are not reachable), L4 (a cycle head is a `Key<Function>`).
 
-**Next:** the real change, in two commits: (a) `Index<K>` replaces `IngredientIndex` in the registry and the registrants, with
-`IngredientIndex` kept as the erased `Any` so nothing above moves; (b) `DatabaseKeyIndex` becomes `Key<K>` and cycle heads and lock
-owners hold `Key<Function>`, with `CycleHeads`' restore as the boundary that narrows (decided when its persistence is read: whether saved
-heads exist at all is still open question 2).
+**Done** (`7e64a9a9`, one commit instead of two: the typed key could not be built without the typed index). `IngredientIndex<K>` and
+`DatabaseKeyIndex<K>` carry a sealed kind (`AnyKind`, `Function`) and are the same size as before; the erased form stays where any
+ingredient is held. The only mint of `IngredientIndex<Function>` is the function ingredient's constructor. `CycleHead`, `CycleHeads`,
+`ActiveQuery`, `push_query`, the sync table, lock transfer and `lookup_function` take function keys. Open question 2 is answered: a saved
+memo is final and a final memo has no heads, so saved heads are an empty sequence (bytes unchanged) and a non-empty one is a typed error.
+Fetch hit instructions unchanged (180.03 default, 242.03 persistence); no new unsafe; focused tests, 7 clippy sets and fmt pass.
+
+**Left from step 2:** `lookup_function` still has one `expect` (an index that is a function but whose slot is not). Removing it needs
+per-kind storage in the registry, which is a layout change to measure before choosing.
 
 ## Then, in order
 
