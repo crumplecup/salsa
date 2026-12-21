@@ -151,6 +151,26 @@ up in `Others` (E0308); `Held`, `OtherIndex` and `Index` cannot be forged (E0423
   `Bound`'s), and `get` is infallible only after it.
 - Real `Ingredient` has no `index()` that a builder can be trusted with; `push` still asserts what the builder returned.
 
+## Found while building step 1 for real (prototype branch, local)
+
+Writing `Registry::split` and a `Decoding` made of disjoint fields went through until `restore_memo`, which has to ask the input struct's
+ingredient `inspect_slot_matches(inspection, id)`. The token it demands, `IngredientInspection`, is a `Copy` wrapper of the **whole**
+`&Zalsa` (through `MemoInspection`), and its guarantee is "no slot of this storage is reused while this lives". But the `inspect_*`
+methods read only `inspection.storage().table()`, and `Value::inspected_id` in `interned.rs` is an `unsafe` whose justification is that
+token's documentation. So:
+
+- The guarantee is a property of the **table**, and the token is made of the whole storage, so only a holder of the whole storage can
+  have one. A decode that holds disjoint fields cannot, and that is why it fell back to `&mut Zalsa` in the first place.
+- The fix is the same exchange as everywhere else: a narrower token, `SlotsStable<'a>` (it holds `&'a Table` and says no slot is reused),
+  issued by `MemoInspection` (as now) and by `Decoding` (the restore holds the storage exclusively), and `inspect_*` take it instead of
+  the whole inspection. `inspected_id`'s `unsafe` then rests on a type, not a paragraph.
+- It generalises: any token that is a whole-`Zalsa` wrapper with a narrow guarantee blocks the field-wise borrows that composition needs.
+  Candidates to look for: `ExclusiveMemos`, `MemoInspection`, `CurrentRevision` (already narrow: a `Revision`).
+
+So the order inside step 1 is: (a) the narrow `SlotsStable` token and `inspect_*` taking it; (b) `Registry` with `split`; (c) `Decoding`
+from disjoint fields, with `restore_memo` moved onto it; (d) delete `take`/`replace`, the arithmetic and the elsewhere-scan.
+Prototype state is on local branch `bachata-registry-prototype` (not pushed; it does not compile yet).
+
 ## Step 2: an index that the registry minted (L0)
 
 On top of step 1: `Bound<I>` already says an ingredient is of a storage, but the index that finds it is a number anyone can make
