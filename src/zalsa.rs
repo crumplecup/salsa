@@ -14,6 +14,8 @@ pub use exclusive::MemoMutation;
 #[cfg(feature = "persistence")]
 pub use exclusive::MemoReader;
 #[cfg(feature = "persistence")]
+pub use exclusive::OwnMemo;
+#[cfg(feature = "persistence")]
 pub use exclusive::SlotsStable;
 #[cfg(feature = "persistence")]
 pub use exclusive::TrackedFieldMutation;

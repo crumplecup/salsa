@@ -75,21 +75,26 @@ pub struct ClaimedOutput<'claim> {
     stamps: Box<[Revision]>,
 }
 
-impl ClaimedOutput<'_> {
-    /// Validate the erased ingredient before granting access to the claimed slot.
-    /// Callers cannot substitute an output or a database from a different claim.
-    pub(crate) fn storage(&self, ingredient: &dyn Ingredient) -> &crate::zalsa::Zalsa {
-        assert!(
-            std::ptr::addr_eq(self.ingredient, ingredient),
-            "output capability belongs to a different ingredient"
-        );
+/// What the tracked struct ingredient of a [`ClaimedOutput`] is given to read the output with: the claim and the slot, and no
+/// ingredient. [`ClaimedOutput::fingerprint`] is the only place that makes one, and it calls the ingredient the output was found
+/// in, so the ingredient that receives it is the output's own and there is nothing to compare.
+#[doc(hidden)]
+pub struct OwnOutput<'claim> {
+    claim: &'claim ClaimGuard<'claim>,
+    id: Id,
+}
+
+impl OwnOutput<'_> {
+    pub(crate) fn storage(&self) -> &crate::zalsa::Zalsa {
         self.claim.zalsa()
     }
 
     pub(crate) fn id(&self) -> Id {
         self.id
     }
+}
 
+impl ClaimedOutput<'_> {
     pub(crate) fn stamps(&self) -> &[Revision] {
         &self.stamps
     }
@@ -101,7 +106,10 @@ impl ClaimedOutput<'_> {
     pub(crate) fn fingerprint(&self) -> Option<u64> {
         self.ingredient
             .as_persist()
-            .tracked_output_fingerprint(self)
+            .tracked_output_fingerprint(OwnOutput {
+                claim: self.claim,
+                id: self.id,
+            })
     }
 }
 
@@ -110,7 +118,6 @@ mod tests {
     use super::*;
     use crate as salsa;
     use crate::function::{ClaimResult, Reentrancy};
-    use crate::ingredient::PersistIngredient;
     use crate::plumbing::{AsId, ZalsaDatabase};
     use crate::{Database, Setter};
 
@@ -146,8 +153,10 @@ mod tests {
         claim
     }
 
+    /// An output is read by the ingredient it was found in and no other: the ingredient is not an argument that could be another, so
+    /// what remains to check is that a second database with its own output of the same kind does not change what the first reads.
     #[test]
-    fn output_capability_rejects_foreign_ingredients() {
+    fn output_fingerprint_is_of_its_own_ingredient() {
         crate::in_execution(|| {
             let db = crate::DatabaseImpl::default();
             let source = Source::new(&db, "first".into());
@@ -162,10 +171,6 @@ mod tests {
             assert!(outputs.get(1).is_none());
             let output = outputs.get(0).unwrap();
             let fingerprint = output.fingerprint().unwrap();
-            let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                Output::ingredient(&other).tracked_output_fingerprint(&output)
-            }));
-            assert!(rejected.is_err());
             assert_eq!(output.fingerprint(), Some(fingerprint));
             assert_eq!(borrowed, "other");
         });

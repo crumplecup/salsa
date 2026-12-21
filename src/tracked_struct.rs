@@ -1593,9 +1593,9 @@ where
     }
     fn tracked_output_fingerprint(
         &self,
-        output: &crate::function::outputs::ClaimedOutput<'_>,
+        output: crate::function::outputs::OwnOutput<'_>,
     ) -> Option<u64> {
-        let zalsa = output.storage(self);
+        let zalsa = output.storage();
         let id = output.id();
         if !C::PERSIST || !SlotMetadata::<C>::new(zalsa.table(), id).is_present(id) {
             return None;

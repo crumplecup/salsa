@@ -514,11 +514,11 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// Drop one memo's computed or decoded value if it can be recovered later.
     /// Returns whether the memo held a value before the attempt, including values
     /// that cannot be dropped. Persisted queries are excluded unless requested.
-    /// The mutation capability checks ingredient identity and excludes memo borrowers.
+    /// The mutation is of this ingredient, as it is the one that was called, and excludes memo borrowers.
     #[cfg(feature = "persistence")]
     fn drop_value_in_memory(
         &self,
-        _access: crate::zalsa::MemoMutation<'_>,
+        _access: crate::zalsa::OwnMemo<'_>,
         _include_persisted: bool,
     ) -> bool {
         false
@@ -533,10 +533,10 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     #[cfg(feature = "persistence")]
     /// Retire exactly one indexed function/input pair; never enumerate or refresh inputs.
     ///
-    /// The mutation capability checks ingredient identity and excludes memo borrowers.
+    /// The mutation is of this ingredient, as it is the one that was called, and excludes memo borrowers.
     fn retire_owned_value(
         &self,
-        _access: crate::zalsa::MemoMutation<'_>,
+        _access: crate::zalsa::OwnMemo<'_>,
         #[cfg(feature = "persistence")] _batch: Option<&mut crate::spill::SpillBatch<'_>>,
         _report: &mut crate::OwnerRetirementReport,
     ) -> Result<(), crate::ownership::RetireError> {
@@ -550,7 +550,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
 
     #[cfg(feature = "persistence")]
     /// Require replay while retaining the memo's payload and output identities.
-    fn invalidate_memo(&self, _access: crate::zalsa::MemoMutation<'_>) {}
+    fn invalidate_memo(&self, _access: crate::zalsa::OwnMemo<'_>) {}
 
     /// Say that a memo the ingredient holds was replaced.
     #[cfg(feature = "persistence")]
@@ -746,11 +746,11 @@ pub trait PersistIngredient: Ingredient {
         None
     }
     /// Fingerprint a creator's fields without taking a revision read lock.
-    /// The capability binds a live output to its owning creator claim and storage.
+    /// The output is of this ingredient, as it is the one that was called; it is bound to its owning creator claim and storage.
     #[doc(hidden)]
     fn tracked_output_fingerprint(
         &self,
-        _output: &crate::function::outputs::ClaimedOutput<'_>,
+        _output: crate::function::outputs::OwnOutput<'_>,
     ) -> Option<u64> {
         None
     }
@@ -772,7 +772,7 @@ pub trait PersistIngredient: Ingredient {
     /// The spill transaction retains exclusive access from preparation to commit.
     fn commit_spill(
         &self,
-        _access: crate::zalsa::MemoMutation<'_>,
+        _access: crate::zalsa::OwnMemo<'_>,
         _flushed: &mut crate::spill::FlushedSpills,
         _counters: &crate::spill::SpillCounters,
     ) -> bool {

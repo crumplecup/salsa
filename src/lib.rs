@@ -551,6 +551,8 @@ pub mod plumbing {
     pub use crate::zalsa::MemoMutation;
     #[cfg(feature = "persistence")]
     pub use crate::zalsa::MemoReader;
+    #[cfg(feature = "persistence")]
+    pub use crate::zalsa::OwnMemo;
     pub use crate::zalsa::{
         ErasedJar, HasJar, IngredientIndex, JarKind, Zalsa, ZalsaDatabase, register_jar, views,
     };

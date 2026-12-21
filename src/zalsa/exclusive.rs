@@ -605,6 +605,18 @@ pub struct MemoMutation<'guard> {
     key: DatabaseKeyIndex,
 }
 
+/// What the ingredient of a [`MemoMutation`] is given to mutate the memo with: the same slot, and no ingredient. The ingredient that
+/// receives it is the one the mutation was made for, because [`MemoMutation`]'s methods are the only way to make one and each
+/// calls the ingredient it holds; so there is no ingredient to hand back and compare, as there was when the mutation was passed whole.
+#[cfg(feature = "persistence")]
+#[doc(hidden)]
+pub struct OwnMemo<'guard> {
+    guard: crate::table::column::SlotGuardMut<'guard>,
+    owner_index: &'guard std::sync::Arc<crate::ownership::OwnerIndex>,
+    storage: u32,
+    key: DatabaseKeyIndex,
+}
+
 /// Exclusive access to the table of a storage, for the sets of fields that the storage's ingredients made to put back. It is made from the
 /// exclusive borrow of the storage, so it is the table of no other database.
 #[cfg(feature = "persistence")]
@@ -621,12 +633,7 @@ impl TrackedFieldMutation<'_> {
 }
 
 #[cfg(feature = "persistence")]
-impl MemoMutation<'_> {
-    #[cfg(feature = "persistence")]
-    pub(crate) fn key(&self) -> DatabaseKeyIndex {
-        self.key
-    }
-
+impl<'guard> MemoMutation<'guard> {
     /// Puts `memo` in the slot of the column, which is of type `M` as the column is, and gives back the memo that was there. `published`
     /// is called with the memo that is in the slot, and the one it displaced.
     pub(crate) fn replace<M: Memo, Sh: crate::table::column::Shape>(
@@ -668,25 +675,77 @@ impl MemoMutation<'_> {
         column.take(&mut self.guard)
     }
 
-    #[cfg(feature = "persistence")]
+    /// Calls `drop_value_in_memory` of the ingredient this mutation is of.
+    pub(crate) fn drop_value_in_memory(self, include_persisted: bool) -> bool {
+        let (ingredient, own) = self.split();
+        ingredient.drop_value_in_memory(own, include_persisted)
+    }
+
+    /// Calls `invalidate_memo` of the ingredient this mutation is of.
+    pub(crate) fn invalidate_memo(self) {
+        let (ingredient, own) = self.split();
+        ingredient.invalidate_memo(own);
+    }
+
+    /// Calls `retire_owned_value` of the ingredient this mutation is of.
+    pub(crate) fn retire_owned_value(
+        self,
+        batch: Option<&mut crate::spill::SpillBatch<'_>>,
+        report: &mut crate::OwnerRetirementReport,
+    ) -> Result<(), crate::ownership::RetireError> {
+        let (ingredient, own) = self.split();
+        ingredient.retire_owned_value(own, batch, report)
+    }
+
+    /// Calls `commit_spill` of the ingredient this mutation is of.
+    pub(crate) fn commit_spill(
+        self,
+        flushed: &mut crate::spill::FlushedSpills,
+        counters: &crate::spill::SpillCounters,
+    ) -> bool {
+        let (ingredient, own) = self.split();
+        ingredient.as_persist().commit_spill(own, flushed, counters)
+    }
+
+    /// The ingredient, and the slot for it to mutate: the only place that makes an [`OwnMemo`].
+    fn split(self) -> (&'guard dyn crate::ingredient::Ingredient, OwnMemo<'guard>) {
+        let Self {
+            guard,
+            ingredient,
+            owner_index,
+            storage,
+            key,
+        } = self;
+        (
+            ingredient,
+            OwnMemo {
+                guard,
+                owner_index,
+                storage,
+                key,
+            },
+        )
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl OwnMemo<'_> {
+    pub(crate) fn key(&self) -> DatabaseKeyIndex {
+        self.key
+    }
+
+    /// Runs `action` on the memo of the query `ingredient`, which is the ingredient that was handed this.
     pub(crate) fn with_memo<C: crate::function::Configuration, R>(
         self,
         ingredient: &crate::function::IngredientImpl<C>,
         action: impl FnOnce(&mut crate::function::Memo<C>) -> R,
     ) -> Option<R> {
-        use crate::ingredient::Ingredient;
-        assert!(
-            std::ptr::addr_eq(self.ingredient, ingredient),
-            "ingredient belongs to a different memo mutation"
-        );
-        assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
         use crate::table::memo::HasColumn;
         let mut this = self;
         ingredient.column().map(&mut this.guard, action)
     }
 
     /// [`Self::with_memo`], with the spill storage the memo's value is spilled to.
-    #[cfg(feature = "persistence")]
     pub(crate) fn with_spilled_memo<C: crate::function::Configuration, R>(
         self,
         ingredient: &crate::function::IngredientImpl<C>,
@@ -697,18 +756,11 @@ impl MemoMutation<'_> {
     }
 
     /// [`Self::with_memo`], with the ownership index the memo's links are in.
-    #[cfg(feature = "persistence")]
     pub(crate) fn with_owned_memo<C: crate::function::Configuration, R>(
         self,
         ingredient: &crate::function::IngredientImpl<C>,
         action: impl FnOnce(&mut crate::function::Memo<C>, &crate::ownership::OwnerIndex, u32) -> R,
     ) -> Option<R> {
-        use crate::ingredient::Ingredient;
-        assert!(
-            std::ptr::addr_eq(self.ingredient, ingredient),
-            "ingredient belongs to a different memo mutation"
-        );
-        assert_eq!(self.key.ingredient_index(), ingredient.ingredient_index());
         use crate::table::memo::HasColumn;
         let Self {
             mut guard,
@@ -761,11 +813,7 @@ impl SpillTransaction<'_, '_, '_> {
         let Some(access) = self.memos.mutation(key) else {
             return;
         };
-        if let Err(error) =
-            access
-                .ingredient
-                .retire_owned_value(access, self.batch.as_mut(), report)
-        {
+        if let Err(error) = access.retire_owned_value(self.batch.as_mut(), report) {
             self.failure.get_or_insert(error);
         }
     }
@@ -787,11 +835,7 @@ impl SpillTransaction<'_, '_, '_> {
                 let Some(access) = self.memos.mutation(key) else {
                     continue;
                 };
-                if access
-                    .ingredient
-                    .as_persist()
-                    .commit_spill(access, &mut flushed, &counters)
-                {
+                if access.commit_spill(&mut flushed, &counters) {
                     released += 1;
                 }
             }
@@ -899,11 +943,7 @@ impl<'storage> ExclusiveMemos<'storage> {
             let Some(access) = self.mutation(DatabaseKeyIndex::new(query, id)) else {
                 continue;
             };
-            held += u64::from(
-                access
-                    .ingredient
-                    .drop_value_in_memory(access, include_persisted),
-            );
+            held += u64::from(access.drop_value_in_memory(include_persisted));
         }
         held
     }
@@ -1116,7 +1156,7 @@ impl<'storage> ExclusiveMemos<'storage> {
     pub(super) fn invalidate(&mut self, index: IngredientIndex, ids: &[Id]) {
         for &id in ids {
             if let Some(access) = self.mutation(DatabaseKeyIndex::new(index, id)) {
-                access.ingredient.invalidate_memo(access);
+                access.invalidate_memo();
             }
         }
     }

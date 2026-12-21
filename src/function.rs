@@ -1321,7 +1321,7 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn invalidate_memo(&self, access: crate::zalsa::MemoMutation<'_>) {
+    fn invalidate_memo(&self, access: crate::zalsa::OwnMemo<'_>) {
         access.with_memo(self, |memo| {
             memo.header.invalidate();
             self.touched.touch();
@@ -1397,7 +1397,7 @@ where
     #[cfg(feature = "persistence")]
     fn drop_value_in_memory(
         &self,
-        access: crate::zalsa::MemoMutation<'_>,
+        access: crate::zalsa::OwnMemo<'_>,
         include_persisted: bool,
     ) -> bool {
         if C::PERSIST && !include_persisted {
@@ -1422,7 +1422,7 @@ where
     #[cfg(feature = "persistence")]
     fn retire_owned_value(
         &self,
-        access: crate::zalsa::MemoMutation<'_>,
+        access: crate::zalsa::OwnMemo<'_>,
         #[cfg(feature = "persistence")] batch: Option<&mut crate::spill::SpillBatch<'_>>,
         report: &mut crate::OwnerRetirementReport,
     ) -> Result<(), crate::ownership::RetireError> {
@@ -1783,7 +1783,7 @@ where
     }
     fn commit_spill(
         &self,
-        access: crate::zalsa::MemoMutation<'_>,
+        access: crate::zalsa::OwnMemo<'_>,
         flushed: &mut crate::spill::FlushedSpills,
         counters: &crate::spill::SpillCounters,
     ) -> bool {
