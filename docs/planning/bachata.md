@@ -171,24 +171,40 @@ So the order inside step 1 is: (a) the narrow `SlotsStable` token and `inspect_*
 from disjoint fields, with `restore_memo` moved onto it; (d) delete `take`/`replace`, the arithmetic and the elsewhere-scan.
 Prototype state is on local branch `bachata-registry-prototype` (not pushed; it does not compile yet).
 
-## Step 2: an index that the registry minted (L0)
+**Step 1 is done** (`b30daf05`: `SlotsStable`; `722c45b5`: `Registry`, `Lease`, `Others`, `Decoding`; the shifted-lookup repro passes, the
+cached fetch is unchanged at 180.03 / 242.03 instructions, no new `unsafe`, panic inventory +1: the `expect` in `Registry::split`).
 
-On top of step 1: `Bound<I>` already says an ingredient is of a storage, but the index that finds it is a number anyone can make
-(`IngredientIndex::new` is `pub(crate)`, and indices come from keys, layers and saved state).
+## Step 2: what an index is guaranteed to be (L0), re-aimed by reading
 
-- **A.** `IngredientIndex<S>` branded by the storage like `Bound`, so only the registry makes one, and `lookup_ingredient` is infallible
-  for it. Persisted and layer-held indices are checked into the brand once, at the cold boundary, with a typed error
-  (`try_lookup_ingredient` is that boundary today).
-- **B.** A typed index per kind, `FunctionIndex`, `StructIndex<T>`, minted by the registrant that knows the kind, so `lookup_function`'s
-  `expect` and `assert_type` disappear together. This is what pillar 7's `TypeId` compare closes with.
+**Found by reading** (every `IngredientIndex::new` in `src`, and the seven `lookup_function` callers):
 
-Before building: what `Id` and `DatabaseKeyIndex` hold (they are the long-lived carriers, so a lifetime brand is out and a nonce is
-the question); what a restore does with an index it reads; and that `IngredientIndex` stays a `u32` in the hot structures. Its design
-comes from step 1's findings and from a prototype, not before.
+- **Where bare numbers come from.** `insert_jar` (the registry's own count), the table's pages (the owning ingredient stamped its index when
+  it allocated the page), and the **restore and inspection boundaries**: `restore_memo`, `restore_ingredient_index`, the edge decoder in
+  `zalsa_local.rs`, the exclusive inspections. Everything else copies an index an ingredient already held. So the bare-number problem is a
+  cold-boundary problem, and the cold boundaries already check (`restore_ingredient_index`, `try_lookup_ingredient`): the work is making
+  the result of the check a type, not adding checks.
+- **A storage brand buys little in practice.** Databases of one schema register the same jars in the same order, so an index of one is the
+  same kind of ingredient in another; confusion across storages needs different schemas. What an index can be wrong about is **its kind**,
+  not its storage. This reorders the candidates: the kind comes first, the storage brand later and only if something needs it.
+- **The kind is where the panics are.** `lookup_function` has seven callers (`maybe_changed_after.rs:890`, `execute.rs` 1403, 1458, 1628,
+  1650, 1690, and `sync.rs:457`), all fed the index of a **cycle head** or a **lock owner**. Those are made where a function query runs,
+  so the kind is known at the place of making; it is lost by being a plain `DatabaseKeyIndex` afterwards, and `expect`ed back at the use.
+- **But cycle heads are persisted.** `CycleHeads` is a field of `QueryRevisions`, which is serialized and deserialized. A head restored
+  from a state is a bare key again, so a typed `FunctionKey` has to be made at the restore boundary by checking the kind there.
 
-Gate for both steps: the repros pass; the census counts before and after; the fetch micro-benchmark and `wide_queries` instruction
-counts, default and persistence; `.text` and I1 misses beside the instructions (a saving that costs I1 misses is not a saving, see
-`benches/checkpoints/2026-12-20-guard_for_inline.tsv`).
+**The composition this suggests** (not yet built): `FunctionKey` is a `DatabaseKeyIndex` that is known to be of a function ingredient. It
+is made by the function ingredient (`database_key_index(id)`, authoritative) and by restore, where `Decoding` already knows what is
+needed: the held ingredient is a function by construction, and any other index is `Others::get(..)` plus `as_function()`. `lookup_function`
+then takes a `FunctionKey` and cannot fail, its `expect` is gone, and the seven callers are given the kind by the type they already hold.
+
+**Open, to be answered before any design** (repro first):
+1. Does a restored state whose memo has a cycle head naming a non-function ingredient get rejected at restore, or does it panic later at
+   verify or execute? (Write the test that restores it; if it panics, that is the repro, and it is an *external data* panic, pillar 6.)
+2. Are provisional memos with heads ever saved, or only final ones? If heads are only ever empty in a saved memo, the persisted field is
+   dead weight and the typed key is needed only in memory, which is a smaller change.
+3. `CycleHead` derives `Serialize`/`Deserialize` with no context, while the kind check needs the registry: a raw persisted head and a
+   typed head, converted in `restore_memo` where `Decoding` is held, or a `DeserializeSeed` that carries the check. Which one costs less
+   of the memo's format?
 
 ## Then, in order
 
