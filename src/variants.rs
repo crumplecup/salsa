@@ -216,7 +216,7 @@ impl TrackedOutputs {
             stamps.push(output.into_stamps());
         }
         Some(Self {
-            creator: claim.database_key_index(),
+            creator: claim.database_key_index().erase(),
             identities: outputs.identities().into(),
             stamps: Some(stamps.into()),
             fingerprints: fingerprints.into(),
@@ -246,7 +246,7 @@ impl TrackedOutputs {
         let Some(outputs) = crate::function::outputs::ClaimedOutputs::new(claim) else {
             return false;
         };
-        claim.database_key_index() == self.creator
+        claim.database_key_index().erase() == self.creator
             && !outputs.has_specified_outputs()
             && outputs.identities() == self.identities.as_ref()
             && self

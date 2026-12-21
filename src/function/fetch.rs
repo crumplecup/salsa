@@ -8,7 +8,7 @@ use crate::ingredient_cache::Bound;
 use crate::table::memo::TypedSlot;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::ZalsaLocal;
-use crate::{Cancelled, DatabaseKeyIndex, Id};
+use crate::{Cancelled, Id};
 
 impl<'db, C> Bound<'db, IngredientImpl<C>>
 where
@@ -87,14 +87,14 @@ where
             match hit {
                 // The read is recorded.
                 Some(memo) => {
-                    crate::statistics::note_fetch_hit(this.index, zalsa_local);
+                    crate::statistics::note_fetch_hit(this.index.erase(), zalsa_local);
                     this.eviction.record_use(id);
                     memo
                 }
                 // That the memo is not current is known, and so is its slot: go on from there, and
                 // not by looking again.
                 None => {
-                    crate::statistics::note_fetch_cold(this.index);
+                    crate::statistics::note_fetch_cold(this.index.erase());
                     let memo = self.refresh_memo_cold::<true>(db, zalsa_local, id);
                     this.eviction.record_use(id);
                     memo.header.record_read(zalsa_local, key);
@@ -105,11 +105,11 @@ where
         #[cfg(not(feature = "persistence"))]
         let memo = match this.verify_hit::<true>(zalsa, id, slot.get()) {
             Some(memo) => {
-                crate::statistics::note_fetch_hit(this.index, zalsa_local);
+                crate::statistics::note_fetch_hit(this.index.erase(), zalsa_local);
                 memo
             }
             None => {
-                crate::statistics::note_fetch_cold(this.index);
+                crate::statistics::note_fetch_cold(this.index.erase());
                 self.refresh_memo_cold::<true>(db, zalsa_local, id)
             }
         };
@@ -273,7 +273,7 @@ where
     ) -> Option<&'db Memo<C>> {
         let this = self.ingredient();
         let zalsa = self.zalsa();
-        let database_key_index = this.database_key_index(id);
+        let function_key = this.function_key(id);
         // Try to claim this query: if someone else has claimed it already, go back and start again.
         let claim_guard = match this
             .sync_table
@@ -285,7 +285,7 @@ where
                 return None;
             }
             ClaimResult::Cycle { .. } => {
-                return Some(self.fetch_cold_cycle(zalsa_local, db, id, database_key_index));
+                return Some(self.fetch_cold_cycle(zalsa_local, db, id, function_key));
             }
         };
 
@@ -325,7 +325,7 @@ where
         zalsa_local: &'db ZalsaLocal,
         db: &'db C::DbView,
         id: Id,
-        database_key_index: DatabaseKeyIndex,
+        database_key_index: crate::cycle::FunctionKey,
     ) -> &'db Memo<C> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
@@ -405,7 +405,9 @@ where
                 #[cfg(feature = "persistence")]
                 let revisions = {
                     let mut revisions = revisions;
-                    revisions.set_ownership(zalsa_local.copy_query_ownership(database_key_index));
+                    revisions.set_ownership(
+                        zalsa_local.copy_query_ownership(database_key_index.erase()),
+                    );
                     revisions
                 };
                 // The initial memo is replaced without transferring ownership of tracked structs.

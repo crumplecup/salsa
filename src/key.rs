@@ -130,10 +130,72 @@ impl<'db> Resident<'db> {
 /// database. Used to track input and output dependencies between queries. Fully
 /// ordered and equatable but those orderings are arbitrary, and meant to be used
 /// only for inserting into maps and the like.
-#[derive(Copy, Clone, PartialEq, Eq, Hash)]
-pub struct DatabaseKeyIndex {
+///
+/// `K` says what is known of the kind of the ingredient (see [`IngredientIndex`]): a `DatabaseKeyIndex<Function>` is the key of a function
+/// query, and the code that holds one does not check that it is.
+pub struct DatabaseKeyIndex<K = crate::zalsa::AnyKind> {
     key_index: Id,
-    ingredient_index: IngredientIndex,
+    ingredient_index: IngredientIndex<K>,
+}
+
+impl<K> Clone for DatabaseKeyIndex<K> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<K> Copy for DatabaseKeyIndex<K> {}
+
+impl<K> PartialEq for DatabaseKeyIndex<K> {
+    #[inline(always)]
+    fn eq(&self, other: &Self) -> bool {
+        self.key_index == other.key_index && self.ingredient_index == other.ingredient_index
+    }
+}
+
+impl<K> Eq for DatabaseKeyIndex<K> {}
+
+impl<K> std::hash::Hash for DatabaseKeyIndex<K> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key_index.hash(state);
+        self.ingredient_index.hash(state);
+    }
+}
+
+impl<K: crate::zalsa::Kind> DatabaseKeyIndex<K> {
+    #[inline]
+    pub const fn ingredient_index(self) -> IngredientIndex<K> {
+        self.ingredient_index
+    }
+
+    #[inline]
+    pub const fn key_index(self) -> Id {
+        self.key_index
+    }
+
+    /// Forgets the kind: free.
+    #[inline(always)]
+    pub(crate) const fn erase(self) -> DatabaseKeyIndex {
+        DatabaseKeyIndex {
+            key_index: self.key_index,
+            ingredient_index: self.ingredient_index.erase(),
+        }
+    }
+}
+
+impl DatabaseKeyIndex<crate::zalsa::Function> {
+    /// The key `key_index` of the function ingredient `ingredient_index`: a function's key is made from the function's own index.
+    #[inline]
+    pub(crate) const fn of_function(
+        ingredient_index: IngredientIndex<crate::zalsa::Function>,
+        key_index: Id,
+    ) -> Self {
+        Self {
+            key_index,
+            ingredient_index,
+        }
+    }
 }
 // ANCHOR_END: DatabaseKeyIndex
 
@@ -144,14 +206,6 @@ impl DatabaseKeyIndex {
             key_index,
             ingredient_index,
         }
-    }
-
-    pub const fn ingredient_index(self) -> IngredientIndex {
-        self.ingredient_index
-    }
-
-    pub const fn key_index(self) -> Id {
-        self.key_index
     }
 
     pub(crate) fn maybe_changed_after(
@@ -181,7 +235,7 @@ impl DatabaseKeyIndex {
 }
 
 #[cfg(feature = "persistence")]
-impl serde::Serialize for DatabaseKeyIndex {
+impl<K> serde::Serialize for DatabaseKeyIndex<K> {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
@@ -205,15 +259,17 @@ impl<'de> serde::Deserialize<'de> for DatabaseKeyIndex {
     }
 }
 
-impl fmt::Debug for DatabaseKeyIndex {
+impl<K: crate::zalsa::Kind> fmt::Debug for DatabaseKeyIndex<K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         crate::attach::with_attached_database(|db| {
-            let ingredient = db.zalsa().lookup_ingredient(self.ingredient_index());
+            let ingredient = db
+                .zalsa()
+                .lookup_ingredient(self.ingredient_index().erase());
             ingredient.fmt_index(self.key_index(), f)
         })
         .unwrap_or_else(|| {
             f.debug_tuple("DatabaseKeyIndex")
-                .field(&self.ingredient_index())
+                .field(&self.ingredient_index().erase())
                 .field(&self.key_index())
                 .finish()
         })

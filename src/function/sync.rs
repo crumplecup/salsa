@@ -20,14 +20,14 @@ pub(crate) type SyncGuard<'me> = crate::sync::MutexGuard<'me, HashTable<SyncStat
 /// worker threads.
 pub(crate) struct SyncTable {
     shards: Box<[CachePadded<SyncShard>]>,
-    ingredient: IngredientIndex,
+    ingredient: IngredientIndex<crate::zalsa::Function>,
 }
 
 struct SyncShard {
     syncs: Mutex<HashTable<SyncState>>,
 
     /// Fits into the shard's cache-line padding and keeps it out of `ClaimGuard`.
-    ingredient: IngredientIndex,
+    ingredient: IngredientIndex<crate::zalsa::Function>,
 }
 
 pub(crate) enum ClaimResult<'a, Guard = ClaimGuard<'a>> {
@@ -70,7 +70,7 @@ pub(crate) struct SyncState {
 }
 
 impl SyncTable {
-    pub(crate) fn new(ingredient: IngredientIndex) -> Self {
+    pub(crate) fn new(ingredient: IngredientIndex<crate::zalsa::Function>) -> Self {
         let shard_count = max_parallelism().next_power_of_two().max(2);
 
         Self {
@@ -141,7 +141,7 @@ impl SyncTable {
                 // not to gate future atomic reads.
                 *anyone_waiting = true;
                 match zalsa.runtime().block(
-                    DatabaseKeyIndex::new(self.ingredient, key_index),
+                    DatabaseKeyIndex::of_function(self.ingredient, key_index).erase(),
                     id,
                     write,
                 ) {
@@ -199,7 +199,7 @@ impl SyncTable {
                 // not to gate future atomic reads.
                 *anyone_waiting = true;
                 match zalsa.runtime().block(
-                    DatabaseKeyIndex::new(self.ingredient, key_index),
+                    DatabaseKeyIndex::of_function(self.ingredient, key_index).erase(),
                     id,
                     write,
                 ) {
@@ -222,7 +222,7 @@ impl SyncTable {
         reentrant: Reentrancy,
     ) -> Result<ClaimResult<'me>, Box<BlockOnTransferredOwner<'me>>> {
         let key_index = entry.get().key;
-        let database_key_index = DatabaseKeyIndex::new(self.ingredient, key_index);
+        let database_key_index = DatabaseKeyIndex::of_function(self.ingredient, key_index).erase();
         let thread_id = current_thread_id();
 
         match zalsa
@@ -279,7 +279,7 @@ impl SyncTable {
         reentrant: Reentrancy,
     ) -> Result<ClaimResult<'me, ()>, Box<BlockOnTransferredOwner<'me>>> {
         let key_index = entry.get().key;
-        let database_key_index = DatabaseKeyIndex::new(self.ingredient, key_index);
+        let database_key_index = DatabaseKeyIndex::of_function(self.ingredient, key_index).erase();
         let thread_id = current_thread_id();
 
         match zalsa
@@ -364,8 +364,8 @@ impl<'me> ClaimGuard<'me> {
         self.zalsa_local
     }
 
-    pub(crate) const fn database_key_index(&self) -> DatabaseKeyIndex {
-        DatabaseKeyIndex::new(self.shard.ingredient, self.key_index)
+    pub(crate) const fn database_key_index(&self) -> DatabaseKeyIndex<crate::zalsa::Function> {
+        DatabaseKeyIndex::of_function(self.shard.ingredient, self.key_index)
     }
 
     pub(crate) fn set_release_mode(&mut self, mode: ReleaseMode) {
@@ -414,7 +414,7 @@ impl<'me> ClaimGuard<'me> {
         }
 
         let runtime = self.zalsa.runtime();
-        let database_key_index = self.database_key_index();
+        let database_key_index = self.database_key_index().erase();
 
         if claimed_twice {
             runtime.undo_transfer_lock(database_key_index);
@@ -446,7 +446,10 @@ impl<'me> ClaimGuard<'me> {
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn transfer(&self, new_owner: DatabaseKeyIndex) -> Option<WaitResult> {
+    pub(crate) fn transfer(
+        &self,
+        new_owner: DatabaseKeyIndex<crate::zalsa::Function>,
+    ) -> Option<WaitResult> {
         let hash = self.hash();
 
         // Get the owning thread of `new_owner`.
@@ -488,9 +491,12 @@ impl<'me> ClaimGuard<'me> {
         *id = SyncOwner::Transferred;
         *claimed_twice = false;
 
-        self.zalsa
-            .runtime()
-            .transfer_lock(self_key, new_owner, new_owner_thread_id, syncs)
+        self.zalsa.runtime().transfer_lock(
+            self_key.erase(),
+            new_owner.erase(),
+            new_owner_thread_id,
+            syncs,
+        )
     }
 
     /// Completes the claim on the memo, releasing or transferring its lock.
@@ -576,7 +582,7 @@ pub(crate) enum ReleaseMode {
     /// before the transfer is finished (which would leave this query locked forever).
     ///
     /// If this thread panics, the query will be released as normal (default mode).
-    TransferTo(DatabaseKeyIndex),
+    TransferTo(crate::cycle::FunctionKey),
 }
 
 impl std::fmt::Debug for ClaimGuard<'_> {

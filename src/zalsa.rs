@@ -104,25 +104,143 @@ static SPILL_STORAGES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU
 // Generator for storage nonces.
 static NONCE: crate::nonce::NonceGenerator<StorageNonce> = crate::nonce::NonceGenerator::new();
 
+/// What an [`IngredientIndex`] says of the ingredient it names.
+///
+/// Sealed: [`AnyKind`] says nothing, and the others are what the registrant of that kind of ingredient (and a cold check of a number from
+/// outside) can say.
+#[doc(hidden)]
+pub trait Kind: kind::Sealed {}
+
+mod kind {
+    pub trait Sealed {}
+}
+
+/// An index that says nothing of the kind of its ingredient: every index can be forgotten to this.
+#[doc(hidden)]
+pub struct AnyKind;
+
+/// An index of a function (a tracked function's ingredient): what a cycle head or a lock owner is of.
+#[doc(hidden)]
+pub struct Function;
+
+impl kind::Sealed for AnyKind {}
+impl kind::Sealed for Function {}
+impl Kind for AnyKind {}
+impl Kind for Function {}
+
 /// An ingredient index identifies a particular [`Ingredient`] in the database.
 ///
 /// The database contains a number of jars, and each jar contains a number of ingredients.
 /// Each ingredient is given a unique index as the database is being created.
-#[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "persistence", serde(transparent))]
-pub struct IngredientIndex(u32);
+///
+/// `K` says what is known of the kind of the ingredient. It is [`AnyKind`] unless the index was made by the registrant of that kind, or
+/// checked once, so code that holds an `IngredientIndex<Function>` does not check that it names a function. The type is the four bytes
+/// that it was: `K` is not stored.
+pub struct IngredientIndex<K = AnyKind>(u32, std::marker::PhantomData<fn() -> K>);
+
+impl<K> Clone for IngredientIndex<K> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<K> Copy for IngredientIndex<K> {}
+
+impl<K> PartialEq for IngredientIndex<K> {
+    #[inline(always)]
+    fn eq(&self, other: &Self) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl<K> Eq for IngredientIndex<K> {}
+
+impl<K> PartialOrd for IngredientIndex<K> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl<K> Ord for IngredientIndex<K> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.cmp(&other.0)
+    }
+}
+
+impl<K> std::hash::Hash for IngredientIndex<K> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.hash(state);
+    }
+}
+
+impl<K> std::fmt::Debug for IngredientIndex<K> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("IngredientIndex").field(&self.0).finish()
+    }
+}
+
+/// A typed index is saved as the number it is. It is not read back as a typed one: what is read is an [`AnyKind`], and a kind is said of it
+/// by a check, once.
+#[cfg(feature = "persistence")]
+impl<K> serde::Serialize for IngredientIndex<K> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<'de> serde::Deserialize<'de> for IngredientIndex<AnyKind> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self(
+            u32::deserialize(deserializer)?,
+            std::marker::PhantomData,
+        ))
+    }
+}
+
+/// The maximum supported ingredient index. This reserves one bit for an optional tag.
+const MAX_INGREDIENT_INDEX: u32 = 0x7FFF_FFFF;
+
+impl<K: Kind> IngredientIndex<K> {
+    /// Convert the ingredient index back into a `u32`.
+    pub(crate) const fn as_u32(self) -> u32 {
+        self.0
+    }
+
+    /// Forgets the kind: free, and the way back is a check.
+    #[inline(always)]
+    pub(crate) const fn erase(self) -> IngredientIndex {
+        IngredientIndex(self.0, std::marker::PhantomData)
+    }
+
+    /// Returns the value of the tag bit.
+    pub(crate) const fn tag(self) -> bool {
+        self.0 & !MAX_INGREDIENT_INDEX != 0
+    }
+}
+
+impl IngredientIndex<Function> {
+    /// The index of the function ingredient that is being made with `index`.
+    ///
+    /// This says what the caller knows and no check can: the one caller is the constructor of the function ingredient
+    /// (`function::IngredientImpl::new`), the only place an ingredient is made that is a function. The registry then checks that the
+    /// ingredient has the index it was given (`insert_jar`), so the two together are the proof.
+    pub(crate) const fn of_function_made_with(index: IngredientIndex) -> Self {
+        Self(index.0, std::marker::PhantomData)
+    }
+}
 
 impl IngredientIndex {
     /// The maximum supported ingredient index.
     ///
     /// This reserves one bit for an optional tag.
-    pub(crate) const MAX_INDEX: u32 = 0x7FFF_FFFF;
+    pub(crate) const MAX_INDEX: u32 = MAX_INGREDIENT_INDEX;
 
     /// Create an ingredient index from a `u32`.
     pub(crate) const fn new(v: u32) -> Self {
         assert!(v <= Self::MAX_INDEX);
-        Self(v)
+        Self(v, std::marker::PhantomData)
     }
 
     /// Create an ingredient index from a `u32`, without performing validating
@@ -132,21 +250,16 @@ impl IngredientIndex {
     ///
     /// The index must be less than or equal to `IngredientIndex::MAX_INDEX`.
     pub(crate) const unsafe fn new_unchecked(v: u32) -> Self {
-        Self(v)
-    }
-
-    /// Convert the ingredient index back into a `u32`.
-    pub(crate) const fn as_u32(self) -> u32 {
-        self.0
+        Self(v, std::marker::PhantomData)
     }
 
     pub fn successor(self, index: usize) -> Self {
-        IngredientIndex(self.0 + 1 + index as u32)
+        IngredientIndex(self.0 + 1 + index as u32, std::marker::PhantomData)
     }
 
     #[inline(always)]
     pub(crate) fn at_offset(self, offset: usize) -> Self {
-        IngredientIndex(self.0 + offset as u32)
+        IngredientIndex(self.0 + offset as u32, std::marker::PhantomData)
     }
 
     /// Returns a new `IngredientIndex` with the tag bit set to the provided value.
@@ -154,11 +267,6 @@ impl IngredientIndex {
         self.0 &= Self::MAX_INDEX;
         self.0 |= (tag as u32) << 31;
         self
-    }
-
-    /// Returns the value of the tag bit.
-    pub(crate) const fn tag(self) -> bool {
-        self.0 & !Self::MAX_INDEX != 0
     }
 }
 
@@ -682,9 +790,9 @@ impl Zalsa {
     #[track_caller]
     pub(crate) fn lookup_function(
         &self,
-        index: IngredientIndex,
+        index: IngredientIndex<Function>,
     ) -> crate::function::FunctionIngredientRef<'_> {
-        self.lookup_ingredient(index)
+        self.lookup_ingredient(index.erase())
             .as_function()
             .expect("the key of a memo is of a function ingredient")
     }

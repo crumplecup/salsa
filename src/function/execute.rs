@@ -649,7 +649,8 @@ where
         >,
     ) -> Option<&'db Memo<C>> {
         let this = self.ingredient();
-        let database_key_index = claim_guard.database_key_index();
+        let function_key = claim_guard.database_key_index();
+        let database_key_index = function_key.erase();
         let zalsa = self.zalsa();
         #[cfg(feature = "persistence")]
         crate::keyed::said_if_describing(C::DEBUG_NAME);
@@ -678,7 +679,7 @@ where
 
         let (new_value, mut completed_query) = match C::CYCLE_STRATEGY {
             CycleRecoveryStrategy::Panic => {
-                let active_query = claim_guard.zalsa_local().push_query(database_key_index);
+                let active_query = claim_guard.zalsa_local().push_query(function_key);
                 #[cfg(feature = "persistence")]
                 this.seed_held(zalsa, database_key_index.key_index(), &active_query);
                 let (new_value, active_query) = IngredientImpl::<C>::execute_query(
@@ -756,7 +757,8 @@ where
         claim_guard.set_release_mode(ReleaseMode::Default);
 
         let this = self.ingredient();
-        let database_key_index = claim_guard.database_key_index();
+        let function_key = claim_guard.database_key_index();
+        let database_key_index = function_key.erase();
         let zalsa = self.zalsa();
 
         let id = database_key_index.key_index();
@@ -779,7 +781,7 @@ where
             && old_memo.header.verified_at.load() == current_revision
         {
             match old_memo.header.previous_iteration(
-                database_key_index,
+                function_key,
                 cancellation_count,
                 old_memo.holds_value(),
             ) {
@@ -797,7 +799,7 @@ where
         let _poison_guard = PoisonProvisionalIfPanicking::new(self, id);
 
         let (new_value, completed_query) = loop {
-            let active_query = claim_guard.zalsa_local().push_query(database_key_index);
+            let active_query = claim_guard.zalsa_local().push_query(function_key);
 
             // Tracked struct ids that existed in the previous revision
             // but weren't recreated in the last iteration. It's important that we seed the next
@@ -918,7 +920,7 @@ where
             };
 
             let new_cycle_heads = active_query.take_cycle_heads();
-            assert_no_new_cycle_heads(&cycle_heads, new_cycle_heads, database_key_index);
+            assert_no_new_cycle_heads(&cycle_heads, new_cycle_heads, function_key);
 
             let completed_query = match try_complete_cycle_head(
                 active_query,
@@ -978,7 +980,7 @@ where
         // Which owners the payload belongs to, resolved inside the query frame.
         #[cfg(feature = "persistence")]
         if let Some(ownership) =
-            crate::ownership::resolve_ownership(db, zalsa, active_query.database_key_index)
+            crate::ownership::resolve_ownership(db, zalsa, active_query.database_key_index.erase())
         {
             active_query.set_ownership(ownership);
         }
@@ -1024,7 +1026,7 @@ where
             zalsa,
             crate::plumbing::ZalsaDatabase::zalsa_local(db),
             C::DEBUG_NAME,
-            active_query.database_key_index,
+            active_query.database_key_index.erase(),
             again,
         );
 
@@ -1100,7 +1102,7 @@ impl TimedRun {
             .try_with_query_stack(|stack| {
                 stack.iter().rev().nth(1).map(|query| {
                     zalsa
-                        .lookup_ingredient(query.database_key_index.ingredient_index())
+                        .lookup_ingredient(query.database_key_index.ingredient_index().erase())
                         .debug_name()
                 })
             })
@@ -1164,12 +1166,12 @@ enum QueryExecutionOutcome<'db> {
     Participant {
         active_query: ActiveQueryGuard<'db>,
         cycle_heads: CycleHeads,
-        outer_cycle: DatabaseKeyIndex,
+        outer_cycle: crate::cycle::FunctionKey,
     },
     CycleHead {
         active_query: ActiveQueryGuard<'db>,
         cycle_heads: CycleHeads,
-        outer_cycle: Option<DatabaseKeyIndex>,
+        outer_cycle: Option<crate::cycle::FunctionKey>,
         cycle_iteration: IterationStamp,
     },
 }
@@ -1177,7 +1179,7 @@ enum QueryExecutionOutcome<'db> {
 impl MemoHeader {
     fn previous_iteration(
         &self,
-        database_key_index: DatabaseKeyIndex,
+        database_key_index: crate::cycle::FunctionKey,
         cancellation_count: u8,
         has_value: bool,
     ) -> Option<PreviousIteration> {
@@ -1362,7 +1364,7 @@ impl<C: Configuration> Drop for PoisonProvisionalIfPanicking<'_, C> {
                 "a query is unwound by a panic or a cancellation, and its memo is poisoned for the revision"
             );
             let revisions = QueryRevisions::empty().into_fixpoint_initial(
-                self.ingredient.database_key_index(self.id),
+                self.ingredient.function_key(self.id),
                 IterationStamp::initial(self.ingredient.zalsa().runtime().cancellation_count()),
             );
 
@@ -1379,8 +1381,8 @@ fn outer_cycle(
     zalsa: &Zalsa,
     zalsa_local: &ZalsaLocal,
     cycle_heads: &CycleHeads,
-    current_key: DatabaseKeyIndex,
-) -> Option<DatabaseKeyIndex> {
+    current_key: crate::cycle::FunctionKey,
+) -> Option<crate::cycle::FunctionKey> {
     // First, look for the outer most cycle head on the same thread.
     // Using the outer most over the inner most should reduce the need
     // for transitive transfers.
@@ -1438,15 +1440,15 @@ fn outer_cycle(
 fn collect_all_cycle_heads(
     zalsa: &Zalsa,
     cycle_heads: &mut CycleHeads,
-    database_key_index: DatabaseKeyIndex,
+    database_key_index: crate::cycle::FunctionKey,
     iteration: IterationStamp,
 ) -> (IterationStamp, bool) {
     fn collect_recursive(
         zalsa: &Zalsa,
-        current_head: DatabaseKeyIndex,
-        me: DatabaseKeyIndex,
+        current_head: crate::cycle::FunctionKey,
+        me: crate::cycle::FunctionKey,
         query_heads: &CycleHeads,
-        missing_heads: &mut FxIndexMap<DatabaseKeyIndex, IterationStamp>,
+        missing_heads: &mut FxIndexMap<crate::cycle::FunctionKey, IterationStamp>,
     ) -> (IterationStamp, bool) {
         if current_head == me {
             return (IterationStamp::default(), true);
@@ -1537,7 +1539,7 @@ fn complete_cycle_participant(
     active_query: ActiveQueryGuard,
     claim_guard: &mut ClaimGuard,
     cycle_heads: CycleHeads,
-    outer_cycle: DatabaseKeyIndex,
+    outer_cycle: crate::cycle::FunctionKey,
     iteration: IterationStamp,
 ) -> CompletedQuery {
     // For as long as this query participates in any cycle, don't release its lock, instead
@@ -1577,7 +1579,7 @@ fn try_complete_cycle_head(
     claim_guard: &mut ClaimGuard,
     mut cycle_heads: CycleHeads,
     last_provisional_revisions: &QueryRevisions,
-    outer_cycle: Option<DatabaseKeyIndex>,
+    outer_cycle: Option<crate::cycle::FunctionKey>,
     iteration: IterationStamp,
     max_iteration: IterationStamp,
     value_converged: bool,
@@ -1659,7 +1661,7 @@ fn try_complete_cycle_head(
 
         zalsa.event(&|| {
             Event::new(EventKind::DidFinalizeCycle {
-                database_key: me,
+                database_key: me.erase(),
                 iteration: max_iteration.iteration(),
             })
         });
@@ -1675,7 +1677,7 @@ fn try_complete_cycle_head(
 
     zalsa.event(&|| {
         Event::new(EventKind::WillIterateCycle {
-            database_key: me,
+            database_key: me.erase(),
             iteration: iteration.iteration(),
         })
     });
@@ -1710,7 +1712,7 @@ fn try_complete_cycle_head(
 fn assert_no_new_cycle_heads(
     cycle_heads: &CycleHeads,
     new_cycle_heads: CycleHeads,
-    me: DatabaseKeyIndex,
+    me: crate::cycle::FunctionKey,
 ) {
     if let Some(head) = new_cycle_heads.difference(cycle_heads).next() {
         panic!(

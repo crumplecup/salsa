@@ -478,7 +478,10 @@ pub struct IngredientImpl<C: Configuration> {
 
     /// The ingredient index we were assigned in the database.
     /// Used to construct `DatabaseKeyIndex` values.
-    index: IngredientIndex,
+    ///
+    /// Typed: this is the index of a function ingredient, and this is where one is made (see
+    /// [`IngredientIndex::of_function_made_with`]).
+    index: IngredientIndex<crate::zalsa::Function>,
 
     /// The memos of this query, as the type they are: found by the position of the slot of the struct they are of.
     ///
@@ -649,6 +652,7 @@ where
         struct_indices: crate::memo_ingredient_indices::IngredientIndices,
         eviction_capacity: usize,
     ) -> Self {
+        let function_index = IngredientIndex::of_function_made_with(index);
         let column = crate::sync::Arc::new(crate::table::column::Column::new(
             index,
             struct_indices.iter(),
@@ -657,7 +661,7 @@ where
             zalsa.register_column(struct_index, index, column.clone());
         }
         Self {
-            index,
+            index: function_index,
             column,
             eviction: C::Eviction::new(eviction_capacity),
             #[cfg(feature = "persistence")]
@@ -675,7 +679,7 @@ where
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
             contribution_reads: OnceLock::new(),
             view_caster: OnceLock::new(),
-            sync_table: SyncTable::new(index),
+            sync_table: SyncTable::new(function_index),
         }
     }
 
@@ -694,7 +698,13 @@ where
 
     #[inline]
     pub fn database_key_index(&self, key: Id) -> DatabaseKeyIndex {
-        DatabaseKeyIndex::new(self.index, key)
+        self.function_key(key).erase()
+    }
+
+    /// The key of this function's query for `key`, as the key of a function: its type says so.
+    #[inline]
+    pub(crate) fn function_key(&self, key: Id) -> DatabaseKeyIndex<crate::zalsa::Function> {
+        DatabaseKeyIndex::of_function(self.index, key)
     }
 
     /// Set eviction capacity. Only available when eviction policy supports it.
@@ -792,7 +802,7 @@ impl<C: Configuration> IngredientImpl<C> {
         let access = access.access();
         let of = replaced::Of {
             name: C::DEBUG_NAME,
-            index: self.index,
+            index: self.index.erase(),
             layers: &self.layers,
             touched: &self.touched,
         };
@@ -955,8 +965,11 @@ where
         self.layers
             .recording
             .store(false, std::sync::atomic::Ordering::Release);
-        let mut slots =
-            layer_slots::MemoSlots::new(self.index, self.kept_inbox.clone(), self.column.clone());
+        let mut slots = layer_slots::MemoSlots::new(
+            self.index.erase(),
+            self.kept_inbox.clone(),
+            self.column.clone(),
+        );
         // What the memos were before the flip, for a key that had one then: the first memo replaced for a key is the one that was there before,
         // and the later ones are the flipped state's own steps. A key that got its memo during the flip had none.
         let mut seen = rustc_hash::FxHashSet::default();
@@ -992,8 +1005,11 @@ where
         _access: crate::zalsa::OwnReclamation<'_, '_>,
         ids: Vec<Id>,
     ) -> crate::zalsa::OwnedSlots {
-        let mut slots =
-            layer_slots::MemoSlots::new(self.index, self.kept_inbox.clone(), self.column.clone());
+        let mut slots = layer_slots::MemoSlots::new(
+            self.index.erase(),
+            self.kept_inbox.clone(),
+            self.column.clone(),
+        );
         for id in ids {
             slots.put(id, None);
         }
@@ -1108,7 +1124,7 @@ where
     }
 
     fn ingredient_index(&self) -> IngredientIndex {
-        self.index
+        self.index.erase()
     }
 
     fn maybe_changed_after(
@@ -1815,7 +1831,7 @@ where
 impl<C: Configuration> IngredientImpl<C> {
     fn should_serialize_contributions(&self, zalsa: &Zalsa, id: Id, memo: &Memo<C>) -> bool {
         (memo.header.revisions.accumulated().is_some()
-            || zalsa.cutoff_of(self.index).is_some()
+            || zalsa.cutoff_of(self.index.erase()).is_some()
             || memo.header.tracked_output_ids().next().is_some())
             && accumulator_graph::AccumulatorGraph::can_save_producer(
                 zalsa,
@@ -1906,7 +1922,7 @@ impl memo::MemoHeader {
 
     fn set_cycle_iteration_count(
         &self,
-        database_key_index: DatabaseKeyIndex,
+        database_key_index: crate::cycle::FunctionKey,
         iteration: IterationStamp,
     ) {
         self.revisions
@@ -2065,7 +2081,7 @@ mod persistence {
             let mut looking = super::save::Looking::new(
                 &reader,
                 C::DEBUG_NAME,
-                ingredient.index,
+                ingredient.index.erase(),
                 ingredient.restored_sets,
             );
             let mut met: Vec<&Memo<C>> = Vec::new();
@@ -2632,7 +2648,7 @@ mod persistence {
         let started = std::time::Instant::now();
         let current = zalsa.current_revision();
         let mut flattener = EdgeFlattener::default();
-        flattener.owner = Some(ingredient.index);
+        flattener.owner = Some(ingredient.index.erase());
         // Whether each set has an edge that may have changed after a revision: found once for all
         // the memos that share the set.
         let mut unchanged: FxHashMap<(*const Runs, crate::Revision), bool> = FxHashMap::default();
@@ -2640,7 +2656,7 @@ mod persistence {
         let mut known = crate::flatten::UnchangedSince::default();
         let (mut memos, mut by_closure) = (0u64, 0u64);
         let (mut walking, mut checking) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
-        for key in reader.keys(ingredient.index) {
+        for key in reader.keys(ingredient.index.erase()) {
             let Some(memo) = reader.get(ingredient.database_key_index(key)) else {
                 continue;
             };

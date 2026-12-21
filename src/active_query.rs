@@ -25,7 +25,7 @@ pub(crate) struct ActiveQuery {
     pub(crate) ownership: Option<Box<crate::ownership::MemoOwnership>>,
 
     /// What query is executing
-    pub(crate) database_key_index: DatabaseKeyIndex,
+    pub(crate) database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
 
     /// Minimum durability of inputs observed so far.
     durability: Durability,
@@ -179,7 +179,7 @@ impl ActiveQuery {
         // The memo table still holds the previous result. Cycle completion flattens
         // this self-dependency before the new memo replaces it.
         self.input_outputs
-            .insert(QueryEdge::input(self.database_key_index));
+            .insert(QueryEdge::input(self.database_key_index.erase()));
         self.durability = self.durability.min(previous.durability);
         self.changed_at = self.changed_at.max(previous.changed_at);
         self.untracked_read |= previous.is_derived_untracked();
@@ -212,7 +212,7 @@ impl ActiveQuery {
 }
 
 impl ActiveQuery {
-    fn new(database_key_index: DatabaseKeyIndex) -> Self {
+    fn new(database_key_index: DatabaseKeyIndex<crate::zalsa::Function>) -> Self {
         ActiveQuery {
             #[cfg(feature = "persistence")]
             ownership: None,
@@ -309,7 +309,7 @@ impl ActiveQuery {
         std::mem::swap(accumulated, discarded);
     }
 
-    fn reset_for(&mut self, new_database_key_index: DatabaseKeyIndex) {
+    fn reset_for(&mut self, new_database_key_index: DatabaseKeyIndex<crate::zalsa::Function>) {
         let Self {
             #[cfg(feature = "persistence")]
             ownership,
@@ -506,7 +506,10 @@ impl QueryStack {
         self.stack.get_mut(index)
     }
 
-    pub(crate) fn push_new_query(&mut self, database_key_index: DatabaseKeyIndex) {
+    pub(crate) fn push_new_query(
+        &mut self,
+        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
+    ) {
         if self.len < self.stack.len() {
             self.stack[self.len].reset_for(database_key_index);
         } else {
@@ -522,7 +525,7 @@ impl QueryStack {
 
     pub(crate) fn pop_into_revisions(
         &mut self,
-        key: DatabaseKeyIndex,
+        key: crate::cycle::FunctionKey,
         iteration: IterationStamp,
         #[cfg(debug_assertions)] push_len: usize,
     ) -> CompletedQuery {
@@ -537,7 +540,7 @@ impl QueryStack {
 
     pub(crate) fn pop_detached_completion(
         &mut self,
-        key: DatabaseKeyIndex,
+        key: crate::cycle::FunctionKey,
         iteration: IterationStamp,
         detached_input_outputs: DetachedInputOutputs,
         force_extra: bool,
@@ -557,7 +560,7 @@ impl QueryStack {
 
     pub(crate) fn pop_active_query(
         &mut self,
-        key: DatabaseKeyIndex,
+        key: crate::cycle::FunctionKey,
         #[cfg(debug_assertions)] push_len: usize,
     ) -> &mut ActiveQuery {
         #[cfg(debug_assertions)]
@@ -742,7 +745,7 @@ impl Backtrace {
                         .iter()
                         .rev()
                         .map(|query| CapturedQuery {
-                            database_key_index: query.database_key_index,
+                            database_key_index: query.database_key_index.erase(),
                             durability: query.durability,
                             changed_at: query.changed_at,
                             cycle_heads: query.cycle_heads.clone(),

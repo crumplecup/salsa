@@ -359,7 +359,8 @@ impl MemoHeader {
     ) -> bool {
         let zalsa = claim_guard.zalsa();
         let zalsa_local = claim_guard.zalsa_local();
-        let database_key_index = claim_guard.database_key_index();
+        let function_key = claim_guard.database_key_index();
+        let database_key_index = function_key.erase();
 
         let can_shallow_update = self.shallow_verify_memo(
             zalsa,
@@ -372,7 +373,7 @@ impl MemoHeader {
             && self.validate_may_be_provisional(
                 zalsa,
                 zalsa_local,
-                database_key_index,
+                function_key,
                 #[cfg(feature = "detailed-trace")]
                 has_value,
             )
@@ -478,7 +479,7 @@ impl MemoHeader {
         &self,
         zalsa: &Zalsa,
         zalsa_local: &ZalsaLocal,
-        database_key_index: DatabaseKeyIndex,
+        database_key_index: crate::cycle::FunctionKey,
         #[cfg(feature = "detailed-trace")] has_value: bool,
     ) -> bool {
         if !self.may_be_provisional() {
@@ -534,7 +535,8 @@ impl MemoHeader {
         #[cfg(feature = "detailed-trace")] has_value: bool,
     ) -> VerifyResult {
         let zalsa = claim_guard.zalsa();
-        let database_key_index = claim_guard.database_key_index();
+        let function_key = claim_guard.database_key_index();
+        let database_key_index = function_key.erase();
 
         if self
             .revisions
@@ -797,7 +799,7 @@ fn deep_verify_edges(
 /// return true, if not return false.
 fn validate_provisional(
     zalsa: &Zalsa,
-    database_key_index: DatabaseKeyIndex,
+    database_key_index: crate::cycle::FunctionKey,
     memo_revisions: &QueryRevisions,
     memo_verified_at: Revision,
     cycle_heads: &CycleHeads,
@@ -807,7 +809,7 @@ fn validate_provisional(
     // Test if our cycle heads (with the same revision) are now finalized.
     for cycle_head in cycle_heads {
         let Some(provisional_status) = zalsa
-            .lookup_ingredient(cycle_head.database_key_index.ingredient_index())
+            .lookup_ingredient(cycle_head.database_key_index.ingredient_index().erase())
             .as_function()
             .and_then(|function| {
                 function.provisional_status(zalsa, cycle_head.database_key_index.key_index())
@@ -855,7 +857,7 @@ fn validate_provisional(
 fn validate_same_iteration(
     zalsa: &Zalsa,
     zalsa_local: &ZalsaLocal,
-    memo_database_key_index: DatabaseKeyIndex,
+    memo_database_key_index: crate::cycle::FunctionKey,
     memo_verified_at: Revision,
     cycle_heads: &CycleHeads,
 ) -> bool {

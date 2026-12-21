@@ -79,14 +79,18 @@ pub enum CycleRecoveryStrategy {
     FallbackImmediate,
 }
 
+/// The key of a query of a function: what a cycle head is of.
+pub(crate) type FunctionKey = DatabaseKeyIndex<crate::zalsa::Function>;
+
 /// A "cycle head" is the query at which we encounter a cycle; that is, if A -> B -> C -> A, then A
 /// would be the cycle head. It returns an "initial value" when the cycle is encountered (if
 /// fixpoint iteration is enabled for that query), and then is responsible for re-iterating the
 /// cycle until it converges.
 #[derive(Debug)]
-#[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "persistence", derive(serde::Serialize))]
 pub struct CycleHead {
-    pub(crate) database_key_index: DatabaseKeyIndex,
+    /// The key of the head: a head is always a function query, and its type says so.
+    pub(crate) database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
     #[cfg_attr(feature = "persistence", serde(skip))]
     pub(crate) iteration: AtomicIterationStamp,
 
@@ -102,7 +106,10 @@ pub struct CycleHead {
 }
 
 impl CycleHead {
-    pub const fn new(database_key_index: DatabaseKeyIndex, iteration: IterationStamp) -> Self {
+    pub(crate) const fn new(
+        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
+        iteration: IterationStamp,
+    ) -> Self {
         Self {
             database_key_index,
             iteration: AtomicIterationStamp(AtomicU16::new(iteration.0)),
@@ -238,12 +245,12 @@ impl CycleHeads {
     }
 
     /// Iterates over all cycle heads that aren't equal to `own`.
-    pub(crate) fn iter_not_eq(&self, own: DatabaseKeyIndex) -> impl Iterator<Item = &CycleHead> {
+    pub(crate) fn iter_not_eq(&self, own: FunctionKey) -> impl Iterator<Item = &CycleHead> {
         self.iter()
             .filter(move |head| head.database_key_index != own)
     }
 
-    pub(crate) fn contains(&self, key: &DatabaseKeyIndex) -> bool {
+    pub(crate) fn contains(&self, key: &FunctionKey) -> bool {
         self.slot(*key)
             .is_ok_and(|i| !self.0[i].removed.load(Ordering::Relaxed))
     }
@@ -283,7 +290,7 @@ impl CycleHeads {
     ///
     /// Note that the heads aren't actually removed. They're only marked as removed and will be
     /// skipped when iterating. This is because we might not have a mutable reference.
-    pub(crate) fn remove_all_except(&self, except: DatabaseKeyIndex) {
+    pub(crate) fn remove_all_except(&self, except: FunctionKey) {
         for head in self.0.iter() {
             if head.database_key_index == except {
                 continue;
@@ -299,7 +306,7 @@ impl CycleHeads {
     /// be preferred if possible, as it avoids atomic operations.
     pub(crate) fn update_iteration_count_mut(
         &mut self,
-        cycle_head_index: DatabaseKeyIndex,
+        cycle_head_index: FunctionKey,
         new_iteration: IterationStamp,
     ) {
         if let Ok(i) = self.slot(cycle_head_index) {
@@ -313,7 +320,7 @@ impl CycleHeads {
     /// Unlike [`update_iteration_count_mut`], this method takes a `&self` reference.
     pub(crate) fn update_iteration_count(
         &self,
-        cycle_head_index: DatabaseKeyIndex,
+        cycle_head_index: FunctionKey,
         new_iteration: IterationStamp,
     ) {
         if let Ok(i) = self.slot(cycle_head_index) {
@@ -340,7 +347,7 @@ impl CycleHeads {
         );
     }
 
-    pub(crate) fn extend_missing(&mut self, missing: FxIndexMap<DatabaseKeyIndex, IterationStamp>) {
+    pub(crate) fn extend_missing(&mut self, missing: FxIndexMap<FunctionKey, IterationStamp>) {
         if missing.is_empty() {
             return;
         }
@@ -351,7 +358,7 @@ impl CycleHeads {
 
     /// Extends the set with heads in strictly increasing key order.
     #[cold]
-    fn extend_sorted(&mut self, heads: impl Iterator<Item = (DatabaseKeyIndex, IterationStamp)>) {
+    fn extend_sorted(&mut self, heads: impl Iterator<Item = (FunctionKey, IterationStamp)>) {
         if self.is_empty() {
             self.0
                 .extend(heads.map(|(key, stamp)| CycleHead::new(key, stamp)));
@@ -376,7 +383,7 @@ impl CycleHeads {
 
     pub(crate) fn insert(
         &mut self,
-        database_key_index: DatabaseKeyIndex,
+        database_key_index: FunctionKey,
         iteration: IterationStamp,
     ) -> bool {
         match self.slot(database_key_index) {
@@ -390,11 +397,11 @@ impl CycleHeads {
     }
 
     #[inline]
-    fn sort_key(key: DatabaseKeyIndex) -> (u64, u32) {
+    fn sort_key(key: FunctionKey) -> (u64, u32) {
         (key.key_index().as_bits(), key.ingredient_index().as_u32())
     }
 
-    fn slot(&self, key: DatabaseKeyIndex) -> Result<usize, usize> {
+    fn slot(&self, key: FunctionKey) -> Result<usize, usize> {
         self.0.binary_search_by_key(&Self::sort_key(key), |h| {
             Self::sort_key(h.database_key_index)
         })
@@ -448,8 +455,23 @@ impl<'de> serde::Deserialize<'de> for CycleHeads {
     where
         D: serde::Deserializer<'de>,
     {
-        let vec: ThinVec<CycleHead> = serde::Deserialize::deserialize(deserializer)?;
-        Ok(CycleHeads(vec))
+        // A memo is saved only when it is final, and a final memo has no cycle heads, so what is saved is an empty sequence. A head that
+        // is read would be a bare key that nothing has checked is of a function; it is refused here, once, instead of being believed
+        // and failing where a head is used.
+        #[derive(serde::Deserialize)]
+        struct Saved {
+            #[allow(dead_code)]
+            database_key_index: DatabaseKeyIndex,
+        }
+
+        let saved: ThinVec<Saved> = serde::Deserialize::deserialize(deserializer)?;
+        if saved.is_empty() {
+            Ok(CycleHeads(ThinVec::new()))
+        } else {
+            Err(serde::de::Error::custom(
+                "a saved memo has cycle heads, but only a final memo is saved, and a final memo has none",
+            ))
+        }
     }
 }
 
@@ -578,5 +600,37 @@ impl<'db> ProvisionalStatus<'db> {
 
     pub(crate) const fn is_provisional(&self) -> bool {
         matches!(self, ProvisionalStatus::Provisional { .. })
+    }
+}
+
+#[cfg(all(test, feature = "persistence"))]
+mod typed_head_tests {
+    use super::*;
+    use crate::zalsa::{Function, IngredientIndex};
+
+    #[test]
+    fn a_saved_empty_set_of_heads_is_read() {
+        let heads: CycleHeads = serde_json::from_str("[]").unwrap();
+        assert!(heads.is_empty());
+        assert_eq!(serde_json::to_string(&heads).unwrap(), "[]");
+    }
+
+    #[test]
+    fn a_saved_head_is_refused_because_a_final_memo_has_none() {
+        let saved = r#"[{"database_key_index":[1,1]}]"#;
+        let error = serde_json::from_str::<CycleHeads>(saved).unwrap_err();
+        assert!(
+            error.to_string().contains("only a final memo is saved"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn typing_a_key_by_its_function_costs_nothing() {
+        assert_eq!(
+            size_of::<IngredientIndex<Function>>(),
+            size_of::<IngredientIndex>()
+        );
+        assert_eq!(size_of::<FunctionKey>(), size_of::<DatabaseKeyIndex>());
     }
 }

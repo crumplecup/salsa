@@ -338,7 +338,7 @@ impl<C: super::Configuration> KeepSource for super::IngredientImpl<C> {
 
     #[cfg(feature = "accumulator")]
     fn index(&self) -> IngredientIndex {
-        self.index
+        self.index.erase()
     }
 
     fn recorded_keys(&self) -> Vec<Id> {

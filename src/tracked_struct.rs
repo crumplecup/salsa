@@ -1838,8 +1838,8 @@ mod tests {
             ingredient_index: IngredientIndex::new(0),
             hash: 17,
         };
-        let frame = zalsa_local.push_query(DatabaseKeyIndex::new(
-            IngredientIndex::new(1),
+        let frame = zalsa_local.push_query(DatabaseKeyIndex::of_function(
+            IngredientIndex::of_function_made_with(IngredientIndex::new(1)),
             Id::from_bits(1),
         ));
         let old = Id::from_bits(1);

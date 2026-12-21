@@ -375,7 +375,10 @@ impl ZalsaLocal {
     }
 
     #[inline]
-    pub(crate) fn push_query(&self, database_key_index: DatabaseKeyIndex) -> ActiveQueryGuard<'_> {
+    pub(crate) fn push_query(
+        &self,
+        database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
+    ) -> ActiveQueryGuard<'_> {
         self.with_query_stack_mut(|stack| {
             stack.push_new_query(database_key_index);
 
@@ -428,7 +431,7 @@ impl ZalsaLocal {
         self.query_stack
             .borrow()
             .iter()
-            .map(|query| query.database_key_index)
+            .map(|query| query.database_key_index.erase())
             .collect()
     }
 
@@ -439,7 +442,7 @@ impl ZalsaLocal {
         self.query_stack
             .borrow()
             .last()
-            .map(|query| (query.database_key_index, query.stamp()))
+            .map(|query| (query.database_key_index.erase(), query.stamp()))
     }
 
     /// Returns the active query's metadata after checking that it created the specified key.
@@ -458,7 +461,7 @@ impl ZalsaLocal {
         }
 
         (
-            query.database_key_index,
+            query.database_key_index.erase(),
             query.stamp(),
             query.cycle_heads().clone(),
         )
@@ -598,7 +601,7 @@ impl ZalsaLocal {
         f: impl UnwindSafe + FnOnce(&mut IdentityMap, DatabaseKeyIndex) -> R,
     ) -> Option<(Stamp, R)> {
         self.with_active_query_mut(|query| {
-            let key = query.database_key_index;
+            let key = query.database_key_index.erase();
             let value = f(query.tracked_struct_ids_mut(), key);
             (query.stamp(), value)
         })
@@ -1223,7 +1226,7 @@ impl QueryRevisions {
     /// Make these revisions provisional while preserving the initializer's dependencies.
     pub(crate) fn into_fixpoint_initial(
         mut self,
-        query: DatabaseKeyIndex,
+        query: crate::cycle::FunctionKey,
         iteration: IterationStamp,
     ) -> Self {
         let extra = self.origin_and_extra.get_or_insert_extra();
@@ -1300,7 +1303,7 @@ impl QueryRevisions {
 
     pub(crate) fn set_iteration_count(
         &self,
-        database_key_index: DatabaseKeyIndex,
+        database_key_index: crate::cycle::FunctionKey,
         iteration: IterationStamp,
     ) {
         let Some(extra) = self.origin_and_extra.extra() else {
@@ -2472,7 +2475,7 @@ pub(crate) struct ActiveQueryGuard<'me> {
     local_state: &'me ZalsaLocal,
     #[cfg(debug_assertions)]
     push_len: usize,
-    pub(crate) database_key_index: DatabaseKeyIndex,
+    pub(crate) database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
 }
 
 impl<'me> ActiveQueryGuard<'me> {
@@ -3261,7 +3264,7 @@ impl ZalsaLocal {
             stack
                 .iter()
                 .rev()
-                .find(|frame| frame.database_key_index == key)
+                .find(|frame| frame.database_key_index.erase() == key)
                 .and_then(|frame| {
                     frame
                         .ownership
@@ -3345,12 +3348,18 @@ mod tests {
     #[cfg(not(feature = "shuttle"))]
     fn active_query_ignores_popped_frames() {
         let local = super::ZalsaLocal::new();
-        let outer = local.push_query(key(1, 0, 0));
-        let inner = local.push_query(key(2, 0, 0));
-        assert_eq!(local.active_query().unwrap().0, inner.database_key_index);
+        let outer = local.push_query(function_key(1, 0, 0));
+        let inner = local.push_query(function_key(2, 0, 0));
+        assert_eq!(
+            local.active_query().unwrap().0,
+            inner.database_key_index.erase()
+        );
 
         drop(inner);
-        assert_eq!(local.active_query().unwrap().0, outer.database_key_index);
+        assert_eq!(
+            local.active_query().unwrap().0,
+            outer.database_key_index.erase()
+        );
         drop(outer);
         assert!(local.active_query().is_none());
     }
@@ -3361,7 +3370,7 @@ mod tests {
         use std::panic::catch_unwind;
 
         let local = super::ZalsaLocal::new();
-        let frame = local.push_query(key(1, 0, 0));
+        let frame = local.push_query(function_key(1, 0, 0));
         let revision = crate::Revision::start();
 
         local.with_query_stack(|_| {
@@ -3686,6 +3695,20 @@ mod tests {
         // A key that is nought is no key.
         let nought = [0x81, 2, 0xc4, 2, 0x00, 0x00];
         assert!(rmp_serde::from_slice::<PersistentQueryOrigin>(&nought).is_err());
+    }
+
+    #[cfg(not(feature = "shuttle"))]
+    fn function_key(
+        ingredient: u32,
+        index: u32,
+        generation: u32,
+    ) -> DatabaseKeyIndex<crate::zalsa::Function> {
+        let id = Id::clamped(index).with_generation(generation);
+
+        DatabaseKeyIndex::of_function(
+            IngredientIndex::of_function_made_with(IngredientIndex::new(ingredient)),
+            id,
+        )
     }
 
     fn key(ingredient: u32, index: u32, generation: u32) -> DatabaseKeyIndex {
