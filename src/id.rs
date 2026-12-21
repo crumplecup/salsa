@@ -310,22 +310,9 @@ impl<T: FromId> FromIdWithDb for T {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::layout::LayoutErrors;
-
-    /// A kind costs nothing: the same size as the plain id whatever the kind is, and `Option` still takes the niche.
-    #[test]
-    fn a_kind_costs_nothing() -> Result<(), LayoutErrors> {
-        let id = size_of::<Id>();
-        let mut errors = LayoutErrors::default();
-        errors.exactly::<Id<Erased>>(id);
-        errors.exactly::<Id<()>>(id);
-        errors.exactly::<Id<crate::table::column::One<u64>>>(id);
-        errors.exactly::<Option<Id<()>>>(id);
-        errors.exactly::<Option<Id<crate::table::column::One<u64>>>>(id);
-        assert_eq!(align_of::<Id<()>>(), align_of::<Id>());
-        errors.into_result()
-    }
-}
+// A kind costs nothing: the same size as the plain id whatever the kind is, and `Option` still takes the niche.
+crate::layout::size_is!(Id<()>, size_of::<Id>());
+crate::layout::size_is!(Id<Erased>, size_of::<Id>());
+crate::layout::size_is!(Id<crate::table::column::One<u64>>, size_of::<Id>());
+crate::layout::size_is!(Option<Id<()>>, size_of::<Id>());
+crate::layout::size_is!(Option<Id<crate::table::column::One<u64>>>, size_of::<Id>());

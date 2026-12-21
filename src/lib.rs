@@ -282,13 +282,12 @@ mod database;
 mod database_impl;
 mod durability;
 mod erasure;
-#[cfg(all(test, feature = "persistence"))]
+#[cfg(feature = "persistence")]
 mod error_sizes;
 mod event;
 mod existence;
 pub mod frozen;
 mod generation;
-#[cfg(test)]
 mod layout;
 #[cfg(feature = "rustc_type_ir")]
 mod marker;

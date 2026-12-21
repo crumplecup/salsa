@@ -1541,6 +1541,9 @@ impl QueryOriginTag {
     }
 }
 
+crate::layout::size_is!(QueryOriginTag, 1);
+crate::layout::size_is!(OriginAndExtraTag, 1);
+
 /// Stores a query origin and optional revision data in one packed value.
 ///
 /// The tag determines how `payload` and `metadata` must be interpreted:
@@ -3440,14 +3443,6 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), 10, "there are ten origins, each its own byte");
-    }
-
-    #[test]
-    fn an_origin_tag_is_one_byte() -> Result<(), crate::layout::LayoutErrors> {
-        let mut errors = crate::layout::LayoutErrors::default();
-        errors.exactly::<OriginAndExtraTag>(1);
-        errors.exactly::<QueryOriginTag>(1);
-        errors.into_result()
     }
 
     #[cfg(feature = "persistence")]
