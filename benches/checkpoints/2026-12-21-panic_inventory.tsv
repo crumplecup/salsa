@@ -8,8 +8,8 @@ src/container.rs:537	external	expect	let length = u64::from_le_bytes(trailer[..8
 src/container.rs:538	external	expect	let hash = u64::from_le_bytes(trailer[8..16].try_into().expect("eight bytes"));
 src/container.rs:573	external	expect	let mut block = vec![0; usize::try_from(block_end - start).expect("a block fits")];
 src/cycle.rs:417	keep:internal	assert_eq	assert_eq!(
-src/database.rs:1395	external	expect	let serializer = serializer.take().expect(
-src/database.rs:1407	external	expect	result.expect("`Ingredient::serialize` must invoke the serialization callback")
+src/database.rs:1393	external	expect	let serializer = serializer.take().expect(
+src/database.rs:1405	external	expect	result.expect("`Ingredient::serialize` must invoke the serialization callback")
 src/flatten.rs:191	external	expect	*span = u32::try_from(end - u64::from(*before)).expect("fewer than 2^32 edges");
 src/flatten.rs:787	external	expect	let number = u32::try_from(self.edges.len()).expect("fewer than 2^32 persisted edges");
 src/flatten.rs:1474	external	panic	.unwrap_or_else(|| panic!("a live memo must own its restored set {number}"))
@@ -68,9 +68,8 @@ src/tracked_struct.rs:1689	type:liveness token	panic	panic!("write lock taken; v
 src/views.rs:261	type:identity (storage brand)	assert_eq	assert_eq!(
 src/views.rs:275	type:identity (storage brand)	expect	.expect("the cast that was just registered is of the view it was registered for")
 src/views.rs:299	type:identity (storage brand)	panic	panic!(
-src/zalsa.rs:249	type:identity (storage brand)	assert	assert!(v <= Self::MAX_INDEX);
-src/zalsa.rs:784	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
-src/zalsa.rs:1948	type:identity (storage brand)	panic	panic!("ingredient `{name}` was not registered")
+src/zalsa.rs:794	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
+src/zalsa.rs:1964	type:identity (storage brand)	panic	panic!("ingredient `{name}` was not registered")
 src/zalsa_local.rs:197	keep:misuse	assert	assert!(!slot.busy.replace(true), "this scratch is already in use");
 src/zalsa_local.rs:244	keep:misuse	assert	assert!(!slot.busy.get(), "this scratch is already in use");
 src/zalsa_local.rs:456	keep:misuse	panic	panic!("can only use `specify` inside a tracked function");
@@ -130,4 +129,4 @@ src/table/column.rs:196	type:typed ingredient index	panic	panic!(
 src/tracked_struct/slot.rs:245	type:ownership once	unwrap	.unwrap();
 src/tracked_struct/slot.rs:324	type:ownership once	expect	.expect("the write guard owns this slot's lock");
 src/tracked_struct/slot.rs:471	type:ownership once	expect	.expect("the free-slot owner excludes writers");
-src/zalsa/registrar.rs:87	keep:internal	assert_eq	assert_eq!(
+src/zalsa/registrar.rs:88	keep:internal	assert_eq	assert_eq!(

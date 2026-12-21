@@ -416,8 +416,7 @@ pub(super) fn read_of_saved(
     let keys = said
         .into_iter()
         .map(|(ingredient, id, held)| {
-            let ingredient = (ingredient <= IngredientIndex::MAX_INDEX)
-                .then(|| IngredientIndex::new(ingredient))?;
+            let ingredient = IngredientIndex::admit(ingredient)?;
             Some((
                 DatabaseKeyIndex::new(ingredient, Id::try_from_bits(id)?),
                 held,

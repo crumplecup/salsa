@@ -72,7 +72,8 @@ impl Registrar {
     /// what it asked for. Called only through [`ErasedJar`], which is made only for a jar that is not in yet.
     pub(crate) fn add_jar<J: Jar>(&mut self) -> IngredientIndex {
         let deps = J::dependencies(self);
-        let index = IngredientIndex::new(self.ingredients.len() as u32);
+        // A count past what an index can be is held back by the check below, that the ingredient has the index it was given.
+        let index = IngredientIndex::from_stored(self.ingredients.len() as u32);
         let ingredients = J::create_ingredients(self, index, deps);
         for mut ingredient in ingredients {
             let expected_index = ingredient.ingredient_index();

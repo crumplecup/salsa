@@ -2286,7 +2286,7 @@ impl QueryEdge {
         QueryEdge {
             index: NonZeroU32::MIN,
             generation: 0,
-            ingredient: const { IngredientIndex::new(IngredientIndex::MAX_INDEX) },
+            ingredient: const { IngredientIndex::from_stored(IngredientIndex::MAX_INDEX) },
         }
     }
 
@@ -2305,7 +2305,7 @@ impl QueryEdge {
             // The number of a set is below the last, as there are not so many sets.
             index: NonZeroU32::MIN.saturating_add(number.number()),
             generation: 0,
-            ingredient: const { IngredientIndex::new(IngredientIndex::MAX_INDEX - 1) },
+            ingredient: const { IngredientIndex::from_stored(IngredientIndex::MAX_INDEX - 1) },
         }
     }
 
@@ -2879,12 +2879,11 @@ pub(crate) mod persistence {
                             .ok_or_else(|| E::custom("an edge has an id with no index"))?;
                         let index = u32::try_from(ingredient >> 1)
                             .ok()
-                            .filter(|index| *index <= crate::IngredientIndex::MAX_INDEX)
+                            .and_then(crate::IngredientIndex::admit)
                             .ok_or_else(|| {
                                 E::custom("an edge has an ingredient that is not one")
                             })?;
-                        let ingredient =
-                            crate::IngredientIndex::new(index).with_tag(ingredient & 1 != 0);
+                        let ingredient = index.with_tag(ingredient & 1 != 0);
                         edges.push(
                             QueryEdge::saved(id, ingredient)
                                 .map_err(crate::restore::dependency_error)?,

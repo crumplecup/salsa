@@ -1026,15 +1026,13 @@ mod persistence {
             let mut seen = crate::hash::FxHashSet::default();
             let mut previous_kind = crate::zalsa::JarKind::Struct;
             for &index in indices {
-                if index > IngredientIndex::MAX_INDEX || index as usize >= count {
+                let Some(ingredient) = zalsa.admit_ingredient(index) else {
                     return Err(errors.state(RestoreStateError::InvalidIngredient { index, count }));
-                }
+                };
                 if !seen.insert(index) {
                     return Err(errors.state(RestoreStateError::DuplicateIngredient { index }));
                 }
-                let kind = zalsa
-                    .lookup_ingredient(IngredientIndex::new(index))
-                    .jar_kind();
+                let kind = zalsa.lookup_ingredient(ingredient).jar_kind();
                 if kind < previous_kind {
                     return Err(errors.state(RestoreStateError::IngredientOrder { index }));
                 }
@@ -1269,7 +1267,7 @@ mod persistence {
             let _restoring =
                 crate::stamps::Restoring::enter(self.header.runtime.current_revision());
             let _blobs = crate::blob::Reading::enter(self.header._format.blobs());
-            let index = IngredientIndex::new(index); // validated by begin_restore
+            let index = IngredientIndex::from_stored(index); // validated by begin_restore
             let (mut ingredient, decoding) = staged.decoding(index);
             let result =
                 DeserializeIngredient(ingredient.ingredient(), decoding).deserialize(deserializer);
@@ -1547,13 +1545,12 @@ mod persistence {
         zalsa: &Zalsa,
         index: u32,
     ) -> Result<IngredientIndex, E> {
-        let count = zalsa.ingredients().count();
-        if index > IngredientIndex::MAX_INDEX || index as usize >= count {
-            return Err(crate::restore::state_error(
-                crate::RestoreStateError::InvalidIngredient { index, count },
-            ));
-        }
-        Ok(IngredientIndex::new(index))
+        zalsa.admit_ingredient(index).ok_or_else(|| {
+            crate::restore::state_error(crate::RestoreStateError::InvalidIngredient {
+                index,
+                count: zalsa.ingredients().count(),
+            })
+        })
     }
 
     struct DeserializeIngredients<'db>(&'db mut Zalsa);

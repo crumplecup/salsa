@@ -244,10 +244,23 @@ impl IngredientIndex {
     /// This reserves one bit for an optional tag.
     pub(crate) const MAX_INDEX: u32 = MAX_INGREDIENT_INDEX;
 
-    /// Create an ingredient index from a `u32`.
+    /// Create an ingredient index from a `u32` that a test knows to be one.
+    #[cfg(test)]
     pub(crate) const fn new(v: u32) -> Self {
         assert!(v <= Self::MAX_INDEX);
         Self(v, std::marker::PhantomData)
+    }
+
+    /// The index that a number from outside (a saved state, a key read back) is, if it is within what an index can be: the one check of the
+    /// number, which is made here and not by whoever holds it afterwards. Whether the storage has an ingredient at it is
+    /// [`Zalsa::admit_ingredient`]'s.
+    #[cfg(feature = "persistence")]
+    pub(crate) const fn admit(v: u32) -> Option<Self> {
+        if v <= Self::MAX_INDEX {
+            Some(Self(v, std::marker::PhantomData))
+        } else {
+            None
+        }
     }
 
     /// The index that was stored as a `u32` (in a cache, or packed in an origin or an edge): every bit pattern is taken to the capacity of the
@@ -375,10 +388,7 @@ impl Decoding<'_> {
             input,
             key: id,
         };
-        if input > IngredientIndex::MAX_INDEX {
-            return Err(invalid_key());
-        }
-        let input = IngredientIndex::new(input);
+        let input = IngredientIndex::admit(input).ok_or_else(invalid_key)?;
         // The key of a memo is of an input that is not the query itself: the held index is a `match` arm.
         let Pick::Other(other) = self.others.classify(input) else {
             return Err(invalid_key());
@@ -1043,6 +1053,13 @@ impl Zalsa {
         }
     }
 
+    /// The index that a number from outside is, if this storage has an ingredient at it.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn admit_ingredient(&self, number: u32) -> Option<IngredientIndex> {
+        let index = IngredientIndex::admit(number)?;
+        ((number as usize) < self.store.ingredients_vec.len()).then_some(index)
+    }
+
     /// Makes the pages that a saved state says it had, in their order, before any slot is written: the owner of each is an ingredient
     /// that owns pages, and makes an empty page of its own slots. A page that this storage already has is the page, if it has the owner
     /// that is said. So the page of every saved slot is there with its owner when the slot is restored, and nothing is made to stand
@@ -1058,13 +1075,12 @@ impl Zalsa {
         let count = self.store.ingredients_vec.len();
         let table = self.table();
         for (page, &owner) in owners.iter().enumerate() {
-            if owner > IngredientIndex::MAX_INDEX || owner as usize >= count {
+            let Some(index) = self.admit_ingredient(owner) else {
                 return Err(RestoreStateError::InvalidIngredient {
                     index: owner,
                     count,
                 });
-            }
-            let index = IngredientIndex::new(owner);
+            };
             if let Some(existing) = table.page_owner(page) {
                 if existing != index {
                     return Err(RestoreStateError::PageOwnerMismatch { page, index: owner });

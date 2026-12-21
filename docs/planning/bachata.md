@@ -502,6 +502,24 @@ registrar's copy of it and `Jar::id_struct_type_id` (six implementations) are go
 967,859. What is left of the struct kind on pages is the typed owner (`IngredientIndex<Struct>` on `Page`), which no reader needs any more
 for totality: every reader of a page's owner now either gets it from the page (total) or checks a number from outside (`initialized_*`).
 
+`IngredientIndex::new` (the `MAX_INDEX` assert) is test-only now (same day): a number from outside is admitted once, by
+`IngredientIndex::admit` (within what an index can be) and `Zalsa::admit_ingredient` (and the storage has an ingredient there), at the
+six places that checked it by hand and then asserted it again; a number the storage stored itself is `from_stored` (masked, total); the
+registrar counts with `from_stored`, and an overflow past 2^31 ingredients is held by the check that an ingredient has the index it was
+given. Census 133 -> 132; `fetch_path` 967,859.
+
+Views, which remain (`views.rs` x3, `function.rs` `view_unregistered`), are one problem with a known shape and not four: the registry of
+casts from the concrete database to `dyn View` is keyed by a runtime type and filled by the first query that takes the view. (1) The
+`assert_eq` of the source type in `Views::add` is the proof that `Concrete` is the type the storage was made for: a `Views<Db>` minted
+by `Storage<Db>` (a `repr(transparent)` over the untyped one), handed out by a `ViewsOf<Db>` door that `#[salsa::db]` calls with `Self`, so
+the assertion is a type equation. It needs the macro to be able to name the storage's type, which `Storage<Self>` in the struct says.
+(2) The `expect` after `push` is the proof that the cast just pushed is of the view: it needs a second `unsafe` call of `typed` to remove,
+which the no-new-unsafe rule refuses, so it waits for (1) to make the registry generic. (3) `downcaster_for`'s panic and
+`view_unregistered` are the same missing token, "this view is registered": the typed caster is the proof, and the persisted-memo paths
+(`accumulated_in`, `accumulated_revisions`) take the ingredient's cached caster as an `Option`; the token to thread is a
+`ViewReady<View>` minted by `init_view_casters` (which then returns the functions whose view no query has registered, as a typed error
+instead of leaving the first read to panic).
+
 Not touched by the registrar, and why: the views (`views.rs`, `function.rs` `view_unregistered`) are registered lazily at run time by the
 first query that takes them (`init_view_casters`, `zalsa_register_downcaster`), so they are a second dynamic registry with its own
 construction phase, not part of the jars'; a struct used on a database that was not given its jar (`Struct::new(&db)` with no `inventory`)

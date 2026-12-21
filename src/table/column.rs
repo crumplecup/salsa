@@ -43,7 +43,7 @@ impl SlotPos {
     }
 
     fn ingredient(self) -> IngredientIndex {
-        IngredientIndex::new(self.ingredient_number())
+        IngredientIndex::from_stored(self.ingredient_number())
     }
 
     #[inline(always)]
