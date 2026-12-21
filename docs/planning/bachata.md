@@ -358,20 +358,32 @@ What remains, and what each needs (none is a one-site token; each is a decision)
 - **Output hooks** (`mark_validated_output`, `remove_stale_output`) panic for a kind without outputs. The edge would carry the kind of its
   target (`DatabaseKeyIndex<OutputKind>`, minted by the tracked-struct and `specify` constructors, validated when a saved edge is
   restored), which changes the packed edge.
-- **`ErasedMemo::downcast`** (persistence save paths) trusts that the key's ingredient is `self`; the typed form is the column's own
-  `Memo<C>`, reached through the inspection with the ingredient as argument, in both read modes.
+- **`ErasedMemo::downcast`** (done). The column an ingredient reads is its own, so its memo is read as `&Memo<C>` (`memo_of`,
+  `memo_at`, `MemoReader::get_of`; the cold re-execute re-reads the typed slot it holds under the claim). Persistence_gain: -0.18% to
+  +0.01%, save +7 instructions of 149 M.
 - **Setters** panic on a frozen (`NEVER_CHANGE`) field: reachable from user code, and typed only by changing the `to` / `set_x` API, which
   every consumer of the fork calls. That is a decision about the public surface, not a refactor.
 - **`specify`** panics for misuse outside a tracked function or on a struct not created by it: the typed form is a `specify` that takes the
   `Query` of the running function.
 
-## Then, in order
+## Then, by pillar (what each removes)
 
-2. L1 (after step 2): liveness as a type, so the infallible guard exists only for kinds that cannot be gone, and the boundary proofs of a plain fetch
-   (what is left of the +9 instructions on the persistence fetch) come from the typed index of step 1.
-3. L2: capability sub-traits, which step 1's per-kind index makes reachable without a runtime check.
-4. L4: protocol tokens.
-5. L3 leftovers and L5 edges; Miri over the `unsafe` diff at the end of the plan.
+Each pillar is one missing contract with one token. Counts are text counts (unsafe sites per file) and include marker impls.
+
+1. **Identity: what an id is.** Plain `fetch` re-asserts the page type (`Table::guard`) and trusts the handle (`guard_of_live`). The
+   session path already carries the guard. For plain fetch the id has to carry its kind (`Id<S>`) and the storage has to be branded
+   (`prototypes/brand`): the kind alone does not remove the check, because a handle of another database has the same kind.
+2. **Liveness.** `Slot::lock` / `try_lock` (`table.rs`) and `assert_validated` (`interned.rs`): make the current-revision token the
+   only way to lock, so the assert is a type and kinds that cannot be gone have no `Gone` result.
+3. **Type.** Lifetime erasure in `interned.rs` (37 sites: `to_internal_data`, `value<'db>`) behind one guard-borrowed constructor;
+   the database cast in `views.rs` (11) from a caster minted by `Storage<Db>`. Marker impls (`trace.rs` 32, `salsa_value.rs` 19)
+   shrink by structural derivation, which lowers the count and not the risk.
+4. **Protocol.** `specify` takes the running `Query`; an output edge carries `DatabaseKeyIndex<OutputKind>` (changes the packed edge).
+5. **Layout.** The tag of `OriginAndExtra` / `allocate_derived_with_header` (`zalsa_local.rs`, 30): decode once into a borrowed
+   `Origin<'a>`, one unsafe for all variants; measure first, the packed layout is there for size.
+6. **Reclamation.** `function/delete.rs` (11): one `Reader<'e>` epoch token; some unsafe stays.
+
+Setters on a frozen field are the one panic whose token is the public API: a setter that exists only for fields that can change.
 
 ## Measuring in rust-analyzer
 
