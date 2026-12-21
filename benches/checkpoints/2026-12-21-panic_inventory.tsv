@@ -14,10 +14,8 @@ src/flatten.rs:191	external	expect	*span = u32::try_from(end - u64::from(*before
 src/flatten.rs:787	external	expect	let number = u32::try_from(self.edges.len()).expect("fewer than 2^32 persisted edges");
 src/flatten.rs:1474	external	panic	.unwrap_or_else(|| panic!("a live memo must own its restored set {number}"))
 src/frozen.rs:279	keep:poison	assert	::core::assert!(
-src/function.rs:934	type:identity (storage brand)	panic	panic!("recorded memo belongs to another storage");
-src/function.rs:987	type:identity (storage brand)	panic	panic!(
-src/function.rs:1127	type:identity (storage brand)	panic	panic!("recorded memo belongs to another storage");
-src/function.rs:2145	type:persist capability	assert	assert!(
+src/function.rs:980	type:identity (storage brand)	panic	panic!(
+src/function.rs:2130	type:persist capability	assert	assert!(
 src/hash.rs:21	keep:internal	unreachable	unreachable!("`TypeId` calls `write_u64`");
 src/id.rs:131	external	expect	Self::try_from_bits(bits).expect("attempted to create invalid `Id`")
 src/ingredient.rs:599	type:ingredient capability	unimplemented	unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
@@ -104,10 +102,10 @@ src/accumulator/accumulated.rs:86	type:typed map	unwrap	Ok(self.as_dyn_any().dow
 src/accumulator/accumulated.rs:92	type:typed map	unwrap	.unwrap()
 src/accumulator/accumulated.rs:147	type:typed map	unwrap	Ok(decoded.as_dyn_any().downcast_ref().unwrap())
 src/function/backdate.rs:92	keep:misuse	panic	panic!("{message}");
+src/function/delete.rs:753	type:ownership once	expect	.expect("memo ownership is transferred once")
 src/function/delete.rs:760	type:ownership once	expect	.expect("memo ownership is transferred once")
-src/function/delete.rs:767	type:ownership once	expect	.expect("memo ownership is transferred once")
+src/function/delete.rs:791	type:ownership once	expect	.expect("memo ownership is transferred once")
 src/function/delete.rs:798	type:ownership once	expect	.expect("memo ownership is transferred once")
-src/function/delete.rs:805	type:ownership once	expect	.expect("memo ownership is transferred once")
 src/function/execute.rs:873	type:protocol token (claim / blocked edge)	unreachable	unreachable!(
 src/function/execute.rs:885	type:protocol token (claim / blocked edge)	expect	let last_provisional_value = last_provisional_value.expect(
 src/function/execute.rs:1255	keep:internal	panic	panic!("{database_key_index:?}: execute: too many cycle iterations")

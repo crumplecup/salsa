@@ -810,6 +810,43 @@ impl<C: Configuration> crate::table::memo::HasColumn<Memo<C>> for IngredientImpl
 }
 
 impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>> {
+    /// Where a memo that a newer one replaced goes, when a layer is recorded or a kept result waits for its memo: to the
+    /// layer being recorded, to the kept results when the layer that is in force read it, and otherwise to be freed.
+    #[cfg(feature = "persistence")]
+    #[cold]
+    #[inline(never)]
+    fn retain_replaced_in_layers(self, id: Id, replaced: Option<delete::OwnedAs<memo::Memo<C>>>) {
+        let this = self.ingredient();
+        let replaced =
+            replaced.map(|old| delete::RetireOnDrop::new(&this.deleted_entries, old.into_shared()));
+        let recording = self
+            .layers
+            .recording
+            .load(std::sync::atomic::Ordering::Acquire);
+        let Some(old_value) = replaced else {
+            if recording {
+                this.layers.note_created(id);
+            }
+            return;
+        };
+        let makes_structs = recording
+            && old_value
+                .as_ref()
+                .header
+                .tracked_output_ids()
+                .next()
+                .is_some();
+        // Each branch consumes the owner once; no copied pointer and flag
+        // can accidentally give the allocation to two retention paths.
+        if let Some(read) = this.layers.take_pending_read(id) {
+            self.keep_variant(id, read, old_value.into_inner());
+        } else if recording {
+            this.deleted_entries
+                .record_or_retire(id, old_value.into_inner(), makes_structs);
+        } else {
+            this.deleted_entries.push_owned(old_value.into_inner());
+        }
+    }
     #[cfg(feature = "persistence")]
     fn insert_memo(
         self,
@@ -847,7 +884,7 @@ impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>> {
             },
         );
         if let memo::Replaced::ToLayers(replaced) = replaced {
-            this.retain_replaced_in_layers(key.key_index(), replaced);
+            self.retain_replaced_in_layers(key.key_index(), replaced);
         }
         new
     }
@@ -910,9 +947,9 @@ impl<C: Configuration> IngredientImpl<C> {
     #[cfg(feature = "persistence")]
     fn take_replaced_struct_makers(
         &self,
-        access: crate::zalsa::OwnReclamation<'_, '_>,
+        own: crate::zalsa::OwnReclamation<'_, '_>,
     ) -> (layer_slots::Taken<C>, Vec<Id>) {
-        let access = access.access();
+        let access = own.access();
         let of = replaced::Of {
             name: C::DEBUG_NAME,
             index: self.index.erase(),
@@ -924,16 +961,9 @@ impl<C: Configuration> IngredientImpl<C> {
         for (id, kept) in self.deleted_entries.take_recorded_stale() {
             // The first memo replaced for a key is the one that was there before.
             if !seen.insert(id) {
-                kept.release_exclusive(access);
+                kept.release(own);
             } else if replaced::put_back(access, &of, id, kept.header()) {
-                let boxed = kept.try_reclaim_exclusive(access).unwrap_or_else(|owner| {
-                    // Ingredient identity was validated before taking the log. A
-                    // foreign owner means an internal ownership invariant failed;
-                    // retain its allocation rather than invalidate foreign readers.
-                    std::mem::forget(owner);
-                    panic!("recorded memo belongs to another storage");
-                });
-                put_back.push((id, boxed));
+                put_back.push((id, kept.reclaim(own)));
             } else {
                 // Freed with the next revision, as a replaced memo is: a reference to it may be out.
                 self.deleted_entries.retire_logged(kept);
@@ -941,43 +971,6 @@ impl<C: Configuration> IngredientImpl<C> {
             }
         }
         (put_back, stale)
-    }
-
-    /// Where a memo that a newer one replaced goes, when a layer is recorded or a kept result waits for its memo: to the
-    /// layer being recorded, to the kept results when the layer that is in force read it, and otherwise to be freed.
-    #[cfg(feature = "persistence")]
-    #[cold]
-    #[inline(never)]
-    fn retain_replaced_in_layers(&self, id: Id, replaced: Option<delete::OwnedAs<memo::Memo<C>>>) {
-        let replaced =
-            replaced.map(|old| delete::RetireOnDrop::new(&self.deleted_entries, old.into_shared()));
-        let recording = self
-            .layers
-            .recording
-            .load(std::sync::atomic::Ordering::Acquire);
-        let Some(old_value) = replaced else {
-            if recording {
-                self.layers.note_created(id);
-            }
-            return;
-        };
-        let makes_structs = recording
-            && old_value
-                .as_ref()
-                .header
-                .tracked_output_ids()
-                .next()
-                .is_some();
-        // Each branch consumes the owner once; no copied pointer and flag
-        // can accidentally give the allocation to two retention paths.
-        if let Some(read) = self.layers.take_pending_read(id) {
-            self.keep_variant(id, read, old_value.into_inner());
-        } else if recording {
-            self.deleted_entries
-                .record_or_retire(id, old_value.into_inner(), makes_structs);
-        } else {
-            self.deleted_entries.push_owned(old_value.into_inner());
-        }
     }
 
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
@@ -1091,7 +1084,7 @@ where
         } else {
             // What was kept is freed now.
             self.deleted_entries
-                .stop_recording(|memo| memo.release_exclusive(access.access()));
+                .stop_recording(|memo| memo.release(access));
         }
         self.layers
             .recording
@@ -1117,15 +1110,7 @@ where
         // and the later ones are the flipped state's own steps. A key that got its memo during the flip had none.
         let mut seen = rustc_hash::FxHashSet::default();
         for (id, kept) in self.deleted_entries.take_recorded() {
-            let boxed = kept
-                .try_reclaim_exclusive(access.access())
-                .unwrap_or_else(|owner| {
-                    // Ingredient identity was validated before taking the log. A
-                    // foreign owner means an internal ownership invariant failed;
-                    // retain its allocation rather than invalidate foreign readers.
-                    std::mem::forget(owner);
-                    panic!("recorded memo belongs to another storage");
-                });
+            let boxed = kept.reclaim(access);
             if seen.insert(id) && !created.contains(&id) {
                 slots.put(id, Some(boxed));
             }

@@ -304,6 +304,12 @@ impl ReclaimingFunction<'_, '_> {
 
 #[cfg(feature = "persistence")]
 impl<'guard> MemoReclamation<'guard> {
+    /// The reclamation of this storage as the own one of an ingredient that is in it, for a test of what that proves.
+    #[cfg(test)]
+    pub(crate) fn own_for_test(&self) -> OwnReclamation<'_, 'guard> {
+        OwnReclamation { access: self }
+    }
+
     /// The function at `index` of this storage, if it is one.
     pub(crate) fn function(
         &self,
@@ -313,11 +319,6 @@ impl<'guard> MemoReclamation<'guard> {
             function: self.zalsa.lookup_ingredient(index).as_function()?,
             access: OwnReclamation { access: self },
         })
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(crate) fn storage(&self) -> &Zalsa {
-        self.zalsa
     }
 
     #[cfg(feature = "persistence")]

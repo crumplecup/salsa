@@ -58,21 +58,16 @@ impl<M> Logged<M> {
         self.0.header()
     }
 
-    /// The memo as the box it was made as, through the exclusive capability of the storage that published it. A foreign capability returns
-    /// the memo unchanged, preserving its readers.
-    pub(super) fn try_reclaim_exclusive(
-        self,
-        access: &crate::zalsa::MemoReclamation<'_>,
-    ) -> Result<Box<M>, Self> {
-        let Some(expired) = Expired::by_exclusive_access(self.0.publication, access) else {
-            return Err(self);
-        };
+    /// The memo as the box it was made as, through the exclusive reclamation of the storage that has the ingredient whose log it came out
+    /// of: there is no other storage to give, and nothing to compare (see [`Expired::of_own_log`]).
+    pub(super) fn reclaim(self, access: crate::zalsa::OwnReclamation<'_, '_>) -> Box<M> {
+        let expired = Expired::of_own_log(access);
         let allocation = Retiring(self.0.into_raw().cast());
-        Ok(expired.reclaim(allocation))
+        expired.reclaim(allocation)
     }
 
-    pub(super) fn release_exclusive(self, access: &crate::zalsa::MemoReclamation<'_>) {
-        drop(self.try_reclaim_exclusive(access));
+    pub(super) fn release(self, access: crate::zalsa::OwnReclamation<'_, '_>) {
+        drop(self.reclaim(access));
     }
 }
 
@@ -220,15 +215,13 @@ impl Expired {
             .then_some(Self(()))
     }
 
-    /// Exclusive access to the storage that published an allocation excludes its readers, those
-    /// borrowed from the access itself included.
-    fn by_exclusive_access(
-        published: Published,
-        access: &crate::zalsa::MemoReclamation<'_>,
-    ) -> Option<Self> {
-        published
-            .is_none_or(|(storage, _)| storage == access.storage().nonce())
-            .then_some(Self(()))
+    /// Exclusive reclamation of the storage that has an ingredient excludes the readers of what its log holds, those borrowed from the
+    /// access itself included. The log of an ingredient holds only what its own storage published: a memo gets in only through
+    /// [`Bound::retain_replaced_in_layers`], which is the `Bound` ingredient's, in the storage that the `Bound` says it is in, and that
+    /// storage is the one `access` is of, as an ingredient is in one storage for as long as it is. So there is no publishing storage to
+    /// compare with the one reclaiming.
+    fn of_own_log(_access: crate::zalsa::OwnReclamation<'_, '_>) -> Self {
+        Self(())
     }
 
     /// An allocation that was never published has no aliases.
@@ -842,33 +835,24 @@ mod tests {
         }
     }
 
+    /// What a log holds is reclaimed through the reclamation of the storage that has the ingredient of the log, after the readers of the
+    /// current revision, which exclusive access excludes.
     #[cfg(feature = "persistence")]
     #[test]
-    fn exclusive_reclamation_checks_storage_and_accepts_current_revision() {
+    fn a_logged_memo_is_reclaimed_by_the_reclamation_of_its_own_storage() {
         let mut zalsa = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
-        let mut foreign = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
         let drops = Arc::new(AtomicUsize::new(0));
         let owner = SharedBox::published(Box::new(CountDrop(drops.clone())), &zalsa);
         let pointer = owner.pointer();
         // SAFETY: The reader expires before borrowing the owning storage exclusively.
         let reader = unsafe { pointer.as_ref() };
-        let owner = {
-            let mut memos = foreign.exclusive_memos();
-            let Err(owner) = Logged::<CountDrop>(owner.erase_unheaded(), PhantomData)
-                .try_reclaim_exclusive(&memos.reclamation())
-            else {
-                panic!("foreign storage cannot reclaim this allocation");
-            };
-            owner
-        };
         assert_eq!(reader.0.load(Ordering::SeqCst), 0);
         let revision = zalsa.current_revision();
         {
             let mut memos = zalsa.exclusive_memos();
-            let boxed = owner
-                .try_reclaim_exclusive(&memos.reclamation())
-                .ok()
-                .expect("exclusive access excludes current-revision readers");
+            let access = memos.reclamation();
+            let own = access.own_for_test();
+            let boxed = Logged::<CountDrop>(owner.erase_unheaded(), PhantomData).reclaim(own);
             assert_eq!(drops.load(Ordering::SeqCst), 0);
             drop(boxed);
         }
