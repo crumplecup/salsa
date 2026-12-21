@@ -10,7 +10,7 @@ use std::hash::BuildHasherDefault;
 use hashbrown::HashMap;
 use rustc_hash::FxHashMap;
 
-use super::{ErasedJar, JarIndices};
+use super::ErasedJar;
 use crate::hash::TypeIdHasher;
 use crate::ingredient::Jar;
 use crate::registry::Registry;
@@ -57,20 +57,25 @@ impl Registrar {
         }
     }
 
-    /// Adds the ingredients of `jar`, once: a jar that is in is not added again.
-    pub(crate) fn insert_jar(&mut self, jar: ErasedJar) {
-        let jar_type_id = (jar.type_id)();
-
-        let index = IngredientIndex::new(self.ingredients.len() as u32);
-
-        if self.jar_map.contains_key(&jar_type_id) {
-            return;
+    /// Adds `jar` after what it depends on, once, and says the index of its first ingredient: a jar that is in is not added again, and says
+    /// where it is.
+    #[doc(hidden)]
+    pub fn insert_jar(&mut self, jar: ErasedJar) -> IngredientIndex {
+        if let Some(&index) = self.jar_map.get(&(jar.type_id)()) {
+            return index;
         }
-
+        let index = (jar.add)(self);
         #[cfg(feature = "persistence")]
         self.jars.push(jar);
+        index
+    }
 
-        let ingredients = (jar.create_ingredients)(self, index);
+    /// Adds the jar `J`: what it depends on is added first, so the index it takes is the one after them, and what it was given of them is
+    /// what it asked for. Called only through [`ErasedJar`], which is made only for a jar that is not in yet.
+    pub(crate) fn add_jar<J: Jar>(&mut self) -> IngredientIndex {
+        let deps = J::dependencies(self);
+        let index = IngredientIndex::new(self.ingredients.len() as u32);
+        let ingredients = J::create_ingredients(self, index, deps);
         for mut ingredient in ingredients {
             let expected_index = ingredient.ingredient_index();
             if ingredient.as_resettable_mut().is_some() {
@@ -91,10 +96,9 @@ impl Registrar {
             );
         }
 
-        self.jar_map.insert(jar_type_id, index);
-
-        self.id_struct_types
-            .insert(index, (jar.id_struct_type_id)());
+        self.jar_map.insert(TypeId::of::<J>(), index);
+        self.id_struct_types.insert(index, J::id_struct_type_id());
+        index
     }
 
     /// Gives the struct at `struct_ingredient_index` a column: what acts on the memos of a function in the struct's slots without their type.
@@ -144,15 +148,6 @@ impl Registrar {
             requiring_reset: self.requiring_reset,
             #[cfg(feature = "persistence")]
             memo_ingredient_indices: self.memo_ingredient_indices,
-        }
-    }
-}
-
-impl JarIndices for Registrar {
-    fn lookup_jar_by_type<J: Jar>(&self) -> IngredientIndex {
-        match self.jar_map.get(&TypeId::of::<J>()) {
-            Some(index) => *index,
-            None => super::jar_not_registered(std::any::type_name::<J>()),
         }
     }
 }

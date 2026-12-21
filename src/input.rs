@@ -98,9 +98,14 @@ impl<C: Configuration> Default for JarImpl<C> {
 }
 
 impl<C: Configuration> Jar for JarImpl<C> {
+    type Deps = ();
+
+    fn dependencies(_registrar: &mut crate::zalsa::Registrar) {}
+
     fn create_ingredients(
         _registrar: &mut crate::zalsa::Registrar,
         struct_index: crate::zalsa::IngredientIndex,
+        _deps: (),
     ) -> Vec<Box<dyn Ingredient>> {
         let struct_ingredient: IngredientImpl<C> = IngredientImpl::new(struct_index);
 

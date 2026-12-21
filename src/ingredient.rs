@@ -14,12 +14,20 @@ use crate::{DatabaseKeyIndex, Id, Revision};
 ///
 /// Each type implementing jar can be added to the database at most once.
 pub trait Jar: Any {
+    /// What the jar needs of the jars it depends on: the indices that it was given of them.
+    type Deps;
+
+    /// Adds the jars that this one depends on, if they are not in, and says what the jar needs of them. This runs before the jar takes
+    /// its index, so what it adds is before it.
+    fn dependencies(registrar: &mut crate::zalsa::Registrar) -> Self::Deps;
+
     /// Create the ingredients given the index of the first one.
     ///
     /// All subsequent ingredients will be assigned contiguous indices.
     fn create_ingredients(
         registrar: &mut crate::zalsa::Registrar,
         first_index: IngredientIndex,
+        deps: Self::Deps,
     ) -> Vec<Box<dyn Ingredient>>;
 
     /// This returns the [`TypeId`] of the ID struct, that is, the struct that wraps `salsa::Id`

@@ -310,8 +310,12 @@ macro_rules! setup_tracked_struct {
             impl $zalsa::SalsaStructInDb for $Struct<'_> {
                 const LEAF_TYPE_IDS: &'static [$zalsa::TypeId] = &[$zalsa::TypeId::of::<$Struct<'static>>()];
 
-                fn lookup_ingredient_index(aux: &impl $zalsa::JarIndices) -> $zalsa::IngredientIndices {
+                fn lookup_ingredient_index(aux: &$zalsa::Zalsa) -> $zalsa::IngredientIndices {
                     aux.lookup_jar_by_type::<$zalsa_struct::JarImpl<$Configuration>>().into()
+                }
+
+                fn register(registrar: &mut $zalsa::Registrar) -> $zalsa::IngredientIndices {
+                    registrar.insert_jar($zalsa::ErasedJar::erase::<Self>()).into()
                 }
 
                 fn entries(

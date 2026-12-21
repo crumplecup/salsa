@@ -104,7 +104,11 @@ pub trait SalsaStructInDb: Sized {
     /// While implementors of this trait may call [`Zalsa::lookup_jar_by_type`]
     /// to create the ingredient, they aren't required to. For example, supertypes recursively
     /// call [`Zalsa::lookup_jar_by_type`] for their variants and combine them.
-    fn lookup_ingredient_index(zalsa: &impl crate::zalsa::JarIndices) -> IngredientIndices;
+    fn lookup_ingredient_index(zalsa: &Zalsa) -> IngredientIndices;
+
+    /// Adds the jars of the struct to the registrar if they are not in, and says their indices: what a function over this struct is
+    /// given, so that it does not rely on the struct having been registered before it.
+    fn register(registrar: &mut crate::zalsa::Registrar) -> IngredientIndices;
 
     /// Returns the IDs of any instances of this struct in the database.
     fn entries(zalsa: &Zalsa) -> impl Iterator<Item = DatabaseKeyIndex> + '_;

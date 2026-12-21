@@ -121,13 +121,23 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             };
 
             #[inline]
-            fn lookup_ingredient_index(__zalsa: &impl zalsa::JarIndices) -> zalsa::IngredientIndices {
+            fn lookup_ingredient_index(__zalsa: &zalsa::Zalsa) -> zalsa::IngredientIndices {
                 zalsa::assert_supertype_no_overlap(
                     stringify!(#enum_name),
                     &[#( <#variant_types_static as zalsa::SalsaStructInDb>::LEAF_TYPE_IDS ),*],
                     &[#( stringify!(#variant_names) ),*],
                 );
                 zalsa::IngredientIndices::merge([ #( <#variant_types as zalsa::SalsaStructInDb>::lookup_ingredient_index(__zalsa) ),* ])
+            }
+
+            #[inline]
+            fn register(__registrar: &mut zalsa::Registrar) -> zalsa::IngredientIndices {
+                zalsa::assert_supertype_no_overlap(
+                    stringify!(#enum_name),
+                    &[#( <#variant_types_static as zalsa::SalsaStructInDb>::LEAF_TYPE_IDS ),*],
+                    &[#( stringify!(#variant_names) ),*],
+                );
+                zalsa::IngredientIndices::merge([ #( <#variant_types as zalsa::SalsaStructInDb>::register(__registrar) ),* ])
             }
 
              fn entries(

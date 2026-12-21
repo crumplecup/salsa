@@ -117,19 +117,6 @@ static NONCE: crate::nonce::NonceGenerator<StorageNonce> = crate::nonce::NonceGe
 #[doc(hidden)]
 pub trait Kind: kind::Sealed {}
 
-/// What a jar's struct is looked up in: the registrar while the storage is made, and the storage once it is.
-#[doc(hidden)]
-pub trait JarIndices {
-    /// The index of the first ingredient of the jar `J`.
-    fn lookup_jar_by_type<J: Jar>(&self) -> IngredientIndex;
-}
-
-impl JarIndices for Zalsa {
-    fn lookup_jar_by_type<J: Jar>(&self) -> IngredientIndex {
-        Zalsa::lookup_jar_by_type::<J>(self)
-    }
-}
-
 mod kind {
     pub trait Sealed {}
 }
@@ -530,10 +517,9 @@ impl Zalsa {
         #[cfg(feature = "persistence")]
         jars.push(ErasedJar::erase::<crate::rows::RowsHasJar>());
 
-        // Ensure structs are initialized before tracked functions.
-        //
-        // We also further sort by debug name, to maintain a consistent ordering across
-        // builds.
+        // Group the jars by kind and sort by debug name, to maintain a consistent ordering of the
+        // indices across builds. Nothing depends on structs being first: a tracked function adds the
+        // jars of its structs before its own, if they are not in (`Jar::dependencies`).
         jars.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.type_name().cmp(b.type_name())));
 
         Self::with_views(views_of, event_callback, jars)
@@ -1715,15 +1701,14 @@ pub struct ErasedJar {
     kind: JarKind,
     type_id: fn() -> TypeId,
     type_name: fn() -> &'static str,
-    id_struct_type_id: fn() -> TypeId,
-    create_ingredients: fn(&mut Registrar, IngredientIndex) -> Vec<Box<dyn Ingredient>>,
+    add: fn(&mut Registrar) -> IngredientIndex,
 }
 
 /// The kind of an `Jar`.
 ///
-/// Note that the ordering of the variants is important. Struct ingredients must be
-/// initialized before tracked functions, as tracked function ingredients depend on
-/// their input struct.
+/// The ordering of the variants is the order that jars are given indices in, so that the indices
+/// are the same across builds. Nothing depends on it for correctness: a tracked function adds the
+/// jars of its input structs before its own, if they are not in.
 #[derive(PartialEq, Eq, PartialOrd, Ord, Clone, Copy, Debug)]
 pub enum JarKind {
     /// An input/tracked/interned struct.
@@ -1747,8 +1732,7 @@ impl ErasedJar {
             #[allow(clippy::incompatible_msrv)]
             type_id: TypeId::of::<I::Jar>,
             type_name: std::any::type_name::<I::Jar>,
-            create_ingredients: <I::Jar>::create_ingredients,
-            id_struct_type_id: <I::Jar>::id_struct_type_id,
+            add: Registrar::add_jar::<I::Jar>,
         }
     }
 

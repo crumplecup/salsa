@@ -194,7 +194,11 @@ macro_rules! setup_tracked_fn {
                     impl $zalsa::SalsaStructInDb for $InternedData<'_> {
                         const LEAF_TYPE_IDS: &'static [$zalsa::TypeId] = &[$zalsa::TypeId::of::<$InternedData>()];
 
-                        fn lookup_ingredient_index(aux: &impl $zalsa::JarIndices) -> $zalsa::IngredientIndices {
+                        fn lookup_ingredient_index(aux: &$zalsa::Zalsa) -> $zalsa::IngredientIndices {
+                            $zalsa::IngredientIndices::empty()
+                        }
+
+                        fn register(_: &mut $zalsa::Registrar) -> $zalsa::IngredientIndices {
                             $zalsa::IngredientIndices::empty()
                         }
 
@@ -603,17 +607,30 @@ macro_rules! setup_tracked_fn {
             impl $zalsa::TrackedFnJar for $fn_name {}
 
             impl $zalsa::Jar for $fn_name {
+                // The indices of the structs this function is over: they are added before it if they are not in, so there is no order that
+                // the jars must be given in.
+                type Deps = $zalsa::IngredientIndices;
+
+                fn dependencies(registrar: &mut $zalsa::Registrar) -> Self::Deps {
+                    $zalsa::macro_if! {
+                        if $needs_interner {
+                            $zalsa::IngredientIndices::empty()
+                        } else {
+                            <$InternedData as $zalsa::SalsaStructInDb>::register(registrar)
+                        }
+                    }
+                }
+
                 fn create_ingredients(
                     registrar: &mut $zalsa::Registrar,
                     first_index: $zalsa::IngredientIndex,
+                    deps: Self::Deps,
                 ) -> Vec<Box<dyn $zalsa::Ingredient>> {
                     let struct_index: $zalsa::IngredientIndices = $zalsa::macro_if! {
                         if $needs_interner {
                             first_index.successor(0).into()
                         } else {
-                            // Note that struct ingredients are created before tracked functions,
-                            // so this cannot panic.
-                            <$InternedData as $zalsa::SalsaStructInDb>::lookup_ingredient_index(&*registrar)
+                            deps
                         }
                     };
 

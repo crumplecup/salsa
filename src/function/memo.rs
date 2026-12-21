@@ -1446,7 +1446,11 @@ mod _memory_usage {
         type Shape = crate::table::column::Many;
         const LEAF_TYPE_IDS: &'static [TypeId] = &[];
 
-        fn lookup_ingredient_index(_: &impl crate::zalsa::JarIndices) -> IngredientIndices {
+        fn lookup_ingredient_index(_: &Zalsa) -> IngredientIndices {
+            unimplemented!()
+        }
+
+        fn register(_: &mut crate::zalsa::Registrar) -> IngredientIndices {
             unimplemented!()
         }
 
