@@ -393,16 +393,15 @@ panics that the ZST lets us delete from the inner path. Cost rule: instructions 
 ### Waves (bottom up; each wave's exit is a census and an instruction table)
 
 - **Wave 0, classify. Done.** All 26 unclassified sites read and classified by message text (`benches/panic_inventory.py`; list in `benches/checkpoints/2026-12-21-panic_inventory.tsv`).
-- **Wave 1, the keystone: the brand. Done, with a finding that changes its scope.** The brand is the session (`Session::adopt` is the
-  one check and returns a typed `Err(OtherStorage)`; `Branded` carries the guard). Sized at `a79ec049` (callgrind of a cached plain
-  fetch, `fetch_path`, default features): 180 instructions, of which the table's checks are about 10 (the page type compare 5, the
-  slot bound 3) and the rest of the table cost is the page-directory walk, twice, which a brand cannot remove. Session reads are 16-26%
-  cheaper (`wide_queries`) because they carry the guard and skip both walks. So a brand on plain handles is worth at most ~5% and a
-  lifetime parameter on every user-visible handle; the plain door keeps its checks as the contract of the plain API (a handle of
-  another database is misuse; the typed door for it is `adopt`). What the wave did remove, by tokens: 5 asserts that compared an
-  erased ingredient to the one called (`OwnMemo`, `OwnOutput`), 2 expects and a second type compare on the cold view cast
-  (`OwnDatabase` holds the `Resident` proof), the `event` unwrap. Brand-class sites 26 -> 18; the 18 are the plain door's checks
-  (table 3), the nonce of a published memo (3), jar registration lookups (about 5, dynamic by `inventory`) and view registration (3).
+- **Wave 1, the keystone: storage brand on the plain path. In progress.** Port the brand so `Id<S>` and handles carry it and
+  `Storage` is the only mint. Steps: (a) `Id<S>` carries the kind, (b) the handle carries the brand, (c) plain `fetch` takes the
+  branded handle and drops the page assert, (d) memo records and the view cast use the brand. This is done for its type safety: the
+  panic and the check are removed by a type, whatever the instruction count says. Done so far by tokens, on the way: 5 asserts that
+  compared an erased ingredient to the one called (`OwnMemo`, `OwnOutput`), 2 expects and a second type compare on the cold view
+  cast (`OwnDatabase` holds the `Resident` proof), the `event` unwrap. Measured for reference only (`a79ec049`, `fetch_path`, default
+  features): a cached plain fetch is 180 instructions, the page type compare 5 and the slot bound 3 of them; the page-directory
+  walk is not the brand's to remove. Brand-class sites 26 -> 15 after the tokens; the plain door's three `table.rs` panics are
+  classified `type:identity (storage brand)` again.
 - **Wave 2, liveness, view and reclamation tokens (pillars 2, 3, 6).** Liveness token for `Slot::lock`/`assert_validated` (2); db caster minted by
   `Storage<Db>` removes `views.rs` casts (3); `Reader<'e>` for `delete.rs` (6).
 - **Wave 3, layout and edges (pillars 5, 4).** `Origin<'a>` decode view; then typed output edge, which changes the packed edge, so it

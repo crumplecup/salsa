@@ -63,10 +63,10 @@ src/table.rs:228	keep:limit	assert	assert!(idx < MAX_PAGES, "the table has no ro
 src/table.rs:277	keep:poison	assert	assert!(idx < PAGE_LEN);
 src/table.rs:490	keep:internal	assert_eq	assert_eq!(
 src/table.rs:667	type:liveness token	unreachable	|| unreachable!("an inspected slot is an initialized one"),
-src/table.rs:701	keep:misuse	panic	.unwrap_or_else(|| panic!("index `{}` is uninitialized", page_index.0));
+src/table.rs:701	type:identity (storage brand)	panic	.unwrap_or_else(|| panic!("index `{}` is uninitialized", page_index.0));
 src/table.rs:903	keep:poison	expect	.expect("collected exactly PAGE_LEN entries");
-src/table.rs:923	keep:misuse	assert	assert!(
-src/table.rs:995	keep:misuse	panic	panic!(
+src/table.rs:923	type:identity (storage brand)	assert	assert!(
+src/table.rs:995	type:identity (storage brand)	panic	panic!(
 src/table.rs:1016	type:liveness token	unreachable	unreachable!()
 src/tracked_struct.rs:530	keep:misuse	expect	.expect("cannot create a tracked struct disambiguator outside of a tracked function")
 src/tracked_struct.rs:544	keep:misuse	expect	.expect("identity was reserved when creating this tracked struct")
