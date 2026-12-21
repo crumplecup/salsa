@@ -79,7 +79,8 @@ traces, exchanges, installs itself) or carries typed handles that the typed side
   What remains of unsafe is `table/column.rs` (a published entry's deref, `Box::from_raw` of a displaced or dropped memo).
   Cost (`benches/checkpoints/2026-12-20-fetch_path.tsv`, instructions per cached fetch): default 179.03 to 180.03 (+0.6%), persistence
   233.03 to 242.03 (+3.9%) once the guard says its struct as a type (`SlotGuard<Sh>`, `Column<M, Sh>`: no ingredient compare on the hit) and
-  after the machine-code pass below after reading the machine code of the hit (a slot kept in memory for a miss: 5 stores; a guard of three words
+  after the machine-code pass below. Inlining `guard_for` in the persistence build (`benches/checkpoints/2026-12-20-guard_for_inline.tsv`, `wide_queries` `cached`): instructions
+  -3.2% but I1 misses +19% (6.34M to 7.56M) and `.text` +155 KB, so it stays out of line (queries share the struct's copy) after reading the machine code of the hit (a slot kept in memory for a miss: 5 stores; a guard of three words
   returned through memory: ~8); `creation` and `memo_layers` are neutral (+0.005%, -0.4%, -0.25%). A slot of a struct that has no query is 40
   bytes smaller (interned 48 to 40), and `ErasedMemo` is 24 bytes, not 32. **Open: the fetch hit is not neutral.** The extra is the second
   directory lookup (boxcar, about 10 instructions) and a few for the guard's position; the prototype's flat model hid both. Not yet measured

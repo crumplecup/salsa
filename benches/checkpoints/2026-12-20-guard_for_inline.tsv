@@ -1,0 +1,7 @@
+label	case	value
+never(d08cb240)	wide_queries_cached_Ir	314988570
+always	wide_queries_cached_Ir	305020162
+never(d08cb240)	wide_queries_cached_I1_misses	6335894
+always	wide_queries_cached_I1_misses	7557674
+never(d08cb240)	wide_queries_text_bytes	12780369
+always	wide_queries_text_bytes	12935121
