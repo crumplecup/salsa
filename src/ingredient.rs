@@ -218,6 +218,16 @@ pub trait PageOwner {
     );
 }
 
+/// What is done to an ingredient when a new revision is about to start.
+///
+/// This moment is important because it means that we have an `&mut`-reference to the database, and hence any pre-existing
+/// `&`-references must have expired. Many ingredients, given an `&'db`-reference to the database, use unsafe code to return
+/// `&'db`-references to internal values. The backing memory for those values can only be freed once an `&mut`-reference to the
+/// database is created.
+pub trait Resettable {
+    fn reset_for_new_revision(&mut self, table: &mut Table);
+}
+
 pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     fn debug_name(&self) -> &'static str;
     fn location(&self) -> &'static Location;
@@ -348,29 +358,12 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// Returns the [`IngredientIndex`] of this ingredient.
     fn ingredient_index(&self) -> IngredientIndex;
 
-    /// Returns true if `reset_for_new_revision` should be called when new revisions start.
-    /// Invoked once when ingredient is added and not after that.
-    fn requires_reset_for_new_revision(&self) -> bool {
-        false
-    }
-
-    /// Invoked when a new revision is about to start.
-    /// This moment is important because it means that we have an `&mut`-reference to the
-    /// database, and hence any pre-existing `&`-references must have expired.
-    /// Many ingredients, given an `&'db`-reference to the database,
-    /// use unsafe code to return `&'db`-references to internal values.
-    /// The backing memory for those values can only be freed once an `&mut`-reference to the
-    /// database is created.
-    ///
-    /// **Important:** to actually receive resets, the ingredient must return true from
-    /// [`Self::requires_reset_for_new_revision`].
-    fn reset_for_new_revision(&mut self, table: &mut Table) {
-        _ = table;
-        panic!(
-            "Ingredient `{}` set `Ingredient::requires_reset_for_new_revision` to true but does \
-            not overwrite `Ingredient::reset_for_new_revision`",
-            self.debug_name()
-        );
+    /// Returns the view of this ingredient that is reset when a new revision starts, if it has one: the functions, which evict what they
+    /// were told to. Asked once when the ingredient is added; the ones that answer are the ones that are reset, so there is no ingredient that
+    /// says it is reset and has nothing to do.
+    #[doc(hidden)]
+    fn as_resettable_mut(&mut self) -> Option<&mut dyn Resettable> {
+        None
     }
 
     /// Returns the view of this ingredient that owns pages of the table, if it does: the inputs, the interned and

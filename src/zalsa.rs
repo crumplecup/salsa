@@ -1099,9 +1099,9 @@ impl Zalsa {
         self.jars.push(jar);
 
         let ingredients = (jar.create_ingredients)(self, index);
-        for ingredient in ingredients {
+        for mut ingredient in ingredients {
             let expected_index = ingredient.ingredient_index();
-            if ingredient.requires_reset_for_new_revision() {
+            if ingredient.as_resettable_mut().is_some() {
                 self.ingredients_requiring_reset.push(expected_index);
             }
 
@@ -1220,8 +1220,11 @@ impl Zalsa {
         let _span = crate::tracing::debug_span!("new_revision", ?new_revision).entered();
 
         for ingredient in &self.ingredients_requiring_reset {
-            self.store.ingredients_vec[ingredient.as_u32() as usize]
-                .reset_for_new_revision(self.store.runtime.table_mut());
+            if let Some(resettable) =
+                self.store.ingredients_vec[ingredient.as_u32() as usize].as_resettable_mut()
+            {
+                resettable.reset_for_new_revision(self.store.runtime.table_mut());
+            }
         }
 
         new_revision
@@ -1749,8 +1752,11 @@ impl Zalsa {
         #[cfg(feature = "detailed-trace")]
         let _span = crate::tracing::debug_span!("evict_lru").entered();
         for ingredient in &self.ingredients_requiring_reset {
-            self.store.ingredients_vec[ingredient.as_u32() as usize]
-                .reset_for_new_revision(self.store.runtime.table_mut());
+            if let Some(resettable) =
+                self.store.ingredients_vec[ingredient.as_u32() as usize].as_resettable_mut()
+            {
+                resettable.reset_for_new_revision(self.store.runtime.table_mut());
+            }
         }
     }
 

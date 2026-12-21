@@ -1267,8 +1267,8 @@ where
         // Since its `verified_at` field has not changed, it will be considered dirty if it is invoked.
     }
 
-    fn requires_reset_for_new_revision(&self) -> bool {
-        true
+    fn as_resettable_mut(&mut self) -> Option<&mut dyn crate::ingredient::Resettable> {
+        Some(self)
     }
 
     #[cfg(feature = "persistence")]
@@ -1282,39 +1282,6 @@ where
             memo.header.invalidate();
             self.touched.touch();
         });
-    }
-
-    fn reset_for_new_revision(&mut self, table: &mut Table) {
-        #[cfg(all(feature = "accumulator", feature = "persistence"))]
-        if let Some(reads) = self.contribution_reads.get_mut() {
-            reads.clear();
-        }
-        let (mut nominated, mut dropped, mut no_value, mut refused) = (0_u64, 0_u64, 0_u64, 0_u64);
-        let column = &*self.column;
-        self.eviction.for_each_evicted(|evict| {
-            let (_, mut guard) = table.ingredient_and_guard_mut(evict);
-            nominated += 1;
-            match Self::evict_value_from_memo_for(column, &mut guard) {
-                memo::Eviction::Dropped => dropped += 1,
-                memo::Eviction::NoValue => no_value += 1,
-                memo::Eviction::Refused => refused += 1,
-            }
-        });
-        if dropped > 0 {
-            self.touched.touch();
-        }
-        if nominated > 0 {
-            crate::tracing::diag!(DEBUG, target: "salsa::eviction",
-                ingredient = crate::eviction_label(C::DEBUG_NAME),
-                nominated,
-                dropped,
-                no_value,
-                refused,
-                "values evicted"
-            );
-        }
-
-        self.deleted_entries.clear();
     }
 
     fn debug_name(&self) -> &'static str {
@@ -1563,6 +1530,44 @@ where
     #[cfg(feature = "persistence")]
     fn as_layered(&self) -> Option<&dyn crate::ingredient::LayeredIngredient> {
         Some(self)
+    }
+}
+
+impl<C> crate::ingredient::Resettable for IngredientImpl<C>
+where
+    C: Configuration,
+{
+    fn reset_for_new_revision(&mut self, table: &mut Table) {
+        #[cfg(all(feature = "accumulator", feature = "persistence"))]
+        if let Some(reads) = self.contribution_reads.get_mut() {
+            reads.clear();
+        }
+        let (mut nominated, mut dropped, mut no_value, mut refused) = (0_u64, 0_u64, 0_u64, 0_u64);
+        let column = &*self.column;
+        self.eviction.for_each_evicted(|evict| {
+            let (_, mut guard) = table.ingredient_and_guard_mut(evict);
+            nominated += 1;
+            match Self::evict_value_from_memo_for(column, &mut guard) {
+                memo::Eviction::Dropped => dropped += 1,
+                memo::Eviction::NoValue => no_value += 1,
+                memo::Eviction::Refused => refused += 1,
+            }
+        });
+        if dropped > 0 {
+            self.touched.touch();
+        }
+        if nominated > 0 {
+            crate::tracing::diag!(DEBUG, target: "salsa::eviction",
+                ingredient = crate::eviction_label(C::DEBUG_NAME),
+                nominated,
+                dropped,
+                no_value,
+                refused,
+                "values evicted"
+            );
+        }
+
+        self.deleted_entries.clear();
     }
 }
 
