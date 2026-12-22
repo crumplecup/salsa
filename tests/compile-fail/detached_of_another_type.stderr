@@ -11,5 +11,5 @@ error[E0308]: mismatched types
 note: method defined here
   --> src/session.rs
    |
-   |     pub fn attach<S: Detachable>(
+   |     pub fn attach<S: Detachable + crate::salsa_struct::InDb<Db>>(
    |            ^^^^^^

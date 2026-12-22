@@ -1483,27 +1483,24 @@ mod _memory_usage {
             unimplemented!()
         }
 
-        fn guard<Db: Database>(_: &Zalsa<Db>, _: Id) -> SlotGuard<'_, Self::Shape> {
-            unimplemented!()
-        }
-
-        fn guard_if_of<Db: Database>(_: &Zalsa<Db>, _: Id) -> Option<SlotGuard<'_, Self::Shape>> {
-            unimplemented!()
-        }
-
         type Fate = crate::salsa_struct::Immortal;
-
-        fn try_guard<Db: Database>(
-            _: &Zalsa<Db>,
-            _: Id,
-        ) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone> {
-            unimplemented!()
-        }
     }
 
     impl<Db: Database> crate::salsa_struct::InDb<Db> for DummyStruct {
         fn indices() -> crate::memo_ingredient_indices::IngredientIndices {
             crate::memo_ingredient_indices::IngredientIndices::empty()
+        }
+
+        fn guard(_: &Zalsa<Db>, _: Id) -> SlotGuard<'_, Self::Shape> {
+            unimplemented!()
+        }
+
+        fn guard_if_of(_: &Zalsa<Db>, _: Id) -> Option<SlotGuard<'_, Self::Shape>> {
+            unimplemented!()
+        }
+
+        fn try_guard(_: &Zalsa<Db>, _: Id) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone> {
+            unimplemented!()
         }
     }
 

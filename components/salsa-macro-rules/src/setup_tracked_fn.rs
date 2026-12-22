@@ -211,20 +211,30 @@ macro_rules! setup_tracked_fn {
                         type Shape = $zalsa::One<$zalsa::interned::Value<$Configuration>>;
 
 
+                        type Fate = $zalsa::Immortal;
+                    }
+
+                    impl<$DB> $zalsa::InDb<$DB> for $InternedData<'_>
+                    where
+                        $DB: $($Db)+,
+                    {
+                        // The key of a function is no struct that a query is over, so no memo of another query is of it.
+                        fn indices() -> $zalsa::IngredientIndices {
+                            $zalsa::IngredientIndices::empty()
+                        }
+
                         #[inline]
-                        fn guard_if_of<$DB: $zalsa::Database>(zalsa: &$zalsa::Zalsa<$DB>, id: $zalsa::Id) -> $zalsa::Option<$zalsa::SlotGuard<'_, Self::Shape>> {
+                        fn guard_if_of(zalsa: &$zalsa::Zalsa<$DB>, id: $zalsa::Id) -> $zalsa::Option<$zalsa::SlotGuard<'_, Self::Shape>> {
                             zalsa.guard_if_of::<$zalsa::interned::Value<$Configuration>>(id)
                         }
 
                         #[inline]
-                        fn guard<$DB: $zalsa::Database>(zalsa: &$zalsa::Zalsa<$DB>, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
+                        fn guard(zalsa: &$zalsa::Zalsa<$DB>, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
                             zalsa.guard::<$zalsa::interned::Value<$Configuration>>(id)
                         }
 
-                        type Fate = $zalsa::Immortal;
-
                         #[inline]
-                        fn try_guard<$DB: $zalsa::Database>(zalsa: &$zalsa::Zalsa<$DB>, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
+                        fn try_guard(zalsa: &$zalsa::Zalsa<$DB>, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
                             zalsa.try_guard::<$zalsa::interned::Value<$Configuration>>(id)
                         }
                     }

@@ -27,22 +27,21 @@ pub(crate) trait HasColumn<M: Memo> {
     /// The shape of the structs the query is of.
     type Shape: Shape;
 
+    /// The database whose storage the ingredient is in.
+    type Db: Database;
+
     /// The column of the memos, as the type they are.
     fn column(&self) -> &Column<M, Self::Shape>;
 
     /// The guard of the slot of the salsa struct `id` that the query is of, in the storage `zalsa`, for a caller that holds a handle of
     /// the struct: a struct is deleted only when the database is borrowed mutably, so what a handle names is not gone.
-    fn guard_of_live<'z, Db: Database>(
-        &self,
-        zalsa: &'z Zalsa<Db>,
-        id: Id,
-    ) -> SlotGuard<'z, Self::Shape>;
+    fn guard_of_live<'z>(&self, zalsa: &'z Zalsa<Self::Db>, id: Id) -> SlotGuard<'z, Self::Shape>;
 
     /// The guard of the slot of the salsa struct `id`, or why it names none now: for a caller whose `id` may be stale (the key of a
     /// dependency, of an output, of a cycle head).
-    fn open<'z, Db: Database>(
+    fn open<'z>(
         &self,
-        zalsa: &'z Zalsa<Db>,
+        zalsa: &'z Zalsa<Self::Db>,
         id: Id,
     ) -> Result<SlotGuard<'z, Self::Shape>, crate::Gone>;
 }
@@ -66,8 +65,8 @@ impl<M, Sh: Shape> Copy for TypedSlot<'_, M, Sh> {}
 impl<'a, M: Memo, Sh: Shape> TypedSlot<'a, M, Sh> {
     /// The slot of `id` for the memo of an ingredient, in the storage it is bound to, for a caller that holds a handle of the struct.
     #[inline(always)]
-    pub(crate) fn of_live<I: HasColumn<M, Shape = Sh>, Db: Database>(
-        ingredient: Bound<'a, I, Db>,
+    pub(crate) fn of_live<I: HasColumn<M, Shape = Sh>>(
+        ingredient: Bound<'a, I, I::Db>,
         id: Id,
     ) -> Self {
         let guard = ingredient.guard_of_live(ingredient.zalsa(), id);
@@ -76,8 +75,8 @@ impl<'a, M: Memo, Sh: Shape> TypedSlot<'a, M, Sh> {
 
     /// The slot of `id` for the memo of an ingredient, or why `id` names none now: for a caller whose `id` may be stale.
     #[inline(always)]
-    pub(crate) fn open<I: HasColumn<M, Shape = Sh>, Db: Database>(
-        ingredient: Bound<'a, I, Db>,
+    pub(crate) fn open<I: HasColumn<M, Shape = Sh>>(
+        ingredient: Bound<'a, I, I::Db>,
         id: Id,
     ) -> Result<Self, crate::Gone> {
         let guard = ingredient.open(ingredient.zalsa(), id)?;
@@ -86,8 +85,8 @@ impl<'a, M: Memo, Sh: Shape> TypedSlot<'a, M, Sh> {
 
     /// [`Self::of_live`] for a caller that has the guard of the slot, which was found in the storage the ingredient is bound to.
     #[inline(always)]
-    pub(crate) fn at<I: HasColumn<M, Shape = Sh>, Db: Database>(
-        ingredient: Bound<'a, I, Db>,
+    pub(crate) fn at<I: HasColumn<M, Shape = Sh>>(
+        ingredient: Bound<'a, I, I::Db>,
         guard: SlotGuard<'a, Sh>,
     ) -> Self {
         Self {

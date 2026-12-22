@@ -10,8 +10,10 @@ struct MyInput {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct NotSalsaValue<'db>(PhantomData<fn() -> &'db ()>);
 
+trait Needs: Db + salsa::Has<MyInput> {}
+
 #[salsa::tracked]
-fn tracked_fn<'db>(_db: &'db impl Db, _input: MyInput) -> NotSalsaValue<'db> {
+fn tracked_fn<'db>(_db: &'db impl Needs, _input: MyInput) -> NotSalsaValue<'db> {
     NotSalsaValue(PhantomData)
 }
 

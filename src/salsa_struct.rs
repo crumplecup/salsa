@@ -18,7 +18,7 @@ pub trait Fate: fate_sealed::Sealed + 'static {
 
     /// The guard of the slot `id` names, which is the proof that it is not gone: asked for no more than the kind needs (for a
     /// kind that is never gone, the slot is the one `id` names; for a kind that can be, the slot is checked to be).
-    fn open<S: SalsaStructInDb, Db: Database>(
+    fn open<S: InDb<Db>, Db: Database>(
         zalsa: &Zalsa<Db>,
         id: Id,
     ) -> Result<SlotGuard<'_, S::Shape>, Gone>;
@@ -38,7 +38,7 @@ impl Fate for Immortal {
     const CAN_BE_GONE: bool = false;
 
     #[inline(always)]
-    fn open<S: SalsaStructInDb, Db: Database>(
+    fn open<S: InDb<Db>, Db: Database>(
         zalsa: &Zalsa<Db>,
         id: Id,
     ) -> Result<SlotGuard<'_, S::Shape>, Gone> {
@@ -50,7 +50,7 @@ impl Fate for Mortal {
     const CAN_BE_GONE: bool = true;
 
     #[inline(always)]
-    fn open<S: SalsaStructInDb, Db: Database>(
+    fn open<S: InDb<Db>, Db: Database>(
         zalsa: &Zalsa<Db>,
         id: Id,
     ) -> Result<SlotGuard<'_, S::Shape>, Gone> {
@@ -82,7 +82,7 @@ pub trait SlotStruct: SalsaStructInDb + crate::id::AsId {
 }
 
 /// A slot struct of a database that has its jar: where its slot is found, which is what a database that lacks the jar cannot say.
-pub trait ResolveIn<Db: Database>: SlotStruct {
+pub trait ResolveIn<Db: Database>: SlotStruct + InDb<Db> {
     /// Finds the slot of `id`, which panics as a read of the struct would if it is not one.
     fn resolve(zalsa: &Zalsa<Db>, id: Id) -> Self::Resolved<'_>;
 }
@@ -93,6 +93,27 @@ pub trait ResolveIn<Db: Database>: SlotStruct {
 pub trait InDb<Db: Database>: SalsaStructInDb {
     /// The indices of the ingredients of the struct.
     fn indices() -> IngredientIndices;
+
+    /// The guard of the slot `id` names, if `id` is an initialized slot of this kind in this storage, and nothing if it is not (it was
+    /// made by another database): the page is looked at once, and the guard is made from what was found.
+    fn guard_if_of(zalsa: &Zalsa<Db>, id: Id) -> Option<SlotGuard<'_, Self::Shape>>;
+
+    /// Return the guard of the slot of `id`, which the columns of the queries are read with.
+    fn guard(zalsa: &Zalsa<Db>, id: Id) -> SlotGuard<'_, Self::Shape>;
+
+    /// The guard of the slot `id` names, or why it names none now: the way to a slot for a caller that has no proof that `id` is
+    /// not stale, which for a kind that is never gone is always the guard.
+    #[inline(always)]
+    fn open(zalsa: &Zalsa<Db>, id: Id) -> Result<SlotGuard<'_, Self::Shape>, Gone> {
+        <Self::Fate as Fate>::open::<Self, _>(zalsa, id)
+    }
+
+    /// Return the memo table associated with `id`, or why `id` no longer names a struct: a tracked struct is deleted when
+    /// the query that made it runs again and does not make it again, and its slot waits to be reused. Everything else that
+    /// can be a salsa struct is never deleted while a database is used, and always gives its table.
+    ///
+    /// There is no default: whether the slot of a struct can be gone is for each kind to say.
+    fn try_guard(zalsa: &Zalsa<Db>, id: Id) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone>;
 }
 
 /// A salsa struct that can be named with no session and no borrow, as a [`Detached`](crate::Detached)
@@ -176,13 +197,6 @@ pub trait SalsaStructInDb: Sized {
         <Self::Shape as crate::table::column::Shape>::holds_slot_type(slot)
     }
 
-    /// The guard of the slot `id` names, if `id` is an initialized slot of this kind in this storage, and nothing if it is not (it was
-    /// made by another database): the page is looked at once, and the guard is made from what was found.
-    fn guard_if_of<Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> Option<SlotGuard<'_, Self::Shape>>;
-
-    /// Return the guard of the slot of `id`, which the columns of the queries are read with.
-    fn guard<Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> SlotGuard<'_, Self::Shape>;
-
     /// What can become of the slot of a struct of this kind: only a tracked struct can be deleted or reused, so that an id of it
     /// is stale. For a kind that cannot, a read of its memo table never needs to ask, and does not.
     ///
@@ -191,23 +205,6 @@ pub trait SalsaStructInDb: Sized {
 
     /// Whether the slot of a struct of this kind can be deleted or reused, so that an id of it is stale.
     const CAN_BE_GONE: bool = <Self::Fate as Fate>::CAN_BE_GONE;
-
-    /// The guard of the slot `id` names, or why it names none now: the way to a slot for a caller that has no proof that `id` is
-    /// not stale, which for a kind that is never gone is always the guard.
-    #[inline(always)]
-    fn open<Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> Result<SlotGuard<'_, Self::Shape>, Gone> {
-        <Self::Fate as Fate>::open::<Self, _>(zalsa, id)
-    }
-
-    /// Return the memo table associated with `id`, or why `id` no longer names a struct: a tracked struct is deleted when
-    /// the query that made it runs again and does not make it again, and its slot waits to be reused. Everything else that
-    /// can be a salsa struct is never deleted while a database is used, and always gives its table.
-    ///
-    /// There is no default: whether the slot of a struct can be gone is for each kind to say.
-    fn try_guard<Db: Database>(
-        zalsa: &Zalsa<Db>,
-        id: Id,
-    ) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone>;
 }
 
 /// Asserts that no two variants of a supertype enum transitively contain the same concrete

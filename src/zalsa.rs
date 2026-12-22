@@ -722,7 +722,10 @@ impl<Db: Database> Zalsa<Db> {
     /// deleted only when the database is borrowed mutably), or it is the query that is running for it. This is the one way to take
     /// the slot of a struct that can be gone without asking whether it is.
     #[cfg_attr(feature = "persistence", inline(never))]
-    pub(crate) fn guard_of_live<T: SalsaStructInDb>(&self, id: Id) -> SlotGuard<'_, T::Shape> {
+    pub(crate) fn guard_of_live<T: crate::salsa_struct::InDb<Db>>(
+        &self,
+        id: Id,
+    ) -> SlotGuard<'_, T::Shape> {
         T::guard(self, id)
     }
 
@@ -766,7 +769,7 @@ impl<Db: Database> Zalsa<Db> {
     /// The guard of the slot `id` names, or why it names none now: for a caller that holds no handle of the struct, so that the id
     /// may be stale.
     #[cfg_attr(feature = "persistence", inline(never))]
-    pub(crate) fn open_for<T: SalsaStructInDb>(
+    pub(crate) fn open_for<T: crate::salsa_struct::InDb<Db>>(
         &self,
         id: Id,
     ) -> Result<SlotGuard<'_, T::Shape>, crate::Gone> {

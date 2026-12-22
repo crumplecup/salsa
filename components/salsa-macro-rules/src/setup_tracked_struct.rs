@@ -323,29 +323,17 @@ macro_rules! setup_tracked_struct {
                 type Shape = $zalsa::One<$zalsa_struct::Value<$Configuration>>;
 
 
-                #[inline]
-                fn guard_if_of<$Db: $zalsa::Database>(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::Option<$zalsa::SlotGuard<'_, Self::Shape>> {
-                    zalsa.guard_if_of::<$zalsa_struct::Value<$Configuration>>(id)
-                }
-
-                #[inline]
-                fn guard<$Db: $zalsa::Database>(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
-                    zalsa.guard::<$zalsa_struct::Value<$Configuration>>(id)
-                }
-
                 type Fate = $zalsa::Mortal;
-
-                #[inline]
-                fn try_guard<$Db: $zalsa::Database>(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
-                    zalsa.try_guard::<$zalsa_struct::Value<$Configuration>>(id)
-                }
             }
 
             impl $zalsa::SlotStruct for $Struct<'_> {
                 type Resolved<'s> = $zalsa_struct::Resolved<'s, $Configuration>;
             }
 
-            impl<$Db: $zalsa::Database> $zalsa::ResolveIn<$Db> for $Struct<'_> {
+            impl<$Db> $zalsa::ResolveIn<$Db> for $Struct<'_>
+            where
+                $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
+            {
                 #[inline]
                 fn resolve(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> Self::Resolved<'_> {
                     $zalsa_struct::IngredientImpl::<$Configuration>::resolve(zalsa, id)
@@ -358,6 +346,21 @@ macro_rules! setup_tracked_struct {
             {
                 fn indices() -> $zalsa::IngredientIndices {
                     <$Db as $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>>::FIRST.into()
+                }
+
+                #[inline]
+                fn guard_if_of(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::Option<$zalsa::SlotGuard<'_, Self::Shape>> {
+                    zalsa.guard_if_of::<$zalsa_struct::Value<$Configuration>>(id)
+                }
+
+                #[inline]
+                fn guard(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
+                    zalsa.guard::<$zalsa_struct::Value<$Configuration>>(id)
+                }
+
+                #[inline]
+                fn try_guard(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
+                    zalsa.try_guard::<$zalsa_struct::Value<$Configuration>>(id)
                 }
             }
 

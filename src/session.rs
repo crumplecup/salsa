@@ -530,7 +530,7 @@ impl From<crate::Gone> for AttachError {
 /// The door of a struct that a caller names: it is looked at once, and only an id that is an initialized slot of its kind in this
 /// storage is let in, so no later step meets a slot of another type.
 #[inline]
-fn adopt_to<'s, 'b, S: SalsaStructInDb + AsId, Db: Database>(
+fn adopt_to<'s, 'b, S: crate::salsa_struct::InDb<Db> + AsId, Db: Database>(
     zalsa: &'s Zalsa<Db>,
     key: S,
 ) -> Result<Branded<'s, 'b, S>, UnknownStruct> {
@@ -544,7 +544,7 @@ fn adopt_to<'s, 'b, S: SalsaStructInDb + AsId, Db: Database>(
 }
 
 #[inline]
-fn attach_to<'s, 'b, S: Detachable, Db: Database>(
+fn attach_to<'s, 'b, S: Detachable + crate::salsa_struct::InDb<Db>, Db: Database>(
     zalsa: &'s Zalsa<Db>,
     detached: Detached<S::Static>,
 ) -> Result<Branded<'s, 'b, S>, AttachError> {
@@ -571,7 +571,7 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
     /// The door, for the whole movement: as [`Session::adopt`], and what is found is accepted by every
     /// player's session.
     #[inline]
-    pub fn adopt<S: SalsaStructInDb + AsId>(
+    pub fn adopt<S: crate::salsa_struct::InDb<Db> + AsId>(
         &self,
         key: S,
     ) -> Result<Branded<'s, 'b, S>, UnknownStruct> {
@@ -604,7 +604,7 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
     /// The door for what was detached: it is found again in this movement's storage, and what is not of
     /// it is not let in, nor is a struct that is gone. As [`Self::adopt`], it is looked at once for every player.
     #[inline]
-    pub fn attach<S: Detachable>(
+    pub fn attach<S: Detachable + crate::salsa_struct::InDb<Db>>(
         &self,
         detached: Detached<S::Static>,
     ) -> Result<Branded<'s, 'b, S>, AttachError> {
@@ -665,7 +665,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     /// in this session's storage, and a name that is not of it (made by another database) is not let in; what is
     /// found there is kept.
     #[inline]
-    pub fn adopt<S: SalsaStructInDb + AsId>(
+    pub fn adopt<S: crate::salsa_struct::InDb<Db> + AsId>(
         &self,
         key: S,
     ) -> Result<Branded<'s, 'b, S>, UnknownStruct> {
@@ -792,7 +792,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     ) -> Branded<'s, 'b, C::Struct<'s>>
     where
         C: crate::interned::Configuration,
-        C::Struct<'s>: SalsaStructInDb,
+        C::Struct<'s>: crate::salsa_struct::InDb<Db>,
         Key: std::hash::Hash + crate::interned::Lookup<C::Fields<'s>>,
         C::Fields<'s>: crate::interned::HashEqLike<Key>,
     {
@@ -852,8 +852,9 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     ) -> Slotted<'s, 'b, C::Struct>
     where
         C: input::Configuration,
-        C::Struct:
-            input::Struct<Configuration = C> + SlotStruct<Resolved<'s> = input::Resolved<'s, C>>,
+        C::Struct: input::Struct<Configuration = C>
+            + SlotStruct<Resolved<'s> = input::Resolved<'s, C>>
+            + crate::salsa_struct::InDb<Db>,
         Db: StoresJar<input::JarImpl<C>>,
     {
         let ingredient = registered.first();
@@ -876,7 +877,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
 
     /// The key of a slot that was made in this session's storage, whose table is looked for once.
     #[inline(always)]
-    fn adopt_known<S: SalsaStructInDb>(&self, id: Id) -> Branded<'s, 'b, S> {
+    fn adopt_known<S: crate::salsa_struct::InDb<Db>>(&self, id: Id) -> Branded<'s, 'b, S> {
         Branded {
             id,
             guard: self.zalsa.guard_of_live::<S>(id),
@@ -911,7 +912,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     /// The door for what was detached, in this session's storage: what is not of it is not let in, nor is a struct that is no
     /// longer a live slot.
     #[inline]
-    pub fn attach<S: Detachable>(
+    pub fn attach<S: Detachable + crate::salsa_struct::InDb<Db>>(
         &self,
         detached: Detached<S::Static>,
     ) -> Result<Branded<'s, 'b, S>, AttachError> {

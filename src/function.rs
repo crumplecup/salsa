@@ -81,7 +81,8 @@ pub trait Configuration: Any {
     /// The "salsa struct type" that this function is associated with.
     /// This can be just `salsa::Id` for functions that intern their arguments
     /// and are not clearly associated with any one salsa struct.
-    type SalsaStruct<'db>: SalsaStructInDb<Shape = Self::StructShape>;
+    type SalsaStruct<'db>: SalsaStructInDb<Shape = Self::StructShape>
+        + crate::salsa_struct::InDb<Self::DbView>;
 
     /// The shape of the slots of the salsa struct (see [`SalsaStructInDb::Shape`]), which the column of the memos and the
     /// guards that read it are of.
@@ -560,6 +561,7 @@ where
 
 impl<C: Configuration> crate::table::memo::HasColumn<Memo<C>> for IngredientImpl<C> {
     type Shape = C::StructShape;
+    type Db = C::DbView;
 
     #[inline(always)]
     fn column(&self) -> &crate::table::column::Column<Memo<C>, C::StructShape> {
@@ -567,18 +569,18 @@ impl<C: Configuration> crate::table::memo::HasColumn<Memo<C>> for IngredientImpl
     }
 
     #[inline(always)]
-    fn guard_of_live<'z, Db: Database>(
+    fn guard_of_live<'z>(
         &self,
-        zalsa: &'z Zalsa<Db>,
+        zalsa: &'z Zalsa<C::DbView>,
         id: Id,
     ) -> crate::table::column::SlotGuard<'z, C::StructShape> {
         zalsa.guard_of_live::<C::SalsaStruct<'_>>(id)
     }
 
     #[inline(always)]
-    fn open<'z, Db: Database>(
+    fn open<'z>(
         &self,
-        zalsa: &'z Zalsa<Db>,
+        zalsa: &'z Zalsa<C::DbView>,
         id: Id,
     ) -> Result<crate::table::column::SlotGuard<'z, C::StructShape>, crate::Gone> {
         zalsa.open_for::<C::SalsaStruct<'_>>(id)

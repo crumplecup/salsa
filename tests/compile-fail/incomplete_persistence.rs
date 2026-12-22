@@ -8,7 +8,9 @@ struct NotPersistable<'db> {
     field: usize,
 }
 
+trait Needs: salsa::Database + salsa::Has<NotPersistable<'static>> {}
+
 #[salsa::tracked(persist)]
-fn query(_db: &impl salsa::Database, _input: NotPersistable<'_>) {}
+fn query(_db: &impl Needs, _input: NotPersistable<'_>) {}
 
 fn main() {}

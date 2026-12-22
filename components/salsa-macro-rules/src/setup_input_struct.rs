@@ -236,6 +236,21 @@ macro_rules! setup_input_struct {
                 fn indices() -> $zalsa::IngredientIndices {
                     <$Db as $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>>::FIRST.into()
                 }
+
+                #[inline]
+                fn guard_if_of(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::Option<$zalsa::SlotGuard<'_, Self::Shape>> {
+                    zalsa.owned_guard_if_of::<$zalsa_struct::Value<$Configuration>>(id)
+                }
+
+                #[inline]
+                fn guard(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
+                    zalsa.owned_guard::<$zalsa_struct::Value<$Configuration>>(id)
+                }
+
+                #[inline]
+                fn try_guard(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
+                    ::std::result::Result::Ok(zalsa.owned_guard::<$zalsa_struct::Value<$Configuration>>(id))
+                }
             }
 
             impl $zalsa::Detachable for $Struct {
@@ -260,22 +275,7 @@ macro_rules! setup_input_struct {
                 type Shape = $zalsa::One<$zalsa_struct::Value<$Configuration>>;
 
 
-                #[inline]
-                fn guard_if_of<$Db: $zalsa::Database>(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::Option<$zalsa::SlotGuard<'_, Self::Shape>> {
-                    zalsa.owned_guard_if_of::<$zalsa_struct::Value<$Configuration>>(id)
-                }
-
-                #[inline]
-                fn guard<$Db: $zalsa::Database>(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
-                    zalsa.owned_guard::<$zalsa_struct::Value<$Configuration>>(id)
-                }
-
                 type Fate = $zalsa::Immortal;
-
-                #[inline]
-                fn try_guard<$Db: $zalsa::Database>(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
-                    ::std::result::Result::Ok(zalsa.owned_guard::<$zalsa_struct::Value<$Configuration>>(id))
-                }
             }
 
             $zalsa::macro_if! { $persist =>

@@ -144,30 +144,9 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
                 false #( || <#variant_types_static as zalsa::SalsaStructInDb>::is_slot_type(slot) )*
             }
 
-            #[inline]
-            fn guard_if_of<__SalsaDb: zalsa::Database>(zalsa: &zalsa::Zalsa<__SalsaDb>, id: zalsa::Id) -> ::core::option::Option<zalsa::SlotGuard<'_, Self::Shape>> {
-                // Any variant's slot is a slot of the supertype, whichever page it is in.
-                if zalsa.names_a::<Self>(id) {
-                    ::core::option::Option::Some(zalsa.dyn_guard(id))
-                } else {
-                    ::core::option::Option::None
-                }
-            }
-
-            #[inline]
-            fn guard<__SalsaDb: zalsa::Database>(zalsa: &zalsa::Zalsa<__SalsaDb>, id: zalsa::Id) -> zalsa::SlotGuard<'_, Self::Shape> {
-                // Note that we need to use `dyn_guard` here, as the `Id` could map to any variant
-                // of the supertype enum.
-                zalsa.dyn_guard(id)
-            }
-
             // A supertype can be gone if one of its variants can.
             type Fate = <zalsa::CanBeGone<{ false #( || <#variant_types_static as zalsa::SalsaStructInDb>::CAN_BE_GONE )* }> as zalsa::FateOf>::Fate;
 
-            #[inline]
-            fn try_guard<__SalsaDb: zalsa::Database>(zalsa: &zalsa::Zalsa<__SalsaDb>, id: zalsa::Id) -> ::core::result::Result<zalsa::SlotGuard<'_, Self::Shape>, zalsa::Gone> {
-                zalsa.try_dyn_guard(id)
-            }
         }
     };
 
@@ -191,6 +170,29 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
                     &[#( stringify!(#variant_names) ),*],
                 );
                 zalsa::IngredientIndices::merge([ #( <#variant_types as zalsa::InDb<__SalsaDb>>::indices() ),* ])
+            }
+
+            #[inline]
+            fn guard_if_of(zalsa: &zalsa::Zalsa<__SalsaDb>, id: zalsa::Id) -> ::core::option::Option<zalsa::SlotGuard<'_, Self::Shape>> {
+                // Any variant's slot is a slot of the supertype, whichever page it is in.
+                if zalsa.names_a::<Self>(id) {
+                    ::core::option::Option::Some(zalsa.dyn_guard(id))
+                } else {
+                    ::core::option::Option::None
+                }
+            }
+
+            #[inline]
+            fn guard(zalsa: &zalsa::Zalsa<__SalsaDb>, id: zalsa::Id) -> zalsa::SlotGuard<'_, Self::Shape> {
+                // Note that we need to use `dyn_guard` here, as the `Id` could map to any variant
+                // of the supertype enum.
+                zalsa.dyn_guard(id)
+            }
+
+
+            #[inline]
+            fn try_guard(zalsa: &zalsa::Zalsa<__SalsaDb>, id: zalsa::Id) -> ::core::result::Result<zalsa::SlotGuard<'_, Self::Shape>, zalsa::Gone> {
+                zalsa.try_dyn_guard(id)
             }
         }
     };
