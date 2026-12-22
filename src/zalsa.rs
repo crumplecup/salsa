@@ -62,16 +62,19 @@ use crate::{Database, Durability, Id, Revision};
 /// Do not implement this yourself, instead, apply the [`#[salsa::db]`](`crate::db`) macro
 /// to your database.
 pub unsafe trait ZalsaDatabase: Any {
+    /// The jars of this database: the type that holds its ingredients.
+    type Jars: Jars;
+
     /// Plumbing method: access both zalsa and zalsa-local at once.
     /// More efficient if you need both as it does only a single vtable dispatch.
     #[doc(hidden)]
-    fn zalsas<L: Jars>(&self) -> (&Zalsa<L>, &ZalsaLocal) {
+    fn zalsas(&self) -> (&Zalsa<Self::Jars>, &ZalsaLocal) {
         (self.zalsa(), self.zalsa_local())
     }
 
     /// Plumbing method: Access the internal salsa methods.
     #[doc(hidden)]
-    fn zalsa<L: Jars>(&self) -> &Zalsa<L>;
+    fn zalsa(&self) -> &Zalsa<Self::Jars>;
 
     /// Plumbing method: the registry of views of the storage of this database, for this type: what its storage was made for.
     #[doc(hidden)]
@@ -84,21 +87,21 @@ pub unsafe trait ZalsaDatabase: Any {
     /// **WARNING:** Triggers cancellation to other database handles.
     /// This can lead to deadlock!
     #[doc(hidden)]
-    fn zalsa_mut<L: Jars>(&mut self) -> &mut Zalsa<L>;
+    fn zalsa_mut(&mut self) -> &mut Zalsa<Self::Jars>;
 
     /// Exclusive access for metadata inspection, without changing query state.
     /// Implementations may avoid cancellation when this is the only handle.
     /// Callers must not execute queries or mutate memo values through this access.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn zalsa_mut_for_inspection(&mut self) -> &mut Zalsa {
+    fn zalsa_mut_for_inspection(&mut self) -> &mut Zalsa<Self::Jars> {
         self.zalsa_mut()
     }
 
     /// Publish a successfully restored replacement and discard local allocation caches.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn zalsa_commit_restore(&mut self, staged: Zalsa);
+    fn zalsa_commit_restore(&mut self, staged: Zalsa<Self::Jars>);
 
     /// Access the thread-local state associated with this database
     #[doc(hidden)]
