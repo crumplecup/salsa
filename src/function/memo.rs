@@ -175,7 +175,8 @@ pub(super) enum SpilledAt {
 #[derive(Clone, Copy)]
 pub struct ErasedMemo<'db> {
     header: &'db MemoHeader,
-    memo: &'db dyn crate::table::memo::Memo,
+    /// Whether the memo holds a value, as it did when the handle was made.
+    has_value: bool,
 }
 
 /// A slot that gives its memo without its query: what code that is one copy for every query is given.
@@ -221,62 +222,14 @@ pub(super) struct Retention<'a, M: 'static> {
     pub(super) layers: &'a super::layers::Layers,
 }
 
-/// [`Retention`] without the type, which [`publish_memo`] is given: it is made only by [`publish_typed`], from a publication and a
-/// retention of one type.
+/// Where a memo that a newer one replaced went, when [`publish_typed`] could not say it is freed.
 #[cfg(feature = "persistence")]
-struct ErasedRetention<'a> {
-    touched: &'a crate::generation::Touched,
-    deleted: &'a super::delete::ErasedQueue,
-    layers: &'a super::layers::Layers,
-}
-
-/// Where a memo that a newer one replaced went, when [`publish_memo`] could not say it is freed.
-#[cfg(feature = "persistence")]
-pub(super) enum Replaced<M> {
+pub(super) enum Replaced<M: 'static> {
     /// It, if there was one, is queued to be freed.
     Retired,
     /// A layer is recorded or a kept result waits for its memo, and it, if there was one, is the
     /// ingredient's to place.
-    ToLayers(Option<super::delete::OwnedAs<M>>),
-}
-
-/// [`Replaced`] as [`publish_memo`] says it, before it is known to be of the type that was published.
-#[cfg(feature = "persistence")]
-enum ErasedReplaced {
-    Retired,
-    ToLayers(Option<super::delete::OwnedMemo>),
-}
-
-/// What publishing a memo does once the table holds it, which is what every query does when it has run, in one copy for every
-/// query: it is given what the memo displaced, without its type. A memo that has no value is the same.
-///
-/// With one copy in the instruction cache and not one for each query, a query that is run again
-/// ends with something that is already warm.
-#[cfg(feature = "persistence")]
-#[inline(never)]
-fn published(
-    old: Option<super::delete::OwnedMemo>,
-    ingredient: ErasedRetention<'_>,
-) -> ErasedReplaced {
-    let ErasedRetention {
-        touched,
-        deleted,
-        layers,
-    } = ingredient;
-    touched.touch();
-    // The guard queues the displaced allocation, including on unwinding.
-    let old = old.map(|old| super::delete::RetireErasedOnDrop::new(deleted, old));
-    if let Some(old) = &old
-        && let Some(ownership) = old.header().revisions.ownership()
-    {
-        ownership.supersede();
-    }
-    if !layers.recording.load(Ordering::Acquire)
-        && !layers.has_pending_variants.load(Ordering::Acquire)
-    {
-        return ErasedReplaced::Retired;
-    }
-    ErasedReplaced::ToLayers(old.map(|old| old.into_inner()))
+    ToLayers(Option<super::delete::SharedBox<M>>),
 }
 
 /// Publish a memo of `C` that has not been boxed: it makes the allocation, and gives the memo as the one the table now holds.
@@ -302,29 +255,26 @@ pub(super) fn publish_typed<'db, C: Configuration, Db: Database>(
     }
     let (new, displaced) = slot.publish(Box::new(memo));
     // What the publication displaced is a `Memo<C>`, as the column of the slot holds only memos of its query.
-    let old = displaced.map(|displaced| {
-        super::delete::SharedBox::displaced(displaced, zalsa)
-            .erase_as()
-            .into_erased()
-    });
+    let old = displaced.map(|displaced| super::delete::SharedBox::displaced(displaced, zalsa));
     let Retention {
         touched,
         deleted,
         layers,
     } = ingredient;
-    let replaced = published(
-        old,
-        ErasedRetention {
-            touched,
-            deleted: deleted.erased(),
-            layers,
-        },
-    );
-    let replaced = match replaced {
-        ErasedReplaced::Retired => Replaced::Retired,
-        ErasedReplaced::ToLayers(old) => {
-            Replaced::ToLayers(old.map(super::delete::OwnedAs::<Memo<C>>::displaced_by_publishing))
-        }
+    touched.touch();
+    // The guard queues the displaced allocation, including on unwinding.
+    let old = old.map(|old| super::delete::RetireOnDrop::new(deleted, old));
+    if let Some(old) = &old
+        && let Some(ownership) = old.as_ref().header.revisions.ownership()
+    {
+        ownership.supersede();
+    }
+    let replaced = if !layers.recording.load(Ordering::Acquire)
+        && !layers.has_pending_variants.load(Ordering::Acquire)
+    {
+        Replaced::Retired
+    } else {
+        Replaced::ToLayers(old.map(|old| old.into_inner()))
     };
     (new, replaced)
 }
@@ -401,7 +351,7 @@ impl<'memo> ErasedMemo<'memo> {
     pub(crate) fn of<C: Configuration>(memo: &'memo Memo<C>) -> Self {
         Self {
             header: &memo.header,
-            memo,
+            has_value: memo.holds_value(),
         }
     }
 
@@ -414,7 +364,7 @@ impl<'memo> ErasedMemo<'memo> {
     /// Returns whether the memo currently contains a value.
     #[inline]
     pub(super) fn has_value(self) -> bool {
-        self.memo.has_value()
+        self.has_value
     }
 
     /// A final value that can be read now without verifying dependencies.
@@ -970,10 +920,6 @@ fn restore<C: Configuration>(at: &SpilledAt) -> Result<C::Output<'static>, crate
 }
 
 impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
-    fn has_value(&self) -> bool {
-        self.holds_value()
-    }
-
     #[cfg(feature = "salsa_unstable")]
     fn memory_usage(&self) -> crate::database::MemoInfo {
         let size_of = std::mem::size_of::<Memo<C>>() + self.header.revisions.allocation_size();
@@ -1478,7 +1424,7 @@ mod _memory_usage {
     const _: [(); std::mem::size_of::<super::Memo<DummyConfiguration>>()] =
         [(); std::mem::size_of::<[usize; 5]>()];
     const _: [(); std::mem::size_of::<super::ErasedMemo<'static>>()] =
-        [(); std::mem::size_of::<[usize; 3]>()];
+        [(); std::mem::size_of::<[usize; 2]>()];
 
     struct DummyStruct;
 

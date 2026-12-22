@@ -21,6 +21,9 @@ use crate::Id;
 /// freed as a `Box<T>`, with the [`Expired`] proof that only the queue's exclusive borrow makes.
 pub(super) struct DeletedEntries<T: 'static> {
     queue: ErasedQueue,
+    /// The memos that a layer being recorded took out of their slots, which are retired into this queue.
+    #[cfg(feature = "persistence")]
+    log: Log<T>,
     /// Every entry of the queue is the allocation of a `Box<T>`, and the queue owns it: it is
     /// `Send` and `Sync` as a `Box<T>` is.
     holds: Holds<T>,
@@ -30,33 +33,46 @@ pub(super) struct DeletedEntries<T: 'static> {
 pub(super) struct ErasedQueue {
     /// Allocations made as a `Box` of the type `type_id` is of, which only the queue's owner frees.
     memos: boxcar::Vec<AtomicPtr<()>>,
-    /// The memos that a layer being recorded took out of their slots, which are retired into this queue.
-    #[cfg(feature = "persistence")]
-    log: Log,
 }
 
 /// The memos a layer being recorded keeps, which the queue they are retired into holds. Only [`DeletedEntries<T>`] puts one in, as the
 /// type of its entries, so whatever the log holds is of the queue's type, and moving one to the queue needs no check of it.
 #[cfg(feature = "persistence")]
-#[derive(Default)]
-struct Log {
+struct Log<T> {
     /// While a layer is being recorded: the memos that a query running again replaced, as they were, in the order they were replaced. They are
     /// kept and not freed, so that the state before the flip can be put back (see `Zalsa::end_memo_layer`).
-    recorded: std::sync::Mutex<Option<Vec<(Id, OwnedMemo)>>>,
+    recorded: std::sync::Mutex<Option<Replaced<T>>>,
     /// While a layer is being recorded: the memos that made tracked structs and were replaced. What they made cannot be put back by putting
     /// them back, so they are not kept: they are made out of date at each swap, and run again against the state that is swapped in.
-    stale: std::sync::Mutex<Vec<(Id, OwnedMemo)>>,
+    stale: std::sync::Mutex<Replaced<T>>,
+}
+
+/// Memos that a query running again replaced, by key, in the order they were.
+#[cfg(feature = "persistence")]
+type Replaced<T> = Vec<(Id, SharedBox<T>)>;
+
+#[cfg(feature = "persistence")]
+impl<T> Default for Log<T> {
+    fn default() -> Self {
+        Self {
+            recorded: Default::default(),
+            stale: Default::default(),
+        }
+    }
 }
 
 /// A memo that came out of the log of the queue of memos of type `M`, so it is an `M`. It is given to nothing but that queue, or reclaimed
 /// as the memo it is.
 #[cfg(feature = "persistence")]
-pub(super) struct Logged<M>(OwnedMemo, PhantomData<fn() -> M>);
+pub(super) struct Logged<M>(SharedBox<M>);
 
 #[cfg(feature = "persistence")]
 impl<M> Logged<M> {
-    pub(super) fn header(&self) -> &super::memo::MemoHeader {
-        self.0.header()
+    pub(super) fn header(&self) -> &super::memo::MemoHeader
+    where
+        M: Headed,
+    {
+        self.0.as_ref().header()
     }
 
     /// The memo as the box it was made as, through the exclusive reclamation of the storage that has the ingredient whose log it came out
@@ -66,84 +82,12 @@ impl<M> Logged<M> {
         access: crate::zalsa::OwnReclamation<'_, '_, Db>,
     ) -> Box<M> {
         let expired = Expired::of_own_log(access);
-        let allocation = Retiring(self.0.into_raw().cast());
+        let allocation = Retiring(self.0.into_raw());
         expired.reclaim(allocation)
     }
 
     pub(super) fn release<Db: Database>(self, access: crate::zalsa::OwnReclamation<'_, '_, Db>) {
         drop(self.reclaim(access));
-    }
-}
-
-#[cfg(feature = "persistence")]
-impl ErasedQueue {
-    fn log<R>(
-        &self,
-        of: impl FnOnce(&mut Option<Vec<(Id, OwnedMemo)>>, &mut Vec<(Id, OwnedMemo)>) -> R,
-    ) -> R {
-        let mut recorded = self
-            .log
-            .recorded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut stale = self
-            .log
-            .stale
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        of(&mut recorded, &mut stale)
-    }
-
-    /// Starts keeping the memos that are replaced.
-    pub(super) fn start_recording(&self) {
-        self.log(|recorded, _| {
-            recorded.get_or_insert_with(Vec::new);
-        });
-    }
-
-    /// The log of the memos that were replaced, ended.
-    fn take_recorded(&self) -> Vec<(Id, OwnedMemo)> {
-        self.log(|recorded, _| recorded.take())
-            .into_iter()
-            .flatten()
-            .collect()
-    }
-
-    /// The memos that made structs and were replaced.
-    fn take_recorded_stale(&self) -> Vec<(Id, OwnedMemo)> {
-        self.log(|_, stale| std::mem::take(stale))
-    }
-
-    /// The keys of everything the log holds.
-    pub(super) fn recorded_ids(&self) -> Vec<Id> {
-        self.log(|recorded, stale| {
-            recorded
-                .iter()
-                .flatten()
-                .chain(stale.iter())
-                .map(|(id, _)| *id)
-                .collect()
-        })
-    }
-
-    /// Retires what is recorded, which is freed when the queue is cleared.
-    pub(super) fn retire_recorded(&mut self) {
-        let recorded = self
-            .log
-            .recorded
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .unwrap_or_default();
-        let stale = std::mem::take(
-            self.log
-                .stale
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        for (_, memo) in recorded.into_iter().chain(stale) {
-            self.push_ptr(memo.into_raw().cast());
-        }
     }
 }
 
@@ -228,30 +172,14 @@ impl Expired {
     }
 }
 
-/// The allocation of an [`OwnedMemo`] that has forgotten its type. Only the owner makes one, and only to give it to a function of its own
-/// [`OwnedVTable`], which is the one made for the type that was forgotten: the constructors of the owner are the only place that pairs a
-/// vtable with an allocation, so a function of the vtable is never given another type's allocation.
-#[cfg(feature = "persistence")]
-struct ErasedRetiring {
-    allocation: NonNull<()>,
-}
-
-#[cfg(feature = "persistence")]
-impl ErasedRetiring {
-    /// The allocation as the `T` that the vtable this is given to was made for.
-    fn of_own_vtable<T: 'static>(self) -> Retiring<T> {
-        Retiring(self.allocation.cast())
-    }
-}
-
 impl<T: 'static> Default for DeletedEntries<T> {
     fn default() -> Self {
         Self {
             queue: ErasedQueue {
                 memos: Default::default(),
-                #[cfg(feature = "persistence")]
-                log: Log::default(),
             },
+            #[cfg(feature = "persistence")]
+            log: Log::default(),
             holds: Holds(PhantomData),
         }
     }
@@ -267,15 +195,11 @@ impl<T: Send + Sync + 'static> DeletedEntries<T> {
     /// Keeps `memo`, which a run of `id` replaced, in the log of the layer being recorded: as it was, or among those to run again if it made
     /// structs. When no layer is recorded, it is retired.
     #[cfg(feature = "persistence")]
-    pub(super) fn record_or_retire(&self, id: Id, memo: SharedBox<T>, makes_structs: bool)
-    where
-        T: Headed + crate::table::memo::Memo,
-    {
-        let memo = self.queue.log(|recorded, stale| {
+    pub(super) fn record_or_retire(&self, id: Id, memo: SharedBox<T>, makes_structs: bool) {
+        let memo = self.log(|recorded, stale| {
             let Some(log) = recorded.as_mut() else {
                 return Some(memo);
             };
-            let memo = memo.erase();
             if makes_structs {
                 stale.push((id, memo));
             } else {
@@ -291,30 +215,27 @@ impl<T: Send + Sync + 'static> DeletedEntries<T> {
     /// Stops keeping the memos that are replaced, and frees what was kept, through `release`.
     #[cfg(feature = "persistence")]
     pub(super) fn stop_recording(&self, release: impl FnMut(Logged<T>)) {
-        self.queue
-            .take_recorded()
+        self.take_recorded_raw()
             .into_iter()
-            .map(|(_, memo)| Logged(memo, PhantomData))
+            .map(|(_, memo)| Logged(memo))
             .for_each(release);
     }
 
     /// The log of the memos that were replaced: each is a memo of this queue's type, as only [`Self::record_or_retire`] puts one in it.
     #[cfg(feature = "persistence")]
     pub(super) fn take_recorded(&self) -> Vec<(Id, Logged<T>)> {
-        self.queue
-            .take_recorded()
+        self.take_recorded_raw()
             .into_iter()
-            .map(|(id, memo)| (id, Logged(memo, PhantomData)))
+            .map(|(id, memo)| (id, Logged(memo)))
             .collect()
     }
 
     /// The memos that made structs and were replaced, in the same way.
     #[cfg(feature = "persistence")]
     pub(super) fn take_recorded_stale(&self) -> Vec<(Id, Logged<T>)> {
-        self.queue
-            .take_recorded_stale()
+        self.take_recorded_stale_raw()
             .into_iter()
-            .map(|(id, memo)| (id, Logged(memo, PhantomData)))
+            .map(|(id, memo)| (id, Logged(memo)))
             .collect()
     }
 
@@ -328,26 +249,13 @@ impl<T: Send + Sync + 'static> DeletedEntries<T> {
     #[cfg(feature = "persistence")]
     pub(super) fn trace_recorded(&self, tracer: &mut impl crate::Tracer)
     where
-        T: Headed + crate::table::memo::Memo,
+        T: Headed,
     {
-        self.queue.log(|recorded, stale| {
+        self.log(|recorded, stale| {
             for (_, memo) in recorded.iter().flatten().chain(stale.iter()) {
-                memo.of_queue_type::<T>().trace_handles(tracer);
+                memo.as_ref().trace_handles(tracer);
             }
         });
-    }
-
-    /// The queue without the type of its entries, for what does not know it.
-    #[cfg(feature = "persistence")]
-    #[inline]
-    pub(super) fn erased(&self) -> &ErasedQueue {
-        &self.queue
-    }
-
-    /// [`Self::erased`], through the exclusive borrow of the queue.
-    #[cfg(feature = "persistence")]
-    pub(super) fn erased_mut(&mut self) -> &mut ErasedQueue {
-        &mut self.queue
     }
 
     /// Free all deleted memos, keeping the list available for reuse.
@@ -377,6 +285,78 @@ impl<T: Send + Sync + 'static> DeletedEntries<T> {
                     drop(read);
                 }
             }
+        }
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<T: 'static> DeletedEntries<T> {
+    pub(super) fn log<R>(
+        &self,
+        of: impl FnOnce(&mut Option<Vec<(Id, SharedBox<T>)>>, &mut Vec<(Id, SharedBox<T>)>) -> R,
+    ) -> R {
+        let mut recorded = self
+            .log
+            .recorded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut stale = self
+            .log
+            .stale
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        of(&mut recorded, &mut stale)
+    }
+
+    /// Starts keeping the memos that are replaced.
+    pub(super) fn start_recording(&self) {
+        self.log(|recorded, _| {
+            recorded.get_or_insert_with(Vec::new);
+        });
+    }
+
+    /// The log of the memos that were replaced, ended.
+    fn take_recorded_raw(&self) -> Vec<(Id, SharedBox<T>)> {
+        self.log(|recorded, _| recorded.take())
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// The memos that made structs and were replaced.
+    fn take_recorded_stale_raw(&self) -> Vec<(Id, SharedBox<T>)> {
+        self.log(|_, stale| std::mem::take(stale))
+    }
+
+    /// The keys of everything the log holds.
+    pub(super) fn recorded_ids(&self) -> Vec<Id> {
+        self.log(|recorded, stale| {
+            recorded
+                .iter()
+                .flatten()
+                .chain(stale.iter())
+                .map(|(id, _)| *id)
+                .collect()
+        })
+    }
+
+    /// Retires what is recorded, which is freed when the queue is cleared.
+    pub(super) fn retire_recorded(&mut self) {
+        let recorded = self
+            .log
+            .recorded
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .unwrap_or_default();
+        let stale = std::mem::take(
+            self.log
+                .stale
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for (_, memo) in recorded.into_iter().chain(stale) {
+            self.queue.push_ptr(memo.into_raw().cast());
         }
     }
 }
@@ -426,14 +406,6 @@ impl ErasedQueue {
     fn push_ptr(&self, memo: NonNull<()>) {
         self.memos.push(AtomicPtr::new(memo.as_ptr()));
     }
-
-    /// Transfer an owner that no longer knows its type to the queue. What gives one is given the queue by its own ingredient with the
-    /// memo (see `memo::Retention`), so the owner is of the type of the queue.
-    #[cfg(feature = "persistence")]
-    #[inline]
-    pub(super) fn push_erased(&self, memo: OwnedMemo) {
-        self.push_ptr(memo.into_raw().cast());
-    }
 }
 
 /// The pointer of an allocation made as a `Box<T>`, held as a `Box<T>` holds it for what may be sent and
@@ -456,10 +428,6 @@ impl<T> Owned<T> {
         self.0
     }
 }
-
-/// What an [`OwnedMemo`] holds a pointer to, whatever its type is: nothing is read as it.
-#[cfg(feature = "persistence")]
-struct Erased;
 
 /// Owns an allocation while allowing aliases created by memo publication.
 ///
@@ -537,44 +505,6 @@ impl<T> SharedBox<T> {
         value
     }
 
-    /// The same ownership, with its type remembered only to be checked, so that what holds it is not
-    /// compiled once for each type.
-    #[cfg(feature = "persistence")]
-    pub(super) fn erase(self) -> OwnedMemo
-    where
-        T: Headed + crate::table::memo::Memo,
-    {
-        let publication = self.publication;
-        OwnedMemo {
-            value: Owned::new(self.into_raw().cast()),
-            vtable: &OwnedVTableOf::<T>::VTABLE,
-            publication,
-        }
-    }
-
-    /// [`Self::erase`], with the type kept in the token that says what is owned.
-    #[cfg(feature = "persistence")]
-    pub(super) fn erase_as(self) -> OwnedAs<T>
-    where
-        T: Headed + crate::table::memo::Memo,
-    {
-        OwnedAs(self.erase(), std::marker::PhantomData)
-    }
-
-    /// [`Self::erase`] for what has no header, which tests of ownership are made with.
-    #[cfg(all(test, feature = "persistence", not(shuttle)))]
-    fn erase_unheaded(self) -> OwnedMemo
-    where
-        T: crate::table::memo::Memo,
-    {
-        let publication = self.publication;
-        OwnedMemo {
-            value: Owned::new(self.into_raw().cast()),
-            vtable: &OwnedVTableOf::<T>::UNHEADED,
-            publication,
-        }
-    }
-
     /// A fresh allocation is unique. A published one becomes unique only after
     /// an exclusive revision boundary in the storage that published it.
     #[cfg(feature = "persistence")]
@@ -594,135 +524,12 @@ impl<T> SharedBox<T> {
     }
 }
 
-/// An [`OwnedMemo`] that is known to own an `M`: the type it forgot is kept in the type of the token,
-/// and only an owner of an `M` is made one.
-#[cfg(feature = "persistence")]
-pub(super) struct OwnedAs<M>(OwnedMemo, std::marker::PhantomData<fn() -> M>);
-
-#[cfg(feature = "persistence")]
-impl<M: crate::table::memo::Memo> OwnedAs<M> {
-    /// The memo as an owner that does not say its type, to be given to what does not depend on it.
-    pub(super) fn into_erased(self) -> OwnedMemo {
-        self.0
-    }
-
-    /// The same ownership as a [`SharedBox`] of the type it is known to be of.
-    pub(super) fn into_shared(self) -> SharedBox<M>
-    where
-        M: Send + Sync + 'static,
-    {
-        let publication = self.0.publication;
-        SharedBox {
-            value: Owned::new(self.0.into_raw().cast()),
-            publication,
-        }
-    }
-
-    /// The memo that a [`Publication`] made from an owner of an `M` displaced, which is of the type registered at the position it was
-    /// published at, and so an `M`. Only the function that publishes an `M` and takes back what it displaced says so.
-    pub(super) fn displaced_by_publishing(displaced: OwnedMemo) -> Self {
-        Self(displaced, std::marker::PhantomData)
-    }
-}
-
-/// What an [`OwnedMemo`] does with the type it has forgotten. Each of these is the function of
-/// the type that was erased, which can only be given an allocation of that type: it is checked.
-#[cfg(feature = "persistence")]
-struct OwnedVTable {
-    /// Frees the allocation.
-    free: fn(&Expired, ErasedRetiring),
-    /// The header of the memo, which every memo has and which is all that does not depend on its query's types.
-    header: fn(&OwnedMemo) -> &super::memo::MemoHeader,
-}
-
 /// What has the header of a memo, and says the handles that it holds.
 #[cfg(feature = "persistence")]
 pub(super) trait Headed {
     fn header(&self) -> &super::memo::MemoHeader;
 
     fn trace_handles(&self, tracer: &mut impl crate::Tracer);
-}
-
-#[cfg(feature = "persistence")]
-struct OwnedVTableOf<T>(std::marker::PhantomData<T>);
-
-#[cfg(feature = "persistence")]
-impl<T: crate::table::memo::Memo> OwnedVTableOf<T> {
-    /// What an owner of something that has no header is given, for tests of the ownership.
-    #[cfg(all(test, feature = "persistence", not(shuttle)))]
-    const UNHEADED: OwnedVTable = OwnedVTable {
-        free: |expired, allocation| expired.free(allocation.of_own_vtable::<T>()),
-        header: |_| panic!("an owned value of a test has no header"),
-    };
-}
-
-#[cfg(feature = "persistence")]
-impl<T: Headed + crate::table::memo::Memo> OwnedVTableOf<T> {
-    const VTABLE: OwnedVTable = OwnedVTable {
-        free: |expired, allocation| expired.free(allocation.of_own_vtable::<T>()),
-        header: |memo| Headed::header(memo.of_own_vtable::<T>()),
-    };
-}
-
-/// A [`SharedBox`] that does not know its type, for the state of memo layers, which is then
-/// compiled once and not once for each query. The ingredient that put a memo in knows its type
-/// and asks for it by that, which is checked.
-#[cfg(feature = "persistence")]
-pub(super) struct OwnedMemo {
-    value: Owned<Erased>,
-    vtable: &'static OwnedVTable,
-    publication: Option<(
-        crate::nonce::Nonce<crate::zalsa::StorageNonce>,
-        crate::Revision,
-    )>,
-}
-
-#[cfg(feature = "persistence")]
-impl OwnedMemo {
-    /// The header of the memo, whatever the type that was erased.
-    pub(super) fn header(&self) -> &super::memo::MemoHeader {
-        (self.vtable.header)(self)
-    }
-
-    /// The memo as the `T` of the queue whose log it is in: only a [`DeletedEntries<T>`] asks, and only of memos that its own log holds, which
-    /// [`DeletedEntries::record_or_retire`] puts in as the type of its entries.
-    fn of_queue_type<T: 'static>(&self) -> &T {
-        self.of_own_vtable::<T>()
-    }
-
-    /// The memo as the `T` that this owner's own vtable was made for: only the functions of that vtable call it.
-    fn of_own_vtable<T: 'static>(&self) -> &T {
-        // SAFETY: The vtable is the one this owner was made with, which is the vtable of the type of the allocation (the constructors
-        // are the only place that pairs them), and this owner keeps the allocation alive and exposes shared access only.
-        unsafe { self.value.get().cast::<T>().as_ref() }
-    }
-
-    /// The allocation, without dropping the owner.
-    fn into_raw(self) -> NonNull<Erased> {
-        let value = self.value.get();
-        std::mem::forget(self);
-        value
-    }
-}
-
-#[cfg(feature = "persistence")]
-impl Drop for OwnedMemo {
-    fn drop(&mut self) {
-        // As `SharedBox`: a published allocation is freed only with proof that its aliases expired.
-        let Some(expired) = Expired::by_never_published(self.publication) else {
-            LEAKED_PUBLICATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            crate::tracing::diag!(WARN, target: "salsa::leak",
-                "a published memo was dropped outside retirement and is leaked"
-            );
-            return;
-        };
-        (self.vtable.free)(
-            &expired,
-            ErasedRetiring {
-                allocation: self.value.get().cast(),
-            },
-        );
-    }
 }
 
 impl<T> Drop for SharedBox<T> {
@@ -783,45 +590,6 @@ impl<T: Send + Sync + 'static> Drop for RetireOnDrop<'_, T> {
     }
 }
 
-/// [`RetireOnDrop`] for an owner that does not know its type.
-#[cfg(feature = "persistence")]
-pub(super) struct RetireErasedOnDrop<'a> {
-    queue: &'a ErasedQueue,
-    memo: Option<OwnedMemo>,
-}
-
-#[cfg(feature = "persistence")]
-impl<'a> RetireErasedOnDrop<'a> {
-    pub(super) fn new(queue: &'a ErasedQueue, memo: OwnedMemo) -> Self {
-        Self {
-            queue,
-            memo: Some(memo),
-        }
-    }
-
-    pub(super) fn header(&self) -> &super::memo::MemoHeader {
-        self.memo
-            .as_ref()
-            .expect("memo ownership is transferred once")
-            .header()
-    }
-
-    pub(super) fn into_inner(mut self) -> OwnedMemo {
-        self.memo
-            .take()
-            .expect("memo ownership is transferred once")
-    }
-}
-
-#[cfg(feature = "persistence")]
-impl Drop for RetireErasedOnDrop<'_> {
-    fn drop(&mut self) {
-        if let Some(memo) = self.memo.take() {
-            self.queue.push_erased(memo);
-        }
-    }
-}
-
 #[cfg(all(test, not(shuttle)))]
 mod tests {
     use super::*;
@@ -831,10 +599,6 @@ mod tests {
     struct CountDrop(Arc<AtomicUsize>);
 
     impl crate::table::memo::Memo for CountDrop {
-        fn has_value(&self) -> bool {
-            false
-        }
-
         #[cfg(feature = "salsa_unstable")]
         fn memory_usage(&self) -> crate::database::MemoInfo {
             unimplemented!("a memo of a test")
@@ -867,7 +631,7 @@ mod tests {
             let mut memos = zalsa.exclusive_memos();
             let access = memos.reclamation();
             let own = access.own_for_test();
-            let boxed = Logged::<CountDrop>(owner.erase_unheaded(), PhantomData).reclaim(own);
+            let boxed = Logged::<CountDrop>(owner).reclaim(own);
             assert_eq!(drops.load(Ordering::SeqCst), 0);
             drop(boxed);
         }
@@ -977,30 +741,6 @@ mod tests {
         let owner = SharedBox::from_box(Box::new(CountDrop(drops.clone())));
         assert_eq!(owner.as_ref().0.load(Ordering::SeqCst), 0);
         drop(owner);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-    }
-
-    /// The same for an owner that has forgotten its type: its vtable frees the allocation.
-    #[cfg(feature = "persistence")]
-    #[test]
-    fn dropping_an_unpublished_erased_owner_frees_its_allocation() {
-        let drops = Arc::new(AtomicUsize::new(0));
-        let owner = SharedBox::from_box(Box::new(CountDrop(drops.clone()))).erase_unheaded();
-        assert_eq!(drops.load(Ordering::SeqCst), 0);
-        drop(owner);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-    }
-
-    /// An owner that has forgotten its type and is given back as the type it is known to be of is the same allocation, which it frees once.
-    #[cfg(feature = "persistence")]
-    #[test]
-    fn an_erased_owner_given_back_as_its_type_is_the_allocation_it_was() {
-        let drops = Arc::new(AtomicUsize::new(0));
-        let owner = SharedBox::from_box(Box::new(CountDrop(drops.clone()))).erase_unheaded();
-        let typed = OwnedAs::<CountDrop>(owner, PhantomData).into_shared();
-        assert_eq!(typed.as_ref().0.load(Ordering::SeqCst), 0);
-        assert_eq!(drops.load(Ordering::SeqCst), 0);
-        drop(typed);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
     }
 

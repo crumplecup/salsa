@@ -45,3 +45,5 @@ discard-before-columns-by-index	discard	2793.6
 discard-columns-by-index-linear-nest	discard	2901.6
 discard-balanced-nest	discard	2876.6
 discard-sequential-balanced	discard	2662.6
+rerun-persistence-erased-owner	rerun	2975.4
+rerun-persistence-shared-box	rerun	2927.2

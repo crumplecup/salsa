@@ -415,7 +415,7 @@ impl<C: Configuration> Drop for IngredientImpl<C> {
                 self.deleted_entries.push_owned(memo);
             }
         }
-        self.deleted_entries.erased_mut().retire_recorded();
+        self.deleted_entries.retire_recorded();
     }
 }
 
@@ -620,10 +620,9 @@ impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
     #[cfg(feature = "persistence")]
     #[cold]
     #[inline(never)]
-    fn retain_replaced_in_layers(self, id: Id, replaced: Option<delete::OwnedAs<memo::Memo<C>>>) {
+    fn retain_replaced_in_layers(self, id: Id, replaced: Option<delete::SharedBox<memo::Memo<C>>>) {
         let this = self.ingredient();
-        let replaced =
-            replaced.map(|old| delete::RetireOnDrop::new(&this.deleted_entries, old.into_shared()));
+        let replaced = replaced.map(|old| delete::RetireOnDrop::new(&this.deleted_entries, old));
         let recording = self
             .layers
             .recording
@@ -1042,7 +1041,7 @@ where
         on: bool,
     ) {
         if on {
-            self.deleted_entries.erased().start_recording();
+            self.deleted_entries.start_recording();
         } else {
             // What was kept is freed now.
             self.deleted_entries

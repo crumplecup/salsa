@@ -201,6 +201,20 @@ fn discard(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
     sum
 }
 
+/// Each round writes the seed, so that the structs that `make` returns have a new field and every query of them runs again, and its memo
+/// displaces the one before: what a query that is run again ends with is in `rerun`, the function to `--toggle-collect`.
+#[inline(never)]
+fn rerun(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
+    let mut sum = 0;
+    for round in 0..rounds {
+        seed.set_value(db).to(round + 1);
+        for made in make(&*db, seed) {
+            sum += read_made(&*db, made);
+        }
+    }
+    sum
+}
+
 struct Kept;
 
 impl salsa::Scratch for Kept {
@@ -245,6 +259,18 @@ fn main() {
         "interned_field" => field_interned(&db, &names, rounds) + rounds * COUNT,
         "intern_hit" => intern_hit(&db, rounds),
         "scratch" => scratch_reach(&db, rounds),
+        "rerun" => {
+            drop(names);
+            drop(made);
+            // The memos are made once, so that every round displaces some.
+            let _ = make(&db, seed)
+                .iter()
+                .map(|&m| read_made(&db, m))
+                .sum::<usize>();
+            let once: usize = (0..COUNT).map(|i| i + 1).sum();
+            expected_sum = Some(once * rounds + (1..=rounds).map(|r| r * COUNT).sum::<usize>());
+            rerun(&mut db, seed, rounds)
+        }
         "discard" => {
             drop(made);
             drop(names);

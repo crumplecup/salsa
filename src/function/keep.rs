@@ -355,7 +355,7 @@ impl<C: super::Inputs> KeepSource<C::DbView> for super::IngredientImpl<C> {
     }
 
     fn recorded_keys(&self) -> Vec<Id> {
-        let mut keys = self.deleted_entries.erased().recorded_ids();
+        let mut keys = self.deleted_entries.recorded_ids();
         keys.extend(self.layers.created_keys());
         keys
     }

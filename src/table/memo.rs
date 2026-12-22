@@ -7,8 +7,6 @@ use crate::table::column::{Column, Shape, SlotGuard};
 use crate::zalsa::Zalsa;
 
 pub trait Memo: Any + Send + Sync {
-    fn has_value(&self) -> bool;
-
     /// Returns memory usage information about the memoized value.
     #[cfg(feature = "salsa_unstable")]
     fn memory_usage(&self) -> crate::database::MemoInfo;

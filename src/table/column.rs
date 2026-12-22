@@ -632,9 +632,6 @@ mod tests {
     }
 
     impl Memo for Probe {
-        fn has_value(&self) -> bool {
-            true
-        }
         #[cfg(feature = "salsa_unstable")]
         fn memory_usage(&self) -> MemoInfo {
             unreachable!()
