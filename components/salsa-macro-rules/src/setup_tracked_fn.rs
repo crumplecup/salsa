@@ -608,12 +608,10 @@ macro_rules! setup_tracked_fn {
                     /// `AccumulatorReadError` if saved payloads cannot be read.
                     /// Use `try_accumulated` to handle these errors as a `Result`.
                     #[track_caller]
-                    pub fn accumulated<$db_lt, $DB, A: ::salsa::Accumulator>(
-                        $db: &$db_lt $DB,
+                    pub fn accumulated<$db_lt, A: ::salsa::Accumulator>(
+                        $db: &$db_lt (impl $($Db)+ + $zalsa::StoresJar<$fn_name> + $zalsa::StoresJar<$zalsa::accumulator::JarImpl<A>>),
                         $($input_id: $interned_input_ty,)*
                     ) -> Vec<&$db_lt A>
-                    where
-                        $DB: $($Db)+ + $zalsa::StoresJar<$fn_name> + $zalsa::StoresJar<$zalsa::accumulator::JarImpl<A>>,
                     {
                         use ::salsa::plumbing as $zalsa;
                         let key = $zalsa::macro_if! {
@@ -634,12 +632,10 @@ macro_rules! setup_tracked_fn {
                     /// Errors record this call site; `#[track_caller]` helpers
                     /// can forward the location of their own callers.
                     #[track_caller]
-                    pub fn try_accumulated<$db_lt, $DB, A: ::salsa::Accumulator>(
-                        $db: &$db_lt $DB,
+                    pub fn try_accumulated<$db_lt, A: ::salsa::Accumulator>(
+                        $db: &$db_lt (impl $($Db)+ + $zalsa::StoresJar<$fn_name> + $zalsa::StoresJar<$zalsa::accumulator::JarImpl<A>>),
                         $($input_id: $interned_input_ty,)*
                     ) -> ::std::result::Result<Vec<&$db_lt A>, ::salsa::AccumulatorReadError>
-                    where
-                        $DB: $($Db)+ + $zalsa::StoresJar<$fn_name> + $zalsa::StoresJar<$zalsa::accumulator::JarImpl<A>>,
                     {
                         use ::salsa::plumbing as $zalsa;
                         let key = $zalsa::macro_if! {

@@ -63,7 +63,6 @@ impl StructMacro {
 
         let zalsa = self.hygiene.ident("zalsa");
         let zalsa_struct = self.hygiene.ident("zalsa_struct");
-        let CACHE = self.hygiene.ident("CACHE");
         let ingredient = self.hygiene.ident("ingredient");
         let codec = self.hygiene.ident("Codec");
 
@@ -92,7 +91,6 @@ impl StructMacro {
                 unused_names: [
                     #zalsa,
                     #zalsa_struct,
-                    #CACHE,
                     #ingredient,
                     #codec,
                 ]

@@ -1,4 +1,4 @@
-#![cfg(all(feature = "inventory", feature = "accumulator"))]
+#![cfg(all(feature = "accumulator"))]
 
 //! Accumulator re-use test.
 //!
@@ -6,10 +6,22 @@
 //! are the accumulated values from another query.
 
 mod common;
-use common::{LogDatabase, LoggerDatabase};
+use common::LogDatabase;
 use expect_test::expect;
 use salsa::{Accumulator, Setter};
 use test_log::test;
+
+trait Needs: salsa::Database + LogDatabase + salsa::Has<List> + salsa::Has<Integers> + salsa::Has<compute> {}
+
+common::databases!(jars(List, Integers, compute));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input(debug)]
 struct List {
@@ -23,7 +35,7 @@ struct List {
 struct Integers(u32);
 
 #[salsa::tracked(returns(copy))]
-fn compute(db: &dyn LogDatabase, input: List) -> u32 {
+fn compute(db: &impl Needs, input: List) -> u32 {
     db.push_log(format!("compute({input:?})",));
 
     // always pushes 0
@@ -48,8 +60,8 @@ fn test1() {
     assert_eq!(compute(&db, l2), 2);
     db.assert_logs(expect![[r#"
         [
-            "compute(List { [salsa id]: Id(1), value: 2, next: Some(List { [salsa id]: Id(0), value: 1, next: None }) })",
-            "compute(List { [salsa id]: Id(0), value: 1, next: None })",
+            "compute(List { [salsa id]: Id(1) })",
+            "compute(List { [salsa id]: Id(0) })",
         ]"#]]);
 
     // When we mutate `l1`, we should re-execute `compute` for `l1`,
@@ -60,7 +72,7 @@ fn test1() {
     assert_eq!(compute(&db, l2), 2);
     db.assert_logs(expect![[r#"
         [
-            "compute(List { [salsa id]: Id(1), value: 2, next: Some(List { [salsa id]: Id(0), value: 2, next: None }) })",
-            "compute(List { [salsa id]: Id(0), value: 2, next: None })",
+            "compute(List { [salsa id]: Id(1) })",
+            "compute(List { [salsa id]: Id(0) })",
         ]"#]]);
 }

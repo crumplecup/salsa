@@ -27,7 +27,6 @@ pub trait HasLogger {
     fn logger(&self) -> &Logger;
 }
 
-#[salsa::db]
 pub trait LogDatabase: HasLogger + Database {
     /// Log an event from inside a tracked function.
     fn push_log(&self, string: String) {
@@ -57,159 +56,167 @@ pub trait LogDatabase: HasLogger + Database {
     }
 }
 
-#[salsa::db]
 impl<Db: HasLogger + Database> LogDatabase for Db {}
 
-/// Database that provides logging but does not log salsa event.
-#[salsa::db]
-#[derive(Clone, Default)]
-pub struct LoggerDatabase {
-    storage: Storage<Self>,
-    logger: Logger,
-}
-
-impl HasLogger for LoggerDatabase {
-    fn logger(&self) -> &Logger {
-        &self.logger
+/// Defines the databases that this module provides, each with the jars given: a test names what it uses, so the databases are made in the
+/// test that uses them.
+macro_rules! databases {
+    (jars($($jars:tt)*)) => {
+    /// Database that provides logging but does not log salsa event.
+    #[salsa::db(jars($($jars)*))]
+    #[derive(Clone, Default)]
+    pub(crate) struct LoggerDatabase {
+        storage: salsa::Storage<Self>,
+        logger: $crate::common::Logger,
     }
-}
 
-#[salsa::db]
-impl Database for LoggerDatabase {}
-
-/// Database that provides logging and logs salsa events.
-#[salsa::db]
-#[derive(Clone)]
-pub struct EventLoggerDatabase {
-    storage: Storage<Self>,
-    logger: Logger,
-}
-
-impl Default for EventLoggerDatabase {
-    fn default() -> Self {
-        let logger = Logger::default();
-        Self {
-            storage: Storage::new(Some(Box::new({
-                let logger = logger.clone();
-                move |event| logger.push_log(format!("{:?}", event.kind))
-            }))),
-            logger,
+    impl $crate::common::HasLogger for LoggerDatabase {
+        fn logger(&self) -> &$crate::common::Logger {
+            &self.logger
         }
     }
-}
 
-#[salsa::db]
-impl Database for EventLoggerDatabase {}
+    impl salsa::Database for LoggerDatabase {}
 
-impl HasLogger for EventLoggerDatabase {
-    fn logger(&self) -> &Logger {
-        &self.logger
+    /// Database that provides logging and logs salsa events.
+    #[salsa::db(jars($($jars)*))]
+    #[derive(Clone)]
+    pub(crate) struct EventLoggerDatabase {
+        storage: salsa::Storage<Self>,
+        logger: $crate::common::Logger,
     }
-}
 
-#[salsa::db]
-#[derive(Clone)]
-pub struct DiscardLoggerDatabase {
-    storage: Storage<Self>,
-    logger: Logger,
-}
+    impl Default for EventLoggerDatabase {
+        fn default() -> Self {
+            let logger = $crate::common::Logger::default();
+            Self {
+                storage: salsa::Storage::new(Some(Box::new({
+                    let logger = logger.clone();
+                    move |event| logger.push_log(format!("{:?}", event.kind))
+                }))),
+                logger,
+            }
+        }
+    }
 
-impl Default for DiscardLoggerDatabase {
-    fn default() -> Self {
-        let logger = Logger::default();
-        Self {
-            storage: Storage::new(Some(Box::new({
-                let logger = logger.clone();
-                move |event| match event.kind {
-                    salsa::EventKind::WillDiscardStaleOutput { .. }
-                    | salsa::EventKind::DidDiscard { .. } => {
-                        logger.push_log(format!("salsa_event({:?})", event.kind));
+    impl salsa::Database for EventLoggerDatabase {}
+
+    impl $crate::common::HasLogger for EventLoggerDatabase {
+        fn logger(&self) -> &$crate::common::Logger {
+            &self.logger
+        }
+    }
+
+    #[salsa::db(jars($($jars)*))]
+    #[derive(Clone)]
+    pub(crate) struct DiscardLoggerDatabase {
+        storage: salsa::Storage<Self>,
+        logger: $crate::common::Logger,
+    }
+
+    impl Default for DiscardLoggerDatabase {
+        fn default() -> Self {
+            let logger = $crate::common::Logger::default();
+            Self {
+                storage: salsa::Storage::new(Some(Box::new({
+                    let logger = logger.clone();
+                    move |event| match event.kind {
+                        salsa::EventKind::WillDiscardStaleOutput { .. }
+                        | salsa::EventKind::DidDiscard { .. } => {
+                            logger.push_log(format!("salsa_event({:?})", event.kind));
+                        }
+                        _ => {}
                     }
-                    _ => {}
-                }
-            }))),
-            logger,
+                }))),
+                logger,
+            }
         }
     }
-}
 
-#[salsa::db]
-impl Database for DiscardLoggerDatabase {}
+    impl salsa::Database for DiscardLoggerDatabase {}
 
-impl HasLogger for DiscardLoggerDatabase {
-    fn logger(&self) -> &Logger {
-        &self.logger
+    impl $crate::common::HasLogger for DiscardLoggerDatabase {
+        fn logger(&self) -> &$crate::common::Logger {
+            &self.logger
+        }
     }
-}
 
-#[salsa::db]
-#[derive(Clone)]
-pub struct ExecuteValidateLoggerDatabase {
-    storage: Storage<Self>,
-    logger: Logger,
-}
+    #[salsa::db(jars($($jars)*))]
+    #[derive(Clone)]
+    pub(crate) struct ExecuteValidateLoggerDatabase {
+        storage: salsa::Storage<Self>,
+        logger: $crate::common::Logger,
+    }
 
-impl Default for ExecuteValidateLoggerDatabase {
-    fn default() -> Self {
-        let logger = Logger::default();
-        Self {
-            storage: Storage::new(Some(Box::new({
-                let logger = logger.clone();
-                move |event| match event.kind {
-                    salsa::EventKind::WillExecute { .. }
-                    | salsa::EventKind::WillIterateCycle { .. }
-                    | salsa::EventKind::DidFinalizeCycle { .. }
-                    | salsa::EventKind::DidValidateInternedValue { .. }
-                    | salsa::EventKind::DidValidateMemoizedValue { .. } => {
-                        logger.push_log(format!("salsa_event({:?})", event.kind));
+    impl Default for ExecuteValidateLoggerDatabase {
+        fn default() -> Self {
+            let logger = $crate::common::Logger::default();
+            Self {
+                storage: salsa::Storage::new(Some(Box::new({
+                    let logger = logger.clone();
+                    move |event| match event.kind {
+                        salsa::EventKind::WillExecute { .. }
+                        | salsa::EventKind::WillIterateCycle { .. }
+                        | salsa::EventKind::DidFinalizeCycle { .. }
+                        | salsa::EventKind::DidValidateInternedValue { .. }
+                        | salsa::EventKind::DidValidateMemoizedValue { .. } => {
+                            logger.push_log(format!("salsa_event({:?})", event.kind));
+                        }
+                        _ => {}
                     }
-                    _ => {}
-                }
-            }))),
-            logger,
+                }))),
+                logger,
+            }
         }
     }
-}
-impl Database for ExecuteValidateLoggerDatabase {}
+    impl salsa::Database for ExecuteValidateLoggerDatabase {}
 
-impl HasLogger for ExecuteValidateLoggerDatabase {
-    fn logger(&self) -> &Logger {
-        &self.logger
+    impl $crate::common::HasLogger for ExecuteValidateLoggerDatabase {
+        fn logger(&self) -> &$crate::common::Logger {
+            &self.logger
+        }
     }
+
+
+    };
 }
+pub(crate) use databases;
 
 /// Trait implemented by databases that lets them provide a fixed u32 value.
 pub trait HasValue {
     fn get_value(&self) -> u32;
 }
 
-#[salsa::db]
 pub trait ValueDatabase: HasValue + Database {}
 
-#[salsa::db]
 impl<Db: HasValue + Database> ValueDatabase for Db {}
 
-#[salsa::db]
-#[derive(Clone, Default)]
-pub struct DatabaseWithValue {
-    storage: Storage<Self>,
-    value: u32,
-}
-
-impl HasValue for DatabaseWithValue {
-    fn get_value(&self) -> u32 {
-        self.value
+macro_rules! value_database {
+    (jars($($jars:tt)*)) => {
+    #[salsa::db(jars($($jars)*))]
+    #[derive(Clone, Default)]
+    pub(crate) struct DatabaseWithValue {
+        storage: salsa::Storage<Self>,
+        value: u32,
     }
-}
 
-#[salsa::db]
-impl Database for DatabaseWithValue {}
-
-impl DatabaseWithValue {
-    pub fn new(value: u32) -> Self {
-        Self {
-            storage: Default::default(),
-            value,
+    impl $crate::common::HasValue for DatabaseWithValue {
+        fn get_value(&self) -> u32 {
+            self.value
         }
     }
+
+    impl salsa::Database for DatabaseWithValue {}
+
+    impl DatabaseWithValue {
+        pub fn new(value: u32) -> Self {
+            Self {
+                storage: Default::default(),
+                value,
+            }
+        }
+    }
+
+    };
 }
+pub(crate) use value_database;
