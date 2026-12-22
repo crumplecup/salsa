@@ -795,6 +795,40 @@ order is inputs (typed pages, `set_field`), then interned (ids in the key map, i
 `fields`), then tracked structs. The cost to measure there is the extra slot lookup per key-map probe against the pointer it replaces.
 Already done in this stretch: `Detached` persists (commit `b446a05a`): the handle held in a memo is the restoring storage's own.
 
+#### The closed-world typed layout, built (branch `typed-layout`, 2026-12-22)
+
+What the staging above became, once "no more type erasure" made the choice for every stage at once. The registrar, the registry of
+boxed ingredients, the views/downcaster machinery, `dyn Ingredient`, `&dyn Database` in user signatures and the `inventory` feature are
+gone, and so are the tests of manual registration (`manual_registration`, `registration_dependencies`, `persistence_manual_restore`): a
+database's jar list is its registration, and a jar that is missing is a compile error where it is used.
+
+- **The database names its jars.** `#[salsa::db(jars(A, B, ..))]` writes `HasStorage`, `HasJars` (`type Jars: Jars<Self>`) and a `StoresJar<J>`
+  impl per jar. A jar may carry `#[cfg(..)]`: one layout is generated for each combination of the distinct conditions. `Zalsa<Db: HasJars>`
+  holds the layout, `Layout<N>` over a `Pair` nest, built by `Construct`; `Universal` (two ingredients every database has, index 0 and 1) comes
+  first, then the jars. `IngredientIndex::at` / `at_offset` are how a number is made, and the number is a position in the layout.
+- **User code is generic, not dyn.** A query is `fn q(db: &impl Needs, ..)`; `Needs` is the user's trait with `salsa::Has<X>` supertraits for
+  every struct, function and accumulator the query touches, implemented once per database. A tracked method is a module-level jar fn
+  `{Type}_{method}` (`{Type}_{Trait}_{method}`) with a `handle()`. The proof that the database has the jar is the bound; there is no lookup.
+- **One closed dispatch.** `ingredient_at` is a generated (`gen_at.py`, kept out of the tree) `IngredientAt<'z, Db>` handle: a match over the
+  layout position that calls the concrete ingredient's method, through `Dispatch`/`Absent` where a position does not have the method. It is
+  the only walker over "every ingredient": edge verification, persistence, reset and the statistics all go through it. Methods that nothing
+  calls were removed from `Ingredient` rather than carried (`is_accumulator`, `owned_columns`, `fmt_index`), and persistence-only ones are `cfg`'d.
+- **Events and backtraces name their keys through the `Zalsa`.** The event callback is `EventCallback<Db> = Box<dyn Fn(&Zalsa<Db>, Event)>`;
+  `EventKind::debug(zalsa)` prints `name(Id(n))`; `Backtrace::capture(zalsa)` stores names; `DatabaseKeyIndex::named(zalsa)` does it for the
+  tracing sites of execute and verify. The runtime and dependency-graph tracing still print the index.
+- **Persistence and memory accounting are extension traits** (`PersistenceExt`, `MemoryUsageExt`, `ScratchExt`): import the trait.
+- **Debug of a salsa struct prints only its id**; use `.debug(db)`. A salsa struct nested in a plain struct prints as its id (a regression
+  against before, visible in the `calc` snapshots).
+- **Wart:** a database of about 30 jars needs `#![recursion_limit = "512"]` (2048 at 144 jars) because dispatch recurses by the depth of the
+  `Pair` nest. Balancing the nest removes it.
+- **Ingredient numbering changed** (the universals take 0 and 1, jars follow in listed order), so saved snapshots and the snapshots of
+  `persistence`, `cycle_output` and `memory-usage` were re-blessed; there is no reader for the old numbering.
+
+State at the end of this stretch: lib, tests, benches and examples are warning-free in the eight feature sets (`--all-features`,
+`persistence`, default, `macros`, `macros,persistence`, `macros,accumulator`, `macros,persistence,accumulator`, `salsa_unstable`) and under
+`--cfg shuttle`; nextest passes under `--all-features`, default and `macros`. Not yet done: the old-vs-new instruction comparison
+(`field_access`, `door`, creation, input `maybe_changed_after`), the panic census, Miri if the `unsafe` diff is more than moves, and the RA port.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
