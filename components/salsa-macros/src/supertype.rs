@@ -174,25 +174,33 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
 
             #[inline]
             fn guard_if_of(zalsa: &zalsa::Zalsa<__SalsaDb>, id: zalsa::Id) -> ::core::option::Option<zalsa::SlotGuard<'_, Self::Shape>> {
-                // Any variant's slot is a slot of the supertype, whichever page it is in.
-                if zalsa.names_a::<Self>(id) {
-                    ::core::option::Option::Some(zalsa.dyn_guard(id))
-                } else {
-                    ::core::option::Option::None
-                }
+                // Any variant's slot is a slot of the supertype, whichever page it is in: each variant says whether the slot is its own.
+                #(
+                    if let ::core::option::Option::Some(guard) = <#variant_types as zalsa::InDb<__SalsaDb>>::guard_if_of(zalsa, id) {
+                        return ::core::option::Option::Some(<<#variant_types as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many(guard));
+                    }
+                )*
+                ::core::option::Option::None
             }
 
             #[inline]
             fn guard(zalsa: &zalsa::Zalsa<__SalsaDb>, id: zalsa::Id) -> zalsa::SlotGuard<'_, Self::Shape> {
-                // Note that we need to use `dyn_guard` here, as the `Id` could map to any variant
-                // of the supertype enum.
-                zalsa.dyn_guard(id)
+                // The `Id` could map to any variant of the supertype enum.
+                match <Self as zalsa::InDb<__SalsaDb>>::guard_if_of(zalsa, id) {
+                    ::core::option::Option::Some(guard) => guard,
+                    ::core::option::Option::None => zalsa.foreign_struct(id),
+                }
             }
-
 
             #[inline]
             fn try_guard(zalsa: &zalsa::Zalsa<__SalsaDb>, id: zalsa::Id) -> ::core::result::Result<zalsa::SlotGuard<'_, Self::Shape>, zalsa::Gone> {
-                zalsa.try_dyn_guard(id)
+                #(
+                    if zalsa.names_a::<#variant_types>(id) {
+                        return <#variant_types as zalsa::InDb<__SalsaDb>>::try_guard(zalsa, id)
+                            .map(<<#variant_types as zalsa::SalsaStructInDb>::Shape as zalsa::Shape>::many);
+                    }
+                )*
+                zalsa.foreign_struct(id)
             }
         }
     };

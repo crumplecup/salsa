@@ -14,7 +14,7 @@ use crate::zalsa::Zalsa;
 use crate::zalsa_local::{QueryOriginRef, QueryRevisions};
 use crate::{Event, EventKind, Id, Revision};
 
-impl<'db, C: Configuration> crate::ingredient_cache::Bound<'db, IngredientImpl<C>, C::DbView> {
+impl<'db, C: super::Inputs> crate::ingredient_cache::Bound<'db, IngredientImpl<C>, C::DbView> {
     /// Publish an owned allocation and retain a displaced memo on every unwind path.
     /// The returned guard can transfer ownership to another retention path; simply
     /// dropping it keeps the old allocation alive until exclusive cleanup.
@@ -56,7 +56,7 @@ impl<'db, C: Configuration> crate::ingredient_cache::Bound<'db, IngredientImpl<C
     }
 }
 
-impl<C: Configuration> IngredientImpl<C> {
+impl<C: super::Inputs> IngredientImpl<C> {
     /// Loads the current memo for `key_index`. This does not hold any sort of
     /// lock on the `memo_map` once it returns, so this memo could immediately
     /// become outdated if other threads store into the `memo_map`.
@@ -79,7 +79,7 @@ impl<C: Configuration> IngredientImpl<C> {
         zalsa: &'db Zalsa<C::DbView>,
         id: Id,
     ) -> Result<TypedSlot<'db, Memo<C>, C::StructShape>, crate::Gone> {
-        let guard = zalsa.open_for::<C::SalsaStruct<'_>>(id)?;
+        let guard = C::open(zalsa, id)?;
         Ok(TypedSlot::from_parts(&self.column, guard))
     }
 
@@ -1528,10 +1528,6 @@ mod _memory_usage {
         }
 
         fn trace_output(_: &Self::Output<'_>, _: &mut dyn crate::Tracer) {}
-
-        fn id_to_input<Db: Database>(_: &Zalsa<Db>, _: Id) -> Self::Input<'_> {
-            unimplemented!()
-        }
 
         fn execute<'db>(_: &'db Self::DbView, _: Self::Input<'db>) -> Self::Output<'db> {
             unimplemented!()

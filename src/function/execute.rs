@@ -5,7 +5,7 @@ use crate::active_query::CompletedQuery;
 use crate::cycle::{CycleHeads, CycleRecoveryStrategy, IterationStamp, ProvisionalStatus};
 use crate::function::memo::{Memo, MemoHeader};
 use crate::function::sync::ReleaseMode;
-use crate::function::{ClaimGuard, ClaimResult, Configuration, IngredientImpl, Reentrancy};
+use crate::function::{ClaimGuard, ClaimResult, IngredientImpl, Reentrancy};
 use crate::hash::{FxHashSet, FxIndexMap, FxIndexSet};
 use crate::ingredient_cache::Bound;
 use crate::plumbing::ZalsaLocal;
@@ -457,7 +457,7 @@ impl<M> Drop for VariantSearch<'_, M> {
 
 impl<C> IngredientImpl<C>
 where
-    C: Configuration,
+    C: super::Inputs,
 {
     /// Give the slot of `id` a kept result that matches, if it holds nothing: for one that compares what read it, which computes nothing. Nothing is done for a slot
     /// that is being computed or looked at, which is what a result whose reads lead back to it comes to.
@@ -631,7 +631,7 @@ where
 
 impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
 where
-    C: Configuration,
+    C: super::Inputs,
 {
     /// Executes the query function for the given `active_query`. Creates and stores
     /// a new memo with the result, backdated if possible. Once this completes,
@@ -978,7 +978,7 @@ where
 
 impl<C> IngredientImpl<C>
 where
-    C: Configuration,
+    C: super::Inputs,
 {
     #[inline]
     fn execute_query<'db>(
@@ -1365,14 +1365,14 @@ impl Drop for DisableLocalCancellationGuard<'_> {
 /// a new fix point initial value if that happens.
 ///
 /// We could insert a fixpoint initial value here, but it seems unnecessary.
-struct PoisonProvisionalIfPanicking<'a, C: Configuration> {
+struct PoisonProvisionalIfPanicking<'a, C: super::Inputs> {
     ingredient: Bound<'a, IngredientImpl<C>, C::DbView>,
     id: Id,
     /// The slot of the memo, which the query that panicked was running for: the slot is held, so it can be written to on unwinding.
     slot: TypedSlot<'a, Memo<C>, C::StructShape>,
 }
 
-impl<'a, C: Configuration> PoisonProvisionalIfPanicking<'a, C> {
+impl<'a, C: super::Inputs> PoisonProvisionalIfPanicking<'a, C> {
     fn new(
         ingredient: Bound<'a, IngredientImpl<C>, C::DbView>,
         id: Id,
@@ -1386,7 +1386,7 @@ impl<'a, C: Configuration> PoisonProvisionalIfPanicking<'a, C> {
     }
 }
 
-impl<C: Configuration> Drop for PoisonProvisionalIfPanicking<'_, C> {
+impl<C: super::Inputs> Drop for PoisonProvisionalIfPanicking<'_, C> {
     fn drop(&mut self) {
         if thread::panicking() {
             tracing::warn!(

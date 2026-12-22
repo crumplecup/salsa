@@ -3,9 +3,9 @@ use crate::Database;
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::active_query::CompletedQuery;
 use crate::cycle::CycleHeads;
+use crate::function::IngredientImpl;
 use crate::function::memo::{ErasedMemo, Memo};
 use crate::function::sync::{ClaimResult, Reentrancy};
-use crate::function::{Configuration, IngredientImpl};
 use crate::ingredient_cache::Bound;
 use crate::runtime::Stamp;
 use crate::table::memo::TypedSlot;
@@ -16,7 +16,7 @@ use crate::{DatabaseKeyIndex, Id};
 
 impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
 where
-    C: Configuration,
+    C: super::Inputs,
 {
     /// Specify the value for `key` *and* record that we did so.
     /// Used for explicit calls to `specify`, but not needed for pre-declared tracked struct fields.

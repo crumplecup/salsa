@@ -382,7 +382,7 @@ impl Decoding<'_> {
 
     /// Install a decoded memo of `ingredient`, the one that is held. Validate both the serialized input mapping and the slot generation
     /// before publication; what the input ingredient says of the slot is checked when the decode ends.
-    pub(crate) fn restore_memo<C: crate::function::Configuration>(
+    pub(crate) fn restore_memo<C: crate::function::Inputs>(
         &mut self,
         ingredient: &crate::function::IngredientImpl<C>,
         input: u32,
@@ -729,17 +729,6 @@ impl<Db: Database> Zalsa<Db> {
         T::guard(self, id)
     }
 
-    /// The guard of the slot `id` names if it is an initialized slot of the type `T` here, as [`Zalsa::guard`] for an id that was not
-    /// made by this storage.
-    #[inline]
-    pub fn guard_if_of<T: crate::table::Slot>(
-        &self,
-        id: Id,
-    ) -> Option<SlotGuard<'_, crate::table::column::One<T>>> {
-        self.table()
-            .guard_if_of::<T>(id, self.current_revision_of_storage())
-    }
-
     /// [`Self::guard_if_of`], for a struct whose slots are in the pages that its ingredient owns.
     #[inline]
     pub fn owned_guard_if_of<T: crate::table::Slot>(
@@ -776,51 +765,13 @@ impl<Db: Database> Zalsa<Db> {
         T::open(self, id)
     }
 
-    /// The guard of the slot `id`, which holds a `T`.
-    ///
-    /// The table asks for the current revision of the database that owns it, so that a tracked struct
-    /// can tell whether its slot is still live. This storage is that owner and knows its own revision,
-    /// so a caller cannot supply another.
-    ///
-    /// # Panics
-    ///
-    /// If `id` is out of bounds or the slot is not a `T`.
-    #[inline]
-    pub fn guard<T: crate::table::Slot>(
-        &self,
-        id: Id,
-    ) -> SlotGuard<'_, crate::table::column::One<T>> {
-        self.table()
-            .guard::<T>(id, self.current_revision_of_storage())
-    }
-
-    /// As [`Zalsa::guard`], for an id that may be stale: the guard of the slot `id` names, or why it does not name what is
-    /// in the slot now.
-    #[inline]
-    pub fn try_guard<T: crate::table::Slot>(
-        &self,
-        id: Id,
-    ) -> Result<SlotGuard<'_, crate::table::column::One<T>>, crate::Gone> {
-        self.table()
-            .try_guard::<T>(id, self.current_revision_of_storage())
-    }
-
-    /// As [`Zalsa::try_guard`], of whatever type the slot is.
-    #[inline]
-    pub fn try_dyn_guard(
-        &self,
-        id: Id,
-    ) -> Result<SlotGuard<'_, crate::table::column::Many>, crate::Gone> {
-        self.table()
-            .try_dyn_guard(id, self.current_revision_of_storage())
-    }
-
-    /// The guard of the slot `id`, of whatever type the slot is: it picks the slot's own
-    /// accessor at run time, as [`Zalsa::guard`] picks it from `T`.
-    #[inline]
-    pub fn dyn_guard(&self, id: Id) -> SlotGuard<'_, crate::table::column::Many> {
-        self.table()
-            .dyn_guard(id, self.current_revision_of_storage())
+    /// Says that `id` names no slot of this storage, for the one who was given it as a handle of a struct of it: it is a handle of another
+    /// database, or one that was made up.
+    #[cold]
+    #[inline(never)]
+    #[track_caller]
+    pub fn foreign_struct(&self, id: Id) -> ! {
+        self.table().foreign(id)
     }
 
     /// Whether this storage has an ingredient with this index: an index that came from a saved state is only as good as the state.

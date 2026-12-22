@@ -3,7 +3,7 @@ use crate::function::eviction::EvictionPolicy;
 use crate::function::execute::complete_cycle_query;
 use crate::function::memo::Memo;
 use crate::function::sync::ClaimResult;
-use crate::function::{Configuration, IngredientImpl, Reentrancy};
+use crate::function::{IngredientImpl, Reentrancy};
 use crate::ingredient_cache::Bound;
 use crate::table::memo::TypedSlot;
 use crate::zalsa::Zalsa;
@@ -12,7 +12,7 @@ use crate::{Cancelled, Id};
 
 impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
 where
-    C: Configuration,
+    C: super::Inputs,
 {
     /// The value of the query for `id`. The ingredient is one of the storage it is bound to, so what
     /// it registered in that storage is what the storage holds: the memo is read as its type without
@@ -132,7 +132,7 @@ where
 
 impl<C> IngredientImpl<C>
 where
-    C: Configuration,
+    C: super::Inputs,
 {
     /// Record the native query edge even when the caller only reads side outputs.
     /// This must not require decoding the memo's return value.
@@ -239,7 +239,7 @@ where
 
 impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
 where
-    C: Configuration,
+    C: super::Inputs,
 {
     #[cold]
     fn refresh_memo_cold<const NEEDS_VALUE: bool>(

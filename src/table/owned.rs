@@ -217,16 +217,9 @@ impl Table {
         // An `Id` is below `Id::MAX_U32`, so its page is below `MAX_PAGES` and there is no bound to check beyond the pages there are.
         let (page, slot) = split_id(id);
         let header = self.pages.get(page.0)?;
-        match &header.store {
-            super::Store::Owned(meta)
-                if meta.slot_type_id == TypeId::of::<T>()
-                    && slot.0
-                        < header.allocated.load(std::sync::atomic::Ordering::Acquire) as usize =>
-            {
-                Some(SlotGuard::new(header.pos(slot)))
-            }
-            _ => None,
-        }
+        (header.meta.slot_type_id == TypeId::of::<T>()
+            && slot.0 < header.allocated.load(std::sync::atomic::Ordering::Acquire) as usize)
+            .then(|| SlotGuard::new(header.pos(slot)))
     }
 
     /// As [`Self::owned_guard_if_of`], for a handle that this storage made.
@@ -240,6 +233,18 @@ impl Table {
                 Some((TypeId::of::<T>(), std::any::type_name::<T>())),
             ),
         }
+    }
+
+    /// A writer of a page of `T` slots of `ingredient` that is not full, if one is up for grabs, and a new page's if not.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn fetch_or_push_owned_writer<T: Slot>(
+        &self,
+        ingredient: IngredientIndex,
+        columns: impl FnOnce() -> StructColumns,
+    ) -> PageWriter {
+        self.take_non_full_page(ingredient)
+            .unwrap_or_else(|| self.push_owned_writer(ingredient, columns(), OwnedMeta::of::<T>()))
     }
 
     /// Pushes the header of a page whose slots the ingredient owns, and the right to write it.
@@ -258,12 +263,12 @@ impl Table {
     /// Puts `value` in the next slot of the page that `writer` is the writer of, if it has one: the value is given back when the page is
     /// full. The slot is written in `pages`, and then counted in the header, which is what readers of the header go by.
     #[inline]
-    pub(crate) fn allocate_owned<'db, T: Slot, V>(
-        &'db self,
-        pages: &'db OwnedPages<T>,
+    pub(crate) fn allocate_owned<'p, T: Slot, V>(
+        &self,
+        pages: &'p OwnedPages<T>,
         writer: &mut PageWriter,
         value: V,
-    ) -> Result<(Id<One<T>>, &'db T), V>
+    ) -> Result<(Id<One<T>>, &'p T), V>
     where
         V: FnOnce(Id) -> T,
     {
@@ -288,27 +293,24 @@ impl Table {
 
     /// Restore a saved slot into the owned pages of `ingredient`: as `allocate_restored`, for a page that the ingredient owns.
     #[cfg(feature = "persistence")]
-    pub(crate) fn allocate_restored_owned<T: Slot>(
+    pub(crate) fn allocate_restored_owned<'p, T: Slot>(
         &mut self,
-        pages: &OwnedPages<T>,
+        pages: &'p OwnedPages<T>,
         ingredient: IngredientIndex,
         id: Id,
         value: T,
-    ) -> Result<Id<One<T>>, RestoreAllocationError> {
+    ) -> Result<(Id<One<T>>, &'p T), RestoreAllocationError> {
         let page_idx = PageIndex::restored(id).ok_or(RestoreAllocationError::OutOfRange)?;
         let header = self
             .pages
             .get(page_idx.0)
             .ok_or(RestoreAllocationError::OutOfRange)?;
-        match &header.store {
-            super::Store::Owned(meta)
-                if meta.slot_type_id == TypeId::of::<T>() && header.ingredient == ingredient => {}
-            _ => return Err(RestoreAllocationError::OtherType),
+        if header.meta.slot_type_id != TypeId::of::<T>() || header.ingredient != ingredient {
+            return Err(RestoreAllocationError::OtherType);
         }
         // `&mut self` makes this the unique writer to the page, which is what a writer of it says.
         let mut writer = PageWriter { page: page_idx };
         self.allocate_owned(pages, &mut writer, |_| value)
-            .map(|(id, _)| id)
             .map_err(|_| RestoreAllocationError::Full)
     }
 
@@ -321,98 +323,5 @@ impl Table {
         meta: OwnedMeta,
     ) {
         self.push_owned_writer(ingredient, columns.shared(), meta);
-    }
-}
-
-/// Where a struct ingredient's slots are, as the allocation of one thread sees it: the table's erased pages, or the ingredient's own.
-pub(crate) trait Placement<'db, T: Slot>: Copy {
-    /// The header of a new page and its writer.
-    fn push(
-        self,
-        table: &'db Table,
-        ingredient: IngredientIndex,
-        columns: StructColumns,
-    ) -> PageWriter;
-
-    /// A writer of a page that is not full, if one is up for grabs, and a new one if not.
-    fn fetch(
-        self,
-        table: &'db Table,
-        ingredient: IngredientIndex,
-        columns: impl FnOnce() -> StructColumns,
-    ) -> PageWriter;
-
-    /// Put `value` in the next slot of the page of `writer`.
-    fn place<V: FnOnce(Id) -> T>(
-        self,
-        table: &'db Table,
-        writer: &mut PageWriter,
-        value: V,
-    ) -> Result<(Id<One<T>>, &'db T), V>;
-}
-
-/// The slots are in the table.
-#[derive(Clone, Copy)]
-pub(crate) struct InTable;
-
-impl<'db, T: Slot> Placement<'db, T> for InTable {
-    fn push(
-        self,
-        table: &'db Table,
-        ingredient: IngredientIndex,
-        columns: StructColumns,
-    ) -> PageWriter {
-        table.push_writer::<T>(ingredient, columns)
-    }
-
-    fn fetch(
-        self,
-        table: &'db Table,
-        ingredient: IngredientIndex,
-        columns: impl FnOnce() -> StructColumns,
-    ) -> PageWriter {
-        table.fetch_or_push_writer::<T>(ingredient, columns)
-    }
-
-    #[inline]
-    fn place<V: FnOnce(Id) -> T>(
-        self,
-        table: &'db Table,
-        writer: &mut PageWriter,
-        value: V,
-    ) -> Result<(Id<One<T>>, &'db T), V> {
-        table.allocate(writer, value)
-    }
-}
-
-impl<'db, T: Slot> Placement<'db, T> for &'db OwnedPages<T> {
-    fn push(
-        self,
-        table: &'db Table,
-        ingredient: IngredientIndex,
-        columns: StructColumns,
-    ) -> PageWriter {
-        table.push_owned_writer(ingredient, columns, OwnedMeta::of::<T>())
-    }
-
-    fn fetch(
-        self,
-        table: &'db Table,
-        ingredient: IngredientIndex,
-        columns: impl FnOnce() -> StructColumns,
-    ) -> PageWriter {
-        table
-            .take_non_full_page(ingredient)
-            .unwrap_or_else(|| table.push_owned_writer(ingredient, columns(), OwnedMeta::of::<T>()))
-    }
-
-    #[inline]
-    fn place<V: FnOnce(Id) -> T>(
-        self,
-        table: &'db Table,
-        writer: &mut PageWriter,
-        value: V,
-    ) -> Result<(Id<One<T>>, &'db T), V> {
-        table.allocate_owned(self, writer, value)
     }
 }

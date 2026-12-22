@@ -16,7 +16,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use crate::Cancelled;
-use crate::function::{Configuration, IngredientImpl};
+use crate::function::{IngredientImpl, Inputs};
 use crate::id::AsId;
 use crate::ingredient::Jar;
 use crate::ingredient_cache::Bound;
@@ -287,7 +287,7 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
         key: Branded<'s, 'b, C::SalsaStruct<'s>>,
     ) -> Seared<'s, 'b, C::Output<'s>>
     where
-        C: Configuration<DbView = Db>,
+        C: Inputs<DbView = Db>,
     {
         Seared {
             value: self.session.fetch::<C>(ingredient, key),
@@ -683,7 +683,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         key: Branded<'s, 'b, C::SalsaStruct<'s>>,
     ) -> &'s C::Output<'s>
     where
-        C: Configuration<DbView = Db>,
+        C: Inputs<DbView = Db>,
     {
         ingredient(self.db, self.zalsa).fetch_in(self.db, self.zalsa_local, key.id, key.guard)
     }
@@ -792,12 +792,21 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     ) -> Branded<'s, 'b, C::Struct<'s>>
     where
         C: crate::interned::Configuration,
-        C::Struct<'s>: crate::salsa_struct::InDb<Db>,
+        C::Struct<'s>: crate::salsa_struct::SalsaStructInDb<
+                Shape = crate::table::column::One<crate::interned::Value<C>>,
+            >,
         Key: std::hash::Hash + crate::interned::Lookup<C::Fields<'s>>,
         C::Fields<'s>: crate::interned::HashEqLike<Key>,
     {
-        let id = ingredient(self.zalsa).intern_id(self.zalsa, self.zalsa_local, key);
-        self.adopt_known(id)
+        let ingredient = ingredient(self.zalsa);
+        let id = ingredient.intern_id(self.zalsa, self.zalsa_local, key);
+        // The slot is of the ingredient that made it, in the storage it was found in.
+        Branded {
+            id,
+            guard: ingredient.guard(self.zalsa, id),
+            _brand: Brand(PhantomData),
+            _of: PhantomData,
+        }
     }
 
     /// A struct that this session's storage has just made, and so is of it: the door that needs no look, for the code that a macro

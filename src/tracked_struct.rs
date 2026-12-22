@@ -1851,40 +1851,10 @@ where
     }
 }
 
-// SAFETY: `Value<C>` is our private type branded over the unique configuration `C`.
-unsafe impl<C> Slot for Value<C>
+impl<C> Slot for Value<C>
 where
     C: Configuration,
 {
-    #[inline(always)]
-    unsafe fn lock(this: *const Self, current_revision: crate::zalsa::CurrentRevision) {
-        // Acquiring the read lock here with the current revision to ensure that there
-        // is no danger of a race when deleting a tracked struct.
-        // SAFETY: `this` is a valid pointer given the caller obligation
-        let value = unsafe { &*this };
-        if value.state.read(current_revision).is_err() {
-            write_lock_taken();
-        }
-    }
-
-    #[inline(always)]
-    unsafe fn try_lock(
-        this: *const Self,
-        current_revision: crate::zalsa::CurrentRevision,
-        id: Id,
-    ) -> Result<(), crate::Gone> {
-        // SAFETY: `this` is valid given the caller obligation.
-        let value = unsafe { &*this };
-        value.state.read(current_revision)?;
-        // With the read lock held the slot cannot be deleted or reused in this revision, so what it holds is settled:
-        // the generation is compared after, because a slot that was reused between a comparison and the lock would be
-        // another struct's, locked for the id of one that is gone.
-        if !value.matches(id) {
-            return Err(crate::Gone::Replaced);
-        }
-        Ok(())
-    }
-
     fn id_struct_type_id() -> std::any::TypeId {
         std::any::TypeId::of::<C::Struct<'static>>()
     }

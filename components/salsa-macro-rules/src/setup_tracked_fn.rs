@@ -174,6 +174,40 @@ macro_rules! setup_tracked_fn {
             #[doc(hidden)]
             $vis struct $FnConfiguration<$DB>(::std::marker::PhantomData<fn() -> $DB>);
 
+            impl<$DB: $($Db)+ + $zalsa::StoresJar<$fn_name>> $zalsa::function::Inputs for $FnConfiguration<$DB> {
+                fn id_to_input<$db_lt>(zalsa: &$db_lt $zalsa::Zalsa<$DB>, key: ::salsa::Id) -> Self::Input<$db_lt> {
+                    $zalsa::macro_if! {
+                        if $needs_interner {
+                            $fn_name::intern_ingredient_(zalsa).fields_by_id(zalsa, key).clone()
+                        } else {
+                            $zalsa::FromIdWithDb::from_id(key, zalsa)
+                        }
+                    }
+                }
+
+                #[inline]
+                fn guard_of_live(zalsa: &$zalsa::Zalsa<$DB>, id: ::salsa::Id) -> $zalsa::SlotGuard<'_, Self::StructShape> {
+                    $zalsa::macro_if! {
+                        if $needs_interner {
+                            $fn_name::intern_ingredient_(zalsa).guard(zalsa, id)
+                        } else {
+                            <Self::SalsaStruct<'_> as $zalsa::InDb<$DB>>::guard(zalsa, id)
+                        }
+                    }
+                }
+
+                #[inline]
+                fn open(zalsa: &$zalsa::Zalsa<$DB>, id: ::salsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::StructShape>, $zalsa::Gone> {
+                    $zalsa::macro_if! {
+                        if $needs_interner {
+                            $zalsa::Result::Ok($fn_name::intern_ingredient_(zalsa).guard(zalsa, id))
+                        } else {
+                            <Self::SalsaStruct<'_> as $zalsa::InDb<$DB>>::open(zalsa, id)
+                        }
+                    }
+                }
+            }
+
             impl<$DB: $($Db)+> $zalsa::HasJar<$DB> for $fn_name {
                 type Jar = $fn_name;
             }
@@ -212,31 +246,6 @@ macro_rules! setup_tracked_fn {
 
 
                         type Fate = $zalsa::Immortal;
-                    }
-
-                    impl<$DB> $zalsa::InDb<$DB> for $InternedData<'_>
-                    where
-                        $DB: $($Db)+,
-                    {
-                        // The key of a function is no struct that a query is over, so no memo of another query is of it.
-                        fn indices() -> $zalsa::IngredientIndices {
-                            $zalsa::IngredientIndices::empty()
-                        }
-
-                        #[inline]
-                        fn guard_if_of(zalsa: &$zalsa::Zalsa<$DB>, id: $zalsa::Id) -> $zalsa::Option<$zalsa::SlotGuard<'_, Self::Shape>> {
-                            zalsa.guard_if_of::<$zalsa::interned::Value<$Configuration>>(id)
-                        }
-
-                        #[inline]
-                        fn guard(zalsa: &$zalsa::Zalsa<$DB>, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
-                            zalsa.guard::<$zalsa::interned::Value<$Configuration>>(id)
-                        }
-
-                        #[inline]
-                        fn try_guard(zalsa: &$zalsa::Zalsa<$DB>, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
-                            zalsa.try_guard::<$zalsa::interned::Value<$Configuration>>(id)
-                        }
                     }
 
                     impl $zalsa::AsId for $InternedData<'_> {
@@ -520,16 +529,6 @@ macro_rules! setup_tracked_fn {
                     ($($input_id),*): ($($interned_input_ty),*)
                 ) -> Self::Output<$db_lt> {
                     $($cycle_recovery_fn)*(db, cycle, last_provisional_value, value, $($input_id),*)
-                }
-
-                fn id_to_input<$db_lt, __SalsaDb: $zalsa::Database>(zalsa: &$db_lt $zalsa::Zalsa<__SalsaDb>, key: ::salsa::Id) -> Self::Input<$db_lt> {
-                    $zalsa::macro_if! {
-                        if $needs_interner {
-                            $zalsa::interned::IngredientImpl::<$Configuration>::fields_by_id(zalsa, key).clone()
-                        } else {
-                            $zalsa::FromIdWithDb::from_id(key, zalsa)
-                        }
-                    }
                 }
 
                 fn serialize<S: $zalsa::serde::Serializer>(

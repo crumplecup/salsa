@@ -46,11 +46,8 @@ impl<'db, C: Configuration> ValidatedSlot<'db, C> {
         index: Id,
         expected: Option<Id>,
     ) -> Option<Self> {
-        let zalsa = bound.zalsa();
-        if zalsa.table().initialized_ingredient_index(index) != Some(bound.ingredient_index) {
-            return None;
-        }
-        let value = zalsa.table().get::<Value<C>>(index);
+        // A slot of the ingredient's own pages is initialized and the ingredient's: nothing else is looked at.
+        let value = bound.ingredient().pages.get(index)?;
         Self::retain_value(bound, value, expected)
     }
 

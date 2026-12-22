@@ -352,7 +352,6 @@ impl<C: Configuration> RetiredSlot<C> {
         let (allocated, _) = zalsa
             .table_mut()
             .allocate_restored_owned(&ingredient.pages, ingredient.ingredient_index, id, value)
-            .map(|allocated| (allocated, ()))
             .map_err(|error| match error {
                 RestoreAllocationError::OutOfRange => RestoreSlotError::PageOutOfRange,
                 RestoreAllocationError::Full => RestoreSlotError::PageFull,

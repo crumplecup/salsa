@@ -406,7 +406,7 @@ impl<'db, Db: Database> MemoReader<'db, Db> {
 
     /// As [`Self::get`], for the memo of `ingredient` at `id`: read as the `Memo<C>` that it is, which nothing has to say again, and
     /// without finding the ingredient by its index and asking it through its trait.
-    pub(crate) fn get_of<C: crate::function::Configuration<DbView = Db>>(
+    pub(crate) fn get_of<C: crate::function::Inputs<DbView = Db>>(
         &self,
         ingredient: &'db crate::function::IngredientImpl<C>,
         id: Id,
@@ -754,7 +754,7 @@ impl OwnMemo<'_> {
     }
 
     /// Runs `action` on the memo of the query `ingredient`, which is the ingredient that was handed this.
-    pub(crate) fn with_memo<C: crate::function::Configuration, R>(
+    pub(crate) fn with_memo<C: crate::function::Inputs, R>(
         self,
         ingredient: &crate::function::IngredientImpl<C>,
         action: impl FnOnce(&mut crate::function::Memo<C>) -> R,
@@ -765,7 +765,7 @@ impl OwnMemo<'_> {
     }
 
     /// [`Self::with_memo`], with the spill storage the memo's value is spilled to.
-    pub(crate) fn with_spilled_memo<C: crate::function::Configuration, R>(
+    pub(crate) fn with_spilled_memo<C: crate::function::Inputs, R>(
         self,
         ingredient: &crate::function::IngredientImpl<C>,
         action: impl FnOnce(&mut crate::function::Memo<C>, u32) -> R,
@@ -775,7 +775,7 @@ impl OwnMemo<'_> {
     }
 
     /// [`Self::with_memo`], with the ownership index the memo's links are in.
-    pub(crate) fn with_owned_memo<C: crate::function::Configuration, R>(
+    pub(crate) fn with_owned_memo<C: crate::function::Inputs, R>(
         self,
         ingredient: &crate::function::IngredientImpl<C>,
         action: impl FnOnce(&mut crate::function::Memo<C>, &crate::ownership::OwnerIndex, u32) -> R,

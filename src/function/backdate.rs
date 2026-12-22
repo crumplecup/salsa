@@ -1,13 +1,13 @@
 use crate::Backtrace;
 use crate::DatabaseKeyIndex;
+use crate::function::IngredientImpl;
 use crate::function::memo::{Memo, MemoHeader};
-use crate::function::{Configuration, IngredientImpl};
 use crate::zalsa_local::QueryRevisions;
 use std::fmt;
 
 impl<C> IngredientImpl<C>
 where
-    C: Configuration,
+    C: super::Inputs,
 {
     /// If the value/durability of this memo is equal to what is found in `revisions`/`value`,
     /// then update `revisions.changed_at` to match `self.revisions.changed_at`. This is invoked

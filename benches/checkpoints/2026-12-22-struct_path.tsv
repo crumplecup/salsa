@@ -11,3 +11,7 @@ ownedpages	tracked_fetch	163.0
 ownedpages	tracked_field	91.0
 ownedpages	interned_fetch	153.0
 ownedpages	interned_field	51.0
+interned-owned	tracked_fetch	163.0
+interned-owned	tracked_field	91.0
+interned-owned	interned_fetch	156.0
+interned-owned	interned_field	52.0

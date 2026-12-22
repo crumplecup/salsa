@@ -70,6 +70,28 @@ pub type Memo<C> = memo::Memo<C>;
 /// Configuration for a Salsa function ingredient.
 ///
 /// What may be held at `'static` is not promised by the implementor: [`Self::output_erasure`] is the proof of it.
+/// A configuration whose input can be had from the id that a query is keyed by: what finds the struct that interns the arguments of
+/// the function is in the database's own jar of the function, which a configuration alone does not say the database has.
+pub trait Inputs: Configuration {
+    /// Convert from the id used internally to the value that execute is expecting.
+    /// This is a no-op if the input to the function is a salsa struct.
+    fn id_to_input(zalsa: &Zalsa<Self::DbView>, key: Id) -> Self::Input<'_>;
+
+    /// The guard of the slot of the struct `id` that the function is of, for a caller that holds a handle of the struct (see
+    /// [`InDb::guard`](crate::salsa_struct::InDb::guard)): where the struct that interns the arguments of the function has its slots is
+    /// in the jar of the function, and so it is said here, where the jar is.
+    fn guard_of_live(
+        zalsa: &Zalsa<Self::DbView>,
+        id: Id,
+    ) -> crate::table::column::SlotGuard<'_, Self::StructShape>;
+
+    /// The guard of the slot of the struct `id`, or why it names none now (see [`InDb::open`](crate::salsa_struct::InDb::open)).
+    fn open(
+        zalsa: &Zalsa<Self::DbView>,
+        id: Id,
+    ) -> Result<crate::table::column::SlotGuard<'_, Self::StructShape>, crate::Gone>;
+}
+
 pub trait Configuration: Any {
     const DEBUG_NAME: &'static str;
     const LOCATION: crate::ingredient::Location;
@@ -81,8 +103,7 @@ pub trait Configuration: Any {
     /// The "salsa struct type" that this function is associated with.
     /// This can be just `salsa::Id` for functions that intern their arguments
     /// and are not clearly associated with any one salsa struct.
-    type SalsaStruct<'db>: SalsaStructInDb<Shape = Self::StructShape>
-        + crate::salsa_struct::InDb<Self::DbView>;
+    type SalsaStruct<'db>: SalsaStructInDb<Shape = Self::StructShape>;
 
     /// The shape of the slots of the salsa struct (see [`SalsaStructInDb::Shape`]), which the column of the memos and the
     /// guards that read it are of.
@@ -117,10 +138,6 @@ pub trait Configuration: Any {
     /// Says every handle that `output` holds to `tracer`. There is no default: a query that keeps handles
     /// has to say them, and the macros generate this from the output's type, so none is left out.
     fn trace_output(output: &Self::Output<'_>, tracer: &mut dyn crate::Tracer);
-
-    /// Convert from the id used internally to the value that execute is expecting.
-    /// This is a no-op if the input to the function is a salsa struct.
-    fn id_to_input<Db: Database>(zalsa: &Zalsa<Db>, key: Id) -> Self::Input<'_>;
 
     /// Returns the size of any heap allocations in the output value, in bytes.
     fn heap_size(_value: &Self::Output<'_>) -> Option<usize> {
@@ -402,6 +419,48 @@ impl<C> IngredientImpl<C>
 where
     C: Configuration,
 {
+    pub fn new<D, W: crate::storage_layout::Wires<D>>(
+        wiring: &W,
+        index: IngredientIndex,
+        eviction_capacity: usize,
+    ) -> Self {
+        let function_index = IngredientIndex::of_function_made_with(index);
+        let mut struct_indices = Vec::new();
+        wiring.each(&mut |wired| struct_indices.push(wired.index()));
+        let struct_indices: Box<[IngredientIndex]> = struct_indices.into();
+        let column = crate::sync::Arc::new(crate::table::column::Column::new(
+            index,
+            struct_indices.iter().copied(),
+        ));
+        wiring.each(&mut |wired| wired.register_column(column.clone()));
+        Self {
+            index: function_index,
+            struct_indices,
+            column,
+            eviction: C::Eviction::new(eviction_capacity),
+            #[cfg(feature = "persistence")]
+            eviction_capacity,
+            deleted_entries: Default::default(),
+            touched: Default::default(),
+            #[cfg(feature = "persistence")]
+            restored_sets: None,
+            #[cfg(feature = "persistence")]
+            variants: Default::default(),
+            #[cfg(feature = "persistence")]
+            layers: Default::default(),
+            #[cfg(feature = "persistence")]
+            kept_inbox: Default::default(),
+            #[cfg(all(feature = "accumulator", feature = "persistence"))]
+            contribution_reads: OnceLock::new(),
+            sync_table: SyncTable::new(function_index),
+        }
+    }
+}
+
+impl<C> IngredientImpl<C>
+where
+    C: Inputs,
+{
     /// Starts a run of `id` from the identities of its held structs that are still there, before
     /// those of its old memo, which stand where both have one.
     #[cfg(feature = "persistence")]
@@ -488,43 +547,6 @@ where
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
-    pub fn new<D, W: crate::storage_layout::Wires<D>>(
-        wiring: &W,
-        index: IngredientIndex,
-        eviction_capacity: usize,
-    ) -> Self {
-        let function_index = IngredientIndex::of_function_made_with(index);
-        let mut struct_indices = Vec::new();
-        wiring.each(&mut |wired| struct_indices.push(wired.index()));
-        let struct_indices: Box<[IngredientIndex]> = struct_indices.into();
-        let column = crate::sync::Arc::new(crate::table::column::Column::new(
-            index,
-            struct_indices.iter().copied(),
-        ));
-        wiring.each(&mut |wired| wired.register_column(column.clone()));
-        Self {
-            index: function_index,
-            struct_indices,
-            column,
-            eviction: C::Eviction::new(eviction_capacity),
-            #[cfg(feature = "persistence")]
-            eviction_capacity,
-            deleted_entries: Default::default(),
-            touched: Default::default(),
-            #[cfg(feature = "persistence")]
-            restored_sets: None,
-            #[cfg(feature = "persistence")]
-            variants: Default::default(),
-            #[cfg(feature = "persistence")]
-            layers: Default::default(),
-            #[cfg(feature = "persistence")]
-            kept_inbox: Default::default(),
-            #[cfg(all(feature = "accumulator", feature = "persistence"))]
-            contribution_reads: OnceLock::new(),
-            sync_table: SyncTable::new(function_index),
-        }
-    }
-
     /// The keys of the structs this function is over that are live: what a memo of this function may be of.
     fn struct_entries<'z>(
         &'z self,
@@ -559,7 +581,7 @@ where
     }
 }
 
-impl<C: Configuration> crate::table::memo::HasColumn<Memo<C>> for IngredientImpl<C> {
+impl<C: Inputs> crate::table::memo::HasColumn<Memo<C>> for IngredientImpl<C> {
     type Shape = C::StructShape;
     type Db = C::DbView;
 
@@ -574,7 +596,7 @@ impl<C: Configuration> crate::table::memo::HasColumn<Memo<C>> for IngredientImpl
         zalsa: &'z Zalsa<C::DbView>,
         id: Id,
     ) -> crate::table::column::SlotGuard<'z, C::StructShape> {
-        zalsa.guard_of_live::<C::SalsaStruct<'_>>(id)
+        C::guard_of_live(zalsa, id)
     }
 
     #[inline(always)]
@@ -583,11 +605,11 @@ impl<C: Configuration> crate::table::memo::HasColumn<Memo<C>> for IngredientImpl
         zalsa: &'z Zalsa<C::DbView>,
         id: Id,
     ) -> Result<crate::table::column::SlotGuard<'z, C::StructShape>, crate::Gone> {
-        zalsa.open_for::<C::SalsaStruct<'_>>(id)
+        C::open(zalsa, id)
     }
 }
 
-impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>, C::DbView> {
+impl<'db, C: Inputs> Bound<'db, IngredientImpl<C>, C::DbView> {
     /// Where a memo that a newer one replaced goes, when a layer is recorded or a kept result waits for its memo: to the
     /// layer being recorded, to the kept results when the layer that is in force read it, and otherwise to be freed.
     #[cfg(feature = "persistence")]
@@ -686,7 +708,7 @@ impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>, C::DbView> {
     }
 }
 
-impl<C: Configuration> IngredientImpl<C> {
+impl<C: Inputs> IngredientImpl<C> {
     /// The memo of this query for `input`, as what it is: the column that holds it is this ingredient's own, so nothing says it
     /// again and nothing has to be checked to use it as a `Memo<C>`.
     pub(crate) fn memo_of<'db>(
@@ -758,7 +780,7 @@ impl<C: Configuration> IngredientImpl<C> {
 
 impl<C> Ingredient<C::DbView> for IngredientImpl<C>
 where
-    C: Configuration,
+    C: Inputs,
 {
     #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
@@ -1366,7 +1388,7 @@ where
 
 impl<C> IngredientImpl<C>
 where
-    C: Configuration,
+    C: Inputs,
 {
     #[cfg(feature = "persistence")]
     fn collect_edges(
@@ -1402,7 +1424,7 @@ where
 
 impl<C> IngredientImpl<C>
 where
-    C: Configuration,
+    C: Inputs,
 {
     fn reset(&mut self, table: &mut Table) {
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
@@ -1441,7 +1463,7 @@ where
 #[cfg(feature = "persistence")]
 impl<C> crate::ingredient::PersistIngredient<C::DbView> for IngredientImpl<C>
 where
-    C: Configuration,
+    C: Inputs,
 {
     fn unsaved_reads(
         &self,
@@ -1686,7 +1708,7 @@ where
 }
 
 #[cfg(all(feature = "persistence", feature = "accumulator"))]
-impl<C: Configuration> IngredientImpl<C> {
+impl<C: Inputs> IngredientImpl<C> {
     fn should_serialize_contributions(
         &self,
         zalsa: &Zalsa<C::DbView>,
@@ -1862,7 +1884,7 @@ mod persistence {
 
     pub(super) struct SerializeIngredient<'db, C, Db: Database>
     where
-        C: Configuration,
+        C: super::Inputs,
     {
         pub inspection: crate::zalsa::IngredientInspection<'db, Db>,
         pub ingredient: &'db IngredientImpl<C>,
@@ -1907,7 +1929,7 @@ mod persistence {
 
     impl<C, Db: Database> serde::Serialize for SerializeIngredient<'_, C, Db>
     where
-        C: Configuration<DbView = Db>,
+        C: super::Inputs<DbView = Db>,
     {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
         where
@@ -2184,7 +2206,7 @@ mod persistence {
         }
     }
 
-    impl<C: Configuration> super::save::VariantMemo<C::DbView> for Memo<C> {
+    impl<C: super::Inputs> super::save::VariantMemo<C::DbView> for Memo<C> {
         fn encode(
             &self,
             zalsa: &Zalsa<C::DbView>,
@@ -2504,7 +2526,7 @@ mod persistence {
     /// verify: none of the inputs in their sets, and none of the queries between, changed after
     /// they were verified, and what they read could all be seen. It is the walk the save does to
     /// flatten, once, in place of a walk through everything each memo reads for every memo.
-    pub(super) fn verify_by_closure<C: Configuration<DbView = Db>, Db: Database>(
+    pub(super) fn verify_by_closure<C: super::Inputs<DbView = Db>, Db: Database>(
         ingredient: &IngredientImpl<C>,
         database: &Db,
     ) {
@@ -2633,7 +2655,7 @@ mod persistence {
         }
     }
 
-    impl<C: Configuration> IngredientImpl<C> {
+    impl<C: super::Inputs> IngredientImpl<C> {
         /// Decode what of `results` is only as a state has it. One that cannot be decoded is dropped, and said: its query runs.
         #[cold]
         pub(super) fn decode_kept(
@@ -2705,7 +2727,7 @@ mod persistence {
         }
     }
 
-    impl<C: Configuration> SavedVariant<C> {
+    impl<C: super::Inputs> SavedVariant<C> {
         /// Read a kept result as it is saved: an array of two or three elements, each read in turn.
         fn decode(saved: &[u8]) -> Result<Self, rmp_serde::decode::Error> {
             use serde::Deserialize as _;
@@ -2775,7 +2797,7 @@ mod persistence {
 
     pub struct DeserializeIngredient<'db, C>
     where
-        C: Configuration,
+        C: super::Inputs,
     {
         pub zalsa: crate::zalsa::Decoding<'db>,
         pub ingredient: &'db mut IngredientImpl<C>,
@@ -2785,7 +2807,7 @@ mod persistence {
 
     impl<'de, C> de::DeserializeSeed<'de> for DeserializeIngredient<'_, C>
     where
-        C: Configuration,
+        C: super::Inputs,
     {
         type Value = ();
 
@@ -2800,7 +2822,7 @@ mod persistence {
 
     impl<'de, C> de::Visitor<'de> for DeserializeIngredient<'_, C>
     where
-        C: Configuration,
+        C: super::Inputs,
     {
         type Value = ();
 

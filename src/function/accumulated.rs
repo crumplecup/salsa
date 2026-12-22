@@ -1,6 +1,6 @@
 use crate::accumulator::accumulated_map::{AccumulatedMap, InputAccumulatedValues};
 use crate::accumulator::{self};
-use crate::function::{Configuration, IngredientImpl};
+use crate::function::IngredientImpl;
 use crate::hash::FxHashSet;
 use crate::ingredient_cache::Bound;
 use crate::zalsa::ZalsaDatabase;
@@ -9,7 +9,7 @@ use crate::{AccumulatorReadError, DatabaseKeyIndex, Id};
 
 impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
 where
-    C: Configuration,
+    C: super::Inputs,
 {
     /// Helper used by `accumulate` functions. Computes the results accumulated by `database_key_index`
     /// and its inputs.

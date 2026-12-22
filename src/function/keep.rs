@@ -335,7 +335,7 @@ impl<C: super::Configuration> KeptMemo for super::memo::Memo<C> {
     }
 }
 
-impl<C: super::Configuration> KeepSource<C::DbView> for super::IngredientImpl<C> {
+impl<C: super::Inputs> KeepSource<C::DbView> for super::IngredientImpl<C> {
     fn persists(&self) -> bool {
         C::PERSIST
     }

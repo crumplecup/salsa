@@ -120,6 +120,9 @@ pub struct IngredientImpl<C: Configuration> {
 
     columns: StructColumns,
 
+    /// The slots of the values: this ingredient's own, and not the table's.
+    pages: crate::table::owned::OwnedPages<Value<C>>,
+
     touched: crate::generation::Touched,
 
     _marker: PhantomData<fn() -> C>,
@@ -347,20 +350,12 @@ where
     /// field is borrowed and no key lifetime is extended.
     #[cfg(feature = "persistence")]
     fn inspected<'a, Db: Database>(
+        pages: &'a crate::table::owned::OwnedPages<Value<C>>,
         inspection: &'a crate::zalsa::MemoInspection<'_, Db>,
     ) -> impl Iterator<Item = (Id, Inspected<'a, C>)> + 'a {
-        inspection
-            .storage()
-            .table()
-            .slots_of::<Value<C>>()
+        pages
+            .iter()
             .map(|(_, value)| (value.lru.id.load(), Inspected::of(value, inspection)))
-    }
-
-    /// The id of the value the initialized slot `slot` holds, in the inspected storage.
-    #[cfg(feature = "persistence")]
-    fn inspected_id(slots: crate::zalsa::SlotsStable<'_>, slot: Id) -> Id {
-        let value = slots.table().get::<Value<C>>(slot);
-        value.lru.id.load()
     }
 
     /// Returns memory usage information about the interned value that `self` is the slot `id` of.
@@ -455,6 +450,7 @@ where
             ingredient_index,
             hasher: FxBuildHasher,
             columns,
+            pages: crate::table::owned::OwnedPages::new(),
             revision_queue: RevisionQueue::new(C::REVISIONS),
             shift,
             shards,
@@ -750,7 +746,7 @@ where
             zalsa,
             self.ingredient_index,
             &self.columns,
-            crate::table::owned::InTable,
+            &self.pages,
             |id| {
                 Value::<C> {
                     shard,
@@ -829,7 +825,7 @@ where
         zalsa: &'db Zalsa<Db>,
         id: Id,
     ) -> &'db C::Fields<'db> {
-        Self::fields_by_id(zalsa, id)
+        self.fields_by_id(zalsa, id)
     }
 
     /// Lookup the fields from an interned struct.
@@ -837,21 +833,53 @@ where
     /// Note that this is not "leaking" since no dependency edge is required.
     #[inline]
     pub fn fields<'db, Db: Database>(
+        &'db self,
         zalsa: &'db Zalsa<Db>,
         s: C::Struct<'db>,
     ) -> &'db C::Fields<'db> {
-        Self::fields_by_id(zalsa, AsId::as_id(&s))
+        self.fields_by_id(zalsa, AsId::as_id(&s))
     }
 
     #[inline]
-    pub fn fields_by_id<Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> &C::Fields<'_> {
-        Self::resolve(zalsa, id).fields()
+    pub fn fields_by_id<'z, Db: Database>(
+        &'z self,
+        zalsa: &'z Zalsa<Db>,
+        id: Id,
+    ) -> &'z C::Fields<'z> {
+        self.resolve(zalsa, id).fields()
+    }
+
+    /// The guard of the slot of `id`, which is validated in the current revision, so that it is not reused while its memos are borrowed.
+    #[inline(always)]
+    pub fn guard<'z, Db: Database>(
+        &'z self,
+        zalsa: &'z Zalsa<Db>,
+        id: Id,
+    ) -> crate::table::column::SlotGuard<'z, crate::table::column::One<Value<C>>> {
+        let Some((value, guard)) = self.pages.get_guarded(id) else {
+            self.pages.get_or_foreign(zalsa.table(), id);
+            unreachable!("a handle that is no slot of its ingredient is reported by the table")
+        };
+        value.assert_validated(zalsa.current_revision());
+        guard
+    }
+
+    /// As [`Self::guard`], for an id that this storage may not have made: nothing if it is not a slot of this ingredient.
+    #[inline(always)]
+    pub fn guard_if_of<'z, Db: Database>(
+        &'z self,
+        zalsa: &'z Zalsa<Db>,
+        id: Id,
+    ) -> Option<crate::table::column::SlotGuard<'z, crate::table::column::One<Value<C>>>> {
+        let (value, guard) = self.pages.get_guarded(id)?;
+        value.assert_validated(zalsa.current_revision());
+        Some(guard)
     }
 
     /// Finds the slot of `id`, which is validated in the current revision, for what reads its fields.
     #[inline]
-    pub fn resolve<Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> Resolved<'_, C> {
-        let value = zalsa.table().get::<Value<C>>(id);
+    pub fn resolve<'z, Db: Database>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> Resolved<'z, C> {
+        let value = self.pages.get_or_foreign(zalsa.table(), id);
         value.assert_validated(zalsa.current_revision());
 
         debug_assert_eq!(
@@ -878,9 +906,9 @@ where
         bound: crate::ingredient_cache::Bound<'db, Self, Db>,
     ) -> impl Iterator<Item = StructEntry<'db, C>> {
         bound
-            .zalsa()
-            .table()
-            .slots_of::<Value<C>>()
+            .ingredient()
+            .pages
+            .iter()
             .filter_map(move |(_, value)| {
                 let slot = ValidatedSlot::current(bound, value)?;
                 Some(StructEntry {
@@ -1345,7 +1373,11 @@ where
     C: Configuration,
 {
     fn push_page_of(&self, table: &crate::table::Table) {
-        table.push_restored_page::<Value<C>>(self.ingredient_index, &self.columns);
+        table.push_restored_owned_page(
+            self.ingredient_index,
+            &self.columns,
+            crate::table::owned::OwnedMeta::of::<Value<C>>(),
+        );
     }
 
     fn columns_of(&self) -> &crate::table::column::StructColumns {
@@ -1388,7 +1420,7 @@ where
 
     #[cfg(feature = "persistence")]
     fn inspect_ids(&self, inspection: crate::zalsa::IngredientInspection<'_, Db>) -> Vec<Id> {
-        Value::<C>::inspected(&inspection)
+        Value::<C>::inspected(&self.pages, &inspection)
             .map(|(id, _)| id)
             .collect()
     }
@@ -1400,7 +1432,7 @@ where
         tracer: &mut dyn crate::Tracer,
     ) {
         // Only initialized slots, whose fields the inspection keeps from being reused.
-        for (id, value) in Value::<C>::inspected(&inspection) {
+        for (id, value) in Value::<C>::inspected(&self.pages, &inspection) {
             C::trace_fields(value.fields(), tracer);
             // The memos of queries that are asked of this value are in its slot: found here, once, and not by each query.
             self.columns.trace_slot(
@@ -1411,11 +1443,11 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn inspect_slot_matches(&self, slots: crate::zalsa::SlotsStable<'_>, id: Id) -> bool {
-        if slots.table().initialized_ingredient_index(id) != Some(self.ingredient_index) {
+    fn inspect_slot_matches(&self, _slots: crate::zalsa::SlotsStable<'_>, id: Id) -> bool {
+        let Some(value) = self.pages.get(id) else {
             return false;
-        }
-        Value::<C>::inspected_id(slots, id) == id
+        };
+        value.lru.id.load() == id
     }
 
     /// An interned value that is never reused is what it was for as long as the state is; the slot of one that may be reused is told by what it holds, which is what
@@ -1469,10 +1501,9 @@ where
         &self,
         inspection: crate::zalsa::IngredientInspection<'_, Db>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
-        let memory_usage = inspection
-            .storage()
-            .table()
-            .slots_of::<Value<C>>()
+        let memory_usage = self
+            .pages
+            .iter()
             .map(|(id, value)| value.memory_usage(inspection, id.erase()))
             .collect();
 
@@ -1481,7 +1512,8 @@ where
 
     #[cfg(feature = "persistence")]
     fn slot_count(&self, zalsa: &Zalsa<Db>) -> Option<u64> {
-        Some(zalsa.table().slots_of::<Value<C>>().count() as u64)
+        let _ = zalsa;
+        Some(self.pages.iter().count() as u64)
     }
 
     fn is_persistable(&self) -> bool {
@@ -1489,7 +1521,8 @@ where
     }
 
     fn should_serialize(&self, zalsa: &Zalsa<Db>) -> bool {
-        C::PERSIST && zalsa.table().slots_of::<Value<C>>().next().is_some()
+        let _ = zalsa;
+        C::PERSIST && self.pages.iter().next().is_some()
     }
 
     #[cfg(feature = "persistence")]
@@ -1607,17 +1640,10 @@ where
 }
 
 // SAFETY: `Value<C>` is our private type branded over the unique configuration `C`.
-unsafe impl<C> Slot for Value<C>
+impl<C> Slot for Value<C>
 where
     C: Configuration,
 {
-    #[inline(always)]
-    unsafe fn lock(this: *const Self, current_revision: crate::zalsa::CurrentRevision) {
-        // SAFETY: The caller provides a valid slot pointer and its database's current revision.
-        unsafe { (*this).assert_validated(current_revision.revision()) };
-        // The assertion ensures the slot cannot be reused while its memos are borrowed.
-    }
-
     fn id_struct_type_id() -> std::any::TypeId {
         std::any::TypeId::of::<C::Struct<'static>>()
     }
@@ -2044,9 +2070,10 @@ mod persistence {
 
             // Every slot is written, in the order they were allocated, so that restoring gives each the id it had. The key is text, as a memo's is, so that the tool
             // that cuts the entries into chunks can say which are which.
-            let slots: Vec<(String, Inspected<'_, C>)> = Value::<C>::inspected(&inspection)
-                .map(|(id, value)| (id.as_bits().to_string(), value))
-                .collect();
+            let slots: Vec<(String, Inspected<'_, C>)> =
+                Value::<C>::inspected(&ingredient.pages, &inspection)
+                    .map(|(id, value)| (id.as_bits().to_string(), value))
+                    .collect();
 
             // The chunks of the last state, where the tool said how it cut this ingredient: a run of slots that is one of them, none of which changed since, is not
             // encoded again.
@@ -2250,7 +2277,12 @@ mod persistence {
                 // Initialize the slot, in the page that the saved state made for it.
                 let (allocated_id, value) = zalsa
                     .table_mut()
-                    .allocate_restored::<Value<C>>(id, value)
+                    .allocate_restored_owned(
+                        &ingredient.pages,
+                        ingredient.ingredient_index,
+                        id,
+                        value,
+                    )
                     .map_err(|error| crate::restore::allocation_error::<M::Error>(id, error))?;
 
                 if allocated_id.index() != id.index() {

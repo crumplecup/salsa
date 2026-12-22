@@ -5,7 +5,7 @@ use crate::cycle::{CycleHeads, CycleRecoveryStrategy, ProvisionalStatus};
 use crate::function::memo::ErasedSlot;
 use crate::function::memo::{Memo, MemoHeader};
 use crate::function::sync::{ClaimGuard, ClaimResult};
-use crate::function::{Configuration, IngredientImpl, Reentrancy, SyncTable};
+use crate::function::{IngredientImpl, Reentrancy, SyncTable};
 use crate::ingredient_cache::Bound;
 use crate::table::memo::TypedSlot;
 use std::sync::atomic::Ordering;
@@ -114,7 +114,7 @@ pub(crate) fn running_nothing<R>(walk: impl FnOnce() -> R) -> R {
 
 impl<C> IngredientImpl<C>
 where
-    C: Configuration,
+    C: super::Inputs,
 {
     pub(super) fn maybe_changed_after<'db>(
         bound: Bound<'db, Self, C::DbView>,

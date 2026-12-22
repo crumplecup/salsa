@@ -639,16 +639,10 @@ pub trait HasBuilder {
     type Builder;
 }
 
-// SAFETY: `Value<C>` is our private type branded over the unique configuration `C`.
-unsafe impl<C> Slot for Value<C>
+impl<C> Slot for Value<C>
 where
     C: Configuration,
 {
-    #[inline(always)]
-    unsafe fn lock(_this: *const Self, _current_revision: crate::zalsa::CurrentRevision) {
-        // Input slots are not reused or deleted.
-    }
-
     fn id_struct_type_id() -> std::any::TypeId {
         std::any::TypeId::of::<C::Struct>()
     }
@@ -864,7 +858,7 @@ mod persistence {
                             .map_err(|error| {
                                 crate::restore::allocation_error::<M::Error>(id, error)
                             })?;
-                        Ok((allocated.erase(), ()))
+                        Ok((allocated.0.erase(), ()))
                     },
                 )?;
 
