@@ -11,7 +11,6 @@ use crate::durability::AtomicDurability;
 use crate::revision::Revision;
 #[cfg(feature = "persistence")]
 use crate::table::RestoreAllocationError;
-use crate::table::Table;
 use crate::zalsa::Zalsa;
 use crate::{Durability, Existence, Id, IngredientIndex};
 
@@ -28,10 +27,6 @@ pub(super) struct SlotMetadata<'db, C: Configuration> {
 }
 
 impl<'db, C: Configuration> SlotMetadata<'db, C> {
-    pub fn new(table: &'db Table, id: Id) -> Self {
-        Self::of(table.get::<Value<C>>(id))
-    }
-
     /// The metadata of the slot `value`.
     pub(super) fn of(value: &'db Value<C>) -> Self {
         Self {
@@ -113,8 +108,15 @@ impl<C: Configuration> Copy for ReadSlot<'_, C> {}
 
 impl<'db, C: Configuration> ReadSlot<'db, C> {
     #[inline]
-    pub fn new<Db: Database>(zalsa: &'db Zalsa<Db>, id: Id) -> Option<Self> {
-        let (ingredient_index, value) = zalsa.table().get_with_ingredient_index::<Value<C>>(id);
+    pub fn new<Db: Database>(
+        ingredient: &'db IngredientImpl<C>,
+        zalsa: &'db Zalsa<Db>,
+        id: Id,
+    ) -> Option<Self> {
+        let (ingredient_index, value) = (
+            ingredient.ingredient_index,
+            ingredient.value(zalsa.table(), id),
+        );
         if !value.matches(id) {
             return None;
         }
@@ -192,11 +194,7 @@ impl<'db, C: Configuration, Db: Database> WriteSlot<'db, C, Db> {
         id: Id,
     ) -> Result<Self, WriteSlotError> {
         let (ingredient, zalsa) = (bound.ingredient(), bound.zalsa());
-        let Some(value) =
-            zalsa
-                .table()
-                .get_of::<Value<C>>(id, ingredient.ingredient_index, &ingredient.columns)
-        else {
+        let Some(value) = ingredient.pages.get(id) else {
             return Err(WriteSlotError::Missing);
         };
         let metadata = SlotMetadata::<C>::of(value);
@@ -353,7 +351,8 @@ impl<C: Configuration> RetiredSlot<C> {
         let deleted = value.updated_at().is_none();
         let (allocated, _) = zalsa
             .table_mut()
-            .allocate_restored::<Value<C>>(id, value)
+            .allocate_restored_owned(&ingredient.pages, ingredient.ingredient_index, id, value)
+            .map(|allocated| (allocated, ()))
             .map_err(|error| match error {
                 RestoreAllocationError::OutOfRange => RestoreSlotError::PageOutOfRange,
                 RestoreAllocationError::Full => RestoreSlotError::PageFull,
@@ -387,11 +386,7 @@ impl<C: Configuration, Db: Database> FreeSlot<'_, C, Db> {
         let zalsa = self.bound.zalsa();
         // One checked lookup: the slot is initialized and belongs to this ingredient, so it
         // holds a `Value<C>`.
-        let Some(value) = zalsa.table().get_of::<Value<C>>(
-            self.id,
-            ingredient.ingredient_index,
-            &ingredient.columns,
-        ) else {
+        let Some(value) = ingredient.pages.get(self.id) else {
             return Err(ReuseSlotError::InvalidSlot);
         };
         if !value.matches(self.id) || value.updated_at().is_some() {

@@ -2682,14 +2682,14 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn take_kept_fields(&self) -> Option<crate::zalsa::OwnedFields> {
+    pub(crate) fn take_kept_fields(&self) -> Option<crate::zalsa::OwnedFields<Db>> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a>
-                = Option<crate::zalsa::OwnedFields>
+                = Option<crate::zalsa::OwnedFields<Db>>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
@@ -2702,7 +2702,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                <Option<crate::zalsa::OwnedFields> as Absent>::absent()
+                <Option<crate::zalsa::OwnedFields<Db>> as Absent>::absent()
             }
         }
         match self.slot {
@@ -2713,7 +2713,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                     _o: ::std::marker::PhantomData,
                 },
             ),
-            None => <Option<crate::zalsa::OwnedFields> as Absent>::absent(),
+            None => <Option<crate::zalsa::OwnedFields<Db>> as Absent>::absent(),
         }
     }
 

@@ -24,6 +24,7 @@ use crate::runtime::Stamp;
 use crate::salsa_struct::SalsaStructInDb;
 use crate::table::Slot;
 use crate::table::column::StructColumns;
+use crate::table::owned::OwnedPages;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::{Durability, Event, Id, Revision};
 
@@ -218,8 +219,8 @@ where
     /// Our index in the database.
     ingredient_index: IngredientIndex,
 
-    /// Phantom data: we fetch `Value<C>` out from `Table`
-    phantom: PhantomData<fn() -> Value<C>>,
+    /// The slots of the tracked structs, in typed pages that this ingredient owns; the table has their headers.
+    pages: OwnedPages<Value<C>>,
 
     /// Store freed ids
     free_list: SegQueue<RetiredSlot<C>>,
@@ -278,30 +279,41 @@ struct KeptFields<C: Configuration> {
 
 /// What a layer holds of the structs of one tracked struct ingredient: the fields of each, as they were.
 #[cfg(feature = "persistence")]
-struct KeptSet<C: Configuration> {
+struct KeptSet<C: Configuration, Db> {
     /// The ingredient that made it: the structs it holds the fields of are the structs of this ingredient, of type `C`.
     ingredient_index: IngredientIndex,
     /// The mark of that ingredient, so that putting fields back is a change to it.
     touched: std::sync::Arc<crate::generation::Touched>,
     entries: Vec<(Id, KeptFields<C>)>,
+    /// The database that the set was made in, which has the ingredient that the structs are in.
+    database: PhantomData<fn() -> Db>,
 }
 
 #[cfg(feature = "persistence")]
-impl<C: Configuration> crate::ingredient::KeptFieldSet for KeptSet<C> {
+impl<C, Db> crate::ingredient::KeptFieldSet<Db> for KeptSet<C, Db>
+where
+    C: Configuration,
+    Db: Database + crate::zalsa::StoresJar<JarImpl<C>>,
+{
     fn trace_fields(&self, tracer: &mut dyn crate::Tracer) {
         for (_, kept) in &self.entries {
             C::trace_fields(&kept.fields, tracer);
         }
     }
 
-    fn exchange(&mut self, mut access: crate::zalsa::TrackedFieldMutation<'_>) {
-        // The table is the one of the storage that made this set (a layer is put back only into it), and it is held exclusively.
-        let (table, mut exclusive) = access.parts();
+    fn exchange(&mut self, mut access: crate::zalsa::TrackedFieldMutation<'_, Db>) {
+        // The storage is the one that made this set (a layer is put back only into it), and it is held exclusively.
+        let (zalsa, mut exclusive) = access.parts();
+        let table = zalsa.table();
+        let pages = &crate::storage_layout::Headed::<Db>::head(<Db as crate::zalsa::StoresJar<
+            JarImpl<C>,
+        >>::jar(zalsa))
+        .pages;
         for (id, kept) in &mut self.entries {
             if table.initialized_ingredient_index(*id) != Some(self.ingredient_index) {
                 continue;
             }
-            let data = table.get::<Value<C>>(*id);
+            let data = pages.get_or_foreign(table, *id);
             if data.generation.load(std::sync::atomic::Ordering::Acquire) != kept.generation {
                 // The slot is another struct's since: what was held is not its.
                 continue;
@@ -693,7 +705,7 @@ where
     fn new(index: IngredientIndex, columns: StructColumns) -> Self {
         Self {
             ingredient_index: index,
-            phantom: PhantomData,
+            pages: OwnedPages::new(),
             free_list: Default::default(),
             deferred_deletions: Default::default(),
             has_deferred: Default::default(),
@@ -724,6 +736,84 @@ where
     #[cfg(not(feature = "persistence"))]
     fn take_restored(&self, _identity: &Identity) -> Option<Id> {
         None
+    }
+
+    /// The guard of the slot of the struct `id` names, which the caller holds a handle of: read-locked for the revision, so that it is
+    /// not deleted or reused while its memos are borrowed.
+    #[inline(always)]
+    pub fn guard<'z, Db: Database>(
+        &'z self,
+        zalsa: &'z Zalsa<Db>,
+        id: Id,
+    ) -> crate::table::column::SlotGuard<'z, crate::table::column::One<Value<C>>> {
+        let Some((value, guard)) = self.pages.get_guarded(id) else {
+            self.value(zalsa.table(), id);
+            unreachable!("a handle that is no slot of its ingredient is reported by the table")
+        };
+        if value
+            .state
+            .read(zalsa.current_revision_of_storage())
+            .is_err()
+        {
+            write_lock_taken();
+        }
+        guard
+    }
+
+    /// As [`Self::guard`], for a struct that may be gone: the guard of the slot `id` names, or why it does not name what is in the
+    /// slot now.
+    #[inline(always)]
+    pub fn try_guard<'z, Db: Database>(
+        &'z self,
+        zalsa: &'z Zalsa<Db>,
+        id: Id,
+    ) -> Result<crate::table::column::SlotGuard<'z, crate::table::column::One<Value<C>>>, crate::Gone>
+    {
+        let Some((value, guard)) = self.pages.get_guarded(id) else {
+            self.value(zalsa.table(), id);
+            unreachable!("a handle that is no slot of its ingredient is reported by the table")
+        };
+        value.state.read(zalsa.current_revision_of_storage())?;
+        // With the read lock held the slot cannot be deleted or reused in this revision, so what it holds is settled: the generation is
+        // compared after, because a slot that was reused between a comparison and the lock would be another struct's.
+        if !value.matches(id) {
+            return Err(crate::Gone::Replaced);
+        }
+        Ok(guard)
+    }
+
+    /// As [`Self::guard`], for an id that this storage may not have made: nothing if it is not a slot of this ingredient.
+    #[inline(always)]
+    pub fn guard_if_of<'z, Db: Database>(
+        &'z self,
+        zalsa: &'z Zalsa<Db>,
+        id: Id,
+    ) -> Option<crate::table::column::SlotGuard<'z, crate::table::column::One<Value<C>>>> {
+        let (value, guard) = self.pages.get_guarded(id)?;
+        if value
+            .state
+            .read(zalsa.current_revision_of_storage())
+            .is_err()
+        {
+            write_lock_taken();
+        }
+        Some(guard)
+    }
+
+    /// The slot of the struct `id` names, which this storage made: the table says what is wrong with an id that it did not.
+    #[inline]
+    fn value(&self, table: &crate::table::Table, id: Id) -> &Value<C> {
+        self.pages.get_or_foreign(table, id)
+    }
+
+    /// What of the slot of `id` is read without its lock.
+    #[inline]
+    pub(in crate::tracked_struct) fn metadata<'a>(
+        &'a self,
+        table: &crate::table::Table,
+        id: Id,
+    ) -> SlotMetadata<'a, C> {
+        SlotMetadata::of(self.value(table, id))
     }
 
     /// Returns the database key index for a tracked struct with the given id.
@@ -849,7 +939,7 @@ where
             zalsa,
             this.ingredient_index,
             &this.columns,
-            crate::table::owned::InTable,
+            &this.pages,
             value,
         );
 
@@ -886,7 +976,7 @@ where
             Err(WriteSlotError::ReadLocked) => {
                 // The current-revision read lock also prevents generation changes.
                 #[cfg(feature = "persistence")]
-                let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
+                let metadata = this.metadata(zalsa.table(), id);
                 #[cfg(feature = "persistence")]
                 if metadata
                     .dormant
@@ -990,15 +1080,15 @@ where
 
     /// A number for what the fields hold, for [`crate::variants`].
     #[cfg(feature = "persistence")]
-    fn fingerprint_of<Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> Option<u64> {
+    fn fingerprint_of<Db: Database>(&self, zalsa: &Zalsa<Db>, id: Id) -> Option<u64> {
         if !C::PERSIST {
             return None;
         }
-        let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
+        let metadata = self.metadata(zalsa.table(), id);
         if !metadata.is_present(id) {
             return None;
         }
-        let slot = ReadSlot::<C>::new(zalsa, id)?;
+        let slot = ReadSlot::<C>::new(self, zalsa, id)?;
         crate::variants::of_serialized(|serializer| C::serialize(slot.fields, serializer))
     }
 
@@ -1121,10 +1211,11 @@ where
     /// Return reference to the field data ignoring dependency tracking.
     /// Used for debugging.
     pub fn leak_fields<'db, Db: Database>(
+        &'db self,
         zalsa: &'db Zalsa<Db>,
         s: C::Struct<'db>,
     ) -> &'db C::Fields<'db> {
-        Self::untracked_field(zalsa, s)
+        self.untracked_field(zalsa, s)
     }
 
     /// Access to this tracked field.
@@ -1132,13 +1223,14 @@ where
     /// Note that this function returns the entire tuple of value fields.
     /// The caller is responsible for selecting the appropriate element.
     pub fn tracked_field<'db, Db: Database>(
+        &'db self,
         zalsa: &'db Zalsa<Db>,
         zalsa_local: &'db ZalsaLocal,
         s: C::Struct<'db>,
         relative_tracked_index: usize,
     ) -> &'db C::Fields<'db> {
         let id = AsId::as_id(&s);
-        let slot = Self::read_slot(zalsa, id);
+        let slot = self.read_slot(zalsa, id);
         Self::read_tracked_field(zalsa_local, id, slot, relative_tracked_index)
     }
 
@@ -1173,8 +1265,8 @@ where
 
     /// Read-locks the slot of `id` for the revision, for a session to keep.
     #[inline]
-    pub fn resolve<Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> Resolved<'_, C> {
-        Resolved(Self::read_slot(zalsa, id))
+    pub fn resolve<'z, Db: Database>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> Resolved<'z, C> {
+        Resolved(self.read_slot(zalsa, id))
     }
 
     /// [`Self::untracked_field`] for a session that read-locked the slot.
@@ -1188,6 +1280,7 @@ where
     /// Note that this function returns the entire tuple of value fields.
     /// The caller is responsible for selecting the appropriate element.
     pub fn untracked_field<'db, Db: Database>(
+        &'db self,
         zalsa: &'db Zalsa<Db>,
         s: C::Struct<'db>,
     ) -> &'db C::Fields<'db> {
@@ -1204,13 +1297,13 @@ where
         // Note that we do not need to add a dependency on the tracked struct
         // as IDs that are reused increment their generation, invalidating any
         // dependent queries directly.
-        Self::read_slot(zalsa, id).fields
+        self.read_slot(zalsa, id).fields
     }
 
     /// Read-lock the fields of `id`, saying so if the struct is gone or dormant.
     #[inline]
-    fn read_slot<Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> ReadSlot<'_, C> {
-        match ReadSlot::<C>::new(zalsa, id) {
+    fn read_slot<'z, Db: Database>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> ReadSlot<'z, C> {
+        match ReadSlot::<C>::new(self, zalsa, id) {
             Some(slot) => {
                 if slot.is_dormant() {
                     Self::say_if_gone(zalsa, id);
@@ -1230,28 +1323,25 @@ where
         bound: crate::ingredient_cache::Bound<'db, Self, Db>,
     ) -> impl Iterator<Item = StructEntry<'db, C, Db>> {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
-        zalsa
-            .table()
-            .slots_of::<Value<C>>()
-            .filter_map(move |(id, slot)| {
-                let metadata = SlotMetadata::<C>::of(slot);
-                // Deleted values remain allocated for reuse with `updated_at == None`; a dormant one is allocated and not there.
-                if metadata.updated_at().is_none() || metadata.holds_dormant() {
-                    return None;
-                }
-                // The id the table gives is of the slot; the generation is the value's.
-                Some(StructEntry {
-                    zalsa,
-                    phantom: PhantomData,
-                    key: this.database_key_index(
-                        id.erase().with_generation(
-                            metadata
-                                .generation
-                                .load(std::sync::atomic::Ordering::Acquire),
-                        ),
+        this.pages.iter().filter_map(move |(id, slot)| {
+            let metadata = SlotMetadata::<C>::of(slot);
+            // Deleted values remain allocated for reuse with `updated_at == None`; a dormant one is allocated and not there.
+            if metadata.updated_at().is_none() || metadata.holds_dormant() {
+                return None;
+            }
+            // The id the table gives is of the slot; the generation is the value's.
+            Some(StructEntry {
+                zalsa,
+                ingredient: this,
+                key: this.database_key_index(
+                    id.erase().with_generation(
+                        metadata
+                            .generation
+                            .load(std::sync::atomic::Ordering::Acquire),
                     ),
-                })
+                ),
             })
+        })
     }
 }
 
@@ -1262,7 +1352,8 @@ where
 {
     #[cfg_attr(not(feature = "salsa_unstable"), allow(dead_code))]
     zalsa: &'db Zalsa<Db>,
-    phantom: PhantomData<fn() -> C>,
+    #[cfg_attr(not(feature = "salsa_unstable"), allow(dead_code))]
+    ingredient: &'db IngredientImpl<C>,
     key: DatabaseKeyIndex,
 }
 
@@ -1286,7 +1377,7 @@ where
     pub fn fields(&self) -> &'db C::Fields<'db> {
         // Reading a value deliberately freezes its fields for this revision;
         // merely enumerating entry keys must leave its creator free to run.
-        ReadSlot::<C>::new(self.zalsa, self.key.key_index())
+        ReadSlot::<C>::new(self.ingredient, self.zalsa, self.key.key_index())
             .expect("tracked entry is deleted, replaced, or write-locked")
             .fields
     }
@@ -1313,7 +1404,11 @@ where
     C: Configuration,
 {
     fn push_page_of(&self, table: &crate::table::Table) {
-        table.push_restored_page::<Value<C>>(self.ingredient_index, &self.columns);
+        table.push_restored_owned_page(
+            self.ingredient_index,
+            &self.columns,
+            crate::table::owned::OwnedMeta::of::<Value<C>>(),
+        );
     }
 
     fn columns_of(&self) -> &crate::table::column::StructColumns {
@@ -1321,7 +1416,7 @@ where
     }
 }
 
-impl<C, Db: Database> Ingredient<Db> for IngredientImpl<C>
+impl<C, Db: Database + crate::zalsa::StoresJar<JarImpl<C>>> Ingredient<Db> for IngredientImpl<C>
 where
     C: Configuration,
 {
@@ -1347,7 +1442,7 @@ where
         // The inspection excludes writers and slot reuse, so no field is read while it changes.
         for entry in Self::entries(crate::ingredient_cache::Bound::of_own(inspection, self)) {
             let id = entry.key.key_index();
-            let value = entry.zalsa.table().get::<Value<C>>(id);
+            let value = self.value(entry.zalsa.table(), id);
             C::trace_fields(value.fields_in(&inspection), tracer);
             self.columns.trace_slot(
                 &crate::table::Table::inspected_guard(&inspection, id),
@@ -1367,7 +1462,7 @@ where
 
     #[cfg(feature = "persistence")]
     fn inspect_slot_matches(&self, slots: crate::zalsa::SlotsStable<'_>, id: Id) -> bool {
-        let value = slots.table().get::<Value<C>>(id);
+        let value = self.value(slots.table(), id);
         value.generation.load(std::sync::atomic::Ordering::Acquire) == id.generation()
     }
 
@@ -1387,7 +1482,7 @@ where
     #[cfg(feature = "persistence")]
     fn fingerprint(&self, db: &Db, input: Id) -> Option<u64> {
         let zalsa = db.zalsa();
-        SlotMetadata::<C>::new(zalsa.table(), input)
+        self.metadata(zalsa.table(), input)
             .is_present(input)
             .then_some(u64::from(input.generation()))
     }
@@ -1395,7 +1490,7 @@ where
     #[cfg(feature = "persistence")]
     fn set_dormant(&self, zalsa: crate::ingredient::OwnZalsa<'_, Db>, id: Id) {
         let zalsa = zalsa.zalsa();
-        let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
+        let metadata = self.metadata(zalsa.table(), id);
         if metadata.matches(id)
             && !metadata
                 .dormant
@@ -1409,7 +1504,7 @@ where
     }
 
     fn is_dormant(&self, zalsa: &Zalsa<Db>, id: Id) -> bool {
-        SlotMetadata::<C>::new(zalsa.table(), id).is_dormant(id)
+        self.metadata(zalsa.table(), id).is_dormant(id)
     }
 
     #[cfg(feature = "persistence")]
@@ -1425,7 +1520,7 @@ where
         }
         // Inspection excludes query execution and wholesale slot reuse. A checked,
         // shared slot borrow is sufficient; no raw field projection is needed.
-        let data = table.get::<Value<C>>(id);
+        let data = self.value(table, id);
         if data.generation.load(std::sync::atomic::Ordering::Acquire) != id.generation()
             || data.updated_at().is_none()
             || data.dormant.load(std::sync::atomic::Ordering::Acquire)
@@ -1488,9 +1583,8 @@ where
                 // The inspection already excludes writers.
                 let id = entry.key.key_index();
                 entry
-                    .zalsa
-                    .table()
-                    .get::<Value<C>>(id)
+                    .ingredient
+                    .value(entry.zalsa.table(), id)
                     .memory_usage(inspection, id)
             })
             .collect();
@@ -1499,7 +1593,7 @@ where
     }
 
     fn existence(&self, zalsa: &Zalsa<Db>, id: Id) -> crate::Existence {
-        SlotMetadata::<C>::new(zalsa.table(), id).existence(id)
+        self.metadata(zalsa.table(), id).existence(id)
     }
 
     #[cfg(feature = "persistence")]
@@ -1511,7 +1605,8 @@ where
 
     #[cfg(feature = "persistence")]
     fn slot_count(&self, zalsa: &Zalsa<Db>) -> Option<u64> {
-        Some(zalsa.table().slots_of::<Value<C>>().count() as u64)
+        let _ = zalsa;
+        Some(self.pages.iter().count() as u64)
     }
 
     fn is_persistable(&self) -> bool {
@@ -1519,10 +1614,11 @@ where
     }
 
     fn should_serialize(&self, zalsa: &Zalsa<Db>) -> bool {
+        let _ = zalsa;
         C::PERSIST
-            && zalsa
-                .table()
-                .slots_of::<Value<C>>()
+            && self
+                .pages
+                .iter()
                 // Serialization has exclusive database access, so any value that is not
                 // write-locked is live, even if it has not been verified in this revision.
                 .any(|(_, value)| value.updated_at().is_some())
@@ -1581,7 +1677,7 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn take_kept_fields(&self) -> Option<crate::zalsa::OwnedFields> {
+    fn take_kept_fields(&self) -> Option<crate::zalsa::OwnedFields<Db>> {
         self.keeping
             .store(false, std::sync::atomic::Ordering::Release);
         let kept: Vec<(Id, KeptFields<C>)> = std::mem::take(
@@ -1595,10 +1691,11 @@ where
         if kept.is_empty() {
             None
         } else {
-            Some(Box::new(KeptSet {
+            Some(Box::new(KeptSet::<C, Db> {
                 ingredient_index: self.ingredient_index,
                 touched: std::sync::Arc::clone(&self.touched),
                 entries: kept,
+                database: PhantomData,
             }))
         }
     }
@@ -1634,13 +1731,14 @@ where
 }
 
 #[cfg(feature = "persistence")]
-impl<C, Db: Database> crate::ingredient::PersistIngredient<Db> for IngredientImpl<C>
+impl<C, Db: Database + crate::zalsa::StoresJar<JarImpl<C>>> crate::ingredient::PersistIngredient<Db>
+    for IngredientImpl<C>
 where
     C: Configuration,
 {
     fn key_is_there(&self, zalsa: crate::ingredient::OwnZalsa<'_, Db>, input: Id) -> bool {
         let zalsa = zalsa.zalsa();
-        SlotMetadata::<C>::new(zalsa.table(), input).is_present(input)
+        self.metadata(zalsa.table(), input).is_present(input)
     }
     fn prepare_memo_key(&self, _zalsa: crate::ingredient::OwnZalsa<'_, Db>, _input: Id) -> bool {
         // An old tracked key cannot be locked before its creator updates its fields.
@@ -1656,7 +1754,7 @@ where
         if zalsa.table().initialized_ingredient_index(id) != Some(self.ingredient_index) {
             return None;
         }
-        let metadata = SlotMetadata::<C>::new(zalsa.table(), id);
+        let metadata = self.metadata(zalsa.table(), id);
         if !metadata.is_present(id) {
             return None;
         }
@@ -1672,13 +1770,13 @@ where
     ) -> Option<u64> {
         let zalsa = output.storage();
         let id = output.id();
-        if !C::PERSIST || !SlotMetadata::<C>::new(zalsa.table(), id).is_present(id) {
+        if !C::PERSIST || !self.metadata(zalsa.table(), id).is_present(id) {
             return None;
         }
         // The private capability constructor checked membership in the claimed creator's current memo, ingredient and storage. Its
         // borrowed creator claim prevents field writes and deletion, including during serialization. Only the owned fingerprint
         // escapes this borrow. No revision read lock is taken: a mismatch must permit fallback updates.
-        let fields = zalsa.table().get::<Value<C>>(id).fields_in(&output);
+        let fields = self.value(zalsa.table(), id).fields_in(&output);
         crate::variants::of_serialized(|serializer| C::serialize(fields, serializer))
     }
     fn unchanged_since_restore(&self) -> bool {
@@ -2181,7 +2279,10 @@ mod slot_lifecycle_tests {
         let ingredient = Output::ingredient_bound(db.zalsa());
         let mut slot = WriteSlot::new(ingredient, id).unwrap();
         slot.data().fields.1 = "updated through the guard".into();
-        assert!(ReadSlot::<Output<'static>>::new(db.zalsa(), id).is_none());
+        assert!(
+            ReadSlot::<Output<'static>>::new(Output::ingredient_(db.zalsa()), db.zalsa(), id)
+                .is_none()
+        );
         assert_eq!(
             WriteSlot::new(ingredient, id).err(),
             Some(WriteSlotError::DeletedOrLocked)
@@ -2189,9 +2290,10 @@ mod slot_lifecycle_tests {
         IngredientImpl::delete_entity(ingredient, id);
         assert!(ingredient.free_list.is_empty());
         assert_eq!(slot.publish(), id);
-        let fields = ReadSlot::<Output<'static>>::new(db.zalsa(), id)
-            .unwrap()
-            .fields;
+        let fields =
+            ReadSlot::<Output<'static>>::new(Output::ingredient_(db.zalsa()), db.zalsa(), id)
+                .unwrap()
+                .fields;
         assert_eq!(fields.1, "updated through the guard");
         assert_eq!(
             WriteSlot::new(ingredient, id).err(),
@@ -2215,7 +2317,11 @@ mod slot_lifecycle_tests {
             let barrier = &barrier;
             let reader = scope.spawn(move || {
                 barrier.wait();
-                let read = ReadSlot::<Output<'static>>::new(reader_db.zalsa(), id);
+                let read = ReadSlot::<Output<'static>>::new(
+                    Output::ingredient_(reader_db.zalsa()),
+                    reader_db.zalsa(),
+                    id,
+                );
                 barrier.wait();
                 if let Some(read) = &read {
                     assert_eq!(read.fields.1, "first");
@@ -2239,7 +2345,7 @@ mod slot_lifecycle_tests {
                 Err(error) => panic!("unexpected write rejection: {error:?}"),
             };
             assert_eq!(
-                ReadSlot::<Output<'static>>::new(db.zalsa(), id)
+                ReadSlot::<Output<'static>>::new(Output::ingredient_(db.zalsa()), db.zalsa(), id)
                     .unwrap()
                     .fields
                     .1,
@@ -2261,7 +2367,10 @@ mod slot_lifecycle_tests {
             panic!("a field comparison or layer cloner panicked");
         }));
         assert!(failed.is_err());
-        assert!(ReadSlot::<Output<'static>>::new(db.zalsa(), id).is_none());
+        assert!(
+            ReadSlot::<Output<'static>>::new(Output::ingredient_(db.zalsa()), db.zalsa(), id)
+                .is_none()
+        );
         IngredientImpl::delete_entity(ingredient, id);
         assert!(ingredient.free_list.is_empty());
         assert_ne!(replacement(&db).as_id().index(), id.index());
@@ -2288,7 +2397,7 @@ mod slot_lifecycle_tests {
             );
         }
         assert_eq!(
-            ReadSlot::<Output<'static>>::new(db.zalsa(), new)
+            ReadSlot::<Output<'static>>::new(Output::ingredient_(db.zalsa()), db.zalsa(), new)
                 .unwrap()
                 .fields
                 .1,
@@ -2303,10 +2412,13 @@ mod slot_lifecycle_tests {
         let old = original(&db, source).unwrap().as_id();
         source.set_present(&mut db).to(false);
         let ingredient = Output::ingredient_bound(db.zalsa());
-        let metadata = SlotMetadata::<Output<'static>>::new(db.zalsa().table(), old);
+        let metadata = Output::ingredient_(db.zalsa()).metadata(db.zalsa().table(), old);
         assert!(original(&db, source).is_none());
         assert_eq!(metadata.existence(old), crate::Existence::Deleted);
-        assert!(ReadSlot::<Output<'static>>::new(db.zalsa(), old).is_none());
+        assert!(
+            ReadSlot::<Output<'static>>::new(Output::ingredient_(db.zalsa()), db.zalsa(), old)
+                .is_none()
+        );
         let barrier = std::sync::Barrier::new(2);
         let new = std::thread::scope(|scope| {
             scope.spawn(|| {
@@ -2340,12 +2452,19 @@ mod slot_lifecycle_tests {
             ingredient.existence(db.zalsa(), old),
             crate::Existence::Replaced
         );
-        assert!(ReadSlot::<Output<'static>>::new(db.zalsa(), old).is_none());
+        assert!(
+            ReadSlot::<Output<'static>>::new(Output::ingredient_(db.zalsa()), db.zalsa(), old)
+                .is_none()
+        );
         assert_eq!(
-            ReadSlot::<Output<'static>>::new(db.zalsa(), new.as_id())
-                .unwrap()
-                .fields
-                .1,
+            ReadSlot::<Output<'static>>::new(
+                Output::ingredient_(db.zalsa()),
+                db.zalsa(),
+                new.as_id()
+            )
+            .unwrap()
+            .fields
+            .1,
             "second"
         );
         assert_eq!(new.text(&db), "second");
@@ -2358,7 +2477,7 @@ mod slot_lifecycle_tests {
         original(&db, source);
         for invalid in [source.as_id(), Id::from_bits(u64::from(u32::MAX))] {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                SlotMetadata::<Output<'static>>::new(db.zalsa().table(), invalid)
+                Output::ingredient_(db.zalsa()).metadata(db.zalsa().table(), invalid)
             }));
             assert!(result.is_err());
         }
@@ -2438,10 +2557,10 @@ mod persistence {
             // Deleted values remain allocated for reuse with `updated_at == None`, and a live value may sit in a slot
             // after them, or in one that was reused (its id has a generation): every slot is written, so that
             // restoring allocates them in the same order and gives each the id it had.
-            let count = zalsa.table().slots_of::<Value<C>>().count();
-            let slots: Vec<(String, &Value<C>)> = zalsa
-                .table()
-                .slots_of::<Value<C>>()
+            let count = ingredient.pages.iter().count();
+            let slots: Vec<(String, &Value<C>)> = ingredient
+                .pages
+                .iter()
                 .map(|(id, value)| {
                     // The id the table gives is of the slot; the generation is the value's. The key is text, as a function
                     // ingredient's is, so that the tool that cuts the entries into chunks can say which are which.

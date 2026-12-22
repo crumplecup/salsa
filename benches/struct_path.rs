@@ -51,7 +51,9 @@ struct Name<'db> {
 #[salsa::tracked(returns(clone))]
 #[inline(never)]
 fn make<'db>(db: &'db impl Needs, seed: Seed) -> Vec<Made<'db>> {
-    (0..COUNT).map(|i| Made::new(db, seed.value(db) + i)).collect()
+    (0..COUNT)
+        .map(|i| Made::new(db, seed.value(db) + i))
+        .collect()
 }
 
 #[salsa::tracked(returns(copy))]

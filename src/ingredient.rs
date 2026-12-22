@@ -616,7 +616,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[cfg(feature = "persistence")]
     /// What was kept since the layer began, which stops being kept.
     #[doc(hidden)]
-    fn take_kept_fields(&self) -> Option<crate::zalsa::OwnedFields> {
+    fn take_kept_fields(&self) -> Option<crate::zalsa::OwnedFields<Db>> {
         None
     }
 
@@ -657,7 +657,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
 /// it says the handles that the fields hold, and puts them back, itself: nothing asks an ingredient, or recovers a type, to do either.
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
-pub trait KeptFieldSet: Send {
+pub trait KeptFieldSet<Db: Database>: Send {
     /// Says every handle that the fields hold to `tracer`.
     #[doc(hidden)]
     fn trace_fields(&self, tracer: &mut dyn crate::Tracer);
@@ -665,7 +665,7 @@ pub trait KeptFieldSet: Send {
     /// Exchange what the structs hold with what the set holds of them: the same whichever way it goes. The set is only ever offered the
     /// table of the storage that made it, as a layer is only put back into that storage.
     #[doc(hidden)]
-    fn exchange(&mut self, access: crate::zalsa::TrackedFieldMutation<'_>);
+    fn exchange(&mut self, access: crate::zalsa::TrackedFieldMutation<'_, Db>);
 }
 
 /// What an ingredient does for persistence: saving and restoring it, verifying what was

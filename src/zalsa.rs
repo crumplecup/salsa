@@ -1367,7 +1367,7 @@ impl<Db: Database> Zalsa<Db> {
             self.ingredient_at(index).drain_kept();
         }
         // And what the flip wrote in the structs whose fields are put back, after what was found out of date by them is.
-        let kept: Vec<OwnedFields> = self
+        let kept: Vec<OwnedFields<Db>> = self
             .ingredients()
             .filter_map(|ingredient| ingredient.take_kept_fields())
             .collect();
@@ -1391,7 +1391,7 @@ impl<Db: Database> Zalsa<Db> {
 
     /// Exchange what the structs hold with what a layer holds of them.
     #[cfg(feature = "persistence")]
-    fn exchange_fields(&mut self, fields: &mut [OwnedFields]) {
+    fn exchange_fields(&mut self, fields: &mut [OwnedFields<Db>]) {
         let mut access = self.exclusive_memos();
         for entries in fields {
             access.exchange_fields(entries);
@@ -1820,7 +1820,7 @@ pub(crate) struct LayerBody<Db> {
     /// The memos that made tracked structs and that the flip ran again: made out of date at each swap, and not swapped.
     stale: Vec<(IngredientIndex, Vec<Id>)>,
     /// What the other state's structs hold, for the structs whose fields are swapped.
-    fields: Vec<OwnedFields>,
+    fields: Vec<OwnedFields<Db>>,
 }
 
 /// A memo layer cannot be restored into a different database storage.

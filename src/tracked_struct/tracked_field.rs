@@ -49,9 +49,21 @@ where
     fn database_key_index(&self, id: Id) -> DatabaseKeyIndex {
         DatabaseKeyIndex::new(self.ingredient_index, id)
     }
+
+    /// The ingredient of the struct of this field, in the storage `zalsa`, which has its slots.
+    #[inline]
+    fn owner<'z, Db: Database + crate::zalsa::StoresJar<super::JarImpl<C>>>(
+        &self,
+        zalsa: &'z Zalsa<Db>,
+    ) -> &'z super::IngredientImpl<C> {
+        crate::storage_layout::Headed::<Db>::head(<Db as crate::zalsa::StoresJar<
+            super::JarImpl<C>,
+        >>::jar(zalsa))
+    }
 }
 
-impl<C, Db: Database> Ingredient<Db> for FieldIngredientImpl<C>
+impl<C, Db: Database + crate::zalsa::StoresJar<super::JarImpl<C>>> Ingredient<Db>
+    for FieldIngredientImpl<C>
 where
     C: Configuration,
 {
@@ -81,7 +93,7 @@ where
     #[cfg(feature = "persistence")]
     fn fingerprint(&self, db: &Db, input: Id) -> Option<u64> {
         let zalsa = db.zalsa();
-        <super::IngredientImpl<C>>::fingerprint_of(zalsa, input)
+        self.owner(zalsa).fingerprint_of(zalsa, input)
     }
 
     fn location(&self) -> &'static crate::ingredient::Location {
@@ -94,7 +106,7 @@ where
 
     fn maybe_changed_after(&self, db: &Db, input: Id, revision: crate::Revision) -> VerifyResult {
         let zalsa = db.zalsa();
-        let metadata = super::SlotMetadata::<C>::new(zalsa.table(), input);
+        let metadata = self.owner(zalsa).metadata(zalsa.table(), input);
         VerifyResult::changed_if(
             !metadata.is_present(input) || metadata.revisions[self.field_index].load() > revision,
         )
@@ -130,7 +142,7 @@ where
 
     #[cfg(feature = "persistence")]
     fn field_changed_at(&self, zalsa: &crate::zalsa::Zalsa<Db>, id: Id) -> Option<crate::Revision> {
-        let metadata = super::SlotMetadata::<C>::new(zalsa.table(), id);
+        let metadata = self.owner(zalsa).metadata(zalsa.table(), id);
         metadata
             .is_present(id)
             .then(|| metadata.revisions[self.field_index].load())
@@ -168,8 +180,10 @@ where
 }
 
 #[cfg(feature = "persistence")]
-impl<C, Db: Database> crate::ingredient::PersistIngredient<Db> for FieldIngredientImpl<C> where
-    C: Configuration
+impl<C, Db: Database + crate::zalsa::StoresJar<super::JarImpl<C>>>
+    crate::ingredient::PersistIngredient<Db> for FieldIngredientImpl<C>
+where
+    C: Configuration,
 {
 }
 

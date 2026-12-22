@@ -52,7 +52,7 @@ pub(crate) type OwnedSlots<Db> = Box<dyn MemoSlotSet<Db>>;
 
 /// What a layer holds of the fields of one ingredient's tracked structs, erased so that layers can hold those of every ingredient.
 #[cfg(feature = "persistence")]
-pub(crate) type OwnedFields = Box<dyn crate::ingredient::KeptFieldSet>;
+pub(crate) type OwnedFields<Db> = Box<dyn crate::ingredient::KeptFieldSet<Db>>;
 
 /// A borrow of the database's memo storage that excludes query execution and storage mutation.
 ///
@@ -631,8 +631,8 @@ pub struct OwnMemo<'guard> {
 /// exclusive borrow of the storage, so it is the table of no other database.
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
-pub struct TrackedFieldMutation<'guard> {
-    table: &'guard mut crate::table::Table,
+pub struct TrackedFieldMutation<'guard, Db: Database> {
+    zalsa: &'guard mut Zalsa<Db>,
 }
 
 /// The exclusive borrow of a table, as the right to change the contents of its slots: nothing else reads or writes a slot while it is
@@ -644,10 +644,10 @@ pub struct ExclusiveSlots<'guard>(std::marker::PhantomData<&'guard mut ()>);
 impl crate::table::Exclusive for ExclusiveSlots<'_> {}
 
 #[cfg(feature = "persistence")]
-impl TrackedFieldMutation<'_> {
-    /// The table to find slots in, and the right to change what is in them: the table is not changed while either is held.
-    pub(crate) fn parts(&mut self) -> (&crate::table::Table, ExclusiveSlots<'_>) {
-        (self.table, ExclusiveSlots(std::marker::PhantomData))
+impl<Db: Database> TrackedFieldMutation<'_, Db> {
+    /// The storage to find slots in, and the right to change what is in them: the storage is not changed while either is held.
+    pub(crate) fn parts(&mut self) -> (&Zalsa<Db>, ExclusiveSlots<'_>) {
+        (self.zalsa, ExclusiveSlots(std::marker::PhantomData))
     }
 }
 
@@ -896,9 +896,9 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn exchange_fields(&mut self, entries: &mut OwnedFields) {
+    pub(crate) fn exchange_fields(&mut self, entries: &mut OwnedFields<Db>) {
         entries.exchange(TrackedFieldMutation {
-            table: self.zalsa.store.runtime.table_mut(),
+            zalsa: &mut *self.zalsa,
         });
     }
 

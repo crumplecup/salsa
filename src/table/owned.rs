@@ -56,12 +56,18 @@ struct Leaf<T> {
 /// The slots of one page, each written once.
 pub(crate) struct OwnedPage<T> {
     slots: Box<[OnceLock<T>]>,
+    /// The ingredient and the number among its struct's pages that the table's header of this page has: what a guard of a slot of
+    /// the page is made from, so that holding a slot of the ingredient's pages does not look in the table's too.
+    ingredient: IngredientIndex,
+    local: u32,
 }
 
 impl<T> OwnedPage<T> {
-    fn new() -> Self {
+    fn new(ingredient: IngredientIndex, local: u32) -> Self {
         Self {
             slots: (0..PAGE_LEN).map(|_| OnceLock::new()).collect(),
+            ingredient,
+            local,
         }
     }
 }
@@ -88,7 +94,12 @@ impl<T: Slot> OwnedPages<T> {
         Some(&**leaf.next[page & MASK].get()?)
     }
 
-    fn page_or_insert(&self, page: usize) -> &OwnedPage<T> {
+    fn page_or_insert(
+        &self,
+        page: usize,
+        ingredient: IngredientIndex,
+        local: u32,
+    ) -> &OwnedPage<T> {
         let mid = self.top[(page >> (2 * BITS)) & MASK].get_or_init(|| {
             Box::new(Mid {
                 next: std::array::from_fn(|_| OnceLock::new()),
@@ -99,7 +110,7 @@ impl<T: Slot> OwnedPages<T> {
                 next: std::array::from_fn(|_| OnceLock::new()),
             })
         });
-        leaf.next[page & MASK].get_or_init(|| Box::new(OwnedPage::new()))
+        leaf.next[page & MASK].get_or_init(|| Box::new(OwnedPage::new(ingredient, local)))
     }
 
     fn page_mut(&mut self, page: usize) -> Option<&mut OwnedPage<T>> {
@@ -111,8 +122,31 @@ impl<T: Slot> OwnedPages<T> {
     /// The initialized slot that `id` names, if this ingredient has it.
     #[inline]
     pub(crate) fn get(&self, id: Id) -> Option<&T> {
+        // An id that no page can have (a saved or foreign one) is no slot of this ingredient.
+        if id.index() as usize / PAGE_LEN >= super::MAX_PAGES {
+            return None;
+        }
         let (page, slot) = split_id(id);
         self.page(page.0)?.slots.get(slot.0)?.get()
+    }
+
+    /// The slot `id` names, and the guard of it, in one look: what the page has is what a guard of its slot is made from.
+    #[inline]
+    pub(crate) fn get_guarded(&self, id: Id) -> Option<(&T, SlotGuard<'_, One<T>>)> {
+        if id.index() as usize / PAGE_LEN >= super::MAX_PAGES {
+            return None;
+        }
+        let (page, slot) = split_id(id);
+        let page = self.page(page.0)?;
+        let value = page.slots.get(slot.0)?.get()?;
+        Some((
+            value,
+            SlotGuard::new(super::column::SlotPos::new(
+                page.ingredient,
+                page.local,
+                slot,
+            )),
+        ))
     }
 
     /// As [`Self::get`], for a handle that this storage made: the table says what is wrong with one that it did not.
@@ -131,6 +165,9 @@ impl<T: Slot> OwnedPages<T> {
     /// The slot, to change: the exclusive borrow of the pages is the only access to them.
     #[inline]
     pub(crate) fn get_mut(&mut self, id: Id) -> Option<&mut T> {
+        if id.index() as usize / PAGE_LEN >= super::MAX_PAGES {
+            return None;
+        }
         let (page, slot) = split_id(id);
         self.page_mut(page.0)?.slots.get_mut(slot.0)?.get_mut()
     }
@@ -238,7 +275,7 @@ impl Table {
             return Err(value);
         }
         let id = make_id(writer.page, SlotIndex::new(index));
-        let page = pages.page_or_insert(writer.page.0);
+        let page = pages.page_or_insert(writer.page.0, header.ingredient, header.local);
         let Some(cell) = page.slots.get(index) else {
             return Err(value);
         };

@@ -186,7 +186,8 @@ struct Page {
     store: Store,
 
     /// The columns of the queries of this page's ingredient, and what makes this page's number among its pages: which one this
-    /// is says whose page it is (see [`StructColumns::is_same`]).
+    /// is says whose page it is. Only what saves, restores and inspects reads it: the ingredient has the columns for everything else.
+    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
     columns: StructColumns,
 
     /// The number of this page among the pages of its ingredient, which is how the columns find it.
@@ -398,29 +399,6 @@ impl Table {
         let (page, slot) = split_id(id);
         let page = self.pages.get(page.0)?;
         (slot.0 < page.allocated.load(Ordering::Acquire) as usize).then(|| page.slot_type_id())
-    }
-
-    /// The slot `id` if it is an initialized slot of `ingredient`, without trusting a
-    /// serialized ID: one lookup for what [`Self::initialized_ingredient_index`] and
-    /// [`Self::get`] check together. Generation validation remains the ingredient's responsibility.
-    ///
-    /// `columns` is the ingredient's, and the page must hold that same one: so an ingredient of another storage that has this
-    /// ingredient's index cannot be taken for the owner of the slot.
-    pub(crate) fn get_of<T: Slot>(
-        &self,
-        id: Id,
-        ingredient: IngredientIndex,
-        columns: &StructColumns,
-    ) -> Option<&T> {
-        if id.index() as usize / PAGE_LEN >= MAX_PAGES {
-            return None;
-        }
-        let (page, slot) = split_id(id);
-        let page = self.pages.get(page.0)?;
-        if page.ingredient != ingredient || !page.columns.is_same(columns) {
-            return None;
-        }
-        page.view_as::<T>()?.get(slot)
     }
 
     /// Get a reference to the data for `id`, which must have been allocated from this table with type `T`.
@@ -913,6 +891,7 @@ impl Page {
         Self {
             ingredient,
             local: columns.next_local(),
+            #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
             columns,
             allocated: AtomicU32::new(0),
             store: Store::Erased {
@@ -933,6 +912,7 @@ impl Page {
         Self {
             ingredient,
             local: columns.next_local(),
+            #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
             columns,
             allocated: AtomicU32::new(0),
             store: Store::Owned(meta),

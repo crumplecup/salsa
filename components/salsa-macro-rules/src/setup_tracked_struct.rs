@@ -336,7 +336,7 @@ macro_rules! setup_tracked_struct {
             {
                 #[inline]
                 fn resolve(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> Self::Resolved<'_> {
-                    $zalsa_struct::IngredientImpl::<$Configuration>::resolve(zalsa, id)
+                    $Configuration::ingredient_(zalsa).resolve(zalsa, id)
                 }
             }
 
@@ -350,17 +350,17 @@ macro_rules! setup_tracked_struct {
 
                 #[inline]
                 fn guard_if_of(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::Option<$zalsa::SlotGuard<'_, Self::Shape>> {
-                    zalsa.guard_if_of::<$zalsa_struct::Value<$Configuration>>(id)
+                    $Configuration::ingredient_(zalsa).guard_if_of(zalsa, id)
                 }
 
                 #[inline]
                 fn guard(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
-                    zalsa.guard::<$zalsa_struct::Value<$Configuration>>(id)
+                    $Configuration::ingredient_(zalsa).guard(zalsa, id)
                 }
 
                 #[inline]
                 fn try_guard(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
-                    zalsa.try_guard::<$zalsa_struct::Value<$Configuration>>(id)
+                    $Configuration::ingredient_(zalsa).try_guard(zalsa, id)
                 }
             }
 
@@ -498,10 +498,10 @@ macro_rules! setup_tracked_struct {
                     $(#[$tracked_field_attr])*
                     $tracked_getter_vis fn $tracked_getter_id<$Db>(self, db: &$db_lt $Db) -> $crate::return_mode_ty!($tracked_option, $db_lt, $tracked_ty)
                     where
-                        $Db: $zalsa::Database,
+                        $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                     {
                         let (zalsa, zalsa_local) = db.zalsas();
-                        let fields = $zalsa_struct::IngredientImpl::<$Configuration>::tracked_field(zalsa, zalsa_local, self, $relative_tracked_index);
+                        let fields = $Configuration::ingredient_(zalsa).tracked_field(zalsa, zalsa_local, self, $relative_tracked_index);
                         $crate::return_mode_expression!(
                             $tracked_option,
                             $tracked_ty,
@@ -514,10 +514,10 @@ macro_rules! setup_tracked_struct {
                     $(#[$untracked_field_attr])*
                     $untracked_getter_vis fn $untracked_getter_id<$Db>(self, db: &$db_lt $Db) -> $crate::return_mode_ty!($untracked_option, $db_lt, $untracked_ty)
                     where
-                        $Db: $zalsa::Database,
+                        $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                     {
                         let zalsa = db.zalsa();
-                        let fields = $zalsa_struct::IngredientImpl::<$Configuration>::untracked_field(zalsa, self);
+                        let fields = $Configuration::ingredient_(zalsa).untracked_field(zalsa, self);
                         $crate::return_mode_expression!(
                             $untracked_option,
                             $untracked_ty,
@@ -532,13 +532,13 @@ macro_rules! setup_tracked_struct {
                 /// Debug formatting for this struct with the values of its fields, which are read from `db`.
                 pub fn default_debug_fmt<$Db>(this: Self, db: &$Db, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result
                 where
-                    $Db: $zalsa::Database,
+                    $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                     // The actual lifetime of `Self` does not matter here so we discard
                     // it with the `'_db` lifetime name as we cannot shadow lifetimes.
                     $(for<$db_lt> $field_ty: ::std::fmt::Debug),*
                 {
                     let zalsa = db.zalsa();
-                    let fields = $zalsa_struct::IngredientImpl::<$Configuration>::leak_fields(zalsa, this);
+                    let fields = $Configuration::ingredient_(zalsa).leak_fields(zalsa, this);
                     let mut f = f.debug_struct(stringify!($Struct));
                     let f = f.field("[salsa id]", &$zalsa::AsId::as_id(&this));
                     $(
@@ -550,7 +550,7 @@ macro_rules! setup_tracked_struct {
                 /// This struct with the values of its fields, which are read from `db`, as something that is `Debug`.
                 pub fn debug<$Db>(self, db: &'_db $Db) -> impl ::std::fmt::Debug + '_db
                 where
-                    $Db: $zalsa::Database,
+                    $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                     $(for<$db_lt> $field_ty: ::std::fmt::Debug),*
                 {
                     $zalsa::DebugWith::new(move |f| Self::default_debug_fmt(self, db, f))

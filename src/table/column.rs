@@ -484,7 +484,7 @@ impl<M: Memo, Sh: Shape> ErasedColumn for Column<M, Sh> {
 
 /// What a struct ingredient knows of its memos: the columns of the queries that are of it, and how many pages it has had, which
 /// is what numbers them among its own. Its pages hold a share of it, and which one is shared is what says whose slot a page holds
-/// ([`Self::is_same`]): a struct ingredient of this storage and not another with the same index.
+/// a struct ingredient of this storage and not another with the same index.
 pub struct StructColumns {
     shared: Arc<Shared>,
 }
@@ -520,11 +520,6 @@ impl StructColumns {
         Self {
             shared: self.shared.clone(),
         }
-    }
-
-    /// Whether `other` is this very one, as [`Self::shared`] makes one, and not another with the same columns.
-    pub(crate) fn is_same(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.shared, &other.shared)
     }
 
     /// The number of the next page among the pages of the struct.
@@ -733,8 +728,6 @@ mod tests {
     fn pages_of_a_struct_are_numbered_and_each_list_is_its_own() {
         crate::in_execution(|| {
             let (a, b) = (StructColumns::default(), StructColumns::default());
-            assert!(a.is_same(&a.shared()));
-            assert!(!a.is_same(&b));
             assert_eq!(
                 (a.next_local(), a.shared().next_local(), a.next_local()),
                 (0, 1, 2)
