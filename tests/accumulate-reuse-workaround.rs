@@ -1,4 +1,4 @@
-#![cfg(all(feature = "accumulator"))]
+#![cfg(feature = "accumulator")]
 
 //! Demonstrates the workaround of wrapping calls to
 //! `accumulated` in a tracked function to get better

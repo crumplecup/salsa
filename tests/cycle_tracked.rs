@@ -3,7 +3,7 @@ mod common;
 
 use common::LogDatabase;
 use expect_test::expect;
-use salsa::{Database, Setter};
+use salsa::Setter;
 
 trait Needs: salsa::Database + salsa::Has<Node<'static>> + salsa::Has<GraphInput> + salsa::Has<IterationNode<'static>> + salsa::Has<NameWithOffset<'static>> + salsa::Has<create_graph> + salsa::Has<cost_to_start> + salsa::Has<create_tracked_in_cycle> {}
 

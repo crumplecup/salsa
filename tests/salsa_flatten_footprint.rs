@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! What a flattening holds while it runs: a set takes the runs of the numbers it holds, and not the
 //! width of the universe it is among, so many small sets over a wide universe take what they hold. (They

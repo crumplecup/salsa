@@ -1,8 +1,8 @@
-#![cfg(all(feature = "accumulator"))]
+#![cfg(feature = "accumulator")]
 
 //! `accumulate` with the proof of a running query: no database to find the query through, and no query to be absent.
 
-use salsa::{Accumulator, Database};
+use salsa::Accumulator;
 
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<Note> + salsa::Has<notes> {}
 

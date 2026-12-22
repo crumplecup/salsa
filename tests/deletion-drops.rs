@@ -5,7 +5,7 @@
 
 mod common;
 
-use salsa::{Database, Setter};
+use salsa::Setter;
 use test_log::test;
 
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<MyInput_create_tracked_struct> {}

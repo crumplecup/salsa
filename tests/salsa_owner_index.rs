@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! Native reverse links follow exact memo publications and semantic argument owners.
 

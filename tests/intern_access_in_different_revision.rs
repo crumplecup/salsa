@@ -1,8 +1,6 @@
 
 use salsa::{Durability, Setter};
 
-trait Needs: salsa::Database + salsa::Has<Interned> + salsa::Has<Input> {}
-
 #[salsa::db(jars(Interned, Input))]
 #[derive(Default, Clone)]
 struct TestDb {
@@ -10,8 +8,6 @@ struct TestDb {
 }
 
 impl salsa::Database for TestDb {}
-
-impl Needs for TestDb {}
 
 #[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX)]
 struct Interned {

@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! The sets the flattening keeps are runs of consecutive numbers, put in order and merged: they hold
 //! exactly the numbers put in them, in one form, whatever order and however often they were put.
@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 
 use salsa::{RunBuilder, Runs};
 
-trait Needs: salsa::Database {}
 
 /// A repeatable sequence of numbers: a test of sets that is the same every time it is run.
 struct Sequence(u64);

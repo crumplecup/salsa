@@ -532,9 +532,6 @@ fn diagnostics(db: &Db) -> Vec<u32> {
         .collect()
 }
 
-fn register_views(db: &Db) {
-}
-
 fn save(db: &mut Db) -> String {
     salsa::PersistenceExt::verify_persisted_memos(db);
     serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).unwrap()
@@ -543,7 +540,6 @@ fn save(db: &mut Db) -> String {
 fn restore(text: &str) -> Db {
     let mut db = Db::default();
     salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(text)).unwrap();
-    register_views(&db);
     db
 }
 
@@ -1255,7 +1251,6 @@ fn forwarded_contributors_preserve_order_deduplication_and_lazy_codecs_across_re
         let mut db = Db::default();
         salsa::PersistenceExt::deserialize(&mut db, &mut rmp_serde::Deserializer::new(bytes.as_slice()))
             .unwrap();
-        register_views(&db);
         let db = SegmentSnapshot::save(&mut db).restore();
         assert_eq!(ENCODED.get(), 0);
         assert_eq!(DECODED.get(), 0);
@@ -1858,7 +1853,6 @@ fn native_producer_variants_fall_back_to_replay_after_restart() {
                     &mut rmp_serde::Deserializer::new(bytes.as_slice()),
                 )
                 .unwrap();
-                register_views(&restored);
                 restored
             }
             _ => SegmentSnapshot::save(&mut db).restore(),
@@ -2135,7 +2129,6 @@ fn restored_output_owner_variants_reuse_persisted_field_guards() {
                         &mut rmp_serde::Deserializer::new(bytes.as_slice()),
                     )
                     .unwrap();
-                    register_views(&restored);
                     restored
                 }
                 _ => SegmentSnapshot::save(&mut db).restore(),
@@ -2255,7 +2248,6 @@ fn restored_variants_replay_native_output_owners_and_their_diagnostics() {
                         &mut rmp_serde::Deserializer::new(bytes.as_slice()),
                     )
                     .unwrap();
-                    register_views(&restored);
                     restored
                 }
                 _ => SegmentSnapshot::save(&mut db).restore(),
@@ -2420,7 +2412,6 @@ fn cutoff_variants_reuse_after_restart_in_all_snapshot_formats() {
                         &mut rmp_serde::Deserializer::new(bytes.as_slice()),
                     )
                     .unwrap();
-                    register_views(&restored);
                     restored
                 }
                 _ => SegmentSnapshot::save(&mut db).restore(),
@@ -3200,7 +3191,6 @@ fn segmented_snapshots_restore_accumulators_without_replay() {
         .unwrap();
     }
     salsa::PersistenceExt::finish_segments(&mut db, header);
-    register_views(&db);
     assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
     assert_eq!(
         root::accumulated::<Opaque>(&db)
@@ -3223,7 +3213,6 @@ fn binary_snapshots_preserve_payloads_and_summaries() {
         &mut rmp_serde::Deserializer::new(bytes.as_slice()),
     )
     .unwrap();
-    register_views(&restored);
     assert_eq!(diagnostics(&restored), [99, 0, 10, 1, 11]);
     assert!(restored.executed.lock().unwrap().is_empty());
 }
@@ -3234,7 +3223,6 @@ fn atomic_restores_preserve_live_diagnostics_on_failure_and_keep_incoming_payloa
     assert_eq!(diagnostics(&source), [99, 0, 10, 1, 11]);
     let text = save(&mut source);
     let mut target = new_db(0);
-    register_views(&target);
     assert_eq!(diagnostics(&target), [99]);
     target.executed.lock().unwrap().clear();
     salsa::PersistenceExt::try_deserialize(
@@ -3281,7 +3269,6 @@ fn atomic_segmented_restores_preserve_native_diagnostics_without_replay() {
     )
     .unwrap();
     let mut target = new_db(0);
-    register_views(&target);
     assert_eq!(diagnostics(&target), [99]);
     target.executed.lock().unwrap().clear();
     let mut txn =
@@ -3307,7 +3294,6 @@ impl SegmentSnapshot {
             return self.restore();
         }
         let mut db = Db::default();
-        register_views(&db);
         match format {
             1 => {
                 let header = serde_json::from_str(&self.header).unwrap();
@@ -3373,7 +3359,6 @@ impl SegmentSnapshot {
 
     fn restore(&self) -> Db {
         let mut db = Db::default();
-        register_views(&db);
         let mut txn =
             salsa::PersistenceExt::begin_restore(&mut db, serde_json::from_str(&self.header).unwrap())
                 .unwrap();

@@ -116,7 +116,7 @@ mod tests {
     use crate as salsa;
     use crate::function::{ClaimResult, Reentrancy};
     use crate::plumbing::{AsId, ZalsaDatabase};
-    use crate::{Database, Setter};
+    use crate::Setter;
 
     #[salsa::input(persist)]
     struct Source {

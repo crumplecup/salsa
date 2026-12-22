@@ -100,7 +100,7 @@ mod tests {
     use super::*;
     use crate as salsa;
     use crate::plumbing::{AsId, ZalsaDatabase};
-    use crate::{Database, Setter};
+    use crate::Setter;
     use std::hash::{Hash, Hasher};
 
     #[derive(

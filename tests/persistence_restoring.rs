@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A value that is decoded as a memo's is given the evidence of it; anywhere else there is none.
 

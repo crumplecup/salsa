@@ -1,4 +1,4 @@
-#![cfg(all(feature = "accumulator"))]
+#![cfg(feature = "accumulator")]
 
 use expect_test::expect;
 use salsa::{Accumulator, Database, Durability};

@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! An id that a restored memo lists, of a struct that has since been deleted and whose slot another query's struct has,
 //! is not taken over when the query makes the struct again.

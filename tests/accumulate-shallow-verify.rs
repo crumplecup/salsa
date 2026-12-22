@@ -1,4 +1,4 @@
-#![cfg(all(feature = "accumulator"))]
+#![cfg(feature = "accumulator")]
 
 mod common;
 

@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 use salsa::{Database, SaveError, SaveErrorKind, SpillError, SpillErrorKind, SpillKey, SpillStore};
 use std::collections::HashMap;

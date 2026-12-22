@@ -34,7 +34,7 @@ use std::fmt;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use salsa::{Database, Setter};
+use salsa::Setter;
 
 trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Row> + salsa::Has<Sheet> + salsa::Has<Settings> + salsa::Has<render> + salsa::Has<row_sum> {}
 
@@ -345,7 +345,6 @@ fn snapshot(work: usize) -> Vec<u8> {
 }
 
 fn save(db: &mut TestDb) -> Vec<u8> {
-    let db = db;
     rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
 }
 

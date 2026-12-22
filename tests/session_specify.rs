@@ -2,7 +2,7 @@
 //! `specify` with the proof of a running query and of the struct it made: neither is looked for, and a struct that
 //! the query did not make is not accepted (`compile-fail/specify_of_a_struct_not_made_here.rs`).
 
-use salsa::{Database, Detached, Setter};
+use salsa::{Detached, Setter};
 
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<tracked_fn> + salsa::Has<extra> {}
 

@@ -1,4 +1,4 @@
-#![cfg(all(feature = "salsa_unstable"))]
+#![cfg(feature = "salsa_unstable")]
 
 
 trait Needs: salsa::Database + salsa::Has<InternedStruct<'static>> + salsa::Has<InputStruct> + salsa::Has<TrackedStruct<'static>> + salsa::Has<tracked_fn> {}

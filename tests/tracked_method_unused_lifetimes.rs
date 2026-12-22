@@ -1,9 +1,8 @@
 //! What a tracked method makes must not trip `unused_lifetimes` in the crate that uses it, which a crate may deny: the
 //! user's own `allow` on the method does not reach what the macros make beside it.
 #![deny(unused_lifetimes)]
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
-use salsa::Database;
 
 trait Needs: salsa::Database + salsa::Has<Call> + salsa::Has<Call_big> + salsa::Has<Call_small> {}
 

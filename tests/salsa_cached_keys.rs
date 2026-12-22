@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! Select cached exact-key values without running queries or decoding saved payloads.
 

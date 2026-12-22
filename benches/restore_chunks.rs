@@ -33,7 +33,6 @@ use std::fmt;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use salsa::Database;
 
 trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<Forest> + salsa::Has<total> {}
 

@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 use salsa::{
     Database, DependencyRestoreError as Invalid, RestoreError, RestoreErrorKind,

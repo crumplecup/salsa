@@ -1,5 +1,5 @@
 #![recursion_limit = "512"]
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! Run this graph both with and without `accumulator`: observing a persisted
 //! computation must not increase scalar query execution over its uninstrumented build.
@@ -9,7 +9,11 @@ use salsa::Accumulator;
 use salsa::{Database, Setter, Storage};
 use std::sync::{Arc, Mutex};
 
+#[cfg(feature = "accumulator")]
 trait Needs: salsa::Database + TestDb + salsa::Has<State> + salsa::Has<Order> + salsa::Has<Key<'static>> + salsa::Has<TransientKey<'static>> + salsa::Has<Diagnostic> + salsa::Has<TransientDiagnostic> + salsa::Has<Scratch<'static>> + salsa::Has<SavedScratch<'static>> + salsa::Has<HistoricalOutput<'static>> + salsa::Has<transient_key> + salsa::Has<leaf> + salsa::Has<output_leaf> + salsa::Has<specified> + salsa::Has<forwarding> + salsa::Has<root> + salsa::Has<native_producer> + salsa::Has<native_constant> + salsa::Has<native_left> + salsa::Has<native_right> + salsa::Has<native_root> + salsa::Has<native_changing_root> + salsa::Has<native_fingerprint> + salsa::Has<native_cutoff_root> + salsa::Has<native_output> + salsa::Has<native_output_root> + salsa::Has<native_output_consumer> + salsa::Has<persisted_output_root> + salsa::Has<native_output_variant_root> + salsa::Has<transient_producer> + salsa::Has<transient_root> + salsa::Has<transient_key_producer> + salsa::Has<transient_key_root> + salsa::Has<native_output_only> + salsa::Has<native_output_only_root> + salsa::Has<native_output_with_reader> + salsa::Has<native_output_with_reader_root> + salsa::Has<historical_shared> + salsa::Has<historical_left> + salsa::Has<historical_right> + salsa::Has<historical_creator> + salsa::Has<historical_root> + salsa::Has<historical_wrapper> + salsa::Has<historical_value_child> + salsa::Has<historical_value_parent> + salsa::Has<historical_transient> + salsa::Has<historical_transient_root> {}
+
+#[cfg(not(feature = "accumulator"))]
+trait Needs: salsa::Database + TestDb + salsa::Has<State> + salsa::Has<Order> + salsa::Has<Key<'static>> + salsa::Has<TransientKey<'static>> + salsa::Has<Scratch<'static>> + salsa::Has<SavedScratch<'static>> + salsa::Has<HistoricalOutput<'static>> + salsa::Has<transient_key> + salsa::Has<leaf> + salsa::Has<output_leaf> + salsa::Has<specified> + salsa::Has<forwarding> + salsa::Has<root> + salsa::Has<native_producer> + salsa::Has<native_constant> + salsa::Has<native_left> + salsa::Has<native_right> + salsa::Has<native_root> + salsa::Has<native_changing_root> + salsa::Has<native_fingerprint> + salsa::Has<native_cutoff_root> + salsa::Has<native_output> + salsa::Has<native_output_root> + salsa::Has<native_output_consumer> + salsa::Has<persisted_output_root> + salsa::Has<native_output_variant_root> + salsa::Has<transient_producer> + salsa::Has<transient_root> + salsa::Has<transient_key_producer> + salsa::Has<transient_key_root> + salsa::Has<native_output_only> + salsa::Has<native_output_only_root> + salsa::Has<native_output_with_reader> + salsa::Has<native_output_with_reader_root> + salsa::Has<historical_shared> + salsa::Has<historical_left> + salsa::Has<historical_right> + salsa::Has<historical_creator> + salsa::Has<historical_root> + salsa::Has<historical_wrapper> + salsa::Has<historical_value_child> + salsa::Has<historical_value_parent> + salsa::Has<historical_transient> + salsa::Has<historical_transient_root> {}
 
 impl Needs for Db {}
 
@@ -64,7 +68,7 @@ trait TestDb: Database {
     fn record(&self, name: &'static str);
 }
 
-#[salsa::db(jars(State, Order, Key<'static>, TransientKey<'static>, Diagnostic, TransientDiagnostic, Scratch<'static>, SavedScratch<'static>, HistoricalOutput<'static>, transient_key, leaf, output_leaf, specified, forwarding, root, native_producer, native_constant, native_left, native_right, native_root, native_changing_root, native_fingerprint, native_cutoff_root, native_output, native_output_root, native_output_consumer, persisted_output_root, native_output_variant_root, transient_producer, transient_root, transient_key_producer, transient_key_root, native_output_only, native_output_only_root, native_output_with_reader, native_output_with_reader_root, historical_shared, historical_left, historical_right, historical_creator, historical_root, historical_wrapper, historical_value_child, historical_value_parent, historical_transient, historical_transient_root))]
+#[salsa::db(jars(State, Order, Key<'static>, TransientKey<'static>, #[cfg(feature = "accumulator")] Diagnostic, #[cfg(feature = "accumulator")] TransientDiagnostic, Scratch<'static>, SavedScratch<'static>, HistoricalOutput<'static>, transient_key, leaf, output_leaf, specified, forwarding, root, native_producer, native_constant, native_left, native_right, native_root, native_changing_root, native_fingerprint, native_cutoff_root, native_output, native_output_root, native_output_consumer, persisted_output_root, native_output_variant_root, transient_producer, transient_root, transient_key_producer, transient_key_root, native_output_only, native_output_only_root, native_output_with_reader, native_output_with_reader_root, historical_shared, historical_left, historical_right, historical_creator, historical_root, historical_wrapper, historical_value_child, historical_value_parent, historical_transient, historical_transient_root))]
 #[derive(Default, Clone)]
 struct Db {
     storage: Storage<Self>,

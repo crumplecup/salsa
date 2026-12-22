@@ -5,7 +5,6 @@
 
 use std::hint::black_box;
 
-use salsa::Database;
 
 trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Node<'static>> + salsa::Has<node_of> {}
 

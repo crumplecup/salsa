@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A memo layer puts back, in the slot of each key, the memo that a flip replaced, whether or not the key has been read since.
 //!

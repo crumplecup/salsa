@@ -17,7 +17,7 @@
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use salsa::{Database, MemoLayer, Setter};
+use salsa::{MemoLayer, Setter};
 
 trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<Item> + salsa::Has<scaled> + salsa::Has<report> {}
 

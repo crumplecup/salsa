@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A detached handle that a persisted query keeps in its memo survives a save and a restore: it is saved as the id, and it is the
 //! restoring storage's own when it is restored, so a session of the restored storage attaches it.

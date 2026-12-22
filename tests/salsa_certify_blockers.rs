@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A pass that leaves a memo says why, at the memo that cannot be shown valid and not at everything above it.
 //!

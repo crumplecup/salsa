@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! The values of memos that share parts as rows of a table (see `salsa::rows`).
 //!

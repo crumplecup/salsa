@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A tracked struct that nothing changed since a restore is saved as the chunk the last state had, and not encoded again.
 //!

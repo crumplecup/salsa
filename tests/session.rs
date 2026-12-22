@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use salsa::{Database, Setter};
+use salsa::Setter;
 
 trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Has<label> + salsa::Has<offset> {}
 

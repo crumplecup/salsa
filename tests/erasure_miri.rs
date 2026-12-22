@@ -4,7 +4,7 @@
 //! assigned query origin is made, replaced and freed. Run natively these only check the answers; under Miri
 //! (`just miri-memos`) a wrong lifetime, a leak or a double free is an error.
 
-use salsa::{Database, Setter};
+use salsa::Setter;
 
 trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Name<'static>> + salsa::Has<Node<'static>> + salsa::Has<Made<'static>> + salsa::Has<names> + salsa::Has<node> + salsa::Has<summary> + salsa::Has<maker> + salsa::Has<specified> {}
 

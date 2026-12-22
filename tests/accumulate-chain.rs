@@ -1,4 +1,4 @@
-#![cfg(all(feature = "accumulator"))]
+#![cfg(feature = "accumulator")]
 
 //! Test that when having nested tracked functions
 //! we don't drop any values when accumulating.

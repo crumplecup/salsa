@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A save walks what its persisted queries read once, however many ingredients read it: what a query
 //! reaches does not depend on which ingredient asks, so ingredients share one flattening, and each

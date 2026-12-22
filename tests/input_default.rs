@@ -4,8 +4,6 @@
 use salsa::Durability;
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> {}
-
 #[salsa::db(jars(MyInput))]
 #[derive(Default, Clone)]
 struct TestDb {
@@ -13,8 +11,6 @@ struct TestDb {
 }
 
 impl salsa::Database for TestDb {}
-
-impl Needs for TestDb {}
 
 #[salsa::input]
 struct MyInput {

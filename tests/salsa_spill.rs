@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! The values of persisted memos can be given to a store and read back when something asks, without
 //! the query that made them running again, and a memo that was spilled is still invalidated by what

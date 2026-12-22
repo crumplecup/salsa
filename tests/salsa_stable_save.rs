@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A state saved again after an unrelated change is the same, entry for entry, where nothing
 //! changed. What a save writes about a memo, a slot or an input includes the revision it was last

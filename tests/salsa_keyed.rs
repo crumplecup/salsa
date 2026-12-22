@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A reader of one key of a scope depends on that key and on no other, a key that is not there included.
 //!

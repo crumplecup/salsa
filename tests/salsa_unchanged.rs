@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A save says which ingredients hold what the state the database was restored from holds, so that a
 //! caller can keep that state's encoding of them and not encode them again. An ingredient is unchanged

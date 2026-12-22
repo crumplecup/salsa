@@ -1,4 +1,4 @@
-use salsa::{Database, Setter};
+use salsa::Setter;
 
 use crate::sync::thread;
 

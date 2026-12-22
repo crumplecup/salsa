@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! What a memo layer holds is a root of a collection while it is held outside the database: it can be put back, and the
 //! handles in it name what the collection must not free.

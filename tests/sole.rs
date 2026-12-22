@@ -4,8 +4,6 @@
 
 use salsa::Database;
 
-trait Needs: salsa::Database {}
-
 #[salsa::db(jars())]
 #[derive(Default, Clone)]
 struct TestDb {
@@ -13,8 +11,6 @@ struct TestDb {
 }
 
 impl salsa::Database for TestDb {}
-
-impl Needs for TestDb {}
 
 #[test]
 fn sole_is_given_only_to_the_one_database() {

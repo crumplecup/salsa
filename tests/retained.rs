@@ -4,7 +4,7 @@
 
 use std::marker::PhantomData;
 
-use salsa::{Database, Handle, Setter, Trace, Tracer};
+use salsa::{Handle, Setter, Trace, Tracer};
 
 trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Holder<'static>> + salsa::Has<Interned<'static>> + salsa::Has<Key<'static>> + salsa::Has<Maker<'static>> + salsa::Has<pair_of> + salsa::Has<holder_of> + salsa::Has<plain> + salsa::Has<pair_of_key> + salsa::Has<make> + salsa::Has<pair_of_maker> + salsa::Has<by_thing> {}
 

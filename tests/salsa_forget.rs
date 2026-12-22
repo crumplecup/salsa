@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A memo keyed by something that no longer exists is forgotten, not verified.
 //!

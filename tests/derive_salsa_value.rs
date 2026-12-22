@@ -1,5 +1,4 @@
 
-trait Needs: salsa::Database {}
 #[derive(salsa::SalsaValue)]
 struct StaticValue;
 

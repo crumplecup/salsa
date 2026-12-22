@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A save that verifies by revisions and runs nothing keeps what a restore needs to find a stale memo stale.
 //!

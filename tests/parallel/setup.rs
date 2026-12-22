@@ -34,6 +34,7 @@ macro_rules! knobs {
         signal_on_did_cancel: $crate::sync::Arc<$crate::sync::atomic::AtomicUsize>,
     }
 
+    #[allow(dead_code)]
     impl Knobs {
         pub fn signal_on_did_cancel(&self, stage: usize) {
             self.signal_on_did_cancel.store(stage, $crate::sync::atomic::Ordering::Release);

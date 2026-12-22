@@ -1,8 +1,5 @@
 //! Tests that overlapping variant types in supertype enums are detected.
 
-use salsa::plumbing::ZalsaDatabase;
-
-trait Needs: salsa::Database + salsa::Has<Name> + salsa::Has<Age> + salsa::Has<Input> {}
 
 #[salsa::db(jars(Name, Age, Input))]
 #[derive(Default, Clone)]
@@ -11,8 +8,6 @@ struct TestDb {
 }
 
 impl salsa::Database for TestDb {}
-
-impl Needs for TestDb {}
 
 #[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, debug)]
 struct Name {

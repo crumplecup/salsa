@@ -6,7 +6,6 @@
 use std::fmt::Write;
 use std::hint::black_box;
 
-use salsa::{Database, };
 
 trait Needs: salsa::Database + salsa::Has<File> + salsa::Has<Name<'static>> + salsa::Has<Project> + salsa::Has<ModuleName<'static>> + salsa::Has<Scope<'static>> + salsa::Has<Definition<'static>> + salsa::Has<Symbol<'static>> + salsa::Has<resolve_module> + salsa::Has<module_scope> + salsa::Has<resolve_symbol> + salsa::Has<inferred_type> {}
 

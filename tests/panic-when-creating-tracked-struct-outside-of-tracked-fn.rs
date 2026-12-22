@@ -3,8 +3,6 @@
 //! tracked function panics with an assert message.
 
 
-trait Needs: salsa::Database + salsa::Has<MyTracked<'static>> {}
-
 #[salsa::db(jars(MyTracked<'static>))]
 #[derive(Default, Clone)]
 struct TestDb {
@@ -13,7 +11,6 @@ struct TestDb {
 
 impl salsa::Database for TestDb {}
 
-impl Needs for TestDb {}
 #[salsa::tracked]
 struct MyTracked<'db> {
     #[returns(copy)]

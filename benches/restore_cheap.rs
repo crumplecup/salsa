@@ -25,7 +25,7 @@ use std::fmt;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use salsa::{Database, Setter};
+use salsa::Setter;
 
 trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<Forest> + salsa::Has<leaf_saved> + salsa::Has<leaf_left> + salsa::Has<total_saved> + salsa::Has<total_left> {}
 

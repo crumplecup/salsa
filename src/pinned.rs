@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn a_held_entry_is_kept_and_an_unheld_one_is_decided_by_the_walk() {
         crate::in_execution(|| {
-            let mut database = crate::DatabaseImpl::new();
+            let mut database = crate::DatabaseImpl::<crate::storage_layout::Empty>::new();
             let exclusive = crate::Database::exclusive(&mut database);
             let sole = exclusive.sole().expect("the only database");
             let entry = Arc::new(7u32);

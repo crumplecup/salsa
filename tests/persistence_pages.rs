@@ -1,13 +1,9 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! The pages of the table of two ingredients that interleave are made, with their owners, before any slot is restored: the slots of the
 //! first ingredient are restored before the second ingredient's first page exists, and no page stands in for one that is not there yet.
 
 use salsa::{Database, Storage};
-
-trait Needs: salsa::Database + salsa::Has<Number> + salsa::Has<Name<'static>> {}
-
-impl Needs for Db {}
 
 #[salsa::input(persist)]
 struct Number {

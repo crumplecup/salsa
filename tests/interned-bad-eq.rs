@@ -2,7 +2,7 @@
 //! Equality that ignores an interned value can leave a caller holding an unvalidated ID.
 
 use salsa::plumbing::AsId;
-use salsa::{Database, Setter};
+use salsa::Setter;
 
 trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Value<'static>> + salsa::Has<consumer> + salsa::Has<producer> {}
 

@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use salsa::{Database, Setter};
+use salsa::Setter;
 
 trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Has<many_doubles> + salsa::Has<Cell_tripled> + salsa::Has<Cell_quadrupled> + salsa::Has<Cell_scaled> + salsa::Has<many_triples> {}
 

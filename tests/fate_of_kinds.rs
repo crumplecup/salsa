@@ -5,8 +5,6 @@
 
 use salsa::plumbing::{Immortal, Mortal, SalsaStructInDb};
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Interned<'static>> + salsa::Has<Tracked<'static>> {}
-
 #[salsa::input(debug)]
 struct Input {
     value: u32,

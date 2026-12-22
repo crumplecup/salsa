@@ -1,4 +1,4 @@
-#![cfg(all(feature = "salsa_unstable"))]
+#![cfg(feature = "salsa_unstable")]
 // Expected sizes assume a 64-bit target.
 #![cfg(target_pointer_width = "64")]
 

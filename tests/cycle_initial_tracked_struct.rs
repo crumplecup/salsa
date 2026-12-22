@@ -7,7 +7,7 @@
 //! this preserves the struct's identity across revisions and updates its specified value.
 
 use salsa::plumbing::AsId;
-use salsa::{Database, Setter};
+use salsa::Setter;
 
 trait Needs: salsa::Database + salsa::Has<Item<'static>> + salsa::Has<Input> + salsa::Has<cycle> + salsa::Has<fallback> + salsa::Has<specified> + salsa::Has<initial_item> + salsa::Has<cycle_with_helper> {}
 

@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! Owner links follow actual RAM representations, including delayed and encoded payloads.
 

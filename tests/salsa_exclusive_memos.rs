@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 use std::sync::{Arc, Mutex};
 
@@ -294,7 +294,6 @@ fn certification_retains_interned_dependencies_like_ordinary_verification() {
 
 #[test]
 fn passive_inspection_preserves_slot_reuse_while_field_enumeration_keeps_slots_alive() {
-    use salsa::plumbing::SalsaStructInDb;
 
     let mut db = Db::default();
     let setting = Setting::new(&db, 0);

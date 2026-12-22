@@ -5,7 +5,7 @@
 use std::collections::HashSet;
 use std::thread;
 
-use salsa::{Database, Detached, Setter};
+use salsa::{Detached, Setter};
 
 trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Node<'static>> + salsa::Has<Name<'static>> + salsa::Has<node_of> + salsa::Has<double> {}
 

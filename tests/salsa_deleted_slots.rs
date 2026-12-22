@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A database saved after a tracked struct was deleted is restored, and what is made again has the ids it had.
 //!

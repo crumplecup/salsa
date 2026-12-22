@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A tracked struct made by a query that was not saved has the id it had in the process that saved
 //! the database, when that query runs again in a process that restored it.

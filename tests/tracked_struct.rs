@@ -1,7 +1,7 @@
 
 mod common;
 
-use salsa::{Database, Setter};
+use salsa::Setter;
 
 trait Needs: salsa::Database + salsa::Has<Tracked<'static>> + salsa::Has<MyInput> + salsa::Has<intermediate> + salsa::Has<accumulate> + salsa::Has<read_tracked_1> + salsa::Has<read_tracked_2> {}
 

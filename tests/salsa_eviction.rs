@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! Query-value eviction preserves other caches and persisted state. These small Salsa
 //! fixtures check cache behavior; memo counts are not measurements of heap ownership.

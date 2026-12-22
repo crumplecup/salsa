@@ -1,4 +1,4 @@
-#![cfg(all(feature = "accumulator"))]
+#![cfg(feature = "accumulator")]
 
 //! Demonstrates that accumulation is done in the order
 //! in which things were originally executed.

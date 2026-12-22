@@ -1,9 +1,9 @@
-#![cfg(all(feature = "statistics"))]
+#![cfg(feature = "statistics")]
 
 //! What the fetches of a query did, by query: a hit is a fetch that found its memo current, and a cold
 //! one is every other, which verified the memo, restored it, or ran the query.
 
-use salsa::{Database, FetchCounts, Setter};
+use salsa::{FetchCounts, Setter};
 
 trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Has<quad> {}
 
@@ -62,7 +62,7 @@ fn a_fetch_is_counted_as_a_hit_or_a_cold_one_and_a_run_is_counted() {
     assert_eq!(counts().hits, 3);
 
     // A session reads the same memo, and its hits are hits.
-    salsa::with_session(&db as &impl Needs, |session| {
+    salsa::with_session(&db, |session| {
         let key = session.adopt(cell).unwrap();
         assert_eq!(double::in_session(session, key), 6);
         assert_eq!(double::in_session(session, key), 6);

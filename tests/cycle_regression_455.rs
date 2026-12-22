@@ -1,5 +1,5 @@
 
-use salsa::{Database, Setter};
+use salsa::Setter;
 
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<memoized> + salsa::Has<memoized_a> + salsa::Has<memoized_b> {}
 

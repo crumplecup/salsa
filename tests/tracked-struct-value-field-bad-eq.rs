@@ -4,7 +4,7 @@
 //! if we were to execute from scratch.
 
 use expect_test::expect;
-use salsa::{Database, Setter};
+use salsa::Setter;
 mod common;
 use common::LogDatabase;
 use test_log::test;

@@ -1,7 +1,7 @@
 
 //! Tests that code using the builder's durability methods compiles.
 
-use salsa::{Database, Durability, Setter};
+use salsa::{Durability, Setter};
 use test_log::test;
 
 trait Needs: salsa::Database + salsa::Has<N> + salsa::Has<add3> + salsa::Has<add> {}

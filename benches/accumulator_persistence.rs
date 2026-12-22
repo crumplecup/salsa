@@ -14,7 +14,7 @@ use salsa::PersistenceExt;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use salsa::{Accumulator, Database};
+use salsa::Accumulator;
 
 trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Sheet> + salsa::Has<Diagnostic> + salsa::Has<check> + salsa::Has<root> {}
 
@@ -162,7 +162,6 @@ fn collect(db: &impl Needs) -> usize {
 }
 
 fn save_whole(db: &mut TestDb) -> Vec<u8> {
-    let db = db;
     db.verify_persisted_memos();
     rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
 }

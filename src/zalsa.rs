@@ -677,7 +677,7 @@ impl<Db: Database> Zalsa<Db> {
 
     /// The first ingredient of the jar `J` to change, and the parts of the storage that decoding what it holds is given, as the decode of
     /// an ingredient has them: for the tests of how a slot is restored.
-    #[cfg(all(test, feature = "persistence"))]
+    #[cfg(all(test, feature = "persistence", feature = "macros", feature = "inventory", not(shuttle)))]
     pub(crate) fn decoding_of_jar<J: Jar<Db>>(
         &mut self,
     ) -> (&mut <J::Ingredients as crate::storage_layout::Headed<Db>>::Head, Decoding<'_>)

@@ -12,7 +12,7 @@
 
 use std::hint::black_box;
 
-use salsa::{Database, Setter};
+use salsa::Setter;
 
 /// Keys each function is run for.
 const ROWS: usize = 64;
@@ -498,7 +498,6 @@ fn pairs_cached(bencher: divan::Bencher) {
             (db, cells, expected)
         })
         .bench_local_refs(|(db, cells, expected)| {
-            let db = db;
             for _ in 0..PASSES {
                 let mut sum = 0_u32;
                 for &cell in cells.iter() {
@@ -528,7 +527,6 @@ fn pairs_cached_in(bencher: divan::Bencher) {
             (db, cells, expected)
         })
         .bench_local_refs(|(db, cells, expected)| {
-            let db = db;
             salsa::with_session(db, |session| {
                 for _ in 0..PASSES {
                     let mut sum = 0_u32;
@@ -560,7 +558,6 @@ fn field_reads(bencher: divan::Bencher) {
             (db, cells)
         })
         .bench_local_refs(|(db, cells)| {
-            let db = db;
             let mut sum = 0_u32;
             for _ in 0..FIELD_PASSES {
                 for &cell in cells.iter() {
@@ -583,7 +580,6 @@ fn field_reads_in(bencher: divan::Bencher) {
             (db, cells)
         })
         .bench_local_refs(|(db, cells)| {
-            let db = db;
             let mut sum = 0_u32;
             salsa::with_session(db, |session| {
                 for _ in 0..FIELD_PASSES {
@@ -627,7 +623,6 @@ fn tracked_reads(bencher: divan::Bencher) {
             (db, cells)
         })
         .bench_local_refs(|(db, cells)| {
-            let db = db;
             let nodes: Vec<Node<'_>> = cells.iter().map(|&cell| node_of(db, cell)).collect();
             let mut sum = 0_u32;
             for _ in 0..FIELD_PASSES {
@@ -651,7 +646,6 @@ fn tracked_reads_in(bencher: divan::Bencher) {
             (db, cells)
         })
         .bench_local_refs(|(db, cells)| {
-            let db = db;
             let nodes: Vec<Node<'_>> = cells.iter().map(|&cell| node_of(db, cell)).collect();
             let mut sum = 0_u32;
             salsa::with_session(db, |session| {
@@ -679,7 +673,6 @@ fn interned_reads(bencher: divan::Bencher) {
             (db, names)
         })
         .bench_local_refs(|(db, names)| {
-            let db = db;
             let names: Vec<Name<'_>> = names
                 .iter()
                 .map(|n| Name::new(db, format!("name {n}")))
@@ -706,7 +699,6 @@ fn interned_reads_in(bencher: divan::Bencher) {
             (db, names)
         })
         .bench_local_refs(|(db, names)| {
-            let db = db;
             let names: Vec<Name<'_>> = names
                 .iter()
                 .map(|n| Name::new(db, format!("name {n}")))

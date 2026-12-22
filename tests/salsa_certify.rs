@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! Bulk certification shows only what verification would have shown, and spares the walk of it.
 //!

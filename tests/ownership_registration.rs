@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! What a registration of ownership is refused for is said to the caller. The resolver is of the database it is registered with, so there
 //! is no view that could be missing.

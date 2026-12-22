@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A tracked function's memos that were read after a restore, and did not change, are saved as the chunk the last state had.
 //!

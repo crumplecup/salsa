@@ -1,8 +1,8 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use salsa::{Database, Setter};
+use salsa::Setter;
 use serde::{Deserialize, Serialize, Serializer};
 
 trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<answer> {}

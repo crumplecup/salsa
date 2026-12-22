@@ -7,7 +7,7 @@ use std::cell::Cell;
 use common::LogDatabase;
 use expect_test::expect;
 mod common;
-use salsa::{Database, Setter};
+use salsa::Setter;
 use test_log::test;
 
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<function> + salsa::Has<counter_field> {}

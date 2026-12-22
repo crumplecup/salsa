@@ -1,9 +1,9 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A query that runs says how long it took on its own, which query asked for it, and how many queries it
 //! started that ran. These are what a report of where the time of a program went is made of.
 
-use salsa::{Database, Setter};
+use salsa::Setter;
 
 trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<inner> + salsa::Has<outer> {}
 

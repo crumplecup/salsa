@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A restored memo keeps its value as the bytes it was saved as until a query reads it: restoring
 //! decodes nothing, and what is saved again without having been read is saved as the bytes it was.

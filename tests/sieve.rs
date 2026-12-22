@@ -1,4 +1,4 @@
-#![cfg(all(feature = "salsa_unstable"))]
+#![cfg(feature = "salsa_unstable")]
 
 //! Tests for the SIEVE eviction policy.
 

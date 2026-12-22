@@ -1,6 +1,6 @@
 
 use expect_test::expect;
-use salsa::{Backtrace, Database, };
+use salsa::Backtrace;
 use test_log::test;
 
 trait Needs: salsa::Database + salsa::Has<Thing> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> + salsa::Has<query_d> + salsa::Has<query_e> + salsa::Has<query_f> + salsa::Has<query_cycle> {}
@@ -44,9 +44,9 @@ fn query_d(db: &impl Needs, thing: Thing) -> String {
 #[salsa::tracked(returns(clone))]
 fn query_e(db: &impl Needs, thing: Thing) -> String {
     if thing.detailed(db) {
-        format!("{:#}", Backtrace::capture().unwrap())
+        format!("{:#}", Backtrace::capture(salsa::plumbing::ZalsaDatabase::zalsa(db)).unwrap())
     } else {
-        format!("{}", Backtrace::capture().unwrap())
+        format!("{}", Backtrace::capture(salsa::plumbing::ZalsaDatabase::zalsa(db)).unwrap())
     }
 }
 #[salsa::tracked(returns(clone))]

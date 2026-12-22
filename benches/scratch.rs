@@ -9,8 +9,6 @@ use std::hint::black_box;
 
 use salsa::ScratchExt;
 
-trait Needs: salsa::Database {}
-
 #[salsa::db(jars())]
 #[derive(Default, Clone)]
 struct TestDb {
@@ -18,8 +16,6 @@ struct TestDb {
 }
 
 impl salsa::Database for TestDb {}
-
-impl Needs for TestDb {}
 
 /// Times the cache is reached in one run.
 const CALLS: usize = 4096;

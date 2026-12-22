@@ -21,7 +21,7 @@
 use salsa::PersistenceExt;
 use std::hint::black_box;
 
-use salsa::{Database, Setter};
+use salsa::Setter;
 
 trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Row> + salsa::Has<Sheet> + salsa::Has<Unrelated> + salsa::Has<render> + salsa::Has<row_sum> {}
 
@@ -159,7 +159,6 @@ fn passes(db: &mut TestDb, rows: usize) {
 }
 
 fn save(db: &mut TestDb) -> Vec<u8> {
-    let db = db;
     db.verify_persisted_memos();
     rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
 }

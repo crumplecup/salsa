@@ -1,4 +1,4 @@
-#![cfg(all(feature = "accumulator"))]
+#![cfg(feature = "accumulator")]
 
 //! Some historical tests related to accumulated values and fixpoint iteration.
 //!

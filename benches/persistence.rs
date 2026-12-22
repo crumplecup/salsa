@@ -18,7 +18,7 @@ use salsa::PersistenceExt;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use salsa::{Database, Setter};
+use salsa::Setter;
 
 trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Sheet> + salsa::Has<Style> + salsa::Has<render> + salsa::Has<summary> {}
 
@@ -298,7 +298,6 @@ fn restored_with_edit(saved: &[u8]) -> TestDb {
 }
 
 fn save_whole(db: &mut TestDb) -> Vec<u8> {
-    let db = db;
     db.verify_persisted_memos();
     rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
 }
@@ -317,7 +316,6 @@ struct Segments {
 }
 
 fn save_segmented(db: &mut TestDb) -> Segments {
-    let db = db;
     db.verify_persisted_memos();
     let mut header = Vec::new();
     let mut segments = Vec::new();

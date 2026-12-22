@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! Compare RA's tracked-struct map ownership with query-owned maps and independent projections.
 //! Weak references check original payload ownership, not heap bytes or process RSS; the store
@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use salsa::plumbing::{AsId, ZalsaDatabase};
+use salsa::plumbing::AsId;
 use salsa::{Database, Setter, SpillKey, SpillStore, Storage};
 
 trait Needs: salsa::Database + salsa::Has<Context> + salsa::Has<Pair<'static>> + salsa::Has<MapInputs> + salsa::Has<Module<'static>> + salsa::Has<ModuleContext> + salsa::Has<pair> + salsa::Has<direct> + salsa::Has<read_map> + salsa::Has<maps> + salsa::Has<external_map> + salsa::Has<local_map> + salsa::Has<external_consumer> + salsa::Has<local_consumer> + salsa::Has<remembered_module> + salsa::Has<module_payload> + salsa::Has<referenced_module> + salsa::Has<context_module> + salsa::Has<child_module> + salsa::Has<scratch_module_payload> {}

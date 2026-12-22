@@ -6,8 +6,6 @@ mod common;
 
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked1<'static>> + salsa::Has<MyTracked2<'static>> {}
-
 #[salsa::input]
 struct MyInput {
     #[returns(copy)]

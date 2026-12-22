@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! Verifying the persisted memos in parts verifies every memo, whatever the memos that exist while the parts run.
 //!

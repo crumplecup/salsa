@@ -4,8 +4,6 @@
 
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<MyInterned<'static>> {}
-
 #[salsa::input]
 struct MyInput {
     field: String,

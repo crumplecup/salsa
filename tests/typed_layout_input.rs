@@ -40,17 +40,17 @@ trait Db: salsa::Database + salsa::Has<Input> + salsa::Has<Out<'static>> + salsa
 impl Db for TestDb {}
 
 #[salsa::tracked]
-fn double<'db>(db: &'db impl Db, input: Input) -> u32 {
+fn double(db: &impl Db, input: Input) -> u32 {
     *input.x(db) * 2
 }
 
 #[salsa::tracked]
-fn sum<'db>(db: &'db impl Db, a: Input, b: Input) -> u32 {
+fn sum(db: &impl Db, a: Input, b: Input) -> u32 {
     *a.x(db) + *b.x(db)
 }
 
 #[salsa::tracked]
-fn answer<'db>(_db: &'db (impl salsa::Database + salsa::Has<Input>)) -> u32 {
+fn answer(_db: &impl salsa::Has<Input>) -> u32 {
     42
 }
 

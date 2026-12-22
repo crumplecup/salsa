@@ -1,5 +1,5 @@
 #![recursion_limit = "512"]
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! Flattening the dependencies of persisted queries is done once per query, not once per
 //! persisted query that reaches it, and what is saved still covers every dependency.

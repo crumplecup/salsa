@@ -6,10 +6,10 @@ use expect_test::expect;
 use salsa::{Database, Durability, Setter};
 use test_log::test;
 
-#[cfg(all(not(not(feature = "persistence"))))]
+#[cfg(feature = "persistence")]
 trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<Output<'static>> + salsa::Has<immutable_value> + salsa::Has<mixed_value> + salsa::Has<mixed_input_value> + salsa::Has<output> + salsa::Has<output_with_lru> + salsa::Has<specified> {}
 
-#[cfg(all(not(feature = "persistence")))]
+#[cfg(not(feature = "persistence"))]
 trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<Output<'static>> + salsa::Has<immutable_value> + salsa::Has<mixed_value> + salsa::Has<mixed_input_value> + salsa::Has<immutable_value_with_lru> + salsa::Has<value_from_lru> + salsa::Has<output> + salsa::Has<output_with_lru> + salsa::Has<specified> {}
 
 common::logger_database!(jars(MyInput, Output<'static>, immutable_value, mixed_value, mixed_input_value, #[cfg(not(feature = "persistence"))] immutable_value_with_lru, #[cfg(not(feature = "persistence"))] value_from_lru, output, output_with_lru, specified));

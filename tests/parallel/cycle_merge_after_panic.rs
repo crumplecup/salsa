@@ -20,7 +20,6 @@
 
 #![cfg(not(shuttle))]
 
-use salsa::Database;
 use std::marker::PhantomData;
 use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Barrier};

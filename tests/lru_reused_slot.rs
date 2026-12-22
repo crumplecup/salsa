@@ -1,4 +1,4 @@
-#![cfg(all(feature = "salsa_unstable"))]
+#![cfg(feature = "salsa_unstable")]
 
 //! A tracked struct slot that is freed and reused gets a new `Id` generation. The LRU must
 //! track the slot, otherwise the stale entry evicts the memo of the slot's new, live occupant.

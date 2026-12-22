@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A state saved as segments, a header and one serialization per ingredient, restores to the same
 //! database as one saved whole, and a state saved again from the restore is the same bytes: what a

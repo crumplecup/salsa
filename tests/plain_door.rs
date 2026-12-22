@@ -5,8 +5,6 @@
 use salsa::Id;
 use salsa::plumbing::{AsId, FromId};
 
-trait Needs: salsa::Database + salsa::Has<First> + salsa::Has<Second> {}
-
 #[salsa::db(jars(First, Second))]
 #[derive(Default, Clone)]
 struct TestDb {
@@ -14,8 +12,6 @@ struct TestDb {
 }
 
 impl salsa::Database for TestDb {}
-
-impl Needs for TestDb {}
 
 #[salsa::input]
 struct First {

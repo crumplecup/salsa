@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 //! A tracked struct that was read in a revision is deleted in a later one, and nothing panics.
 //!

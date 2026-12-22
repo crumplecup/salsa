@@ -1,4 +1,4 @@
-#![cfg(all(feature = "accumulator"))]
+#![cfg(feature = "accumulator")]
 
 //! Regression test for https://github.com/salsa-rs/salsa/issues/923.
 //!

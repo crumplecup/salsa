@@ -3,7 +3,6 @@
 
 use std::panic::UnwindSafe;
 
-use salsa::Database;
 use salsa::plumbing::HasStorage;
 use test_log::test;
 

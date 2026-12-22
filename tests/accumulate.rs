@@ -1,4 +1,4 @@
-#![cfg(all(feature = "accumulator"))]
+#![cfg(feature = "accumulator")]
 
 mod common;
 use common::LogDatabase;
@@ -278,6 +278,8 @@ struct CaptureBacktraceOnDrop;
 
 impl Drop for CaptureBacktraceOnDrop {
     fn drop(&mut self) {
-        salsa::Backtrace::capture().expect("query stack should be accessible during drop");
+        // A backtrace names its queries through the storage, which a value dropped here has no way to reach: what is checked is that
+        // the attachment, which the query stack is read through, is still there.
+        salsa::attached_nonce().expect("the database should still be attached during drop");
     }
 }
