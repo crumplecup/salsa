@@ -719,6 +719,7 @@ where
             // "backdate" its `changed_at` revision to be the same as the
             // old value.
             this.backdate_if_appropriate(
+                zalsa,
                 old_memo,
                 database_key_index,
                 &mut completed_query.revisions,

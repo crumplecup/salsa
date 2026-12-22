@@ -1,3 +1,4 @@
+#![recursion_limit = "512"]
 #![cfg(all(feature = "persistence"))]
 
 //! Flattening the dependencies of persisted queries is done once per query, not once per

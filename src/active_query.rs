@@ -650,9 +650,19 @@ pub(crate) struct CompletedQuery {
 
 struct CapturedQuery {
     database_key_index: DatabaseKeyIndex,
+    /// What the ingredient of the query is called, found when the stack was captured: a key does not know its name.
+    name: &'static str,
     durability: Durability,
     changed_at: Revision,
-    cycle_heads: CycleHeads,
+    cycle_heads: Box<[CapturedHead]>,
+}
+
+/// A cycle head that a captured query is in a cycle with.
+#[derive(Debug)]
+struct CapturedHead {
+    database_key_index: DatabaseKeyIndex<crate::zalsa::Function>,
+    name: &'static str,
+    iteration: u8,
 }
 
 impl fmt::Debug for CapturedQuery {
@@ -735,7 +745,7 @@ pub fn current_query_inputs_in_order() -> Vec<(crate::IngredientIndex, u64)> {
 pub struct Backtrace(Box<[CapturedQuery]>);
 
 impl Backtrace {
-    pub fn capture() -> Option<Self> {
+    pub fn capture<Db: crate::Database>(zalsa: &crate::zalsa::Zalsa<Db>) -> Option<Self> {
         crate::with_attached_local(|local| {
             local.try_with_query_stack(|stack| {
                 Backtrace(
@@ -744,9 +754,22 @@ impl Backtrace {
                         .rev()
                         .map(|query| CapturedQuery {
                             database_key_index: query.database_key_index.erase(),
+                            name: zalsa
+                                .ingredient_at(query.database_key_index.ingredient_index().erase())
+                                .debug_name(),
                             durability: query.durability,
                             changed_at: query.changed_at,
-                            cycle_heads: query.cycle_heads.clone(),
+                            cycle_heads: query
+                                .cycle_heads
+                                .iter()
+                                .map(|head| CapturedHead {
+                                    database_key_index: head.database_key_index,
+                                    name: zalsa
+                                        .ingredient_at(head.database_key_index.ingredient_index().erase())
+                                        .debug_name(),
+                                    iteration: head.iteration.load().iteration(),
+                                })
+                                .collect(),
                         })
                         .collect(),
                 )
@@ -778,13 +801,14 @@ impl fmt::Display for Backtrace {
             idx,
             &CapturedQuery {
                 database_key_index,
+                name,
                 durability,
                 changed_at,
                 ref cycle_heads,
             },
         ) in self.0.iter().enumerate()
         {
-            write!(fmt, "{idx:>4}: {database_key_index:?}")?;
+            write!(fmt, "{idx:>4}: {name}({:?})", database_key_index.key_index())?;
             if full {
                 write!(fmt, " -> ({changed_at:?}, {durability:#?}")?;
                 write!(fmt, ")")?;
@@ -798,9 +822,10 @@ impl fmt::Display for Backtrace {
                     }
                     write!(
                         fmt,
-                        "{:?} -> iteration = {}",
-                        head.database_key_index,
-                        head.iteration.load().iteration()
+                        "{}({:?}) -> iteration = {}",
+                        head.name,
+                        head.database_key_index.key_index(),
+                        head.iteration
                     )?;
                 }
                 writeln!(fmt)?;

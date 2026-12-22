@@ -76,10 +76,10 @@ fn test_leaked_inputs_ignored() {
     db.assert_logs(expect![[r#"
         [
             "WillCheckCancellation",
-            "WillExecute { database_key: DatabaseKeyIndex(IngredientIndex(7), Id(0)) }",
-            "DidInternValue { key: DatabaseKeyIndex(IngredientIndex(9), Id(100)), revision: R1 }",
+            "WillExecute { database_key: function(Id(0)) }",
+            "DidInternValue { key: counter_field::interned_arguments(Id(100)), revision: R1 }",
             "WillCheckCancellation",
-            "WillExecute { database_key: DatabaseKeyIndex(IngredientIndex(8), Id(100)) }",
+            "WillExecute { database_key: counter_field(Id(100)) }",
         ]"#]]);
 
     assert_eq!(result_in_rev_1, (0, 0));
@@ -96,10 +96,10 @@ fn test_leaked_inputs_ignored() {
         [
             "DidSetCancellationFlag",
             "WillCheckCancellation",
-            "DidValidateInternedValue { key: DatabaseKeyIndex(IngredientIndex(9), Id(100)), revision: R2 }",
+            "DidValidateInternedValue { key: counter_field::interned_arguments(Id(100)), revision: R2 }",
             "WillCheckCancellation",
-            "WillExecute { database_key: DatabaseKeyIndex(IngredientIndex(8), Id(100)) }",
-            "WillExecute { database_key: DatabaseKeyIndex(IngredientIndex(7), Id(0)) }",
+            "WillExecute { database_key: counter_field(Id(100)) }",
+            "WillExecute { database_key: function(Id(0)) }",
             "WillCheckCancellation",
         ]"#]]);
 

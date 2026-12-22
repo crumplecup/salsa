@@ -104,10 +104,10 @@ fn everything() {
             ]
           },
           "pages": [
-            0
+            2
           ],
           "ingredients": {
-            "0": {
+            "2": {
               "1": {
                 "durabilities": [
                   0
@@ -158,15 +158,15 @@ fn everything() {
             ]
           },
           "pages": [
-            0,
             2,
-            20,
             4,
+            9,
             6,
-            8
+            7,
+            12
           ],
           "ingredients": {
-            "0": {
+            "2": {
               "1": {
                 "durabilities": [
                   0
@@ -212,7 +212,7 @@ fn everything() {
                 ]
               }
             },
-            "2": {
+            "4": {
               "129": {
                 "durabilities": [
                   0
@@ -225,7 +225,7 @@ fn everything() {
                 ]
               }
             },
-            "4": {
+            "6": {
               "385": {
                 "durability": 3,
                 "last_interned_at": 1,
@@ -234,10 +234,10 @@ fn everything() {
                 ]
               }
             },
-            "6": {
+            "7": {
               "513": {
                 "identity": {
-                  "ingredient_index": 6,
+                  "ingredient_index": 7,
                   "hash": 6073466998405137972,
                   "disambiguator": 0
                 },
@@ -250,7 +250,14 @@ fn everything() {
                 "dormant": false
               }
             },
-            "8": {
+            "9": {
+              "257": {
+                "durability": 3,
+                "last_interned_at": 18446744073709551615,
+                "fields": null
+              }
+            },
+            "12": {
               "641": {
                 "durability": 3,
                 "last_interned_at": 18446744073709551615,
@@ -260,93 +267,10 @@ fn everything() {
                 ]
               }
             },
-            "20": {
-              "257": {
-                "durability": 3,
-                "last_interned_at": 18446744073709551615,
-                "fields": null
-              }
-            },
-            "7": {
+            "8": {
               "universe": [],
               "sets": [],
-              "8:641": {
-                "value": [
-                  163,
-                  97,
-                  97,
-                  97
-                ],
-                "verified_at": 0,
-                "revisions": {
-                  "changed_at": 1,
-                  "durability": 0,
-                  "origin": {
-                    "SharedDerived": [
-                      [],
-                      [
-                        [
-                          3,
-                          1
-                        ],
-                        [
-                          4,
-                          1
-                        ]
-                      ]
-                    ]
-                  },
-                  "verified_final": true,
-                  "extra": null
-                }
-              }
-            },
-            "9": {
-              "universe": [],
-              "sets": [],
-              "0:3": {
-                "value": [
-                  205,
-                  2,
-                  1
-                ],
-                "verified_at": 0,
-                "revisions": {
-                  "changed_at": 1,
-                  "durability": 0,
-                  "origin": {
-                    "SharedDerived": [
-                      [],
-                      [
-                        [
-                          3,
-                          1
-                        ]
-                      ]
-                    ]
-                  },
-                  "verified_final": true,
-                  "extra": {
-                    "ownership": null,
-                    "tracked_struct_ids": [
-                      [
-                        {
-                          "ingredient_index": 6,
-                          "hash": 6073466998405137972,
-                          "disambiguator": 0
-                        },
-                        513
-                      ]
-                    ],
-                    "cycle_heads": []
-                  }
-                }
-              }
-            },
-            "19": {
-              "universe": [],
-              "sets": [],
-              "20:257": {
+              "9:257": {
                 "value": [
                   205,
                   1,
@@ -363,11 +287,90 @@ fn everything() {
                     ]
                   },
                   "verified_final": true,
-                  "extra": null
+                  "extra": null,
+                  "accumulated_inputs": false
                 }
               }
             },
-            "21": {}
+            "10": {
+              "universe": [],
+              "sets": [],
+              "2:3": {
+                "value": [
+                  205,
+                  2,
+                  1
+                ],
+                "verified_at": 0,
+                "revisions": {
+                  "changed_at": 1,
+                  "durability": 0,
+                  "origin": {
+                    "SharedDerived": [
+                      [],
+                      [
+                        [
+                          3,
+                          3
+                        ]
+                      ]
+                    ]
+                  },
+                  "verified_final": true,
+                  "extra": {
+                    "ownership": null,
+                    "tracked_struct_ids": [
+                      [
+                        {
+                          "ingredient_index": 7,
+                          "hash": 6073466998405137972,
+                          "disambiguator": 0
+                        },
+                        513
+                      ]
+                    ],
+                    "cycle_heads": []
+                  },
+                  "accumulated_inputs": false
+                }
+              }
+            },
+            "11": {
+              "universe": [],
+              "sets": [],
+              "12:641": {
+                "value": [
+                  163,
+                  97,
+                  97,
+                  97
+                ],
+                "verified_at": 0,
+                "revisions": {
+                  "changed_at": 1,
+                  "durability": 0,
+                  "origin": {
+                    "SharedDerived": [
+                      [],
+                      [
+                        [
+                          3,
+                          3
+                        ],
+                        [
+                          4,
+                          3
+                        ]
+                      ]
+                    ]
+                  },
+                  "verified_final": true,
+                  "extra": null,
+                  "accumulated_inputs": false
+                }
+              }
+            },
+            "1": {}
           }
         }"#]];
 

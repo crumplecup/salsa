@@ -654,7 +654,7 @@ mod cancellation {
     fn memory_usage_waits_for_snapshots() {
         let (cancelled_tx, cancelled_rx) = mpsc::channel();
         let mut db = TestDatabase {
-            storage: salsa::Storage::new(Some(Box::new(move |event| {
+            storage: salsa::Storage::new(Some(Box::new(move |_zalsa, event| {
                 if matches!(event.kind, salsa::EventKind::DidSetCancellationFlag) {
                     cancelled_tx.send(()).unwrap();
                 }

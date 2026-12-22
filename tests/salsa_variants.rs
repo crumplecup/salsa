@@ -1,3 +1,4 @@
+#![recursion_limit = "512"]
 #![cfg(all(feature = "persistence"))]
 
 //! A result computed under a flip is kept, and given back, by what it read, in a later flip and in a later process.

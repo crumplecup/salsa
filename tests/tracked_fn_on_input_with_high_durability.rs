@@ -38,9 +38,9 @@ fn execute() {
     db.assert_logs(expect![[r#"
         [
             "WillCheckCancellation",
-            "WillExecute { database_key: DatabaseKeyIndex(IngredientIndex(4), Id(0)) }",
+            "WillExecute { database_key: tracked_fn(Id(0)) }",
             "WillCheckCancellation",
-            "WillExecute { database_key: DatabaseKeyIndex(IngredientIndex(4), Id(1)) }",
+            "WillExecute { database_key: tracked_fn(Id(1)) }",
         ]"#]]);
 
     db.synthetic_write(Durability::LOW);
@@ -57,8 +57,8 @@ fn execute() {
         [
             "DidSetCancellationFlag",
             "WillCheckCancellation",
-            "DidValidateMemoizedValue { database_key: DatabaseKeyIndex(IngredientIndex(4), Id(0)) }",
+            "DidValidateMemoizedValue { database_key: tracked_fn(Id(0)) }",
             "WillCheckCancellation",
-            "DidValidateMemoizedValue { database_key: DatabaseKeyIndex(IngredientIndex(4), Id(1)) }",
+            "DidValidateMemoizedValue { database_key: tracked_fn(Id(1)) }",
         ]"#]]);
 }

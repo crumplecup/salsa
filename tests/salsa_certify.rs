@@ -169,7 +169,7 @@ impl Subject {
         let log = ran.clone();
         let reuse = Arc::clone(reused);
         Db {
-            storage: Storage::new(Some(Box::new(move |event| match event.kind {
+            storage: Storage::new(Some(Box::new(move |_zalsa, event| match event.kind {
                 salsa::EventKind::WillExecute { database_key } => {
                     log.0
                         .lock()

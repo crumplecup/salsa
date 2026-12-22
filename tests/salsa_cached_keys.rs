@@ -180,7 +180,7 @@ fn repeated_storage_inspection_preserves_current_cached_values() {
 fn storage_inspection_cancels_another_handle_before_reading_memos() {
     let (cancelled, wait_for_cancellation) = std::sync::mpsc::channel();
     let mut db = Db {
-        storage: Storage::new(Some(Box::new(move |event| {
+        storage: Storage::new(Some(Box::new(move |_zalsa, event| {
             if matches!(event.kind, salsa::EventKind::DidSetCancellationFlag) {
                 cancelled.send(()).unwrap();
             }

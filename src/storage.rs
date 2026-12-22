@@ -42,8 +42,12 @@ impl<Db: HasStorage> Default for StorageHandle<Db> {
     }
 }
 
+/// What is given to be told of salsa events: the state of the database, which knows the names of its ingredients (see
+/// [`EventKind::debug`](crate::EventKind::debug)), and the event.
+pub type EventCallback<Db> = Box<dyn Fn(&Zalsa<Db>, crate::Event) + Send + Sync + 'static>;
+
 impl<Db: HasStorage> StorageHandle<Db> {
-    pub fn new(event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>) -> Self {
+    pub fn new(event_callback: Option<EventCallback<Db>>) -> Self {
         Self {
             zalsa_impl: Arc::new(Zalsa::new(event_callback)),
             coordinate: CoordinateDrop(Arc::new(Coordinate {
@@ -111,7 +115,7 @@ impl<Db: HasStorage> Storage<Db> {
     /// Create a new database storage.
     ///
     /// The `event_callback` function is invoked by the salsa runtime at various points during execution.
-    pub fn new(event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>) -> Self {
+    pub fn new(event_callback: Option<EventCallback<Db>>) -> Self {
         Self {
             handle: StorageHandle::new(event_callback),
             zalsa_local: ZalsaLocal::new(),
@@ -190,12 +194,12 @@ impl<Db: HasStorage> Storage<Db> {
 /// A builder for a [`Storage`] instance.
 ///
 /// This type can be created with the [`Storage::builder`] function.
-pub struct StorageBuilder<Db> {
-    event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
+pub struct StorageBuilder<Db: crate::storage_layout::HasJars> {
+    event_callback: Option<EventCallback<Db>>,
     _db: PhantomData<Db>,
 }
 
-impl<Db> Default for StorageBuilder<Db> {
+impl<Db: crate::storage_layout::HasJars> Default for StorageBuilder<Db> {
     fn default() -> Self {
         Self {
             event_callback: None,
@@ -210,7 +214,7 @@ impl<Db: HasStorage> StorageBuilder<Db> {
     /// The `event_callback` function will be invoked by the salsa runtime at various points during execution.
     pub fn event_callback(
         mut self,
-        callback: Box<dyn Fn(crate::Event) + Send + Sync + 'static>,
+        callback: EventCallback<Db>,
     ) -> Self {
         self.event_callback = Some(callback);
         self

@@ -134,3 +134,113 @@ pub enum EventKind {
         revision: Revision,
     },
 }
+
+impl EventKind {
+    /// The kind of event for printing with the names the database knows its ingredients by: a key reads `query(Id(0))` instead of an index.
+    pub fn debug<'a, Db: crate::Database>(&'a self, zalsa: &'a crate::zalsa::Zalsa<Db>) -> EventKindDebug<'a, Db> {
+        EventKindDebug { kind: self, zalsa }
+    }
+}
+
+/// An [`EventKind`] printed with the names of the database ([`EventKind::debug`]).
+pub struct EventKindDebug<'a, Db: crate::Database> {
+    kind: &'a EventKind,
+    zalsa: &'a crate::zalsa::Zalsa<Db>,
+}
+
+/// A key printed as the name of its ingredient and the id.
+struct Named<'a, Db: crate::Database>(&'a crate::zalsa::Zalsa<Db>, DatabaseKeyIndex);
+
+impl<Db: crate::Database> std::fmt::Debug for Named<'_, Db> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = self.0.ingredient_at(self.1.ingredient_index().erase()).debug_name();
+        write!(f, "{name}({:?})", self.1.key_index())
+    }
+}
+
+impl<Db: crate::Database> std::fmt::Debug for EventKindDebug<'_, Db> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let zalsa = self.zalsa;
+        let key = |key: &DatabaseKeyIndex| Named(zalsa, *key);
+        match self.kind {
+            EventKind::DidValidateMemoizedValue { database_key } => f
+                .debug_struct("DidValidateMemoizedValue")
+                .field("database_key", &key(database_key))
+                .finish(),
+            EventKind::WillBlockOn {
+                other_thread_id,
+                database_key,
+            } => f
+                .debug_struct("WillBlockOn")
+                .field("other_thread_id", other_thread_id)
+                .field("database_key", &key(database_key))
+                .finish(),
+            EventKind::WillExecute { database_key } => f
+                .debug_struct("WillExecute")
+                .field("database_key", &key(database_key))
+                .finish(),
+            EventKind::WillIterateCycle {
+                database_key,
+                iteration,
+            } => f
+                .debug_struct("WillIterateCycle")
+                .field("database_key", &key(database_key))
+                .field("iteration", iteration)
+                .finish(),
+            EventKind::DidFinalizeCycle {
+                database_key,
+                iteration,
+            } => f
+                .debug_struct("DidFinalizeCycle")
+                .field("database_key", &key(database_key))
+                .field("iteration", iteration)
+                .finish(),
+            EventKind::WillCheckCancellation => f.write_str("WillCheckCancellation"),
+            EventKind::DidSetCancellationFlag => f.write_str("DidSetCancellationFlag"),
+            EventKind::WillDiscardStaleOutput {
+                execute_key,
+                output_key,
+            } => f
+                .debug_struct("WillDiscardStaleOutput")
+                .field("execute_key", &key(execute_key))
+                .field("output_key", &key(output_key))
+                .finish(),
+            EventKind::DidDiscard { key: discarded } => f
+                .debug_struct("DidDiscard")
+                .field("key", &key(discarded))
+                .finish(),
+            EventKind::DidDiscardAccumulated {
+                executor_key,
+                accumulator,
+            } => f
+                .debug_struct("DidDiscardAccumulated")
+                .field("executor_key", &key(executor_key))
+                .field("accumulator", &key(accumulator))
+                .finish(),
+            EventKind::DidInternValue {
+                key: interned,
+                revision,
+            } => f
+                .debug_struct("DidInternValue")
+                .field("key", &key(interned))
+                .field("revision", revision)
+                .finish(),
+            EventKind::DidReuseInternedValue {
+                key: interned,
+                revision,
+            } => f
+                .debug_struct("DidReuseInternedValue")
+                .field("key", &key(interned))
+                .field("revision", revision)
+                .finish(),
+            EventKind::DidValidateInternedValue {
+                key: interned,
+                revision,
+            } => f
+                .debug_struct("DidValidateInternedValue")
+                .field("key", &key(interned))
+                .field("revision", revision)
+                .finish(),
+        }
+    }
+}

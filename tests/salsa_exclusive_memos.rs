@@ -54,7 +54,7 @@ impl Default for Db {
         let executions = Arc::new(Mutex::new(Vec::new()));
         let record = executions.clone();
         Self {
-            storage: Storage::new(Some(Box::new(move |event| {
+            storage: Storage::new(Some(Box::new(move |_zalsa, event| {
                 if let EventKind::WillExecute { database_key } = event.kind {
                     record.lock().unwrap().push(database_key);
                 }

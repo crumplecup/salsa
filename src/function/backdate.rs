@@ -12,8 +12,9 @@ where
     /// If the value/durability of this memo is equal to what is found in `revisions`/`value`,
     /// then update `revisions.changed_at` to match `self.revisions.changed_at`. This is invoked
     /// on an old memo when a new memo has been produced to check whether there have been changed.
-    pub(super) fn backdate_if_appropriate<'db>(
+    pub(super) fn backdate_if_appropriate<'db, Db: crate::Database>(
         &self,
+        zalsa: &crate::zalsa::Zalsa<Db>,
         old_memo: &'db Memo<C>,
         index: DatabaseKeyIndex,
         revisions: &mut QueryRevisions,
@@ -30,7 +31,7 @@ where
                 }
                 None => "not backdated: the old memo holds no value",
                 Some(old_value) if C::values_equal(old_value, value) => {
-                    old_memo.header.backdate(index, revisions);
+                    old_memo.header.backdate(zalsa, index, revisions);
                     "backdated: the value is equal"
                 }
                 Some(_) => "not backdated: the value is different",
@@ -61,14 +62,19 @@ impl MemoHeader {
             && revisions.durability >= self.revisions.durability
     }
 
-    fn backdate(&self, index: DatabaseKeyIndex, revisions: &mut QueryRevisions) {
+    fn backdate<Db: crate::Database>(
+        &self,
+        zalsa: &crate::zalsa::Zalsa<Db>,
+        index: DatabaseKeyIndex,
+        revisions: &mut QueryRevisions,
+    ) {
         crate::tracing::debug!(
             "{index:?} value is equal, back-dating to {:?}",
             self.revisions.changed_at,
         );
 
         if self.revisions.changed_at > revisions.changed_at {
-            report_backdate_violation(index, self.revisions.changed_at, revisions.changed_at);
+            report_backdate_violation(zalsa, index, self.revisions.changed_at, revisions.changed_at);
         }
 
         revisions.changed_at = self.revisions.changed_at;
@@ -77,7 +83,8 @@ impl MemoHeader {
 
 #[cold]
 #[inline(never)]
-fn report_backdate_violation(
+fn report_backdate_violation<Db: crate::Database>(
+    zalsa: &crate::zalsa::Zalsa<Db>,
     index: DatabaseKeyIndex,
     old_changed_at: crate::Revision,
     new_changed_at: crate::Revision,
@@ -95,7 +102,7 @@ fn report_backdate_violation(
             index,
             old_changed_at,
             new_changed_at,
-            backtrace: Backtrace::capture(),
+            backtrace: Backtrace::capture(zalsa),
         };
         crate::tracing::warn!("{message}");
     }

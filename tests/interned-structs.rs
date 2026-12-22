@@ -138,7 +138,7 @@ fn intern_stuff(db: &impl Needs) -> String {
 fn execute() {
     let db = TestDb::default();
     expect![[r#"
-        "InternedPair { data: (InternedString { data: \"Hello, \" }, InternedString { data: \"World, \" }) }"
+        "InternedPair(Id(100))"
     "#]].assert_debug_eq(&intern_stuff(&db));
 }
 

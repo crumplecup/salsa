@@ -20,7 +20,7 @@ impl Default for CalcDatabaseImpl {
         Self {
             storage: salsa::Storage::new(Some(Box::new({
                 let logs = logs.clone();
-                move |event| {
+                move |_zalsa, event| {
                     eprintln!("Event: {event:?}");
                     // Log interesting events, if logging is enabled
                     if let Some(logs) = &mut *logs.lock().unwrap() {

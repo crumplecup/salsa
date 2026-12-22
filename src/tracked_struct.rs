@@ -1072,7 +1072,7 @@ where
                 state = ?state,
                 dormant,
                 revision = ?zalsa.current_revision(),
-                queries = %crate::Backtrace::capture().map(|stack| stack.to_string()).unwrap_or_default(),
+                queries = %crate::Backtrace::capture(zalsa).map(|stack| stack.to_string()).unwrap_or_default(),
                 "the fields of a tracked struct that is gone are read"
             );
         }

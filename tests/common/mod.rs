@@ -97,7 +97,7 @@ macro_rules! event_logger_database {
             Self {
                 storage: salsa::Storage::new(Some(Box::new({
                     let logger = logger.clone();
-                    move |event| logger.push_log(format!("{:?}", event.kind))
+                    move |zalsa, event| logger.push_log(format!("{:?}", event.kind.debug(zalsa)))
                 }))),
                 logger,
             }
@@ -130,10 +130,10 @@ macro_rules! discard_logger_database {
             Self {
                 storage: salsa::Storage::new(Some(Box::new({
                     let logger = logger.clone();
-                    move |event| match event.kind {
+                    move |zalsa, event| match event.kind {
                         salsa::EventKind::WillDiscardStaleOutput { .. }
                         | salsa::EventKind::DidDiscard { .. } => {
-                            logger.push_log(format!("salsa_event({:?})", event.kind));
+                            logger.push_log(format!("salsa_event({:?})", event.kind.debug(zalsa)));
                         }
                         _ => {}
                     }
@@ -169,13 +169,13 @@ macro_rules! execute_validate_logger_database {
             Self {
                 storage: salsa::Storage::new(Some(Box::new({
                     let logger = logger.clone();
-                    move |event| match event.kind {
+                    move |zalsa, event| match event.kind {
                         salsa::EventKind::WillExecute { .. }
                         | salsa::EventKind::WillIterateCycle { .. }
                         | salsa::EventKind::DidFinalizeCycle { .. }
                         | salsa::EventKind::DidValidateInternedValue { .. }
                         | salsa::EventKind::DidValidateMemoizedValue { .. } => {
-                            logger.push_log(format!("salsa_event({:?})", event.kind));
+                            logger.push_log(format!("salsa_event({:?})", event.kind.debug(zalsa)));
                         }
                         _ => {}
                     }

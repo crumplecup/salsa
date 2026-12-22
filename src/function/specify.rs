@@ -195,6 +195,7 @@ where
                 .stale_tracked_structs
                 .extend_from_slice(old_memo.header.revisions.tracked_struct_ids());
             ingredient.backdate_if_appropriate(
+                zalsa,
                 old_memo,
                 database_key_index,
                 &mut completed_query.revisions,

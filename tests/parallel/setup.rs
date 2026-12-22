@@ -70,7 +70,7 @@ macro_rules! knobs {
                     let signal = signal.clone();
                     let signal_on_will_block = signal_on_will_block.clone();
                     let signal_on_did_cancel = signal_on_did_cancel.clone();
-                    move |event| match event.kind {
+                    move |_zalsa, event| match event.kind {
                         salsa::EventKind::WillBlockOn { .. } => {
                             signal.signal(signal_on_will_block.load($crate::sync::atomic::Ordering::Acquire));
                         }

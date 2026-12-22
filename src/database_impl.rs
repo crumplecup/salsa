@@ -24,8 +24,8 @@ impl<L: Jars<Self>> Default for DatabaseImpl<L> {
             // Default behavior: trace events at DEBUG when detailed tracing is enabled.
             storage: Storage::new(
                 if cfg!(feature = "detailed-trace") && tracing::enabled!(Level::DEBUG) {
-                    Some(Box::new(|event| {
-                        crate::tracing::debug!("salsa_event({:?})", event)
+                    Some(Box::new(|zalsa, event| {
+                        crate::tracing::debug!("salsa_event({:?})", event.kind.debug(zalsa))
                     }))
                 } else {
                     None

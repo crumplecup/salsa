@@ -43,16 +43,16 @@ fn input() {
         };
         let complex_struct = ComplexStruct::new(db, input, not_salsa);
 
-        // debug includes all fields
-        let actual = format!("{complex_struct:?}");
-        let expected = expect![[r#"ComplexStruct { [salsa id]: Id(80), my_input: MyInput { [salsa id]: Id(0), field: 22 }, not_salsa: NotSalsa { field: "it's salsa time" } }"#]];
+        // debug includes all fields of the struct (a salsa struct inside one is shown by its id)
+        let actual = format!("{:?}", complex_struct.debug(db));
+        let expected = expect![[r#"ComplexStruct { [salsa id]: Id(80), my_input: MyInput { [salsa id]: Id(0) }, not_salsa: NotSalsa { field: "it's salsa time" } }"#]];
         expected.assert_eq(&actual);
     })
 }
 
 #[salsa::tracked(returns(clone))]
-fn leak_debug_string(_db: &impl Needs, input: MyInput) -> String {
-    format!("{input:?}")
+fn leak_debug_string(db: &impl Needs, input: MyInput) -> String {
+    format!("{:?}", input.debug(db))
 }
 
 /// Test that field reads that occur as part of `Debug` are not tracked.
@@ -92,7 +92,7 @@ fn dep_b(db: &impl Needs, input: MyInput) -> u32 {
 fn debug_branch_query(db: &impl Needs, selector: MyInput, a: MyInput, b: MyInput) -> u32 {
     // `Debug` for salsa structs is explicitly untracked; branching on it is unsound.
     // This test demonstrates it can break the backdate invariant.
-    let s = format!("{selector:?}");
+    let s = format!("{:?}", selector.debug(db));
     if s.contains("field: 0") {
         dep_a(db, a)
     } else {

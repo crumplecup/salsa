@@ -132,7 +132,7 @@ fn assert_unpublished_during_cleanup(non_reusable: bool) {
 
 fn database(on_discard: impl Fn() + Send + Sync + 'static) -> TestDb {
     TestDb {
-        storage: salsa::Storage::new(Some(Box::new(move |event| {
+        storage: salsa::Storage::new(Some(Box::new(move |_zalsa, event| {
             if matches!(event.kind, salsa::EventKind::DidDiscard { .. }) {
                 on_discard();
             }

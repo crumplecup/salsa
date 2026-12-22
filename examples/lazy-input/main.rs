@@ -109,7 +109,7 @@ impl LazyInputDatabase {
         Self {
             storage: Storage::new(Some(Box::new({
                 let logs = logs.clone();
-                move |event| {
+                move |_zalsa, event| {
                     // don't log boring events
                     if let salsa::EventKind::WillExecute { .. } = event.kind {
                         logs.lock().unwrap().push(format!("{event:?}"));

@@ -18,7 +18,7 @@ impl Default for TestDatabase {
     fn default() -> Self {
         let did_panic = Arc::new(AtomicBool::new(false));
         Self {
-            storage: Storage::new(Some(Box::new(move |event| {
+            storage: Storage::new(Some(Box::new(move |_zalsa, event| {
                 if matches!(event.kind, salsa::EventKind::DidSetCancellationFlag)
                     && !did_panic.swap(true, Ordering::Relaxed)
                 {

@@ -95,7 +95,7 @@ impl Default for Database {
         Self {
             storage: Storage::new(Some(Box::new({
                 let logger = logger.clone();
-                move |event| match event.kind {
+                move |_zalsa, event| match event.kind {
                     salsa::EventKind::WillExecute { .. }
                     | salsa::EventKind::DidValidateMemoizedValue { .. } => {
                         logger.push_log(format!("salsa_event({:?})", event.kind));

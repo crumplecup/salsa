@@ -453,7 +453,7 @@ pub struct Zalsa<Db: crate::storage_layout::HasJars> {
     /// (see [`crate::zalsa_local::Scratch`]) is of one count.
     scratch_epoch: u64,
 
-    event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync>>,
+    event_callback: Option<crate::storage::EventCallback<Db>>,
 
     #[cfg(feature = "persistence")]
     pub(crate) ownership_resolvers: crate::ownership::Resolvers<Db>,
@@ -506,13 +506,13 @@ impl<Db: Database> Zalsa<Db> {
     }
 
     pub(crate) fn new(
-        event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
+        event_callback: Option<crate::storage::EventCallback<Db>>,
     ) -> Self {
         Self::with_jars(event_callback, <Db::Jars as Jars<Db>>::build())
     }
 
     fn with_jars(
-        event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
+        event_callback: Option<crate::storage::EventCallback<Db>>,
         jars: Db::Jars,
     ) -> Self {
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
@@ -1686,7 +1686,7 @@ impl<Db: Database> Zalsa<Db> {
     #[inline(always)]
     pub fn event(&self, event: &dyn Fn() -> crate::Event) {
         if let Some(callback) = &self.event_callback {
-            Self::event_cold(callback, event);
+            Self::event_cold(self, callback, event);
         }
     }
 
@@ -1695,10 +1695,11 @@ impl<Db: Database> Zalsa<Db> {
     #[cold]
     #[inline(never)]
     fn event_cold(
-        callback: &(dyn Fn(crate::Event) + Send + Sync),
+        &self,
+        callback: &(dyn Fn(&Zalsa<Db>, crate::Event) + Send + Sync),
         event: &dyn Fn() -> crate::Event,
     ) {
-        callback(event());
+        callback(self, event());
     }
 }
 

@@ -23,7 +23,7 @@ impl Default for EventDatabase {
             storage: Storage::new(Some(Box::new({
                 let will_discard = Arc::clone(&will_discard);
                 let did_discard = Arc::clone(&did_discard);
-                move |event| match event.kind {
+                move |_zalsa, event| match event.kind {
                     EventKind::WillDiscardStaleOutput { .. } => {
                         will_discard.fetch_add(1, Ordering::Relaxed);
                     }
