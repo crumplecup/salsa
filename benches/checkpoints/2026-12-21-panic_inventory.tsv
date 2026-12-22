@@ -25,11 +25,11 @@ src/ingredient_cache.rs:313	keep:poison	assert	const _: () = assert!(
 src/input.rs:249	keep:misuse	assert_ne	assert_ne!(
 src/interned.rs:53	keep:limit	unwrap	const REVISIONS: NonZeroUsize = NonZeroUsize::new(DEFAULT_REVISIONS).unwrap();
 src/interned.rs:250	type:compile-time fact (layout)	assert	const LRU_IS_FIRST: () = assert!(std::mem::offset_of!(Value<C>, lru) == 0);
-src/interned.rs:1151	keep:internal	assert	assert!(last_interned_at < current_revision);
-src/interned.rs:1174	keep:internal	unwrap	cursor.remove().unwrap();
-src/interned.rs:1197	keep:internal	assert	assert!(removed, "interned value in LRU so must be in key_map");
-src/interned.rs:1236	type:shard member	assert_eq	assert_eq!(
-src/interned.rs:1567	keep:misuse	panic	panic!(
+src/interned.rs:1147	keep:internal	assert	assert!(last_interned_at < current_revision);
+src/interned.rs:1169	keep:internal	unwrap	cursor.remove().unwrap();
+src/interned.rs:1192	keep:internal	assert	assert!(removed, "interned value in LRU so must be in key_map");
+src/interned.rs:1230	type:shard member	assert_eq	assert_eq!(
+src/interned.rs:1561	keep:misuse	panic	panic!(
 src/nonce.rs:31	keep:limit	expect	let next = value.checked_add(1).expect("storage nonce exhausted");
 src/nonce.rs:43	keep:limit	unwrap	Nonce(NonZeroU32::new(value).unwrap(), self.phantom)
 src/ownership.rs:201	type:ownership once	expect	.expect("ownership publication token exhausted");

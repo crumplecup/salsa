@@ -238,7 +238,7 @@ struct LruEntry {
     /// *create* a reusable interned value record dependency edges to ensure the
     /// value is re-interned with a new ID.
     /// Only accessed while holding the shard lock or with exclusive database access.
-    id: UnsafeCell<Id>,
+    id: crate::id::AtomicId,
 
     /// The revision the value was most recently interned in. Writers hold the shard lock
     /// and release-publish this only after the fields and memos are ready to read.
@@ -327,9 +327,8 @@ where
             .table()
             .slots_of::<Value<C>>()
             .map(|(_, value)| {
-                // SAFETY: As above: `value` is in the inspected storage, which cannot reuse it.
                 (
-                    unsafe { *value.lru.id.get() },
+                    value.lru.id.load(),
                     persistence::Inspected::of(value, inspection),
                 )
             })
@@ -339,8 +338,7 @@ where
     #[cfg(feature = "persistence")]
     fn inspected_id(slots: crate::zalsa::SlotsStable<'_>, slot: Id) -> Id {
         let value = slots.table().get::<Value<C>>(slot);
-        // SAFETY: As for `inspected`: `slots` says no slot of this table is reused while it lives, and reuse is the only writer of a slot's id.
-        unsafe { *value.lru.id.get() }
+        value.lru.id.load()
     }
 
     /// Fields of this interned struct.
@@ -710,7 +708,7 @@ where
                 shard,
                 lru: LruEntry {
                     link: LinkedListLink::new(),
-                    id: UnsafeCell::new(id),
+                    id: crate::id::AtomicId::new(id),
                     last_interned_at: AtomicRevision::new(last_interned_at),
                 },
                 // SAFETY: We call `from_internal_data` to restore the correct lifetime before access.
@@ -800,8 +798,7 @@ where
 
         debug_assert_eq!(
             id,
-            // SAFETY: Validation prevents reuse, so the slot's ID cannot change while it is read.
-            unsafe { *value.lru.id.get() },
+            value.lru.id.load(),
             "Interned ID for `{}` refers to a reused slot",
             C::DEBUG_NAME,
         );
@@ -1072,8 +1069,7 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
 
     /// The id of the value.
     fn id(&self, member: &Member<'g, 'db, C>) -> Id {
-        // SAFETY: The id is protected by the lock of the shard of the value, which `self` is.
-        unsafe { *member.value.lru.id.get() }
+        member.value.lru.id.load()
     }
 
     /// Hashes the fields of the value.
@@ -1150,8 +1146,7 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
             // We should never reuse a value that was accessed in the current revision.
             assert!(last_interned_at < current_revision);
 
-            // SAFETY: The id is protected by the lock of the shard, which `self` is.
-            let old_id = unsafe { *entry_ref.id.get() };
+            let old_id = entry_ref.id.load();
 
             // Increment the generation of the ID, as if we allocated a new slot.
             //
@@ -1225,8 +1220,7 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
 
     /// Gives a stale value the id that it is to have now.
     fn set_id(&mut self, stale: &Stale<'g, 'db, C>) {
-        // SAFETY: The id is protected by the lock of the shard of the value, which `self` is.
-        unsafe { *stale.member.value.lru.id.get() = stale.new_id };
+        stale.member.value.lru.id.store(stale.new_id);
     }
 
     /// Puts a newly allocated value into the key map, and into the LRU list if it can be reused.
@@ -2168,7 +2162,7 @@ mod persistence {
                     shard: shard_index.as_u16(),
                     lru: LruEntry {
                         link: LinkedListLink::new(),
-                        id: UnsafeCell::new(id),
+                        id: crate::id::AtomicId::new(id),
                         // A value that never expires stays so; any other was interned as of the
                         // save, in a state saved with canonical stamps.
                         last_interned_at: AtomicRevision::new(

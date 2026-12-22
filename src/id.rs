@@ -157,6 +157,33 @@ impl Id {
     }
 }
 
+/// An `Id` that can be read and replaced while it is shared: held as its bits in one word, so that no reader needs to be told that nothing is
+/// writing it, which is what a cell of an `Id` would have to be told by each of them.
+///
+/// Reads and writes are relaxed: what orders them is the protocol of whoever owns it (a lock, a revision that cannot end), as it was
+/// for a cell. The difference is that a reader that breaks the protocol reads an old id, and does not read a torn one.
+pub(crate) struct AtomicId(crate::sync::atomic::AtomicU64);
+
+impl AtomicId {
+    pub(crate) fn new(id: Id) -> Self {
+        Self(crate::sync::atomic::AtomicU64::new(id.as_bits()))
+    }
+
+    #[inline]
+    pub(crate) fn load(&self) -> Id {
+        let bits = self.0.load(crate::sync::atomic::Ordering::Relaxed);
+        // Written only from an `Id`, whose index word is never zero, so the fallback is not taken: it is what makes this total.
+        let index = NonZeroU32::new(bits as u32).unwrap_or(NonZeroU32::MIN);
+        Id::of_parts(index, (bits >> 32) as u32)
+    }
+
+    #[inline]
+    pub(crate) fn store(&self, id: Id) {
+        self.0
+            .store(id.as_bits(), crate::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 impl Id {
     /// This id as that of a slot of type `T`, given the page of `T` that it was made from: only the table makes a `PageView`, and it
     /// makes this id of the slot that it allocates in it.

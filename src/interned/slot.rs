@@ -63,9 +63,7 @@ impl<'db, C: Configuration> ValidatedSlot<'db, C> {
         }
         let id = {
             let _shard = ingredient.shards[value.shard as usize].lock();
-            // SAFETY: The slot belongs to this ingredient, and its shard lock
-            // excludes all writes to its incarnation's ID.
-            let id = unsafe { *value.lru.id.get() };
+            let id = value.lru.id.load();
             if expected.is_some_and(|expected| id != expected) {
                 return None;
             }
