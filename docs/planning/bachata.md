@@ -669,6 +669,30 @@ under proof-taking reads only. Order: (a) make the proof-taking reads the only i
 `OnceLock` pages for inputs under them; (c) `set_field` on `&mut` owned pages; (d) the same for interned and tracked structs, whose locks (the
 revision read lock, validation) become methods of the owner's typed page; (e) delete the wrapper door as users move.
 
+Typed storage, the input slice as built (2026-12-21, `656e9b4c`, `787b843e`; order 3, 2, 1 as agreed):
+- Built (3): an input's slots are `OwnedPages<Value<C>>` in the ingredient (`src/table/owned.rs`): three levels of 512 `OnceLock`s down to a typed page
+  of `OnceLock<Value<C>>`, found by the table's global page number. The table keeps the page header only (`Store::Owned`: owner, columns, allocated
+  count); a guard is made from the header (type check as today, no ingredient lookup). `set_field` is a safe `get_mut` on `&mut self`. Allocation
+  is generic over where the slots are (`Placement`: `InTable`, `&OwnedPages`), so tracked structs and interned values move onto the same path next.
+- Why a radix and not a header lookup plus a typed-page vector (prototype `prototypes/pages2`, real `boxcar`, callgrind per 100k reads): today
+  8.22M; header-then-typed-page 10.22M (+20 per read: two `boxcar` hops, so a proven owner is not enough); per-ingredient radix 7.82M (-4). Absence
+  of a page answers "not mine", so there is no owner compare and no type check on the read. A safe `dyn Any` page is +20 as well.
+- Measured on the real tree (`field_access`, the per-query function, 256 reads, `inventory` on, one codegen unit): input +2,984 on 260,572
+  (+11.7 per bare-door read, 1.1%); interned and tracked unchanged. The extra is the hop from a bare `Zalsa` to the ingredient that now owns the
+  pages (cached index + `lookup_ingredient_unchecked`); it is the 34-instruction cost the typed list removes (2). Accepted as a temporary
+  regression of the bare door. The session door adopts at +1 per adoption (`door`, 512 adoptions per round, +515), and reads of a `Slotted` input
+  have no lookup. Not measured: `maybe_changed_after` of an input field, which now reaches the struct ingredient through the sibling field
+  ingredient (`lookup_ingredient` + `assert_type`).
+- Built (2): `Registered<'s, 'b, J>` holds the jar's first ingredient as its type (`IngredientSet::First`), found by the one checked downcast
+  that minting it needs; `Session::create_input` takes it in place of a function pointer. The session reads of `Slotted` already did no lookup.
+- Next (1): the typed list. The two things it must carry are the ones this slice leans on: the ingredient behind a `Registered` found without
+  `assert_type` (a projection), and the sibling field ingredients reaching the struct ingredient's pages (they hold a reference, or are one
+  value with the struct ingredient). Stage 1 of the staging above (struct ingredients, the user-facing read path) is the first stage that removes the
+  +11.7, and tracked structs and interned values then take `Placement` for their pages.
+- Found on the way, and fixed (`9326856a`): `repr(C)` on the interned value kept the written order and grew every value by 24 bytes (memory-usage
+  metadata 120 -> 144); the compile-time size check was of a configuration with no fields. The assert that holds the entry's offset now holds the size
+  for every configuration that is made.
+
 The rip-out list (2026-12-21, direction from the user: the type-safe architecture replaces the erasure solutions built on the unsafe core,
 it does not wrap them). Counted lines mentioning `unsafe` / `dyn` / `TypeId`, and what replaces each:
 - `table.rs` 45 / 0 / 32 (`Page` as `NonNull<()>` + `SlotVTable` of function pointers + `view_as`): ingredient-owned typed pages (`OnceLock` slots),
