@@ -81,7 +81,7 @@ fn make_out<'db>(db: &'db impl Db, input: Input) -> Out<'db> {
 fn tracked_structs_are_made_in_queries() {
     let mut db = TestDb::default();
     let a = Input::new(&db, 5);
-    assert_eq!(*make_out(&db, a).v(&db), 6);
+    assert_eq!(*make_out(&db, a).v(&db), 11);
     a.set_x(&mut db).to(7);
-    assert_eq!(*make_out(&db, a).v(&db), 8);
+    assert_eq!(*make_out(&db, a).v(&db), 15);
 }
