@@ -693,6 +693,20 @@ Typed storage, the input slice as built (2026-12-21, `656e9b4c`, `787b843e`; ord
   metadata 120 -> 144); the compile-time size check was of a configuration with no fields. The assert that holds the entry's offset now holds the size
   for every configuration that is made.
 
+Typed storage, who owns the ingredients (2026-12-21, prototype `prototypes/dst`, not committed): the question that the typed list turns on is
+how the storage owns typed ingredients while the engine still reaches them by `IngredientIndex`. The design: `Zalsa<L: ?Sized + IngredientList = dyn
+IngredientList>`, the list its last field. A database that names its jars has `L` = the typed list (a flat struct of `J::Ingredients`, a generated
+`match` on the index for `get`/`get_mut`); a database on `inventory` has `L` = `Registry` (the runtime `Vec`); `&Zalsa<L>` coerces to `&Zalsa`
+(the default type parameter, so the thousands of existing signatures do not change) by the built-in unsizing, with no `unsafe`, no registry copy
+and no shared ownership. Measured (callgrind, 100k lookups of one ingredient and a call of it, 64 ingredient types): today's `Vec<Box<dyn>>`
+4.41M; trait-object list backed by the same `Vec` 4.41M; trait-object list that is a `match` on 64 fields 4.58M against 4.58M for the `Vec`; typed
+field projection 1 instruction less than either (the 34 -> 2 is the cache, the registry index and the downcast that the projection replaces, not the
+index). So the dynamic view costs nothing and is a migration shim, not a requirement: it goes when the walks are visitors folded over the list.
+Constraints found in the code: `Store` declares the registry first so the ingredients drop before the table they point into, and the unsized
+field must be last, so the drop order has to be restored explicitly (the ingredients are cleared in `Drop for Zalsa`); a restore swaps `Store`, which
+becomes `Store<L>` with the same `L` on both sides; `Registry`'s `split`/`Lease`/`Others` are the exclusive-hold protocol and become methods of
+`IngredientList`.
+
 The rip-out list (2026-12-21, direction from the user: the type-safe architecture replaces the erasure solutions built on the unsafe core,
 it does not wrap them). Counted lines mentioning `unsafe` / `dyn` / `TypeId`, and what replaces each:
 - `table.rs` 45 / 0 / 32 (`Page` as `NonNull<()>` + `SlotVTable` of function pointers + `view_as`): ingredient-owned typed pages (`OnceLock` slots),
