@@ -79,9 +79,9 @@ pub trait ZipVisitor<Db: Database>: Sized {
 }
 
 /// A database that has jars: the one place that says which, as a type.
-pub trait HasJars {
+pub trait HasJars: Sized {
     /// The jars of this database: the type that holds its ingredients.
-    type Jars: Jars;
+    type Jars: Jars<Self>;
 }
 
 /// What a jar makes: one ingredient, or a pair of those (nested for more). The slots of the set are one for each ingredient, so a dispatch on a
@@ -235,7 +235,7 @@ impl<Db: Database, A: IngredientSet<Db>, B: IngredientSet<Db>> IngredientSet<Db>
 }
 
 /// The ingredients of one database, as the types they are.
-pub trait Jars: Send + Sync + Sized + 'static {
+pub trait Jars<Db>: Send + Sync + Sized + 'static {
     /// One variant for each ingredient of the database.
     type Slot: Copy + 'static;
 
@@ -246,10 +246,14 @@ pub trait Jars: Send + Sync + Sized + 'static {
     fn universal(&self) -> &Universal;
 
     /// The ingredients of a database that has nothing in them yet: what a storage starts from, and what a restore is made into.
-    fn build<Db: Database + HasJars<Jars = Self>>() -> Self;
+    fn build() -> Self
+    where
+        Db: Database;
 
     /// Gives every ingredient, with the one at its place in `target`, to `visitor`.
-    fn zip_each_mut<Db: Database + HasJars<Jars = Self>, V: ZipVisitor<Db>>(&self, target: &mut Self, visitor: &mut V);
+    fn zip_each_mut<V: ZipVisitor<Db>>(&self, target: &mut Self, visitor: &mut V)
+    where
+        Db: Database;
 
     /// The slot of the ingredient at `index`: the one check of an index that is data, for a number that has not been proved.
     fn admit(index: IngredientIndex) -> Option<Self::Slot>;
@@ -258,16 +262,24 @@ pub trait Jars: Send + Sync + Sized + 'static {
     fn index_of(slot: Self::Slot) -> IngredientIndex;
 
     /// Gives the ingredient at `slot` to `visitor`.
-    fn dispatch<'a, Db: Database + HasJars<Jars = Self>, V: Dispatch<Db> + 'a>(&'a self, slot: Self::Slot, visitor: V) -> V::Out<'a>;
+    fn dispatch<'a, V: Dispatch<Db> + 'a>(&'a self, slot: Self::Slot, visitor: V) -> V::Out<'a>
+    where
+        Db: Database;
 
     /// Gives the ingredient at `slot` to `visitor`, to change.
-    fn dispatch_mut<Db: Database + HasJars<Jars = Self>, V: DispatchMut<Db>>(&mut self, slot: Self::Slot, visitor: V) -> V::Out;
+    fn dispatch_mut<V: DispatchMut<Db>>(&mut self, slot: Self::Slot, visitor: V) -> V::Out
+    where
+        Db: Database;
 
     /// Gives every ingredient, in the order of their indices, to `visitor`.
-    fn visit_each<'a, Db: Database + HasJars<Jars = Self>, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>));
+    fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>))
+    where
+        Db: Database;
 
     /// Gives every ingredient, in the order of their indices, to `visitor`, to change.
-    fn visit_each_mut<Db: Database + HasJars<Jars = Self>, V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out));
+    fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out))
+    where
+        Db: Database;
 }
 
 /// What an operation answers for an index that is not of the database: the answer of an ingredient that cannot do it.
@@ -516,14 +528,16 @@ pub enum UniversalSlot {
     Rows,
 }
 
-impl<Db: Database> IngredientSet<Db> for Universal {
-    type Slot = UniversalSlot;
+impl Universal {
+    /// How many ingredients every database has.
     #[cfg(feature = "persistence")]
-    const COUNT: u32 = 2;
+    pub const COUNT: u32 = 2;
+    /// How many ingredients every database has.
     #[cfg(not(feature = "persistence"))]
-    const COUNT: u32 = 0;
+    pub const COUNT: u32 = 0;
 
-    fn admit(local: u32) -> Option<UniversalSlot> {
+    /// The slot of the `local`th universal ingredient.
+    pub fn admit(local: u32) -> Option<UniversalSlot> {
         match local {
             #[cfg(feature = "persistence")]
             0 => Some(UniversalSlot::Keyed),
@@ -533,13 +547,31 @@ impl<Db: Database> IngredientSet<Db> for Universal {
         }
     }
 
-    fn local(slot: UniversalSlot) -> u32 {
+    /// The position of the slot.
+    pub fn local(slot: UniversalSlot) -> u32 {
         match slot {
             #[cfg(feature = "persistence")]
             UniversalSlot::Keyed => 0,
             #[cfg(feature = "persistence")]
             UniversalSlot::Rows => 1,
         }
+    }
+
+}
+
+impl<Db: Database> IngredientSet<Db> for Universal {
+    type Slot = UniversalSlot;
+    #[cfg(feature = "persistence")]
+    const COUNT: u32 = 2;
+    #[cfg(not(feature = "persistence"))]
+    const COUNT: u32 = 0;
+
+    fn admit(local: u32) -> Option<UniversalSlot> {
+        Universal::admit(local)
+    }
+
+    fn local(slot: UniversalSlot) -> u32 {
+        Universal::local(slot)
     }
 
     fn dispatch<'a, V: Dispatch<Db> + 'a>(&'a self, slot: UniversalSlot, visitor: V) -> V::Out<'a> {
@@ -593,11 +625,13 @@ impl<Db: Database> IngredientSet<Db> for Universal {
 /// The layout of a database that has no jars of its own: what a size is checked against.
 pub struct Empty(Universal);
 
-impl Jars for Empty {
+impl<Db> Jars<Db> for Empty {
     type Slot = UniversalSlot;
-    const COUNT: u32 = <Universal as IngredientSet<crate::DatabaseImpl<Empty>>>::COUNT;
+    const COUNT: u32 = Universal::COUNT;
 
-    fn build<Db: Database + HasJars<Jars = Self>>() -> Self {
+    fn build() -> Self
+    where
+        Db: Database, {
         Empty(Universal::new(IngredientIndex::from_stored(0)))
     }
 
@@ -605,31 +639,41 @@ impl Jars for Empty {
         &self.0
     }
 
-    fn zip_each_mut<Db: Database + HasJars<Jars = Self>, V: ZipVisitor<Db>>(&self, target: &mut Self, visitor: &mut V) {
+    fn zip_each_mut<V: ZipVisitor<Db>>(&self, target: &mut Self, visitor: &mut V)
+    where
+        Db: Database, {
         <Universal as IngredientSet<Db>>::zip_each_mut(&self.0, &mut target.0, visitor);
     }
 
     fn admit(index: IngredientIndex) -> Option<Self::Slot> {
-        <Universal as IngredientSet<crate::DatabaseImpl<Empty>>>::admit(index.as_u32())
+        Universal::admit(index.as_u32())
     }
 
     fn index_of(slot: Self::Slot) -> IngredientIndex {
-        IngredientIndex::from_stored(<Universal as IngredientSet<crate::DatabaseImpl<Empty>>>::local(slot))
+        IngredientIndex::from_stored(Universal::local(slot))
     }
 
-    fn dispatch<'a, Db: Database + HasJars<Jars = Self>, V: Dispatch<Db> + 'a>(&'a self, slot: Self::Slot, visitor: V) -> V::Out<'a> {
+    fn dispatch<'a, V: Dispatch<Db> + 'a>(&'a self, slot: Self::Slot, visitor: V) -> V::Out<'a>
+    where
+        Db: Database, {
         <Universal as IngredientSet<Db>>::dispatch(&self.0, slot, visitor)
     }
 
-    fn dispatch_mut<Db: Database + HasJars<Jars = Self>, V: DispatchMut<Db>>(&mut self, slot: Self::Slot, visitor: V) -> V::Out {
+    fn dispatch_mut<V: DispatchMut<Db>>(&mut self, slot: Self::Slot, visitor: V) -> V::Out
+    where
+        Db: Database, {
         <Universal as IngredientSet<Db>>::dispatch_mut(&mut self.0, slot, visitor)
     }
 
-    fn visit_each<'a, Db: Database + HasJars<Jars = Self>, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>)) {
+    fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>))
+    where
+        Db: Database, {
         <Universal as IngredientSet<Db>>::visit_each(&self.0, visitor, each);
     }
 
-    fn visit_each_mut<Db: Database + HasJars<Jars = Self>, V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
+    fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out))
+    where
+        Db: Database, {
         <Universal as IngredientSet<Db>>::visit_each_mut(&mut self.0, visitor, each);
     }
 }

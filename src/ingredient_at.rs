@@ -30,7 +30,7 @@ pub struct IngredientAt<'z, Db: Database> {
     zalsa: &'z Zalsa<Db>,
     jars: &'z <Db as HasJars>::Jars,
     index: IngredientIndex,
-    slot: Option<<<Db as HasJars>::Jars as Jars>::Slot>,
+    slot: Option<<<Db as HasJars>::Jars as Jars<Db>>::Slot>,
     placed: Placed<'z, Db>,
 }
 
@@ -39,7 +39,7 @@ pub struct IngredientAt<'z, Db: Database> {
 pub struct Placed<'z, Db: Database> {
     jars: &'z <Db as HasJars>::Jars,
     index: IngredientIndex,
-    slot: Option<<<Db as HasJars>::Jars as Jars>::Slot>,
+    slot: Option<<<Db as HasJars>::Jars as Jars<Db>>::Slot>,
 }
 
 impl<'z, Db: Database> Clone for Placed<'z, Db> {
@@ -52,7 +52,7 @@ impl<'z, Db: Database> Copy for Placed<'z, Db> {}
 impl<'z, Db: Database> Placed<'z, Db> {
     /// The ingredient at `index` of `jars`.
     pub(crate) fn new(jars: &'z <Db as HasJars>::Jars, index: IngredientIndex) -> Self {
-        Self { jars, index, slot: <<Db as HasJars>::Jars as Jars>::admit(index) }
+        Self { jars, index, slot: <<Db as HasJars>::Jars as Jars<Db>>::admit(index) }
     }
 
     pub(crate) fn ingredient_index(&self) -> IngredientIndex {
@@ -105,7 +105,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _id, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _id, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -126,7 +126,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _id, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: self.zalsa, _id, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -147,7 +147,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<crate::function::ErasedMemo<'a>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
             None => <Option<crate::function::ErasedMemo<'z>> as Absent>::absent(),
         }
     }
@@ -168,7 +168,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _executor, _output_key, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: self.zalsa, _executor, _output_key, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -189,7 +189,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<crate::function::ClaimResult<'a, ()>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _key, _reentrant, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: self.zalsa, _key, _reentrant, _o: ::std::marker::PhantomData }),
             None => <Option<crate::function::ClaimResult<'z, ()>> as Absent>::absent(),
         }
     }
@@ -210,7 +210,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<crate::function::SyncOwner> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _key, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: self.zalsa, _key, _o: ::std::marker::PhantomData }),
             None => <Option<crate::function::SyncOwner> as Absent>::absent(),
         }
     }
@@ -231,7 +231,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<crate::cycle::ProvisionalStatus<'a>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
             None => <Option<crate::cycle::ProvisionalStatus<'z>> as Absent>::absent(),
         }
     }
@@ -252,7 +252,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _executor, _stale_key, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _executor, _stale_key, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -273,7 +273,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _id, _flattened_input_outputs, _seen, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: self.zalsa, _id, _flattened_input_outputs, _seen, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -298,7 +298,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<u64> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: self.zalsa, _o: ::std::marker::PhantomData }),
             None => <Option<u64> as Absent>::absent(),
         }
     }
@@ -319,7 +319,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Vec<Id> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _o: ::std::marker::PhantomData }),
             None => <Vec<Id> as Absent>::absent(),
         }
     }
@@ -340,7 +340,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <crate::Existence as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _id, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: self.zalsa, _id, _o: ::std::marker::PhantomData }),
             None => <crate::Existence as Absent>::absent(),
         }
     }
@@ -361,7 +361,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: self.zalsa, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -382,7 +382,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<Revision> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _id, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: self.zalsa, _id, _o: ::std::marker::PhantomData }),
             None => <Option<Revision> as Absent>::absent(),
         }
     }
@@ -403,7 +403,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Vec<Id> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _o: ::std::marker::PhantomData }),
             None => <Vec<Id> as Absent>::absent(),
         }
     }
@@ -424,7 +424,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<Vec<crate::zalsa_local::QueryEdge>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
             None => <Option<Vec<crate::zalsa_local::QueryEdge>> as Absent>::absent(),
         }
     }
@@ -445,7 +445,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _into, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: self.zalsa, _into, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -466,7 +466,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _input, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -487,7 +487,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), input, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), input, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -508,7 +508,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<Box<[Revision]>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _id, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _id, _o: ::std::marker::PhantomData }),
             None => <Option<Box<[Revision]>> as Absent>::absent(),
         }
     }
@@ -529,7 +529,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -550,7 +550,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -571,7 +571,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: self.zalsa, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -594,7 +594,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <&'static str as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <&'static str as Absent>::absent(),
         }
     }
@@ -615,7 +615,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <&'static Location as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <&'static Location as Absent>::absent(),
         }
     }
@@ -636,7 +636,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <JarKind as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <JarKind as Absent>::absent(),
         }
     }
@@ -657,7 +657,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Vec<Id> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _inspection, _o: ::std::marker::PhantomData }),
             None => <Vec<Id> as Absent>::absent(),
         }
     }
@@ -678,7 +678,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _slots, _id, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _slots, _id, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -700,7 +700,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -721,7 +721,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <VerifyResult as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { db, input, revision, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { db, input, revision, _o: ::std::marker::PhantomData }),
             None => <VerifyResult as Absent>::absent(),
         }
     }
@@ -742,7 +742,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<u64> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _db, _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _db, _input, _o: ::std::marker::PhantomData }),
             None => <Option<u64> as Absent>::absent(),
         }
     }
@@ -763,7 +763,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -784,7 +784,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -805,7 +805,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _id, _revision, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _inspection, _id, _revision, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -826,7 +826,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -847,7 +847,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -868,7 +868,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<&'a crate::zalsa_local::QueryRevisions> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _db, _key_index, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _db, _key_index, _o: ::std::marker::PhantomData }),
             None => <Option<&'z crate::zalsa_local::QueryRevisions> as Absent>::absent(),
         }
     }
@@ -889,7 +889,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<crate::function::ErasedMemo<'a>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _inspection, _input, _o: ::std::marker::PhantomData }),
             None => <Option<crate::function::ErasedMemo<'z>> as Absent>::absent(),
         }
     }
@@ -910,7 +910,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<&'a crate::function::SyncTable> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <Option<&'z crate::function::SyncTable> as Absent>::absent(),
         }
     }
@@ -931,7 +931,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<Box<dyn crate::table::memo::Memo>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _guard, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _guard, _o: ::std::marker::PhantomData }),
             None => <Option<Box<dyn crate::table::memo::Memo>> as Absent>::absent(),
         }
     }
@@ -952,7 +952,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _access, _on, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _access, _on, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -973,7 +973,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <(Option<crate::zalsa::OwnedSlots<Db>>, Vec<Id>) as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _access, _created, _emptied, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _access, _created, _emptied, _o: ::std::marker::PhantomData }),
             None => <(Option<crate::zalsa::OwnedSlots<Db>>, Vec<Id>) as Absent>::absent(),
         }
     }
@@ -994,7 +994,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<crate::zalsa::OwnedSlots<Db>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _access, _ids, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _access, _ids, _o: ::std::marker::PhantomData }),
             None => <Option<crate::zalsa::OwnedSlots<Db>> as Absent>::absent(),
         }
     }
@@ -1015,7 +1015,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Vec<Id> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <Vec<Id> as Absent>::absent(),
         }
     }
@@ -1036,7 +1036,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _reader, _edge, _serialized_edges, _flattener, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _reader, _edge, _serialized_edges, _flattener, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1057,7 +1057,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<&'a crate::table::column::StructColumns> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <Option<&'z crate::table::column::StructColumns> as Absent>::absent(),
         }
     }
@@ -1078,7 +1078,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _table, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _table, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1099,7 +1099,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <fmt::Result as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { index, fmt, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { index, fmt, _o: ::std::marker::PhantomData }),
             None => <fmt::Result as Absent>::absent(),
         }
     }
@@ -1129,7 +1129,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
     ) as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { db, key_index, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { db, key_index, _o: ::std::marker::PhantomData }),
             None => <(
         Option<&'z crate::accumulator::accumulated_map::AccumulatedMap>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
@@ -1162,7 +1162,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
     ) as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { db, key_index, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { db, key_index, _o: ::std::marker::PhantomData }),
             None => <(
         Option<&'z crate::accumulator::accumulated_map::AccumulatedMap>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
@@ -1186,7 +1186,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<Vec<crate::database::SlotInfo>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _inspection, _o: ::std::marker::PhantomData }),
             None => <Option<Vec<crate::database::SlotInfo>> as Absent>::absent(),
         }
     }
@@ -1207,7 +1207,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1228,7 +1228,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <u64 as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _inputs, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _inspection, _inputs, _o: ::std::marker::PhantomData }),
             None => <u64 as Absent>::absent(),
         }
     }
@@ -1249,7 +1249,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _tracer, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _inspection, _tracer, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -1270,7 +1270,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _access, _include_persisted, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _access, _include_persisted, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1291,7 +1291,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Result<(), crate::ownership::RetireError> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _access, _batch, _report, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _access, _batch, _report, _o: ::std::marker::PhantomData }),
             None => <Result<(), crate::ownership::RetireError> as Absent>::absent(),
         }
     }
@@ -1312,7 +1312,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _access, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _access, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -1333,7 +1333,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -1354,7 +1354,28 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _f, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _inspection, _f, _o: ::std::marker::PhantomData }),
+            None => <() as Absent>::absent(),
+        }
+    }
+
+    #[cfg(feature = "persistence")]
+    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
+    pub(crate) fn serialize_with_errors(&self, inspection: crate::zalsa::IngredientInspection<'z, Db>, _errors: &'z crate::save::SaveContext, f: &mut dyn FnMut(&dyn erased_serde::Serialize)) -> () {
+        // The operation: what the visit does with the ingredient it is given.
+        struct Op<'o, 'p0, Db: Database> {
+            inspection: crate::zalsa::IngredientInspection<'p0, Db>, _errors: &'o crate::save::SaveContext, f: &'o mut dyn FnMut(&dyn erased_serde::Serialize),
+            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+        }
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
+            type Out<'a> = () where Self: 'a;
+            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
+                ingredient.serialize_with_errors(self.inspection, self._errors, self.f)
+            }
+            fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
+        }
+        match self.slot {
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { inspection, _errors, f, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -1375,7 +1396,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _id, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _inspection, _id, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1396,7 +1417,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1417,7 +1438,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _cloner, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _cloner, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1438,7 +1459,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1459,7 +1480,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -1480,7 +1501,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<crate::zalsa::OwnedFields> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <Option<crate::zalsa::OwnedFields> as Absent>::absent(),
         }
     }
@@ -1501,7 +1522,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <u64 as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _now, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _now, _o: ::std::marker::PhantomData }),
             None => <u64 as Absent>::absent(),
         }
     }
@@ -1522,7 +1543,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _into, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _into, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -1543,7 +1564,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <(u64, u64) as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _db, _pass, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _db, _pass, _o: ::std::marker::PhantomData }),
             None => <(u64, u64) as Absent>::absent(),
         }
     }
@@ -1564,7 +1585,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Vec<(Id, crate::variants::Read)> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <Vec<(Id, crate::variants::Read)> as Absent>::absent(),
         }
     }
@@ -1585,7 +1606,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -1606,7 +1627,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _db, _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _db, _input, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -1627,7 +1648,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<u64> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _output, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _output, _o: ::std::marker::PhantomData }),
             None => <Option<u64> as Absent>::absent(),
         }
     }
@@ -1648,7 +1669,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Result<(), crate::SpillWriteError> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _batch, _inputs, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _inspection, _batch, _inputs, _o: ::std::marker::PhantomData }),
             None => <Result<(), crate::SpillWriteError> as Absent>::absent(),
         }
     }
@@ -1669,7 +1690,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _access, _flushed, _counters, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _access, _flushed, _counters, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1690,7 +1711,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _db, _part, _parts, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _db, _part, _parts, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -1711,7 +1732,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _db, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _db, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -1732,7 +1753,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1753,7 +1774,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<String> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <Option<String> as Absent>::absent(),
         }
     }
@@ -1774,7 +1795,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -1796,7 +1817,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Vec<Id> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _inspection, _o: ::std::marker::PhantomData }),
             None => <Vec<Id> as Absent>::absent(),
         }
     }
@@ -1817,7 +1838,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1838,29 +1859,8 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<String> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
             None => <Option<String> as Absent>::absent(),
-        }
-    }
-
-    #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn serialize_with_errors(&self, inspection: crate::zalsa::IngredientInspection<'z, Db>, _errors: &'z crate::save::SaveContext, f: &mut dyn FnMut(&dyn erased_serde::Serialize)) -> () {
-        // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, 'p0, Db: Database> {
-            inspection: crate::zalsa::IngredientInspection<'p0, Db>, _errors: &'o crate::save::SaveContext, f: &'o mut dyn FnMut(&dyn erased_serde::Serialize),
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
-        }
-        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
-            type Out<'a> = () where Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
-                ingredient.serialize_with_errors(self.inspection, self._errors, self.f)
-            }
-            fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
-        }
-        match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { inspection, _errors, f, _o: ::std::marker::PhantomData }),
-            None => <() as Absent>::absent(),
         }
     }
 }

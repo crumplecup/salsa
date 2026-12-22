@@ -532,6 +532,19 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
     }
 
+    /// Serialize with an explicit context retaining inner codec errors.
+    ///
+    /// The inspection retains exclusive storage access throughout the callback.
+    #[cfg(feature = "persistence")]
+    fn serialize_with_errors<'db>(
+        &'db self,
+        inspection: crate::zalsa::IngredientInspection<'db, Db>,
+        _errors: &'db crate::save::SaveContext,
+        f: &mut dyn FnMut(&dyn erased_serde::Serialize),
+    ) {
+        self.serialize(inspection, f);
+    }
+
     /// Deserialize the ingredient.
     #[cfg(feature = "persistence")]
     fn deserialize(
@@ -777,19 +790,6 @@ pub trait PersistIngredient<Db: Database> {
     /// `stamps`); an ingredient with no memos has nothing that could be out of date.
     fn all_verified_now(&self, _zalsa: &Zalsa<Db>) -> bool {
         true
-    }
-    /// Serialize with an explicit context retaining inner codec errors.
-    ///
-    /// The inspection retains exclusive storage access throughout the callback.
-    fn serialize_with_errors<'db>(
-        &'db self,
-        inspection: crate::zalsa::IngredientInspection<'db, Db>,
-        _errors: &'db crate::save::SaveContext,
-        f: &mut dyn FnMut(&dyn erased_serde::Serialize),
-    ) where
-        Self: Ingredient<Db>,
-    {
-        self.serialize(inspection, f);
     }
     /// Copy host configuration into a fresh ingredient with the same type and index.
     /// Cached values, allocation metadata, and query execution state must not be copied.

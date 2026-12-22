@@ -1241,6 +1241,20 @@ where
     }
 
     #[cfg(feature = "persistence")]
+    fn serialize_with_errors<'db>(
+        &'db self,
+        inspection: crate::zalsa::IngredientInspection<'db, C::DbView>,
+        errors: &'db crate::save::SaveContext,
+        f: &mut dyn FnMut(&dyn erased_serde::Serialize),
+    ) {
+        f(&persistence::SerializeIngredient {
+            inspection,
+            ingredient: self,
+            errors: Some(errors),
+        })
+    }
+
+    #[cfg(feature = "persistence")]
     fn deserialize(
         &mut self,
         zalsa: crate::zalsa::Decoding<'_>,
@@ -1632,18 +1646,6 @@ where
             }
         }
         true
-    }
-    fn serialize_with_errors<'db>(
-        &'db self,
-        inspection: crate::zalsa::IngredientInspection<'db, C::DbView>,
-        errors: &'db crate::save::SaveContext,
-        f: &mut dyn FnMut(&dyn erased_serde::Serialize),
-    ) {
-        f(&persistence::SerializeIngredient {
-            inspection,
-            ingredient: self,
-            errors: Some(errors),
-        })
     }
     fn copy_restore_configuration(&self, target: &mut Self) {
                 target.eviction = C::Eviction::new(self.eviction_capacity);

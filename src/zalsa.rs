@@ -501,7 +501,7 @@ impl<Db: Database> Zalsa<Db> {
     pub(crate) fn new(
         event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
     ) -> Self {
-        Self::with_jars(event_callback, <Db::Jars as Jars>::build::<Db>())
+        Self::with_jars(event_callback, <Db::Jars as Jars<Db>>::build())
     }
 
     fn with_jars(
@@ -511,7 +511,7 @@ impl<Db: Database> Zalsa<Db> {
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
         let has_accumulators = {
             let mut any = false;
-            jars.visit_each::<Db, _>(&mut IsAccumulator, &mut |is| any |= is);
+            jars.visit_each(&mut IsAccumulator, &mut |is| any |= is);
             any
         };
 
@@ -562,7 +562,7 @@ impl<Db: Database> Zalsa<Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn stage_restore(&self) -> Self {
         let mut staged = Self::new(None);
-        self.store.ingredients_vec.zip_each_mut::<Db, _>(
+        self.store.ingredients_vec.zip_each_mut(
             &mut staged.store.ingredients_vec,
             &mut CopyRestoreConfiguration,
         );
@@ -764,7 +764,7 @@ impl<Db: Database> Zalsa<Db> {
     /// Whether this storage has an ingredient with this index: an index that came from a saved state is only as good as the state.
     #[inline]
     pub(crate) fn has_ingredient(&self, index: IngredientIndex) -> bool {
-        <Db::Jars as Jars>::admit(index).is_some()
+        <Db::Jars as Jars<Db>>::admit(index).is_some()
     }
 
     /// Whether what is read by `key` is a field of a tracked struct, as the struct's slot says. What is read by a key that is no
@@ -786,7 +786,7 @@ impl<Db: Database> Zalsa<Db> {
         &self,
     ) -> Vec<(IngredientIndex, &crate::table::column::StructColumns)> {
         let mut owners = Vec::new();
-        self.store.ingredients_vec.visit_each::<Db, _>(&mut StructOwner, &mut |owner| owners.extend(owner));
+        self.store.ingredients_vec.visit_each(&mut StructOwner, &mut |owner| owners.extend(owner));
         owners
     }
 
@@ -912,7 +912,7 @@ impl<Db: Database> Zalsa<Db> {
 
     /// Every ingredient of this storage, in the order of their indices.
     pub(crate) fn ingredients(&self) -> impl Iterator<Item = crate::ingredient_at::IngredientAt<'_, Db>> {
-        (0..<Db::Jars as Jars>::COUNT).map(|index| self.ingredient_at(IngredientIndex::from_stored(index)))
+        (0..<Db::Jars as Jars<Db>>::COUNT).map(|index| self.ingredient_at(IngredientIndex::from_stored(index)))
     }
 
     #[cfg(feature = "persistence")]
@@ -920,7 +920,7 @@ impl<Db: Database> Zalsa<Db> {
         let mut drained = 0;
         self.store
             .ingredients_vec
-            .visit_each_mut::<Db, _>(&mut DrainDeferredMemos, &mut |count| drained += count);
+            .visit_each_mut(&mut DrainDeferredMemos, &mut |count| drained += count);
         drained
     }
 
@@ -956,7 +956,7 @@ impl<Db: Database> Zalsa<Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn admit_ingredient(&self, number: u32) -> Option<IngredientIndex> {
         let index = IngredientIndex::admit(number)?;
-        (number < <Db::Jars as crate::storage_layout::Jars>::COUNT).then_some(index)
+        (number < <Db::Jars as Jars<Db>>::COUNT).then_some(index)
     }
 
     /// Makes the pages that a saved state says it had, in their order, before any slot is written: the owner of each is an ingredient
@@ -971,7 +971,7 @@ impl<Db: Database> Zalsa<Db> {
                 count: owners.len(),
             });
         }
-        let count = <Db::Jars as crate::storage_layout::Jars>::COUNT as usize;
+        let count = <Db::Jars as Jars<Db>>::COUNT as usize;
         let table = self.table();
         for (page, &owner) in owners.iter().enumerate() {
             let Some(index) = self.admit_ingredient(owner) else {
@@ -1023,8 +1023,8 @@ impl<Db: Database> Zalsa<Db> {
             deserializer: Some(deserializer),
             de: std::marker::PhantomData,
         };
-        let result = match <Db::Jars as crate::storage_layout::Jars>::admit(index) {
-            Some(slot) => self.store.ingredients_vec.dispatch_mut::<Db, _>(slot, decode),
+        let result = match <Db::Jars as Jars<Db>>::admit(index) {
+            Some(slot) => self.store.ingredients_vec.dispatch_mut(slot, decode),
             None => crate::storage_layout::DispatchMut::<Db>::absent(decode),
         };
         self.check_decoded_memos()?;
@@ -1105,7 +1105,7 @@ impl<Db: Database> Zalsa<Db> {
         #[cfg(feature = "detailed-trace")]
         let _span = crate::tracing::debug_span!("new_revision", ?new_revision).entered();
 
-        self.store.ingredients_vec.visit_each_mut::<Db, _>(
+        self.store.ingredients_vec.visit_each_mut(
             &mut ResetForNewRevision(self.store.runtime.table_mut()),
             &mut |()| {},
         );
@@ -1622,7 +1622,7 @@ impl<Db: Database> Zalsa<Db> {
     pub fn evict_lru(&mut self) {
         #[cfg(feature = "detailed-trace")]
         let _span = crate::tracing::debug_span!("evict_lru").entered();
-        self.store.ingredients_vec.visit_each_mut::<Db, _>(
+        self.store.ingredients_vec.visit_each_mut(
             &mut ResetForNewRevision(self.store.runtime.table_mut()),
             &mut |()| {},
         );
