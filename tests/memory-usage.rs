@@ -312,27 +312,6 @@ fn test() {
                 ),
             },
             IngredientInfo {
-                debug_name: "MyInterned",
-                count: 3,
-                size_of_metadata: 120,
-                size_of_fields: 72,
-                heap_size_of_fields: Some(
-                    450,
-                ),
-                page_info: Some(
-                    PageInfo {
-                        page_count: 1,
-                        page_capacity: 128,
-                        excess_capacity: 125,
-                        p25_fill: 3,
-                        p50_fill: 3,
-                        p75_fill: 3,
-                        p90_fill: 3,
-                        p99_fill: 3,
-                    },
-                ),
-            },
-            IngredientInfo {
                 debug_name: "MyTracked",
                 count: 4,
                 size_of_metadata: 64,
@@ -350,6 +329,27 @@ fn test() {
                         p75_fill: 4,
                         p90_fill: 4,
                         p99_fill: 4,
+                    },
+                ),
+            },
+            IngredientInfo {
+                debug_name: "MyInterned",
+                count: 3,
+                size_of_metadata: 120,
+                size_of_fields: 72,
+                heap_size_of_fields: Some(
+                    450,
+                ),
+                page_info: Some(
+                    PageInfo {
+                        page_count: 1,
+                        page_capacity: 128,
+                        excess_capacity: 125,
+                        p25_fill: 3,
+                        p50_fill: 3,
+                        p75_fill: 3,
+                        p90_fill: 3,
+                        p99_fill: 3,
                     },
                 ),
             },

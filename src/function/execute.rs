@@ -672,7 +672,7 @@ where
 
         crate::tracing::info!(
             "{:?}: executing query (depth {})",
-            database_key_index,
+            database_key_index.named(zalsa),
             claim_guard.zalsa_local().query_depth()
         );
         if C::PERSIST {
@@ -1717,6 +1717,7 @@ fn try_complete_cycle_head<Db: Database>(
 
     tracing::info!(
         "{me:?}: execute: iterate again ({iteration:?})...",
+        me = me.named(zalsa),
         iteration = iteration.iteration()
     );
 
