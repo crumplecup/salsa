@@ -342,11 +342,11 @@ pub(crate) fn resolve_ownership<Db: AsDynDatabase + ?Sized>(
     if zalsa.ownership_resolvers.is_empty() {
         return None;
     }
-    resolve_registered_ownership(db.as_dyn_database(), zalsa, key)
+    resolve_registered_ownership(db, zalsa, key)
 }
 
 fn resolve_registered_ownership(
-    db: &dyn Database,
+    db: &Db,
     zalsa: &Zalsa,
     key: DatabaseKeyIndex,
 ) -> Option<Box<MemoOwnership>> {
@@ -372,7 +372,7 @@ pub fn activate_owner_roots(db: &mut impl Database, roots: &[Id]) {
 }
 
 /// Whether an argument identity is a registered context root (live or completed).
-pub fn is_owner_root(db: &dyn Database, root: Id) -> bool {
+pub fn is_owner_root(db: &Db, root: Id) -> bool {
     db.zalsa().store.owner_index.contains(root)
 }
 

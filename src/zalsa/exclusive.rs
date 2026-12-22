@@ -124,7 +124,7 @@ pub struct IngredientInspection<'db, L: Jars> {
 }
 
 impl<'db, L: Jars> std::ops::Deref for IngredientInspection<'db, L> {
-    type Target<L: Jars> = MemoInspection<'db, L>;
+    type Target = MemoInspection<'db, L>;
 
     fn deref(&self) -> &MemoInspection<'db, L> {
         &self.inspection
@@ -1292,12 +1292,12 @@ mod field_inspection_tests {
     }
 
     #[salsa::tracked]
-    fn make(db: &dyn Database, setting: Setting) -> Output<'_> {
+    fn make(db: &Db, setting: Setting) -> Output<'_> {
         Output::new(db, *setting.value(db))
     }
 
     #[salsa::tracked(returns(ref))]
-    fn payload(db: &dyn Database, setting: Setting) -> String {
+    fn payload(db: &Db, setting: Setting) -> String {
         setting.value(db).to_string()
     }
 

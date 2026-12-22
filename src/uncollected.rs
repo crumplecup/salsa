@@ -36,7 +36,7 @@ impl<'db> Uncollected<'db> {
     /// let _ = (evidence, exclusive);
     /// ```
     #[inline]
-    pub fn of_database(_database: &'db dyn Database) -> Self {
+    pub fn of_database<Db: Database>(_database: &'db Db) -> Self {
         Self(PhantomData)
     }
 

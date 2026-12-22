@@ -80,7 +80,7 @@ where
         // The database with its storage, made once for the whole walk.
         #[cfg(not(feature = "persistence"))]
         let db_storage =
-            crate::key::DbAndStorage::new(crate::database::AsDynDatabase::as_dyn_database(db));
+            crate::key::DbAndStorage::new(db);
 
         let db_key = self.database_key_index(key);
         let mut visited: FxHashSet<DatabaseKeyIndex> = FxHashSet::default();
@@ -113,7 +113,7 @@ where
             // memo is read from them: the memo is not looked up again for the snapshot and the origin.
             #[cfg(feature = "persistence")]
             let Some(revisions) = crate::ingredient::Linked::new(
-                crate::database::AsDynDatabase::as_dyn_database(db),
+                db,
                 k.ingredient_index(),
             )
             .accumulated_revisions(k.key_index()) else {
@@ -204,7 +204,7 @@ where
             .has_variants
             .load(std::sync::atomic::Ordering::Acquire)
             || !super::accumulator_graph::AccumulatorGraph::validate_key(
-                crate::database::AsDynDatabase::as_dyn_database(db),
+                db,
                 self.database_key_index(key),
             )
         {
@@ -224,7 +224,7 @@ where
                 .collect()
         };
         let snapshot = candidates.into_iter().find(|snapshot| {
-            snapshot.matches(crate::database::AsDynDatabase::as_dyn_database(db))
+            snapshot.matches(db)
         })?;
         {
             let mut variants = this

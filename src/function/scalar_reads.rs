@@ -48,7 +48,7 @@ impl ReadTable {
     /// can never be kept: a mark of where an earlier read ended, or a query that is its own reader.
     pub(crate) fn items(
         &self,
-        db: &dyn Database,
+        db: &Db,
         pass: &KeepPass,
         through_contributors: bool,
         edges: Vec<QueryEdge>,
@@ -150,7 +150,7 @@ impl ReadTable {
     fn scan(
         nodes: &Nodes,
         zalsa: &Zalsa,
-        db: &dyn Database,
+        db: &Db,
         pass: &KeepPass,
         through_contributors: bool,
         edges: Vec<QueryEdge>,

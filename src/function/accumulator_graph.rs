@@ -162,7 +162,7 @@ impl AccumulatorGraph {
     }
 
     /// Validate a native query key without requiring an argument codec.
-    pub(crate) fn validate_key(db: &dyn Database, key: DatabaseKeyIndex) -> bool {
+    pub(crate) fn validate_key(db: &Db, key: DatabaseKeyIndex) -> bool {
         let zalsa = db.zalsa();
         let Some(input) = zalsa.table().initialized_ingredient_index(key.key_index()) else {
             return false;
@@ -172,7 +172,7 @@ impl AccumulatorGraph {
 
     /// Borrow a current contribution header after validating its argument identity.
     /// The database supplies the ingredient, registry and revision-protected reader.
-    pub(crate) fn current_header(db: &dyn Database, key: DatabaseKeyIndex) -> Option<&MemoHeader> {
+    pub(crate) fn current_header(db: &Db, key: DatabaseKeyIndex) -> Option<&MemoHeader> {
         let zalsa = db.zalsa();
         zalsa.memo_key_input(key)?;
         if !Self::validate_key(db, key) {
@@ -216,7 +216,7 @@ impl AccumulatorGraph {
     /// The cache belongs only to this traversal: fingerprinting or later query
     /// execution may replace the live forwarding memos.
     pub(crate) fn capture_current(
-        db: &dyn Database,
+        db: &Db,
         header: &MemoHeader,
         pass: &crate::variants::KeepPass,
     ) -> Option<CapturedContributors> {

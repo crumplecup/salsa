@@ -107,6 +107,7 @@ fn shown_to_be<I: crate::ingredient::Ingredient, L: Jars>(zalsa: &Zalsa<L>, inde
 
 #[cfg(feature = "inventory")]
 mod imp {
+    use crate::storage_layout::Jars;
     use super::Bound;
     use crate::IngredientIndex;
     use crate::plumbing::{Ingredient, Jar};

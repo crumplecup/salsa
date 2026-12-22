@@ -550,7 +550,7 @@ where
         let searched = search_kept(
             &Search {
                 zalsa,
-                db: crate::database::AsDynDatabase::as_dyn_database(db),
+                db: db,
                 claim,
                 query_name: C::DEBUG_NAME,
                 id,

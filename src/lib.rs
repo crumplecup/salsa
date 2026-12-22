@@ -370,7 +370,6 @@ mod sync;
 mod table;
 mod tracing;
 mod tracked_struct;
-mod views;
 mod zalsa;
 mod zalsa_local;
 

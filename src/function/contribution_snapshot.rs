@@ -227,7 +227,7 @@ impl SnapshotTable {
     /// Reads the memo of `key`, or takes the graph of a snapshot it already holds that still matches.
     fn scan(
         &self,
-        db: &dyn Database,
+        db: &Db,
         pass: &crate::variants::KeepPass,
         key: DatabaseKeyIndex,
         header: &MemoHeader,
@@ -357,7 +357,7 @@ impl SnapshotTable {
     fn resolve(
         &self,
         nodes: &mut Nodes,
-        db: &dyn Database,
+        db: &Db,
         pass: &crate::variants::KeepPass,
         root: DatabaseKeyIndex,
         header: &MemoHeader,
@@ -429,7 +429,7 @@ impl SnapshotTable {
 
     fn capture(
         &self,
-        db: &dyn Database,
+        db: &Db,
         pass: &crate::variants::KeepPass,
         root: DatabaseKeyIndex,
         header: &MemoHeader,
@@ -461,7 +461,7 @@ impl SnapshotTable {
 
 impl ContributionSnapshot {
     pub(crate) fn capture(
-        db: &dyn Database,
+        db: &Db,
         root: DatabaseKeyIndex,
         header: &MemoHeader,
         pass: &crate::variants::KeepPass,
@@ -521,12 +521,12 @@ impl ContributionSnapshot {
         self.root.below.persistable
     }
 
-    pub(crate) fn matches(&self, db: &dyn Database) -> bool {
+    pub(crate) fn matches(&self, db: &Db) -> bool {
         self.matches_in(db, &crate::variants::KeepPass::begin())
     }
 
     /// As [`Self::matches`], taking the numbers of what it read from the pass that has them.
-    pub(crate) fn matches_in(&self, db: &dyn Database, pass: &crate::variants::KeepPass) -> bool {
+    pub(crate) fn matches_in(&self, db: &Db, pass: &crate::variants::KeepPass) -> bool {
         self.native_keys()
             .iter()
             .all(|&key| AccumulatorGraph::validate_key(db, key))

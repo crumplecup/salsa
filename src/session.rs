@@ -248,7 +248,7 @@ pub struct Query<'s, 'b, Db: ?Sized, L: Jars> {
 }
 
 impl<'s, 'b, Db: ?Sized, L: Jars> std::ops::Deref for Query<'s, 'b, Db, L> {
-    type Target<L: Jars> = Session<'s, 'b, Db, L>;
+    type Target = Session<'s, 'b, Db, L>;
 
     #[inline(always)]
     fn deref(&self) -> &Session<'s, 'b, Db, L> {

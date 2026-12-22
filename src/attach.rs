@@ -102,7 +102,7 @@ impl Attached {
         db: &'db Db,
         local: &'db ZalsaLocal,
     ) -> Option<RootGuard<'db>> {
-        let db = NonNull::from(db.as_dyn_database());
+        let db = NonNull::from(db);
         if let Some(current) = self.database.get() {
             panic!(
                 "Cannot change database mid-query. current: {:?}, new: {db:?}",
@@ -146,7 +146,7 @@ impl Attached {
         }
 
         let db = Handle {
-            db: NonNull::from(db.as_dyn_database()),
+            db: NonNull::from(db),
             local: NonNull::from(db.zalsa_local()),
         };
         let _guard = DbGuard {
@@ -159,7 +159,7 @@ impl Attached {
     /// Access the "attached" database. Returns `None` if no database is attached.
     /// Databases are attached with `attach_database`.
     #[inline]
-    fn with<R>(&self, op: impl FnOnce(&dyn Database) -> R) -> Option<R> {
+    fn with<R, Db: Database>(&self, op: impl FnOnce(&Db) -> R) -> Option<R> {
         let db = self.database.get()?.db;
 
         // SAFETY: We always attach the database in for the entire duration of a function,
@@ -207,7 +207,7 @@ pub fn attach_query<'db, R, Db: ?Sized + Database>(
         if a.is_attached_to(local) {
             None
         } else {
-            attach_root(a, db.as_dyn_database(), local)
+            attach_root(a, db, local)
         }
     });
     op(zalsa, local)
@@ -218,7 +218,7 @@ pub fn attach_query<'db, R, Db: ?Sized + Database>(
 #[inline(never)]
 fn attach_root<'db>(
     attached: &Attached,
-    db: &'db dyn Database,
+    db: &'db Db,
     local: &'db ZalsaLocal,
 ) -> Option<RootGuard<'db>> {
     attached.attach_unattached(db, local)
@@ -244,7 +244,7 @@ where
 /// Access the "attached" database. Returns `None` if no database is attached.
 /// Databases are attached with `attach_database`.
 #[inline]
-pub fn with_attached_database<R>(op: impl FnOnce(&dyn Database) -> R) -> Option<R> {
+pub fn with_attached_database<R, Db: Database>(op: impl FnOnce(&Db) -> R) -> Option<R> {
     ATTACHED.with(
         #[inline]
         |a| a.with(op),

@@ -334,7 +334,7 @@ impl<'db> FunctionIngredientRef<'db> {
         zalsa: &'db Zalsa<L>,
         key: Id,
         reentrant: Reentrancy,
-    ) -> ClaimResult<'db, ()> {
+    ) -> ClaimResult<'db, L, ()> {
         self.ingredient.peek_claim(zalsa, key, reentrant)
     }
 
@@ -451,7 +451,7 @@ pub(crate) trait FunctionIngredient: Send + Sync {
         zalsa: &'db Zalsa<L>,
         key: Id,
         reentrant: Reentrancy,
-    ) -> ClaimResult<'db, ()>;
+    ) -> ClaimResult<'db, L, ()>;
 
     /// As [`SyncTable::mark_as_transfer_target`] for the query at `key`.
     fn mark_as_transfer_target<'db, L: Jars>(&'db self, zalsa: &'db Zalsa<L>, key: Id) -> Option<SyncOwner>;
@@ -1051,7 +1051,7 @@ where
         zalsa: &'db Zalsa<L>,
         key: Id,
         reentrant: Reentrancy,
-    ) -> ClaimResult<'db, ()> {
+    ) -> ClaimResult<'db, L, ()> {
         match self.memo_slot(zalsa, key) {
             Ok(slot) => self
                 .sync_table
@@ -1776,7 +1776,7 @@ where
         let Some(db) = own.view(&self.view_caster) else {
             return;
         };
-        persistence::verify_by_closure(self, crate::database::AsDynDatabase::as_dyn_database(db));
+        persistence::verify_by_closure(self, db);
     }
     fn verify_persisted(&self, db: crate::ingredient::OwnDatabase<'_>, part: usize, parts: usize) {
         let zalsa = db.storage();

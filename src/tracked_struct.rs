@@ -1912,17 +1912,17 @@ mod slot_lifecycle_tests {
     }
 
     #[salsa::tracked]
-    fn original(db: &dyn Database, source: Source) -> Option<Output<'_>> {
+    fn original(db: &Db, source: Source) -> Option<Output<'_>> {
         (*source.present(db)).then(|| Output::new(db, "original".into(), "first".into()))
     }
 
     #[salsa::tracked]
-    fn replacement(db: &dyn Database) -> Output<'_> {
+    fn replacement(db: &Db) -> Output<'_> {
         Output::new(db, "replacement".into(), "second".into())
     }
 
     #[salsa::tracked(returns(clone))]
-    fn text_of<'db>(db: &'db dyn Database, output: Output<'db>) -> String {
+    fn text_of<'db>(db: &'db Db, output: Output<'db>) -> String {
         output.text(db).to_string()
     }
 
@@ -1933,7 +1933,7 @@ mod slot_lifecycle_tests {
     }
 
     #[salsa::tracked(returns(clone))]
-    fn text_of_either<'db>(db: &'db dyn Database, either: Either<'db>) -> String {
+    fn text_of_either<'db>(db: &'db Db, either: Either<'db>) -> String {
         match either {
             Either::Output(output) => output.text(db).to_string(),
         }

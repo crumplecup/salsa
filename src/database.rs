@@ -8,9 +8,9 @@ use crate::{Durability, Revision};
 
 #[derive(Copy, Clone)]
 #[repr(transparent)]
-pub struct RawDatabase<'db> {
+pub struct RawDatabase<'db, Db: Database> {
     pub(crate) ptr: NonNull<()>,
-    _marker: std::marker::PhantomData<&'db dyn Database>,
+    _marker: std::marker::PhantomData<&'db Db>,
 }
 
 impl<'db, Db: Database + ?Sized> From<&'db Db> for RawDatabase<'db> {
@@ -448,7 +448,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
 
     #[doc(hidden)]
     #[inline(always)]
-    fn downcast(&self) -> &dyn Database
+    fn downcast<Db: Database>(&self) -> &Db
     where
         Self: Sized,
     {
@@ -461,12 +461,12 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
 ///
 /// Only required because upcasting does not work for unsized generic parameters.
 pub trait AsDynDatabase {
-    fn as_dyn_database(&self) -> &dyn Database;
+    fn as_dyn_database<Db: Database>(&self) -> &Db;
 }
 
 impl<T: Database> AsDynDatabase for T {
     #[inline(always)]
-    fn as_dyn_database(&self) -> &dyn Database {
+    fn as_dyn_database<Db: Database>(&self) -> &Db {
         self
     }
 }
@@ -513,7 +513,7 @@ mod persistence {
             describe: fn(&View, crate::Id, crate::Id) -> Option<u64>,
         ) {
             let describer: std::sync::Arc<crate::keyed::Describer> =
-                std::sync::Arc::new(move |db: &dyn Database, scope, key| {
+                std::sync::Arc::new(move |db: &Db, scope, key| {
                     let view = crate::views::try_view::<View>(db)?;
                     describe(view, scope, key)
                 });
@@ -1227,7 +1227,7 @@ mod persistence {
     /// A failed transaction cannot be reused or committed.
     #[must_use = "restore segments and commit, or drop to abort"]
     pub struct RestoreTransaction<'db> {
-        db: &'db mut dyn Database,
+        db: &'db mut Db,
         staged: Option<Zalsa>,
         header: SegmentHeader,
         next: usize,
@@ -1330,11 +1330,11 @@ mod persistence {
 
     impl<'db> SerializeDatabase<'db> {
         /// Acquires exclusive storage access for the lifetime of the serializer.
-        fn new(db: &'db mut dyn Database) -> Self {
+        fn new(db: &'db mut Db) -> Self {
             Self::with_errors(db, None)
         }
 
-        fn with_errors(db: &'db mut dyn Database, errors: Option<&'db SaveContext>) -> Self {
+        fn with_errors(db: &'db mut Db, errors: Option<&'db SaveContext>) -> Self {
             let zalsa = db.zalsa_mut();
             zalsa.begin_save();
             let inspection = zalsa.exclusive_memos().into_inspection();

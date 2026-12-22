@@ -192,7 +192,7 @@ impl KeyedIngredient {
 
     /// A number for what `key` holds now, as the owner of its kind says it: `None` when no owner does.
     #[cfg(feature = "persistence")]
-    fn holds(&self, db: &dyn Database, key: Id) -> Option<u64> {
+    fn holds(&self, db: &Db, key: Id) -> Option<u64> {
         let (scope, kind) = {
             let table = self.table();
             (*table.scope_of.get(&key)?, *table.kind_of.get(&key)?)
@@ -263,7 +263,7 @@ impl KeyedIngredient {
 
 /// [`read`], saying what kind of key it is: the owner of the kind says what such a key holds (see `Database::describe_keys`), so that a result that read it can be kept by
 /// what it held. A key is not a slot of the database and need not be one: its kind is not found from it.
-pub fn read_of(db: &dyn Database, kind: u32, scope: Id, key: Id, durability: Durability) {
+pub fn read_of(db: &Db, kind: u32, scope: Id, key: Id, durability: Durability) {
     let ingredient = KeyedIngredient::of(db.zalsa());
     let said = ingredient.table().kind_of.get(&key) == Some(&kind);
     if !said {
@@ -282,7 +282,7 @@ pub fn read_of(db: &dyn Database, kind: u32, scope: Id, key: Id, durability: Dur
 
 /// Say that the running query read `key` under `scope`, whether it is there or not, and that what it read has the
 /// `durability` of what holds it.
-pub fn read(db: &dyn Database, scope: Id, key: Id, durability: Durability) {
+pub fn read(db: &Db, scope: Id, key: Id, durability: Durability) {
     READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (zalsa, zalsa_local) = db.zalsas();
     let ingredient = KeyedIngredient::of(zalsa);
@@ -298,7 +298,7 @@ pub fn read(db: &dyn Database, scope: Id, key: Id, durability: Durability) {
 /// query read would not be recorded either.
 ///
 /// It also says the lowest durability of the fields read, which is the durability of what the reader depends on.
-pub fn unrecorded<R>(db: &dyn Database, read: impl FnOnce() -> R) -> (R, Durability) {
+pub fn unrecorded<R>(db: &Db, read: impl FnOnce() -> R) -> (R, Durability) {
     let zalsa_local = db.zalsa_local();
     let scope = zalsa_local.unrecorded_scope();
     let read = read();
@@ -308,7 +308,7 @@ pub fn unrecorded<R>(db: &dyn Database, read: impl FnOnce() -> R) -> (R, Durabil
 }
 
 /// Say that `key` changed in the current revision: it was added, removed or given another value.
-pub fn touch(db: &dyn Database, key: Id) {
+pub fn touch(db: &Db, key: Id) {
     TOUCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let zalsa = db.zalsa();
     KeyedIngredient::of(zalsa).touch(key, zalsa.current_revision());
@@ -317,13 +317,13 @@ pub fn touch(db: &dyn Database, key: Id) {
 /// Say that every key read under `scope` changed in the current revision, because what changed is not known: there is
 /// no map to say it against, as for a crate made for the first time or after a restore. No key of another scope
 /// changed.
-pub fn touch_all(db: &dyn Database, scope: Id) {
+pub fn touch_all(db: &Db, scope: Id) {
     let zalsa = db.zalsa();
     KeyedIngredient::of(zalsa).raise_floor(scope, zalsa.current_revision());
 }
 
 /// The revision `key` last changed in, as a reader of it would find it.
-pub fn changed_at(db: &dyn Database, key: Id) -> Revision {
+pub fn changed_at(db: &Db, key: Id) -> Revision {
     KeyedIngredient::of(db.zalsa()).changed_at(key)
 }
 

@@ -134,7 +134,7 @@ mod tests {
     }
 
     #[salsa::tracked]
-    fn make(db: &dyn Database, source: Source) -> Output<'_> {
+    fn make(db: &Db, source: Source) -> Output<'_> {
         Output::new(db, "output".into(), source.value(db).clone())
     }
 

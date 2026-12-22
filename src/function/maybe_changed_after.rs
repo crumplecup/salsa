@@ -265,7 +265,7 @@ where
             &this.sync_table,
             zalsa,
             zalsa_local,
-            crate::database::AsDynDatabase::as_dyn_database(db),
+            db,
             memo_slot,
             database_key_index,
             revision,

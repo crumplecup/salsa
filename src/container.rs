@@ -446,7 +446,7 @@ impl SavedFile {
     /// Nothing is changed unless all of it restores.
     pub fn restore(
         &self,
-        db: &mut dyn Database,
+        db: &mut Db,
         wanted: &dyn Fn(&ChunkInfo<'_>) -> bool,
     ) -> Result<RestoreStats, ContainerError> {
         let started = std::time::Instant::now();
@@ -783,7 +783,7 @@ impl Writer {
 ///
 /// The file is written beside `path` and moved to it when it is whole, so `path` may be `last`.
 pub fn save(
-    db: &mut dyn Database,
+    db: &mut Db,
     host: &[u8],
     last: Option<&SavedFile>,
     path: &Path,

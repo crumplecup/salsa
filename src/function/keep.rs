@@ -40,7 +40,7 @@ pub(super) trait KeepSource {
         zalsa_local: &'db ZalsaLocal,
         key: Id,
         reentrant: Reentrancy,
-    ) -> Option<ClaimResult<'db>>;
+    ) -> Option<ClaimResult<'db, L>>;
     /// Whether the database can be asked about this query at all.
     fn has_view(&self, database: crate::ingredient::OwnDatabase<'_>) -> bool;
     /// Verify, running nothing, that the result of `id` is the answer to the values in force.
@@ -367,7 +367,7 @@ impl<C: super::Configuration> KeepSource for super::IngredientImpl<C> {
         zalsa_local: &'db ZalsaLocal,
         key: Id,
         reentrant: Reentrancy,
-    ) -> Option<ClaimResult<'db>> {
+    ) -> Option<ClaimResult<'db, L>> {
         let slot = self.memo_slot(zalsa, key).ok()?;
         Some(
             self.sync_table

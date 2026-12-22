@@ -92,7 +92,7 @@ pub struct Location {
 #[cfg(feature = "persistence")]
 #[derive(Clone, Copy)]
 pub struct OwnDatabase<'a> {
-    db: &'a dyn Database,
+    db: &'a Db,
     /// The proof, made by the same [`crate::key::Located`] that the ingredient came from, that the ingredient is of the storage of `db`.
     at: crate::key::Resident<'a>,
 }
@@ -100,7 +100,7 @@ pub struct OwnDatabase<'a> {
 #[cfg(feature = "persistence")]
 impl<'a> OwnDatabase<'a> {
     /// The database.
-    pub(crate) fn database(self) -> &'a dyn Database {
+    pub(crate) fn database(self) -> &'a Db {
         self.db
     }
 
@@ -223,7 +223,7 @@ pub struct Linked<'a> {
 #[cfg(feature = "persistence")]
 impl<'a> Linked<'a> {
     /// The ingredient at `index` of the storage of `db`.
-    pub fn new(db: &'a dyn Database, index: IngredientIndex) -> Self {
+    pub fn new(db: &'a Db, index: IngredientIndex) -> Self {
         let (ingredient, at) = crate::key::DbAndStorage::new(db)
             .ingredient(index)
             .into_parts();
@@ -239,7 +239,7 @@ impl<'a> Linked<'a> {
     }
 
     /// Every ingredient of the storage of `db`.
-    pub(crate) fn all(db: &'a dyn Database) -> impl Iterator<Item = Linked<'a>> {
+    pub(crate) fn all(db: &'a Db) -> impl Iterator<Item = Linked<'a>> {
         crate::key::DbAndStorage::new(db)
             .ingredients()
             .map(move |located| {

@@ -1,14 +1,21 @@
-use crate::storage_layout::Jars;
 use tracing::Level;
 
 use crate::storage::HasStorage;
+use crate::storage_layout::Jars;
 use crate::{Database, Storage};
 
 /// Default database implementation that you can use if you don't
-/// require any custom user data.
-#[derive(Clone)]
+/// require any custom user data. `L` names its jars.
 pub struct DatabaseImpl<L: Jars> {
-    storage: Storage<Self, L>,
+    storage: Storage<Self>,
+}
+
+impl<L: Jars> Clone for DatabaseImpl<L> {
+    fn clone(&self) -> Self {
+        Self {
+            storage: self.storage.clone(),
+        }
+    }
 }
 
 impl<L: Jars> Default for DatabaseImpl<L> {
@@ -34,7 +41,7 @@ impl<L: Jars> DatabaseImpl<L> {
         Self::default()
     }
 
-    pub fn storage(&self) -> &Storage<Self, L> {
+    pub fn storage(&self) -> &Storage<Self> {
         &self.storage
     }
 }
@@ -43,13 +50,15 @@ impl<L: Jars> Database for DatabaseImpl<L> {}
 
 // SAFETY: The `storage` and `storage_mut` fields return a reference to the same storage field owned by `self`.
 unsafe impl<L: Jars> HasStorage for DatabaseImpl<L> {
+    type Jars = L;
+
     #[inline(always)]
-    fn storage(&self) -> &Storage<Self, L> {
+    fn storage(&self) -> &Storage<Self> {
         &self.storage
     }
 
     #[inline(always)]
-    fn storage_mut(&mut self) -> &mut Storage<Self, L> {
+    fn storage_mut(&mut self) -> &mut Storage<Self> {
         &mut self.storage
     }
 }

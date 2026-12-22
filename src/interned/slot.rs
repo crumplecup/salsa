@@ -125,7 +125,7 @@ mod tests {
     }
 
     #[salsa::tracked]
-    fn intern(db: &dyn Database, source: Source) -> Symbol<'_> {
+    fn intern(db: &Db, source: Source) -> Symbol<'_> {
         Symbol::new(db, SameShard(source.text(db).clone()))
     }
 
