@@ -1401,8 +1401,14 @@ where
         VerifyResult::changed()
     }
 
-    fn as_deletable(&self) -> Option<&dyn crate::ingredient::Deletable> {
-        Some(self)
+    fn delete_stale<L: Jars>(
+        &self,
+        zalsa: crate::ingredient::OwnZalsa<'_, L>,
+        executor: DatabaseKeyIndex,
+        stale_key: crate::Id,
+    ) -> bool {
+        self.delete_stale_struct(zalsa, executor, stale_key);
+        true
     }
 
     fn debug_name(&self) -> &'static str {
@@ -1508,11 +1514,11 @@ where
     }
 }
 
-impl<C> crate::ingredient::Deletable for IngredientImpl<C>
+impl<C> IngredientImpl<C>
 where
     C: Configuration,
 {
-    fn delete_stale<L: Jars>(
+    fn delete_stale_struct<L: Jars>(
         &self,
         zalsa: crate::ingredient::OwnZalsa<'_, L>,
         executor: DatabaseKeyIndex,

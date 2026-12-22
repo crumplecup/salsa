@@ -180,11 +180,7 @@ impl<'a, L: Jars> LinkedZalsa<'a, L> {
 
     /// Deletes the stale entry of the ingredient, if it is one that a query makes: said as `false` if it is not.
     pub(crate) fn delete_stale(&self, executor: DatabaseKeyIndex, stale_key: Id) -> bool {
-        let Some(deletable) = self.ingredient.as_deletable() else {
-            return false;
-        };
-        deletable.delete_stale(self.zalsa, executor, stale_key);
-        true
+        self.ingredient.delete_stale(self.zalsa, executor, stale_key)
     }
 
     #[cfg(feature = "persistence")]
@@ -332,14 +328,6 @@ pub trait PageOwner {
     fn columns(&self) -> &crate::table::column::StructColumns;
 }
 
-/// What an ingredient does when a query that made one of its entries does not make it any more.
-#[doc(hidden)]
-pub trait Deletable {
-    /// Invoked when `stale_key` was made by `executor` in a previous revision, but is NOT made in the current one: this clears out
-    /// the stale value so others cannot read it.
-    fn delete_stale<L: Jars>(&self, zalsa: OwnZalsa<'_, L>, executor: DatabaseKeyIndex, stale_key: Id);
-}
-
 /// What an ingredient that a query can read does for the walks that flatten the dependencies of a memo: save time, and cycles.
 ///
 /// It is a view that the ingredient gives out ([`Ingredient::as_dependable`]) and not methods of every ingredient, so an edge that
@@ -485,12 +473,17 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         None
     }
 
-    /// Returns the view of this ingredient that deletes what a query made and does not make any more, if it has one: the tracked
-    /// structs, which a query makes and which are deleted when a later run of it does not. Nothing else is deleted that way (what a
-    /// query specifies stays, stale, until it is read again), so nothing else has the view, or a method for it.
+    /// Invoked when `stale_key` was made by `executor` in a previous revision, but is NOT made in the current one: a tracked struct clears out
+    /// the stale value so others cannot read it, and says it did. Nothing else is deleted that way (what a query specifies stays, stale, until
+    /// it is read again), so for every other ingredient this is a no-op that the compiler sees.
     #[doc(hidden)]
-    fn as_deletable(&self) -> Option<&dyn Deletable> {
-        None
+    fn delete_stale<L: Jars>(
+        &self,
+        _zalsa: OwnZalsa<'_, L>,
+        _executor: DatabaseKeyIndex,
+        _stale_key: Id,
+    ) -> bool {
+        false
     }
 
     /// Returns the view of this ingredient that says what it is when it is the target of an edge in a walk that flattens
