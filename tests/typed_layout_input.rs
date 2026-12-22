@@ -10,7 +10,7 @@ struct Name<'db> {
     text: String,
 }
 
-#[salsa::db(jars(Input, Name<'static>, double, sum, answer))]
+#[salsa::db(jars(Input, Name<'static>, Out<'static>, double, sum, answer, make_out))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -36,8 +36,8 @@ fn interns_equal_values_to_one() {
     assert_eq!(a.text(&db), "a");
 }
 
-trait Db: salsa::Database + salsa::Has<Input> {}
-impl<T: salsa::Database + salsa::Has<Input>> Db for T {}
+trait Db: salsa::Database + salsa::Has<Input> + salsa::Has<Out<'static>> {}
+impl<T: salsa::Database + salsa::Has<Input> + salsa::Has<Out<'static>>> Db for T {}
 
 #[salsa::tracked]
 fn double<'db>(db: &'db impl Db, input: Input) -> u32 {
@@ -65,4 +65,23 @@ fn queries_recompute_after_writes() {
     a.set_x(&mut db).to(10);
     assert_eq!(*double(&db, a), 20);
     assert_eq!(*sum(&db, a, b), 12);
+}
+
+#[salsa::tracked(debug)]
+struct Out<'db> {
+    v: u32,
+}
+
+#[salsa::tracked]
+fn make_out<'db>(db: &'db impl Db, input: Input) -> Out<'db> {
+    Out::new(db, *input.x(db) + 1)
+}
+
+#[test]
+fn tracked_structs_are_made_in_queries() {
+    let mut db = TestDb::default();
+    let a = Input::new(&db, 5);
+    assert_eq!(*make_out(&db, a).v(&db), 6);
+    a.set_x(&mut db).to(7);
+    assert_eq!(*make_out(&db, a).v(&db), 8);
 }
