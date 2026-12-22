@@ -1072,10 +1072,7 @@ fn retained_diagnostics_reuse_despite_changed_unobserved_fields() {
     for format in 0..7 {
         let mut db = Db::default();
         State::new(&db, 0);
-        assert!(salsa::PersistenceExt::keep_fields_over_layers::<
-            SavedScratch<'static>,
-            (u32,),
-        >(&mut db));
+        salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
         read_output_only(&db, 0);
         salsa::Database::record_memo_layer(&mut db);
         State::get(&db).set_bits(&mut db).to(1);
@@ -1100,10 +1097,7 @@ fn retained_diagnostics_reuse_despite_changed_unobserved_fields() {
 fn native_output_variants_reuse_equal_fields_with_new_revision_stamps() {
     let mut db = Db::default();
     State::new(&db, 0);
-    assert!(salsa::PersistenceExt::keep_fields_over_layers::<
-        SavedScratch<'static>,
-        (u32,),
-    >(&mut db));
+    salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
     read_output_only(&db, 0);
     salsa::Database::record_memo_layer(&mut db);
     State::get(&db).set_bits(&mut db).to(1);
@@ -1127,10 +1121,7 @@ fn native_output_variants_reuse_equal_fields_after_restart() {
     for format in 0..6 {
         let mut db = Db::default();
         State::new(&db, 0);
-        assert!(salsa::PersistenceExt::keep_fields_over_layers::<
-            SavedScratch<'static>,
-            (u32,),
-        >(&mut db));
+        salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
         read_output_only(&db, 0);
         salsa::Database::record_memo_layer(&mut db);
         State::get(&db).set_bits(&mut db).to(1);
@@ -1187,10 +1178,7 @@ fn damaged_creator_guards_preserve_independent_diagnostics() {
     for damage in 0..5 {
         let mut db = Db::default();
         State::new(&db, 0);
-        assert!(salsa::PersistenceExt::keep_fields_over_layers::<
-            SavedScratch<'static>,
-            (u32,),
-        >(&mut db));
+        salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
         read_output_only(&db, 0);
         salsa::Database::record_memo_layer(&mut db);
         State::get(&db).set_bits(&mut db).to(1);
@@ -1267,10 +1255,7 @@ fn tracing_rejected_output_variants_does_not_refresh_stale_fields() {
     fn run() -> Vec<&'static str> {
         let mut db = Db::default();
         State::new(&db, 0);
-        assert!(salsa::PersistenceExt::keep_fields_over_layers::<
-            SavedScratch<'static>,
-            (u32,),
-        >(&mut db));
+        salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
         assert_eq!(native_output_with_reader_root(&db), 0);
         salsa::Database::record_memo_layer(&mut db);
         State::get(&db).set_bits(&mut db).to(1);
@@ -1309,10 +1294,7 @@ fn retained_descendant_diagnostics_do_not_require_live_fields() {
     for format in 0..6 {
         let mut db = Db::default();
         State::new(&db, 0);
-        assert!(salsa::PersistenceExt::keep_fields_over_layers::<
-            SavedScratch<'static>,
-            (u32,),
-        >(&mut db));
+        salsa::PersistenceExt::keep_fields_over_layers::<SavedScratch<'static>, (u32,)>(&mut db);
         assert_eq!(native_output_with_reader_root(&db), 0);
         salsa::Database::record_memo_layer(&mut db);
         State::get(&db).set_bits(&mut db).to(1);

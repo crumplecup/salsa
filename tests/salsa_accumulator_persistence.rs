@@ -2093,10 +2093,9 @@ fn live_output_owner_variants_require_unchanged_fields_and_ownership() {
     for bits in [0, 3] {
         for mode in 0..=6 {
             let mut db = new_db(bits);
-            assert!(salsa::PersistenceExt::keep_fields_over_layers::<
-                OwnedOutput<'static>,
-                (u32, u32),
-            >(&mut db));
+            salsa::PersistenceExt::keep_fields_over_layers::<OwnedOutput<'static>, (u32, u32)>(
+                &mut db,
+            );
             for segmented in [false, true] {
                 capture_output_owner(&mut db, mode);
                 if segmented {
@@ -2125,10 +2124,7 @@ fn live_output_owner_variants_require_unchanged_fields_and_ownership() {
 #[test]
 fn output_guards_keep_identical_identities_separate_between_creators() {
     let mut db = new_db(0);
-    assert!(salsa::PersistenceExt::keep_fields_over_layers::<
-        OwnedOutput<'static>,
-        (u32, u32),
-    >(&mut db));
+    salsa::PersistenceExt::keep_fields_over_layers::<OwnedOutput<'static>, (u32, u32)>(&mut db);
     let read = |db: &Db, mode| {
         let (_, output) = output_owner(db, Key::new(db, mode));
         (output.as_id(), output.value(db))
@@ -2178,10 +2174,9 @@ fn restored_output_owner_variants_reuse_persisted_field_guards() {
     for format in ["json", "binary", "segments"] {
         for mode in [0, 4] {
             let mut db = new_db(3);
-            assert!(salsa::PersistenceExt::keep_fields_over_layers::<
-                OwnedOutput<'static>,
-                (u32, u32),
-            >(&mut db));
+            salsa::PersistenceExt::keep_fields_over_layers::<OwnedOutput<'static>, (u32, u32)>(
+                &mut db,
+            );
             capture_output_owner(&mut db, mode);
             let mut db = match format {
                 "json" => restore(&save(&mut db)),
@@ -2223,10 +2218,9 @@ fn output_owner_variants_reattach_ownership_after_retirement() {
                 spill.then(|| Arc::new(Store::default()) as Arc<dyn salsa::SpillStore>),
             );
             let mut db = new_db(3);
-            assert!(salsa::PersistenceExt::keep_fields_over_layers::<
-                OwnedOutput<'static>,
-                (u32, u32),
-            >(&mut db));
+            salsa::PersistenceExt::keep_fields_over_layers::<OwnedOutput<'static>, (u32, u32)>(
+                &mut db,
+            );
             salsa::register_query_ownership::<output_owner, Db>(&mut db, leaf_owner).unwrap();
             let owners = [State::get(&db).as_id()];
             salsa::activate_owner_roots(&mut db, &owners);

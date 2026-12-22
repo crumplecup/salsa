@@ -222,10 +222,7 @@ fn a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_
 #[test]
 fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
     let mut db = Db::default();
-    assert!(
-        salsa::PersistenceExt::keep_fields_over_layers::<Made<'static>, (usize, usize)>(&mut db),
-        "not vacuous: the fields are the ones said"
-    );
+    salsa::PersistenceExt::keep_fields_over_layers::<Made<'static>, (usize, usize)>(&mut db);
     Edited::new(&db, 1);
     Untouched::new(&db, 1);
     assert_eq!(what_it_says(&db), 1);

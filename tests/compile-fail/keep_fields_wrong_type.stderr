@@ -1,0 +1,23 @@
+error[E0271]: type mismatch resolving `<Made<'static> as Configuration>::Fields<'static> == (String,)`
+  --> tests/compile-fail/keep_fields_wrong_type.rs:27:8
+   |
+27 |     db.keep_fields_over_layers::<Made<'static>, (String,)>();
+   |        ^^^^^^^^^^^^^^^^^^^^^^^ type mismatch resolving `<Made<'static> as Configuration>::Fields<'static> == (String,)`
+   |
+note: expected this to be `(String,)`
+  --> tests/compile-fail/keep_fields_wrong_type.rs:10:1
+   |
+10 | #[salsa::tracked]
+   | ^^^^^^^^^^^^^^^^^
+   = note: expected tuple `(String,)`
+              found tuple `(usize,)`
+note: required by a bound in `keep_fields_over_layers`
+  --> src/database.rs
+   |
+   |     pub trait PersistenceExt: crate::Database {
+...
+   |         fn keep_fields_over_layers<S, F: Clone + 'static>(&mut self)
+...
+   |                 crate::tracked_struct::Configuration<Fields<'static> = F>,
+   |                                                      ^^^^^^^^^^^^^^^^^^^ required by this bound in `PersistenceExt::keep_fields_over_layers`
+   = note: this error originates in the macro `salsa::plumbing::setup_tracked_struct` which comes from the expansion of the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)

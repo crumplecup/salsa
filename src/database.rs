@@ -512,21 +512,27 @@ mod persistence {
 
         /// Have a layer put back the fields of the tracked struct `S`, whose fields are of the types of `F` in order, as it puts back memos: what a recorded layer writes
         /// in them is kept in the layer, and what they held before, with when each was last written, is put back. A struct whose fields a layer does not put back is
-        /// written back by running again the query that made it, which dates a field with a value it may never have changed from. Returns whether `F` is the fields of
-        /// `S`.
-        fn keep_fields_over_layers<S, F: Clone + 'static>(&mut self) -> bool
+        /// written back by running again the query that made it, which dates a field with a value it may never have changed from. `F` is the fields of `S`: a type that is
+        /// not is refused when the code is built.
+        fn keep_fields_over_layers<S, F: Clone + 'static>(&mut self)
         where
-            S: crate::salsa_struct::InDb<Self>,
+            S: crate::tracked_struct::TrackedStructInDb<Self>,
+            Self: crate::zalsa::StoresJar<
+                    crate::tracked_struct::JarImpl<
+                        <S as crate::tracked_struct::TrackedStructInDb<Self>>::Configuration,
+                    >,
+                >,
+            <S as crate::tracked_struct::TrackedStructInDb<Self>>::Configuration:
+                crate::tracked_struct::Configuration<Fields<'static> = F>,
         {
             let zalsa = self.zalsa_mut();
-            let indices: Vec<_> = <S as crate::salsa_struct::InDb<Self>>::indices()
-                .iter()
-                .collect();
-            indices.into_iter().all(|index| {
-                zalsa
-                    .ingredient_at(index)
-                    .keep_fields_with(Box::new(<F as Clone>::clone as fn(&F) -> F))
-            })
+            let jar = <Self as crate::zalsa::StoresJar<
+                crate::tracked_struct::JarImpl<
+                    <S as crate::tracked_struct::TrackedStructInDb<Self>>::Configuration,
+                >,
+            >>::jar(zalsa);
+            crate::storage_layout::Headed::<Self>::head(jar)
+                .keep_fields_with(<F as Clone>::clone as fn(&F) -> F);
         }
 
         /// Verify every persisted memo at the current revision, running again the queries whose

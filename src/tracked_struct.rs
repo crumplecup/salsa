@@ -190,6 +190,9 @@ impl<Db: crate::Database, C: Configuration> Jar<Db> for JarImpl<C> {
 }
 
 pub trait TrackedStructInDb<Db: Database>: SalsaStructInDb {
+    /// The configuration of the struct: what its ingredient is made from, and the type of its fields.
+    type Configuration: Configuration;
+
     /// Converts the identifier for this tracked struct into a `DatabaseKeyIndex`.
     fn database_key_index(zalsa: &Zalsa<Db>, id: Id) -> DatabaseKeyIndex;
 }
@@ -1659,14 +1662,6 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    #[cfg(feature = "persistence")]
-    fn keep_fields_with(&self, cloner: Box<dyn std::any::Any>) -> bool {
-        cloner
-            .downcast::<FieldCloner<C>>()
-            .is_ok_and(|cloner| self.cloner.set(*cloner).is_ok() || self.cloner.get().is_some())
-    }
-
-    #[cfg(feature = "persistence")]
     fn keeps_fields(&self) -> bool {
         self.cloner.get().is_some()
     }
@@ -1712,6 +1707,14 @@ impl<C> IngredientImpl<C>
 where
     C: Configuration,
 {
+    /// Say how the fields of the structs are copied, so that a layer puts them back: what the struct's fields are is the type of the
+    /// function, so there is no type to check.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn keep_fields_with(&self, cloner: FieldCloner<C>) {
+        // A cloner that was set stays: it is the one of the same fields, which is all that there is to set.
+        let _ = self.cloner.set(cloner);
+    }
+
     fn delete_stale_struct<Db: Database>(
         &self,
         zalsa: crate::ingredient::OwnZalsa<'_, Db>,

@@ -2572,44 +2572,6 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn keep_fields_with(&self, _cloner: Box<dyn std::any::Any>) -> bool {
-        // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _cloner: Box<dyn std::any::Any>,
-            _o: Marker<'o, Db>,
-        }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
-            type Out<'a>
-                = bool
-            where
-                Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                ingredient.keep_fields_with(self._cloner)
-            }
-            fn absent<'a>(self) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                <bool as Absent>::absent()
-            }
-        }
-        match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
-                self.jars,
-                slot,
-                Op {
-                    _cloner,
-                    _o: ::std::marker::PhantomData,
-                },
-            ),
-            None => <bool as Absent>::absent(),
-        }
-    }
-
-    #[cfg(feature = "persistence")]
     pub(crate) fn keeps_fields(&self) -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {

@@ -600,13 +600,6 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     // What an ingredient does to take part in memo layers: keeping the fields of tracked structs across a layer, and keeping the results of
     // a flip by what they read (see `crate::variants`). The ingredients that hold nothing a layer keeps leave these as they are.
     #[cfg(feature = "persistence")]
-    /// Say how the fields of the struct are copied, so that a layer puts them back: for the ingredient of a tracked struct whose fields are of the type the function copies.
-    #[doc(hidden)]
-    fn keep_fields_with(&self, _cloner: Box<dyn std::any::Any>) -> bool {
-        false
-    }
-
-    #[cfg(feature = "persistence")]
     /// Whether a layer puts back the fields of the struct.
     #[doc(hidden)]
     fn keeps_fields(&self) -> bool {

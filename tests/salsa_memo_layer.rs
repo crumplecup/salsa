@@ -155,10 +155,7 @@ fn a_maker_whose_struct_the_flip_changed_a_field_of_is_run_again_by_the_swap() {
 
 fn recorded_fields(db: &mut Db) -> (Setting, salsa::MemoLayer<Db>) {
     let setting = Setting::new(db, 1);
-    assert!(salsa::PersistenceExt::keep_fields_over_layers::<
-        Cell<'static>,
-        (usize, usize),
-    >(db));
+    salsa::PersistenceExt::keep_fields_over_layers::<Cell<'static>, (usize, usize)>(db);
     assert_eq!(tens(db), 0);
     assert_eq!(outer(db), 6);
     db.record_memo_layer();

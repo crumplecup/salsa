@@ -373,6 +373,8 @@ macro_rules! setup_tracked_struct {
             where
                 $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
             {
+                type Configuration = $Configuration;
+
                 fn database_key_index(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::DatabaseKeyIndex {
                     $Configuration::ingredient_(zalsa).database_key_index(id)
                 }
