@@ -49,6 +49,24 @@ impl<'z, Db: Database> OwnStorage<'z, Db> for crate::zalsa::IngredientInspection
     }
 }
 
+impl<'z, I, Db: Database> Bound<'z, I, Db> {
+    /// The first ingredient of the jar `J` in `zalsa`, with the storage it was found in: the database says it has the jar (`StoresJar`), so
+    /// there is nothing to look up and the ingredient is the one of this storage.
+    #[inline(always)]
+    pub fn of_jar<J: crate::ingredient::Jar<Db>>(zalsa: &'z Zalsa<Db>) -> Self
+    where
+        Db: crate::zalsa::StoresJar<J>,
+        J::Ingredients: crate::storage_layout::Headed<Db, Head = I>,
+    {
+        Self {
+            zalsa,
+            ingredient: <J::Ingredients as crate::storage_layout::Headed<Db>>::head(
+                <Db as crate::zalsa::StoresJar<J>>::jar(zalsa),
+            ),
+        }
+    }
+}
+
 impl<'z, I: ?Sized, Db: Database> Bound<'z, I, Db> {
     /// The ingredient that a method was called on, with the storage it was given as the one the ingredient was found in (`own`: an
     /// [`OwnStorage`], which only the lookups that find an ingredient in a storage make): the pair is the one the call gave.
