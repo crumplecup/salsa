@@ -2,12 +2,12 @@
 //! macro.
 
 #[salsa::tracked(cycle_fn = recover, cycle_result = 0)]
-fn query(_db: &dyn salsa::Database) -> u32 {
+fn query(_db: &impl salsa::Database) -> u32 {
     0
 }
 
 fn recover(
-    _db: &dyn salsa::Database,
+    _db: &impl salsa::Database,
     _cycle: &salsa::Cycle,
     _last: &u32,
     value: u32,

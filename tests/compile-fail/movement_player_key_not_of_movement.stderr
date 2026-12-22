@@ -1,28 +1,28 @@
 error[E0521]: borrowed data escapes outside of closure
-  --> tests/compile-fail/movement_player_key_not_of_movement.rs:20:13
+  --> tests/compile-fail/movement_player_key_not_of_movement.rs:30:13
    |
-17 |       salsa::with_session(&db as &dyn Database, |session| {
-   |                                                  -------
-   |                                                  |
-   |                                                  `session` is only valid in the closure body
-   |                                                  has type `&Session<'_, '1, dyn Database>`
+27 |       salsa::with_session(&db, |session| {
+   |                                 -------
+   |                                 |
+   |                                 `session` is only valid in the closure body
+   |                                 has type `&Session<'_, '1, TestDb>`
 ...
-20 | /             movement
-21 | |                 .player(&db as &dyn Database, |player| {
-22 | |                     double::in_session(player, key);
-23 | |                 })
+30 | /             movement
+31 | |                 .player(&db, |player| {
+32 | |                     double::in_session(player, key);
+33 | |                 })
    | |                  ^
    | |                  |
    | |__________________`session` escapes the closure body here
    |                    argument requires that `'1` must outlive `'static`
 
 error[E0521]: borrowed data escapes outside of closure
-  --> tests/compile-fail/movement_player_key_not_of_movement.rs:22:21
+  --> tests/compile-fail/movement_player_key_not_of_movement.rs:32:21
    |
-18 |         let key = session.adopt(cell).unwrap();
+28 |         let key = session.adopt(cell).unwrap();
    |             --- `key` declared here, outside of the closure body
-19 |         salsa::with_movement(&db as &dyn Database, |movement| {
-   |                                                     -------- `movement` is only valid in the closure body
+29 |         salsa::with_movement(&db, |movement| {
+   |                                    -------- `movement` is only valid in the closure body
 ...
-22 |                     double::in_session(player, key);
+32 |                     double::in_session(player, key);
    |                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `movement` escapes the closure body here

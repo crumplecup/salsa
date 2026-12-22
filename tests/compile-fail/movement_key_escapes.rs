@@ -1,4 +1,14 @@
-use salsa::Database;
+trait Needs: salsa::Database + salsa::Has<Cell> {}
+
+#[salsa::db(jars(Cell))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct Cell {
@@ -6,9 +16,9 @@ struct Cell {
 }
 
 fn main() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 1);
     // A key of a movement does not outlast it, so it cannot be used in a later movement.
-    let kept = salsa::with_movement(&db as &dyn Database, |movement| movement.adopt(cell).unwrap()).unwrap();
+    let kept = salsa::with_movement(&db, |movement| movement.adopt(cell).unwrap()).unwrap();
     let _ = kept;
 }

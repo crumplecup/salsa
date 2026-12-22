@@ -4,7 +4,7 @@ use salsa::Database as Db;
 struct MyInput {}
 
 #[salsa::tracked]
-fn tracked_fn<'db>(_db: &'db dyn Db, _: (), _: &'db str) {}
+fn tracked_fn<'db>(_db: &'db impl Db, _: (), _: &'db str) {}
 
 #[salsa::interned]
 struct Interned<'db> {

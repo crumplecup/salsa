@@ -1,5 +1,17 @@
 use salsa::prelude::*;
 
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<tracked_fn> {}
+
+#[salsa::db(jars(MyInput, MyTracked<'static>, tracked_fn))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 #[salsa::input]
 struct MyInput {
     field: u32,
@@ -11,12 +23,12 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked]
-fn tracked_fn<'db>(db: &'db dyn salsa::Database, input: MyInput) -> MyTracked<'db> {
+fn tracked_fn<'db>(db: &'db impl Needs, input: MyInput) -> MyTracked<'db> {
     MyTracked::new(db, input.field(db) / 2)
 }
 
 fn main() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = MyInput::new(&db, 22);
     let tracked = tracked_fn(&db, input);
     input.set_field(&mut db).to(24);

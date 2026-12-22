@@ -1,4 +1,5 @@
-use salsa::Database as Db;
+trait Needs: salsa::Database + salsa::Has<MyInput> {}
+
 
 #[salsa::input]
 struct MyInput {
@@ -12,13 +13,13 @@ struct ContainsRef<'db> {
 }
 
 #[salsa::tracked]
-fn tracked_fn_return_ref<'db>(db: &'db dyn Db, input: MyInput) -> &'db str {
+fn tracked_fn_return_ref<'db>(db: &'db impl Needs, input: MyInput) -> &'db str {
     input.text(db)
 }
 
 #[salsa::tracked]
 fn tracked_fn_return_struct_containing_ref<'db>(
-    db: &'db dyn Db,
+    db: &'db impl Needs,
     input: MyInput,
 ) -> ContainsRef<'db> {
     ContainsRef {
@@ -28,7 +29,7 @@ fn tracked_fn_return_struct_containing_ref<'db>(
 
 #[salsa::tracked]
 fn tracked_fn_return_struct_containing_ref_elided_explicit<'db>(
-    db: &'db dyn Db,
+    db: &'db impl Needs,
     input: MyInput,
 ) -> ContainsRef<'_> {
     ContainsRef {

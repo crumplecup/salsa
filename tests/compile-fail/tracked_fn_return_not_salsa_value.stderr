@@ -1,8 +1,8 @@
 error[E0277]: `NotSalsaValue<'db>` can't be kept across revisions
-  --> tests/compile-fail/tracked_fn_return_not_salsa_value.rs:14:58
+  --> tests/compile-fail/tracked_fn_return_not_salsa_value.rs:14:59
    |
-14 | fn tracked_fn<'db>(_db: &'db dyn Db, _input: MyInput) -> NotSalsaValue<'db> {
-   |                                                          ^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
+14 | fn tracked_fn<'db>(_db: &'db impl Db, _input: MyInput) -> NotSalsaValue<'db> {
+   |                                                           ^^^^^^^^^^^^^^^^^^ unsatisfied trait bound
    |
 help: the trait `Retained` is not implemented for `NotSalsaValue<'db>`
   --> tests/compile-fail/tracked_fn_return_not_salsa_value.rs:11:1

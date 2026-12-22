@@ -1,5 +1,7 @@
 use salsa::Database as Db;
 
+trait Needs: salsa::Database + Db + salsa::Has<MyInput> + salsa::Has<MyInterned<'static>> + salsa::Has<MyTracked<'static>> + salsa::Has<tracked_fn> {}
+
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct StaticField;
 
@@ -27,7 +29,7 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked]
-fn tracked_fn(db: &dyn Db, input: MyInput, _field: StaticField) -> StaticQueryResult {
+fn tracked_fn(db: &impl Needs, input: MyInput, _field: StaticField) -> StaticQueryResult {
     _ = input.field(db);
     StaticQueryResult
 }

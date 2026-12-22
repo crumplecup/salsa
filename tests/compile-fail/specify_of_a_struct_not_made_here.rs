@@ -1,4 +1,4 @@
-use salsa::Database;
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Node<'static>> + salsa::Has<extra> + salsa::Has<made_elsewhere> + salsa::Has<specifies> {}
 
 #[salsa::input]
 struct Cell {
@@ -11,17 +11,17 @@ struct Node<'db> {
 }
 
 #[salsa::tracked(specify)]
-fn extra<'db>(_db: &'db dyn Database, _node: Node<'db>) -> u32 {
+fn extra<'db>(_db: &'db impl Needs, _node: Node<'db>) -> u32 {
     0
 }
 
 #[salsa::tracked(returns(copy))]
-fn made_elsewhere(db: &dyn Database, cell: Cell) -> Node<'_> {
+fn made_elsewhere(db: &impl Needs, cell: Cell) -> Node<'_> {
     Node::new(db, *cell.value(db))
 }
 
 #[salsa::tracked]
-fn specifies(db: &dyn Database, cell: Cell) {
+fn specifies(db: &impl Needs, cell: Cell) {
     let node = made_elsewhere(db, cell);
     salsa::with_query(db, |query| {
         // The struct was made by another query: the query can adopt it (it is there to be read), and that is not the proof

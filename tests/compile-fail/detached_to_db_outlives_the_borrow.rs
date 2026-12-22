@@ -1,4 +1,16 @@
-use salsa::{Database, Detached};
+use salsa::Detached;
+
+trait Needs: salsa::Database + salsa::Has<Node<'static>> {}
+
+#[salsa::db(jars(Node<'static>))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::tracked]
 struct Node<'db> {
@@ -6,9 +18,9 @@ struct Node<'db> {
 }
 
 fn escape(kept: Detached<Node<'static>>) -> Node<'static> {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     // What is found again is for as long as the database is borrowed, and no longer.
-    kept.to_db(&db as &dyn Database).unwrap()
+    kept.to_db(&db).unwrap()
 }
 
 fn main() {}

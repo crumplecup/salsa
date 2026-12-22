@@ -1,23 +1,23 @@
 error: `singleton` option not allowed here
-  --> tests/compile-fail/singleton_only_for_input.rs:11:18
+  --> tests/compile-fail/singleton_only_for_input.rs:14:18
    |
-11 | #[salsa::tracked(singleton)]
+14 | #[salsa::tracked(singleton)]
    |                  ^^^^^^^^^
 
 error: `singleton` option not allowed here
-  --> tests/compile-fail/singleton_only_for_input.rs:16:19
+  --> tests/compile-fail/singleton_only_for_input.rs:19:19
    |
-16 | #[salsa::interned(singleton)]
+19 | #[salsa::interned(singleton)]
    |                   ^^^^^^^^^
 
 error: `singleton` option not allowed here
-  --> tests/compile-fail/singleton_only_for_input.rs:21:18
+  --> tests/compile-fail/singleton_only_for_input.rs:24:18
    |
-21 | #[salsa::tracked(singleton)]
+24 | #[salsa::tracked(singleton)]
    |                  ^^^^^^^^^
 
 error: `singleton` option not allowed here
-  --> tests/compile-fail/singleton_only_for_input.rs:26:22
+  --> tests/compile-fail/singleton_only_for_input.rs:29:22
    |
-26 | #[salsa::accumulator(singleton)]
+29 | #[salsa::accumulator(singleton)]
    |                      ^^^^^^^^^

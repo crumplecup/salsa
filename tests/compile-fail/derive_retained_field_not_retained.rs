@@ -6,7 +6,7 @@ struct Bad<'db> {
 }
 
 #[salsa::tracked]
-fn returns_bad<'db>(_db: &'db dyn salsa::Database) -> Bad<'db> {
+fn returns_bad<'db>(_db: &'db impl salsa::Database) -> Bad<'db> {
     Bad { field: &0 }
 }
 

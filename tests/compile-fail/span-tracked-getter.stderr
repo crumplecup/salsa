@@ -1,30 +1,30 @@
 error[E0308]: mismatched types
- --> tests/compile-fail/span-tracked-getter.rs:9:13
-  |
-9 |     x.field(22);
-  |       ----- ^^ expected `&_`, found integer
-  |       |
-  |       arguments to this method are incorrect
-  |
-  = note: expected reference `&_`
-                  found type `{integer}`
+  --> tests/compile-fail/span-tracked-getter.rs:21:13
+   |
+21 |     x.field(22);
+   |       ----- ^^ expected `&_`, found integer
+   |       |
+   |       arguments to this method are incorrect
+   |
+   = note: expected reference `&_`
+                   found type `{integer}`
 note: method defined here
- --> tests/compile-fail/span-tracked-getter.rs:3:5
-  |
-1 | #[salsa::tracked]
-  | -----------------
-2 | pub struct MyTracked<'db> {
-3 |     field: u32,
-  |     ^^^^^
+  --> tests/compile-fail/span-tracked-getter.rs:15:5
+   |
+13 | #[salsa::tracked]
+   | -----------------
+14 | pub struct MyTracked<'db> {
+15 |     field: u32,
+   |     ^^^^^
 help: consider borrowing here
-  |
-9 |     x.field(&22);
-  |             +
+   |
+21 |     x.field(&22);
+   |             +
 
 warning: variable does not need to be mutable
-  --> tests/compile-fail/span-tracked-getter.rs:13:9
+  --> tests/compile-fail/span-tracked-getter.rs:25:9
    |
-13 |     let mut db = salsa::DatabaseImpl::new();
+25 |     let mut db = TestDb::default();
    |         ----^^
    |         |
    |         help: remove this `mut`

@@ -1,3 +1,5 @@
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Input2> + salsa::Has<Input3> + salsa::Has<Input4> + salsa::Has<Input5> + salsa::Has<InvalidInput> + salsa::Has<InvalidInput2> + salsa::Has<InvalidInput3> {}
+
 #[salsa::input(persist)]
 struct Input {
     text: String,
@@ -39,17 +41,17 @@ struct InvalidInput3 {
 }
 
 #[salsa::tracked(persist)]
-fn tracked_fn(db: &dyn salsa::Database, input: Input) -> String {
+fn tracked_fn(db: &impl Needs, input: Input) -> String {
     input.text(db).clone()
 }
 
 #[salsa::tracked(persist())]
-fn tracked_fn2(db: &dyn salsa::Database, input: Input) -> String {
+fn tracked_fn2(db: &impl Needs, input: Input) -> String {
     input.text(db).clone()
 }
 
 #[salsa::tracked(persist(serialize = serde::Serialize::serialize, deserialize = serde::Deserialize::deserialize))]
-fn invalid_tracked_fn(db: &dyn salsa::Database, input: Input) -> String {
+fn invalid_tracked_fn(db: &impl Needs, input: Input) -> String {
     input.text(db).clone()
 }
 

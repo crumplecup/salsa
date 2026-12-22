@@ -5,7 +5,7 @@ error: lifetime may not live long enough
    |                                       ------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
    |                                       |    |
    |                                       |    return type of closure is Branded<'_, '2, Node<'_>, salsa::plumbing::One<salsa::plumbing::tracked_struct::Value<Node<'_>>>>
-   |                                       has type `&Query<'_, '1, dyn Database>`
+   |                                       has type `&Query<'_, '1, impl Needs>`
    |
    = note: requirement occurs because of the type `Branded<'_, '_, Node<'_>, salsa::plumbing::One<salsa::plumbing::tracked_struct::Value<Node<'_>>>>`, which makes the generic argument `'_` invariant
    = note: the struct `Branded<'s, 'b, S, Sh>` is invariant over the parameter `'b`

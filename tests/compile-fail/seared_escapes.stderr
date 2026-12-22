@@ -5,7 +5,7 @@ error: lifetime may not live long enough
    |                                       ------ ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ returning this value requires that `'1` must outlive `'2`
    |                                       |    |
    |                                       |    return type of closure is Seared<'_, '2, u32>
-   |                                       has type `&Query<'_, '1, dyn Database>`
+   |                                       has type `&Query<'_, '1, impl Needs>`
    |
    = note: requirement occurs because of the type `Seared<'_, '_, u32>`, which makes the generic argument `'_` invariant
    = note: the struct `Seared<'s, 'b, T>` is invariant over the parameter `'b`

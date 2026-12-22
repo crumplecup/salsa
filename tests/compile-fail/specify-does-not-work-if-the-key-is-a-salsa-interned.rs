@@ -2,6 +2,9 @@
 //! compilation fails
 #![allow(warnings)]
 
+trait Needs: salsa::Database + salsa::Has<MyInterned<'static>> + salsa::Has<MyTracked<'static>> {}
+
+
 #[salsa::interned]
 struct MyInterned<'db> {
     field: u32,
@@ -13,7 +16,7 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(specify)]
-fn tracked_fn<'db>(db: &'db dyn salsa::Database, input: MyInterned<'db>) -> MyTracked<'db> {
+fn tracked_fn<'db>(db: &'db impl Needs, input: MyInterned<'db>) -> MyTracked<'db> {
     MyTracked::new(db, input.field(db) * 2)
 }
 

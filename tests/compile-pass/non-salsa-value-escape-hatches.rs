@@ -22,7 +22,7 @@ struct TrackedWithFieldEscape<'db> {
 
 #[salsa::tracked(unsafe(non_salsa_values))]
 fn tracked_fn<'db>(
-    _db: &'db dyn salsa::Database,
+    _db: &'db impl salsa::Database,
     _value: NotSalsaValue<'db>,
     _other: u32,
 ) {

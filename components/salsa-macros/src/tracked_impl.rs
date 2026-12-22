@@ -148,6 +148,7 @@ impl Macro {
             parse_quote! {
                 #salsa_tracked_attr
                 #[allow(non_snake_case)]
+                #[doc(hidden)]
                 #fn_vis fn #jar_name<#db_lt>(db: #db_ty, this: #body_self_ty, #(#input_ids: #input_tys),*) -> #output_ty {
                     <#body_self_ty as #InnerTrait>::#inner_fn_name(this, db, #(#input_ids),*)
                 }
@@ -156,6 +157,7 @@ impl Macro {
             parse_quote! {
                 #salsa_tracked_attr
                 #[allow(non_snake_case)]
+                #[doc(hidden)]
                 #fn_vis fn #jar_name<#db_lt>(db: #db_ty, #(#input_ids: #input_tys),*) -> #output_ty {
                     <#body_self_ty as #InnerTrait>::#inner_fn_name(db, #(#input_ids),*)
                 }

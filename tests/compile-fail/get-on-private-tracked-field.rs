@@ -5,7 +5,7 @@ mod a {
     }
 }
 
-fn test<'db>(db: &'db dyn salsa::Database, tracked: a::MyTracked<'db>) {
+fn test<'db>(db: &'db impl salsa::Database, tracked: a::MyTracked<'db>) {
     tracked.field(db);
 }
 

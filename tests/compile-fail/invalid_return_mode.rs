@@ -1,4 +1,5 @@
-use salsa::Database as Db;
+trait Needs: salsa::Database + salsa::Has<MyInput> {}
+
 
 #[salsa::input]
 struct MyInput {
@@ -7,7 +8,7 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(not_a_return_mode))]
-fn tracked_fn_invalid_return_mode(db: &dyn Db, input: MyInput) -> String {
+fn tracked_fn_invalid_return_mode(db: &impl Needs, input: MyInput) -> String {
     input.text(db)
 }
 

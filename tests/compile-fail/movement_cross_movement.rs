@@ -1,4 +1,14 @@
-use salsa::Database;
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> {}
+
+#[salsa::db(jars(Cell, double))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct Cell {
@@ -6,20 +16,20 @@ struct Cell {
 }
 
 #[salsa::tracked(returns(copy))]
-fn double(db: &dyn Database, cell: Cell) -> u32 {
+fn double(db: &impl Needs, cell: Cell) -> u32 {
     cell.value(db) * 2
 }
 
 fn main() {
-    let a = salsa::DatabaseImpl::default();
-    let b = salsa::DatabaseImpl::default();
+    let a = TestDb::default();
+    let b = TestDb::default();
     let cell = Cell::new(&a, 1);
-    salsa::with_movement(&a as &dyn Database, |movement_a| {
+    salsa::with_movement(&a, |movement_a| {
         let cell = movement_a.adopt(cell).unwrap();
         // A key that one movement admitted is not accepted by the players of another.
-        salsa::with_movement(&b as &dyn Database, |movement_b| {
+        salsa::with_movement(&b, |movement_b| {
             movement_b
-                .player(&b as &dyn Database, |session| {
+                .player(&b, |session| {
                     double::in_session(session, cell);
                 })
                 .unwrap();
