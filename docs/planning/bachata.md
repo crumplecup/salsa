@@ -597,6 +597,17 @@ argument, which is the wrong direction. The shape that closes it: the registrar 
 placements with the boxes; `Registered<'b, J>` (built) yielding `Placed` for the jar's ingredients; the cache taking `Placed` in place of its two
 `lookup_jar_by_type` sites. The brand is the session's, as `Registered`'s is.
 
+Typed storage, what a placement proof can and cannot do on today's registry (2026-12-21): two things found while building `IngredientAt<K>`
+(the type at position `K` of what a jar makes, derived from `Jar::Ingredients`, so position and type are written once).
+- The registry is `Vec<Box<dyn Ingredient>>`, so turning an index into `&I` is a downcast whatever proves the index: with the proof it is still
+  `unsafe` (the same one, moved), without it it is a `TypeId` check. A proof removes the check only if the storage is typed. So the placement
+  proof and the typed list are one change, not two: the proof's job is to be the key into the list.
+- A session constructor that finds its ingredient through `Registered` instead of the static `IngredientCache` pays a hash lookup per call
+  where the cache pays one atomic load. That is a cost, so it is not done on the erased registry. Through a typed list the projection is a field
+  offset (prototype: 2 instructions against 34), and then the cache has nothing left to do.
+So the next step is the typed list itself at the lowest layer (`Store`), with `Registered` the key into it; `IngredientAt` waits in the tree
+(uncommitted: it has no consumer yet, and dead code is not committed) until then.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
