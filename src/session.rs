@@ -18,18 +18,45 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use crate::Cancelled;
 use crate::function::{Configuration, IngredientImpl};
 use crate::id::AsId;
+use crate::ingredient::Jar;
 use crate::ingredient_cache::Bound;
 use crate::input;
 use crate::nonce::Nonce;
 use crate::salsa_struct::{Detachable, SalsaStructInDb, SlotStruct};
 use crate::table::column::SlotGuard;
-use crate::zalsa::{StorageNonce, Zalsa};
+use crate::zalsa::{IngredientIndex, StorageNonce, StoresJar, Zalsa};
 use crate::zalsa_local::ZalsaLocal;
 use crate::{Database, Id};
 
 /// Invariant in `'b`: it can be neither shortened nor lengthened, so it is exactly one session's.
 #[derive(Clone, Copy)]
 struct Brand<'b>(PhantomData<fn(&'b ()) -> &'b ()>);
+
+/// The proof that the storage of the session `'b` has the jar `J`, and where its first ingredient is: made only by [`Session::registered`], and
+/// the brand is the session's, so it is not taken for another storage's (a lifetime would not tell them apart). Holding one, nothing looks the
+/// jar up again: that lookup is where "the jar was not registered" is a failure, and it is made once, by whoever makes the proof.
+#[doc(hidden)]
+pub struct Registered<'b, J> {
+    index: IngredientIndex,
+    _brand: Brand<'b>,
+    _jar: PhantomData<fn() -> J>,
+}
+
+impl<J> Clone for Registered<'_, J> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<J> Copy for Registered<'_, J> {}
+
+impl<J> Registered<'_, J> {
+    /// The index of the jar's first ingredient.
+    #[inline(always)]
+    pub fn index(self) -> IngredientIndex {
+        self.index
+    }
+}
 
 /// The database of a job.
 ///
@@ -585,6 +612,20 @@ impl<'s, 'b> Movement<'s, 'b> {
 }
 
 impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
+    /// The proof that this session's storage has the jar `J`, for a database that says it does (`StoresJar`).
+    #[doc(hidden)]
+    #[inline]
+    pub fn registered<J: Jar>(&self) -> Registered<'b, J>
+    where
+        Db: StoresJar<J>,
+    {
+        Registered {
+            index: self.db.jar_index(),
+            _brand: self._brand,
+            _jar: PhantomData,
+        }
+    }
+
     /// The door: what is known of a name made elsewhere is that it is a name. The slot is looked up
     /// in this session's storage, and a name that is not of it (made by another database) is not let in; what is
     /// found there is kept.

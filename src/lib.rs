@@ -540,7 +540,9 @@ pub mod plumbing {
     };
     #[cfg(feature = "persistence")]
     pub use crate::save::SaveContext;
-    pub use crate::session::{Branded, KeyedFn, Made, Query, Seared, Session, Slotted, TrackedFn};
+    pub use crate::session::{
+        Branded, KeyedFn, Made, Query, Registered, Seared, Session, Slotted, TrackedFn,
+    };
     pub use crate::storage::{HasStorage, Storage};
     pub use crate::table::column::{Many, One, Shape, SlotGuard};
     pub use crate::trace::dispatch::{Dispatch as TraceDispatch, Fallback as TraceFallback};
@@ -558,8 +560,8 @@ pub mod plumbing {
     #[cfg(feature = "persistence")]
     pub use crate::zalsa::OwnMemo;
     pub use crate::zalsa::{
-        ErasedJar, HasJar, IngredientIndex, JarKind, Registrar, Zalsa, ZalsaDatabase, register_jar,
-        views,
+        ErasedJar, HasJar, IngredientIndex, JarKind, Registrar, StoresJar, Zalsa, ZalsaDatabase,
+        register_jar, views,
     };
     #[cfg(feature = "persistence")]
     pub use crate::zalsa::{ExclusiveMemo, ExclusiveMemos, MemoInspection};
