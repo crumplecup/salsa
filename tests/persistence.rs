@@ -662,10 +662,13 @@ fn partial_query_interned() {
         .as_struct();
 
     // Directly re-intern the restored value to exercise the rebuilt key map.
-    let restored_i0_id = <MyInterned as salsa::plumbing::SalsaStructInDb>::entries(db.zalsa())
-        .next()
-        .unwrap()
-        .key_index();
+    let restored_i0_id = salsa::plumbing::interned::IngredientImpl::entries(
+        MyInterned::ingredient_bound(db.zalsa()),
+    )
+    .next()
+    .unwrap()
+    .key()
+    .key_index();
     assert_eq!(
         MyInterned::new(&db, "0".to_string()).as_id(),
         restored_i0_id

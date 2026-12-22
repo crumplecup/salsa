@@ -8,14 +8,6 @@ use test_log::test;
 
 trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<Log> + salsa::Has<CaptureBacktraceOnDrop> + salsa::Has<push_logs> + salsa::Has<push_a_logs> + salsa::Has<push_b_logs> {}
 
-#[salsa::db(jars(MyInput, Log, CaptureBacktraceOnDrop, push_logs, push_a_logs, push_b_logs))]
-#[derive(Default, Clone)]
-struct TestDb {
-    storage: salsa::Storage<Self>,
-}
-
-impl salsa::Database for TestDb {}
-
 common::databases!(jars(MyInput, Log, CaptureBacktraceOnDrop, push_logs, push_a_logs, push_b_logs));
 
 impl Needs for LoggerDatabase {}
@@ -25,8 +17,6 @@ impl Needs for EventLoggerDatabase {}
 impl Needs for DiscardLoggerDatabase {}
 
 impl Needs for ExecuteValidateLoggerDatabase {}
-
-impl Needs for TestDb {}
 
 #[salsa::input(debug)]
 struct MyInput {
@@ -283,7 +273,7 @@ fn get_a_logs_after_changing_b() {
 #[test]
 #[should_panic(expected = "cannot accumulate values outside of an active tracked function")]
 fn rejected_accumulator_can_access_query_stack_on_drop() {
-    TestDb::default().attach(|db| CaptureBacktraceOnDrop.accumulate(db));
+    LoggerDatabase::default().attach(|db| CaptureBacktraceOnDrop.accumulate(db));
 }
 
 #[salsa::accumulator]

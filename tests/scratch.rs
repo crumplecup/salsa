@@ -57,7 +57,7 @@ fn another_kind_can_be_used_inside() {
         type At<'db> = u32;
     }
     let db = TestDb::default();
-    let db: &impl Needs = &db;
+    let db = &db;
     let n = db.with_scratch::<Counter, _>(|seen| {
         seen.push("outer");
         db.with_scratch::<Other, _>(|n| {
@@ -72,7 +72,7 @@ fn another_kind_can_be_used_inside() {
 #[should_panic(expected = "already in use")]
 fn the_same_kind_cannot_be_used_inside_itself() {
     let db = TestDb::default();
-    let db: &impl Needs = &db;
+    let db = &db;
     db.with_scratch::<Counter, _>(|_| {
         db.with_scratch::<Counter, _>(|_| ());
     });
@@ -81,7 +81,7 @@ fn the_same_kind_cannot_be_used_inside_itself() {
 #[test]
 fn usable_again_after_a_panic_inside() {
     let db = TestDb::default();
-    let db: &impl Needs = &db;
+    let db = &db;
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         db.with_scratch::<Counter, _>(|_| panic!("inside"));
     }));

@@ -6,9 +6,9 @@ use salsa::{Database, Durability, Id};
 
 mod common;
 
-trait Needs: salsa::Database + salsa::Has<Interned> + salsa::Has<StableInput> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_x> {}
+trait Needs: salsa::Database + salsa::Has<Interned<'static>> + salsa::Has<StableInput> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_x> {}
 
-common::databases!(jars(Interned, StableInput, query_a, query_b, query_x));
+common::databases!(jars(Interned<'static>, StableInput, query_a, query_b, query_x));
 
 impl Needs for LoggerDatabase {}
 

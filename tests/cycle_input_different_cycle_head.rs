@@ -4,7 +4,7 @@
 
 use salsa::Setter as _;
 
-trait Needs: salsa::Database + MyDb + salsa::Has<Input> + salsa::Has<Interned> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> {}
+trait Needs: salsa::Database + MyDb + salsa::Has<Input> + salsa::Has<Interned<'static>> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> {}
 
 impl Needs for MyDbImpl {}
 
@@ -32,7 +32,7 @@ trait MyDb: salsa::Database {
     fn input(&self) -> Input;
 }
 
-#[salsa::db(jars(Input, Interned, query_a, query_b, query_c))]
+#[salsa::db(jars(Input, Interned<'static>, query_a, query_b, query_c))]
 #[derive(Clone, Default)]
 struct MyDbImpl {
     storage: salsa::Storage<Self>,

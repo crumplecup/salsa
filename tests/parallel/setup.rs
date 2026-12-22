@@ -20,7 +20,7 @@ macro_rules! knobs {
     /// behave on one specific thread. Note that this state is
     /// intentionally thread-local (apart from `signal`).
     #[salsa::db(jars($($jars)*))]
-            pub(crate) struct Knobs {
+            struct Knobs {
         storage: salsa::Storage<Self>,
 
         /// A kind of flexible barrier used to coordinate execution across

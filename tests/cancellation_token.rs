@@ -131,6 +131,12 @@ struct Outer {
 
 impl Database for Outer {}
 
+impl crate::common::HasLogger for Outer {
+    fn logger(&self) -> &crate::common::Logger {
+        self.inner.logger()
+    }
+}
+
 #[test]
 #[should_panic(expected = "Cannot change database mid-query")]
 fn attach_rejects_a_different_database_at_the_same_address() {
@@ -170,15 +176,19 @@ fn switching_to_a_database_at_the_same_address() {
     let inner = &outer.inner;
     assert!(std::ptr::addr_eq(&outer, inner));
 
-    let attached_token = || salsa::with_attached_database(|db| db.cancellation_token()).unwrap();
+    let nonce = || salsa::attached_nonce().unwrap();
     salsa::attach(&outer, || {
+        let outer_nonce = nonce();
         outer.cancellation_token().cancel();
         salsa::attach_allow_change(inner, || {
-            attached_token().cancel();
+            // What is attached is the other database, though it is at the same address.
+            assert!(nonce() != outer_nonce);
+            inner.cancellation_token().cancel();
             assert!(inner.cancellation_token().is_cancelled());
         });
         assert!(!inner.cancellation_token().is_cancelled());
-        assert!(attached_token().is_cancelled());
+        assert!(nonce() == outer_nonce);
+        assert!(outer.cancellation_token().is_cancelled());
     });
 }
 
@@ -202,7 +212,7 @@ fn nested_cycle_panic_defers_cancellation_until_outer_query_returns() {
 #[test]
 fn nested_attachment_keeps_cancellation_until_outer_detach() {
     let db = LoggerDatabase::default();
-    let view: &impl Needs = &db;
+    let view = &db;
     let token = db.cancellation_token();
 
     salsa::attach(view, || {
@@ -214,7 +224,7 @@ fn nested_attachment_keeps_cancellation_until_outer_detach() {
     });
 
     assert!(!token.is_cancelled());
-    assert!(salsa::with_attached_database(|_| ()).is_none());
+    assert!(salsa::attached_nonce().is_none());
 }
 
 #[test]
@@ -222,7 +232,7 @@ fn nested_attachment_keeps_cancellation_until_outer_detach() {
 fn nested_attachment_rejects_another_database() {
     let db = LoggerDatabase::default();
     let other = LoggerDatabase::default();
-    let view: &impl Needs = &db;
+    let view = &db;
 
     salsa::attach(view, || salsa::attach(&other, || ()));
 }

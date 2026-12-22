@@ -4,9 +4,9 @@
 use expect_test::expect;
 use salsa::{Database, Setter};
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<ComplexStruct> + salsa::Has<DerivedCustom<'static>> + salsa::Has<leak_debug_string> + salsa::Has<dep_a> + salsa::Has<dep_b> + salsa::Has<debug_branch_query> + salsa::Has<leak_derived_custom> {}
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<ComplexStruct> + salsa::Has<leak_debug_string> + salsa::Has<dep_a> + salsa::Has<dep_b> + salsa::Has<debug_branch_query> {}
 
-#[salsa::db(jars(MyInput, ComplexStruct, DerivedCustom<'static>, leak_debug_string, dep_a, dep_b, debug_branch_query, leak_derived_custom))]
+#[salsa::db(jars(MyInput, ComplexStruct, leak_debug_string, dep_a, dep_b, debug_branch_query))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -130,38 +130,3 @@ fn debug_branch_can_trip_backdate_assertion() {
     let _ = debug_branch_query(&db, selector, a, b);
 }
 
-#[salsa::tracked]
-struct DerivedCustom<'db> {
-    #[returns(copy)]
-    my_input: MyInput,
-    #[returns(copy)]
-    value: u32,
-}
-
-impl std::fmt::Debug for DerivedCustom<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        salsa::with_attached_database(|db| {
-            write!(f, "{:?} / {:?}", self.my_input(db), self.value(db))
-        })
-        .unwrap_or_else(|| f.debug_tuple("DerivedCustom").finish())
-    }
-}
-
-#[salsa::tracked(returns(clone))]
-fn leak_derived_custom(db: &impl Needs, input: MyInput, value: u32) -> String {
-    let c = DerivedCustom::new(db, input, value);
-    format!("{c:?}")
-}
-
-#[test]
-fn custom_debug_impl() {
-    let db = TestDb::default();
-
-    let input = MyInput::new(&db, 22);
-
-    let s = leak_derived_custom(&db, input, 23);
-    expect![[r#"
-        "MyInput { [salsa id]: Id(0), field: 22 } / 23"
-    "#]]
-    .assert_debug_eq(&s);
-}

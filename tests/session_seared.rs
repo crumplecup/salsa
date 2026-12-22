@@ -122,7 +122,7 @@ fn a_query_depends_on_a_method_it_read_through_what_it_gives_out() {
 fn what_a_method_gives_out_calls_it_as_the_method_is_called() {
     use salsa::plumbing::TrackedFn;
     let db = TestDb::default();
-    let dyn_db: &impl Needs = &db;
+    let dyn_db = &db;
     let cell = Cell::new(&db, 5);
 
     assert_eq!(Cell_scaled::handle().call(dyn_db, (cell, 7)), 35);

@@ -370,7 +370,7 @@ fn saved_query(db: &mut Db, query: &str) -> serde_json::Value {
         .iter()
         .find_map(|(index, value)| {
             let index = serde_json::from_str::<salsa::IngredientIndex>(index).unwrap();
-            (db.zalsa().lookup_ingredient(index).debug_name() == query).then(|| value.clone())
+            (db.ingredient_debug_name(index) == query).then(|| value.clone())
         })
         .unwrap_or_else(|| panic!("missing saved query {query}"))
 }

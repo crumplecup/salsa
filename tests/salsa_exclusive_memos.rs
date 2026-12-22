@@ -74,12 +74,7 @@ impl Db {
             .unwrap()
             .iter()
             .rev()
-            .find(|key| {
-                self.zalsa()
-                    .lookup_ingredient(key.ingredient_index())
-                    .debug_name()
-                    == name
-            })
+            .find(|key| self.ingredient_debug_name(key.ingredient_index()) == name)
             .unwrap()
     }
 
@@ -325,7 +320,10 @@ fn passive_inspection_preserves_slot_reuse_while_field_enumeration_keeps_slots_a
     }
 
     setting.set_value(&mut db).to(2);
-    let entries = <ReusableKey<'_> as SalsaStructInDb>::entries(db.zalsa()).collect::<Vec<_>>();
+    let entries = salsa::plumbing::interned::IngredientImpl::entries(
+        ReusableKey::ingredient_bound(db.zalsa()),
+    )
+    .collect::<Vec<_>>();
     assert_eq!(entries.len(), 1);
     let third = reusable_key(&db);
     assert_ne!(third.as_id(), second_id.next_generation().unwrap());

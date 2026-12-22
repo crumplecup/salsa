@@ -60,7 +60,7 @@ fn a_query_makes_a_struct_and_gives_back_a_handle_that_is_found_again() {
     let handle = make_node(&db, cell);
 
     // Found again with no session and no query, as the handle is data.
-    let dyn_db: &impl Needs = &db;
+    let dyn_db = &db;
     assert_eq!(*handle.to_db(dyn_db).unwrap().weight(dyn_db), 105);
 
     // And in a session, where it is a key.

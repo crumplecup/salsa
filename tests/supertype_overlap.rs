@@ -44,8 +44,7 @@ enum DirectOverlap {
 fn direct_overlap_detected() {
     let db = TestDb::default();
     let _name = Name::new(&db, "hello".to_string());
-    let _ =
-        <DirectOverlap as salsa::plumbing::SalsaStructInDb>::lookup_ingredient_index(db.zalsa());
+    let _ = <DirectOverlap as salsa::plumbing::InDb<TestDb>>::indices();
 }
 
 // ---- Test: transitive overlap (nested supertype contains same type) ----
@@ -67,9 +66,7 @@ enum TransitiveOverlap {
 fn transitive_overlap_detected() {
     let db = TestDb::default();
     let _name = Name::new(&db, "hello".to_string());
-    let _ = <TransitiveOverlap as salsa::plumbing::SalsaStructInDb>::lookup_ingredient_index(
-        db.zalsa(),
-    );
+    let _ = <TransitiveOverlap as salsa::plumbing::InDb<TestDb>>::indices();
 }
 
 // ---- Test: no overlap (disjoint types) ----
@@ -85,7 +82,7 @@ fn no_overlap_is_fine() {
     let db = TestDb::default();
     let _name = Name::new(&db, "hello".to_string());
     // This should NOT panic
-    let _ = <NoOverlap as salsa::plumbing::SalsaStructInDb>::lookup_ingredient_index(db.zalsa());
+    let _ = <NoOverlap as salsa::plumbing::InDb<TestDb>>::indices();
 }
 
 // ---- Test: no overlap with nesting (disjoint nested supertypes) ----
@@ -108,5 +105,5 @@ fn disjoint_nesting_is_fine() {
     let _name = Name::new(&db, "hello".to_string());
     // This should NOT panic
     let _ =
-        <DisjointOuter as salsa::plumbing::SalsaStructInDb>::lookup_ingredient_index(db.zalsa());
+        <DisjointOuter as salsa::plumbing::InDb<TestDb>>::indices();
 }

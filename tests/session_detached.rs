@@ -196,7 +196,7 @@ fn a_handle_is_found_again_for_a_database_with_no_session() {
     .unwrap();
 
     // As a query body has it: a database, and no session.
-    let dyn_db: &impl Needs = &db;
+    let dyn_db = &db;
     let node = node_kept.to_db(dyn_db).unwrap();
     assert_eq!(*node.weight(dyn_db), 105);
     assert_eq!(name_kept.to_db(dyn_db).unwrap().text(dyn_db), "hello");
