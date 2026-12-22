@@ -82,6 +82,10 @@ impl<'storage, Db: Database> Clone for MemoInspection<'storage, Db> {
 
 impl<'storage, Db: Database> Copy for MemoInspection<'storage, Db> {}
 
+// The inspection excludes query execution and slot reuse (see the type), so no slot is written while it is held.
+#[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
+impl<Db: Database> crate::table::Quiescent for MemoInspection<'_, Db> {}
+
 /// The table of a storage, in which no slot is reused while this lives.
 ///
 /// This is all that what reads a slot's id or generation without validating it needs: the guarantee is of the table, not of the whole
@@ -134,6 +138,10 @@ impl<'db, Db: Database> Clone for IngredientInspection<'db, Db> {
 }
 
 impl<'db, Db: Database> Copy for IngredientInspection<'db, Db> {}
+
+// It is a [`MemoInspection`] made for one ingredient.
+#[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
+impl<Db: Database> crate::table::Quiescent for IngredientInspection<'_, Db> {}
 
 impl<'db, Db: Database> std::ops::Deref for IngredientInspection<'db, Db> {
     type Target = MemoInspection<'db, Db>;
@@ -627,10 +635,19 @@ pub struct TrackedFieldMutation<'guard> {
     table: &'guard mut crate::table::Table,
 }
 
+/// The exclusive borrow of a table, as the right to change the contents of its slots: nothing else reads or writes a slot while it is
+/// held. Only [`TrackedFieldMutation::parts`] makes one, and it holds the borrow of the mutation for as long as it lives.
+#[cfg(feature = "persistence")]
+pub struct ExclusiveSlots<'guard>(std::marker::PhantomData<&'guard mut ()>);
+
+#[cfg(feature = "persistence")]
+impl crate::table::Exclusive for ExclusiveSlots<'_> {}
+
 #[cfg(feature = "persistence")]
 impl TrackedFieldMutation<'_> {
-    pub(crate) fn table(&mut self) -> &mut crate::table::Table {
-        self.table
+    /// The table to find slots in, and the right to change what is in them: the table is not changed while either is held.
+    pub(crate) fn parts(&mut self) -> (&crate::table::Table, ExclusiveSlots<'_>) {
+        (self.table, ExclusiveSlots(std::marker::PhantomData))
     }
 }
 

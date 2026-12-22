@@ -80,5 +80,5 @@ fn execute() {
 
     assert_eq!(tracked.len(), 1);
     assert_eq!(tracked[0].as_struct(), tracked1);
-    assert_eq!(tracked[0].value().fields().0, tracked1.field(&db));
+    assert_eq!(tracked[0].fields().0, tracked1.field(&db));
 }

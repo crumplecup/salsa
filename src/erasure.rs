@@ -103,6 +103,17 @@ impl<F: Family> Erasure<F> {
     }
 }
 
+impl<F: Family> Erasure<F> {
+    /// What is held at `'static`, written at the lifetime `'db` of the database, for the borrow `'a` of what holds it: what is
+    /// written is a value that was made in the database's borrow, which is what the lifetime says.
+    #[inline]
+    pub fn restore_mut_in<'a, 'db: 'a>(self, value: &'a mut F::At<'static>) -> &'a mut F::At<'db> {
+        // SAFETY: As for `restore_mut`: the value written is of the family at `'db`, and it is held until the table drops, which
+        // is before the database does, and read back only at the lifetime of a borrow of it.
+        unsafe { std::mem::transmute::<&'a mut F::At<'static>, &'a mut F::At<'db>>(value) }
+    }
+}
+
 /// The values that a query returns, as a family.
 pub struct OutputOf<C>(PhantomData<fn() -> C>);
 

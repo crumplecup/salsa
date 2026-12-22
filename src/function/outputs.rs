@@ -83,6 +83,10 @@ pub struct OwnOutput<'claim, Db: Database> {
     id: Id,
 }
 
+// The claim of the creator of the output is held: it excludes the field writes of the output and its deletion, as an inspection does.
+#[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
+impl<Db: Database> crate::table::Quiescent for OwnOutput<'_, Db> {}
+
 impl<Db: Database> OwnOutput<'_, Db> {
     pub(crate) fn storage(&self) -> &crate::zalsa::Zalsa<Db> {
         self.claim.zalsa()

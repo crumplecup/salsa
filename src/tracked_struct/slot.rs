@@ -5,18 +5,20 @@ use crate::Database;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use super::{Configuration, IngredientImpl, Value};
-use crate::revision::OptionalAtomicRevision;
+use super::protected::{Claim, ClaimError, ReuseRight};
+use super::{Configuration, IngredientImpl, State, Value};
+use crate::durability::AtomicDurability;
+use crate::revision::Revision;
 #[cfg(feature = "persistence")]
 use crate::table::RestoreAllocationError;
-use crate::table::{SlotPtr, Table};
+use crate::table::Table;
 use crate::zalsa::Zalsa;
 use crate::{Durability, Existence, Id, IngredientIndex};
 
-/// These atomic objects and the revision array stay in place until the table
+/// What of a slot is read without taking its lock: the atomic parts of it, which stay in place until the table
 /// drops. Slot reuse updates their contents without replacing their storage.
 pub(super) struct SlotMetadata<'db, C: Configuration> {
-    pub updated_at: &'db OptionalAtomicRevision,
+    value: &'db Value<C>,
     pub generation: &'db AtomicU32,
     #[cfg(feature = "persistence")]
     pub changed: &'db AtomicBool,
@@ -27,26 +29,25 @@ pub(super) struct SlotMetadata<'db, C: Configuration> {
 
 impl<'db, C: Configuration> SlotMetadata<'db, C> {
     pub fn new(table: &'db Table, id: Id) -> Self {
-        Self::of(table.get_raw::<Value<C>>(id))
+        Self::of(table.get::<Value<C>>(id))
     }
 
-    /// The metadata of the slot `data` points to.
-    pub(super) fn of(data: SlotPtr<'db, Value<C>>) -> Self {
-        let data = data.as_ptr();
-        // SAFETY: `data` is an initialized slot of this type that lives for `'db`, which is what a `SlotPtr` says. These
-        // fields are never exclusively borrowed or replaced during shared database access,
-        // including deletion and free-list reuse.
-        unsafe {
-            Self {
-                updated_at: &(*data).updated_at,
-                generation: &(*data).generation,
-                #[cfg(feature = "persistence")]
-                changed: &(*data).changed,
-                #[cfg(feature = "persistence")]
-                dormant: &(*data).dormant,
-                revisions: &(*data).revisions,
-            }
+    /// The metadata of the slot `value`.
+    pub(super) fn of(value: &'db Value<C>) -> Self {
+        Self {
+            value,
+            generation: &value.generation,
+            #[cfg(feature = "persistence")]
+            changed: &value.changed,
+            #[cfg(feature = "persistence")]
+            dormant: &value.dormant,
+            revisions: &value.revisions,
         }
+    }
+
+    /// The revision that the slot was last held in: none while it is deleted or held by a writer.
+    pub fn updated_at(&self) -> Option<Revision> {
+        self.value.updated_at()
     }
 
     pub fn matches(&self, id: Id) -> bool {
@@ -54,7 +55,7 @@ impl<'db, C: Configuration> SlotMetadata<'db, C> {
     }
 
     pub fn existence(&self, id: Id) -> Existence {
-        let updated = self.updated_at.load();
+        let updated = self.updated_at();
         if !self.matches(id) {
             Existence::Replaced
         } else if updated.is_none() {
@@ -113,39 +114,23 @@ impl<C: Configuration> Copy for ReadSlot<'_, C> {}
 impl<'db, C: Configuration> ReadSlot<'db, C> {
     #[inline]
     pub fn new<Db: Database>(zalsa: &'db Zalsa<Db>, id: Id) -> Option<Self> {
-        let (ingredient_index, data) = zalsa.table().get_raw_with_ingredient_index::<Value<C>>(id);
-        let metadata = SlotMetadata::<C>::of(data);
-        let data = data.as_ptr();
-        if !metadata.matches(id) {
+        let (ingredient_index, value) = zalsa.table().get_with_ingredient_index::<Value<C>>(id);
+        if !value.matches(id) {
             return None;
         }
-        loop {
-            let updated = metadata.updated_at.load()?;
-            if updated == zalsa.current_revision()
-                || metadata
-                    .updated_at
-                    .compare_exchange(Some(updated), Some(zalsa.current_revision()))
-                    .is_ok()
-            {
-                break;
-            }
-        }
+        // The read lock excludes field writes, deletion and reuse until the database borrow ends.
+        let state = value.state.read(zalsa.current_revision_of_storage()).ok()?;
         // A stale ID may have raced with reuse before the read lock was taken.
-        if !metadata.matches(id) {
+        if !value.matches(id) {
             return None;
         }
-        // SAFETY: The revision read lock excludes field writes, deletion and
-        // reuse until the database borrow ends. Configuration guarantees lifetime
-        // restoration. Project only the protected fields, never the whole slot.
-        Some(unsafe {
-            Self {
-                ingredient_index,
-                fields: C::fields_erasure().restore(&(*data).fields),
-                revisions: metadata.revisions,
-                durability: (*data).durability,
-                #[cfg(feature = "persistence")]
-                dormant: metadata.dormant,
-            }
+        Some(Self {
+            ingredient_index,
+            fields: C::fields_erasure().restore(&state.fields),
+            revisions: &value.revisions,
+            durability: value.durability.load(),
+            #[cfg(feature = "persistence")]
+            dormant: &value.dormant,
         })
     }
 
@@ -178,7 +163,8 @@ pub(super) struct WriteSlot<'db, C: Configuration, Db: Database> {
     zalsa: &'db Zalsa<Db>,
     id: Id,
     metadata: SlotMetadata<'db, C>,
-    data: *mut Value<C>,
+    /// The write lock of the slot, which only a successful claim of it has.
+    claim: Claim<'db, State<C>>,
 }
 
 /// The guard holds the write lock of the slot, which it took after checking the generation (`WriteSlot::new`): no
@@ -191,7 +177,7 @@ impl<C: Configuration, Db: Database> crate::table::SlotExclusion for WriteSlot<'
 
 pub(super) struct WriteSlotData<'guard, 'db, C: Configuration> {
     pub fields: &'guard mut C::Fields<'db>,
-    pub durability: &'guard mut Durability,
+    pub durability: &'db AtomicDurability,
     pub revisions: &'db C::Revisions,
 }
 
@@ -206,67 +192,47 @@ impl<'db, C: Configuration, Db: Database> WriteSlot<'db, C, Db> {
         id: Id,
     ) -> Result<Self, WriteSlotError> {
         let (ingredient, zalsa) = (bound.ingredient(), bound.zalsa());
-        let Some(data) = zalsa.table().get_raw_of::<Value<C>>(
-            id,
-            ingredient.ingredient_index,
-            &ingredient.columns,
-        ) else {
+        let Some(value) =
+            zalsa
+                .table()
+                .get_of::<Value<C>>(id, ingredient.ingredient_index, &ingredient.columns)
+        else {
             return Err(WriteSlotError::Missing);
         };
-        let metadata = SlotMetadata::<C>::of(data);
-        let data = data.as_ptr();
-        loop {
-            if !metadata.matches(id) {
-                return Err(WriteSlotError::Replaced);
-            }
-            let last_updated = metadata
-                .updated_at
-                .load()
-                .ok_or(WriteSlotError::DeletedOrLocked)?;
-            if last_updated == zalsa.current_revision() {
-                return Err(if metadata.matches(id) {
-                    WriteSlotError::ReadLocked
-                } else {
-                    WriteSlotError::Replaced
-                });
-            }
-            // A reader winning the race keeps its revision read lock. Never
-            // overwrite that lock with an unconditional swap before checking it.
-            if metadata
-                .updated_at
-                .compare_exchange(Some(last_updated), None)
-                .is_err()
-            {
-                continue;
-            }
-            if !metadata.matches(id) {
-                metadata
-                    .updated_at
-                    .compare_exchange(None, Some(last_updated))
-                    .unwrap();
-                return Err(WriteSlotError::Replaced);
-            }
-            return Ok(Self {
-                ingredient,
-                zalsa,
-                id,
-                metadata,
-                data,
-            });
+        let metadata = SlotMetadata::<C>::of(value);
+        if !metadata.matches(id) {
+            return Err(WriteSlotError::Replaced);
         }
+        let claim = value
+            .state
+            .claim(zalsa.current_revision_of_storage())
+            .map_err(|error| match error {
+                ClaimError::Held => WriteSlotError::DeletedOrLocked,
+                ClaimError::ReadLocked if metadata.matches(id) => WriteSlotError::ReadLocked,
+                ClaimError::ReadLocked => WriteSlotError::Replaced,
+            })?;
+        // The generation is checked again once the slot is held, which is when it cannot change.
+        if !metadata.matches(id) {
+            claim.give_up();
+            return Err(WriteSlotError::Replaced);
+        }
+        Ok(Self {
+            ingredient,
+            zalsa,
+            id,
+            metadata,
+            claim,
+        })
     }
 
     pub fn data(&mut self) -> WriteSlotData<'_, 'db, C> {
-        // SAFETY: Construction claimed the slot for this ingredient and checked
-        // its generation after acquiring the write lock. No fields or memos can
-        // be read until this guard publishes. Atomic metadata stays in place.
-        // Configuration guarantees that restoring the fields' lifetime is valid.
-        unsafe {
-            WriteSlotData {
-                fields: C::fields_erasure().restore_mut(&mut (*self.data).fields),
-                durability: &mut (*self.data).durability,
-                revisions: self.metadata.revisions,
-            }
+        // The claim excludes every other access to the contents, and the generation was checked after it was taken. Configuration
+        // guarantees that restoring the fields' lifetime is valid.
+        let state = self.claim.contents_mut();
+        WriteSlotData {
+            fields: C::fields_erasure().restore_mut_in(&mut state.fields),
+            durability: &self.metadata.value.durability,
+            revisions: self.metadata.revisions,
         }
     }
 
@@ -275,9 +241,7 @@ impl<'db, C: Configuration, Db: Database> WriteSlot<'db, C, Db> {
         &self,
         cloner: fn(&C::Fields<'static>) -> C::Fields<'static>,
     ) -> C::Fields<'static> {
-        // SAFETY: The write lock excludes other field access, and this shared
-        // guard borrow excludes mutable projections obtained through `data`.
-        cloner(unsafe { &(*self.data).fields })
+        cloner(&self.claim.contents().fields)
     }
 
     /// Wake a dormant struct that its maker made again.
@@ -321,10 +285,7 @@ impl<'db, C: Configuration, Db: Database> WriteSlot<'db, C, Db> {
     }
 
     pub fn publish(self) -> Id {
-        self.metadata
-            .updated_at
-            .compare_exchange(None, Some(self.zalsa.current_revision()))
-            .expect("the write guard owns this slot's lock");
+        self.claim.publish(self.zalsa.current_revision_of_storage());
         self.id
     }
 
@@ -389,7 +350,7 @@ impl<C: Configuration> RetiredSlot<C> {
         id: Id,
         value: Value<C>,
     ) -> Result<(), RestoreSlotError> {
-        let deleted = value.updated_at.load().is_none();
+        let deleted = value.updated_at().is_none();
         let (allocated, _) = zalsa
             .table_mut()
             .allocate_restored::<Value<C>>(id, value)
@@ -426,52 +387,48 @@ impl<C: Configuration, Db: Database> FreeSlot<'_, C, Db> {
         let zalsa = self.bound.zalsa();
         // One checked lookup: the slot is initialized and belongs to this ingredient, so it
         // holds a `Value<C>`.
-        let Some(data) = zalsa.table().get_raw_of::<Value<C>>(
+        let Some(value) = zalsa.table().get_of::<Value<C>>(
             self.id,
             ingredient.ingredient_index,
             &ingredient.columns,
         ) else {
             return Err(ReuseSlotError::InvalidSlot);
         };
-        let metadata = SlotMetadata::<C>::of(data);
-        let data = data.as_ptr();
-        if !metadata.matches(self.id) || metadata.updated_at.load().is_some() {
+        if !value.matches(self.id) || value.updated_at().is_some() {
             return Err(ReuseSlotError::InvalidSlot);
         }
         let id = self.next_id().ok_or(ReuseSlotError::InvalidReplacement)?;
         if replacement.generation.load(Ordering::Acquire) != id.generation()
-            || replacement.updated_at.load() != Some(zalsa.current_revision())
+            || replacement.updated_at() != Some(zalsa.current_revision())
         {
             return Err(ReuseSlotError::InvalidReplacement);
         }
-        // SAFETY: This unique capability came from completed retirement or
-        // exclusive initialization. It binds this deleted incarnation to its
-        // storage, excluding field/memo borrowers and competing reuse. Project
-        // individual fields so shared atomic metadata remains borrowed in place.
-        unsafe {
-            #[cfg(feature = "persistence")]
-            {
-                (*data).identity = replacement.identity;
-            }
-            (*data).durability = replacement.durability;
-            (*data).fields = replacement.fields;
-        }
+        // This unique right came from completed retirement or exclusive initialization. It binds this deleted incarnation to its
+        // storage, excluding field/memo borrowers and competing reuse.
+        let mut claim = value
+            .state
+            .claim_deleted(ReuseRight::of(&self))
+            .map_err(|_| ReuseSlotError::InvalidSlot)?;
+        let Value {
+            revisions: new_revisions,
+            durability: new_durability,
+            state: new_state,
+            ..
+        } = replacement;
+        let (_, new_state) = new_state.into_parts();
+        *claim.contents_mut() = new_state;
+        value.durability.store(new_durability.load());
         for index in 0..C::TRACKED_FIELD_INDICES.len() {
-            metadata.revisions[index].store(replacement.revisions[index].load());
+            value.revisions[index].store(new_revisions[index].load());
         }
-        metadata
-            .generation
-            .store(id.generation(), Ordering::Release);
+        value.generation.store(id.generation(), Ordering::Release);
         #[cfg(feature = "persistence")]
         {
-            metadata.changed.store(true, Ordering::Release);
-            metadata.dormant.store(false, Ordering::Release);
+            value.changed.store(true, Ordering::Release);
+            value.dormant.store(false, Ordering::Release);
         }
         // Publish only after every protected field has been initialized.
-        metadata
-            .updated_at
-            .compare_exchange(None, Some(zalsa.current_revision()))
-            .expect("the free-slot owner excludes writers");
+        claim.publish(zalsa.current_revision_of_storage());
         Ok(id)
     }
 }

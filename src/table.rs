@@ -41,30 +41,6 @@ const MAX_PAGES: usize = Id::MAX_USIZE / PAGE_LEN;
 /// A typed [`Page`] view.
 pub(crate) struct PageView<'p, T: Slot>(&'p Page, NonNull<()>, PhantomData<&'p T>);
 
-/// A pointer to an initialized slot of type `T` of a table that is borrowed for `'db`: the table makes one only after
-/// it has checked the page's type and that the slot is initialized, and its pages are never moved or freed while it is
-/// borrowed, so what is read through it for `'db` stays valid. It is a pointer and not a reference because a slot is
-/// not borrowed whole: what is read of it is projected field by field.
-pub(crate) struct SlotPtr<'db, T> {
-    ptr: *mut T,
-    table: PhantomData<&'db Table>,
-}
-
-impl<T> Clone for SlotPtr<'_, T> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<T> Copy for SlotPtr<'_, T> {}
-
-impl<T> SlotPtr<'_, T> {
-    /// The slot, for what projects its fields and has the argument for it.
-    pub(crate) fn as_ptr(self) -> *mut T {
-        self.ptr
-    }
-}
-
 /// What a holder of the memos of one slot is: while it is held, no reference to a memo of the slot [`Self::slot`] is
 /// live, and none can be made, except through the holder. That is a fact of a protocol, and not of the types of the
 /// memos: the write lock of the slot of a tracked struct, or the staleness of an interned value under the lock of its
@@ -77,6 +53,16 @@ pub(crate) trait SlotExclusion {
     /// The slot whose memos are held.
     fn slot(&self) -> Id;
 }
+
+#[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
+/// What is held while nothing writes any slot's contents: no query executes and no slot is reused, so the contents of every slot may be
+/// read without taking the lock of the slot. It is implemented by the proofs of that and by nothing else.
+pub(crate) trait Quiescent {}
+
+/// What is held while nothing else reads or writes any slot's contents: the exclusive borrow of the table that the slots are in, so the
+/// contents of a slot may be changed without taking its lock. It is implemented by the proofs of that and by nothing else.
+#[cfg(feature = "persistence")]
+pub(crate) trait Exclusive {}
 
 pub struct Table {
     pages: boxcar::Vec<Page>,
@@ -414,18 +400,18 @@ impl Table {
         (slot.0 < page.allocated.load(Ordering::Acquire) as usize).then(|| page.slot_type_id())
     }
 
-    /// A pointer to the slot `id` if it is an initialized slot of `ingredient`, without trusting a
+    /// The slot `id` if it is an initialized slot of `ingredient`, without trusting a
     /// serialized ID: one lookup for what [`Self::initialized_ingredient_index`] and
-    /// [`Self::get_raw`] check together. Generation validation remains the ingredient's responsibility.
+    /// [`Self::get`] check together. Generation validation remains the ingredient's responsibility.
     ///
     /// `columns` is the ingredient's, and the page must hold that same one: so an ingredient of another storage that has this
     /// ingredient's index cannot be taken for the owner of the slot.
-    pub(crate) fn get_raw_of<T: Slot>(
+    pub(crate) fn get_of<T: Slot>(
         &self,
         id: Id,
         ingredient: IngredientIndex,
         columns: &StructColumns,
-    ) -> Option<SlotPtr<'_, T>> {
+    ) -> Option<&T> {
         if id.index() as usize / PAGE_LEN >= MAX_PAGES {
             return None;
         }
@@ -434,11 +420,7 @@ impl Table {
         if page.ingredient != ingredient || !page.columns.is_same(columns) {
             return None;
         }
-        let page = page.view_as::<T>()?;
-        Some(SlotPtr {
-            ptr: page.page_data().get(slot.0)?.get().cast::<T>(),
-            table: PhantomData,
-        })
+        page.view_as::<T>()?.get(slot)
     }
 
     /// Get a reference to the data for `id`, which must have been allocated from this table with type `T`.
@@ -467,41 +449,6 @@ impl Table {
                 Some((TypeId::of::<T>(), std::any::type_name::<T>())),
             ),
         }
-    }
-
-    /// Get a raw pointer to the data for `id`, which must have been allocated from this table.
-    ///
-    /// # Panics
-    ///
-    /// If `id` is out of bounds or the does not have the type `T`.
-    ///
-    /// # Safety
-    ///
-    /// See [`Page::get_raw`][].
-    pub(crate) fn get_raw<T: Slot>(&self, id: Id) -> SlotPtr<'_, T> {
-        self.get_raw_with_ingredient_index(id).1
-    }
-
-    /// Returns the owning ingredient index together with the result of [`Self::get_raw`].
-    #[inline]
-    pub(crate) fn get_raw_with_ingredient_index<T: Slot>(
-        &self,
-        id: Id,
-    ) -> (IngredientIndex, SlotPtr<'_, T>) {
-        let Some((page, _, slot_ptr)) = self.locate::<T>(id) else {
-            foreign_handle(
-                self,
-                id,
-                Some((TypeId::of::<T>(), std::any::type_name::<T>())),
-            )
-        };
-        (
-            page.0.ingredient,
-            SlotPtr {
-                ptr: slot_ptr,
-                table: PhantomData,
-            },
-        )
     }
 
     /// Returns the number of pages that have been allocated.
@@ -803,20 +750,6 @@ impl Table {
 
     /// Enumerate the initialized slots as pointers, without borrowing their mutable contents, which is what the iteration stands on, so
     /// that the slot need not be looked for again.
-    pub(crate) fn slot_ptrs_of<T: Slot>(
-        &self,
-    ) -> impl Iterator<Item = (Id<One<T>>, SlotPtr<'_, T>)> + '_ {
-        self.typed_slots::<T>().map(|(id, ptr)| {
-            (
-                id,
-                SlotPtr {
-                    ptr,
-                    table: PhantomData,
-                },
-            )
-        })
-    }
-
     pub(crate) fn slots_of<T: Slot>(&self) -> impl Iterator<Item = (Id<One<T>>, &T)> + '_ {
         self.typed_slots::<T>().map(|(id, slot)| {
             // SAFETY: `TypedSlots` only visits pages of slots of type `T` and only returns
@@ -1338,12 +1271,12 @@ mod tests {
         assert_eq!(seen, made.iter().copied().zip(0..3).collect::<Vec<_>>());
         assert_eq!(
             table
-                .slot_ptrs_of::<One>()
+                .slots_of::<One>()
                 .map(|(id, _)| id)
                 .collect::<Vec<_>>(),
             made
         );
-        assert_eq!(table.slot_ptrs_of::<Other>().count(), 1);
+        assert_eq!(table.slots_of::<Other>().count(), 1);
     }
 
     /// A saved state that puts a slot of one type in a page of another is an error of the state, and nothing is written to the page.
