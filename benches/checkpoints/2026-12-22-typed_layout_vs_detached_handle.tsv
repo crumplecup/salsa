@@ -1,0 +1,11 @@
+# Instructions per operation (callgrind, --toggle-collect, (rounds 3 - rounds 1) / 2 / operations), CARGO_PROFILE_BENCH_CODEGEN_UNITS=1, same flags both sides.
+# old = 555c295f (detached-handle), new = f1eac013 (typed-layout). Binaries: checkpoint-bins/2026-12-22/.
+bench	features	case	operations_per_round	old	new	change_pct
+fetch_path	default	cached	256	182.0	146.0	-19.8
+fetch_path	default	attached	256	147.0	126.0	-14.3
+fetch_path	default	nested	256	842.0	809.0	-3.9
+fetch_path	persistence	cached	256	242.0	227.0	-6.2
+fetch_path	persistence	attached	256	199.0	176.0	-11.6
+fetch_path	persistence	nested	256	963.0	944.0	-2.0
+door	default	adopt+detach	512	43.5	44.0	+1.2
+claim_path	default	rerun (verify, claim, execute, release)	256	2473.2	2338.9	-5.4
