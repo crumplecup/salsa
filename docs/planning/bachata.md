@@ -829,6 +829,28 @@ State at the end of this stretch: lib, tests, benches and examples are warning-f
 `--cfg shuttle`; nextest passes under `--all-features`, default and `macros`. Not yet done: the old-vs-new instruction comparison
 (`field_access`, `door`, creation, input `maybe_changed_after`), the panic census, Miri if the `unsafe` diff is more than moves, and the RA port.
 
+### Next on the typed layout: the table's erased pages (2026-12-22)
+
+Built: a tracked struct slot is `Protected<State>` (`tracked_struct/protected.rs`): the revision stamp and the fields are one value, and
+the ways to the fields are a read lock, a write claim (or the reuse right for a deleted slot), and the tokens `Quiescent` and
+`Exclusive`. The raw-pointer projections are gone; the slot is the same size (88 bytes in the probe).
+
+What is left of erasure in the table is the `Erased` page store (`SlotVTable`, `Slot::lock` through a vtable, `PageView`'s casts): only
+tracked structs and interned values still use it; inputs are on `OwnedPages`. The way off it:
+
+1. A concrete struct kind reaches its own pages through its jar, by type: `InDb<Db>` (already implemented per struct, bounded by the
+   jars it needs) gets `guard`, `try_guard`, `guard_if_of` and `open`, so the lock is made by the ingredient that owns the slots and the
+   table never calls `lock`. The function ingredient is already `Bound` to a typed `DbView`, so its `memo_slot` has the `Db`.
+2. A supertype (`Shape = Many`) finds the variant by the ingredient index in the page header and calls that variant's `InDb`, instead of a
+   vtable.
+3. `Placement` switches tracked structs and interned values to `&OwnedPages<Value<C>>`; `Store::Erased`, `SlotVTable`, `PageView`,
+   `Slot::lock/try_lock` and the table's casts are deleted in the same step.
+4. Interned: the lookup set holds `ValueKey(NonNull<Value<C>>)`; it moves to ids (or typed references into the owned pages) with an
+   instruction count taken before and after, since the set is on the hot path of interning.
+
+Each step is measured in instructions with a small bench (a tracked-field read, an interned lookup), because the cached fetch of a
+query over a struct is where a lock is taken.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
