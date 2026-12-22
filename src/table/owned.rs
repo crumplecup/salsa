@@ -86,12 +86,17 @@ impl<T> OwnedPage<T> {
 /// pages share, and a table that has more than this many pages has more than 33 million slots.
 const NEAR: usize = FAN * FAN;
 
+/// How many of the first pages are found without a level between: 1024 pages are 131072 slots, and the cells are 16 KiB.
+const FLAT: usize = 1024;
+
 /// The pages that are past [`NEAR`]: the same, a level up.
 type Far<T> = [OnceLock<Box<Level<Leaf<T>>>>; FAR_FAN];
 const FAR_FAN: usize = 1 << (25 - 2 * BITS);
 
 /// The pages of one ingredient, by the page number of the table that they are the pages of.
 pub(crate) struct OwnedPages<T> {
+    /// The first pages, one cell each: an id of the first `FLAT` pages is found in one step.
+    flat: Box<[OnceLock<Box<OwnedPage<T>>>; FLAT]>,
     near: Box<Level<Leaf<T>>>,
     far: OnceLock<Box<Far<T>>>,
 }
@@ -105,6 +110,7 @@ impl<T: Slot> Default for OwnedPages<T> {
 impl<T: Slot> OwnedPages<T> {
     pub(crate) fn new() -> Self {
         Self {
+            flat: Box::new(std::array::from_fn(|_| OnceLock::new())),
             near: new_level(),
             far: OnceLock::new(),
         }
@@ -112,7 +118,9 @@ impl<T: Slot> OwnedPages<T> {
 
     #[inline(always)]
     fn page(&self, page: usize) -> Option<&OwnedPage<T>> {
-        if page < NEAR {
+        if page < FLAT {
+            self.flat[page].get().map(|boxed| &**boxed)
+        } else if page < NEAR {
             let leaf = self.near[page >> BITS].get()?;
             leaf.next[page & MASK].get()
         } else {
@@ -135,6 +143,9 @@ impl<T: Slot> OwnedPages<T> {
         ingredient: IngredientIndex,
         local: u32,
     ) -> &OwnedPage<T> {
+        if page < FLAT {
+            return self.flat[page].get_or_init(|| Box::new(OwnedPage::new(ingredient, local)));
+        }
         let level = if page < NEAR {
             &*self.near
         } else {
@@ -152,6 +163,9 @@ impl<T: Slot> OwnedPages<T> {
     }
 
     fn page_mut(&mut self, page: usize) -> Option<&mut OwnedPage<T>> {
+        if page < FLAT {
+            return self.flat[page].get_mut().map(|boxed| &mut **boxed);
+        }
         let level = if page < NEAR {
             &mut *self.near
         } else {
@@ -234,18 +248,24 @@ impl<T: Slot> OwnedPages<T> {
                 })
             })
         });
-        near.chain(far).flat_map(|(j, leaf)| {
+        let tree = near.chain(far).flat_map(|(j, leaf)| {
             leaf.get().into_iter().flat_map(move |leaf| {
-                leaf.next.iter().enumerate().flat_map(move |(k, page)| {
-                    let number = (j << BITS) | k;
-                    page.get().into_iter().flat_map(move |page| {
-                        page.slots.iter().enumerate().filter_map(move |(s, slot)| {
-                            let slot = slot.get()?;
-                            let id = make_id(PageIndex::existing(number), SlotIndex::masked(s));
-                            Some((id.of_owned(page), slot))
-                        })
-                    })
-                })
+                leaf.next
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(k, page)| Some(((j << BITS) | k, page.get()?)))
+            })
+        });
+        let flat = self
+            .flat
+            .iter()
+            .enumerate()
+            .filter_map(|(number, page)| Some((number, &**page.get()?)));
+        flat.chain(tree).flat_map(|(number, page)| {
+            page.slots.iter().enumerate().filter_map(move |(s, slot)| {
+                let slot = slot.get()?;
+                let id = make_id(PageIndex::existing(number), SlotIndex::masked(s));
+                Some((id.of_owned(page), slot))
             })
         })
     }
@@ -365,5 +385,58 @@ impl Table {
         meta: OwnedMeta,
     ) {
         self.push_owned_writer(ingredient, columns.shared(), meta);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Probe(usize);
+
+    impl Slot for Probe {
+        fn id_struct_type_id() -> TypeId {
+            TypeId::of::<Self>()
+        }
+    }
+
+    /// Pages in the flat cells, in the first level of the tree, and in the far levels are each found by their number, are absent
+    /// where none was put, and are visited in the order of their ids.
+    #[test]
+    fn pages_are_found_in_every_region() {
+        let numbers = [
+            0,
+            1,
+            FLAT - 1,
+            FLAT,
+            5000,
+            NEAR - 1,
+            NEAR,
+            3 * NEAR + 7,
+            super::super::MAX_PAGES - 1,
+        ];
+        let mut pages = OwnedPages::<Probe>::new();
+        let ingredient = IngredientIndex::new(0);
+        for &number in &numbers {
+            let page = pages.page_or_insert(number, ingredient, 0);
+            page.slots[3].get_or_init(|| Probe(number));
+        }
+        let id_of = |number: usize, slot: usize| {
+            make_id(PageIndex::existing(number), SlotIndex::masked(slot))
+        };
+        for &number in &numbers {
+            assert_eq!(pages.get(id_of(number, 3)).map(|it| it.0), Some(number));
+            assert!(pages.get(id_of(number, 4)).is_none(), "slot not written");
+            assert!(pages.get_guarded(id_of(number, 3)).is_some());
+        }
+        for absent in [2, FLAT + 1, NEAR - 2, NEAR + 1, 2 * NEAR] {
+            assert!(pages.get(id_of(absent, 3)).is_none(), "page {absent}");
+        }
+        for &number in &numbers {
+            pages.get_mut(id_of(number, 3)).unwrap().0 += 1;
+        }
+        let seen: Vec<usize> = pages.iter().map(|(_, slot)| slot.0).collect();
+        let expected: Vec<usize> = numbers.iter().map(|n| n + 1).collect();
+        assert_eq!(seen, expected);
     }
 }

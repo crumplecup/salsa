@@ -26,3 +26,8 @@ pages-flat	tracked_field	80.0
 pages-flat	interned_fetch	150.0
 pages-flat	interned_field	42.0
 pages-flat	intern_hit	211.0
+flat-first-level	tracked_fetch	147.0
+flat-first-level	tracked_field	73.0
+flat-first-level	interned_fetch	144.0
+flat-first-level	interned_field	34.0
+flat-first-level	intern_hit	197.0
