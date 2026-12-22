@@ -550,6 +550,27 @@ once; views register through a storage-minted `ViewsOf<Db>`. Four brand-class ro
   salsa. The typed form is a `ViewReady<View>` that only `init_view_casters` (returning the functions whose view is missing, as an error) mints,
   taken by the persisted-accumulator reads. That moves an obligation from a panic message into the signature of those reads.
 
+#### The typed storage (decided 2026-12-21): no erasure, the database type names its jars
+
+Prototypes in `prototypes/jarset/` (not committed). The design, as agreed: the storage holds its ingredients as a typed list built from the
+database's jar set, and finding the ingredient of a jar is a field projection.
+
+- Membership is a trait on the database, `impl HasJar<J> for Db` (written by `#[salsa::db(jars(..))]`; under `inventory` one blanket over a
+  marker, which Rust accepts across crates). A constructor or query says what it needs in a bound; a query bundles its own jar and what it needs
+  in one supertrait, so callers name one bound. A database that lacks a jar fails to compile at the call that needs it. This closes
+  `jar_not_registered`, and with generic queries (`Db: View`, no `dyn`) the whole views registry: a cast is the identity.
+- The projection costs 2 instructions per lookup against 34 for today's static cache + registry + downcast in the same harness (about 32 of
+  the 180 per fetch), and a 600-element list compiles in 3.3 s at opt-level 3 (0.8 s debug) with `recursion_limit` raised.
+- Why the statics must go: a `static` in a generic function is shared by every instantiation, so a generic query cannot keep an
+  `IngredientCache` in one. The projection is what replaces it, not a workaround for it.
+- Walks over all ingredients (edge verification, persistence, reset) become a generic visitor folded over the list, not `dyn Ingredient`.
+
+Stages, in order, each measured on `fetch_path` at one codegen unit (expect 967,859 or less) and kept green:
+1. The typed list and `HasJar` projection for the struct ingredients (input, interned, tracked), the user-facing field-read path.
+2. Tracked functions: generic over `Db`, the cache static replaced by the projection; views retired.
+3. The walks as visitors; `IngredientIndex` stays only as the persisted number of a jar's position, a deliberate format decision.
+4. The bare-`Id` door: a brand on handles (the session brand of `prototypes/brand`), which the typed storage makes possible.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
