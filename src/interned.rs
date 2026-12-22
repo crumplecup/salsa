@@ -1069,6 +1069,7 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
     }
 
     /// The value that a slot of the key map of this shard is of.
+    #[inline(always)]
     fn member_of(&self, slot: Id) -> Option<Member<'g, 'db, C>> {
         // The slots of the key map of a shard are values of this shard: they are put in it only through `keep_key`, for a value of the
         // shard, and taken out before the value is.

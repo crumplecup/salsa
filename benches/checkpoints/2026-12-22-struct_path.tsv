@@ -21,3 +21,8 @@ keymap-ids	interned_fetch	157.0
 keymap-ids	interned_field	50.0
 keymap-before	intern_hit	186.0
 keymap-ids	intern_hit	226.0
+pages-flat	tracked_fetch	156.0
+pages-flat	tracked_field	80.0
+pages-flat	interned_fetch	150.0
+pages-flat	interned_field	42.0
+pages-flat	intern_hit	211.0

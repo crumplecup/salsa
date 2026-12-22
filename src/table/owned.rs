@@ -53,17 +53,14 @@ fn new_level<X>() -> Box<Level<X>> {
     Box::new(std::array::from_fn(|_| OnceLock::new()))
 }
 
-struct Mid<T> {
-    next: Level<Leaf<T>>,
-}
-
 struct Leaf<T> {
-    next: Level<OwnedPage<T>>,
+    /// The pages themselves, and not boxes of them: a lookup follows one pointer less.
+    next: [OnceLock<OwnedPage<T>>; FAN],
 }
 
 /// The slots of one page, each written once.
 pub(crate) struct OwnedPage<T> {
-    slots: Box<[OnceLock<T>]>,
+    slots: Box<[OnceLock<T>; PAGE_LEN]>,
     /// The ingredient and the number among its struct's pages that the table's header of this page has: what a guard of a slot of
     /// the page is made from, so that holding a slot of the ingredient's pages does not look in the table's too.
     ingredient: IngredientIndex,
@@ -73,16 +70,30 @@ pub(crate) struct OwnedPage<T> {
 impl<T> OwnedPage<T> {
     fn new(ingredient: IngredientIndex, local: u32) -> Self {
         Self {
-            slots: (0..PAGE_LEN).map(|_| OnceLock::new()).collect(),
+            // Collected on the heap, and then given its length as a type: a page of large slots is not built on the stack.
+            slots: (0..PAGE_LEN)
+                .map(|_| OnceLock::new())
+                .collect::<Box<[_]>>()
+                .try_into()
+                .unwrap_or_else(|_| unreachable!("a page has exactly `PAGE_LEN` slots")),
             ingredient,
             local,
         }
     }
 }
 
+/// The pages below this number are found in two steps, and the rest in three: the numbers are the table's, which every ingredient's
+/// pages share, and a table that has more than this many pages has more than 33 million slots.
+const NEAR: usize = FAN * FAN;
+
+/// The pages that are past [`NEAR`]: the same, a level up.
+type Far<T> = [OnceLock<Box<Level<Leaf<T>>>>; FAR_FAN];
+const FAR_FAN: usize = 1 << (25 - 2 * BITS);
+
 /// The pages of one ingredient, by the page number of the table that they are the pages of.
 pub(crate) struct OwnedPages<T> {
-    top: Box<Level<Mid<T>>>,
+    near: Box<Level<Leaf<T>>>,
+    far: OnceLock<Box<Far<T>>>,
 }
 
 impl<T: Slot> Default for OwnedPages<T> {
@@ -93,13 +104,29 @@ impl<T: Slot> Default for OwnedPages<T> {
 
 impl<T: Slot> OwnedPages<T> {
     pub(crate) fn new() -> Self {
-        Self { top: new_level() }
+        Self {
+            near: new_level(),
+            far: OnceLock::new(),
+        }
     }
 
+    #[inline(always)]
     fn page(&self, page: usize) -> Option<&OwnedPage<T>> {
-        let mid = self.top[(page >> (2 * BITS)) & MASK].get()?;
-        let leaf = mid.next[(page >> BITS) & MASK].get()?;
-        Some(&**leaf.next[page & MASK].get()?)
+        if page < NEAR {
+            let leaf = self.near[page >> BITS].get()?;
+            leaf.next[page & MASK].get()
+        } else {
+            self.far_page(page)
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn far_page(&self, page: usize) -> Option<&OwnedPage<T>> {
+        let far = self.far.get()?;
+        let near = far[(page >> (2 * BITS)) % FAR_FAN].get()?;
+        let leaf = near[(page >> BITS) & MASK].get()?;
+        leaf.next[page & MASK].get()
     }
 
     fn page_or_insert(
@@ -108,30 +135,38 @@ impl<T: Slot> OwnedPages<T> {
         ingredient: IngredientIndex,
         local: u32,
     ) -> &OwnedPage<T> {
-        let mid = self.top[(page >> (2 * BITS)) & MASK].get_or_init(|| {
-            Box::new(Mid {
-                next: std::array::from_fn(|_| OnceLock::new()),
-            })
-        });
-        let leaf = mid.next[(page >> BITS) & MASK].get_or_init(|| {
+        let level = if page < NEAR {
+            &*self.near
+        } else {
+            let far = self
+                .far
+                .get_or_init(|| Box::new(std::array::from_fn(|_| OnceLock::new())));
+            &**far[(page >> (2 * BITS)) % FAR_FAN].get_or_init(new_level)
+        };
+        let leaf = level[(page >> BITS) & MASK].get_or_init(|| {
             Box::new(Leaf {
                 next: std::array::from_fn(|_| OnceLock::new()),
             })
         });
-        leaf.next[page & MASK].get_or_init(|| Box::new(OwnedPage::new(ingredient, local)))
+        leaf.next[page & MASK].get_or_init(|| OwnedPage::new(ingredient, local))
     }
 
     fn page_mut(&mut self, page: usize) -> Option<&mut OwnedPage<T>> {
-        let mid = self.top[(page >> (2 * BITS)) & MASK].get_mut()?;
-        let leaf = mid.next[(page >> BITS) & MASK].get_mut()?;
-        Some(&mut **leaf.next[page & MASK].get_mut()?)
+        let level = if page < NEAR {
+            &mut *self.near
+        } else {
+            let far = self.far.get_mut()?;
+            &mut **far[(page >> (2 * BITS)) % FAR_FAN].get_mut()?
+        };
+        let leaf = level[(page >> BITS) & MASK].get_mut()?;
+        leaf.next[page & MASK].get_mut()
     }
 
     /// The initialized slot that `id` names, if this ingredient has it.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn get(&self, id: Id) -> Option<&T> {
         let (page, slot) = locate(id);
-        self.page(page)?.slots.get(slot)?.get()
+        self.page(page)?.slots[slot].get()
     }
 
     /// The slot `id` names, and the guard of it, in one look: what the page has is what a guard of its slot is made from.
@@ -170,7 +205,7 @@ impl<T: Slot> OwnedPages<T> {
     #[inline]
     pub(crate) fn get_mut(&mut self, id: Id) -> Option<&mut T> {
         let (page, slot) = locate(id);
-        self.page_mut(page)?.slots.get_mut(slot)?.get_mut()
+        self.page_mut(page)?.slots[slot].get_mut()
     }
 
     /// As [`Self::get_mut`], for a handle that this storage made.
@@ -188,20 +223,26 @@ impl<T: Slot> OwnedPages<T> {
 
     /// The initialized slots, in the order of their ids.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (Id<One<T>>, &T)> + '_ {
-        self.top.iter().enumerate().flat_map(|(i, mid)| {
-            mid.get().into_iter().flat_map(move |mid| {
-                mid.next.iter().enumerate().flat_map(move |(j, leaf)| {
-                    leaf.get().into_iter().flat_map(move |leaf| {
-                        leaf.next.iter().enumerate().flat_map(move |(k, page)| {
-                            let number = (i << (2 * BITS)) | (j << BITS) | k;
-                            page.get().into_iter().flat_map(move |page| {
-                                page.slots.iter().enumerate().filter_map(move |(s, slot)| {
-                                    let slot = slot.get()?;
-                                    let id =
-                                        make_id(PageIndex::existing(number), SlotIndex::masked(s));
-                                    Some((id.of_owned(page), slot))
-                                })
-                            })
+        let near = self.near.iter().enumerate();
+        let far = self.far.get().into_iter().flat_map(|far| {
+            far.iter().enumerate().flat_map(|(i, level)| {
+                level.get().into_iter().flat_map(move |level| {
+                    level
+                        .iter()
+                        .enumerate()
+                        .map(move |(j, leaf)| ((i << BITS) | j, leaf))
+                })
+            })
+        });
+        near.chain(far).flat_map(|(j, leaf)| {
+            leaf.get().into_iter().flat_map(move |leaf| {
+                leaf.next.iter().enumerate().flat_map(move |(k, page)| {
+                    let number = (j << BITS) | k;
+                    page.get().into_iter().flat_map(move |page| {
+                        page.slots.iter().enumerate().filter_map(move |(s, slot)| {
+                            let slot = slot.get()?;
+                            let id = make_id(PageIndex::existing(number), SlotIndex::masked(s));
+                            Some((id.of_owned(page), slot))
                         })
                     })
                 })
