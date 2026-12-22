@@ -388,8 +388,6 @@ fn everything() {
 
 #[test]
 fn partial_query() {
-    use salsa::plumbing::ZalsaDatabase;
-
     #[salsa::tracked(returns(copy), persist)]
     fn query(db: &dyn salsa::Database, input: MyInput) -> usize {
         inner_query(db, input) + 1
@@ -486,7 +484,7 @@ fn partial_query() {
     .unwrap();
 
     let input = MyInput::ingredient(&db)
-        .entries(db.zalsa())
+        .entries()
         .next()
         .unwrap()
         .as_struct();
@@ -646,7 +644,7 @@ fn partial_query_interned() {
     .unwrap();
 
     let input = MyInput::ingredient(&db)
-        .entries(db.zalsa())
+        .entries()
         .next()
         .unwrap()
         .as_struct();

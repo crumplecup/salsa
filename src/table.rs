@@ -16,6 +16,7 @@ use crate::{Id, IngredientIndex};
 
 pub(crate) mod column;
 pub(crate) mod memo;
+pub(crate) mod owned;
 
 /// Why a saved slot could not be given a place in the table.
 #[cfg(feature = "persistence")]
@@ -36,7 +37,7 @@ const _: () = assert!(PAGE_LEN <= u32::MAX as usize);
 const MAX_PAGES: usize = Id::MAX_USIZE / PAGE_LEN;
 
 /// A typed [`Page`] view.
-pub(crate) struct PageView<'p, T: Slot>(&'p Page, PhantomData<&'p T>);
+pub(crate) struct PageView<'p, T: Slot>(&'p Page, NonNull<()>, PhantomData<&'p T>);
 
 /// A pointer to an initialized slot of type `T` of a table that is borrowed for `'db`: the table makes one only after
 /// it has checked the page's type and that the slot is initialized, and its pages are never moved or freed while it is
@@ -193,15 +194,8 @@ struct Page {
     /// Number of elements of `data` that are initialized.
     allocated: AtomicU32,
 
-    /// The potentially uninitialized data of this page. As we initialize new entries, we increment `allocated`.
-    /// This is a box allocated `PageData<SlotType>`
-    data: NonNull<()>,
-
-    /// A vtable for the slot type stored in this page.
-    slot_vtable: &'static SlotVTable,
-    /// The type id of what is stored as entries in data.
-    // FIXME: Move this into SlotVTable once const stable
-    slot_type_id: TypeId,
+    /// Where the slots of this page are, and what is known of them without their type.
+    store: Store,
 
     /// The columns of the queries of this page's ingredient, and what makes this page's number among its pages: which one this
     /// is says whose page it is (see [`StructColumns::is_same`]).
@@ -209,6 +203,46 @@ struct Page {
 
     /// The number of this page among the pages of its ingredient, which is how the columns find it.
     local: u32,
+}
+
+/// Where the slots of a page are.
+enum Store {
+    /// In this table, as erased memory that the table's vtable knows the type of.
+    Erased {
+        /// The potentially uninitialized data of this page. As we initialize new entries, we increment `allocated`.
+        /// This is a box allocated `PageData<SlotType>`
+        data: NonNull<()>,
+        /// A vtable for the slot type stored in this page.
+        slot_vtable: &'static SlotVTable,
+        /// The type id of what is stored as entries in data.
+        slot_type_id: TypeId,
+    },
+    /// In the ingredient that owns the page, as typed pages ([`owned::OwnedPages`]): the table has the header of the page (its owner, its
+    /// columns, how many slots are allocated) and nothing of the slots, which have no lock protocol to hold.
+    Owned(owned::OwnedMeta),
+}
+
+impl Page {
+    fn slot_type_id(&self) -> TypeId {
+        match &self.store {
+            Store::Erased { slot_type_id, .. } => *slot_type_id,
+            Store::Owned(meta) => meta.slot_type_id,
+        }
+    }
+
+    fn type_name(&self) -> &'static str {
+        match &self.store {
+            Store::Erased { slot_vtable, .. } => (slot_vtable.type_name)(),
+            Store::Owned(meta) => (meta.type_name)(),
+        }
+    }
+
+    fn id_struct_type_id(&self) -> TypeId {
+        match &self.store {
+            Store::Erased { slot_vtable, .. } => (slot_vtable.id_struct_type_id)(),
+            Store::Owned(meta) => (meta.id_struct_type_id)(),
+        }
+    }
 }
 
 // SAFETY: `Page` is `Send` as we make sure to only ever store `Slot` types in it which
@@ -363,7 +397,7 @@ impl Table {
     /// The type of the ID struct of the page of `id`, which a handle of this table has (see [`Self::page_of`]).
     #[inline]
     pub(crate) fn id_struct_type_id(&self, id: Id) -> TypeId {
-        (self.page_of(id).slot_vtable.id_struct_type_id)()
+        self.page_of(id).id_struct_type_id()
     }
 
     /// The type of the slots of the page of `id`, if `id` is an initialized slot of this table: what an id that was not made by this
@@ -375,7 +409,7 @@ impl Table {
         }
         let (page, slot) = split_id(id);
         let page = self.pages.get(page.0)?;
-        (slot.0 < page.allocated.load(Ordering::Acquire) as usize).then_some(page.slot_type_id)
+        (slot.0 < page.allocated.load(Ordering::Acquire) as usize).then(|| page.slot_type_id())
     }
 
     /// A pointer to the slot `id` if it is an initialized slot of `ingredient`, without trusting a
@@ -884,7 +918,7 @@ impl<'db, T: Slot> PageView<'db, T> {
     fn page_data(&self) -> &'db [PageDataEntry<T>] {
         let len = self.0.allocated.load(Ordering::Acquire) as usize;
         // SAFETY: `len` is the initialized length of the page
-        unsafe { slice::from_raw_parts(self.0.data.cast::<PageDataEntry<T>>().as_ptr(), len) }
+        unsafe { slice::from_raw_parts(self.1.cast::<PageDataEntry<T>>().as_ptr(), len) }
     }
 
     /// Allocate a value in this page, which `writer` is the writer of: the only way to write a page, so
@@ -905,7 +939,7 @@ impl<'db, T: Slot> PageView<'db, T> {
 
         // Initialize entry `index`
         let id = make_id(page, SlotIndex::new(index));
-        let data = self.0.data.cast::<PageDataEntry<T>>();
+        let data = self.1.cast::<PageDataEntry<T>>();
 
         // SAFETY: `index` is also guaranteed to be in bounds as per the check above.
         let entry = unsafe { &*data.as_ptr().add(index) };
@@ -945,19 +979,43 @@ impl Page {
             ingredient,
             local: columns.next_local(),
             columns,
-            slot_vtable: SlotVTable::of::<T>(),
-            slot_type_id: TypeId::of::<T>(),
             allocated: AtomicU32::new(0),
-            data: NonNull::from(Box::leak(data)).cast::<()>(),
+            store: Store::Erased {
+                data: NonNull::from(Box::leak(data)).cast::<()>(),
+                slot_vtable: SlotVTable::of::<T>(),
+                slot_type_id: TypeId::of::<T>(),
+            },
         }
     }
 
-    /// Retrieves the pointer for the given slot.
+    /// A page whose slots the ingredient owns: the header only.
+    #[inline]
+    fn new_owned(
+        ingredient: IngredientIndex,
+        columns: StructColumns,
+        meta: owned::OwnedMeta,
+    ) -> Self {
+        Self {
+            ingredient,
+            local: columns.next_local(),
+            columns,
+            allocated: AtomicU32::new(0),
+            store: Store::Owned(meta),
+        }
+    }
+
+    /// Retrieves the pointer for the given slot of a page that is in the table, which is all that has a slot to lock.
     ///
     /// # Panics
     ///
     /// If slot is out of bounds
-    fn get(&self, slot: SlotIndex) -> *mut () {
+    fn get(&self, slot: SlotIndex) -> Option<(*mut (), &'static SlotVTable)> {
+        let Store::Erased {
+            data, slot_vtable, ..
+        } = &self.store
+        else {
+            return None;
+        };
         let len = self.allocated.load(Ordering::Acquire) as usize;
         assert!(
             slot.0 < len,
@@ -965,11 +1023,8 @@ impl Page {
         );
 
         // SAFETY: We have checked that the resulting pointer will be within bounds.
-        unsafe {
-            self.data
-                .as_ptr()
-                .byte_add(slot.0 * self.slot_vtable.layout.size())
-        }
+        let ptr = unsafe { data.as_ptr().byte_add(slot.0 * slot_vtable.layout.size()) };
+        Some((ptr, slot_vtable))
     }
 
     /// The position of `slot` of this page, which is page number `page_index`.
@@ -995,9 +1050,12 @@ impl Page {
     /// If `slot` is not an initialized slot of this page.
     #[inline]
     unsafe fn lock(&self, slot: SlotIndex, current_revision: CurrentRevision) {
-        // SAFETY: `get` checks that the slot is an initialized one of this page, which is a `slot_vtable`
-        // slot, and the caller gives the revision.
-        unsafe { (self.slot_vtable.lock)(self.get(slot), current_revision) }
+        // An owned page has no protocol to hold.
+        if let Some((ptr, vtable)) = self.get(slot) {
+            // SAFETY: `get` checks that the slot is an initialized one of this page, which is a `slot_vtable` slot, and the caller gives
+            // the revision.
+            unsafe { (vtable.lock)(ptr, current_revision) }
+        }
     }
 
     /// As [`Self::lock`], for the slot that `id` names, or why `id` does not name what is in it.
@@ -1012,15 +1070,23 @@ impl Page {
         current_revision: CurrentRevision,
         id: Id,
     ) -> Result<(), crate::Gone> {
-        // SAFETY: `get` checks that the slot is an initialized one of this page, which is a `slot_vtable`
-        // slot, and the caller gives the revision.
-        unsafe { (self.slot_vtable.try_lock)(self.get(slot), current_revision, id) }
+        // As `lock`: an owned page has no protocol, so what is in its slot is the struct that `id` names.
+        match self.get(slot) {
+            // SAFETY: `get` checks that the slot is an initialized one of this page, and the caller gives the revision.
+            Some((ptr, vtable)) => unsafe { (vtable.try_lock)(ptr, current_revision, id) },
+            None => Ok(()),
+        }
     }
 
     /// This page as a page of slots of type `T`, if that is what its slots are.
     #[inline(always)]
     fn view_as<T: Slot>(&self) -> Option<PageView<'_, T>> {
-        (self.slot_type_id == TypeId::of::<T>()).then_some(PageView(self, PhantomData))
+        match &self.store {
+            Store::Erased {
+                data, slot_type_id, ..
+            } if *slot_type_id == TypeId::of::<T>() => Some(PageView(self, *data, PhantomData)),
+            _ => None,
+        }
     }
 }
 
@@ -1032,7 +1098,7 @@ impl Page {
 fn wrong_page<T: Slot>(table: &Table, page: PageIndex) -> ! {
     let found = table.pages.get(page.0).map_or_else(
         || "no slots".to_owned(),
-        |found| format!("slots of type `{:?}`", (found.slot_vtable.type_name)()),
+        |found| format!("slots of type `{:?}`", found.type_name()),
     );
     panic!(
         "the writer of page {} allocates `{}` slots, and the page has {found}",
@@ -1059,9 +1125,9 @@ fn foreign_handle(table: &Table, id: Id, wanted: Option<(TypeId, &'static str)>)
             table.pages.count()
         ),
         Some(page) => match wanted {
-            Some((type_id, name)) if page.slot_type_id != type_id => format!(
+            Some((type_id, name)) if page.slot_type_id() != type_id => format!(
                 "names a page of slots of type `{:?}`, not `{name}`",
-                (page.slot_vtable.type_name)()
+                page.type_name()
             ),
             _ => format!(
                 "names slot {} of a page with {} slots",
@@ -1076,8 +1142,13 @@ fn foreign_handle(table: &Table, id: Id, wanted: Option<(TypeId, &'static str)>)
 impl Drop for Page {
     fn drop(&mut self) {
         let len = *self.allocated.get_mut() as usize;
-        // SAFETY: We supply the data pointer and the initialized length
-        unsafe { (self.slot_vtable.drop_impl)(self.data.as_ptr(), len) };
+        if let Store::Erased {
+            data, slot_vtable, ..
+        } = &self.store
+        {
+            // SAFETY: We supply the data pointer and the initialized length
+            unsafe { (slot_vtable.drop_impl)(data.as_ptr(), len) };
+        }
     }
 }
 

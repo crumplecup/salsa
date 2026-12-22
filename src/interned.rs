@@ -746,21 +746,27 @@ where
         let fields = key.into_owned();
 
         let shard = locked.index();
-        let (id, value) = zalsa_local.allocate(zalsa, self.ingredient_index, &self.columns, |id| {
-            Value::<C> {
-                shard,
-                lru: LruEntry {
-                    link: LinkedListLink::new(),
-                    id: crate::id::AtomicId::new(id),
-                    last_interned_at: AtomicRevision::new(last_interned_at),
-                },
-                // SAFETY: We call `from_internal_data` to restore the correct lifetime before access.
-                fields: UnsafeCell::new(unsafe { self.to_internal_data(fields) }),
-                durability: AtomicDurability::new(durability),
-                #[cfg(feature = "persistence")]
-                changed: std::sync::atomic::AtomicBool::new(true),
-            }
-        });
+        let (id, value) = zalsa_local.allocate(
+            zalsa,
+            self.ingredient_index,
+            &self.columns,
+            crate::table::owned::InTable,
+            |id| {
+                Value::<C> {
+                    shard,
+                    lru: LruEntry {
+                        link: LinkedListLink::new(),
+                        id: crate::id::AtomicId::new(id),
+                        last_interned_at: AtomicRevision::new(last_interned_at),
+                    },
+                    // SAFETY: We call `from_internal_data` to restore the correct lifetime before access.
+                    fields: UnsafeCell::new(unsafe { self.to_internal_data(fields) }),
+                    durability: AtomicDurability::new(durability),
+                    #[cfg(feature = "persistence")]
+                    changed: std::sync::atomic::AtomicBool::new(true),
+                }
+            },
+        );
 
         // Insert the newly allocated value.
         locked.insert(hash, value);

@@ -20,6 +20,8 @@ use crate::{DatabaseKeyIndex, Id, Revision};
 /// structs.
 pub struct FieldIngredientImpl<C: Configuration> {
     index: IngredientIndex,
+    /// The ingredient of the struct, which owns the slots that this field is read in.
+    struct_index: IngredientIndex,
     field_index: usize,
     phantom: PhantomData<fn() -> Value<C>>,
 }
@@ -31,9 +33,18 @@ where
     pub(super) fn new(struct_index: IngredientIndex, field_index: usize) -> Self {
         Self {
             index: struct_index.successor(field_index),
+            struct_index,
             field_index,
             phantom: PhantomData,
         }
+    }
+
+    /// The ingredient of the struct of this field, in the storage `zalsa`.
+    #[inline]
+    fn owner<'z>(&self, zalsa: &'z Zalsa) -> &'z IngredientImpl<C> {
+        zalsa
+            .lookup_ingredient(self.struct_index)
+            .assert_type::<IngredientImpl<C>>()
     }
 
     fn database_key_index(&self, id: Id) -> DatabaseKeyIndex {
@@ -52,7 +63,7 @@ where
     #[cfg(feature = "persistence")]
     fn fingerprint(&self, db: crate::ingredient::OwnDatabase<'_>, input: Id) -> Option<u64> {
         let zalsa = db.storage();
-        <super::IngredientImpl<C>>::fingerprint_of(zalsa, input)
+        self.owner(zalsa).fingerprint_of(zalsa, input)
     }
 
     fn location(&self) -> &'static crate::ingredient::Location {
@@ -70,7 +81,7 @@ where
         revision: Revision,
     ) -> VerifyResult {
         let zalsa = at.zalsa();
-        let value = <IngredientImpl<C>>::data(zalsa, input);
+        let value = self.owner(zalsa).data(zalsa, input);
         VerifyResult::changed_if(value.revisions[self.field_index] > revision)
     }
 
@@ -107,7 +118,7 @@ where
         self
     }
     fn field_changed_at(&self, zalsa: &Zalsa, id: Id) -> Option<Revision> {
-        Some(<IngredientImpl<C>>::data(zalsa, id).revisions[self.field_index])
+        Some(self.owner(zalsa).data(zalsa, id).revisions[self.field_index])
     }
 }
 
@@ -162,11 +173,11 @@ where
     C: Configuration,
 {
     fn watermarked(&self, zalsa: &Zalsa, input: Id) -> bool {
-        let value = <IngredientImpl<C>>::data(zalsa, input);
+        let value = self.owner(zalsa).data(zalsa, input);
         value.durabilities[self.field_index] >= crate::flatten::WATERMARK_DURABILITY
     }
     fn is_lowest_durability(&self, zalsa: &Zalsa, input: Id) -> bool {
-        let value = <IngredientImpl<C>>::data(zalsa, input);
+        let value = self.owner(zalsa).data(zalsa, input);
         value.durabilities[self.field_index] == crate::Durability::LOW
     }
 }

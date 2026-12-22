@@ -45,9 +45,7 @@ fn execute() {
     // test input structs
     let input1 = InputStruct::new(&db, 22);
 
-    let inputs = InputStruct::ingredient(&db)
-        .entries(db.zalsa())
-        .collect::<Vec<_>>();
+    let inputs = InputStruct::ingredient(&db).entries().collect::<Vec<_>>();
 
     assert_eq!(inputs.len(), 1);
     assert_eq!(inputs[0].as_struct(), input1);

@@ -185,6 +185,19 @@ impl AtomicId {
 }
 
 impl Id {
+    /// This id as that of a slot of type `T`, given the owned page that holds its slot: only the table makes one, as it allocates in it.
+    #[inline]
+    pub(crate) fn of_owned<T: crate::table::Slot>(
+        self,
+        _page: &crate::table::owned::OwnedPage<T>,
+    ) -> Id<crate::table::column::One<T>> {
+        Id {
+            index: self.index,
+            generation: self.generation,
+            kind: PhantomData,
+        }
+    }
+
     /// This id as that of a slot of type `T`, given the page of `T` that it was made from: only the table makes a `PageView`, and it
     /// makes this id of the slot that it allocates in it.
     #[inline]

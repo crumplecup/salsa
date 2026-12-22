@@ -717,6 +717,24 @@ impl Zalsa {
             .guard_if_of::<T>(id, self.current_revision_of_storage())
     }
 
+    /// [`Self::guard_if_of`], for a struct whose slots are in the pages that its ingredient owns.
+    #[inline]
+    pub fn owned_guard_if_of<T: crate::table::Slot>(
+        &self,
+        id: Id,
+    ) -> Option<SlotGuard<'_, crate::table::column::One<T>>> {
+        self.table().owned_guard_if_of::<T>(id)
+    }
+
+    /// [`Self::guard`], for a struct whose slots are in the pages that its ingredient owns.
+    #[inline]
+    pub fn owned_guard<T: crate::table::Slot>(
+        &self,
+        id: Id,
+    ) -> SlotGuard<'_, crate::table::column::One<T>> {
+        self.table().owned_guard::<T>(id)
+    }
+
     /// Whether `id` is an initialized slot of the kind `T` in this storage, which is what a handle that was made elsewhere may not be.
     #[inline]
     pub fn names_a<T: SalsaStructInDb>(&self, id: Id) -> bool {

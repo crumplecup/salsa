@@ -14,8 +14,9 @@ use crate::ingredient::Ingredient;
 use crate::input::singleton::{Singleton, SingletonChoice};
 use crate::key::DatabaseKeyIndex;
 use crate::plumbing::{self, Jar, ZalsaLocal};
+use crate::table::Slot;
 use crate::table::column::StructColumns;
-use crate::table::{Slot, Table};
+use crate::table::owned::OwnedPages;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::{Durability, Id, Revision, Runtime};
 
@@ -123,6 +124,8 @@ pub struct IngredientImpl<C: Configuration> {
     ingredient_index: IngredientIndex,
     singleton: C::Singleton,
     columns: StructColumns,
+    /// The slots of the inputs, in typed pages that this ingredient owns; the table has their headers.
+    pages: OwnedPages<Value<C>>,
     touched: crate::generation::Touched,
     /// The entries written since the ingredient was restored.
     dirty: crate::generation::Dirty,
@@ -137,6 +140,7 @@ impl<C: Configuration> IngredientImpl<C> {
             ingredient_index: index,
             singleton: Default::default(),
             columns,
+            pages: OwnedPages::new(),
             touched: Default::default(),
             dirty: Default::default(),
             durability_changed: Default::default(),
@@ -146,20 +150,16 @@ impl<C: Configuration> IngredientImpl<C> {
 
     /// A number for what the fields hold, for [`crate::variants`].
     #[cfg(feature = "persistence")]
-    fn fingerprint_of(zalsa: &Zalsa, id: Id) -> Option<u64> {
+    pub(super) fn fingerprint_of(&self, zalsa: &Zalsa, id: Id) -> Option<u64> {
         if !C::PERSIST {
             return None;
         }
-        let fields = &Self::data(zalsa, id).fields;
+        let fields = &self.data(zalsa, id).fields;
         crate::variants::of_serialized(|serializer| C::serialize(fields, serializer))
     }
 
-    fn data(zalsa: &Zalsa, id: Id) -> &Value<C> {
-        zalsa.table().get(id)
-    }
-
-    fn data_raw(table: &Table, id: Id) -> *mut Value<C> {
-        table.get_raw(id).as_ptr()
+    pub(super) fn data<'db>(&'db self, zalsa: &'db Zalsa, id: Id) -> &'db Value<C> {
+        self.pages.get_or_foreign(zalsa.table(), id)
     }
 
     pub fn database_key_index(&self, id: Id) -> DatabaseKeyIndex {
@@ -181,7 +181,7 @@ impl<C: Configuration> IngredientImpl<C> {
     /// [`Self::new_input`], and the slot it made.
     #[inline(always)]
     pub(crate) fn new_input_slot<'db>(
-        &self,
+        &'db self,
         zalsa: &'db Zalsa,
         zalsa_local: &ZalsaLocal,
         fields: C::Fields,
@@ -194,6 +194,7 @@ impl<C: Configuration> IngredientImpl<C> {
                 zalsa,
                 self.ingredient_index,
                 &self.columns,
+                &self.pages,
                 |_| Value::<C> {
                     fields,
                     revisions,
@@ -230,11 +231,8 @@ impl<C: Configuration> IngredientImpl<C> {
         let id: Id = id.as_id();
         self.dirty.mark(id.as_bits());
 
-        let data_raw = Self::data_raw(runtime.table(), id);
-
-        // SAFETY: We hold `&mut` on the runtime so no `&`-references can be active.
-        // Also, we don't access any other data from the table while `r` is active.
-        let data = unsafe { &mut *data_raw };
+        // `&mut self` is the only access to the pages.
+        let data = self.pages.get_mut_or_foreign(runtime.table(), id);
 
         crate::statistics::note_input_write(C::DEBUG_NAME);
         crate::tracing::diag!(DEBUG, target: "salsa::write",
@@ -281,21 +279,24 @@ impl<C: Configuration> IngredientImpl<C> {
     /// Note that this function returns the entire tuple of value fields.
     /// The caller is responsible for selecting the appropriate element.
     pub fn field<'db>(
+        &'db self,
         zalsa: &'db Zalsa,
         zalsa_local: &'db ZalsaLocal,
         id: C::Struct,
         field_index: usize,
     ) -> &'db C::Fields {
         let id = id.as_id();
-        let (ingredient_index, value) = zalsa.table().get_with_ingredient_index::<Value<C>>(id);
-        Self::read_field(zalsa_local, ingredient_index, id, value, field_index)
+        let value = self.data(zalsa, id);
+        Self::read_field(zalsa_local, self.ingredient_index, id, value, field_index)
     }
 
     /// Finds the slot of `id` and the ingredient it belongs to, for a session to keep.
     #[inline]
-    pub fn resolve(zalsa: &Zalsa, id: Id) -> Resolved<'_, C> {
-        let (ingredient, value) = zalsa.table().get_with_ingredient_index::<Value<C>>(id);
-        Resolved { ingredient, value }
+    pub fn resolve<'db>(&'db self, zalsa: &'db Zalsa, id: Id) -> Resolved<'db, C> {
+        Resolved {
+            ingredient: self.ingredient_index,
+            value: self.data(zalsa, id),
+        }
     }
 
     /// [`Self::field`] for a session that found the slot of `id`.
@@ -336,21 +337,18 @@ impl<C: Configuration> IngredientImpl<C> {
     }
 
     /// Returns all data corresponding to the input struct.
-    pub fn entries<'db>(&'db self, zalsa: &'db Zalsa) -> impl Iterator<Item = StructEntry<'db, C>> {
-        zalsa
-            .table()
-            .slots_of::<Value<C>>()
-            .map(|(id, value)| StructEntry {
-                value,
-                key: self.database_key_index(id.erase()),
-            })
+    pub fn entries<'db>(&'db self) -> impl Iterator<Item = StructEntry<'db, C>> {
+        self.pages.iter().map(|(id, value)| StructEntry {
+            value,
+            key: self.database_key_index(id.erase()),
+        })
     }
 
     /// Peek at the field values without recording any read dependency.
     /// Used for debug printouts.
     pub fn leak_fields<'db>(&'db self, zalsa: &'db Zalsa, id: C::Struct) -> &'db C::Fields {
         let id = id.as_id();
-        let value = Self::data(zalsa, id);
+        let value = self.data(zalsa, id);
         &value.fields
     }
 }
@@ -388,7 +386,11 @@ where
 #[cfg(feature = "persistence")]
 impl<C: Configuration> crate::ingredient::PageOwner for IngredientImpl<C> {
     fn push_empty_page(&self, table: &crate::table::Table) {
-        table.push_restored_page::<Value<C>>(self.ingredient_index, &self.columns);
+        table.push_restored_owned_page(
+            self.ingredient_index,
+            &self.columns,
+            crate::table::owned::OwnedMeta::of::<Value<C>>(),
+        );
     }
 
     fn columns(&self) -> &crate::table::column::StructColumns {
@@ -398,10 +400,8 @@ impl<C: Configuration> crate::ingredient::PageOwner for IngredientImpl<C> {
 
 impl<C: Configuration> Ingredient for IngredientImpl<C> {
     #[cfg(feature = "persistence")]
-    fn inspect_ids(&self, inspection: crate::zalsa::IngredientInspection<'_>) -> Vec<Id> {
-        self.entries(inspection.storage())
-            .map(|entry| entry.key.key_index())
-            .collect()
+    fn inspect_ids(&self, _inspection: crate::zalsa::IngredientInspection<'_>) -> Vec<Id> {
+        self.entries().map(|entry| entry.key.key_index()).collect()
     }
 
     #[cfg(feature = "persistence")]
@@ -411,16 +411,15 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
         tracer: &mut dyn crate::Tracer,
     ) {
         // An input holds no handle (its fields are `'static`), and queries of it keep their memos in its slot.
-        for entry in self.entries(inspection.storage()) {
+        for entry in self.entries() {
             let guard = crate::table::Table::inspected_guard(&inspection, entry.key.key_index());
             self.columns.trace_slot(&guard, tracer);
         }
     }
 
     #[cfg(feature = "persistence")]
-    fn inspect_slot_matches(&self, slots: crate::zalsa::SlotsStable<'_>, id: Id) -> bool {
-        let _value = slots.table().get::<Value<C>>(id);
-        id.generation() == 0
+    fn inspect_slot_matches(&self, _slots: crate::zalsa::SlotsStable<'_>, id: Id) -> bool {
+        self.pages.get(id).is_some() && id.generation() == 0
     }
 
     fn location(&self) -> &'static crate::ingredient::Location {
@@ -468,7 +467,7 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
         inspection: crate::zalsa::IngredientInspection<'_>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
         let memory_usage = self
-            .entries(inspection.storage())
+            .entries()
             .map(|entry| entry.value.memory_usage(inspection, entry.key.key_index()))
             .collect();
 
@@ -479,8 +478,8 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
         C::PERSIST
     }
 
-    fn should_serialize(&self, zalsa: &Zalsa) -> bool {
-        C::PERSIST && self.entries(zalsa).next().is_some()
+    fn should_serialize(&self, _zalsa: &Zalsa) -> bool {
+        C::PERSIST && self.entries().next().is_some()
     }
 
     #[cfg(feature = "persistence")]
@@ -518,10 +517,8 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
 
 #[cfg(feature = "persistence")]
 impl<C: Configuration> crate::ingredient::PersistIngredient for IngredientImpl<C> {
-    fn shared_memo_ids(&self, zalsa: crate::ingredient::OwnZalsa<'_>) -> Vec<Id> {
-        self.entries(zalsa.zalsa())
-            .map(|entry| entry.key.key_index())
-            .collect()
+    fn shared_memo_ids(&self, _zalsa: crate::ingredient::OwnZalsa<'_>) -> Vec<Id> {
+        self.entries().map(|entry| entry.key.key_index()).collect()
     }
     fn unchanged_since_restore(&self) -> bool {
         !self.touched.is_touched()
@@ -670,9 +667,10 @@ mod persistence {
             let zalsa = self.inspection.storage();
 
             let blobs = crate::blob::writing();
-            let entries: Vec<(Id, &Value<C>)> = zalsa
-                .table()
-                .slots_of::<Value<C>>()
+            let entries: Vec<(Id, &Value<C>)> = self
+                ._ingredient
+                .pages
+                .iter()
                 .map(|(id, value)| (id.erase(), value))
                 .collect();
 
@@ -837,9 +835,14 @@ mod persistence {
                 let (allocated_id, ()) = ingredient.singleton.try_with_scope(
                     || crate::restore::duplicate_singleton::<M::Error>(id),
                     || {
-                        let (allocated, _) = zalsa
+                        let allocated = zalsa
                             .table_mut()
-                            .allocate_restored::<Value<C>>(id, value)
+                            .allocate_restored_owned(
+                                &ingredient.pages,
+                                ingredient.ingredient_index,
+                                id,
+                                value,
+                            )
                             .map_err(|error| {
                                 crate::restore::allocation_error::<M::Error>(id, error)
                             })?;

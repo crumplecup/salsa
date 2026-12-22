@@ -222,7 +222,7 @@ macro_rules! setup_input_struct {
 
                 #[inline]
                 fn resolve(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> Self::Resolved<'_> {
-                    $zalsa_struct::IngredientImpl::<$Configuration>::resolve(zalsa, id)
+                    $Configuration::ingredient_(zalsa).resolve(zalsa, id)
                 }
             }
 
@@ -246,7 +246,7 @@ macro_rules! setup_input_struct {
                     zalsa: &$zalsa::Zalsa
                 ) -> impl Iterator<Item = $zalsa::DatabaseKeyIndex> + '_ {
                     let ingredient_index = zalsa.lookup_jar_by_type::<$zalsa_struct::JarImpl<$Configuration>>();
-                    <$Configuration>::ingredient_(zalsa).entries(zalsa).map(|entry| entry.key())
+                    <$Configuration>::ingredient_(zalsa).entries().map(|entry| entry.key())
                 }
 
                 #[inline]
@@ -263,19 +263,19 @@ macro_rules! setup_input_struct {
 
                 #[inline]
                 fn guard_if_of(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Option<$zalsa::SlotGuard<'_, Self::Shape>> {
-                    zalsa.guard_if_of::<$zalsa_struct::Value<$Configuration>>(id)
+                    zalsa.owned_guard_if_of::<$zalsa_struct::Value<$Configuration>>(id)
                 }
 
                 #[inline]
                 fn guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
-                    zalsa.guard::<$zalsa_struct::Value<$Configuration>>(id)
+                    zalsa.owned_guard::<$zalsa_struct::Value<$Configuration>>(id)
                 }
 
                 type Fate = $zalsa::Immortal;
 
                 #[inline]
                 fn try_guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
-                    zalsa.try_guard::<$zalsa_struct::Value<$Configuration>>(id)
+                    ::std::result::Result::Ok(zalsa.owned_guard::<$zalsa_struct::Value<$Configuration>>(id))
                 }
             }
 
@@ -322,7 +322,7 @@ macro_rules! setup_input_struct {
                         $Db: ?Sized + $zalsa::Database,
                     {
                         let (zalsa, zalsa_local) = db.zalsas();
-                        let fields = $zalsa_struct::IngredientImpl::<$Configuration>::field(
+                        let fields = $Configuration::ingredient_(zalsa).field(
                             zalsa,
                             zalsa_local,
                             self,

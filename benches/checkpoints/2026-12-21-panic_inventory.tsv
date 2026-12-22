@@ -22,14 +22,15 @@ src/ingredient.rs:680	type:ingredient capability	unimplemented	unimplemented!("c
 src/ingredient.rs:958	type:typed ingredient index	assert_eq	assert_eq!(
 src/ingredient.rs:993	type:typed ingredient index	assert_eq	assert_eq!(
 src/ingredient_cache.rs:313	keep:poison	assert	const _: () = assert!(
-src/input.rs:249	keep:misuse	assert_ne	assert_ne!(
+src/input.rs:247	keep:misuse	assert_ne	assert_ne!(
 src/interned.rs:53	keep:limit	unwrap	const REVISIONS: NonZeroUsize = NonZeroUsize::new(DEFAULT_REVISIONS).unwrap();
-src/interned.rs:262	type:compile-time fact (layout)	assert	const LRU_IS_FIRST: () = assert!(std::mem::offset_of!(Value<C>, lru) == 0);
-src/interned.rs:1184	keep:internal	assert	assert!(last_interned_at < current_revision);
-src/interned.rs:1206	keep:internal	unwrap	cursor.remove().unwrap();
-src/interned.rs:1228	keep:internal	assert	assert!(removed, "interned value in LRU so must be in key_map");
-src/interned.rs:1265	type:shard member	assert_eq	assert_eq!(
-src/interned.rs:1596	keep:misuse	panic	panic!(
+src/interned.rs:265	type:compile-time fact (layout)	assert	assert!(std::mem::offset_of!(Value<C>, lru) == 0);
+src/interned.rs:272	type:compile-time fact (layout)	assert	assert!(
+src/interned.rs:1204	keep:internal	assert	assert!(last_interned_at < current_revision);
+src/interned.rs:1226	keep:internal	unwrap	cursor.remove().unwrap();
+src/interned.rs:1248	keep:internal	assert	assert!(removed, "interned value in LRU so must be in key_map");
+src/interned.rs:1285	type:shard member	assert_eq	assert_eq!(
+src/interned.rs:1616	keep:misuse	panic	panic!(
 src/nonce.rs:31	keep:limit	expect	let next = value.checked_add(1).expect("storage nonce exhausted");
 src/nonce.rs:43	keep:limit	unwrap	Nonce(NonZeroU32::new(value).unwrap(), self.phantom)
 src/ownership.rs:201	type:ownership once	expect	.expect("ownership publication token exhausted");
@@ -50,25 +51,25 @@ src/sync.rs:115	keep:limit	panic	panic!("more threads run at once than a thread 
 src/sync.rs:143	keep:poison	unwrap	self.0.lock().unwrap()
 src/sync.rs:147	keep:poison	unwrap	self.0.get_mut().unwrap()
 src/sync.rs:158	keep:poison	unwrap	self.0.wait(guard).unwrap()
-src/table.rs:35	keep:limit	assert	const _: () = assert!(PAGE_LEN <= u32::MAX as usize);
-src/table.rs:237	keep:limit	assert	assert!(idx < MAX_PAGES, "the table has no room for another page");
-src/table.rs:286	keep:poison	assert	assert!(idx < PAGE_LEN);
-src/table.rs:710	type:liveness token	unreachable	|| unreachable!("an inspected slot is an initialized one"),
-src/table.rs:942	keep:poison	expect	.expect("collected exactly PAGE_LEN entries");
-src/table.rs:962	type:identity (storage brand)	assert	assert!(
-src/table.rs:1037	keep:internal	panic	panic!(
-src/table.rs:1073	type:identity (storage brand)	panic	panic!("`{id:?}` {reason}: it is a handle of another database")
+src/table.rs:36	keep:limit	assert	const _: () = assert!(PAGE_LEN <= u32::MAX as usize);
+src/table.rs:271	keep:limit	assert	assert!(idx < MAX_PAGES, "the table has no room for another page");
+src/table.rs:320	keep:poison	assert	assert!(idx < PAGE_LEN);
+src/table.rs:744	type:liveness token	unreachable	|| unreachable!("an inspected slot is an initialized one"),
+src/table.rs:976	keep:poison	expect	.expect("collected exactly PAGE_LEN entries");
+src/table.rs:1020	type:identity (storage brand)	assert	assert!(
+src/table.rs:1103	keep:internal	panic	panic!(
+src/table.rs:1139	type:identity (storage brand)	panic	panic!("`{id:?}` {reason}: it is a handle of another database")
 src/tracked_struct.rs:527	keep:misuse	expect	.expect("cannot create a tracked struct disambiguator outside of a tracked function")
 src/tracked_struct.rs:541	keep:misuse	expect	.expect("identity was reserved when creating this tracked struct")
 src/tracked_struct.rs:544	keep:misuse	expect	.expect("cannot store a tracked struct ID outside of a tracked function");
 src/tracked_struct.rs:805	type:liveness token	expect	.expect("a deleted slot of the free list is free to be reused");
-src/tracked_struct.rs:927	keep:poison	expect	.expect("generation maximum was checked before updating");
-src/tracked_struct.rs:1171	keep:misuse	panic	panic!("tracked struct is deleted, replaced, or write-locked")
-src/tracked_struct.rs:1239	keep:misuse	expect	.expect("tracked entry is deleted, replaced, or write-locked");
-src/tracked_struct.rs:1685	type:liveness token	panic	panic!("write lock taken; value leaked across threads or user functions not deterministic")
+src/tracked_struct.rs:932	keep:poison	expect	.expect("generation maximum was checked before updating");
+src/tracked_struct.rs:1176	keep:misuse	panic	panic!("tracked struct is deleted, replaced, or write-locked")
+src/tracked_struct.rs:1244	keep:misuse	expect	.expect("tracked entry is deleted, replaced, or write-locked");
+src/tracked_struct.rs:1690	type:liveness token	panic	panic!("write lock taken; value leaked across threads or user functions not deterministic")
 src/views.rs:333	type:identity (storage brand)	panic	panic!(
-src/zalsa.rs:801	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
-src/zalsa.rs:1990	type:identity (storage brand)	panic	panic!("ingredient `{name}` was not registered")
+src/zalsa.rs:819	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
+src/zalsa.rs:2008	type:identity (storage brand)	panic	panic!("ingredient `{name}` was not registered")
 src/zalsa_local.rs:197	keep:misuse	assert	assert!(!slot.busy.replace(true), "this scratch is already in use");
 src/zalsa_local.rs:244	keep:misuse	assert	assert!(!slot.busy.get(), "this scratch is already in use");
 src/zalsa_local.rs:456	keep:misuse	panic	panic!("can only use `specify` inside a tracked function");
@@ -119,7 +120,7 @@ src/function/eviction/sieve.rs:314	keep:internal	expect	.expect("non-empty resid
 src/function/eviction/sieve.rs:463	keep:internal	expect	.expect("SIEVE state page should be allocated")
 src/function/eviction/sieve.rs:668	keep:limit	expect	let index = u32::try_from(index + 1).expect("pending page index should fit in u32");
 src/function/eviction/sieve.rs:731	keep:internal	expect	.expect("state-page directory should cover every page in a u32 id");
-src/input/input_field.rs:126	type:persist capability	assert	assert!(
+src/input/input_field.rs:137	type:persist capability	assert	assert!(
 src/input/singleton.rs:29	keep:misuse	panic	panic!("singleton struct may not be duplicated");
 src/input/singleton.rs:37	keep:misuse	panic	panic!("singleton struct may not be duplicated");
 src/runtime/dependency_graph.rs:129	type:protocol token (claim / blocked edge)	assert_ne	assert_ne!(from_id, to_id);

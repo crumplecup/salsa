@@ -325,17 +325,18 @@ impl ZalsaLocal {
         zalsa: &'db Zalsa,
         ingredient: IngredientIndex,
         columns: &StructColumns,
+        placement: impl crate::table::owned::Placement<'db, T>,
         mut value: impl FnOnce(Id) -> T,
     ) -> (Id<crate::table::column::One<T>>, &'db T) {
         // Fast-path, we already have an unfilled page available.
         if let Some(writer) = self.most_recent_pages.borrow_mut().get_mut(&ingredient) {
-            match zalsa.table().allocate(writer, value) {
+            match placement.place(zalsa.table(), writer, value) {
                 Ok((id, value)) => return (id, value),
                 Err(v) => value = v,
             }
         }
 
-        self.allocate_cold(zalsa, ingredient, columns, value)
+        self.allocate_cold(zalsa, ingredient, columns, placement, value)
     }
 
     #[cold]
@@ -345,20 +346,19 @@ impl ZalsaLocal {
         zalsa: &'db Zalsa,
         ingredient: IngredientIndex,
         columns: &StructColumns,
+        placement: impl crate::table::owned::Placement<'db, T>,
         mut value: impl FnOnce(Id) -> T,
     ) -> (Id<crate::table::column::One<T>>, &'db T) {
         let mut most_recent_pages = self.most_recent_pages.borrow_mut();
 
         // Find the most recent page, pushing a page if needed
-        let writer = most_recent_pages.entry(ingredient).or_insert_with(|| {
-            zalsa
-                .table()
-                .fetch_or_push_writer::<T>(ingredient, || columns.shared())
-        });
+        let writer = most_recent_pages
+            .entry(ingredient)
+            .or_insert_with(|| placement.fetch(zalsa.table(), ingredient, || columns.shared()));
 
         loop {
             // Try to allocate an entry on that page
-            match zalsa.table().allocate(writer, value) {
+            match placement.place(zalsa.table(), writer, value) {
                 // If successful, return
                 Ok((id, value)) => return (id, value),
 
@@ -368,7 +368,7 @@ impl ZalsaLocal {
                 // it is unlikely that there is a non-full one available.
                 Err(v) => {
                     value = v;
-                    *writer = zalsa.table().push_writer::<T>(ingredient, columns.shared());
+                    *writer = placement.push(zalsa.table(), ingredient, columns.shared());
                 }
             }
         }

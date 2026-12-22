@@ -805,8 +805,13 @@ where
                 .expect("a deleted slot of the free list is free to be reused");
         }
 
-        let (id, _) =
-            zalsa_local.allocate::<Value<C>>(zalsa, this.ingredient_index, &this.columns, value);
+        let (id, _) = zalsa_local.allocate::<Value<C>>(
+            zalsa,
+            this.ingredient_index,
+            &this.columns,
+            crate::table::owned::InTable,
+            value,
+        );
 
         id.erase()
     }
