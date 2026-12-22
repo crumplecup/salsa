@@ -851,6 +851,18 @@ tracked structs and interned values still use it; inputs are on `OwnedPages`. Th
 Each step is measured in instructions with a small bench (a tracked-field read, an interned lookup), because the cached fetch of a
 query over a struct is where a lock is taken.
 
+**All four steps are done (2026-12-22).** The table keeps only page headers; tracked, interned and input slots are each the ingredient's
+`OwnedPages`; `Store::Erased`, `SlotVTable`, `PageView`, `Placement`, `Slot::lock/try_lock` and the lock protocol through a vtable are
+deleted, and `Slot` is a safe trait. A function that interns its arguments reaches its interner through `function::Inputs` (the jar bound
+cannot sit on `Jar`/`HasJar`: `Has<S>` is defined through them and cycles). A supertype asks each variant (`names_a`) and widens the guard
+with `Shape::many`. The interned key map holds `(hash, id)` and finds a value through the pages. Instructions per op (`struct_path`,
+callgrind, one codegen unit): tracked fetch 158 -> 164, tracked field 87 -> 89, interned fetch 153 -> 157, interned field 51 -> 50, intern
+of an existing value 186 -> 226. The rise is the three-level page walk that replaces a pointer; it is cost moved from an unsafe cast to a
+lookup, and is accepted as such.
+
+Still erased, by size of the unsafe it holds: `Scratch` (`Box<dyn Any>` with a lifetime-lengthening cast, `zalsa_local.rs`), the interned LRU
+list (intrusive links), `KeptFieldSet` (`Box<dyn>`), the event callback, `&mut dyn Tracer`, `erased_serde`, and the proc-macros (unaudited).
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
