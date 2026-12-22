@@ -14,11 +14,15 @@ use crate::Database;
 /// What is done to an ingredient found by a slot. Rust has no closure that is generic over the type of what it is given, so each operation
 /// the engine runs on an ingredient it found by an index is a type that implements this.
 pub trait Visitor<Db: Database>: Sized {
-    /// What the visit gives back.
-    type Out;
+    /// What the visit gives back: it can borrow from the ingredient it was given.
+    type Out<'a>
+    where
+        Self: 'a;
 
     /// The operation, given the ingredient as the type it is.
-    fn ingredient<I: Ingredient<Db>>(&mut self, ingredient: &I) -> Self::Out;
+    fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a>
+    where
+        Self: 'a;
 }
 
 /// [`Visitor`], for an operation that changes the ingredient.
@@ -58,13 +62,13 @@ pub trait IngredientSet<Db: Database>: Send + Sync + 'static {
     fn local(slot: Self::Slot) -> u32;
 
     /// Gives the ingredient at `slot` to `visitor`.
-    fn visit<V: Visitor<Db>>(&self, slot: Self::Slot, visitor: &mut V) -> V::Out;
+    fn visit<'a, V: Visitor<Db> + 'a>(&'a self, slot: Self::Slot, visitor: &mut V) -> V::Out<'a>;
 
     /// Gives the ingredient at `slot` to `visitor`, to change.
     fn visit_mut<V: VisitorMut<Db>>(&mut self, slot: Self::Slot, visitor: &mut V) -> V::Out;
 
     /// Gives every ingredient, in the order of their indices, to `visitor`.
-    fn visit_each<V: Visitor<Db>>(&self, visitor: &mut V, each: &mut impl FnMut(V::Out));
+    fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>));
 
     /// Gives every ingredient, in the order of their indices, to `visitor`, to change.
     fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out));
@@ -87,7 +91,7 @@ impl<Db: Database, I: Ingredient<Db>> IngredientSet<Db> for I {
         0
     }
 
-    fn visit<V: Visitor<Db>>(&self, (): (), visitor: &mut V) -> V::Out {
+    fn visit<'a, V: Visitor<Db> + 'a>(&'a self, (): (), visitor: &mut V) -> V::Out<'a> {
         visitor.ingredient(self)
     }
 
@@ -95,7 +99,7 @@ impl<Db: Database, I: Ingredient<Db>> IngredientSet<Db> for I {
         visitor.ingredient(self)
     }
 
-    fn visit_each<V: Visitor<Db>>(&self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
+    fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>)) {
         each(visitor.ingredient(self));
     }
 
@@ -140,7 +144,7 @@ impl<Db: Database, A: IngredientSet<Db>, B: IngredientSet<Db>> IngredientSet<Db>
         }
     }
 
-    fn visit<V: Visitor<Db>>(&self, slot: Self::Slot, visitor: &mut V) -> V::Out {
+    fn visit<'a, V: Visitor<Db> + 'a>(&'a self, slot: Self::Slot, visitor: &mut V) -> V::Out<'a> {
         match slot {
             Either::First(a) => self.0.visit(a, visitor),
             Either::Second(b) => self.1.visit(b, visitor),
@@ -154,7 +158,7 @@ impl<Db: Database, A: IngredientSet<Db>, B: IngredientSet<Db>> IngredientSet<Db>
         }
     }
 
-    fn visit_each<V: Visitor<Db>>(&self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
+    fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>)) {
         self.0.visit_each(visitor, each);
         self.1.visit_each(visitor, each);
     }
@@ -180,14 +184,54 @@ pub trait Jars: Send + Sync + Sized + 'static {
     fn index_of(slot: Self::Slot) -> IngredientIndex;
 
     /// Gives the ingredient at `slot` to `visitor`.
-    fn visit<Db: Database + HasJars<Jars = Self>, V: Visitor<Db>>(&self, slot: Self::Slot, visitor: &mut V) -> V::Out;
+    fn visit<'a, Db: Database + HasJars<Jars = Self>, V: Visitor<Db> + 'a>(&'a self, slot: Self::Slot, visitor: &mut V) -> V::Out<'a>;
 
     /// Gives the ingredient at `slot` to `visitor`, to change.
     fn visit_mut<Db: Database + HasJars<Jars = Self>, V: VisitorMut<Db>>(&mut self, slot: Self::Slot, visitor: &mut V) -> V::Out;
 
     /// Gives every ingredient, in the order of their indices, to `visitor`.
-    fn visit_each<Db: Database + HasJars<Jars = Self>, V: Visitor<Db>>(&self, visitor: &mut V, each: &mut impl FnMut(V::Out));
+    fn visit_each<'a, Db: Database + HasJars<Jars = Self>, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>));
 
     /// Gives every ingredient, in the order of their indices, to `visitor`, to change.
     fn visit_each_mut<Db: Database + HasJars<Jars = Self>, V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out));
+}
+
+/// What an operation answers for an index that is not of the database: the answer of an ingredient that cannot do it.
+pub trait Absent {
+    /// The answer.
+    fn absent() -> Self;
+}
+
+impl Absent for () {
+    fn absent() {}
+}
+impl Absent for bool {
+    fn absent() -> bool {
+        false
+    }
+}
+impl Absent for u64 {
+    fn absent() -> u64 {
+        0
+    }
+}
+impl Absent for (u64, u64) {
+    fn absent() -> Self {
+        (0, 0)
+    }
+}
+impl Absent for usize {
+    fn absent() -> usize {
+        0
+    }
+}
+impl<T> Absent for Option<T> {
+    fn absent() -> Self {
+        None
+    }
+}
+impl<T> Absent for Vec<T> {
+    fn absent() -> Self {
+        Vec::new()
+    }
 }

@@ -443,7 +443,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         &'db self,
         _zalsa: &'db Zalsa<Db::Jars>,
         _input: Id,
-    ) -> Option<crate::function::ProvisionalStatus<'db>> {
+    ) -> Option<crate::cycle::ProvisionalStatus<'db>> {
         None
     }
 

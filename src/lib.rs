@@ -341,6 +341,7 @@ mod id;
 mod ingredient;
 pub mod storage_layout;
 mod ingredient_cache;
+mod ingredient_at;
 mod input;
 mod interned;
 mod key;
