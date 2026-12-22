@@ -686,6 +686,20 @@ it does not wrap them). Counted lines mentioning `unsafe` / `dyn` / `TypeId`, an
 Each item is removed, not wrapped: a replacement lands only with its erased predecessor deleted in the same step, so the `unsafe` count
 falls with every commit instead of a second mechanism growing beside the first.
 
+Interned, read (2026-12-21): 37 `unsafe` lines, of three kinds. (1) Erased pointers: `ValueKey(NonNull<()>)` cast back to `Value<C>`, the
+intrusive LRU (`UnsafeRef<LruEntry>` + `offset_of` to get from the entry to its value), `unsafe impl Send/Sync`. (2) Protocol facts that
+no type states: `fields: UnsafeCell<..>` is written only under the shard lock "after stale-slot reuse guarantees no references remain"
+and read "while holding the lock or after `assert_validated` prevents reuse"; `to_internal_data` extends `'db` to `'static`. (3) Slot
+access: `Slot::lock` -> `assert_validated`. The erasure in (1) is deliberate: the comments say the non-generic shard, `insert_unique_erased`
+and the type-erased `LruEntry` keep the machinery from being monomorphized per configuration, which is part of the `.text` 14.92 -> 11.28 MB split;
+making the shard generic in `C` would undo that. The pointers exist because there is no safe path from an id to a `&Value<C>` except the table's
+lookup, so the way to remove them without the `.text` cost is ids, not pointers: the key map holds `Id`s (or slot indices) and the LRU links by
+slot index, the core stays non-generic over `&dyn Fn(Id)`, and the slot is reached through the typed owned pages. So interned depends on typed pages:
+order is inputs (typed pages, `set_field`), then interned (ids in the key map, index-linked LRU, the reuse protocol as a typed state: a
+`Validated<'db>` token for "not reusable while held", issued by `assert_validated`, and a `Reusable` token the reuse path needs before it writes
+`fields`), then tracked structs. The cost to measure there is the extra slot lookup per key-map probe against the pointer it replaces.
+Already done in this stretch: `Detached` persists (commit `b446a05a`): the handle held in a memo is the restoring storage's own.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
