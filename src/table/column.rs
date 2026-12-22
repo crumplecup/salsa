@@ -613,7 +613,9 @@ mod tests {
         fn has_value(&self) -> bool {
             true
         }
-        fn remove_outputs(&self, _: &crate::zalsa::Zalsa, _: crate::DatabaseKeyIndex) {}
+        fn header(&self) -> Option<&crate::function::MemoHeader> {
+            None
+        }
         #[cfg(feature = "salsa_unstable")]
         fn memory_usage(&self) -> MemoInfo {
             unreachable!()

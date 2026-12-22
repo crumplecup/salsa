@@ -18,7 +18,7 @@
 //! the group's first query collects what it reaches. Without that, a group of K queries that
 //! all call each other is walked along every path through it, K! times.
 
-#[cfg(feature = "persistence")]
+use crate::Database;
 use crate::durability::Durability;
 #[cfg(feature = "persistence")]
 use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
@@ -42,20 +42,20 @@ pub(crate) const WATERMARK_DURABILITY: Durability = Durability::HIGH;
 /// those of the structs, to be joined with a table of what they are). It says the revision it was found
 /// in and the one the memo was last verified at: a memo not verified since a restore is one the restore
 /// gave, found out of date before anything of this process made it so.
-pub(crate) fn stale_event<L: Jars>(
-    zalsa: &Zalsa<L>,
+pub(crate) fn stale_event<Db: Database>(
+    zalsa: &Zalsa<Db>,
     edge: QueryEdge,
     memo: crate::key::DatabaseKeyIndex,
     verified_at: crate::Revision,
 ) {
     crate::statistics::note_stale(zalsa, edge, memo);
     crate::tracing::diag!(DEBUG, target: "salsa::stale",
-        memo = zalsa.lookup_ingredient(memo.ingredient_index()).debug_name(),
+        memo = zalsa.ingredient_at(memo.ingredient_index()).debug_name(),
         memo_key = memo.key_index().as_bits(),
         changed = if edge.is_watermark() {
             "<watermark>"
         } else {
-            zalsa.lookup_ingredient(edge.key().ingredient_index()).debug_name()
+            zalsa.ingredient_at(edge.key().ingredient_index()).debug_name()
         },
         changed_key = edge.key().key_index().as_bits(),
         found_in = ?zalsa.current_revision(),
@@ -68,14 +68,14 @@ pub(crate) fn stale_event<L: Jars>(
 /// again (a restore gives that flag to a memo the save wrote as to be run), it is provisional, it took part in a cycle, it was
 /// assigned by another query, or it read something outside what is tracked. The reasons a memo is out of date that name a
 /// dependency are said by [`stale_event`].
-pub(crate) fn own_state_event<L: Jars>(
-    zalsa: &Zalsa<L>,
+pub(crate) fn own_state_event<Db: Database>(
+    zalsa: &Zalsa<Db>,
     memo: crate::key::DatabaseKeyIndex,
     reason: &'static str,
     verified_at: crate::Revision,
 ) {
     crate::tracing::diag!(DEBUG, target: "salsa::stale",
-        memo = zalsa.lookup_ingredient(memo.ingredient_index()).debug_name(),
+        memo = zalsa.ingredient_at(memo.ingredient_index()).debug_name(),
         memo_key = memo.key_index().as_bits(),
         reason,
         found_in = ?zalsa.current_revision(),
@@ -1178,7 +1178,7 @@ pub(crate) fn leaves_of(
         return None;
     }
 
-    let ingredient = zalsa.lookup_ingredient(edge.key().ingredient_index());
+    let ingredient = zalsa.ingredient_at(edge.key().ingredient_index());
     let memo = reader.get(edge.key());
     let Some(memo) = memo else {
         // A query read that has no memo now: the slot was reused, or the value dropped. What it
@@ -1220,7 +1220,7 @@ pub(crate) fn leaves_of(
             }
             continue;
         }
-        let dependency = zalsa.lookup_ingredient(dependency_edge.key().ingredient_index());
+        let dependency = zalsa.ingredient_at(dependency_edge.key().ingredient_index());
 
         if dependency.is_function() {
             if dependency.is_persistable() {
@@ -1285,7 +1285,7 @@ pub(crate) fn leaves_of(
                     "<set>"
                 } else {
                     zalsa
-                        .lookup_ingredient(leaf.key().ingredient_index())
+                        .ingredient_at(leaf.key().ingredient_index())
                         .debug_name()
                 };
                 *mix.entry(kind).or_default() += 1;
@@ -1316,7 +1316,7 @@ pub(crate) fn leaves_of(
                 "<set>"
             } else {
                 zalsa
-                    .lookup_ingredient(leaf.key().ingredient_index())
+                    .ingredient_at(leaf.key().ingredient_index())
                     .debug_name()
             };
             *flattener
@@ -1717,7 +1717,7 @@ pub(crate) fn edge_unchanged(
         return false;
     }
     if zalsa
-        .lookup_ingredient(edge.key().ingredient_index()).is_function()
+        .ingredient_at(edge.key().ingredient_index()).is_function()
     {
         return false;
     }
@@ -1861,7 +1861,7 @@ pub(crate) fn set_changed_after(
                 continue;
             }
             let is_query = zalsa
-                .lookup_ingredient(edge.key().ingredient_index()).is_function();
+                .ingredient_at(edge.key().ingredient_index()).is_function();
             let edge_pass = if is_query {
                 1
             } else if zalsa.is_field_of_tracked_struct(edge.key()) {
@@ -1878,9 +1878,7 @@ pub(crate) fn set_changed_after(
             // a reused slot invalidates the saved dependency instead.
             #[cfg(feature = "persistence")]
             if is_query
-                && !crate::ingredient::LinkedZalsa::new(
-                    zalsa,
-                    zalsa.ingredient_index(edge.key().key_index()),
+                && !zalsa.ingredient_at(zalsa.ingredient_index(edge.key().key_index()),
                 )
                 .key_is_there(edge.key().key_index())
             {
@@ -1916,11 +1914,11 @@ pub(crate) fn set_changed_after(
 /// at a higher one (and, whether or not that is under the watermark, are edges of their own or
 /// summarized), so these are the ones a tool added.
 #[cfg(feature = "persistence")]
-pub(crate) fn is_low_crate_data(zalsa: &Zalsa, edge: QueryEdge) -> bool {
+pub(crate) fn is_low_crate_data(zalsa: &Zalsa<Db>, edge: QueryEdge) -> bool {
     if edge.is_summary() {
         return false;
     }
-    let ingredient = zalsa.lookup_ingredient(edge.key().ingredient_index());
+    let ingredient = zalsa.ingredient_at(edge.key().ingredient_index());
     ingredient.debug_name() == "data"
         && ingredient
             .is_lowest_durability(zalsa, edge.key().key_index())
@@ -1944,7 +1942,7 @@ pub(crate) fn explain_low_crate_data(
             if edge.is_summary() || !seen.insert(edge) {
                 continue;
             }
-            let ingredient = zalsa.lookup_ingredient(edge.key().ingredient_index());
+            let ingredient = zalsa.ingredient_at(edge.key().ingredient_index());
             let id = edge.key().key_index();
             if is_low_crate_data(zalsa, edge) {
                 path.push(format!("{}(#{})", ingredient.debug_name(), id.as_bits()));

@@ -1,13 +1,11 @@
 #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
 mod exclusive;
-mod registrar;
 
 #[cfg(feature = "persistence")]
 pub(crate) use exclusive::{MemoReclamation, OwnReclamation};
 #[cfg(feature = "persistence")]
 pub(crate) use exclusive::{MemoSlotSet, OwnedFields, OwnedSlots};
 #[doc(hidden)]
-pub use registrar::Registrar;
 
 #[cfg(feature = "persistence")]
 pub use exclusive::ExclusiveMemo;
@@ -60,39 +58,39 @@ use crate::{Database, Durability, Id, Revision};
 /// which makes use of private data from the [`Storage`](`crate::storage::Storage`) struct.
 /// Do not implement this yourself, instead, apply the [`#[salsa::db]`](`crate::db`) macro
 /// to your database.
-pub unsafe trait ZalsaDatabase: Any + crate::storage_layout::HasJars {
+pub unsafe trait ZalsaDatabase: Any + Sized + crate::storage_layout::HasJars {
 
     /// Plumbing method: access both zalsa and zalsa-local at once.
     /// More efficient if you need both as it does only a single vtable dispatch.
     #[doc(hidden)]
-    fn zalsas(&self) -> (&Zalsa<Self::Jars>, &ZalsaLocal) {
+    fn zalsas(&self) -> (&Zalsa<Self>, &ZalsaLocal) {
         (self.zalsa(), self.zalsa_local())
     }
 
     /// Plumbing method: Access the internal salsa methods.
     #[doc(hidden)]
-    fn zalsa(&self) -> &Zalsa<Self::Jars>;
+    fn zalsa(&self) -> &Zalsa<Self>;
 
     /// Plumbing method: Access the internal salsa methods for mutating the database.
     ///
     /// **WARNING:** Triggers cancellation to other database handles.
     /// This can lead to deadlock!
     #[doc(hidden)]
-    fn zalsa_mut(&mut self) -> &mut Zalsa<Self::Jars>;
+    fn zalsa_mut(&mut self) -> &mut Zalsa<Self>;
 
     /// Exclusive access for metadata inspection, without changing query state.
     /// Implementations may avoid cancellation when this is the only handle.
     /// Callers must not execute queries or mutate memo values through this access.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn zalsa_mut_for_inspection(&mut self) -> &mut Zalsa<Self::Jars> {
+    fn zalsa_mut_for_inspection(&mut self) -> &mut Zalsa<Self> {
         self.zalsa_mut()
     }
 
     /// Publish a successfully restored replacement and discard local allocation caches.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn zalsa_commit_restore(&mut self, staged: Zalsa<Self::Jars>);
+    fn zalsa_commit_restore(&mut self, staged: Zalsa<Self>);
 
     /// Access the thread-local state associated with this database
     #[doc(hidden)]
@@ -297,8 +295,8 @@ impl IngredientIndex {
 ///
 /// What a restore replaces is here too, which the table's contents are the data of: whose they are, what is
 /// known of them, and which values were spilled from them.
-pub(crate) struct Store<L: Jars> {
-    ingredients_vec: L,
+pub(crate) struct Store<Db: crate::storage_layout::HasJars> {
+    ingredients_vec: <Db as crate::storage_layout::HasJars>::Jars,
 
     /// The runtime for this particular salsa database handle.
     /// Each handle gets its own runtime, but the runtimes have shared state between them.
@@ -411,7 +409,7 @@ impl Decoding<'_> {
     }
 }
 
-pub struct Zalsa<L: Jars> {
+pub struct Zalsa<Db: crate::storage_layout::HasJars> {
     /// This storage, counted among the databases that exist (see [`crate::Sole`]).
     _exists: crate::database::Exists,
 
@@ -435,18 +433,8 @@ pub struct Zalsa<L: Jars> {
     #[cfg(feature = "persistence")]
     held_layers: Vec<std::sync::Weak<std::sync::Mutex<LayerBody>>>,
 
-    /// Map from the type-id of an `impl Jar` to the index of its first ingredient.
-    jar_map: HashMap<TypeId, IngredientIndex, BuildHasherDefault<TypeIdHasher>>,
-
-    /// Factories in their actual registration order, including manually registered jars.
-    #[cfg(feature = "persistence")]
-    jars: Vec<ErasedJar>,
-
     /// The ingredients and the table that they keep pointers into, which only move together.
-    pub(crate) store: Store<L>,
-
-    /// Indices of ingredients that require reset when a new revision starts.
-    ingredients_requiring_reset: Vec<IngredientIndex>,
+    pub(crate) store: Store<Db>,
 
     /// Counts the times that the database was reached by mutable access: a new revision, or the proof that
     /// nothing else is using it. What a handle keeps for a stretch in which nothing can have been freed
@@ -482,62 +470,48 @@ pub struct Zalsa<L: Jars> {
 /// of [`Runtime::dependency_graph`]. However, [`Runtime::dependency_graph`] does not
 /// invoke any queries and as such there will be no panic from code downstream of Salsa. It can only
 /// panic if an assertion inside of Salsa fails.
-impl<L: Jars> RefUnwindSafe for Zalsa<L> {}
+impl<Db: Database> RefUnwindSafe for Zalsa<Db> {}
 
-impl<L: Jars> Zalsa<L> {
-    pub(crate) fn new<Db: Database>(
-        event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
-        jars: Vec<ErasedJar>,
-    ) -> Self {
-        // Collect and initialize all registered ingredients.
-        #[cfg(feature = "inventory")]
-        let mut jars = inventory::iter::<ErasedJar>()
-            .copied()
-            .chain(jars)
-            .collect::<Vec<_>>();
-
-        #[cfg(not(feature = "inventory"))]
-        let mut jars = jars;
-
-        // The keyed ingredient belongs to every database.
-        #[cfg(feature = "persistence")]
-        jars.push(ErasedJar::erase::<crate::keyed::KeyedHasJar>());
-
-        // So does the table of rows, which is the last ingredient.
-        #[cfg(feature = "persistence")]
-        jars.push(ErasedJar::erase::<crate::rows::RowsHasJar>());
-
-        // Group the jars by kind and sort by debug name, to maintain a consistent ordering of the
-        // indices across builds. Nothing depends on structs being first: a tracked function adds the
-        // jars of its structs before its own, if they are not in (`Jar::dependencies`).
-        jars.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.type_name().cmp(b.type_name())));
-
-        Self::with_views(event_callback, jars)
+impl<Db: Database> Zalsa<Db> {
+    /// The ingredient at `index`, as a handle that dispatches on what it is: an index that is not of this database is one with no ingredient.
+    #[inline]
+    pub(crate) fn ingredient_at(&self, index: IngredientIndex) -> crate::ingredient_at::IngredientAt<'_, Db> {
+        crate::ingredient_at::IngredientAt::new(self, index)
     }
 
-    fn with_views(
-        event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
-        jars: Vec<ErasedJar>,
-    ) -> Self {
-        let mut registrar = Registrar::new();
-        for jar in jars {
-            registrar.insert_jar(jar);
-        }
-        let sealed = registrar.seal();
+    /// The function ingredient at `index`: the indices of cycle heads and of lock owners are of function ingredients, as they are made from the
+    /// key of a memo, which only a function has.
+    #[inline]
+    pub(crate) fn ingredient_at_function(
+        &self,
+        index: IngredientIndex<Function>,
+    ) -> crate::ingredient_at::IngredientAt<'_, Db> {
+        self.ingredient_at(index.erase())
+    }
 
+    pub(crate) fn new(
+        event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
+    ) -> Self {
+        Self::with_jars(event_callback, <Db::Jars as Jars>::build::<Db>())
+    }
+
+    fn with_jars(
+        event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
+        jars: Db::Jars,
+    ) -> Self {
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
-        let has_accumulators = sealed
-            .ingredients
-            .iter()
-            .any(|ingredient| ingredient.is_accumulator());
+        let has_accumulators = {
+            let mut any = false;
+            jars.visit_each::<Db, _>(&mut IsAccumulator, &mut |is| any |= is);
+            any
+        };
 
         Self {
             _exists: crate::database::Exists::new(),
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
             has_accumulators,
-            jar_map: sealed.jar_map,
             store: Store {
-                ingredients_vec: sealed.ingredients,
+                ingredients_vec: jars,
                 runtime: Runtime::default(),
                 nonce: NONCE.nonce(),
                 #[cfg(feature = "persistence")]
@@ -549,9 +523,6 @@ impl<L: Jars> Zalsa<L> {
                 #[cfg(feature = "persistence")]
                 owner_index: Default::default(),
             },
-            #[cfg(feature = "persistence")]
-            jars: sealed.jars,
-            ingredients_requiring_reset: sealed.requiring_reset,
             scratch_epoch: 0,
             #[cfg(feature = "persistence")]
             #[cfg(feature = "persistence")]
@@ -577,16 +548,11 @@ impl<L: Jars> Zalsa<L> {
     /// Build empty storage with the same ingredient layout and host policies.
     #[cfg(feature = "persistence")]
     pub(crate) fn stage_restore(&self) -> Self {
-        let mut staged = Self::with_views(None, self.jars.clone());
-        for (source, target) in self
-            .store
-            .ingredients_vec
-            .iter()
-            .zip(staged.store.ingredients_vec.iter_mut())
-        {
-            source
-                .copy_restore_configuration(&mut **target);
-        }
+        let mut staged = Self::new(None);
+        self.store.ingredients_vec.zip_each_mut::<Db, _>(
+            &mut staged.store.ingredients_vec,
+            &mut CopyRestoreConfiguration,
+        );
         staged
     }
 
@@ -782,33 +748,10 @@ impl<L: Jars> Zalsa<L> {
             .dyn_guard(id, self.current_revision_of_storage())
     }
 
-    /// Returns the ingredient at the given index, or panics if it is out-of-bounds.
+    /// Whether this storage has an ingredient with this index: an index that came from a saved state is only as good as the state.
     #[inline]
-    pub fn lookup_ingredient(&self, index: IngredientIndex) -> &dyn Ingredient {
-        self.store.ingredients_vec[index.as_u32() as usize].as_ref()
-    }
-
-    /// The function ingredient at the given index. The indices of cycle heads and of lock owners are of function
-    /// ingredients: they are made from the key of a memo, which only a function has. This is the one place that says so.
-    #[inline]
-    #[track_caller]
-    pub(crate) fn lookup_function(
-        &self,
-        index: IngredientIndex<Function>,
-    ) -> &dyn Ingredient {
-        // The index says it is a function's: nothing is asked.
-        self.lookup_ingredient(index.erase())
-    }
-
-    /// The ingredient with this index, or `None` when this storage has no such one: of an index that
-    /// came from a saved state, which is only as good as the state.
-    #[cfg(feature = "persistence")]
-    #[inline]
-    pub(crate) fn try_lookup_ingredient(&self, index: IngredientIndex) -> Option<&dyn Ingredient> {
-        self.store
-            .ingredients_vec
-            .get(index.as_u32() as usize)
-            .map(AsRef::as_ref)
+    pub(crate) fn has_ingredient(&self, index: IngredientIndex) -> bool {
+        <Db::Jars as Jars>::admit(index).is_some()
     }
 
     /// Whether what is read by `key` is a field of a tracked struct, as the struct's slot says. What is read by a key that is no
@@ -816,7 +759,7 @@ impl<L: Jars> Zalsa<L> {
     #[cfg(feature = "persistence")]
     #[inline]
     pub(crate) fn is_field_of_tracked_struct(&self, key: crate::DatabaseKeyIndex) -> bool {
-        self.lookup_ingredient(key.ingredient_index())
+        self.ingredient_at(key.ingredient_index())
             .keys_are_slots()
             && self
                 .lookup_ingredient(self.ingredient_index(key.key_index()))
@@ -828,10 +771,10 @@ impl<L: Jars> Zalsa<L> {
     #[cfg(feature = "persistence")]
     pub(crate) fn struct_owners(
         &self,
-    ) -> impl Iterator<Item = (IngredientIndex, &crate::table::column::StructColumns)> {
-        self.ingredients().filter_map(|ingredient| {
-            Some((ingredient.ingredient_index(), ingredient.owned_columns()?))
-        })
+    ) -> Vec<(IngredientIndex, &crate::table::column::StructColumns)> {
+        let mut owners = Vec::new();
+        self.store.ingredients_vec.visit_each::<Db, _>(&mut StructOwner, &mut |owner| owners.extend(owner));
+        owners
     }
 
     #[cfg(feature = "persistence")]
@@ -961,21 +904,30 @@ impl<L: Jars> Zalsa<L> {
         }
     }
 
-    #[allow(unused)]
-    pub(crate) fn ingredients(&self) -> impl Iterator<Item = &dyn Ingredient> {
-        self.store
-            .ingredients_vec
-            .iter()
-            .map(|ingredient| ingredient.as_ref())
+    /// The ingredients of this storage, as the type the database says.
+    #[inline]
+    pub(crate) fn jars(&self) -> &Db::Jars {
+        &self.store.ingredients_vec
+    }
+
+    /// The ingredients every database has.
+    #[inline]
+    pub(crate) fn universal(&self) -> &crate::storage_layout::Universal {
+        self.store.ingredients_vec.universal()
+    }
+
+    /// Every ingredient of this storage, in the order of their indices.
+    pub(crate) fn ingredients(&self) -> impl Iterator<Item = crate::ingredient_at::IngredientAt<'_, Db>> {
+        (0..<Db::Jars as Jars>::COUNT).map(|index| self.ingredient_at(IngredientIndex::from_stored(index)))
     }
 
     #[cfg(feature = "persistence")]
     pub(crate) fn drain_deferred_memos(&mut self) -> usize {
+        let mut drained = 0;
         self.store
             .ingredients_vec
-            .iter_mut()
-            .map(|ingredient| ingredient.drain_deferred_memos())
-            .sum()
+            .visit_each_mut::<Db, _>(&mut DrainDeferredMemos, &mut |count| drained += count);
+        drained
     }
 
     /// Starts unwinding the stack if the current revision is cancelled.
@@ -999,58 +951,11 @@ impl<L: Jars> Zalsa<L> {
 }
 
 /// Semver unstable APIs used by the macro expansions
-impl<L: Jars> Zalsa<L> {
+impl<Db: Database> Zalsa<Db> {
     /// **NOT SEMVER STABLE**
     #[inline]
     pub fn lookup_page_type_id(&self, id: Id) -> TypeId {
         self.table().id_struct_type_id(id)
-    }
-
-    /// **NOT SEMVER STABLE**
-    #[doc(hidden)]
-    #[inline]
-    pub fn lookup_jar_by_type<J: Jar>(&self) -> IngredientIndex {
-        let jar_type_id = TypeId::of::<J>();
-
-        match self.jar_map.get(&jar_type_id) {
-            Some(index) => *index,
-            None => jar_not_registered(std::any::type_name::<J>()),
-        }
-    }
-
-    /// The index of the jar `J` in this storage, if it was registered: for a door that is given a jar from outside, which is to say so and
-    /// not to panic.
-    #[cfg(feature = "persistence")]
-    pub(crate) fn try_lookup_jar_by_type<J: Jar>(&self) -> Option<IngredientIndex> {
-        self.jar_map.get(&TypeId::of::<J>()).copied()
-    }
-
-    /// Type-erased jar lookup used by shared ingredient cache initialization.
-    pub(crate) fn lookup_jar_by_type_id(
-        &self,
-        jar_type_id: TypeId,
-        jar_type_name: &'static str,
-    ) -> IngredientIndex {
-        match self.jar_map.get(&jar_type_id) {
-            Some(index) => *index,
-            None => jar_not_registered(jar_type_name),
-        }
-    }
-
-    /// The first ingredient of the jar `J`, exclusively, with the runtime: the jar and its ingredient are found by one look, so a jar that
-    /// this storage does not have is the one failure, and no index is handed out to be looked up again.
-    ///
-    /// **NOT SEMVER STABLE**
-    #[doc(hidden)]
-    pub fn lookup_jar_ingredient_mut<J: Jar>(&mut self) -> (&mut dyn Ingredient, &mut Runtime) {
-        let ingredient = self
-            .jar_map
-            .get(&TypeId::of::<J>())
-            .and_then(|index| self.store.ingredients_vec.get_mut(index.as_u32() as usize));
-        match ingredient {
-            Some(ingredient) => (ingredient.as_mut(), &mut self.store.runtime),
-            None => jar_not_registered(std::any::type_name::<J>()),
-        }
     }
 
     /// The index that a number from outside is, if this storage has an ingredient at it.
@@ -1087,7 +992,7 @@ impl<L: Jars> Zalsa<L> {
                 }
                 continue;
             }
-            if !self.lookup_ingredient(index).push_empty_page(table) {
+            if !self.ingredient_at(index).push_empty_page(table) {
                 return Err(RestoreStateError::NotPageOwner { page, index: owner });
             }
         }
@@ -1153,11 +1058,11 @@ impl<L: Jars> Zalsa<L> {
     /// **NOT SEMVER STABLE**
     /// Borrow memo storage exclusively, without executing queries or locking keys for a revision.
     ///
-    /// Obtaining `&mut Zalsa` through a database first cancels and drains other handles.
+    /// Obtaining `&mut Zalsa<Db>` through a database first cancels and drains other handles.
     /// Memo references borrow the returned guard, so they cannot survive its release.
     #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
     #[doc(hidden)]
-    pub fn exclusive_memos(&mut self) -> ExclusiveMemos<'_, L> {
+    pub fn exclusive_memos(&mut self) -> ExclusiveMemos<'_, Db> {
         ExclusiveMemos::new(self)
     }
 
@@ -1180,13 +1085,10 @@ impl<L: Jars> Zalsa<L> {
         #[cfg(feature = "detailed-trace")]
         let _span = crate::tracing::debug_span!("new_revision", ?new_revision).entered();
 
-        for ingredient in &self.ingredients_requiring_reset {
-            if let Some(resettable) =
-                self.store.ingredients_vec[ingredient.as_u32() as usize].as_resettable_mut()
-            {
-                resettable.reset_for_new_revision(self.store.runtime.table_mut());
-            }
-        }
+        self.store.ingredients_vec.visit_each_mut::<Db, _>(
+            &mut ResetForNewRevision(self.store.runtime.table_mut()),
+            &mut |()| {},
+        );
 
         new_revision
     }
@@ -1268,7 +1170,7 @@ impl<L: Jars> Zalsa<L> {
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
     pub fn live_struct_ids(&self, name: &str) -> Vec<Id> {
-        crate::ingredient::LinkedZalsa::all(self)
+        self.ingredients()
             .filter(|ingredient| ingredient.debug_name() == name)
             .flat_map(|ingredient| ingredient.live_struct_ids())
             .collect()
@@ -1373,7 +1275,7 @@ impl<L: Jars> Zalsa<L> {
                     slots.divert_kept(&mut reads);
                 }
             }
-            self.lookup_ingredient(index).drain_kept();
+            self.ingredient_at(index).drain_kept();
         }
         // And what the flip wrote in the structs whose fields are put back, after what was found out of date by them is.
         let kept: Vec<OwnedFields> = self
@@ -1467,7 +1369,7 @@ impl<L: Jars> Zalsa<L> {
         let mut planned = Vec::new();
         for &key in inputs {
             for ingredient in self.table().columns_of(key).queries() {
-                if self.lookup_ingredient(ingredient).is_function() {
+                if self.ingredient_at(ingredient).is_function() {
                     planned.push(DatabaseKeyIndex::new(ingredient, key));
                 }
             }
@@ -1524,7 +1426,7 @@ impl<L: Jars> Zalsa<L> {
         let names: Vec<&'static str> = planned
             .iter()
             .map(|executor| {
-                self.lookup_ingredient(executor.ingredient_index())
+                self.ingredient_at(executor.ingredient_index())
                     .debug_name()
             })
             .collect();
@@ -1538,7 +1440,9 @@ impl<L: Jars> Zalsa<L> {
         }
         // What a memo made goes with it, as when the query runs again without making it.
         for (executor, memo) in &taken {
-            memo.remove_outputs(self, *executor);
+            if let Some(header) = memo.header() {
+                header.remove_outputs(self, *executor);
+            }
         }
         taken.len() as u64
     }
@@ -1643,7 +1547,7 @@ impl<L: Jars> Zalsa<L> {
     ///
     /// ```compile_fail,E0499
     /// use salsa::plumbing::{DatabaseKeyIndex, Zalsa};
-    /// fn overlap(storage: &mut Zalsa, key: DatabaseKeyIndex) {
+    /// fn overlap(storage: &mut Zalsa<Db>, key: DatabaseKeyIndex) {
     ///     let guard = storage.exclusive_memos();
     ///     let memo = guard.get(key).unwrap();
     ///     storage.try_spill_persisted().unwrap();
@@ -1698,13 +1602,10 @@ impl<L: Jars> Zalsa<L> {
     pub fn evict_lru(&mut self) {
         #[cfg(feature = "detailed-trace")]
         let _span = crate::tracing::debug_span!("evict_lru").entered();
-        for ingredient in &self.ingredients_requiring_reset {
-            if let Some(resettable) =
-                self.store.ingredients_vec[ingredient.as_u32() as usize].as_resettable_mut()
-            {
-                resettable.reset_for_new_revision(self.store.runtime.table_mut());
-            }
-        }
+        self.store.ingredients_vec.visit_each_mut::<Db, _>(
+            &mut ResetForNewRevision(self.store.runtime.table_mut()),
+            &mut |()| {},
+        );
     }
 
     #[inline]
@@ -1731,15 +1632,6 @@ impl<L: Jars> Zalsa<L> {
     }
 }
 
-/// A type-erased `Jar`, used for ingredient registration.
-#[derive(Clone, Copy)]
-pub struct ErasedJar {
-    kind: JarKind,
-    type_id: fn() -> TypeId,
-    type_name: fn() -> &'static str,
-    add: fn(&mut Registrar) -> IngredientIndex,
-}
-
 /// The kind of an `Jar`.
 ///
 /// The ordering of the variants is the order that jars are given indices in, so that the indices
@@ -1758,25 +1650,6 @@ pub enum JarKind {
     Rows,
 }
 
-impl ErasedJar {
-    /// Performs type-erasure of a given ingredient.
-    pub const fn erase<I: HasJar>() -> Self {
-        Self {
-            kind: I::KIND,
-            // This is a false positive of the lint on beta, fixed on nightly.
-            // FIXME: Remove this when nightly stabilizes.
-            #[allow(clippy::incompatible_msrv)]
-            type_id: TypeId::of::<I::Jar>,
-            type_name: std::any::type_name::<I::Jar>,
-            add: Registrar::add_jar::<I::Jar>,
-        }
-    }
-
-    pub fn type_name(&self) -> &'static str {
-        (self.type_name)()
-    }
-}
-
 /// A database whose storage has the jar `J`: what constructors and queries say they need in a bound on the database. A database that names
 /// its jars implements this for those jars and no others, so a jar that is not registered is a bound that is not met, not a failure at run
 /// time. The index and the ingredients are what the database's layout says, and are not looked up. The proof that goes with them, which
@@ -1788,36 +1661,16 @@ pub trait StoresJar<J: Jar<Self>>: Database {
     const FIRST: IngredientIndex;
 
     /// The ingredients of the jar in `zalsa`.
-    fn jar(zalsa: &Zalsa<Self::Jars>) -> &J::Ingredients;
+    fn jar(zalsa: &Zalsa<Self>) -> &J::Ingredients;
 }
 
-/// A salsa ingredient that can be registered in the database.
+/// A salsa ingredient that a database can name in its `jars(..)`: the jar it is made by, for that database.
 ///
 /// This trait is implemented for tracked functions and salsa structs.
-pub trait HasJar {
+pub trait HasJar<Db: Database> {
     /// The [`Jar`] associated with this ingredient.
-    type Jar: Jar;
-
-    /// The [`JarKind`] for `Self::Jar`.
-    const KIND: JarKind;
+    type Jar: Jar<Db>;
 }
-
-// Collect jars statically at compile-time if supported.
-#[cfg(feature = "inventory")]
-inventory::collect!(ErasedJar);
-
-#[cfg(feature = "inventory")]
-pub use inventory::submit as register_jar;
-
-#[cfg(not(feature = "inventory"))]
-#[macro_export]
-#[doc(hidden)]
-macro_rules! register_jar {
-    ($($_:tt)*) => {};
-}
-
-#[cfg(not(feature = "inventory"))]
-pub use crate::register_jar;
 
 /// Given a wide pointer `T`, extracts the data pointer (typed as `U`).
 ///
@@ -1953,7 +1806,7 @@ impl MemoLayer {
 
 /// What ends a save: the things it decided of what it met are forgotten (see `Zalsa::save_ends`).
 #[cfg(feature = "persistence")]
-pub(crate) struct SaveEnds<'a>(&'a Zalsa);
+pub(crate) struct SaveEnds<'a>(&'a Zalsa<Db>);
 
 #[cfg(feature = "persistence")]
 impl Drop for SaveEnds<'_> {
@@ -1964,9 +1817,77 @@ impl Drop for SaveEnds<'_> {
 
 /// The one failure of finding a jar: this storage does not have it, which is a jar that was not registered (a database that was not given
 /// it, or a build without `inventory` that has not met it yet).
-#[cold]
-#[inline(never)]
-#[track_caller]
-fn jar_not_registered(name: &str) -> ! {
-    panic!("ingredient `{name}` was not registered")
+/// Whether an ingredient is an accumulator.
+#[cfg(all(feature = "accumulator", feature = "persistence"))]
+struct IsAccumulator;
+
+#[cfg(all(feature = "accumulator", feature = "persistence"))]
+impl<Db: Database> crate::storage_layout::Visitor<Db> for IsAccumulator {
+    type Out<'a> = bool;
+
+    fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> bool {
+        ingredient.is_accumulator()
+    }
+
+    fn absent<'a>(&mut self) -> bool {
+        false
+    }
+}
+
+/// What a new revision does to each ingredient that has something to reset.
+struct ResetForNewRevision<'t>(&'t mut crate::table::Table);
+
+impl<Db: Database> crate::storage_layout::VisitorMut<Db> for ResetForNewRevision<'_> {
+    type Out = ();
+
+    fn ingredient<I: Ingredient<Db>>(&mut self, ingredient: &mut I) {
+        ingredient.reset_for_new_revision(self.0);
+    }
+
+    fn absent(&mut self) {}
+}
+
+/// What a restore takes of the ingredients it replaces: how they are configured, and nothing of what they hold.
+#[cfg(feature = "persistence")]
+struct CopyRestoreConfiguration;
+
+#[cfg(feature = "persistence")]
+impl<Db: Database> crate::storage_layout::ZipVisitor<Db> for CopyRestoreConfiguration {
+    fn pair<I: Ingredient<Db>>(&mut self, source: &I, target: &mut I) {
+        source.copy_restore_configuration(target);
+    }
+}
+
+/// The ingredient that owns pages of the table, and the columns of the queries that have memos in its slots, if the ingredient is one.
+#[cfg(feature = "persistence")]
+struct StructOwner;
+
+#[cfg(feature = "persistence")]
+impl<Db: Database> crate::storage_layout::Visitor<Db> for StructOwner {
+    type Out<'a> = Option<(IngredientIndex, &'a crate::table::column::StructColumns)>;
+
+    fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> {
+        Some((ingredient.ingredient_index(), ingredient.owned_columns()?))
+    }
+
+    fn absent<'a>(&mut self) -> Self::Out<'a> {
+        None
+    }
+}
+
+/// What an ingredient holds that was given up while its memos were borrowed, and is let go of now.
+#[cfg(feature = "persistence")]
+struct DrainDeferredMemos;
+
+#[cfg(feature = "persistence")]
+impl<Db: Database> crate::storage_layout::VisitorMut<Db> for DrainDeferredMemos {
+    type Out = usize;
+
+    fn ingredient<I: Ingredient<Db>>(&mut self, ingredient: &mut I) -> usize {
+        ingredient.drain_deferred_memos()
+    }
+
+    fn absent(&mut self) -> usize {
+        0
+    }
 }

@@ -38,7 +38,7 @@ pub(super) fn put_back(
     let inspection = access.inspection();
     let zalsa = inspection.storage();
     let restorable = |index| {
-        zalsa.lookup_ingredient(index).keeps_fields()
+        zalsa.ingredient_at(index).keeps_fields()
     };
     let made = |header: &memo::MemoHeader| -> Vec<(IngredientIndex, Id)> {
         let mut made: Vec<(IngredientIndex, Id)> = header
@@ -64,7 +64,7 @@ pub(super) fn put_back(
              -> Vec<&'static str> {
                 made.iter()
                     .filter(|entry| !other.contains(entry))
-                    .map(|(index, _)| zalsa.lookup_ingredient(*index).debug_name())
+                    .map(|(index, _)| zalsa.ingredient_at(*index).debug_name())
                     .collect()
             };
             crate::tracing::diag!(INFO, target: "salsa::layers",
@@ -80,7 +80,7 @@ pub(super) fn put_back(
         {
             crate::tracing::diag!(INFO, target: "salsa::layers",
                 query = name,
-                made = zalsa.lookup_ingredient(*index).debug_name(),
+                made = zalsa.ingredient_at(*index).debug_name(),
                 key = id.as_bits(),
                 "a memo that made the same structs is not put back: the layer does not put back the fields of one of them"
             );

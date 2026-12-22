@@ -30,7 +30,7 @@ pub(super) struct Facts {
 
 /// The memos of an ingredient being looked at, one at a time as they are met: what is kept of each is what the stages after it ask.
 pub(super) struct Looking<'a> {
-    zalsa: &'a Zalsa,
+    zalsa: &'a Zalsa<Db>,
     reader: &'a MemoReader<'a>,
     name: &'static str,
     ingredient: IngredientIndex,
@@ -230,7 +230,7 @@ impl<'a> Looking<'a> {
                     "<watermark>"
                 } else {
                     zalsa
-                        .lookup_ingredient(edge.key().ingredient_index())
+                        .ingredient_at(edge.key().ingredient_index())
                         .debug_name()
                 };
                 *by.entry(name).or_default() += 1;
@@ -248,7 +248,7 @@ impl<'a> Looking<'a> {
                             "<watermark>"
                         } else {
                             zalsa
-                                .lookup_ingredient(edge.key().ingredient_index())
+                                .ingredient_at(edge.key().ingredient_index())
                                 .debug_name()
                         };
                         *by_kind.entry(name).or_default() += 1;
@@ -561,7 +561,7 @@ impl Writer {
     /// The origin the memo whose header is `header` is saved with.
     pub(super) fn origin(
         &mut self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<Db>,
         reader: &MemoReader<'_>,
         flattener: &mut EdgeFlattener,
         header: &MemoHeader,
@@ -679,7 +679,7 @@ pub(super) struct VariantParts {
 
 /// The parts of a kept result that are `read` and its header, and do not depend on its value or the query's type.
 pub(super) fn variant_parts(
-    zalsa: &Zalsa,
+    zalsa: &Zalsa<Db>,
     read: &crate::variants::Read,
     header: &MemoHeader,
 ) -> VariantParts {
@@ -723,7 +723,7 @@ pub(super) fn variant_parts(
             .iter()
             .filter(|(key, _)| {
                 !zalsa
-                    .lookup_ingredient(key.ingredient_index())
+                    .ingredient_at(key.ingredient_index())
                     .is_tracked_struct()
             })
             .map(|&(key, _)| QueryEdge::input(key))
@@ -821,7 +821,7 @@ pub(super) fn write_held<M: serde::ser::SerializeMap>(
 pub(super) trait VariantMemo: super::delete::Headed {
     fn encode(
         &self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<Db>,
         errors: Option<&crate::save::SaveContext>,
         read: &crate::variants::Read,
         parts: VariantParts,
@@ -850,7 +850,7 @@ pub(super) fn write_kept<M: serde::ser::SerializeMap>(
     map: &mut M,
     errors: Option<&crate::save::SaveContext>,
     name: &'static str,
-    zalsa: &Zalsa,
+    zalsa: &Zalsa<Db>,
     kept: &mut [(crate::Id, Vec<KeptRef<'_>>)],
 ) -> Result<u64, M::Error> {
     kept.sort_unstable_by_key(|(id, _)| id.as_bits());

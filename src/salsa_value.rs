@@ -191,7 +191,7 @@ default_salsa_value!(ordermap::OrderMap<K, V, S>);
 default_salsa_value!(ordermap::OrderSet<K, S>);
 
 #[cfg(feature = "rayon")]
-default_salsa_value!(Either<L, R>);
+default_salsa_value!(Either<Db, R>);
 
 macro_rules! tuple_salsa_value {
     ($($t:ident),+) => {

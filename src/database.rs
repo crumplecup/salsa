@@ -225,7 +225,7 @@ pub trait Database: Send + ZalsaDatabase {
     fn existence(&self, id: crate::Id) -> crate::Existence {
         let zalsa = self.zalsa();
         zalsa
-            .lookup_ingredient(zalsa.ingredient_index(id))
+            .ingredient_at(zalsa.ingredient_index(id))
             .existence(zalsa, id)
     }
 
@@ -406,7 +406,7 @@ pub trait Database: Send + ZalsaDatabase {
     fn ingredient_debug_name(&self, ingredient_index: IngredientIndex) -> Cow<'_, str> {
         Cow::Borrowed(
             self.zalsa()
-                .lookup_ingredient(ingredient_index)
+                .ingredient_at(ingredient_index)
                 .debug_name(),
         )
     }
@@ -526,8 +526,10 @@ mod persistence {
             let started = std::time::Instant::now();
             let (mut kept, mut not_kept) = (0_u64, 0_u64);
             crate::function::maybe_changed_after::running_nothing(|| {
-                for (said, not) in crate::ingredient::Linked::all(self)
-                    .filter_map(|linked| linked.keep_variants(pass))
+                for (said, not) in self
+                    .zalsa()
+                    .ingredients()
+                    .map(|ingredient| ingredient.keep_variants(self, pass))
                 {
                     kept += said;
                     not_kept += not;
@@ -550,7 +552,7 @@ mod persistence {
             let indices: Vec<_> = S::lookup_ingredient_index(zalsa).iter().collect();
             indices.into_iter().all(|index| {
                 zalsa
-                    .lookup_ingredient(index)
+                    .ingredient_at(index)
                     .keep_fields_with(Box::new(<F as Clone>::clone as fn(&F) -> F))
             })
         }
@@ -573,14 +575,16 @@ mod persistence {
         /// Queries keyed by tracked structs are left to the ordinary query walk,
         /// which reaches these keys after their creators have been validated.
         pub fn verify_persisted_memos_by_closure_part(&self, part: usize, parts: usize) {
-            for (index, linked) in crate::ingredient::Linked::all(self)
-                .filter(|linked| linked.ingredient().is_persistable())
+            for (index, ingredient) in self
+                .zalsa()
+                .ingredients()
+                .filter(|ingredient| ingredient.is_persistable())
                 .enumerate()
             {
                 if index % parts.max(1) != part {
                     continue;
                 }
-                linked.verify_persisted_by_closure();
+                ingredient.verify_persisted_by_closure(self);
             }
         }
 
@@ -589,10 +593,12 @@ mod persistence {
         /// thread, verifies every memo as [`Self::verify_persisted_memos`](crate::Database#method.verify_persisted_memos) does, with the walks
         /// through what the memos read shared between the threads as queries are.
         pub fn verify_persisted_memos_part(&self, part: usize, parts: usize) {
-            for linked in crate::ingredient::Linked::all(self)
-                .filter(|linked| linked.ingredient().is_persistable())
+            for ingredient in self
+                .zalsa()
+                .ingredients()
+                .filter(|ingredient| ingredient.is_persistable())
             {
-                linked.verify_persisted(part, parts);
+                ingredient.verify_persisted(self, part, parts);
             }
         }
 
@@ -623,8 +629,9 @@ mod persistence {
         pub fn verify_memos_without_running(&self, memos: &[crate::DatabaseKeyIndex]) {
             crate::function::maybe_changed_after::running_nothing(|| {
                 for memo in memos {
-                    crate::ingredient::Linked::new(self, memo.ingredient_index())
-                        .verify_persisted_key(memo.key_index());
+                    self.zalsa()
+                        .ingredient_at(memo.ingredient_index())
+                        .verify_persisted_key(self, memo.key_index());
                 }
             });
         }
@@ -874,7 +881,7 @@ mod persistence {
         /// one that saved it did, and this is how that is checked.
         pub fn ingredient_layout(&mut self) -> Vec<(u32, &'static str, &'static str)> {
             let zalsa = self.zalsa_mut();
-            let zalsa: &Zalsa = zalsa;
+            let zalsa: &Zalsa<Db> = zalsa;
             zalsa
                 .ingredients()
                 .map(|ingredient| {
@@ -980,7 +987,7 @@ mod persistence {
                 if !seen.insert(index) {
                     return Err(errors.state(RestoreStateError::DuplicateIngredient { index }));
                 }
-                let kind = zalsa.lookup_ingredient(ingredient).jar_kind();
+                let kind = zalsa.ingredient_at(ingredient).jar_kind();
                 if kind < previous_kind {
                     return Err(errors.state(RestoreStateError::IngredientOrder { index }));
                 }
@@ -1495,7 +1502,7 @@ mod persistence {
     }
 
     fn restore_ingredient_index<E: de::Error>(
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<Db>,
         index: u32,
     ) -> Result<IngredientIndex, E> {
         zalsa.admit_ingredient(index).ok_or_else(|| {
@@ -1532,7 +1539,7 @@ mod persistence {
                     ));
                 }
                 let index = restore_ingredient_index(zalsa, index)?;
-                let kind = zalsa.lookup_ingredient(index).jar_kind();
+                let kind = zalsa.ingredient_at(index).jar_kind();
                 if kind < previous_kind {
                     return Err(crate::restore::state_error(
                         crate::RestoreStateError::IngredientOrder {

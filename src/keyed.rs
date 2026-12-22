@@ -33,26 +33,6 @@ pub fn counts() -> (u64, u64) {
 }
 
 /// The jar of the keyed ingredient, registered with every database.
-pub(crate) struct KeyedJar;
-
-pub(crate) struct KeyedHasJar;
-
-impl HasJar for KeyedHasJar {
-    type Jar = KeyedJar;
-    const KIND: JarKind = JarKind::Struct;
-}
-
-impl<Db: crate::Database> Jar<Db> for KeyedJar {
-    type Deps = ();
-    type Ingredients = KeyedIngredient;
-
-        fn create_ingredients<W: crate::storage_layout::Wires<Self::Deps>>(
-        first_index: IngredientIndex,
-        _wiring: &W,
-    ) -> KeyedIngredient {
-        KeyedIngredient::new(first_index)
-    }
-}
 
 /// What is known of the keys.
 #[derive(Default)]
@@ -168,7 +148,7 @@ struct Entry {
 }
 
 impl KeyedIngredient {
-    fn new(index: IngredientIndex) -> Self {
+    pub(crate) fn new(index: IngredientIndex) -> Self {
         Self {
             index,
             table: std::sync::RwLock::new(Table::default()),
@@ -179,7 +159,7 @@ impl KeyedIngredient {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn describe(zalsa: &Zalsa, kind: u32, describer: std::sync::Arc<Describer>) {
+    pub(crate) fn describe(zalsa: &Zalsa<Db>, kind: u32, describer: std::sync::Arc<Describer>) {
         Self::of(zalsa)
             .describers
             .write()
@@ -204,9 +184,8 @@ impl KeyedIngredient {
         describer(db, scope, key)
     }
 
-    fn of(zalsa: &Zalsa) -> &Self {
-        let index = zalsa.lookup_jar_by_type::<KeyedJar>();
-        zalsa.lookup_ingredient(index).assert_type::<Self>()
+    fn of<Db: Database>(zalsa: &Zalsa<Db>) -> &Self {
+        zalsa.universal().keyed()
     }
 
     fn table(&self) -> std::sync::RwLockReadGuard<'_, Table> {
@@ -339,7 +318,7 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
 
     fn flatten_cycle_head_dependencies(
         &self,
-        zalsa: &Zalsa<Db::Jars>,
+        zalsa: &Zalsa<Db>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -389,14 +368,14 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
 
     /// A state that is saved says the revision of every key that changed, so that a memo that was out of date when
     /// it was saved is found out of date when it is restored. Nothing is saved while no key changed.
-    fn should_serialize(&self, _zalsa: &Zalsa) -> bool {
+    fn should_serialize(&self, _zalsa: &Zalsa<Db>) -> bool {
         !self.table().is_empty()
     }
 
     #[cfg(feature = "persistence")]
     fn serialize<'db>(
         &'db self,
-        _inspection: crate::zalsa::IngredientInspection<'db>,
+        _inspection: crate::zalsa::IngredientInspection<'db, Db>,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
         // A map, as every ingredient is, sorted by its keys so that a state saved again is the same whatever order the
@@ -482,7 +461,7 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
     }
 
     #[cfg(feature = "persistence")]
-    fn field_changed_at(&self, _zalsa: &Zalsa, id: Id) -> Option<Revision> {
+    fn field_changed_at(&self, _zalsa: &Zalsa<Db>, id: Id) -> Option<Revision> {
         Some(self.changed_at(id))
     }
 }
@@ -501,7 +480,7 @@ impl KeyedIngredient {
 
     fn flatten_cycle_head(
         &self,
-        _zalsa: &Zalsa,
+        _zalsa: &Zalsa<Db>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         _seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -521,9 +500,8 @@ impl<Db: Database> crate::ingredient::PersistIngredient<Db> for KeyedIngredient 
         self.changed_since_restore
             .store(false, std::sync::atomic::Ordering::Release);
     }
-    fn copy_restore_configuration(&self, target: &mut dyn Ingredient) {
+    fn copy_restore_configuration(&self, target: &mut Self) {
         *target
-            .assert_type_mut::<Self>()
             .describers
             .get_mut()
             .unwrap_or_else(|p| p.into_inner()) = self

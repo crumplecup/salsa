@@ -47,9 +47,9 @@ where
 
     /// The ingredient of the struct of this field, in the storage `zalsa`.
     #[inline]
-    fn owner<'z, L: Jars>(&self, zalsa: &'z Zalsa<L>) -> &'z IngredientImpl<C> {
+    fn owner<'z, Db: Database>(&self, zalsa: &'z Zalsa<Db>) -> &'z IngredientImpl<C> {
         zalsa
-            .lookup_ingredient(self.struct_index)
+            .ingredient_at(self.struct_index)
             .assert_type::<IngredientImpl<C>>()
     }
 
@@ -76,7 +76,7 @@ where
 
     fn flatten_cycle_head_dependencies(
         &self,
-        zalsa: &Zalsa<Db::Jars>,
+        zalsa: &Zalsa<Db>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -133,13 +133,13 @@ where
         C::PERSIST
     }
 
-    fn should_serialize(&self, _zalsa: &Zalsa<Db::Jars>) -> bool {
+    fn should_serialize(&self, _zalsa: &Zalsa<Db>) -> bool {
         // However, they are never serialized directly.
         false
     }
 
     #[cfg(feature = "persistence")]
-    fn field_changed_at(&self, zalsa: &Zalsa<Db::Jars>, id: Id) -> Option<Revision> {
+    fn field_changed_at(&self, zalsa: &Zalsa<Db>, id: Id) -> Option<Revision> {
         Some(self.owner(zalsa).data(zalsa, id).revisions[self.field_index])
     }
 }
@@ -178,9 +178,9 @@ where
         serialized_edges.insert(edge);
     }
 
-    fn flatten_cycle_head<L: Jars>(
+    fn flatten_cycle_head<Db: Database>(
         &self,
-        _zalsa: &Zalsa<L>,
+        _zalsa: &Zalsa<Db>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         _seen: &mut FxHashSet<crate::DatabaseKeyIndex>,
@@ -194,11 +194,11 @@ impl<C, Db: Database> crate::ingredient::PersistIngredient<Db> for FieldIngredie
 where
     C: Configuration,
 {
-    fn watermarked(&self, zalsa: &Zalsa, input: Id) -> bool {
+    fn watermarked(&self, zalsa: &Zalsa<Db>, input: Id) -> bool {
         let value = self.owner(zalsa).data(zalsa, input);
         value.durabilities[self.field_index] >= crate::flatten::WATERMARK_DURABILITY
     }
-    fn is_lowest_durability(&self, zalsa: &Zalsa, input: Id) -> bool {
+    fn is_lowest_durability(&self, zalsa: &Zalsa<Db>, input: Id) -> bool {
         let value = self.owner(zalsa).data(zalsa, input);
         value.durabilities[self.field_index] == crate::Durability::LOW
     }

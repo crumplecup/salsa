@@ -1,21 +1,18 @@
 //! Public API facades for the implementation details of [`Zalsa`] and [`ZalsaLocal`].
-use crate::storage_layout::Jars;
 use std::marker::PhantomData;
 use std::panic::RefUnwindSafe;
 
 use crate::sync::{Arc, Condvar, Mutex};
-use crate::zalsa::{ErasedJar, HasJar, Zalsa, ZalsaDatabase};
+use crate::zalsa::{Zalsa, ZalsaDatabase};
 use crate::zalsa_local::{self, ZalsaLocal};
 use crate::{Database, Event, EventKind};
 
-/// The jars of the database `Db`.
-pub(crate) type JarsOf<Db> = <Db as crate::storage_layout::HasJars>::Jars;
 
 /// A handle to non-local database state.
 pub struct StorageHandle<Db: HasStorage> {
     // Note: Drop order is important, zalsa_impl needs to drop before coordinate
     /// Reference to the database.
-    zalsa_impl: Arc<Zalsa<JarsOf<Db>>>,
+    zalsa_impl: Arc<Zalsa<Db>>,
 
     // Note: Drop order is important, coordinate needs to drop after zalsa_impl
     /// Coordination data for cancellation of other handles when `zalsa_mut` is called.
@@ -46,15 +43,8 @@ impl<Db: HasStorage> Default for StorageHandle<Db> {
 
 impl<Db: HasStorage> StorageHandle<Db> {
     pub fn new(event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>) -> Self {
-        Self::with_jars(event_callback, Vec::new())
-    }
-
-    fn with_jars(
-        event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
-        jars: Vec<ErasedJar>,
-    ) -> Self {
         Self {
-            zalsa_impl: Arc::new(Zalsa::new::<Db>(event_callback, jars)),
+            zalsa_impl: Arc::new(Zalsa::new(event_callback)),
             coordinate: CoordinateDrop(Arc::new(Coordinate {
                 clones: Mutex::new(1),
                 cvar: Default::default(),
@@ -162,7 +152,7 @@ impl<Db: HasStorage> Storage<Db> {
     /// same database!
     ///
     /// Needs to be paired with a call to `reset_cancellation_flag`.
-    fn cancel_others(&mut self) -> &mut Zalsa<JarsOf<Db>> {
+    fn cancel_others(&mut self) -> &mut Zalsa<Db> {
         debug_assert!(
             self.zalsa_local
                 .try_with_query_stack(|stack| stack.is_empty())
@@ -200,7 +190,6 @@ impl<Db: HasStorage> Storage<Db> {
 ///
 /// This type can be created with the [`Storage::builder`] function.
 pub struct StorageBuilder<Db> {
-    jars: Vec<ErasedJar>,
     event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
     _db: PhantomData<Db>,
 }
@@ -208,7 +197,6 @@ pub struct StorageBuilder<Db> {
 impl<Db> Default for StorageBuilder<Db> {
     fn default() -> Self {
         Self {
-            jars: Vec::new(),
             event_callback: None,
             _db: PhantomData,
         }
@@ -227,18 +215,10 @@ impl<Db: HasStorage> StorageBuilder<Db> {
         self
     }
 
-    /// Manually register an ingredient.
-    ///
-    /// Manual ingredient registration is necessary when the `inventory` feature is disabled.
-    pub fn ingredient<I: HasJar>(mut self) -> Self {
-        self.jars.push(ErasedJar::erase::<I>());
-        self
-    }
-
     /// Construct the [`Storage`] using the provided builder options.
     pub fn build(self) -> Storage<Db> {
         Storage {
-            handle: StorageHandle::with_jars(self.event_callback, self.jars),
+            handle: StorageHandle::new(self.event_callback),
             zalsa_local: ZalsaLocal::new(),
         }
     }
@@ -247,16 +227,16 @@ impl<Db: HasStorage> StorageBuilder<Db> {
 #[allow(clippy::undocumented_unsafe_blocks)] // TODO(#697) document safety
 unsafe impl<T: HasStorage> ZalsaDatabase for T {
     #[inline(always)]
-    fn zalsa(&self) -> &Zalsa<<T as crate::storage_layout::HasJars>::Jars> {
+    fn zalsa(&self) -> &Zalsa<T> {
         &self.storage().handle.zalsa_impl
     }
 
-    fn zalsa_mut(&mut self) -> &mut Zalsa<<T as crate::storage_layout::HasJars>::Jars> {
+    fn zalsa_mut(&mut self) -> &mut Zalsa<T> {
         self.storage_mut().cancel_others()
     }
 
     #[cfg(feature = "persistence")]
-    fn zalsa_mut_for_inspection(&mut self) -> &mut Zalsa<<T as crate::storage_layout::HasJars>::Jars> {
+    fn zalsa_mut_for_inspection(&mut self) -> &mut Zalsa<T> {
         let storage = self.storage_mut();
         if Arc::strong_count(&storage.handle.zalsa_impl) == 1 {
             // Exclusive access to the sole handle prevents all query execution
@@ -268,7 +248,7 @@ unsafe impl<T: HasStorage> ZalsaDatabase for T {
     }
 
     #[cfg(feature = "persistence")]
-    fn zalsa_commit_restore(&mut self, staged: Zalsa<<T as crate::storage_layout::HasJars>::Jars>) {
+    fn zalsa_commit_restore(&mut self, staged: Zalsa<T>) {
         let storage = self.storage_mut();
         let previous = storage.cancel_others().commit_restore(staged);
         // Page numbers cached by the old runtime must never be used with its replacement.
@@ -310,16 +290,16 @@ impl Drop for CoordinateDrop {
 }
 
 #[must_use]
-struct CancellationFlagGuard<'a, L: Jars>(&'a Zalsa<L>);
+struct CancellationFlagGuard<'a, Db: Database>(&'a Zalsa<Db>);
 
-impl<'a, L: Jars> CancellationFlagGuard<'a, L> {
-    fn new(zalsa: &'a Zalsa<L>) -> Self {
+impl<'a, Db: Database> CancellationFlagGuard<'a, Db> {
+    fn new(zalsa: &'a Zalsa<Db>) -> Self {
         zalsa.runtime().set_cancellation_flag();
         Self(zalsa)
     }
 }
 
-impl<L: Jars> Drop for CancellationFlagGuard<'_, L> {
+impl<Db: Database> Drop for CancellationFlagGuard<'_, Db> {
     fn drop(&mut self) {
         self.0.runtime().reset_cancellation_flag();
     }

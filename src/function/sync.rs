@@ -1,3 +1,4 @@
+use crate::Database;
 use crate::storage_layout::Jars;
 use crossbeam_utils::CachePadded;
 use rustc_hash::FxBuildHasher;
@@ -165,7 +166,7 @@ struct SyncShard {
     ingredient: IngredientIndex<crate::zalsa::Function>,
 }
 
-pub(crate) enum ClaimResult<'a, L: Jars, Guard = ClaimGuard<'a, L>> {
+pub(crate) enum ClaimResult<'a, Db: Database, Guard = ClaimGuard<'a, Db>> {
     /// Successfully claimed the query.
     Claimed(Guard),
     /// Can't claim the query because it is running on an other thread.
@@ -209,14 +210,14 @@ impl SyncTable {
     }
 
     /// Claims the given key index, whose cell is `cell`, or blocks if it is running on another thread.
-    pub(crate) fn try_claim<'me, L: Jars>(
+    pub(crate) fn try_claim<'me, Db: Database>(
         &'me self,
-        zalsa: &'me Zalsa<L>,
+        zalsa: &'me Zalsa<Db>,
         zalsa_local: &'me ZalsaLocal,
         key_index: Id,
         cell: &'me ClaimCell,
         reentrant: Reentrancy,
-    ) -> ClaimResult<'me, L> {
+    ) -> ClaimResult<'me, Db> {
         let hash = FxBuildHasher.hash_one(key_index);
         let shard = self.shard_for(hash);
         let mut write = SyncGuard::of(shard);
@@ -259,13 +260,13 @@ impl SyncTable {
     }
 
     /// Claims the given key index, or blocks if it is running on another thread.
-    pub(crate) fn peek_claim<'me, L: Jars>(
+    pub(crate) fn peek_claim<'me, Db: Database>(
         &'me self,
-        zalsa: &'me Zalsa<L>,
+        zalsa: &'me Zalsa<Db>,
         key_index: Id,
         cell: &'me ClaimCell,
         reentrant: Reentrancy,
-    ) -> ClaimResult<'me, L, ()> {
+    ) -> ClaimResult<'me, Db, ()> {
         let hash = FxBuildHasher.hash_one(key_index);
         let mut write = SyncGuard::of(self.shard_for(hash));
         let state = write.state(cell);
@@ -294,9 +295,9 @@ impl SyncTable {
 
     #[cold]
     #[inline(never)]
-    fn try_claim_transferred<'me, L: Jars>(
+    fn try_claim_transferred<'me, Db: Database>(
         &'me self,
-        zalsa: &'me Zalsa<L>,
+        zalsa: &'me Zalsa<Db>,
         key_index: Id,
         cell: &ClaimCell,
         write: &mut SyncGuard<'me>,
@@ -334,14 +335,14 @@ impl SyncTable {
 
     #[cold]
     #[inline(never)]
-    fn peek_claim_transferred<'me, L: Jars>(
+    fn peek_claim_transferred<'me, Db: Database>(
         &'me self,
-        zalsa: &'me Zalsa<L>,
+        zalsa: &'me Zalsa<Db>,
         key_index: Id,
         cell: &ClaimCell,
         write: &mut SyncGuard<'me>,
         reentrant: Reentrancy,
-    ) -> Result<ClaimResult<'me, L, ()>, Box<BlockOnTransferredOwner<'me>>> {
+    ) -> Result<ClaimResult<'me, Db, ()>, Box<BlockOnTransferredOwner<'me>>> {
         let database_key_index = DatabaseKeyIndex::of_function(self.ingredient, key_index).erase();
         let thread_id = ThreadNo::current();
 
@@ -419,9 +420,9 @@ pub enum SyncOwner {
 /// Marks an active 'claim' in the synchronization map. The claim is
 /// released when this value is dropped.
 #[must_use]
-pub(crate) struct ClaimGuard<'me, L: Jars> {
+pub(crate) struct ClaimGuard<'me, Db: Database> {
     key_index: Id,
-    zalsa: &'me Zalsa<L>,
+    zalsa: &'me Zalsa<Db>,
     shard: &'me SyncShard,
     /// The cell of the claim, which this guard is the one holder of the claim in: releasing is writing it, with no key to find it by.
     cell: &'me ClaimCell,
@@ -429,13 +430,13 @@ pub(crate) struct ClaimGuard<'me, L: Jars> {
     zalsa_local: &'me ZalsaLocal,
 }
 
-impl<'me, L: Jars> ClaimGuard<'me, L> {
+impl<'me, Db: Database> ClaimGuard<'me, Db> {
     #[cfg(feature = "persistence")]
     pub(super) fn belongs_to(&self, table: &SyncTable) -> bool {
         std::ptr::eq(self.shard, table.shard_for(self.hash()))
     }
 
-    pub(crate) const fn zalsa(&self) -> &'me Zalsa<L> {
+    pub(crate) const fn zalsa(&self) -> &'me Zalsa<Db> {
         self.zalsa
     }
 
@@ -530,8 +531,8 @@ impl<'me, L: Jars> ClaimGuard<'me, L> {
         // or `transfer_lock` will panic (at least in debug builds).
         let Some(new_owner_thread_id) = self
             .zalsa
-            .lookup_function(new_owner.ingredient_index())
-            .mark_as_transfer_target(self.zalsa, new_owner.key_index())
+            .ingredient_at_function(new_owner.ingredient_index())
+            .mark_as_transfer_target( new_owner.key_index())
         else {
             self.give_up_transfer()
         };
@@ -610,7 +611,7 @@ impl<'me, L: Jars> ClaimGuard<'me, L> {
     }
 }
 
-impl<L: Jars> Drop for ClaimGuard<'_, L> {
+impl<Db: Database> Drop for ClaimGuard<'_, Db> {
     fn drop(&mut self) {
         if thread::panicking() {
             self.release_panicking();
@@ -628,7 +629,7 @@ impl std::fmt::Debug for SyncTable {
 }
 
 #[cfg(all(not(shuttle), target_pointer_width = "64"))]
-const _: [(); std::mem::size_of::<ClaimGuard<'static, L>>()] = [(); std::mem::size_of::<[usize; 7]>()];
+const _: [(); std::mem::size_of::<ClaimGuard<'static, crate::DatabaseImpl<crate::storage_layout::Empty>>>()] = [(); std::mem::size_of::<[usize; 7]>()];
 
 /// Controls how the lock is released when the `ClaimGuard` is dropped.
 #[derive(Copy, Clone, Debug, Default)]
@@ -657,7 +658,7 @@ pub(crate) enum ReleaseMode {
     TransferTo(crate::cycle::FunctionKey),
 }
 
-impl<L: Jars> std::fmt::Debug for ClaimGuard<'_, L> {
+impl<Db: Database> std::fmt::Debug for ClaimGuard<'_, Db> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClaimGuard")
             .field("key_index", &self.key_index)

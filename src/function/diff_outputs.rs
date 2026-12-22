@@ -1,3 +1,4 @@
+use crate::Database;
 use crate::storage_layout::Jars;
 use crate::active_query::CompletedQuery;
 use crate::function::memo::MemoHeader;
@@ -9,9 +10,9 @@ use crate::{DatabaseKeyIndex, Event, EventKind};
 impl MemoHeader {
     /// Compute the old and new outputs and report each output that
     /// was generated before but is not generated now, and delete the tracked structs among them.
-    pub(super) fn diff_outputs<L: Jars>(
+    pub(super) fn diff_outputs<Db: Database>(
         &self,
-        zalsa: &Zalsa<L>,
+        zalsa: &Zalsa<Db>,
         key: DatabaseKeyIndex,
         completed_query: &CompletedQuery,
     ) {
@@ -49,7 +50,7 @@ impl MemoHeader {
     }
 }
 
-fn report_stale_output<L: Jars>(zalsa: &Zalsa<L>, key: DatabaseKeyIndex, output: DatabaseKeyIndex) {
+fn report_stale_output<Db: Database>(zalsa: &Zalsa<Db>, key: DatabaseKeyIndex, output: DatabaseKeyIndex) {
     zalsa.event(&|| {
         Event::new(EventKind::WillDiscardStaleOutput {
             execute_key: key,

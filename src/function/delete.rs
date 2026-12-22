@@ -1,3 +1,4 @@
+use crate::Database;
 use crate::storage_layout::Jars;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
@@ -479,9 +480,9 @@ impl<T> SharedBox<T> {
 
     /// Take ownership of an allocation displaced from one of `zalsa`'s memo slots. Its
     /// published aliases borrow `zalsa` and cannot survive its next exclusive revision change.
-    pub(super) fn displaced<L: Jars>(
+    pub(super) fn displaced<Db: Database>(
         value: crate::table::column::Displaced<T>,
-        zalsa: &crate::zalsa::Zalsa<L>,
+        zalsa: &crate::zalsa::Zalsa<Db>,
     ) -> Self {
         #[cfg(not(feature = "persistence"))]
         let _ = zalsa;
@@ -822,7 +823,9 @@ mod tests {
             false
         }
 
-        fn remove_outputs(&self, _: &crate::zalsa::Zalsa, _: crate::DatabaseKeyIndex) {}
+        fn header(&self) -> Option<&crate::function::MemoHeader> {
+            None
+        }
 
         #[cfg(feature = "salsa_unstable")]
         fn memory_usage(&self) -> crate::database::MemoInfo {

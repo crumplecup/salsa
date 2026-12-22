@@ -120,9 +120,9 @@ pub(crate) struct CapturedContributors {
 
 /// Whether a query the memo with this origin reads is one that is not saved, which is a query
 /// [`AccumulatorGraph::snapshot_inputs`] reads through: what it makes of any other input is the input itself.
-pub(crate) fn reads_unsaved_query(zalsa: &Zalsa, origin: QueryOriginRef<'_>) -> bool {
+pub(crate) fn reads_unsaved_query(zalsa: &Zalsa<Db>, origin: QueryOriginRef<'_>) -> bool {
     origin.inputs().any(|key| {
-        let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+        let ingredient = zalsa.ingredient_at(key.ingredient_index());
         ingredient.is_function() && !ingredient.is_persistable()
     })
 }
@@ -131,11 +131,11 @@ impl AccumulatorGraph {
     /// A native producer's identity must survive independently of its return
     /// value. Its side outputs can then be saved in the original memo slot.
     pub(crate) fn can_save_producer(
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<Db>,
         key: DatabaseKeyIndex,
         header: &MemoHeader,
     ) -> bool {
-        let key_ingredient = zalsa.lookup_ingredient(zalsa.ingredient_index(key.key_index()));
+        let key_ingredient = zalsa.ingredient_at(zalsa.ingredient_index(key.key_index()));
         key_ingredient.is_persistable()
             && !header.was_cycle_participant()
             && !header
@@ -148,11 +148,11 @@ impl AccumulatorGraph {
                 .iter()
                 .all(|(identity, _)| {
                     zalsa
-                        .lookup_ingredient(identity.ingredient_index())
+                        .ingredient_at(identity.ingredient_index())
                         .is_persistable()
                 })
             && header.origin().outputs().all(|output| {
-                let ingredient = zalsa.lookup_ingredient(output.ingredient_index());
+                let ingredient = zalsa.ingredient_at(output.ingredient_index());
                 ingredient.is_persistable() && ingredient.is_tracked_struct()
             })
             && header
@@ -167,7 +167,7 @@ impl AccumulatorGraph {
         let Some(input) = zalsa.table().initialized_ingredient_index(key.key_index()) else {
             return false;
         };
-        crate::ingredient::LinkedZalsa::new(zalsa, input).key_is_there(key.key_index())
+        zalsa.ingredient_at(input).key_is_there(key.key_index())
     }
 
     /// Borrow a current contribution header after validating its argument identity.
@@ -178,7 +178,7 @@ impl AccumulatorGraph {
         if !Self::validate_key(db, key) {
             return None;
         }
-        let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+        let ingredient = zalsa.ingredient_at(key.ingredient_index());
         let function = ingredient;
         if !function.is_function() {
             return None;
@@ -270,14 +270,14 @@ impl AccumulatorGraph {
 
     fn inputs<'db>(
         &mut self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<Db>,
         origin: QueryOriginRef<'_>,
         lookup: &mut impl FnMut(DatabaseKeyIndex) -> Option<&'db MemoHeader>,
         below: &mut Below,
     ) -> Option<Arc<[QueryEdge]>> {
         let mut inputs = FxIndexSet::default();
         for key in origin.inputs() {
-            let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+            let ingredient = zalsa.ingredient_at(key.ingredient_index());
             if !ingredient.is_function() {
                 // A forwarded query can be keyed by an interned value made in
                 // this frame. Preserve its validation edge before the query as
@@ -304,7 +304,7 @@ impl AccumulatorGraph {
     /// validate scalar results, but cannot reconstruct the contributor order.
     pub(crate) fn restored_order_is_complete(
         &mut self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<Db>,
         origin: QueryOriginRef<'_>,
     ) -> bool {
         if !origin.edges().iter().any(QueryEdge::is_set) {
@@ -316,7 +316,7 @@ impl AccumulatorGraph {
 
     fn inputs_cover_sets(
         &mut self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<Db>,
         origin: QueryOriginRef<'_>,
         inputs: &FxIndexSet<QueryEdge>,
     ) -> Option<()> {
@@ -332,7 +332,7 @@ impl AccumulatorGraph {
                             member.kind() == QueryEdgeKind::Input
                                 && !member.is_summary()
                                 && zalsa
-                                    .lookup_ingredient(member.key().ingredient_index()).is_function()
+                                    .ingredient_at(member.key().ingredient_index()).is_function()
                         })
                         .collect()
                 });
@@ -361,7 +361,7 @@ impl AccumulatorGraph {
             .iter()
             .all(|edge| {
                 zalsa
-                    .lookup_ingredient(edge.key().ingredient_index())
+                    .ingredient_at(edge.key().ingredient_index())
                     .is_persistable()
             })
             .then_some(inputs)
@@ -369,7 +369,7 @@ impl AccumulatorGraph {
 
     fn transparent_inputs_with<'db>(
         &mut self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<Db>,
         key: DatabaseKeyIndex,
         lookup: &mut impl FnMut(DatabaseKeyIndex) -> Option<&'db MemoHeader>,
     ) -> Option<Node> {
@@ -423,7 +423,7 @@ impl AccumulatorGraph {
             let mut links = Vec::with_capacity(2);
             let key_ingredient = zalsa.ingredient_index(key.key_index());
             if zalsa
-                .lookup_ingredient(key_ingredient)
+                .ingredient_at(key_ingredient)
                 .answers_without_a_revision()
             {
                 // Validation during matching only protects this revision.
@@ -445,7 +445,7 @@ impl AccumulatorGraph {
             inputs
         };
         let key_ingredient = zalsa.ingredient_index(key.key_index());
-        let argument = zalsa.lookup_ingredient(key_ingredient);
+        let argument = zalsa.ingredient_at(key_ingredient);
         // A query whose argument has no codec is validated through its native memo links, not fingerprinted.
         let own_bypass = (!argument.is_persistable() && argument.answers_without_a_revision())
             .then_some(DatabaseKeyIndex::new(key_ingredient, key.key_index()));

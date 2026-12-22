@@ -1,3 +1,4 @@
+use crate::Database;
 use crate::storage_layout::Jars;
 use std::any::Any;
 
@@ -9,9 +10,9 @@ use crate::zalsa::Zalsa;
 pub trait Memo: Any + Send + Sync {
     fn has_value(&self) -> bool;
 
-    /// Removes the outputs that were created when this query ran. This includes
-    /// tracked structs and specified queries.
-    fn remove_outputs<L: Jars>(&self, zalsa: &Zalsa<L>, executor: crate::DatabaseKeyIndex);
+    /// What this memo records of the query that made it, if it is the memo of a query: what removes the outputs that were created when it
+    /// ran (tracked structs and specified queries).
+    fn header(&self) -> Option<&crate::function::MemoHeader>;
 
     /// Returns memory usage information about the memoized value.
     #[cfg(feature = "salsa_unstable")]
@@ -32,11 +33,11 @@ pub(crate) trait HasColumn<M: Memo> {
 
     /// The guard of the slot of the salsa struct `id` that the query is of, in the storage `zalsa`, for a caller that holds a handle of
     /// the struct: a struct is deleted only when the database is borrowed mutably, so what a handle names is not gone.
-    fn guard_of_live<'z, L: Jars>(&self, zalsa: &'z Zalsa<L>, id: Id) -> SlotGuard<'z, Self::Shape>;
+    fn guard_of_live<'z, Db: Database>(&self, zalsa: &'z Zalsa<Db>, id: Id) -> SlotGuard<'z, Self::Shape>;
 
     /// The guard of the slot of the salsa struct `id`, or why it names none now: for a caller whose `id` may be stale (the key of a
     /// dependency, of an output, of a cycle head).
-    fn open<'z, L: Jars>(&self, zalsa: &'z Zalsa<L>, id: Id)
+    fn open<'z, Db: Database>(&self, zalsa: &'z Zalsa<Db>, id: Id)
     -> Result<SlotGuard<'z, Self::Shape>, crate::Gone>;
 }
 
@@ -59,15 +60,15 @@ impl<M, Sh: Shape> Copy for TypedSlot<'_, M, Sh> {}
 impl<'a, M: Memo, Sh: Shape> TypedSlot<'a, M, Sh> {
     /// The slot of `id` for the memo of an ingredient, in the storage it is bound to, for a caller that holds a handle of the struct.
     #[inline(always)]
-    pub(crate) fn of_live<I: HasColumn<M, Shape = Sh>, L: Jars>(ingredient: Bound<'a, I, L>, id: Id) -> Self {
+    pub(crate) fn of_live<I: HasColumn<M, Shape = Sh>, Db: Database>(ingredient: Bound<'a, I, Db>, id: Id) -> Self {
         let guard = ingredient.guard_of_live(ingredient.zalsa(), id);
         Self::at(ingredient, guard)
     }
 
     /// The slot of `id` for the memo of an ingredient, or why `id` names none now: for a caller whose `id` may be stale.
     #[inline(always)]
-    pub(crate) fn open<I: HasColumn<M, Shape = Sh>, L: Jars>(
-        ingredient: Bound<'a, I, L>,
+    pub(crate) fn open<I: HasColumn<M, Shape = Sh>, Db: Database>(
+        ingredient: Bound<'a, I, Db>,
         id: Id,
     ) -> Result<Self, crate::Gone> {
         let guard = ingredient.open(ingredient.zalsa(), id)?;
@@ -76,8 +77,8 @@ impl<'a, M: Memo, Sh: Shape> TypedSlot<'a, M, Sh> {
 
     /// [`Self::of_live`] for a caller that has the guard of the slot, which was found in the storage the ingredient is bound to.
     #[inline(always)]
-    pub(crate) fn at<I: HasColumn<M, Shape = Sh>, L: Jars>(
-        ingredient: Bound<'a, I, L>,
+    pub(crate) fn at<I: HasColumn<M, Shape = Sh>, Db: Database>(
+        ingredient: Bound<'a, I, Db>,
         guard: SlotGuard<'a, Sh>,
     ) -> Self {
         Self {

@@ -1,3 +1,4 @@
+use crate::Database;
 use crate::storage_layout::Jars;
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::cell::{Cell, RefCell};
@@ -181,9 +182,9 @@ impl ZalsaLocal {
     ///
     /// If `f` asks for the same kind of scratch again.
     #[inline]
-    pub fn with_scratch<'db, S: Scratch, R, L: Jars>(
+    pub fn with_scratch<'db, S: Scratch, R, Db: Database>(
         &self,
-        zalsa: &'db Zalsa<L>,
+        zalsa: &'db Zalsa<Db>,
         f: impl FnOnce(&mut S::At<'db>) -> R,
     ) -> R {
         let epoch = zalsa.scratch_epoch();
@@ -321,9 +322,9 @@ impl ZalsaLocal {
     /// Allocate a new id in `table` for the given ingredient
     /// storing `value`. Remembers the most recent page from this
     /// thread and attempts to reuse it.
-    pub(crate) fn allocate<'db, T: Slot, L: Jars>(
+    pub(crate) fn allocate<'db, T: Slot, Db: Database>(
         &self,
-        zalsa: &'db Zalsa<L>,
+        zalsa: &'db Zalsa<Db>,
         ingredient: IngredientIndex,
         columns: &StructColumns,
         placement: impl crate::table::owned::Placement<'db, T>,
@@ -342,9 +343,9 @@ impl ZalsaLocal {
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn allocate_cold<'db, T: Slot, L: Jars>(
+    pub(crate) fn allocate_cold<'db, T: Slot, Db: Database>(
         &self,
-        zalsa: &'db Zalsa<L>,
+        zalsa: &'db Zalsa<Db>,
         ingredient: IngredientIndex,
         columns: &StructColumns,
         placement: impl crate::table::owned::Placement<'db, T>,
@@ -732,9 +733,9 @@ impl QueryRevisions {
     /// reuse and reuse of this memo's original encoded bytes.
     #[cfg(feature = "accumulator")]
     #[inline]
-    pub(crate) fn update_accumulated_inputs<L: Jars>(
+    pub(crate) fn update_accumulated_inputs<Db: Database>(
         &self,
-        zalsa: &Zalsa<L>,
+        zalsa: &Zalsa<Db>,
         key: DatabaseKeyIndex,
         inputs: crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
@@ -758,10 +759,10 @@ impl QueryRevisions {
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     #[cold]
     #[inline(never)]
-    fn accumulator_summary_now_differs(&self, zalsa: &Zalsa, key: DatabaseKeyIndex) {
+    fn accumulator_summary_now_differs(&self, zalsa: &Zalsa<Db>, key: DatabaseKeyIndex) {
         self.flags.fetch_or(4, Ordering::Release);
         zalsa
-            .lookup_ingredient(key.ingredient_index())
+            .ingredient_at(key.ingredient_index())
             .accumulator_summary_changed();
     }
 
@@ -836,10 +837,10 @@ impl QueryRevisions {
     }
 
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
-    pub(crate) fn invalidate_contribution_snapshot(&self, zalsa: &Zalsa, key: DatabaseKeyIndex) {
+    pub(crate) fn invalidate_contribution_snapshot(&self, zalsa: &Zalsa<Db>, key: DatabaseKeyIndex) {
         self.flags.fetch_or(8 | 4, Ordering::Release);
         zalsa
-            .lookup_ingredient(key.ingredient_index())
+            .ingredient_at(key.ingredient_index())
             .accumulator_summary_changed();
     }
 

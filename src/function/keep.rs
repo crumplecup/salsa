@@ -36,16 +36,16 @@ pub(super) trait KeepSource {
     /// struct is gone, or the query is being computed.
     fn try_claim<'db>(
         &'db self,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<Db>,
         zalsa_local: &'db ZalsaLocal,
         key: Id,
         reentrant: Reentrancy,
-    ) -> Option<ClaimResult<'db, L>>;
+    ) -> Option<ClaimResult<'db, Db>>;
     /// Whether the database can be asked about this query at all.
     fn has_view(&self, database: &Db) -> bool;
     /// Verify, running nothing, that the result of `id` is the answer to the values in force.
     fn verify(&self, database: &Db, id: Id);
-    fn memo<'z>(&'z self, zalsa: &'z Zalsa, id: Id) -> Option<&'z dyn KeptMemo>;
+    fn memo<'z>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> Option<&'z dyn KeptMemo>;
 }
 
 pub(super) fn keep_variants(
@@ -84,8 +84,8 @@ pub(super) fn keep_variants(
     for id in keys {
         // The key first: one that is an interned value an earlier flip of this layer asked for, and nothing has since, is validated for this revision before
         // anything reads it, and one whose slot another value has is no key of anything.
-        let key_ingredient = zalsa.lookup_ingredient(zalsa.ingredient_index(id));
-        if !crate::ingredient::LinkedZalsa::new(zalsa, key_ingredient.ingredient_index())
+        let key_ingredient = zalsa.ingredient_at(zalsa.ingredient_index(id));
+        if !zalsa.ingredient_at(key_ingredient.ingredient_index())
             .key_is_there(id)
         {
             continue;
@@ -221,7 +221,7 @@ pub(super) fn keep_variants(
                 memo.written().is_some_and(|ids| {
                     ids.into_iter().all(|id| {
                         !zalsa
-                            .lookup_ingredient(zalsa.ingredient_index(id))
+                            .ingredient_at(zalsa.ingredient_index(id))
                             .is_tracked_struct()
                     })
                 })
@@ -276,7 +276,7 @@ pub(super) fn keep_variants(
             }
             for held in memo.written()? {
                 let index = zalsa.ingredient_index(held);
-                let ingredient = zalsa.lookup_ingredient(index);
+                let ingredient = zalsa.ingredient_at(index);
                 if ingredient.is_tracked_struct() {
                     read.push((
                         crate::key::DatabaseKeyIndex::new(index, held),
@@ -363,11 +363,11 @@ impl<C: super::Configuration> KeepSource for super::IngredientImpl<C> {
 
     fn try_claim<'db>(
         &'db self,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<Db>,
         zalsa_local: &'db ZalsaLocal,
         key: Id,
         reentrant: Reentrancy,
-    ) -> Option<ClaimResult<'db, L>> {
+    ) -> Option<ClaimResult<'db, Db>> {
         let slot = self.memo_slot(zalsa, key).ok()?;
         Some(
             self.sync_table
@@ -384,7 +384,7 @@ impl<C: super::Configuration> KeepSource for super::IngredientImpl<C> {
         );
     }
 
-    fn memo<'z>(&'z self, zalsa: &'z Zalsa, id: Id) -> Option<&'z dyn KeptMemo> {
+    fn memo<'z>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> Option<&'z dyn KeptMemo> {
         let memo = self.get_memo_from_table_for(zalsa, id)?;
         Some(memo)
     }

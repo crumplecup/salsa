@@ -293,7 +293,6 @@ mod layout;
 mod marker;
 #[cfg(feature = "triomphe")]
 mod pinned;
-mod registry;
 #[cfg(feature = "persistence")]
 mod restore;
 #[cfg(feature = "persistence")]
@@ -469,7 +468,7 @@ pub use self::zalsa::IngredientIndex;
 #[cfg(feature = "persistence")]
 pub use self::zalsa::{MemoLayer, MemoLayerSwapError};
 pub use self::zalsa_local::{CancellationToken, Scratch};
-pub use crate::attach::{attach, attach_allow_change, with_attached_database};
+pub use crate::attach::{attach, attach_allow_change, attached_nonce, with_attached_local};
 pub use crate::interned::{HashEqLike, Lookup};
 
 pub mod prelude {
@@ -503,7 +502,7 @@ pub mod plumbing {
     pub use crate::SalsaValue;
     #[cfg(feature = "accumulator")]
     pub use crate::accumulator::Accumulator;
-    pub use crate::attach::{attach, attach_query, with_attached_database};
+    pub use crate::attach::{attach, attach_query, attached_nonce, with_attached_local};
     pub use crate::cycle::CycleRecoveryStrategy;
     #[cfg(feature = "persistence")]
     pub use crate::database::extension;
@@ -523,8 +522,8 @@ pub mod plumbing {
     pub use crate::ingredient::TrackedFnJar;
     pub use crate::ingredient::{Ingredient, Jar, Location};
     #[cfg(feature = "persistence")]
-    pub use crate::ingredient::{Linked, LinkedZalsa, OwnDatabase, OwnZalsa};
-    pub use crate::ingredient_cache::{Bound, IngredientCache};
+    pub use crate::ingredient::OwnZalsa;
+    pub use crate::ingredient_cache::Bound;
     pub use crate::interned::{HashEqLike, Lookup};
     pub use crate::key::DatabaseKeyIndex;
     pub use crate::memo_ingredient_indices::IngredientIndices;
@@ -560,8 +559,7 @@ pub mod plumbing {
     #[cfg(feature = "persistence")]
     pub use crate::zalsa::OwnMemo;
     pub use crate::zalsa::{
-        ErasedJar, HasJar, IngredientIndex, JarKind, Registrar, StoresJar, Zalsa, ZalsaDatabase,
-        register_jar,
+        HasJar, IngredientIndex, JarKind, StoresJar, Zalsa, ZalsaDatabase,
     };
     #[cfg(feature = "persistence")]
     pub use crate::zalsa::{ExclusiveMemo, ExclusiveMemos, MemoInspection};

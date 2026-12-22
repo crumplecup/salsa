@@ -81,7 +81,7 @@ impl KeepPass {
         }
         // Not under the lock: a fingerprint may read other values.
         let held =
-            crate::ingredient::Linked::new(db, key.ingredient_index()).fingerprint(key.key_index());
+            db.zalsa().ingredient_at(key.ingredient_index()).fingerprint(db, key.key_index());
         self.fingerprints
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -451,7 +451,7 @@ impl Read {
         edges.extend(self.native_keys().iter().copied().map(QueryEdge::input));
         edges.extend(self.contributors.as_ref()?.edges().iter().copied());
         edges.extend(self.values().iter().filter_map(|&(key, _)| {
-            let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+            let ingredient = zalsa.ingredient_at(key.ingredient_index());
             (!ingredient.is_tracked_struct()).then_some(QueryEdge::input(key))
         }));
         Some(edges.into_iter().collect())

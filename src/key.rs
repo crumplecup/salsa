@@ -1,3 +1,4 @@
+use crate::Database;
 use crate::storage_layout::Jars;
 use std::fmt;
 
@@ -88,18 +89,19 @@ impl DatabaseKeyIndex {
         }
     }
 
-    pub(crate) fn maybe_changed_after(
+    pub(crate) fn maybe_changed_after<Db: crate::Database>(
         &self,
-        db: DbAndStorage<'_>,
+        db: &Db,
         last_verified_at: crate::Revision,
     ) -> VerifyResult {
-        db.ingredient(self.ingredient_index())
-            .maybe_changed_after(self.key_index(), last_verified_at)
+        db.zalsa()
+            .ingredient_at(self.ingredient_index())
+            .maybe_changed_after(db, self.key_index(), last_verified_at)
     }
 
     /// Deletes the tracked struct that `executor` made and does not make any more.
-    pub(crate) fn delete_stale_struct<L: Jars>(&self, zalsa: &Zalsa<L>, executor: DatabaseKeyIndex) {
-        let ingredient = crate::ingredient::LinkedZalsa::new(zalsa, self.ingredient_index());
+    pub(crate) fn delete_stale_struct<Db: Database>(&self, zalsa: &Zalsa<Db>, executor: DatabaseKeyIndex) {
+        let ingredient = zalsa.ingredient_at(self.ingredient_index());
         // Only a tracked struct is in the identity map of a query.
         let deleted = ingredient.delete_stale(executor, self.key_index());
         debug_assert!(
@@ -110,19 +112,19 @@ impl DatabaseKeyIndex {
     }
 
     /// The value that `database_key_index` specified is valid in the current revision.
-    pub(crate) fn mark_validated_output<L: Jars>(
+    pub(crate) fn mark_validated_output<Db: Database>(
         &self,
-        zalsa: &Zalsa<L>,
+        zalsa: &Zalsa<Db>,
         database_key_index: DatabaseKeyIndex,
     ) {
-        let ingredient = zalsa.lookup_ingredient(self.ingredient_index());
+        let ingredient = zalsa.ingredient_at(self.ingredient_index());
         let function = ingredient;
         if !function.is_function() {
             // Only a query specifies a value.
             debug_assert!(false, "{ingredient:?} specifies no value");
             return;
         }
-        function.mark_validated_output(zalsa, database_key_index, self.key_index());
+        function.mark_validated_output( database_key_index, self.key_index());
     }
 }
 
@@ -153,17 +155,10 @@ impl<'de> serde::Deserialize<'de> for DatabaseKeyIndex {
 
 impl<K: crate::zalsa::Kind> fmt::Debug for DatabaseKeyIndex<K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        crate::attach::with_attached_database(|db| {
-            let ingredient = db
-                .zalsa()
-                .lookup_ingredient(self.ingredient_index().erase());
-            ingredient.fmt_index(self.key_index(), f)
-        })
-        .unwrap_or_else(|| {
-            f.debug_tuple("DatabaseKeyIndex")
-                .field(&self.ingredient_index().erase())
-                .field(&self.key_index())
-                .finish()
-        })
+        // Without a database to ask, the name is what the index says.
+        f.debug_tuple("DatabaseKeyIndex")
+            .field(&self.ingredient_index().erase())
+            .field(&self.key_index())
+            .finish()
     }
 }

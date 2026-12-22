@@ -1,3 +1,4 @@
+use crate::Database;
 use crate::storage_layout::Jars;
 use std::fmt::{Debug, Formatter};
 
@@ -14,7 +15,7 @@ use crate::zalsa::Zalsa;
 use crate::zalsa_local::{QueryOriginRef, QueryRevisions};
 use crate::{Event, EventKind, Id, Revision};
 
-impl<'db, C: Configuration, L: Jars> crate::ingredient_cache::Bound<'db, IngredientImpl<C>, L> {
+impl<'db, C: Configuration, Db: Database> crate::ingredient_cache::Bound<'db, IngredientImpl<C>, Db> {
     /// Publish an owned allocation and retain a displaced memo on every unwind path.
     /// The returned guard can transfer ownership to another retention path; simply
     /// dropping it keeps the old allocation alive until exclusive cleanup.
@@ -60,9 +61,9 @@ impl<C: Configuration> IngredientImpl<C> {
     /// Loads the current memo for `key_index`. This does not hold any sort of
     /// lock on the `memo_map` once it returns, so this memo could immediately
     /// become outdated if other threads store into the `memo_map`.
-    pub(super) fn get_memo_from_table_for<'db, L: Jars>(
+    pub(super) fn get_memo_from_table_for<'db, Db: Database>(
         &'db self,
-        zalsa: &'db Zalsa<L>,
+        zalsa: &'db Zalsa<Db>,
         id: Id,
     ) -> Option<&'db Memo<C>> {
         self.memo_slot(zalsa, id).ok()?.get()
@@ -74,9 +75,9 @@ impl<C: Configuration> IngredientImpl<C> {
     /// memo that depends on a query of a tracked struct is verified through that key after the struct is gone. For a struct that
     /// is never gone the answer is always the slot.
     #[inline]
-    pub(super) fn memo_slot<'db, L: Jars>(
+    pub(super) fn memo_slot<'db, Db: Database>(
         &'db self,
-        zalsa: &'db Zalsa<L>,
+        zalsa: &'db Zalsa<Db>,
         id: Id,
     ) -> Result<TypedSlot<'db, Memo<C>, C::StructShape>, crate::Gone> {
         let guard = zalsa.open_for::<C::SalsaStruct<'_>>(id)?;
@@ -204,7 +205,7 @@ impl<'db, C: Configuration> ErasedSlot<'db> for TypedSlot<'db, Memo<C>, C::Struc
 /// cache holds with a few dozen queries.
 #[cfg(feature = "persistence")]
 #[inline(never)]
-pub(super) fn verified(zalsa: &Zalsa, header: &MemoHeader, key: DatabaseKeyIndex) -> bool {
+pub(super) fn verified(zalsa: &Zalsa<Db>, header: &MemoHeader, key: DatabaseKeyIndex) -> bool {
     verify_header(zalsa, header, key)
 }
 
@@ -282,7 +283,7 @@ fn published(
 #[cfg(feature = "persistence")]
 #[inline(always)]
 pub(super) fn publish_typed<'db, C: Configuration>(
-    zalsa: &'db Zalsa,
+    zalsa: &'db Zalsa<Db>,
     slot: &crate::table::memo::TypedSlot<'db, Memo<C>, C::StructShape>,
     memo: Memo<C>,
     key: DatabaseKeyIndex,
@@ -328,7 +329,7 @@ pub(super) fn publish_typed<'db, C: Configuration>(
 /// Whether `header` is the header of a current answer, which is then as recent as can be said.
 #[cfg(feature = "persistence")]
 #[inline(always)]
-fn verify_header(zalsa: &Zalsa, header: &MemoHeader, key: DatabaseKeyIndex) -> bool {
+fn verify_header(zalsa: &Zalsa<Db>, header: &MemoHeader, key: DatabaseKeyIndex) -> bool {
     let update = header.shallow_verify_memo(
         zalsa,
         #[cfg(feature = "detailed-trace")]
@@ -353,7 +354,7 @@ fn verify_header(zalsa: &Zalsa, header: &MemoHeader, key: DatabaseKeyIndex) -> b
 #[cfg(feature = "persistence")]
 #[inline(never)]
 pub(super) fn verified_and_read(
-    zalsa: &Zalsa,
+    zalsa: &Zalsa<Db>,
     zalsa_local: &crate::zalsa_local::ZalsaLocal,
     header: &MemoHeader,
     key: DatabaseKeyIndex,
@@ -493,7 +494,7 @@ impl MemoHeader {
     /// Say the memo is valid at the current revision, which something other than walking what it
     /// reads has shown (see [`crate::flatten::Closure`]).
     #[cfg(feature = "persistence")]
-    pub(crate) fn mark_verified_now(&self, zalsa: &Zalsa) {
+    pub(crate) fn mark_verified_now(&self, zalsa: &Zalsa<Db>) {
         self.verified_at.store(zalsa.current_revision());
     }
 
@@ -535,7 +536,7 @@ impl MemoHeader {
     /// The caller is responsible to update the memo's `accumulated` state if their accumulated
     /// values have changed since.
     #[inline]
-    pub(super) fn mark_as_verified<L: Jars>(&self, zalsa: &Zalsa<L>, database_key_index: DatabaseKeyIndex) {
+    pub(super) fn mark_as_verified<Db: Database>(&self, zalsa: &Zalsa<Db>, database_key_index: DatabaseKeyIndex) {
         zalsa.event(&|| {
             Event::new(EventKind::DidValidateMemoizedValue {
                 database_key: database_key_index,
@@ -545,9 +546,9 @@ impl MemoHeader {
         self.verified_at.store(zalsa.current_revision());
     }
 
-    pub(super) fn mark_outputs_as_verified<L: Jars>(
+    pub(super) fn mark_outputs_as_verified<Db: Database>(
         &self,
-        zalsa: &Zalsa<L>,
+        zalsa: &Zalsa<Db>,
         database_key_index: DatabaseKeyIndex,
     ) {
         for output in self.revisions.origin().outputs() {
@@ -584,7 +585,7 @@ impl MemoHeader {
         }
     }
 
-    pub(super) fn remove_outputs<L: Jars>(&self, zalsa: &Zalsa<L>, executor: DatabaseKeyIndex) {
+    pub(crate) fn remove_outputs<Db: Database>(&self, zalsa: &Zalsa<Db>, executor: DatabaseKeyIndex) {
         // The values that a query specified are not removed: they stay, stale, and are dirty if read.
         for (identity, id) in self.revisions.tracked_struct_ids() {
             let key = DatabaseKeyIndex::new(identity.ingredient_index(), *id);
@@ -609,7 +610,7 @@ impl<C: Configuration> Memo<C> {
 
     /// Whether this is the memo a restored state held, as it was restored (see [`Spilled::from_state`]).
     #[cfg(feature = "persistence")]
-    pub(super) fn bytes_hold_at(&self, zalsa: &Zalsa) -> bool {
+    pub(super) fn bytes_hold_at(&self, zalsa: &Zalsa<Db>) -> bool {
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
         if self.header.revisions.accumulator_summary_changed() {
             return false;
@@ -625,7 +626,7 @@ impl<C: Configuration> Memo<C> {
     /// a write of a lower durability than its own is the second, and is saved as it was, and not as of an older revision, so that
     /// the bytes of it are the last file's.
     #[cfg(feature = "persistence")]
-    pub(super) fn counts_as_current(&self, zalsa: &Zalsa) -> bool {
+    pub(super) fn counts_as_current(&self, zalsa: &Zalsa<Db>) -> bool {
         let verified_at = self.header.verified_at.load();
         verified_at == zalsa.current_revision()
             || (!self.header.may_be_provisional()
@@ -639,7 +640,7 @@ impl<C: Configuration> Memo<C> {
 
     /// What a save asks of this memo's value, for the stages of a save that look at nothing else of its type.
     #[cfg(feature = "persistence")]
-    pub(super) fn save_facts(&self, zalsa: &Zalsa) -> super::save::Facts {
+    pub(super) fn save_facts(&self, zalsa: &Zalsa<Db>) -> super::save::Facts {
         super::save::Facts {
             from_state: self.is_from_state(),
             holds_decoded: self.holds_decoded(),
@@ -936,8 +937,8 @@ impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
         self.holds_value()
     }
 
-    fn remove_outputs<L: Jars>(&self, zalsa: &Zalsa<L>, executor: DatabaseKeyIndex) {
-        self.header.remove_outputs(zalsa, executor);
+    fn header(&self) -> Option<&MemoHeader> {
+        Some(&self.header)
     }
 
     #[cfg(feature = "persistence")]
@@ -1134,7 +1135,7 @@ pub(crate) mod persistence {
                         edge.is_set()
                             || (!edge.is_watermark()
                                 && !zalsa
-                                    .lookup_ingredient(edge.key().ingredient_index())
+                                    .ingredient_at(edge.key().ingredient_index())
                                     .is_persistable())
                     })
                 {
@@ -1448,33 +1449,27 @@ mod _memory_usage {
         type Shape = crate::table::column::Many;
         const LEAF_TYPE_IDS: &'static [TypeId] = &[];
 
-        fn lookup_ingredient_index<L: Jars>(_: &Zalsa<L>) -> IngredientIndices {
-            unimplemented!()
-        }
-
-        fn register(_: &mut crate::zalsa::Registrar) -> IngredientIndices {
-            unimplemented!()
-        }
+        type Deps = ();
 
         fn cast(_: Id, _: TypeId) -> Option<Self> {
             unimplemented!()
         }
 
-        fn guard<L: Jars>(_: &Zalsa<L>, _: Id) -> SlotGuard<'_, Self::Shape> {
+        fn guard<Db: Database>(_: &Zalsa<Db>, _: Id) -> SlotGuard<'_, Self::Shape> {
             unimplemented!()
         }
 
-        fn guard_if_of<L: Jars>(_: &Zalsa<L>, _: Id) -> Option<SlotGuard<'_, Self::Shape>> {
+        fn guard_if_of<Db: Database>(_: &Zalsa<Db>, _: Id) -> Option<SlotGuard<'_, Self::Shape>> {
             unimplemented!()
         }
 
         type Fate = crate::salsa_struct::Immortal;
 
-        fn try_guard<L: Jars>(_: &Zalsa<L>, _: Id) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone> {
+        fn try_guard<Db: Database>(_: &Zalsa<Db>, _: Id) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone> {
             unimplemented!()
         }
 
-        fn entries<L: Jars>(_: &Zalsa<L>) -> impl Iterator<Item = crate::DatabaseKeyIndex> + '_ {
+        fn entries<Db: Database>(_: &Zalsa<Db>) -> impl Iterator<Item = crate::DatabaseKeyIndex> + '_ {
             std::iter::empty()
         }
     }
@@ -1504,7 +1499,7 @@ mod _memory_usage {
 
         fn trace_output(_: &Self::Output<'_>, _: &mut dyn crate::Tracer) {}
 
-        fn id_to_input<L: Jars>(_: &Zalsa<L>, _: Id) -> Self::Input<'_> {
+        fn id_to_input<Db: Database>(_: &Zalsa<Db>, _: Id) -> Self::Input<'_> {
             unimplemented!()
         }
 

@@ -1,3 +1,4 @@
+use crate::Database;
 use crate::storage_layout::Jars;
 use crate::accumulator::accumulated_map::{AccumulatedMap, InputAccumulatedValues};
 use crate::accumulator::{self};
@@ -8,7 +9,7 @@ use crate::zalsa::ZalsaDatabase;
 use crate::zalsa_local::QueryOriginRef;
 use crate::{AccumulatorReadError, DatabaseKeyIndex, Id};
 
-impl<'db, C, L: Jars> Bound<'db, IngredientImpl<C>, L>
+impl<'db, C, Db: Database> Bound<'db, IngredientImpl<C>, Db>
 where
     C: Configuration,
 {
@@ -89,7 +90,7 @@ where
         // Do a depth-first search across the dependencies of `key`, reading the values accumulated by
         // each dependency.
         while let Some(k) = stack.pop() {
-            let ingredient = zalsa.lookup_ingredient(k.ingredient_index());
+            let ingredient = zalsa.ingredient_at(k.ingredient_index());
 
             // Only function ingredients can accumulate values or have inputs that do.
             // Filtering them out before the `visited` lookup keeps all the other ingredients
@@ -113,11 +114,10 @@ where
             // With persistence the one refresh returns the revisions, and everything this step reads of the
             // memo is read from them: the memo is not looked up again for the snapshot and the origin.
             #[cfg(feature = "persistence")]
-            let Some(revisions) = crate::ingredient::Linked::new(
-                db,
-                k.ingredient_index(),
-            )
-            .accumulated_revisions(k.key_index()) else {
+            let Some(revisions) = zalsa
+                .ingredient_at(k.ingredient_index())
+                .accumulated_revisions(db, k.key_index())
+            else {
                 // A key that is not a query's has no memo to accumulate in.
                 debug_assert!(false, "{k:?} is not a query's key");
                 continue;
@@ -155,7 +155,7 @@ where
             let origin = revisions.accumulator_origin();
             #[cfg(not(feature = "persistence"))]
             let Some(origin) = function
-                .memo(zalsa, k.key_index())
+                .memo( k.key_index())
                 .map(|memo| memo.header().revisions.accumulator_origin())
             else {
                 continue;
@@ -170,7 +170,7 @@ where
             // the stack stays small and non-function ingredients are never popped and looked up.
             stack.extend(origin.inputs().rev().filter(|input| {
                 zalsa
-                    .lookup_ingredient(input.ingredient_index()).is_function()
+                    .ingredient_at(input.ingredient_index()).is_function()
             }));
 
             visited.reserve(stack.len());

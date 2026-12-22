@@ -258,7 +258,7 @@ impl SnapshotTable {
         }
         self.headers
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let key_ingredient = zalsa.lookup_ingredient(zalsa.ingredient_index(key.key_index()));
+        let key_ingredient = zalsa.ingredient_at(zalsa.ingredient_index(key.key_index()));
         let mut read = FxIndexSet::default();
         if key_ingredient.answers_without_a_revision() {
             read.insert(DatabaseKeyIndex::new(
@@ -295,7 +295,7 @@ impl SnapshotTable {
             }
             let child = edge.key();
             if zalsa
-                .lookup_ingredient(child.ingredient_index()).is_function()
+                .ingredient_at(child.ingredient_index()).is_function()
             {
                 children.insert(child);
             } else {
@@ -309,7 +309,7 @@ impl SnapshotTable {
             if zalsa.is_field_of_tracked_struct(key) && owned.contains(&key.key_index()) {
                 continue;
             }
-            let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+            let ingredient = zalsa.ingredient_at(key.ingredient_index());
             if ingredient.answers_without_a_revision() && !ingredient.is_persistable() {
                 native.push(key);
             } else {
@@ -475,7 +475,7 @@ impl ContributionSnapshot {
     }
 
     /// What the graph reads: the values its nodes read, less the fields of structs that its nodes made, each once.
-    pub(crate) fn reads(&self, zalsa: &Zalsa) -> Vec<Read> {
+    pub(crate) fn reads(&self, zalsa: &Zalsa<Db>) -> Vec<Read> {
         let nodes = Node::walk(&self.root);
         let owned: FxHashSet<Id> = nodes
             .iter()

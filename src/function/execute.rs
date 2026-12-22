@@ -1,3 +1,4 @@
+use crate::Database;
 use crate::storage_layout::Jars;
 use indexmap::map::Entry;
 
@@ -8,7 +9,6 @@ use crate::function::sync::ReleaseMode;
 use crate::function::{ClaimGuard, ClaimResult, Configuration, IngredientImpl, Reentrancy};
 use crate::hash::{FxHashSet, FxIndexMap, FxIndexSet};
 #[cfg(feature = "persistence")]
-use crate::ingredient::Linked;
 use crate::ingredient_cache::Bound;
 use crate::plumbing::ZalsaLocal;
 use crate::sync::thread;
@@ -28,7 +28,7 @@ use crate::{DatabaseKeyIndex, Event, EventKind, Id};
 fn adopt_read(
     header: &mut MemoHeader,
     read: &crate::variants::Read,
-    zalsa: &Zalsa,
+    zalsa: &Zalsa<Db>,
     searched: Searched,
     saved: &mut Option<std::sync::Arc<[u8]>>,
 ) {
@@ -91,7 +91,7 @@ fn adopt_read(
                         .keys()
                         .filter(|key| {
                             !zalsa
-                                .lookup_ingredient(key.ingredient_index())
+                                .ingredient_at(key.ingredient_index())
                                 .is_tracked_struct()
                         })
                         .collect();
@@ -146,7 +146,7 @@ fn adopt_read(
             .keys()
             .filter(|key| {
                 !zalsa
-                    .lookup_ingredient(key.ingredient_index())
+                    .ingredient_at(key.ingredient_index())
                     .is_tracked_struct()
             })
             .collect();
@@ -168,7 +168,7 @@ struct KeptView<'a> {
 /// What the search is for, and what it is told of the query that asks.
 #[cfg(feature = "persistence")]
 struct Search<'a, 'db> {
-    zalsa: &'a Zalsa,
+    zalsa: &'a Zalsa<Db>,
     db: &'a dyn crate::Database,
     claim: &'a ClaimGuard<'db>,
     query_name: &'static str,
@@ -209,8 +209,8 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
     #[cfg(feature = "accumulator")]
     let mut matched_snapshot = None;
     let value_matches = |&(key, held): &(DatabaseKeyIndex, u64)| {
-        let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-        let current = Linked::new(db, key.ingredient_index()).fingerprint(key.key_index());
+        let ingredient = zalsa.ingredient_at(key.ingredient_index());
+        let current = db.zalsa().ingredient_at(key.ingredient_index()).fingerprint(db, key.key_index());
         if current != Some(held) {
             crate::tracing::diag!(DEBUG, target: "salsa::variants",
                 query = query_name,
@@ -292,7 +292,7 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
                 // Native interned dependencies have no value codec. Validate
                 // their generations before any query can access their slots.
                 if !read.native_keys().iter().all(|key| {
-                    crate::ingredient::LinkedZalsa::new(zalsa, key.ingredient_index()).key_is_there(key.key_index())
+                    zalsa.ingredient_at(key.ingredient_index()).key_is_there(key.key_index())
                 }) {
                     return false;
                 }
@@ -302,7 +302,7 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
                 // input is. A slot-keyed dependency whose key is no slot of any struct is a state that is wrong: the result is not used.
                 let mut not_a_slot = None;
                 if !read.values().iter().filter(|(key, _)| {
-                    let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+                    let ingredient = zalsa.ingredient_at(key.ingredient_index());
                     if ingredient.is_function() {
                         return false;
                     }
@@ -310,7 +310,7 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
                         return true;
                     }
                     match zalsa.table().initialized_ingredient_index(key.key_index()) {
-                        Some(of_struct) => !zalsa.lookup_ingredient(of_struct).is_tracked_struct(),
+                        Some(of_struct) => !zalsa.ingredient_at(of_struct).is_tracked_struct(),
                         None => {
                             not_a_slot.get_or_insert(*key);
                             false
@@ -323,7 +323,7 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
                     crate::tracing::diag!(WARN, target: "salsa::variants",
                         query = query_name,
                         key = id.as_bits(),
-                        ingredient = zalsa.lookup_ingredient(key.ingredient_index()).debug_name(),
+                        ingredient = zalsa.ingredient_at(key.ingredient_index()).debug_name(),
                         dependency = key.key_index().as_bits(),
                         saved = view.has_saved,
                         "a kept result reads a key that is not a slot of any struct: it is not used"
@@ -340,7 +340,7 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
                         None => view.header.revisions.accumulator_origin(),
                     };
                     for key in origin.inputs() {
-                        let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+                        let ingredient = zalsa.ingredient_at(key.ingredient_index());
                         if ingredient.is_persistable() || !ingredient.is_function() {
                             continue;
                         }
@@ -350,7 +350,7 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
                         // Refresh native output owners before any scalar child
                         // can read-lock their fields. Header variants may supply
                         // contributions without reconstructing return values.
-                        Linked::new(db, key.ingredient_index()).accumulated_in(key.key_index());
+                        db.zalsa().ingredient_at(key.ingredient_index()).accumulated_in(db, key.key_index());
                     }
                 }
                 if !read.values().iter().all(&value_matches) {
@@ -372,7 +372,7 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
                         None => view.header.revisions.accumulator_origin(),
                     };
                     for key in origin.inputs() {
-                        let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+                        let ingredient = zalsa.ingredient_at(key.ingredient_index());
                         let function = ingredient;
                         if !function.is_function() {
                             continue;
@@ -625,7 +625,7 @@ where
     }
 }
 
-impl<'db, C, L: Jars> Bound<'db, IngredientImpl<C>, L>
+impl<'db, C, Db: Database> Bound<'db, IngredientImpl<C>, Db>
 where
     C: Configuration,
 {
@@ -647,7 +647,7 @@ where
     pub(super) fn execute(
         self,
         db: &'db C::DbView,
-        mut claim_guard: ClaimGuard<'db, L>,
+        mut claim_guard: ClaimGuard<'db, Db>,
         opt_old_memo: Option<&'db Memo<C>>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
@@ -757,7 +757,7 @@ where
         self,
         db: &'db C::DbView,
         opt_old_memo: Option<&'db Memo<C>>,
-        claim_guard: &mut ClaimGuard<'db, L>,
+        claim_guard: &mut ClaimGuard<'db, Db>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> (C::Output<'db>, CompletedQuery) {
         claim_guard.set_release_mode(ReleaseMode::Default);
@@ -974,9 +974,9 @@ where
     C: Configuration,
 {
     #[inline]
-    fn execute_query<'db, L: Jars>(
+    fn execute_query<'db, Db: Database>(
         db: &'db C::DbView,
-        zalsa: &'db Zalsa<L>,
+        zalsa: &'db Zalsa<Db>,
         active_query: ActiveQueryGuard<'db>,
         opt_old_header: Option<&MemoHeader>,
     ) -> (C::Output<'db>, ActiveQueryGuard<'db>) {
@@ -998,9 +998,9 @@ where
     }
 
     #[inline]
-    fn execute_timed<'db, L: Jars>(
+    fn execute_timed<'db, Db: Database>(
         db: &'db C::DbView,
-        zalsa: &'db Zalsa<L>,
+        zalsa: &'db Zalsa<Db>,
         active_query: ActiveQueryGuard<'db>,
         again: bool,
     ) -> (C::Output<'db>, ActiveQueryGuard<'db>) {
@@ -1018,9 +1018,9 @@ where
     /// timings is rare, and the timing and the saying would otherwise grow every `execute`.
     #[cold]
     #[inline(never)]
-    fn execute_and_say_time<'db, L: Jars>(
+    fn execute_and_say_time<'db, Db: Database>(
         db: &'db C::DbView,
-        zalsa: &'db Zalsa<L>,
+        zalsa: &'db Zalsa<Db>,
         active_query: ActiveQueryGuard<'db>,
         again: bool,
     ) -> (C::Output<'db>, ActiveQueryGuard<'db>) {
@@ -1075,9 +1075,9 @@ impl TimedRun {
     /// Says how long the query took, and what it did.
     #[cold]
     #[inline(never)]
-    fn say<L: Jars>(
+    fn say<Db: Database>(
         self,
-        zalsa: &Zalsa<L>,
+        zalsa: &Zalsa<Db>,
         zalsa_local: &crate::zalsa_local::ZalsaLocal,
         ingredient: &'static str,
         key: DatabaseKeyIndex,
@@ -1109,7 +1109,7 @@ impl TimedRun {
             .try_with_query_stack(|stack| {
                 stack.iter().rev().nth(1).map(|query| {
                     zalsa
-                        .lookup_ingredient(query.database_key_index.ingredient_index().erase())
+                        .ingredient_at(query.database_key_index.ingredient_index().erase())
                         .debug_name()
                 })
             })
@@ -1223,7 +1223,7 @@ impl MemoHeader {
         })
     }
 
-    fn seed_active_query<L: Jars>(&self, zalsa: &Zalsa<L>, active_query: &ActiveQueryGuard<'_>) {
+    fn seed_active_query<Db: Database>(&self, zalsa: &Zalsa<Db>, active_query: &ActiveQueryGuard<'_>) {
         // If we already executed this query once, then use the tracked-struct ids from the
         // previous execution as the starting point for the new one.
         active_query.seed_tracked_struct_ids(self.revisions.tracked_struct_ids());
@@ -1237,10 +1237,10 @@ impl MemoHeader {
     }
 }
 
-fn try_complete_query<'db, L: Jars>(
-    zalsa: &Zalsa<L>,
+fn try_complete_query<'db, Db: Database>(
+    zalsa: &Zalsa<Db>,
     mut active_query: ActiveQueryGuard<'db>,
-    claim_guard: &mut ClaimGuard<'db, L>,
+    claim_guard: &mut ClaimGuard<'db, Db>,
     iteration: IterationStamp,
 ) -> QueryExecutionOutcome<'db> {
     let database_key_index = active_query.database_key_index;
@@ -1351,16 +1351,16 @@ impl Drop for DisableLocalCancellationGuard<'_> {
 /// a new fix point initial value if that happens.
 ///
 /// We could insert a fixpoint initial value here, but it seems unnecessary.
-struct PoisonProvisionalIfPanicking<'a, C: Configuration, L: Jars> {
-    ingredient: Bound<'a, IngredientImpl<C>, L>,
+struct PoisonProvisionalIfPanicking<'a, C: Configuration, Db: Database> {
+    ingredient: Bound<'a, IngredientImpl<C>, Db>,
     id: Id,
     /// The slot of the memo, which the query that panicked was running for: the slot is held, so it can be written to on unwinding.
     slot: TypedSlot<'a, Memo<C>, C::StructShape>,
 }
 
-impl<'a, C: Configuration, L: Jars> PoisonProvisionalIfPanicking<'a, C, L> {
+impl<'a, C: Configuration, Db: Database> PoisonProvisionalIfPanicking<'a, C, Db> {
     fn new(
-        ingredient: Bound<'a, IngredientImpl<C>, L>,
+        ingredient: Bound<'a, IngredientImpl<C>, Db>,
         id: Id,
         slot: TypedSlot<'a, Memo<C>, C::StructShape>,
     ) -> Self {
@@ -1372,7 +1372,7 @@ impl<'a, C: Configuration, L: Jars> PoisonProvisionalIfPanicking<'a, C, L> {
     }
 }
 
-impl<C: Configuration, L: Jars> Drop for PoisonProvisionalIfPanicking<'_, C, L> {
+impl<C: Configuration, Db: Database> Drop for PoisonProvisionalIfPanicking<'_, C, Db> {
     fn drop(&mut self) {
         if thread::panicking() {
             tracing::warn!(
@@ -1394,8 +1394,8 @@ impl<C: Configuration, L: Jars> Drop for PoisonProvisionalIfPanicking<'_, C, L> 
 /// Returns the key of any potential outer cycle head or `None` if there is no outer cycle.
 ///
 /// That is, any query that's currently blocked on the result computed by this query (claiming it results in a cycle).
-fn outer_cycle<L: Jars>(
-    zalsa: &Zalsa<L>,
+fn outer_cycle<Db: Database>(
+    zalsa: &Zalsa<Db>,
     zalsa_local: &ZalsaLocal,
     cycle_heads: &CycleHeads,
     current_key: crate::cycle::FunctionKey,
@@ -1419,10 +1419,10 @@ fn outer_cycle<L: Jars>(
     cycle_heads
         .iter_not_eq(current_key)
         .find(|head| {
-            let function = zalsa.lookup_function(head.database_key_index.ingredient_index());
+            let function = zalsa.ingredient_at_function(head.database_key_index.ingredient_index());
 
             matches!(
-                function.peek_claim(zalsa, head.database_key_index.key_index(), Reentrancy::Deny,),
+                function.peek_claim( head.database_key_index.key_index(), Reentrancy::Deny,),
                 ClaimResult::Cycle { inner: false }
             )
         })
@@ -1450,14 +1450,14 @@ fn outer_cycle<L: Jars>(
 /// `X` then completes with `[B, C, D]` as it's heads. But `B`, `C`, and `D` are no longer on the stack
 /// when `X` completes (which is the real outermost cycle). That's why we need to resolve all cycle heads
 /// recursively, so that `X` completes with `[B, C, D, E]
-fn collect_all_cycle_heads<L: Jars>(
-    zalsa: &Zalsa<L>,
+fn collect_all_cycle_heads<Db: Database>(
+    zalsa: &Zalsa<Db>,
     cycle_heads: &mut CycleHeads,
     database_key_index: crate::cycle::FunctionKey,
     iteration: IterationStamp,
 ) -> (IterationStamp, bool) {
-    fn collect_recursive<L: Jars>(
-        zalsa: &Zalsa<L>,
+    fn collect_recursive<Db: Database>(
+        zalsa: &Zalsa<Db>,
         current_head: crate::cycle::FunctionKey,
         me: crate::cycle::FunctionKey,
         query_heads: &CycleHeads,
@@ -1470,10 +1470,10 @@ fn collect_all_cycle_heads<L: Jars>(
         let mut max_iteration = IterationStamp::default();
         let mut depends_on_self = false;
 
-        let function = zalsa.lookup_function(current_head.ingredient_index());
+        let function = zalsa.ingredient_at_function(current_head.ingredient_index());
 
         let provisional_status = function
-            .provisional_status(zalsa, current_head.key_index())
+            .provisional_status( current_head.key_index())
             .expect("cycle head memo must have been created during the execution");
 
         if let ProvisionalStatus::Poisoned {
@@ -1548,9 +1548,9 @@ fn collect_all_cycle_heads<L: Jars>(
 
 // Called when completing the query of a cycle head participating
 // in an outer cycle head (which doesn't depend on itself).
-fn complete_cycle_participant<L: Jars>(
+fn complete_cycle_participant<Db: Database>(
     active_query: ActiveQueryGuard,
-    claim_guard: &mut ClaimGuard<L>,
+    claim_guard: &mut ClaimGuard<Db>,
     cycle_heads: CycleHeads,
     outer_cycle: crate::cycle::FunctionKey,
     iteration: IterationStamp,
@@ -1587,9 +1587,9 @@ fn complete_cycle_participant<L: Jars>(
 #[allow(clippy::too_many_arguments)]
 // Shuttle's instrumented sync types enlarge `CompletedQuery`; the error is the same value as `Ok`.
 #[cfg_attr(shuttle, expect(clippy::result_large_err))]
-fn try_complete_cycle_head<L: Jars>(
+fn try_complete_cycle_head<Db: Database>(
     active_query: ActiveQueryGuard,
-    claim_guard: &mut ClaimGuard<L>,
+    claim_guard: &mut ClaimGuard<Db>,
     mut cycle_heads: CycleHeads,
     last_provisional_revisions: &QueryRevisions,
     outer_cycle: Option<crate::cycle::FunctionKey>,
@@ -1640,10 +1640,10 @@ fn try_complete_cycle_head<L: Jars>(
     let converged = this_converged
         && cycle_heads.iter_not_eq(me).all(|head| {
             let database_key_index = head.database_key_index;
-            let function = zalsa.lookup_function(database_key_index.ingredient_index());
+            let function = zalsa.ingredient_at_function(database_key_index.ingredient_index());
 
             let converged = function
-                .memo(zalsa, database_key_index.key_index())
+                .memo( database_key_index.key_index())
                 .is_none_or(|memo| memo.header().cycle_converged());
 
             if !converged {
@@ -1662,8 +1662,8 @@ fn try_complete_cycle_head<L: Jars>(
         // Set the nested cycles as verified. This is necessary because
         // `validate_provisional` doesn't follow cycle heads recursively (and the memos now depend on all cycle heads).
         for head in cycle_heads.iter_not_eq(me) {
-            let function = zalsa.lookup_function(head.database_key_index.ingredient_index());
-            if let Some(memo) = function.memo(zalsa, head.database_key_index.key_index()) {
+            let function = zalsa.ingredient_at_function(head.database_key_index.ingredient_index());
+            if let Some(memo) = function.memo( head.database_key_index.key_index()) {
                 memo.header().finalize_cycle_head();
             }
         }
@@ -1702,8 +1702,8 @@ fn try_complete_cycle_head<L: Jars>(
 
     // Update the iteration count of nested cycles.
     for head in cycle_heads.iter_not_eq(me) {
-        let function = zalsa.lookup_function(head.database_key_index.ingredient_index());
-        if let Some(memo) = function.memo(zalsa, head.database_key_index.key_index()) {
+        let function = zalsa.ingredient_at_function(head.database_key_index.ingredient_index());
+        if let Some(memo) = function.memo( head.database_key_index.key_index()) {
             memo.header()
                 .set_cycle_iteration_count(head.database_key_index, iteration);
         }
@@ -1742,8 +1742,8 @@ thread_local! {
     static FLATTEN_MAPS: std::cell::Cell<Option<(FxIndexSet<QueryEdge>, FxHashSet<DatabaseKeyIndex>)>> = const { std::cell::Cell::new(None) };
 }
 
-pub(super) fn complete_cycle_query<L: Jars>(
-    zalsa: &Zalsa<L>,
+pub(super) fn complete_cycle_query<Db: Database>(
+    zalsa: &Zalsa<Db>,
     active_query: ActiveQueryGuard<'_>,
     iteration: IterationStamp,
 ) -> CompletedQuery {
@@ -1779,8 +1779,8 @@ pub(super) fn complete_cycle_query<L: Jars>(
 
 /// Flattens the dependencies of `head` so that `head`'s origin only depends on finalized queries,
 /// or salsa structs (input, tracked, interned).
-fn flatten_cycle_dependencies<L: Jars>(
-    zalsa: &Zalsa<L>,
+fn flatten_cycle_dependencies<Db: Database>(
+    zalsa: &Zalsa<Db>,
     direct_input_outputs: &[QueryEdge],
     flattened: &mut FxIndexSet<QueryEdge>,
     seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -1792,9 +1792,8 @@ fn flatten_cycle_dependencies<L: Jars>(
         match edge.kind() {
             QueryEdgeKind::Input => {
                 let input = edge.key();
-                let ingredient = zalsa.lookup_ingredient(input.ingredient_index());
+                let ingredient = zalsa.ingredient_at(input.ingredient_index());
                 let flattened = ingredient.flatten_cycle_head_dependencies(
-                    zalsa,
                     input.key_index(),
                     flattened,
                     seen,

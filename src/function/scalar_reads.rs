@@ -6,7 +6,6 @@
 use std::sync::Arc;
 
 use crate::hash::{FxHashMap, FxHashSet};
-use crate::ingredient::LinkedZalsa;
 use crate::variants::{KeepPass, ReadItem, ReadNode};
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::{QueryEdge, QueryEdgeKind};
@@ -149,7 +148,7 @@ impl ReadTable {
     /// verification of a restored set does.
     fn scan(
         nodes: &Nodes,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<Db>,
         db: &Db,
         pass: &KeepPass,
         through_contributors: bool,
@@ -169,7 +168,7 @@ impl ReadTable {
                     let is_query = |edge: &QueryEdge| {
                         !edge.is_summary()
                             && zalsa
-                                .lookup_ingredient(edge.key().ingredient_index()).is_function()
+                                .ingredient_at(edge.key().ingredient_index()).is_function()
                     };
                     pending.extend(set.edges().rev().filter(|edge| !is_query(edge)));
                     pending.extend(set.edges().rev().filter(is_query));
@@ -177,7 +176,7 @@ impl ReadTable {
                 continue;
             }
             let key = edge.key();
-            let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
+            let ingredient = zalsa.ingredient_at(key.ingredient_index());
             if edge.kind() == QueryEdgeKind::Input
                 && ingredient.answers_without_a_revision()
                 && !ingredient.is_persistable()
@@ -186,7 +185,7 @@ impl ReadTable {
                 // Keep the native identity guard instead of requiring a
                 // codec for an immutable argument's value.
                 let there =
-                    LinkedZalsa::new(zalsa, key.ingredient_index()).key_is_there(key.key_index());
+                    zalsa.ingredient_at(key.ingredient_index()).key_is_there(key.key_index());
                 items.push(Raw::Item(ReadItem::Native(key, there)));
             } else if let Some(Some(node)) = nodes.get(&(key, through_contributors)) {
                 items.push(Raw::Item(ReadItem::Below(key, Arc::clone(node))));

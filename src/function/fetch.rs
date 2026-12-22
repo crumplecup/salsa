@@ -1,3 +1,4 @@
+use crate::Database;
 use crate::storage_layout::Jars;
 use crate::cycle::{CycleRecoveryStrategy, IterationStamp};
 use crate::function::eviction::EvictionPolicy;
@@ -11,7 +12,7 @@ use crate::zalsa::Zalsa;
 use crate::zalsa_local::ZalsaLocal;
 use crate::{Cancelled, Id};
 
-impl<'db, C, L: Jars> Bound<'db, IngredientImpl<C>, L>
+impl<'db, C, Db: Database> Bound<'db, IngredientImpl<C>, Db>
 where
     C: Configuration,
 {
@@ -153,8 +154,8 @@ where
 
     /// Accumulators live in the memo header, independently of an evicted value.
     #[cfg(feature = "accumulator")]
-    pub(super) fn refresh_accumulated_memo<'db, L: Jars>(
-        bound: Bound<'db, Self, L>,
+    pub(super) fn refresh_accumulated_memo<'db, Db: Database>(
+        bound: Bound<'db, Self, Db>,
         db: &'db C::DbView,
         zalsa_local: &'db ZalsaLocal,
         id: Id,
@@ -164,8 +165,8 @@ where
 
     #[cfg(feature = "accumulator")]
     #[inline(always)]
-    fn refresh_memo_for<'db, const NEEDS_VALUE: bool, L: Jars>(
-        this: Bound<'db, Self, L>,
+    fn refresh_memo_for<'db, const NEEDS_VALUE: bool, Db: Database>(
+        this: Bound<'db, Self, Db>,
         db: &'db C::DbView,
         zalsa_local: &'db ZalsaLocal,
         id: Id,
@@ -187,7 +188,7 @@ where
     #[inline(always)]
     fn fetch_hot<'db, const NEEDS_VALUE: bool>(
         &'db self,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<Db>,
         id: Id,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
@@ -203,9 +204,9 @@ where
 
     #[cfg(not(feature = "persistence"))]
     #[inline(always)]
-    fn fetch_hot<'db, const NEEDS_VALUE: bool, L: Jars>(
+    fn fetch_hot<'db, const NEEDS_VALUE: bool, Db: Database>(
         &'db self,
-        zalsa: &'db Zalsa<L>,
+        zalsa: &'db Zalsa<Db>,
         id: Id,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
@@ -215,9 +216,9 @@ where
     /// `memo`, the one a slot holds, if it is a current answer.
     #[cfg(not(feature = "persistence"))]
     #[inline(always)]
-    fn verify_hit<'db, const NEEDS_VALUE: bool, L: Jars>(
+    fn verify_hit<'db, const NEEDS_VALUE: bool, Db: Database>(
         &'db self,
-        zalsa: &'db Zalsa<L>,
+        zalsa: &'db Zalsa<Db>,
         id: Id,
         memo: Option<&'db Memo<C>>,
     ) -> Option<&'db Memo<C>> {
@@ -238,7 +239,7 @@ where
     }
 }
 
-impl<'db, C, L: Jars> Bound<'db, IngredientImpl<C>, L>
+impl<'db, C, Db: Database> Bound<'db, IngredientImpl<C>, Db>
 where
     C: Configuration,
 {

@@ -1,7 +1,12 @@
-use crate::storage_layout::Jars;
+//! What a thread says of the query it is running: whose storage it is attached to, and its local state.
+//!
+//! No database is kept here, so nothing is erased: what a caller needs of the database it is given, and the thread's own state is all that
+//! is looked up here. A debug print of a name, which has no database to be given, says the name's indices and not the ingredient's.
 use std::cell::Cell;
 use std::ptr::NonNull;
 
+use crate::nonce::Nonce;
+use crate::zalsa::StorageNonce;
 use crate::{Database, zalsa::Zalsa, zalsa_local::ZalsaLocal};
 
 #[cfg(shuttle)]
@@ -22,14 +27,14 @@ crate::sync::thread_local! {
 /// **Note also that all mutations to the database handle (and hence
 /// to the local-state) must be undone during unwinding.**
 struct Attached {
-    /// The active attachment borrows both the database and its local storage.
+    /// The active attachment borrows the local storage of the database it is of.
     database: Cell<Option<Handle>>,
 }
 
 #[derive(Clone, Copy)]
 struct Handle {
     local: NonNull<ZalsaLocal>,
-    db: NonNull<dyn Database>,
+    nonce: Nonce<StorageNonce>,
 }
 
 /// Clears an attachment installed on a previously empty thread.
@@ -74,13 +79,12 @@ impl Attached {
     }
 
     #[inline]
-    fn attach<'db, Db: ?Sized + Database>(
+    fn attach<'db, Db: Database>(
         &self,
         db: &'db Db,
         local: &'db ZalsaLocal,
     ) -> Option<RootGuard<'db>> {
-        // HasStorage requires an owned Storage<Self>. Its ZalsaLocal is unique
-        // even when two databases of different types share a data address.
+        // HasStorage requires an owned Storage<Self>, and its ZalsaLocal is unique.
         // A borrowed local is never null, so one comparison covers an empty slot.
         let current = self
             .database
@@ -97,30 +101,27 @@ impl Attached {
     /// [`Self::attach`] once the thread is known not to be attached to `local`'s database: it may be
     /// attached to another, or to none.
     #[inline]
-    fn attach_unattached<'db, Db: ?Sized + Database>(
+    fn attach_unattached<'db, Db: Database>(
         &self,
         db: &'db Db,
         local: &'db ZalsaLocal,
     ) -> Option<RootGuard<'db>> {
-        let db = NonNull::from(db);
         if let Some(current) = self.database.get() {
             panic!(
-                "Cannot change database mid-query. current: {:?}, new: {db:?}",
-                current.db
+                "Cannot change database mid-query. current: {:?}, new: {:?}",
+                current.local,
+                NonNull::from(local)
             );
         }
         self.database.set(Some(Handle {
-            db,
             local: NonNull::from(local),
+            nonce: db.zalsa().nonce(),
         }));
         Some(RootGuard(local))
     }
 
     #[inline]
-    fn attach_allow_change<Db, R>(&self, db: &Db, op: impl FnOnce() -> R) -> R
-    where
-        Db: ?Sized + Database,
-    {
+    fn attach_allow_change<Db: Database, R>(&self, db: &Db, op: impl FnOnce() -> R) -> R {
         struct DbGuard<'s> {
             attached: &'s Attached,
             prev: Option<Handle>,
@@ -136,45 +137,44 @@ impl Attached {
             }
         }
 
-        // The same database can have multiple vtables. A database and a field
-        // of a different type can share an address.
-        let same_db = self
-            .with(|current| std::ptr::addr_eq(current, db) && current.type_id() == db.type_id())
-            .unwrap_or(false);
-        if same_db {
+        let local = db.zalsa_local();
+        if self.is_attached_to_local(local) {
             return op();
         }
 
-        let db = Handle {
-            db: NonNull::from(db),
-            local: NonNull::from(db.zalsa_local()),
+        let handle = Handle {
+            local: NonNull::from(local),
+            nonce: db.zalsa().nonce(),
         };
         let _guard = DbGuard {
             attached: self,
-            prev: self.database.replace(Some(db)),
+            prev: self.database.replace(Some(handle)),
         };
         op()
     }
 
-    /// Access the "attached" database. Returns `None` if no database is attached.
-    /// Databases are attached with `attach_database`.
     #[inline]
-    fn with<R, Db: Database>(&self, op: impl FnOnce(&Db) -> R) -> Option<R> {
-        let db = self.database.get()?.db;
+    fn is_attached_to_local(&self, local: &ZalsaLocal) -> bool {
+        self.database
+            .get()
+            .is_some_and(|handle| std::ptr::eq(handle.local.as_ptr(), local))
+    }
+
+    /// Access the local state of the attached database. Returns `None` if no database is attached.
+    #[inline]
+    fn with_local<R>(&self, op: impl FnOnce(&ZalsaLocal) -> R) -> Option<R> {
+        let local = self.database.get()?.local;
 
         // SAFETY: We always attach the database in for the entire duration of a function,
         // so it cannot become "unattached" while this function is running.
-        Some(op(unsafe { db.as_ref() }))
+        Some(op(unsafe { local.as_ref() }))
     }
 }
 
 /// Attach the database to the current thread and execute `op`.
 /// Panics if a different database has already been attached.
 #[inline]
-pub fn attach<R, Db>(db: &Db, op: impl FnOnce() -> R) -> R
-where
-    Db: ?Sized + Database,
-{
+pub fn attach<R, Db: Database>(db: &Db, op: impl FnOnce() -> R) -> R {
     let _guard = ATTACHED.with(|a| a.attach(db, db.zalsa_local()));
     op()
 }
@@ -182,9 +182,9 @@ where
 /// Attach a tracked function using the storage references needed by the query.
 #[cfg(not(feature = "persistence"))]
 #[inline(always)]
-pub fn attach_query<'db, R, Db: ?Sized + Database, L: Jars>(
+pub fn attach_query<'db, R, Db: Database>(
     db: &'db Db,
-    op: impl FnOnce(&'db Zalsa<L>, &'db ZalsaLocal) -> R,
+    op: impl FnOnce(&'db Zalsa<Db>, &'db ZalsaLocal) -> R,
 ) -> R {
     let (zalsa, local) = db.zalsas();
     let _guard = ATTACHED.with(|a| a.attach(db, local));
@@ -197,9 +197,9 @@ pub fn attach_query<'db, R, Db: ?Sized + Database, L: Jars>(
 /// out of line, so that it is not copied into every tracked function.
 #[cfg(feature = "persistence")]
 #[inline(always)]
-pub fn attach_query<'db, R, Db: ?Sized + Database>(
+pub fn attach_query<'db, R, Db: Database>(
     db: &'db Db,
-    op: impl FnOnce(&'db Zalsa, &'db ZalsaLocal) -> R,
+    op: impl FnOnce(&'db Zalsa<Db>, &'db ZalsaLocal) -> R,
 ) -> R {
     let (zalsa, local) = db.zalsas();
     // The thread-local is read once: `attach_root` is given what was read.
@@ -216,7 +216,7 @@ pub fn attach_query<'db, R, Db: ?Sized + Database>(
 /// Attaches a thread that has no database.
 #[cfg(feature = "persistence")]
 #[inline(never)]
-fn attach_root<'db>(
+fn attach_root<'db, Db: Database>(
     attached: &Attached,
     db: &'db Db,
     local: &'db ZalsaLocal,
@@ -231,22 +231,27 @@ fn attach_root<'db>(
 /// **Note:** Switching databases can cause bugs. If you do not intend to switch
 /// databases, prefer [`attach`] which will panic if you accidentally do.
 #[inline]
-pub fn attach_allow_change<R, Db>(db: &Db, op: impl FnOnce() -> R) -> R
-where
-    Db: ?Sized + Database,
-{
+pub fn attach_allow_change<R, Db: Database>(db: &Db, op: impl FnOnce() -> R) -> R {
     ATTACHED.with(
         #[inline]
         |a| a.attach_allow_change(db, op),
     )
 }
 
-/// Access the "attached" database. Returns `None` if no database is attached.
-/// Databases are attached with `attach_database`.
+/// Access the local state of the database that is attached to this thread: the queries it is running. `None` if no database is attached.
 #[inline]
-pub fn with_attached_database<R, Db: Database>(op: impl FnOnce(&Db) -> R) -> Option<R> {
+pub fn with_attached_local<R>(op: impl FnOnce(&ZalsaLocal) -> R) -> Option<R> {
     ATTACHED.with(
         #[inline]
-        |a| a.with(op),
+        |a| a.with_local(op),
+    )
+}
+
+/// The nonce of the storage that is attached to this thread, if one is.
+#[inline]
+pub fn attached_nonce() -> Option<Nonce<StorageNonce>> {
+    ATTACHED.with(
+        #[inline]
+        |a| a.database.get().map(|handle| handle.nonce),
     )
 }

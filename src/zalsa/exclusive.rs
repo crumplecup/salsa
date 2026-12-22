@@ -4,6 +4,7 @@
 //! keeping a key alive for a revision. Destructive operations need a mutable guard borrow, so a
 //! reference obtained from the guard cannot overlap removal, replacement, or invalidation.
 
+use crate::Database;
 use crate::storage_layout::Jars;
 use crate::Id;
 #[cfg(feature = "persistence")]
@@ -58,8 +59,8 @@ pub(crate) type OwnedFields = Box<dyn crate::ingredient::KeptFieldSet>;
 /// table handle escapes this guard. Dropping it releases the exclusive borrow; it does not begin
 /// a revision or change memo validity.
 #[doc(hidden)]
-pub struct ExclusiveMemos<'storage, L: Jars> {
-    zalsa: &'storage mut Zalsa<L>,
+pub struct ExclusiveMemos<'storage, Db: Database> {
+    zalsa: &'storage mut Zalsa<Db>,
 }
 
 /// Proof that this storage cannot execute queries or replace slots during inspection.
@@ -68,8 +69,8 @@ pub struct ExclusiveMemos<'storage, L: Jars> {
 /// than borrowed fields, so enumeration does not need to keep interned keys alive this revision.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
-pub struct MemoInspection<'storage, L: Jars> {
-    zalsa: &'storage Zalsa<L>,
+pub struct MemoInspection<'storage, Db: Database> {
+    zalsa: &'storage Zalsa<Db>,
 }
 
 /// The table of a storage, in which no slot is reused while this lives.
@@ -119,26 +120,26 @@ impl<'storage> MemoInspection<'storage> {
 /// given from outside ([`MemoInspection::adopt`]).
 #[doc(hidden)]
 #[derive(Clone, Copy)]
-pub struct IngredientInspection<'db, L: Jars> {
-    inspection: MemoInspection<'db, L>,
+pub struct IngredientInspection<'db, Db: Database> {
+    inspection: MemoInspection<'db, Db>,
 }
 
-impl<'db, L: Jars> std::ops::Deref for IngredientInspection<'db, L> {
-    type Target = MemoInspection<'db, L>;
+impl<'db, Db: Database> std::ops::Deref for IngredientInspection<'db, Db> {
+    type Target = MemoInspection<'db, Db>;
 
-    fn deref(&self) -> &MemoInspection<'db, L> {
+    fn deref(&self) -> &MemoInspection<'db, Db> {
         &self.inspection
     }
 }
 
 /// An ingredient of an inspected storage, with the inspection that was made for it: the only way to call what
 /// inspects.
-pub(crate) struct Inspected<'a, L: Jars> {
+pub(crate) struct Inspected<'a, Db: Database> {
     ingredient: &'a dyn crate::ingredient::Ingredient,
-    inspection: IngredientInspection<'a, L>,
+    inspection: IngredientInspection<'a, Db>,
 }
 
-impl<'a, L: Jars> Inspected<'a, L> {
+impl<'a, Db: Database> Inspected<'a, Db> {
     #[cfg(feature = "persistence")]
     #[inline]
     pub(crate) fn inspect_ids(&self) -> Vec<Id> {
@@ -239,7 +240,7 @@ impl<'a, L: Jars> Inspected<'a, L> {
 #[cfg(feature = "persistence")]
 pub(crate) struct InspectedFunction<'a> {
     function: &'a dyn crate::ingredient::Ingredient,
-    inspection: IngredientInspection<'a>,
+    inspection: IngredientInspection<'a, Db>,
 }
 
 #[cfg(feature = "persistence")]
@@ -254,7 +255,7 @@ impl<'a> InspectedFunction<'a> {
 /// this proof excludes every memo reference borrowed from the guard itself.
 #[cfg(feature = "persistence")]
 pub(crate) struct MemoReclamation<'guard> {
-    zalsa: &'guard Zalsa,
+    zalsa: &'guard Zalsa<Db>,
 }
 
 /// A reclamation of the storage the ingredient it is given to was found in: only [`ReclaimingFunction`] makes one.
@@ -313,7 +314,7 @@ impl<'guard> MemoReclamation<'guard> {
         &self,
         index: IngredientIndex,
     ) -> Option<ReclaimingFunction<'_, 'guard>> {
-        let function = self.zalsa.lookup_ingredient(index);
+        let function = self.zalsa.ingredient_at(index);
         function.is_function().then_some(ReclaimingFunction {
             function,
             access: OwnReclamation { access: self },
@@ -357,7 +358,7 @@ impl<'db> MemoReader<'db> {
         }
     }
 
-    pub(crate) fn storage(&self) -> &'db Zalsa {
+    pub(crate) fn storage(&self) -> &'db Zalsa<Db> {
         match self.mode {
             MemoReadMode::Snapshot(inspection) => inspection.storage(),
             #[cfg(feature = "persistence")]
@@ -371,12 +372,12 @@ impl<'db> MemoReader<'db> {
             #[cfg(feature = "persistence")]
             MemoReadMode::Current(db) => {
                 let zalsa = db.zalsa();
-                let function = zalsa.lookup_ingredient(key.ingredient_index());
+                let function = zalsa.ingredient_at(key.ingredient_index());
                 if !function.is_function() {
                     return None;
                 }
                 let input = zalsa.memo_key_input(key)?;
-                if !crate::ingredient::LinkedZalsa::new(zalsa, input)
+                if !zalsa.ingredient_at(input)
                     .prepare_memo_key(key.key_index())
                 {
                     return None;
@@ -406,7 +407,7 @@ impl<'db> MemoReader<'db> {
                 let zalsa = db.zalsa();
                 let key = ingredient.database_key_index(id);
                 let input = zalsa.memo_key_input(key)?;
-                if !crate::ingredient::LinkedZalsa::new(zalsa, input).prepare_memo_key(id) {
+                if !zalsa.ingredient_at(input).prepare_memo_key(id) {
                     return None;
                 }
                 ingredient.memo_of(zalsa, id)
@@ -423,22 +424,22 @@ impl<'db> MemoReader<'db> {
                 .struct_owners()
                 .filter(|(_, columns)| columns.has_query(query))
                 .flat_map(|(input, _)| {
-                    crate::ingredient::LinkedZalsa::new(db.zalsa(), input).shared_memo_ids()
+                    db.zalsa().ingredient_at(input).shared_memo_ids()
                 })
                 .collect(),
         }
     }
 }
 
-impl<'storage, L: Jars> MemoInspection<'storage, L> {
-    pub(crate) fn storage(&self) -> &'storage Zalsa<L> {
+impl<'storage, Db: Database> MemoInspection<'storage, Db> {
+    pub(crate) fn storage(&self) -> &'storage Zalsa<Db> {
         self.zalsa
     }
 
     /// The ingredient at `index`: found in this storage, so it is its own.
     #[cfg(feature = "persistence")]
     pub(crate) fn ingredient(&self, index: crate::IngredientIndex) -> Inspected<'storage> {
-        self.inspected(self.zalsa.lookup_ingredient(index))
+        self.inspected(self.zalsa.ingredient_at(index))
     }
 
     /// Every ingredient of this storage.
@@ -453,7 +454,7 @@ impl<'storage, L: Jars> MemoInspection<'storage, L> {
     fn inspected(
         &self,
         ingredient: &'storage dyn crate::ingredient::Ingredient,
-    ) -> Inspected<'storage, L> {
+    ) -> Inspected<'storage, Db> {
         Inspected {
             ingredient,
             inspection: IngredientInspection { inspection: *self },
@@ -863,7 +864,7 @@ impl ExclusiveMemo<'_> {
     }
 }
 
-impl<'storage, L: Jars> ExclusiveMemos<'storage, L> {
+impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn reclamation(&mut self) -> MemoReclamation<'_> {
         MemoReclamation { zalsa: self.zalsa }
@@ -876,11 +877,11 @@ impl<'storage, L: Jars> ExclusiveMemos<'storage, L> {
         });
     }
 
-    pub(super) fn new(zalsa: &'storage mut Zalsa<L>) -> Self {
+    pub(super) fn new(zalsa: &'storage mut Zalsa<Db>) -> Self {
         Self { zalsa }
     }
 
-    pub(crate) fn inspection(&self) -> MemoInspection<'_, L> {
+    pub(crate) fn inspection(&self) -> MemoInspection<'_, Db> {
         MemoInspection { zalsa: self.zalsa }
     }
 
@@ -927,7 +928,7 @@ impl<'storage, L: Jars> ExclusiveMemos<'storage, L> {
         include_persisted: bool,
         inputs: Option<&crate::hash::FxHashSet<Id>>,
     ) -> u64 {
-        if !include_persisted && self.zalsa.lookup_ingredient(query).is_persistable() {
+        if !include_persisted && self.zalsa.ingredient_at(query).is_persistable() {
             return 0;
         }
         let keys = self.inspection().keys_matching(query, inputs);
@@ -1011,7 +1012,7 @@ impl<'storage, L: Jars> ExclusiveMemos<'storage, L> {
     ///
     /// ```compile_fail,E0515
     /// use salsa::plumbing::{DatabaseKeyIndex, ExclusiveMemo, Zalsa};
-    /// fn escape(storage: &mut Zalsa, key: DatabaseKeyIndex) -> ExclusiveMemo<'_> {
+    /// fn escape(storage: &mut Zalsa<Db>, key: DatabaseKeyIndex) -> ExclusiveMemo<'_> {
     ///     storage.exclusive_memos().get(key).unwrap()
     /// }
     /// ```
@@ -1020,7 +1021,7 @@ impl<'storage, L: Jars> ExclusiveMemos<'storage, L> {
     ///
     /// ```compile_fail,E0499
     /// use salsa::plumbing::{DatabaseKeyIndex, Zalsa};
-    /// fn overlap(storage: &mut Zalsa, key: DatabaseKeyIndex) {
+    /// fn overlap(storage: &mut Zalsa<Db>, key: DatabaseKeyIndex) {
     ///     let guard = storage.exclusive_memos();
     ///     let memo = guard.get(key).unwrap();
     ///     let revision = storage.new_revision();
@@ -1050,7 +1051,7 @@ impl<'storage, L: Jars> ExclusiveMemos<'storage, L> {
 
     #[cfg(feature = "persistence")]
     pub(super) fn debug_name(&self, index: IngredientIndex) -> &'static str {
-        self.zalsa.lookup_ingredient(index).debug_name()
+        self.zalsa.ingredient_at(index).debug_name()
     }
 
     #[cfg(feature = "persistence")]
@@ -1109,7 +1110,7 @@ impl<'storage, L: Jars> ExclusiveMemos<'storage, L> {
     #[cfg(feature = "persistence")]
     pub(super) fn take_created(&mut self, index: IngredientIndex) -> Vec<Id> {
         self.zalsa
-            .lookup_ingredient(index)
+            .ingredient_at(index)
             .take_created_memo_keys()
     }
 
@@ -1176,7 +1177,7 @@ impl<'storage, L: Jars> ExclusiveMemos<'storage, L> {
             found: bool,
         }
         let look = |key: DatabaseKeyIndex| -> Look {
-            let ingredient = self.zalsa.lookup_ingredient(key.ingredient_index());
+            let ingredient = self.zalsa.ingredient_at(key.ingredient_index());
             // An input's or a tracked struct's field changed when its record says it did; what else is not a query
             // (an interned value) is never written.
             let _ = ingredient;

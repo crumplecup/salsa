@@ -132,7 +132,7 @@ enum Blocker {
 }
 
 struct Pass<'z> {
-    zalsa: &'z Zalsa,
+    zalsa: &'z Zalsa<Db>,
     inspection: &'z MemoInspection<'z>,
     now: Revision,
     kinds: Vec<Option<Kind>>,
@@ -160,7 +160,7 @@ struct Pass<'z> {
 }
 
 /// Show every memo that can be shown valid without running anything, and mark it verified in the current revision.
-pub(crate) fn certify(zalsa: &mut Zalsa) -> CertifyReport {
+pub(crate) fn certify(zalsa: &mut Zalsa<Db>) -> CertifyReport {
     let started = Instant::now();
     let guard = zalsa.exclusive_memos();
     let inspection = guard.inspection();
@@ -343,7 +343,7 @@ impl Pass<'_> {
     /// Say which queries were left for what, by their names, most first.
     fn name_what_was_left(&mut self) {
         let name_of =
-            |index: crate::zalsa::IngredientIndex| self.zalsa.lookup_ingredient(index).debug_name();
+            |index: crate::zalsa::IngredientIndex| self.zalsa.ingredient_at(index).debug_name();
         let mut named: Vec<(String, u64)> = self
             .left_for
             .iter()
@@ -392,7 +392,7 @@ impl Pass<'_> {
         if let Some(Some(kind)) = self.kinds.get(at) {
             return *kind;
         }
-        let ingredient = self.zalsa.lookup_ingredient(index);
+        let ingredient = self.zalsa.ingredient_at(index);
         let kind = if ingredient.is_function() {
             Kind::Query
         } else if ingredient.answers_without_a_revision() {
@@ -442,7 +442,7 @@ impl Pass<'_> {
             // An input's field, a tracked struct's field, a keyed entry: its record says.
             Kind::Record => self
                 .zalsa
-                .lookup_ingredient(target.ingredient_index())
+                .ingredient_at(target.ingredient_index())
                 .field_changed_at(self.zalsa, target.key_index())
                 .map(Valid::value),
         }

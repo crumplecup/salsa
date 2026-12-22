@@ -1,3 +1,4 @@
+use crate::Database;
 use crate::storage_layout::Jars;
 use crossbeam_utils::CachePadded;
 
@@ -127,7 +128,7 @@ impl Running<'_> {
     ///
     /// If the other thread panics, this function will panic as well.
     #[must_use]
-    pub(crate) fn block_on<L: Jars>(self, zalsa: &Zalsa<L>) -> bool {
+    pub(crate) fn block_on<Db: Database>(self, zalsa: &Zalsa<Db>) -> bool {
         let BlockedOnInner {
             dg,
             query_mutex_guard,

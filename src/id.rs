@@ -1,3 +1,4 @@
+use crate::Database;
 use crate::storage_layout::Jars;
 use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
@@ -341,12 +342,12 @@ impl FromId for Id {
 /// Enums cannot use [`FromId`] because they need access to the DB to tell the `TypeId` of the variant,
 /// so they use this trait instead, that has a blanket implementation for `FromId`.
 pub trait FromIdWithDb {
-    fn from_id<L: Jars>(id: Id, zalsa: &Zalsa<L>) -> Self;
+    fn from_id<Db: Database>(id: Id, zalsa: &Zalsa<Db>) -> Self;
 }
 
 impl<T: FromId> FromIdWithDb for T {
     #[inline]
-    fn from_id<L: Jars>(id: Id, _zalsa: &Zalsa<L>) -> Self {
+    fn from_id<Db: Database>(id: Id, _zalsa: &Zalsa<Db>) -> Self {
         FromId::from_id(id)
     }
 }

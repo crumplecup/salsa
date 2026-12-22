@@ -70,7 +70,7 @@ where
 
     fn flatten_cycle_head_dependencies(
         &self,
-        zalsa: &Zalsa<Db::Jars>,
+        zalsa: &Zalsa<Db>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -129,13 +129,13 @@ where
         C::PERSIST
     }
 
-    fn should_serialize(&self, _zalsa: &Zalsa<Db::Jars>) -> bool {
+    fn should_serialize(&self, _zalsa: &Zalsa<Db>) -> bool {
         // However, they are never serialized directly.
         false
     }
 
     #[cfg(feature = "persistence")]
-    fn field_changed_at(&self, zalsa: &crate::zalsa::Zalsa<Db::Jars>, id: Id) -> Option<crate::Revision> {
+    fn field_changed_at(&self, zalsa: &crate::zalsa::Zalsa<Db>, id: Id) -> Option<crate::Revision> {
         let metadata = super::SlotMetadata::<C>::new(zalsa.table(), id);
         metadata
             .is_present(id)
@@ -162,9 +162,9 @@ where
         serialized_edges.insert(edge);
     }
 
-    fn flatten_cycle_head<L: Jars>(
+    fn flatten_cycle_head<Db: Database>(
         &self,
-        _zalsa: &Zalsa<L>,
+        _zalsa: &Zalsa<Db>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         _seen: &mut FxHashSet<crate::DatabaseKeyIndex>,

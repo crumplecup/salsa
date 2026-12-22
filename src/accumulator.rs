@@ -96,7 +96,7 @@ pub trait Accumulator: Send + Sync + Any + Sized + UnwindSafe {
 
     /// [`Self::accumulate`] by the query that is running, which the [`Query`](crate::Query) is the proof of: there is no
     /// database to find the query through and no query to be absent, so this cannot be called outside of a tracked function.
-    fn accumulate_in<Db, L: Jars>(self, query: &crate::Query<'_, '_, Db, L>)
+    fn accumulate_in<Db: Database>(self, query: &crate::Query<'_, '_, Db>)
     where
         Db: ?Sized + Database;
 }
@@ -132,9 +132,9 @@ pub struct IngredientImpl<A: Accumulator> {
 
 impl<A: Accumulator> IngredientImpl<A> {
     /// Find the accumulator ingredient for `A` in the database, if any.
-    pub fn from_zalsa<L: Jars>(zalsa: &Zalsa<L>) -> Option<&Self> {
+    pub fn from_zalsa<Db: Database>(zalsa: &Zalsa<Db>) -> Option<&Self> {
         let index = zalsa.lookup_jar_by_type::<JarImpl<A>>();
-        let ingredient = zalsa.lookup_ingredient(index).assert_type::<Self>();
+        let ingredient = zalsa.ingredient_at(index).assert_type::<Self>();
         Some(ingredient)
     }
 
@@ -152,7 +152,7 @@ impl<A: Accumulator> IngredientImpl<A> {
     }
 
     /// [`Self::push`] for the query that `query` is the proof of.
-    pub fn push_in<Db: ?Sized + Database, L: Jars>(&self, query: &crate::Query<'_, '_, Db, L>, value: A) {
+    pub fn push_in<Db: Database>(&self, query: &crate::Query<'_, '_, Db>, value: A) {
         query
             .zalsa_local()
             .accumulate_by(query.running(), self.index, value);

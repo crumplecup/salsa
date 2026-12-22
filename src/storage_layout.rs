@@ -42,6 +42,12 @@ pub trait VisitorMut<Db: Database>: Sized {
     fn absent(&mut self) -> Self::Out;
 }
 
+/// What is done to two layouts of one database at once: each ingredient of one, with the ingredient of the other at the same place.
+pub trait ZipVisitor<Db: Database>: Sized {
+    /// The operation, given an ingredient and the one that is at its place in the other layout.
+    fn pair<I: Ingredient<Db>>(&mut self, source: &I, target: &mut I);
+}
+
 /// A database that has jars: the one place that says which, as a type.
 pub trait HasJars {
     /// The jars of this database: the type that holds its ingredients.
@@ -72,6 +78,9 @@ pub trait IngredientSet<Db: Database>: Send + Sync + 'static {
     /// Gives every ingredient, in the order of their indices, to `visitor`.
     fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>));
 
+    /// Gives every ingredient, with the one at its place in `target`, to `visitor`.
+    fn zip_each_mut<V: ZipVisitor<Db>>(&self, target: &mut Self, visitor: &mut V);
+
     /// Gives every ingredient, in the order of their indices, to `visitor`, to change.
     fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out));
 }
@@ -98,6 +107,10 @@ impl<Db: Database, I: Ingredient<Db>> IngredientSet<Db> for I {
 
     fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>)) {
         each(visitor.ingredient(self));
+    }
+
+    fn zip_each_mut<V: ZipVisitor<Db>>(&self, target: &mut Self, visitor: &mut V) {
+        visitor.pair(self, target);
     }
 
     fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
@@ -180,6 +193,11 @@ impl<Db: Database, A: IngredientSet<Db>, B: IngredientSet<Db>> IngredientSet<Db>
         self.1.visit_each(visitor, each);
     }
 
+    fn zip_each_mut<V: ZipVisitor<Db>>(&self, target: &mut Self, visitor: &mut V) {
+        self.0.zip_each_mut(&mut target.0, visitor);
+        self.1.zip_each_mut(&mut target.1, visitor);
+    }
+
     fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
         self.0.visit_each_mut(visitor, each);
         self.1.visit_each_mut(visitor, each);
@@ -193,6 +211,15 @@ pub trait Jars: Send + Sync + Sized + 'static {
 
     /// How many ingredients the database has.
     const COUNT: u32;
+
+    /// The ingredients every database has.
+    fn universal(&self) -> &Universal;
+
+    /// The ingredients of a database that has nothing in them yet: what a storage starts from, and what a restore is made into.
+    fn build<Db: Database + HasJars<Jars = Self>>() -> Self;
+
+    /// Gives every ingredient, with the one at its place in `target`, to `visitor`.
+    fn zip_each_mut<Db: Database + HasJars<Jars = Self>, V: ZipVisitor<Db>>(&self, target: &mut Self, visitor: &mut V);
 
     /// The slot of the ingredient at `index`: the one check of an index that is data, for a number that has not been proved.
     fn admit(index: IngredientIndex) -> Option<Self::Slot>;
@@ -306,8 +333,8 @@ pub trait Wire<S: ?Sized> {
     fn wire(&self) -> &Wired;
 }
 
-/// The wiring of every jar in `D`, a tuple of struct jars: a jar names the struct jars it is of as its `Deps`, and is made only from
-/// a wiring that has all of them.
+/// The wiring of what a jar is of: `D` is a struct jar boxed (`Box<J>`), a tuple of such, or a tuple of tuples, which is how a supertype of
+/// structs is. A jar names what it is of as its `Deps`, and is made only from a wiring that has all of it.
 pub trait Wires<D> {
     /// Gives each wiring of `D`, in order.
     fn each<'a>(&'a self, each: &mut impl FnMut(&'a Wired));
@@ -317,14 +344,20 @@ impl<W> Wires<()> for W {
     fn each<'a>(&'a self, _: &mut impl FnMut(&'a Wired)) {}
 }
 
+impl<W: Wire<S>, S: ?Sized> Wires<Box<S>> for W {
+    fn each<'a>(&'a self, each: &mut impl FnMut(&'a Wired)) {
+        each(<W as Wire<S>>::wire(self));
+    }
+}
+
 macro_rules! wires_tuple {
     ($($s:ident),+) => {
-        impl<W, $($s: ?Sized),+> Wires<($(Box<$s>,)+)> for W
+        impl<W, $($s),+> Wires<($($s,)+)> for W
         where
-            $(W: Wire<$s>),+
+            $(W: Wires<$s>),+
         {
             fn each<'a>(&'a self, each: &mut impl FnMut(&'a Wired)) {
-                $(each(<W as Wire<$s>>::wire(self));)+
+                $(<W as Wires<$s>>::each(self, each);)+
             }
         }
     };
@@ -333,8 +366,15 @@ wires_tuple!(A);
 wires_tuple!(A, B);
 wires_tuple!(A, B, C);
 wires_tuple!(A, B, C, D);
+wires_tuple!(A, B, C, D, E);
+wires_tuple!(A, B, C, D, E, F);
 
-use crate::zalsa::IngredientIndex;
+/// A database that has everything the salsa struct `S` is: for a struct, its jar, and for a supertype, the jars of all of its variants. What a
+/// query over `S` needs of the database to know where its structs are.
+pub trait Locate<S: ?Sized>: Database {
+    /// The indices of the ingredients of `S`.
+    fn indices() -> crate::memo_ingredient_indices::IngredientIndices;
+}
 
 /// How many ingredients a field ingredient's struct has of it.
 pub trait Counted {
@@ -388,9 +428,222 @@ impl<Db: Database, I: Ingredient<Db> + Counted> IngredientSet<Db> for Fields<I> 
         }
     }
 
+    fn zip_each_mut<V: ZipVisitor<Db>>(&self, target: &mut Self, visitor: &mut V) {
+        for (source, target) in self.0.iter().zip(target.0.iter_mut()) {
+            visitor.pair(source, target);
+        }
+    }
+
     fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
         for ingredient in &mut self.0 {
             each(visitor.ingredient(ingredient));
         }
+    }
+}
+
+/// The ingredients that every database has, whatever jars it names: the keyed ingredient and the table of rows (which only a database that
+/// can be saved needs).
+pub struct Universal {
+    #[cfg(feature = "persistence")]
+    keyed: crate::keyed::KeyedIngredient,
+    #[cfg(feature = "persistence")]
+    rows: crate::rows::RowsIngredient,
+}
+
+impl Universal {
+    /// The universal ingredients, with the first at `first_index`.
+    pub fn new(first_index: IngredientIndex) -> Self {
+        let _ = first_index;
+        Self {
+            #[cfg(feature = "persistence")]
+            keyed: crate::keyed::KeyedIngredient::new(first_index),
+            #[cfg(feature = "persistence")]
+            rows: crate::rows::RowsIngredient::new(first_index.successor(1)),
+        }
+    }
+
+    /// The keyed ingredient.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn keyed(&self) -> &crate::keyed::KeyedIngredient {
+        &self.keyed
+    }
+
+    /// The table of rows.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn rows(&self) -> &crate::rows::RowsIngredient {
+        &self.rows
+    }
+}
+
+/// A slot of the universal ingredients.
+#[derive(Clone, Copy)]
+pub enum UniversalSlot {
+    /// The keyed ingredient.
+    #[cfg(feature = "persistence")]
+    Keyed,
+    /// The table of rows.
+    #[cfg(feature = "persistence")]
+    Rows,
+}
+
+impl<Db: Database> IngredientSet<Db> for Universal {
+    type Slot = UniversalSlot;
+    #[cfg(feature = "persistence")]
+    const COUNT: u32 = 2;
+    #[cfg(not(feature = "persistence"))]
+    const COUNT: u32 = 0;
+
+    fn admit(local: u32) -> Option<UniversalSlot> {
+        match local {
+            #[cfg(feature = "persistence")]
+            0 => Some(UniversalSlot::Keyed),
+            #[cfg(feature = "persistence")]
+            1 => Some(UniversalSlot::Rows),
+            _ => None,
+        }
+    }
+
+    fn local(slot: UniversalSlot) -> u32 {
+        match slot {
+            #[cfg(feature = "persistence")]
+            UniversalSlot::Keyed => 0,
+            #[cfg(feature = "persistence")]
+            UniversalSlot::Rows => 1,
+        }
+    }
+
+    fn visit<'a, V: Visitor<Db> + 'a>(&'a self, slot: UniversalSlot, visitor: &mut V) -> V::Out<'a> {
+        let _ = &visitor;
+        match slot {
+            #[cfg(feature = "persistence")]
+            UniversalSlot::Keyed => visitor.ingredient(&self.keyed),
+            #[cfg(feature = "persistence")]
+            UniversalSlot::Rows => visitor.ingredient(&self.rows),
+        }
+    }
+
+    fn visit_mut<V: VisitorMut<Db>>(&mut self, slot: UniversalSlot, visitor: &mut V) -> V::Out {
+        let _ = &visitor;
+        match slot {
+            #[cfg(feature = "persistence")]
+            UniversalSlot::Keyed => visitor.ingredient(&mut self.keyed),
+            #[cfg(feature = "persistence")]
+            UniversalSlot::Rows => visitor.ingredient(&mut self.rows),
+        }
+    }
+
+    fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>)) {
+        let _ = (&visitor, &each);
+        #[cfg(feature = "persistence")]
+        {
+            each(visitor.ingredient(&self.keyed));
+            each(visitor.ingredient(&self.rows));
+        }
+    }
+
+    fn zip_each_mut<V: ZipVisitor<Db>>(&self, target: &mut Self, visitor: &mut V) {
+        let _ = (&target, &visitor);
+        #[cfg(feature = "persistence")]
+        {
+            visitor.pair(&self.keyed, &mut target.keyed);
+            visitor.pair(&self.rows, &mut target.rows);
+        }
+    }
+
+    fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
+        let _ = (&visitor, &each);
+        #[cfg(feature = "persistence")]
+        {
+            each(visitor.ingredient(&mut self.keyed));
+            each(visitor.ingredient(&mut self.rows));
+        }
+    }
+}
+
+/// The layout of a database that has no jars of its own: what a size is checked against.
+pub struct Empty(Universal);
+
+impl Jars for Empty {
+    type Slot = UniversalSlot;
+    const COUNT: u32 = <Universal as IngredientSet<crate::DatabaseImpl<Empty>>>::COUNT;
+
+    fn build<Db: Database + HasJars<Jars = Self>>() -> Self {
+        Empty(Universal::new(IngredientIndex::from_stored(0)))
+    }
+
+    fn universal(&self) -> &Universal {
+        &self.0
+    }
+
+    fn zip_each_mut<Db: Database + HasJars<Jars = Self>, V: ZipVisitor<Db>>(&self, target: &mut Self, visitor: &mut V) {
+        <Universal as IngredientSet<Db>>::zip_each_mut(&self.0, &mut target.0, visitor);
+    }
+
+    fn admit(index: IngredientIndex) -> Option<Self::Slot> {
+        <Universal as IngredientSet<crate::DatabaseImpl<Empty>>>::admit(index.as_u32())
+    }
+
+    fn index_of(slot: Self::Slot) -> IngredientIndex {
+        IngredientIndex::from_stored(<Universal as IngredientSet<crate::DatabaseImpl<Empty>>>::local(slot))
+    }
+
+    fn visit<'a, Db: Database + HasJars<Jars = Self>, V: Visitor<Db> + 'a>(&'a self, slot: Self::Slot, visitor: &mut V) -> V::Out<'a> {
+        <Universal as IngredientSet<Db>>::visit(&self.0, slot, visitor)
+    }
+
+    fn visit_mut<Db: Database + HasJars<Jars = Self>, V: VisitorMut<Db>>(&mut self, slot: Self::Slot, visitor: &mut V) -> V::Out {
+        <Universal as IngredientSet<Db>>::visit_mut(&mut self.0, slot, visitor)
+    }
+
+    fn visit_each<'a, Db: Database + HasJars<Jars = Self>, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>)) {
+        <Universal as IngredientSet<Db>>::visit_each(&self.0, visitor, each);
+    }
+
+    fn visit_each_mut<Db: Database + HasJars<Jars = Self>, V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
+        <Universal as IngredientSet<Db>>::visit_each_mut(&mut self.0, visitor, each);
+    }
+}
+
+impl Absent for crate::function::VerifyResult {
+    fn absent() -> Self {
+        crate::function::VerifyResult::changed()
+    }
+}
+impl Absent for crate::Existence {
+    fn absent() -> Self {
+        crate::Existence::Deleted
+    }
+}
+impl Absent for &'static str {
+    fn absent() -> Self {
+        "<not an ingredient>"
+    }
+}
+impl<T, E> Absent for Result<T, E>
+where
+    T: Absent,
+{
+    fn absent() -> Self {
+        Ok(T::absent())
+    }
+}
+impl Absent for crate::Revision {
+    fn absent() -> Self {
+        crate::Revision::start()
+    }
+}
+impl Absent for (Option<&crate::accumulator::accumulated_map::AccumulatedMap>, crate::accumulator::accumulated_map::InputAccumulatedValues) {
+    fn absent() -> Self {
+        (None, crate::accumulator::accumulated_map::InputAccumulatedValues::Empty)
+    }
+}
+impl Absent for crate::zalsa::JarKind {
+    fn absent() -> Self {
+        crate::zalsa::JarKind::Struct
+    }
+}
+impl Absent for &'static crate::ingredient::Location {
+    fn absent() -> Self {
+        &crate::ingredient::Location { file: "", line: 0 }
     }
 }

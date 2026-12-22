@@ -683,22 +683,21 @@ impl ActiveQuery {
 /// What the query that is running has read so far, by the name of what it read and how many times, most first: what
 /// the memo it will make depends on. Empty when no query is running. For saying, in the log, why a memo is not out of
 /// date when something it should have read has changed: the thing is not in this list.
-pub fn current_query_inputs() -> Vec<(&'static str, u64)> {
-    crate::with_attached_database(|db| {
-        let zalsa = db.zalsa();
-        db.zalsa_local()
+pub fn current_query_inputs() -> Vec<(crate::IngredientIndex, u64)> {
+    crate::with_attached_local(|local| {
+        local
             .try_with_query_stack(|stack| {
-                let mut counted: std::collections::HashMap<&'static str, u64> =
+                let mut counted: std::collections::HashMap<crate::IngredientIndex, u64> =
                     std::collections::HashMap::new();
                 if let Some(active) = stack.last() {
                     for key in active.read_keys() {
                         *counted
-                            .entry(zalsa.lookup_ingredient(key.ingredient_index()).debug_name())
+                            .entry(key.ingredient_index().erase())
                             .or_default() += 1;
                     }
                 }
-                let mut sorted: Vec<(&'static str, u64)> = counted.into_iter().collect();
-                sorted.sort_by_key(|(name, count)| (std::cmp::Reverse(*count), *name));
+                let mut sorted: Vec<(crate::IngredientIndex, u64)> = counted.into_iter().collect();
+                sorted.sort_by_key(|(index, count)| (std::cmp::Reverse(*count), *index));
                 sorted
             })
             .unwrap_or_default()
@@ -709,10 +708,9 @@ pub fn current_query_inputs() -> Vec<(&'static str, u64)> {
 /// What the query that is running has read so far, in the order it read it, by the name of what it read and its number:
 /// the order a memo's dependencies are verified in, and verifying stops at the first that changed. Empty when no query is
 /// running.
-pub fn current_query_inputs_in_order() -> Vec<(&'static str, u64)> {
-    crate::with_attached_database(|db| {
-        let zalsa = db.zalsa();
-        db.zalsa_local()
+pub fn current_query_inputs_in_order() -> Vec<(crate::IngredientIndex, u64)> {
+    crate::with_attached_local(|local| {
+        local
             .try_with_query_stack(|stack| {
                 stack
                     .last()
@@ -721,7 +719,7 @@ pub fn current_query_inputs_in_order() -> Vec<(&'static str, u64)> {
                             .read_keys()
                             .map(|key| {
                                 (
-                                    zalsa.lookup_ingredient(key.ingredient_index()).debug_name(),
+                                    key.ingredient_index().erase(),
                                     crate::plumbing::AsId::as_id(&key.key_index()).as_bits(),
                                 )
                             })
@@ -738,8 +736,8 @@ pub struct Backtrace(Box<[CapturedQuery]>);
 
 impl Backtrace {
     pub fn capture() -> Option<Self> {
-        crate::with_attached_database(|db| {
-            db.zalsa_local().try_with_query_stack(|stack| {
+        crate::with_attached_local(|local| {
+            local.try_with_query_stack(|stack| {
                 Backtrace(
                     stack
                         .iter()
@@ -792,30 +790,21 @@ impl fmt::Display for Backtrace {
                 write!(fmt, ")")?;
             }
             writeln!(fmt)?;
-            crate::attach::with_attached_database(|db| {
-                let ingredient = db
-                    .zalsa()
-                    .lookup_ingredient(database_key_index.ingredient_index());
-                let loc = ingredient.location();
-                writeln!(fmt, "{indent}at {}:{}", loc.file, loc.line)?;
-                if !cycle_heads.is_empty() {
-                    write!(fmt, "{indent}cycle heads: ")?;
-                    for (idx, head) in cycle_heads.iter().enumerate() {
-                        if idx != 0 {
-                            write!(fmt, ", ")?;
-                        }
-                        write!(
-                            fmt,
-                            "{:?} -> iteration = {}",
-                            head.database_key_index,
-                            head.iteration.load().iteration()
-                        )?;
+            if !cycle_heads.is_empty() {
+                write!(fmt, "{indent}cycle heads: ")?;
+                for (idx, head) in cycle_heads.iter().enumerate() {
+                    if idx != 0 {
+                        write!(fmt, ", ")?;
                     }
-                    writeln!(fmt)?;
+                    write!(
+                        fmt,
+                        "{:?} -> iteration = {}",
+                        head.database_key_index,
+                        head.iteration.load().iteration()
+                    )?;
                 }
-                Ok::<(), std::fmt::Error>(())
-            })
-            .transpose()?;
+                writeln!(fmt)?;
+            }
         }
         Ok(())
     }

@@ -336,7 +336,7 @@ impl Drop for MemoOwnership {
 #[inline]
 pub(crate) fn resolve_ownership<Db: AsDynDatabase + ?Sized>(
     db: &Db,
-    zalsa: &Zalsa,
+    zalsa: &Zalsa<Db>,
     key: DatabaseKeyIndex,
 ) -> Option<Box<MemoOwnership>> {
     if zalsa.ownership_resolvers.is_empty() {
@@ -347,7 +347,7 @@ pub(crate) fn resolve_ownership<Db: AsDynDatabase + ?Sized>(
 
 fn resolve_registered_ownership(
     db: &Db,
-    zalsa: &Zalsa,
+    zalsa: &Zalsa<Db>,
     key: DatabaseKeyIndex,
 ) -> Option<Box<MemoOwnership>> {
     let resolver = zalsa.ownership_resolvers.get(&key.ingredient_index())?;

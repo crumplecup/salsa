@@ -21,7 +21,7 @@ impl<'claim> ClaimedOutputs<'claim> {
         let zalsa = claim.zalsa();
         let key = claim.database_key_index();
         zalsa.memo_key_input(key.erase())?;
-        let function = zalsa.lookup_ingredient(key.ingredient_index().erase());
+        let function = zalsa.ingredient_at(key.ingredient_index().erase());
         if !claim.belongs_to(function.sync_table()?) {
             return None;
         }
@@ -48,11 +48,11 @@ impl<'claim> ClaimedOutputs<'claim> {
         if zalsa.table().initialized_ingredient_index(id)? != identity.ingredient_index() {
             return None;
         }
-        let ingredient = zalsa.lookup_ingredient(identity.ingredient_index());
+        let ingredient = zalsa.ingredient_at(identity.ingredient_index());
         if !ingredient.is_tracked_struct() {
             return None;
         }
-        let stamps = crate::ingredient::LinkedZalsa::new(zalsa, identity.ingredient_index())
+        let stamps = zalsa.ingredient_at(identity.ingredient_index())
             .tracked_output_stamps(id)?;
         Some(ClaimedOutput {
             claim: self.claim,
@@ -247,9 +247,7 @@ mod tests {
             let db = TestDb::default();
             let source = Source::new(&db, "first".into());
             let id = make(&db, source).as_id();
-            let ingredient = crate::ingredient::LinkedZalsa::new(
-                db.zalsa(),
-                Output::ingredient(&db).ingredient_index(),
+            let ingredient = db.zalsa().ingredient_at(Output::ingredient(&db).ingredient_index(),
             );
             assert!(ingredient.tracked_output_stamps(id).is_some());
             for invalid in [

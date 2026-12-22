@@ -366,9 +366,9 @@ where
 
     /// Returns memory usage information about the interned value that `self` is the slot `id` of.
     #[cfg(all(not(shuttle), feature = "salsa_unstable"))]
-    fn memory_usage<L: Jars>(
+    fn memory_usage<Db: Database>(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_, L>,
+        inspection: crate::zalsa::IngredientInspection<'_, Db>,
         id: Id,
     ) -> crate::database::SlotInfo {
         let heap_size = C::heap_size(Inspected::of(self, &inspection).fields());
@@ -393,9 +393,9 @@ pub(crate) struct Inspected<'a, C: Configuration>(&'a Value<C>);
 #[cfg(any(feature = "persistence", all(not(shuttle), feature = "salsa_unstable")))]
 impl<'a, C: Configuration> Inspected<'a, C> {
     /// `value`, which `inspection` is of the storage of.
-    pub(crate) fn of<L: Jars>(
+    pub(crate) fn of<Db: Database>(
         value: &'a Value<C>,
-        _inspection: &'a crate::zalsa::MemoInspection<'_, L>,
+        _inspection: &'a crate::zalsa::MemoInspection<'_, Db>,
     ) -> Self {
         Self(value)
     }
@@ -431,7 +431,7 @@ impl<C: Configuration> Default for JarImpl<C> {
 }
 
 impl<Db: crate::Database, C: Configuration> Jar<Db> for JarImpl<C> {
-    type Deps = (Box<JarImpl<C>>,);
+    type Deps = Box<JarImpl<C>>;
     type Ingredients = IngredientImpl<C>;
 
     fn create_ingredients<W: crate::storage_layout::Wires<Self::Deps>>(
@@ -464,8 +464,8 @@ where
         }
     }
     /// Validate an interned identity and retain it for this revision under its shard lock.
-    fn validate_interned_key<L: Jars>(
-        bound: crate::ingredient_cache::Bound<'_, Self, L>,
+    fn validate_interned_key<Db: Database>(
+        bound: crate::ingredient_cache::Bound<'_, Self, Db>,
         input: Id,
     ) -> VerifyResult {
         VerifyResult::changed_if(ValidatedSlot::new(bound, input).is_none())
@@ -513,9 +513,9 @@ where
     /// Intern data to a unique reference.
     ///
     /// If `key` is already interned, returns the existing [`Id`] for the interned data.
-    pub fn intern<'db, Key, L: Jars>(
+    pub fn intern<'db, Key, Db: Database>(
         &'db self,
-        zalsa: &'db Zalsa<L>,
+        zalsa: &'db Zalsa<Db>,
         zalsa_local: &'db ZalsaLocal,
         key: Key,
     ) -> C::Struct<'db>
@@ -530,9 +530,9 @@ where
     /// Intern data to a unique reference.
     ///
     /// If `key` is already interned, returns the existing [`Id`] for the interned data.
-    pub fn intern_id<'db, Key, L: Jars>(
+    pub fn intern_id<'db, Key, Db: Database>(
         &'db self,
-        zalsa: &'db Zalsa<L>,
+        zalsa: &'db Zalsa<Db>,
         zalsa_local: &'db ZalsaLocal,
         key: Key,
     ) -> crate::Id
@@ -718,10 +718,10 @@ where
     /// The cold path for interning a value, allocating a new slot.
     ///
     /// Returns `true` if the current thread interned the value.
-    fn intern_id_cold<'db, Key, L: Jars>(
+    fn intern_id_cold<'db, Key, Db: Database>(
         &'db self,
         key: Key,
-        zalsa: &Zalsa<L>,
+        zalsa: &Zalsa<Db>,
         zalsa_local: &ZalsaLocal,
         locked: &mut Locked<'_, 'db, C>,
         hash: u64,
@@ -798,9 +798,9 @@ where
     /// Clears the memos of the slot that `exclusion` holds, which this ingredient made.
     ///
     /// The columns are those of this ingredient's own queries, and the guard is the claim on the slot.
-    pub(crate) fn clear_memos<L: Jars>(
+    pub(crate) fn clear_memos<Db: Database>(
         &self,
-        zalsa: &Zalsa<L>,
+        zalsa: &Zalsa<Db>,
         exclusion: &mut impl crate::table::SlotExclusion,
     ) {
         let id = exclusion.slot();
@@ -811,7 +811,9 @@ where
 
                 zalsa.event(&|| Event::new(EventKind::DidDiscard { key: executor }));
 
-                memo.remove_outputs(zalsa, executor);
+                if let Some(header) = memo.header() {
+                    header.remove_outputs(zalsa, executor);
+                }
             });
     }
 
@@ -823,7 +825,7 @@ where
 
     /// Lookup the data for an interned value based on its ID.
     #[inline]
-    pub fn data<'db, L: Jars>(&'db self, zalsa: &'db Zalsa<L>, id: Id) -> &'db C::Fields<'db> {
+    pub fn data<'db, Db: Database>(&'db self, zalsa: &'db Zalsa<Db>, id: Id) -> &'db C::Fields<'db> {
         Self::fields_by_id(zalsa, id)
     }
 
@@ -831,18 +833,18 @@ where
     ///
     /// Note that this is not "leaking" since no dependency edge is required.
     #[inline]
-    pub fn fields<'db, L: Jars>(zalsa: &'db Zalsa<L>, s: C::Struct<'db>) -> &'db C::Fields<'db> {
+    pub fn fields<'db, Db: Database>(zalsa: &'db Zalsa<Db>, s: C::Struct<'db>) -> &'db C::Fields<'db> {
         Self::fields_by_id(zalsa, AsId::as_id(&s))
     }
 
     #[inline]
-    fn fields_by_id<L: Jars>(zalsa: &Zalsa<L>, id: Id) -> &C::Fields<'_> {
+    fn fields_by_id<Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> &C::Fields<'_> {
         Self::resolve(zalsa, id).fields()
     }
 
     /// Finds the slot of `id`, which is validated in the current revision, for what reads its fields.
     #[inline]
-    pub fn resolve<L: Jars>(zalsa: &Zalsa<L>, id: Id) -> Resolved<'_, C> {
+    pub fn resolve<Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> Resolved<'_, C> {
         let value = zalsa.table().get::<Value<C>>(id);
         value.assert_validated(zalsa.current_revision());
 
@@ -856,7 +858,7 @@ where
         Resolved::retained(value)
     }
 
-    pub fn reset<L: Jars>(&mut self, zalsa_mut: &mut Zalsa<L>) {
+    pub fn reset<Db: Database>(&mut self, zalsa_mut: &mut Zalsa<Db>) {
         _ = zalsa_mut;
 
         for shard in self.shards.iter_mut() {
@@ -866,8 +868,8 @@ where
     }
 
     /// Returns all data corresponding to the interned struct.
-    pub fn entries<'db, L: Jars>(
-        bound: crate::ingredient_cache::Bound<'db, Self, L>,
+    pub fn entries<'db, Db: Database>(
+        bound: crate::ingredient_cache::Bound<'db, Self, Db>,
     ) -> impl Iterator<Item = StructEntry<'db, C>> {
         bound
             .zalsa()
@@ -1239,7 +1241,7 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
     }
 
     /// Clears the memos of a stale value, which no one is using.
-    fn clear_memos<L: Jars>(&mut self, zalsa: &Zalsa<L>, stale: &mut Stale<'g, 'db, C>) {
+    fn clear_memos<Db: Database>(&mut self, zalsa: &Zalsa<Db>, stale: &mut Stale<'g, 'db, C>) {
         self.ingredient.clear_memos(zalsa, stale);
     }
 
@@ -1363,7 +1365,7 @@ where
 
     fn flatten_cycle_head_dependencies(
         &self,
-        zalsa: &Zalsa<Db::Jars>,
+        zalsa: &Zalsa<Db>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -1373,7 +1375,7 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn inspect_ids(&self, inspection: crate::zalsa::IngredientInspection<'_>) -> Vec<Id> {
+    fn inspect_ids(&self, inspection: crate::zalsa::IngredientInspection<'_, Db>) -> Vec<Id> {
         Value::<C>::inspected(&inspection)
             .map(|(id, _)| id)
             .collect()
@@ -1382,7 +1384,7 @@ where
     #[cfg(feature = "persistence")]
     fn trace_values(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_, Db>,
         tracer: &mut dyn crate::Tracer,
     ) {
         // Only initialized slots, whose fields the inspection keeps from being reused.
@@ -1458,7 +1460,7 @@ where
     #[cfg(all(not(shuttle), feature = "salsa_unstable"))]
     fn memory_usage(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_, Db::Jars>,
+        inspection: crate::zalsa::IngredientInspection<'_, Db>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
         let memory_usage = inspection
             .storage()
@@ -1471,7 +1473,7 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn slot_count(&self, zalsa: &Zalsa) -> Option<u64> {
+    fn slot_count(&self, zalsa: &Zalsa<Db>) -> Option<u64> {
         Some(zalsa.table().slots_of::<Value<C>>().count() as u64)
     }
 
@@ -1479,14 +1481,14 @@ where
         C::PERSIST
     }
 
-    fn should_serialize(&self, zalsa: &Zalsa<Db::Jars>) -> bool {
+    fn should_serialize(&self, zalsa: &Zalsa<Db>) -> bool {
         C::PERSIST && zalsa.table().slots_of::<Value<C>>().next().is_some()
     }
 
     #[cfg(feature = "persistence")]
     fn serialize<'db>(
         &'db self,
-        inspection: crate::zalsa::IngredientInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db, Db>,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
         f(&persistence::SerializeIngredient {
@@ -1514,7 +1516,7 @@ where
     #[cfg(feature = "persistence")]
     fn validate_interned(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_, Db>,
         id: Id,
     ) -> bool {
         Self::validate_interned_key(crate::ingredient_cache::Bound::of_own(inspection, self), id)
@@ -1549,9 +1551,9 @@ where
         // Otherwise, the dependency is covered by the base inputs.
     }
 
-    fn flatten_cycle_head<L: Jars>(
+    fn flatten_cycle_head<Db: Database>(
         &self,
-        _zalsa: &Zalsa<L>,
+        _zalsa: &Zalsa<Db>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         _seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -1565,13 +1567,13 @@ impl<C, Db: Database> crate::ingredient::PersistIngredient<Db> for IngredientImp
 where
     C: Configuration,
 {
-    fn shared_memo_ids(&self, zalsa: crate::ingredient::OwnZalsa<'_>) -> Vec<Id> {
+    fn shared_memo_ids(&self, zalsa: crate::ingredient::OwnZalsa<'_, Db>) -> Vec<Id> {
         Self::entries(crate::ingredient_cache::Bound::of_own(zalsa, self))
             .map(|entry| entry.key.key_index())
             .collect()
     }
     /// Validate the immutable identity independently of any value codec.
-    fn key_is_there(&self, zalsa: crate::ingredient::OwnZalsa<'_>, input: Id) -> bool {
+    fn key_is_there(&self, zalsa: crate::ingredient::OwnZalsa<'_, Db>, input: Id) -> bool {
         Self::validate_interned_key(crate::ingredient_cache::Bound::of_own(zalsa, self), input)
             .is_unchanged()
     }
@@ -2014,7 +2016,7 @@ mod persistence {
     where
         C: Configuration,
     {
-        pub inspection: crate::zalsa::IngredientInspection<'db>,
+        pub inspection: crate::zalsa::IngredientInspection<'db, Db>,
         pub ingredient: &'db IngredientImpl<C>,
     }
 

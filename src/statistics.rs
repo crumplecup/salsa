@@ -5,6 +5,7 @@
 //! fetching and verifying, so it is compiled only with the `statistics` feature. Without it, the
 //! hooks below are empty and the readings are not there.
 
+use crate::Database;
 use crate::storage_layout::Jars;
 use crate::durability::Durability;
 
@@ -602,8 +603,8 @@ pub fn set_verifications() -> (u64, u64, u64) {
 
 /// Record that a memo of `memo`'s query was found out of date because of the dependency `edge`.
 #[inline]
-pub(crate) fn note_stale<L: Jars>(
-    zalsa: &crate::zalsa::Zalsa<L>,
+pub(crate) fn note_stale<Db: Database>(
+    zalsa: &crate::zalsa::Zalsa<Db>,
     edge: crate::zalsa_local::QueryEdge,
     memo: crate::key::DatabaseKeyIndex,
 ) {
@@ -612,13 +613,13 @@ pub(crate) fn note_stale<L: Jars>(
         // Counted by the query that was found out of date and the kind of input or query whose change did it: what a
         // run needs to say is which causes there were and how many each made.
         let memo_name = zalsa
-            .lookup_ingredient(memo.ingredient_index())
+            .ingredient_at(memo.ingredient_index())
             .debug_name();
         let changed_name = if edge.is_watermark() {
             "<watermark>"
         } else {
             zalsa
-                .lookup_ingredient(edge.key().ingredient_index())
+                .ingredient_at(edge.key().ingredient_index())
                 .debug_name()
         };
         *STALE_BY_CAUSE

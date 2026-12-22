@@ -1,6 +1,5 @@
 pub(crate) use maybe_changed_after::VerifyResult;
 pub(crate) use memo::ErasedMemo;
-#[cfg(feature = "persistence")]
 pub(crate) use memo::MemoHeader;
 pub(crate) use sync::{ClaimGuard, ClaimResult, Reentrancy, SyncGuard, SyncOwner, SyncTable};
 
@@ -118,7 +117,7 @@ pub trait Configuration: Any {
 
     /// Convert from the id used internally to the value that execute is expecting.
     /// This is a no-op if the input to the function is a salsa struct.
-    fn id_to_input<L: Jars>(zalsa: &Zalsa<L>, key: Id) -> Self::Input<'_>;
+    fn id_to_input<Db: Database>(zalsa: &Zalsa<Db>, key: Id) -> Self::Input<'_>;
 
     /// Returns the size of any heap allocations in the output value, in bytes.
     fn heap_size(_value: &Self::Output<'_>) -> Option<usize> {
@@ -218,7 +217,7 @@ pub(crate) struct CertifyView<'db> {
 
 #[cfg(feature = "persistence")]
 impl<'db> CertifyView<'db> {
-    pub(crate) fn new(memo: ErasedMemo<'db>, zalsa: &Zalsa) -> Self {
+    pub(crate) fn new(memo: ErasedMemo<'db>, zalsa: &Zalsa<Db>) -> Self {
         let header = memo.header();
         // A memo that is provisional, or was part of a cycle, is not shown unchanged by what it read.
         let settled = !header.may_be_provisional() && header.revisions.cycle_heads().is_empty();
@@ -261,7 +260,7 @@ impl<'db> CertifyView<'db> {
     /// Say that the memo is valid in the current revision, as a shallow verification does: verified now, and what it output validated.
     pub(crate) fn mark(
         &self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<Db>,
         key: DatabaseKeyIndex,
         #[cfg(feature = "accumulator")]
         inputs: crate::accumulator::accumulated_map::InputAccumulatedValues,
@@ -403,7 +402,7 @@ where
     #[inline]
     fn seed_held(
         &self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<Db>,
         id: Id,
         active_query: &crate::zalsa_local::ActiveQueryGuard<'_>,
     ) {
@@ -421,7 +420,7 @@ where
     #[inline]
     fn delete_of_stale(
         &self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<Db>,
         id: Id,
         stale: &mut Vec<(crate::tracked_struct::Identity, Id)>,
     ) {
@@ -483,20 +482,19 @@ where
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
-    pub fn new(
-        registrar: &mut crate::zalsa::Registrar,
+    pub fn new<D, W: crate::storage_layout::Wires<D>>(
+        wiring: &W,
         index: IngredientIndex,
-        struct_indices: crate::memo_ingredient_indices::IngredientIndices,
         eviction_capacity: usize,
     ) -> Self {
         let function_index = IngredientIndex::of_function_made_with(index);
+        let mut struct_indices = Vec::new();
+        wiring.each(&mut |wired| struct_indices.push(wired.index()));
         let column = crate::sync::Arc::new(crate::table::column::Column::new(
             index,
-            struct_indices.iter(),
+            struct_indices.iter().copied(),
         ));
-        for struct_index in struct_indices.iter() {
-            registrar.register_column(struct_index, column.clone());
-        }
+        wiring.each(&mut |wired| wired.register_column(column.clone()));
         Self {
             index: function_index,
             column,
@@ -552,25 +550,25 @@ impl<C: Configuration> crate::table::memo::HasColumn<Memo<C>> for IngredientImpl
     }
 
     #[inline(always)]
-    fn guard_of_live<'z, L: Jars>(
+    fn guard_of_live<'z, Db: Database>(
         &self,
-        zalsa: &'z Zalsa<L>,
+        zalsa: &'z Zalsa<Db>,
         id: Id,
     ) -> crate::table::column::SlotGuard<'z, C::StructShape> {
         zalsa.guard_of_live::<C::SalsaStruct<'_>>(id)
     }
 
     #[inline(always)]
-    fn open<'z, L: Jars>(
+    fn open<'z, Db: Database>(
         &self,
-        zalsa: &'z Zalsa<L>,
+        zalsa: &'z Zalsa<Db>,
         id: Id,
     ) -> Result<crate::table::column::SlotGuard<'z, C::StructShape>, crate::Gone> {
         zalsa.open_for::<C::SalsaStruct<'_>>(id)
     }
 }
 
-impl<'db, C: Configuration, L: Jars> Bound<'db, IngredientImpl<C>, L> {
+impl<'db, C: Configuration, Db: Database> Bound<'db, IngredientImpl<C>, Db> {
     /// Where a memo that a newer one replaced goes, when a layer is recorded or a kept result waits for its memo: to the
     /// layer being recorded, to the kept results when the layer that is in force read it, and otherwise to be freed.
     #[cfg(feature = "persistence")]
@@ -672,7 +670,7 @@ impl<'db, C: Configuration, L: Jars> Bound<'db, IngredientImpl<C>, L> {
 impl<C: Configuration> IngredientImpl<C> {
     /// The memo of this query for `input`, as what it is: the column that holds it is this ingredient's own, so nothing says it
     /// again and nothing has to be checked to use it as a `Memo<C>`.
-    pub(crate) fn memo_of<'db, L: Jars>(&'db self, zalsa: &'db Zalsa<L>, input: Id) -> Option<&'db Memo<C>> {
+    pub(crate) fn memo_of<'db, Db: Database>(&'db self, zalsa: &'db Zalsa<Db>, input: Id) -> Option<&'db Memo<C>> {
         self.memo_slot(zalsa, input).ok()?.get()
     }
 
@@ -680,7 +678,7 @@ impl<C: Configuration> IngredientImpl<C> {
     #[cfg(feature = "persistence")]
     pub(crate) fn inspected_memo_of<'db>(
         &'db self,
-        inspection: crate::zalsa::IngredientInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db, Db>,
         input: Id,
     ) -> Option<&'db Memo<C>> {
         // The inspection borrows this storage's exclusive guard for `'db`, so no query can execute, and no slot or memo can
@@ -694,7 +692,7 @@ impl<C: Configuration> IngredientImpl<C> {
     #[cfg(feature = "persistence")]
     pub(crate) fn memo_at<'db>(
         &'db self,
-        inspection: crate::zalsa::IngredientInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db, Db>,
         input: Id,
     ) -> Option<&'db Memo<C>> {
         inspection
@@ -754,7 +752,7 @@ where
 
     fn flatten_cycle_head_dependencies(
         &self,
-        zalsa: &Zalsa<Db::Jars>,
+        zalsa: &Zalsa<Db>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -768,7 +766,7 @@ where
     #[cfg(feature = "persistence")]
     fn trace_values(
         &self,
-        _inspection: crate::zalsa::IngredientInspection<'_>,
+        _inspection: crate::zalsa::IngredientInspection<'_, Db>,
         tracer: &mut dyn crate::Tracer,
     ) {
         use crate::table::memo::Memo as _;
@@ -796,7 +794,7 @@ where
         // Shared dependency sets are unordered: a query can be compared before
         // the interned argument edge that originally validated its memo slot.
         // Validate here so both capture and later variant matching are safe.
-        if !crate::ingredient::LinkedZalsa::new(zalsa, zalsa.ingredient_index(input))
+        if !zalsa.ingredient_at(zalsa.ingredient_index(input))
             .key_is_there(input)
         {
             return None;
@@ -850,7 +848,7 @@ where
         self.touched.touch();
     }
 
-    fn memo<'db>(&'db self, zalsa: &'db Zalsa<Db::Jars>, input: Id) -> Option<ErasedMemo<'db>> {
+    fn memo<'db>(&'db self, zalsa: &'db Zalsa<Db>, input: Id) -> Option<ErasedMemo<'db>> {
         self.memo_of(zalsa, input).map(ErasedMemo::of)
     }
 
@@ -873,7 +871,7 @@ where
         )
     }
 
-    fn mark_validated_output(&self, zalsa: &Zalsa<Db::Jars>, executor: DatabaseKeyIndex, output_key: Id) {
+    fn mark_validated_output(&self, zalsa: &Zalsa<Db>, executor: DatabaseKeyIndex, output_key: Id) {
         let database_key_index = self.database_key_index(output_key);
         let memo_slot = self.memo_slot(zalsa, output_key).ok();
         specify::validate_specified_value(
@@ -887,7 +885,7 @@ where
     #[cfg(feature = "persistence")]
     fn inspected_memo<'db>(
         &'db self,
-        inspection: crate::zalsa::IngredientInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db, Db>,
         input: Id,
     ) -> Option<ErasedMemo<'db>> {
         self.inspected_memo_of(inspection, input)
@@ -901,10 +899,10 @@ where
 
     fn peek_claim<'db>(
         &'db self,
-        zalsa: &'db Zalsa<Db::Jars>,
+        zalsa: &'db Zalsa<Db>,
         key: Id,
         reentrant: Reentrancy,
-    ) -> Option<ClaimResult<'db, Db::Jars, ()>> {
+    ) -> Option<ClaimResult<'db, Db, ()>> {
         Some(match self.memo_slot(zalsa, key) {
             Ok(slot) => self
                 .sync_table
@@ -914,7 +912,7 @@ where
         })
     }
 
-    fn mark_as_transfer_target<'db>(&'db self, zalsa: &'db Zalsa<Db::Jars>, key: Id) -> Option<SyncOwner> {
+    fn mark_as_transfer_target<'db>(&'db self, zalsa: &'db Zalsa<Db>, key: Id) -> Option<SyncOwner> {
         let slot = self.memo_slot(zalsa, key).ok()?;
         self.sync_table
             .mark_as_transfer_target(key, slot.claim_cell())
@@ -1019,7 +1017,7 @@ where
     /// heads).
     fn provisional_status<'db>(
         &'db self,
-        zalsa: &'db Zalsa<Db::Jars>,
+        zalsa: &'db Zalsa<Db>,
         input: Id,
     ) -> Option<ProvisionalStatus<'db>> {
         let memo = self.get_memo_from_table_for(zalsa, input)?;
@@ -1091,7 +1089,7 @@ where
     #[cfg(feature = "persistence")]
     fn values_in_memory(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_, Db>,
         inputs: Option<&FxHashSet<Id>>,
     ) -> u64 {
         let mut held = 0;
@@ -1183,7 +1181,7 @@ where
             .unwrap_or(Ok(()))
     }
 
-    fn should_serialize(&self, zalsa: &Zalsa<Db::Jars>) -> bool {
+    fn should_serialize(&self, zalsa: &Zalsa<Db>) -> bool {
         if !C::PERSIST {
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
             if zalsa.has_accumulators() {
@@ -1231,7 +1229,7 @@ where
     #[cfg(feature = "persistence")]
     fn serialize<'db>(
         &'db self,
-        inspection: crate::zalsa::IngredientInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db, Db>,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
         f(&persistence::SerializeIngredient {
@@ -1343,9 +1341,9 @@ where
         }
     }
 
-    fn flatten_cycle_head<L: Jars>(
+    fn flatten_cycle_head<Db: Database>(
         &self,
-        zalsa: &Zalsa<L>,
+        zalsa: &Zalsa<Db>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -1407,7 +1405,7 @@ where
 {
     fn unsaved_reads(
         &self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<Db>,
         input: Id,
     ) -> Option<Vec<crate::zalsa_local::QueryEdge>> {
         if C::PERSIST {
@@ -1431,7 +1429,7 @@ where
     #[cfg(feature = "accumulator")]
     fn restored_accumulator_replays(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_, Db>,
     ) -> Vec<Id> {
         let zalsa = inspection.storage();
         if !zalsa.has_accumulators() || self.restored_sets.is_none_or(|sets| sets.count() == 0) {
@@ -1458,7 +1456,7 @@ where
     }
     fn spill_persisted(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_, Db>,
         batch: &mut crate::spill::SpillBatch<'_>,
         inputs: Option<&FxHashSet<Id>>,
     ) -> Result<(), crate::SpillWriteError> {
@@ -1572,7 +1570,7 @@ where
             );
         }
     }
-    fn unverified_persisted(&self, zalsa: &Zalsa, into: &mut Vec<crate::DatabaseKeyIndex>) {
+    fn unverified_persisted(&self, zalsa: &Zalsa<Db>, into: &mut Vec<crate::DatabaseKeyIndex>) {
         if !C::PERSIST {
             return;
         }
@@ -1591,7 +1589,7 @@ where
         let Some(input_ingredient) = zalsa.memo_key_input(self.database_key_index(input)) else {
             return;
         };
-        if !crate::ingredient::LinkedZalsa::new(zalsa, input_ingredient).prepare_memo_key(input) {
+        if !zalsa.ingredient_at(input_ingredient).prepare_memo_key(input) {
             return;
         }
         let Some(memo) = self.get_memo_from_table_for(zalsa, input) else {
@@ -1605,7 +1603,7 @@ where
         let own = db;
         Self::maybe_changed_after(Bound::of_own(own, self), db, input, verified_at);
     }
-    fn all_verified_now(&self, zalsa: &Zalsa) -> bool {
+    fn all_verified_now(&self, zalsa: &Zalsa<Db>) -> bool {
         if !C::PERSIST {
             return true;
         }
@@ -1636,7 +1634,7 @@ where
     }
     fn serialize_with_errors<'db>(
         &'db self,
-        inspection: crate::zalsa::IngredientInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db, Db>,
         errors: &'db crate::save::SaveContext,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
@@ -1646,16 +1644,15 @@ where
             errors: Some(errors),
         })
     }
-    fn copy_restore_configuration(&self, target: &mut dyn Ingredient) {
-        let target = target.assert_type_mut::<Self>();
-        target.eviction = C::Eviction::new(self.eviction_capacity);
+    fn copy_restore_configuration(&self, target: &mut Self) {
+                target.eviction = C::Eviction::new(self.eviction_capacity);
         target.eviction_capacity = self.eviction_capacity;
     }
 }
 
 #[cfg(all(feature = "persistence", feature = "accumulator"))]
 impl<C: Configuration> IngredientImpl<C> {
-    fn should_serialize_contributions(&self, zalsa: &Zalsa, id: Id, memo: &Memo<C>) -> bool {
+    fn should_serialize_contributions(&self, zalsa: &Zalsa<Db>, id: Id, memo: &Memo<C>) -> bool {
         (memo.header.revisions.accumulated().is_some()
             || zalsa.cutoff_of(self.index.erase()).is_some()
             || memo.header.tracked_output_ids().next().is_some())
@@ -1667,9 +1664,9 @@ impl<C: Configuration> IngredientImpl<C> {
     }
 }
 
-fn flatten_cycle_head_dependencies<L: Jars>(
-    ingredient: &dyn FunctionIngredient,
-    zalsa: &Zalsa<L>,
+fn flatten_cycle_head_dependencies<Db: Database>(
+    ingredient: &impl crate::ingredient::Ingredient<Db>,
+    zalsa: &Zalsa<Db>,
     database_key_index: DatabaseKeyIndex,
     cycle_recovery_strategy: CycleRecoveryStrategy,
     flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
@@ -1715,9 +1712,8 @@ fn flatten_cycle_head_dependencies<L: Jars>(
         // For regular queries, recurse
         CycleRecoveryStrategy::Panic => {
             for input in inputs {
-                let ingredient = zalsa.lookup_ingredient(input.ingredient_index());
+                let ingredient = zalsa.ingredient_at(input.ingredient_index());
                 let flattened = ingredient.flatten_cycle_head_dependencies(
-                    zalsa,
                     input.key_index(),
                     flattened_input_outputs,
                     seen,
@@ -1827,7 +1823,7 @@ mod persistence {
     where
         C: Configuration,
     {
-        pub inspection: crate::zalsa::IngredientInspection<'db>,
+        pub inspection: crate::zalsa::IngredientInspection<'db, Db>,
         pub ingredient: &'db IngredientImpl<C>,
         pub errors: Option<&'db crate::save::SaveContext>,
     }
@@ -1842,7 +1838,7 @@ mod persistence {
 
     /// The dependencies of a query, flattened down to the base inputs.
     pub(super) fn flat_of(
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<Db>,
         reader: &crate::zalsa::MemoReader<'_>,
         header: &super::memo::MemoHeader,
         flattener: &mut EdgeFlattener,
@@ -1857,7 +1853,7 @@ mod persistence {
                 Flat::DerivedUntracked(sets, own)
             }
             QueryOriginRef::Assigned(key) => {
-                let dependency = zalsa.lookup_ingredient(key.ingredient_index());
+                let dependency = zalsa.ingredient_at(key.ingredient_index());
                 assert!(
                     dependency.is_persistable(),
                     "specified query `{}` must be persistable",
@@ -2035,7 +2031,7 @@ mod persistence {
                         !C::PERSIST
                             || edges.iter().any(|edge| {
                                 !zalsa
-                                    .lookup_ingredient(edge.key().ingredient_index())
+                                    .ingredient_at(edge.key().ingredient_index())
                                     .is_persistable()
                             })
                     });
@@ -2147,7 +2143,7 @@ mod persistence {
     impl<C: Configuration> super::save::VariantMemo for Memo<C> {
         fn encode(
             &self,
-            zalsa: &Zalsa,
+            zalsa: &Zalsa<Db>,
             errors: Option<&crate::save::SaveContext>,
             read: &crate::variants::Read,
             parts: super::save::VariantParts,
@@ -2330,7 +2326,7 @@ mod persistence {
     /// the last state had, which its edges say, and the rest of its edges are the persisted ones it had (a watermark where the
     /// input rarely changes). `None` if an edge is something else, which a restored memo has not, and is flattened as any is.
     pub(super) fn kept_origin(
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<Db>,
         header: &super::memo::MemoHeader,
         saved: crate::flatten::SavedSets,
     ) -> Option<PersistentQueryOrigin> {
@@ -2350,7 +2346,7 @@ mod persistence {
                     sets.push(local);
                 }
             } else {
-                let dependency = zalsa.lookup_ingredient(edge.key().ingredient_index());
+                let dependency = zalsa.ingredient_at(edge.key().ingredient_index());
                 if !dependency.is_persistable() {
                     return None;
                 }
@@ -2406,7 +2402,7 @@ mod persistence {
                 continue;
             }
 
-            let dependency = zalsa.lookup_ingredient(edge.key().ingredient_index());
+            let dependency = zalsa.ingredient_at(edge.key().ingredient_index());
 
             if dependency.is_persistable() {
                 // If the dependency will be serialized, we can serialize the edge directly (or

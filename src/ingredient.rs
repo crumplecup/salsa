@@ -43,179 +43,19 @@ pub struct Location {
 /// A storage that is the one an ingredient was found in ; only [`LinkedZalsa`] makes one.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
-pub struct OwnZalsa<'a, L: Jars> {
-    zalsa: &'a Zalsa<L>,
+pub struct OwnZalsa<'a, Db: Database> {
+    zalsa: &'a Zalsa<Db>,
 }
 
-impl<'a, L: Jars> OwnZalsa<'a, L> {
+impl<'a, Db: Database> OwnZalsa<'a, Db> {
+    /// The storage that an ingredient was found in: made only by [`crate::ingredient_at::IngredientAt`], which is what finds one.
+    pub(crate) fn new(zalsa: &'a Zalsa<Db>) -> Self {
+        Self { zalsa }
+    }
+
     /// The storage.
-    pub(crate) fn zalsa(self) -> &'a Zalsa<L> {
+    pub(crate) fn zalsa(self) -> &'a Zalsa<Db> {
         self.zalsa
-    }
-}
-
-/// An ingredient with the storage it is found in: the way to call what reads through the storage.
-#[doc(hidden)]
-pub struct LinkedZalsa<'a, Db: Database> {
-    ingredient: &'a dyn Ingredient<Db>,
-    zalsa: OwnZalsa<'a, L>,
-}
-
-impl<'a, L: Jars> LinkedZalsa<'a, L> {
-    /// The ingredient at `index` of `zalsa`.
-    pub fn new(zalsa: &'a Zalsa<L>, index: IngredientIndex) -> Self {
-        Self {
-            ingredient: zalsa.lookup_ingredient(index),
-            zalsa: OwnZalsa { zalsa },
-        }
-    }
-
-    /// Every ingredient of `zalsa`, each with the storage it was found in.
-    #[cfg(feature = "persistence")]
-    pub(crate) fn all(zalsa: &'a Zalsa) -> impl Iterator<Item = LinkedZalsa<'a>> {
-        zalsa.ingredients().map(move |ingredient| LinkedZalsa {
-            ingredient,
-            zalsa: OwnZalsa { zalsa },
-        })
-    }
-
-    #[cfg(feature = "persistence")]
-    #[allow(dead_code)]
-    pub(crate) fn init_view_caster(&self) {
-        self.ingredient.init_view_caster(self.zalsa);
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(crate) fn debug_name(&self) -> &'static str {
-        self.ingredient.debug_name()
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(crate) fn live_struct_ids(&self) -> Vec<Id> {
-        self.ingredient.live_struct_ids(self.zalsa)
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(crate) fn shared_memo_ids(&self) -> Vec<Id> {
-        self.ingredient.shared_memo_ids(self.zalsa)
-    }
-
-    /// Deletes the stale entry of the ingredient, if it is one that a query makes: said as `false` if it is not.
-    pub(crate) fn delete_stale(&self, executor: DatabaseKeyIndex, stale_key: Id) -> bool {
-        self.ingredient.delete_stale(self.zalsa, executor, stale_key)
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(crate) fn set_dormant(&self, id: Id) {
-        self.ingredient.set_dormant(self.zalsa, id);
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(crate) fn key_is_there(&self, input: Id) -> bool {
-        self.ingredient.key_is_there(self.zalsa, input)
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(crate) fn prepare_memo_key(&self, input: Id) -> bool {
-        self.ingredient
-            .prepare_memo_key(self.zalsa, input)
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(crate) fn tracked_output_stamps(&self, id: Id) -> Option<Box<[Revision]>> {
-        self.ingredient
-            .tracked_output_stamps(self.zalsa, id)
-    }
-}
-
-/// An ingredient with the database whose storage it is found in: the way to call what reads through the database.
-#[doc(hidden)]
-#[cfg(feature = "persistence")]
-pub struct Linked<'a, Db: Database> {
-    ingredient: &'a dyn Ingredient<Db>,
-    db: &'a Db,
-}
-
-#[cfg(feature = "persistence")]
-impl<'a, Db: Database> Linked<'a, Db> {
-    /// The ingredient at `index` of the storage of `db`.
-    pub fn new(db: &'a Db, index: IngredientIndex) -> Self {
-        Self {
-            ingredient: db.zalsa().lookup_ingredient(index),
-            db,
-        }
-    }
-
-    #[cfg(feature = "persistence")]
-    pub fn fingerprint(&self, input: Id) -> Option<u64> {
-        self.ingredient.fingerprint(self.db, input)
-    }
-
-    /// Every ingredient of the storage of `db`.
-    pub(crate) fn all(db: &'a Db) -> impl Iterator<Item = Linked<'a, Db>> {
-        db.zalsa()
-            .ingredients()
-            .map(move |ingredient| Linked { ingredient, db })
-    }
-
-    pub(crate) fn ingredient(&self) -> &'a dyn Ingredient<Db> {
-        self.ingredient
-    }
-
-    /// Refresh and borrow accumulated values through their owning database.
-    /// The database borrow protects returned payloads, and the ingredient was found in its storage, so
-    /// the erased database pointer can be used.
-    ///
-    /// The database must remain borrowed while its accumulated values are used:
-    ///
-    /// ```compile_fail,E0505
-    /// use salsa::{Database, Id};
-    /// use salsa::plumbing::{IngredientIndex, Linked};
-    ///
-    /// fn release_while_borrowed(db: Box<dyn Database>, index: IngredientIndex, key: Id) {
-    ///     let payloads = Linked::new(db.as_ref(), index).accumulated_in(key);
-    ///     drop(db);
-    ///     std::hint::black_box(payloads);
-    /// }
-    /// ```
-    #[cfg(feature = "accumulator")]
-    pub fn accumulated_in(
-        &self,
-        key_index: Id,
-    ) -> (
-        Option<&'a crate::accumulator::accumulated_map::AccumulatedMap>,
-        crate::accumulator::accumulated_map::InputAccumulatedValues,
-    ) {
-        self.ingredient.accumulated_in(self.db, key_index)
-    }
-
-    #[cfg(feature = "accumulator")]
-    #[allow(private_interfaces)]
-    pub(crate) fn accumulated_revisions(
-        &self,
-        key_index: Id,
-    ) -> Option<&'a crate::zalsa_local::QueryRevisions> {
-        // What accumulates is a function's memo: a key of anything else has none.
-        self.ingredient.accumulated_revisions(self.db, key_index)
-    }
-
-    pub(crate) fn keep_variants(&self, pass: &crate::variants::KeepPass) -> Option<(u64, u64)> {
-        Some(self.ingredient.keep_variants(self.db, pass))
-    }
-
-    pub fn verify_persisted(&self, part: usize, parts: usize) {
-        self.ingredient
-            .verify_persisted(self.db, part, parts);
-    }
-
-    pub fn verify_persisted_by_closure(&self) {
-        self.ingredient
-            .verify_persisted_by_closure(self.db);
-    }
-
-    pub fn verify_persisted_key(&self, input: Id) {
-        self.ingredient
-            .verify_persisted_key(self.db, input);
     }
 }
 
@@ -239,7 +79,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// The capability guarantees that slot identities cannot change during the scan.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn inspect_ids(&self, _inspection: crate::zalsa::IngredientInspection<'_>) -> Vec<Id> {
+    fn inspect_ids(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>) -> Vec<Id> {
         Vec::new()
     }
 
@@ -295,11 +135,11 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[cfg(feature = "persistence")]
     /// Mark the struct of `id` as not made by the current run of its maker (see the tracked struct's `dormant`).
     #[doc(hidden)]
-    fn set_dormant(&self, _zalsa: OwnZalsa<'_>, _id: Id) {}
+    fn set_dormant(&self, _zalsa: OwnZalsa<'_, Db>, _id: Id) {}
 
     /// Whether the struct of `id` is marked so.
     #[doc(hidden)]
-    fn is_dormant(&self, _zalsa: &Zalsa<Db::Jars>, _id: Id) -> bool {
+    fn is_dormant(&self, _zalsa: &Zalsa<Db>, _id: Id) -> bool {
         false
     }
 
@@ -309,7 +149,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     fn struct_fields_changed_after(
         &self,
-        _inspection: crate::zalsa::IngredientInspection<'_>,
+        _inspection: crate::zalsa::IngredientInspection<'_, Db>,
         _id: Id,
         _revision: Revision,
     ) -> bool {
@@ -328,13 +168,13 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn accumulator_summary_changed(&self) {}
 
     #[doc(hidden)]
-    fn memo<'db>(&'db self, _zalsa: &'db Zalsa<Db::Jars>, _input: Id) -> Option<crate::function::ErasedMemo<'db>> {
+    fn memo<'db>(&'db self, _zalsa: &'db Zalsa<Db>, _input: Id) -> Option<crate::function::ErasedMemo<'db>> {
         None
     }
 
     /// The value specified for `output_key` is valid in the current revision, as the query `executor` that specified it was found green.
     #[doc(hidden)]
-    fn mark_validated_output(&self, _zalsa: &Zalsa<Db::Jars>, _executor: DatabaseKeyIndex, _output_key: Id) {}
+    fn mark_validated_output(&self, _zalsa: &Zalsa<Db>, _executor: DatabaseKeyIndex, _output_key: Id) {}
 
     /// Refresh and borrow the revisions of the memo at `key_index` through its owning database, for the values that accumulated in it.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
@@ -352,7 +192,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     fn inspected_memo<'db>(
         &'db self,
-        _inspection: crate::zalsa::IngredientInspection<'db>,
+        _inspection: crate::zalsa::IngredientInspection<'db, Db>,
         _input: Id,
     ) -> Option<crate::function::ErasedMemo<'db>> {
         None
@@ -368,10 +208,10 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     fn peek_claim<'db>(
         &'db self,
-        _zalsa: &'db Zalsa<Db::Jars>,
+        _zalsa: &'db Zalsa<Db>,
         _key: Id,
         _reentrant: crate::function::Reentrancy,
-    ) -> Option<crate::function::ClaimResult<'db, Db::Jars, ()>> {
+    ) -> Option<crate::function::ClaimResult<'db, Db, ()>> {
         None
     }
 
@@ -379,7 +219,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     fn mark_as_transfer_target<'db>(
         &'db self,
-        _zalsa: &'db Zalsa<Db::Jars>,
+        _zalsa: &'db Zalsa<Db>,
         _key: Id,
     ) -> Option<crate::function::SyncOwner> {
         None
@@ -436,7 +276,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     fn provisional_status<'db>(
         &'db self,
-        _zalsa: &'db Zalsa<Db::Jars>,
+        _zalsa: &'db Zalsa<Db>,
         _input: Id,
     ) -> Option<crate::cycle::ProvisionalStatus<'db>> {
         None
@@ -448,7 +288,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     fn delete_stale(
         &self,
-        _zalsa: OwnZalsa<'_, Db::Jars>,
+        _zalsa: OwnZalsa<'_, Db>,
         _executor: DatabaseKeyIndex,
         _stale_key: Id,
     ) -> bool {
@@ -483,7 +323,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     fn flatten_cycle_head_dependencies(
         &self,
-        _zalsa: &Zalsa<Db::Jars>,
+        _zalsa: &Zalsa<Db>,
         _id: Id,
         _flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         _seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -553,7 +393,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
-        let _ = (at, key_index);
+        let _ = (db, key_index);
         (
             None,
             crate::accumulator::accumulated_map::InputAccumulatedValues::Empty,
@@ -568,7 +408,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[cfg(feature = "salsa_unstable")]
     fn memory_usage(
         &self,
-        _inspection: crate::zalsa::IngredientInspection<'_, Db::Jars>,
+        _inspection: crate::zalsa::IngredientInspection<'_, Db>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
         None
     }
@@ -581,19 +421,19 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// How many slots of this ingredient exist (a tracked struct's deleted ones included), or `None` for what is
     /// not a struct. Counted from the table, so nothing is read or marked as read.
     #[cfg(feature = "persistence")]
-    fn slot_count(&self, _zalsa: &Zalsa) -> Option<u64> {
+    fn slot_count(&self, _zalsa: &Zalsa<Db>) -> Option<u64> {
         None
     }
 
     /// The ids of the structs of this ingredient that exist, or none for what is not a tracked struct. Read from the table:
     /// nothing is read of a struct or marked as read.
     #[cfg(feature = "persistence")]
-    fn live_struct_ids(&self, _zalsa: OwnZalsa<'_>) -> Vec<Id> {
+    fn live_struct_ids(&self, _zalsa: OwnZalsa<'_, Db>) -> Vec<Id> {
         Vec::new()
     }
 
     /// What became of `id`, an id of this ingredient. Only a tracked struct is ever deleted.
-    fn existence(&self, _zalsa: &Zalsa<Db::Jars>, _id: Id) -> crate::Existence {
+    fn existence(&self, _zalsa: &Zalsa<Db>, _id: Id) -> crate::Existence {
         crate::Existence::Exists
     }
 
@@ -603,7 +443,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[cfg(feature = "persistence")]
     fn values_in_memory(
         &self,
-        _inspection: crate::zalsa::IngredientInspection<'_>,
+        _inspection: crate::zalsa::IngredientInspection<'_, Db>,
         _inputs: Option<&FxHashSet<Id>>,
     ) -> u64 {
         0
@@ -615,7 +455,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     fn trace_values(
         &self,
-        _inspection: crate::zalsa::IngredientInspection<'_>,
+        _inspection: crate::zalsa::IngredientInspection<'_, Db>,
         _tracer: &mut dyn crate::Tracer,
     ) {
     }
@@ -664,7 +504,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     ///
     /// If this returns `false`, the ingredient will not be serialized, even if `is_persistable`
     /// returns `true`.
-    fn should_serialize(&self, _zalsa: &Zalsa<Db::Jars>) -> bool {
+    fn should_serialize(&self, _zalsa: &Zalsa<Db>) -> bool {
         false
     }
 
@@ -678,7 +518,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[cfg(feature = "persistence")]
     fn serialize<'db>(
         &'db self,
-        _inspection: crate::zalsa::IngredientInspection<'db>,
+        _inspection: crate::zalsa::IngredientInspection<'db, Db>,
         _f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
         unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
@@ -703,7 +543,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[cfg(feature = "persistence")]
     fn validate_interned(
         &self,
-        _inspection: crate::zalsa::IngredientInspection<'_>,
+        _inspection: crate::zalsa::IngredientInspection<'_, Db>,
         _id: Id,
     ) -> bool {
         false
@@ -715,7 +555,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     }
     /// The revision the field `id` of this ingredient last changed in, for an input's or a tracked struct's field,
     /// and `None` for what is not one. Read from the field's record: nothing runs and nothing is read as a query.
-    fn field_changed_at(&self, _zalsa: &Zalsa<Db::Jars>, _id: Id) -> Option<Revision> {
+    fn field_changed_at(&self, _zalsa: &Zalsa<Db>, _id: Id) -> Option<Revision> {
         None
     }
 
@@ -803,21 +643,21 @@ pub trait PersistIngredient<Db: Database> {
     /// Enumerate keys whose slots support shared memo traversal. Other keys are
     /// left to ordinary verification, which validates their creating queries.
     #[doc(hidden)]
-    fn shared_memo_ids(&self, _zalsa: OwnZalsa<'_>) -> Vec<Id> {
+    fn shared_memo_ids(&self, _zalsa: OwnZalsa<'_, Db>) -> Vec<Id> {
         Vec::new()
     }
     /// What the memo of `input` read, for a query that is not saved: a dependency on it is a dependency on these. `None` for anything else, which is depended on as it is.
     #[doc(hidden)]
     fn unsaved_reads(
         &self,
-        _zalsa: &Zalsa,
+        _zalsa: &Zalsa<Db>,
         _input: Id,
     ) -> Option<Vec<crate::zalsa_local::QueryEdge>> {
         None
     }
     /// The keys of the persisted memos that are not verified in the current revision.
     #[doc(hidden)]
-    fn unverified_persisted(&self, _zalsa: &Zalsa, _into: &mut Vec<crate::DatabaseKeyIndex>) {}
+    fn unverified_persisted(&self, _zalsa: &Zalsa<Db>, _into: &mut Vec<crate::DatabaseKeyIndex>) {}
     /// Verify the memo of `input`, if it is persisted and not current.
     /// Keys requiring their creator's validation are left to the ordinary query walk.
     #[doc(hidden)]
@@ -825,20 +665,20 @@ pub trait PersistIngredient<Db: Database> {
     /// Whether `input`, a key of a query, is still the value it was, made so that it can be read in this revision. Only what is interned or a tracked struct can
     /// be gone: an input is there.
     #[doc(hidden)]
-    fn key_is_there(&self, _zalsa: OwnZalsa<'_>, _input: Id) -> bool {
+    fn key_is_there(&self, _zalsa: OwnZalsa<'_, Db>, _input: Id) -> bool {
         true
     }
     /// Prepare a key for shared, non-executing memo traversal. Returning false leaves
     /// verification to the ordinary query walk. In particular, an old tracked output
     /// must not be read-locked before its creator has updated its fields.
     #[doc(hidden)]
-    fn prepare_memo_key(&self, zalsa: OwnZalsa<'_>, input: Id) -> bool {
+    fn prepare_memo_key(&self, zalsa: OwnZalsa<'_, Db>, input: Id) -> bool {
         self.key_is_there(zalsa, input)
     }
     /// Exact atomic field revision stamps of a live tracked output, without
     /// locking its fields. A missing slot or generation returns `None`.
     #[doc(hidden)]
-    fn tracked_output_stamps(&self, _zalsa: OwnZalsa<'_>, _id: Id) -> Option<Box<[Revision]>> {
+    fn tracked_output_stamps(&self, _zalsa: OwnZalsa<'_, Db>, _id: Id) -> Option<Box<[Revision]>> {
         None
     }
     /// Fingerprint a creator's fields without taking a revision read lock.
@@ -856,7 +696,7 @@ pub trait PersistIngredient<Db: Database> {
     /// The inspection capability excludes query execution and slot reuse.
     fn spill_persisted(
         &self,
-        _inspection: crate::zalsa::IngredientInspection<'_>,
+        _inspection: crate::zalsa::IngredientInspection<'_, Db>,
         _batch: &mut crate::spill::SpillBatch<'_>,
         _inputs: Option<&FxHashSet<Id>>,
     ) -> Result<(), crate::SpillWriteError> {
@@ -887,12 +727,12 @@ pub trait PersistIngredient<Db: Database> {
     /// Whether a persisted memo's dependency on `input` is saved as the watermark edge instead:
     /// the input is of the durability that rarely changes, and the memo is out of date whenever
     /// any such input has changed, without saying which.
-    fn watermarked(&self, _zalsa: &Zalsa, _input: Id) -> bool {
+    fn watermarked(&self, _zalsa: &Zalsa<Db>, _input: Id) -> bool {
         false
     }
     /// Whether this input is of the lowest durability, the one of what is written while the tool
     /// runs: what a loader writes is of a higher one.
-    fn is_lowest_durability(&self, _zalsa: &Zalsa, _input: Id) -> bool {
+    fn is_lowest_durability(&self, _zalsa: &Zalsa<Db>, _input: Id) -> bool {
         false
     }
     /// Whether what this ingredient would save is what the state it was restored from holds: nothing
@@ -912,7 +752,7 @@ pub trait PersistIngredient<Db: Database> {
     #[cfg(feature = "accumulator")]
     fn restored_accumulator_replays(
         &self,
-        _inspection: crate::zalsa::IngredientInspection<'_>,
+        _inspection: crate::zalsa::IngredientInspection<'_, Db>,
     ) -> Vec<Id> {
         Vec::new()
     }
@@ -927,7 +767,7 @@ pub trait PersistIngredient<Db: Database> {
     /// Whether every memo this ingredient would serialize is verified as of the current revision.
     /// A state is saved with canonical revision stamps only when every ingredient says so (see
     /// `stamps`); an ingredient with no memos has nothing that could be out of date.
-    fn all_verified_now(&self, _zalsa: &Zalsa) -> bool {
+    fn all_verified_now(&self, _zalsa: &Zalsa<Db>) -> bool {
         true
     }
     /// Serialize with an explicit context retaining inner codec errors.
@@ -935,7 +775,7 @@ pub trait PersistIngredient<Db: Database> {
     /// The inspection retains exclusive storage access throughout the callback.
     fn serialize_with_errors<'db>(
         &'db self,
-        inspection: crate::zalsa::IngredientInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db, Db>,
         _errors: &'db crate::save::SaveContext,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
@@ -943,59 +783,10 @@ pub trait PersistIngredient<Db: Database> {
     }
     /// Copy host configuration into a fresh ingredient with the same type and index.
     /// Cached values, allocation metadata, and query execution state must not be copied.
-    fn copy_restore_configuration(&self, _target: &mut dyn Ingredient) {}
-}
-
-impl dyn Ingredient {
-    /// Equivalent to the `downcast` method on `Any`.
-    ///
-    /// Because we do not have dyn-downcasting support, we need this workaround.
-    pub fn assert_type<T: Any>(&self) -> &T {
-        assert_eq!(
-            self.type_id(),
-            TypeId::of::<T>(),
-            "ingredient `{self:?}` is not of type `{}`",
-            std::any::type_name::<T>()
-        );
-
-        // SAFETY: We know that the underlying data pointer
-        // refers to a value of type T because of the `TypeId` check above.
-        unsafe { transmute_data_ptr(self) }
-    }
-
-    /// Equivalent to the `downcast` methods on `Any`.
-    ///
-    /// Because we do not have dyn-downcasting support, we need this workaround.
-    ///
-    /// # Safety
-    ///
-    /// The contained value must be of type `T`.
-    pub(crate) unsafe fn assert_type_unchecked<T: Any>(&self) -> &T {
-        debug_assert_eq!(
-            self.type_id(),
-            TypeId::of::<T>(),
-            "ingredient `{self:?}` is not of type `{}`",
-            std::any::type_name::<T>()
-        );
-
-        // SAFETY: Guaranteed by caller.
-        unsafe { transmute_data_ptr(self) }
-    }
-
-    /// Equivalent to the `downcast` method on `Any`.
-    ///
-    /// Because we do not have dyn-downcasting support, we need this workaround.
-    pub fn assert_type_mut<T: Any>(&mut self) -> &mut T {
-        assert_eq!(
-            Any::type_id(self),
-            TypeId::of::<T>(),
-            "ingredient `{self:?}` is not of type `{}`",
-            std::any::type_name::<T>()
-        );
-
-        // SAFETY: We know that the underlying data pointer
-        // refers to a value of type T because of the `TypeId` check above.
-        unsafe { transmute_data_mut_ptr(self) }
+    fn copy_restore_configuration(&self, _target: &mut Self)
+    where
+        Self: Sized,
+    {
     }
 }
 

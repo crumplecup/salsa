@@ -816,29 +816,6 @@ use crate::zalsa_local::QueryEdge;
 use crate::{DatabaseKeyIndex, Id, Revision};
 
 /// The jar of the table of rows, registered with every database that persists.
-pub(crate) struct RowsJar;
-
-pub(crate) struct RowsHasJar;
-
-impl HasJar for RowsHasJar {
-    type Jar = RowsJar;
-    const KIND: JarKind = JarKind::Rows;
-}
-
-impl<Db: crate::Database> Jar<Db> for RowsJar {
-    type Deps = ();
-    type Ingredients = RowsIngredient;
-
-        fn create_ingredients<W: crate::storage_layout::Wires<Self::Deps>>(
-        first_index: IngredientIndex,
-        _wiring: &W,
-    ) -> RowsIngredient {
-        RowsIngredient {
-            index: first_index,
-            table: Arc::default(),
-        }
-    }
-}
 
 /// The rows of a database, saved and restored as an ingredient: after the values that name them when saving, and after the memos
 /// that hold those values when restoring (a value is not decoded until something reads it).
@@ -848,13 +825,19 @@ pub(crate) struct RowsIngredient {
 }
 
 impl RowsIngredient {
-    fn of(zalsa: &Zalsa) -> &Self {
-        let index = zalsa.lookup_jar_by_type::<RowsJar>();
-        zalsa.lookup_ingredient(index).assert_type::<Self>()
+    pub(crate) fn new(index: IngredientIndex) -> Self {
+        Self {
+            index,
+            table: Arc::default(),
+        }
+    }
+
+    fn of<Db: Database>(zalsa: &Zalsa<Db>) -> &Self {
+        zalsa.universal().rows()
     }
 
     /// The table of the database `zalsa` is the storage of.
-    pub(crate) fn table_of(zalsa: &Zalsa) -> Arc<RowTable> {
+    pub(crate) fn table_of<Db: Database>(zalsa: &Zalsa<Db>) -> Arc<RowTable> {
         Arc::clone(&Self::of(zalsa).table)
     }
 }
@@ -882,7 +865,7 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
 
     fn flatten_cycle_head_dependencies(
         &self,
-        zalsa: &Zalsa<Db::Jars>,
+        zalsa: &Zalsa<Db>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -929,7 +912,7 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
     /// Saved where there are memos to save (a value that names rows is a memo's), and where a state that was restored had rows. Whether
     /// the values name any is not known until they are written, and the header of a state says which ingredients it has before
     /// that, so it is saved whether or not they will: a table that has no rows is an empty map.
-    fn should_serialize(&self, zalsa: &Zalsa) -> bool {
+    fn should_serialize(&self, zalsa: &Zalsa<Db>) -> bool {
         self.table.len() > 0
             || zalsa.ingredients().any(|ingredient| {
                 ingredient.jar_kind() == JarKind::TrackedFn && ingredient.should_serialize(zalsa)
@@ -938,7 +921,7 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
 
     fn serialize<'db>(
         &'db self,
-        inspection: crate::zalsa::IngredientInspection<'db>,
+        inspection: crate::zalsa::IngredientInspection<'db, Db>,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
         let (pages, promoted) = self.table.pages_to_save();
@@ -972,7 +955,7 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
         false
     }
 
-    fn field_changed_at(&self, _zalsa: &Zalsa, _id: Id) -> Option<Revision> {
+    fn field_changed_at(&self, _zalsa: &Zalsa<Db>, _id: Id) -> Option<Revision> {
         None
     }
 }
@@ -990,7 +973,7 @@ impl RowsIngredient {
 
     fn flatten_cycle_head(
         &self,
-        _zalsa: &Zalsa,
+        _zalsa: &Zalsa<Db>,
         _id: Id,
         _flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         _seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -1009,7 +992,7 @@ impl<Db: Database> crate::ingredient::PersistIngredient<Db> for RowsIngredient {
         self.table.promote();
     }
 
-    fn copy_restore_configuration(&self, _target: &mut dyn Ingredient) {}
+    fn copy_restore_configuration(&self, _target: &mut Self) {}
 }
 
 /// What is saved: the pages, each as an entry keyed by the number of its first row. A page that a file already has, as the plan
