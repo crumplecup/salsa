@@ -1,8 +1,8 @@
 //! What a cached fetch of a query keyed by a tracked or interned struct costs, and what a field read of one costs.
 //!
 //! A plain `main`, as `fetch_path` is, for callgrind: the mode is the first argument (`tracked_fetch`, `tracked_field`,
-//! `interned_fetch`, `interned_field`) and the number of rounds is the second (default 1); the difference between two numbers of
-//! rounds is the cost of the rounds in the difference. `fetch_*` and `field_*` are the functions to `--toggle-collect`.
+//! `interned_fetch`, `interned_field`, `intern_hit`) and the number of rounds is the second (default 1); the difference between two numbers of
+//! rounds is the cost of the rounds in the difference. `fetch_*`, `field_*` and `intern_hit` are the functions to `--toggle-collect`.
 
 use std::hint::black_box;
 
@@ -112,6 +112,18 @@ fn field_interned(db: &TestDb, names: &[Name<'_>], rounds: usize) -> usize {
     sum
 }
 
+/// Interns values that are already interned: the lookup in the shard's key map, and the validation of what it finds.
+#[inline(never)]
+fn intern_hit(db: &TestDb, rounds: usize) -> usize {
+    let mut sum = 0;
+    for _ in 0..rounds {
+        for i in 0..COUNT {
+            sum += black_box(Name::new(black_box(db), black_box(i))).value(db) + 1;
+        }
+    }
+    sum
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_else(|| "tracked_fetch".into());
@@ -131,6 +143,7 @@ fn main() {
         "tracked_field" => field_tracked(&db, &made, rounds) + rounds * COUNT,
         "interned_fetch" => fetch_interned(&db, &names, rounds),
         "interned_field" => field_interned(&db, &names, rounds) + rounds * COUNT,
+        "intern_hit" => intern_hit(&db, rounds),
         other => panic!("unknown mode {other}"),
     };
     assert_eq!(black_box(sum), expected * rounds);

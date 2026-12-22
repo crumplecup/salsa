@@ -6,7 +6,6 @@ use std::hash::{BuildHasher, Hash};
 use std::marker::PhantomData;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::ptr::NonNull;
 
 use crossbeam_utils::CachePadded;
 use intrusive_collections::{LinkedList, LinkedListLink, UnsafeRef, intrusive_adapter};
@@ -928,58 +927,17 @@ fn new_shards() -> Box<[CachePadded<Mutex<IngredientShard>>]> {
     (0..shard_count).map(|_| Default::default()).collect()
 }
 
-/// A stable pointer to an interned value of `C` allocated in the database table: the key of the key map, as the shard's lock hands it out.
-#[repr(transparent)]
-struct ValueKey<C: Configuration>(NonNull<Value<C>>);
-
-impl<C: Configuration> Clone for ValueKey<C> {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-
-impl<C: Configuration> Copy for ValueKey<C> {}
-
-impl<C: Configuration> ValueKey<C> {
-    fn new(value: &Value<C>) -> Self {
-        Self(NonNull::from(value))
-    }
-
-    /// # Safety
-    ///
-    /// The ingredient that has this key must still be alive, which keeps the table that it is in.
-    unsafe fn value<'db>(&self) -> &'db Value<C> {
-        // SAFETY: Guaranteed by the caller.
-        unsafe { &*self.0.as_ptr() }
-    }
-
-    fn erased(self) -> RawKey {
-        RawKey(self.0.cast())
-    }
-}
-
-/// A key as the key map holds it: a pointer to a value, with no configuration, so that what is done to the table (growing, rehashing)
-/// is made once and not for each configuration. It is made only by [`ValueKey::erased`] and read only by [`RawKey::of`], which are
-/// generic, and a shard is reached only through [`Locked`], which is of one configuration: the shard of an ingredient holds the keys of
-/// its own values and no others.
-#[repr(transparent)]
+/// A value in the key map of its shard: the slot that it is in, and the hash that its fields had when it was put in, so that the map
+/// rehashes without reading any value.
 #[derive(Clone, Copy)]
-struct RawKey(NonNull<()>);
-
-impl RawKey {
-    fn of<C: Configuration>(self) -> ValueKey<C> {
-        ValueKey(self.0.cast())
-    }
+struct KeyEntry {
+    hash: u64,
+    /// The id of the value when it was put in: the slot is found by its index, which does not change when the slot is reused.
+    slot: Id,
 }
 
-// SAFETY: Values remain allocated until after the ingredient and its key map are dropped.
-// Access to their mutable state is synchronized by the corresponding shard lock.
-unsafe impl Send for RawKey {}
-// SAFETY: See the `Send` implementation above.
-unsafe impl Sync for RawKey {}
-
-/// The map from the fields of a value to its key.
-struct KeyMap(hashbrown::HashTable<RawKey>);
+/// The map from the fields of a value to its slot.
+struct KeyMap(hashbrown::HashTable<KeyEntry>);
 
 impl KeyMap {
     fn new() -> Self {
@@ -990,19 +948,19 @@ impl KeyMap {
         self.0.clear();
     }
 
-    fn find<C: Configuration>(
-        &self,
-        hash: u64,
-        mut eq: impl FnMut(&ValueKey<C>) -> bool,
-    ) -> Option<ValueKey<C>> {
+    /// Whether a value under `hash` is one that `eq` says is the one: `eq` is told the slot of each that has the hash.
+    fn find(&self, hash: u64, mut eq: impl FnMut(Id) -> bool) -> bool {
         self.0
-            .find(hash, |found| eq(&found.of::<C>()))
-            .map(|found| found.of::<C>())
+            .find(hash, |found| found.hash == hash && eq(found.slot))
+            .is_some()
     }
 
-    /// Takes the key out, if it is there.
-    fn remove<C: Configuration>(&mut self, hash: u64, key: ValueKey<C>) -> bool {
-        match self.0.find_entry(hash, |found| found.0 == key.0.cast()) {
+    /// Takes the slot out, if it is there.
+    fn remove(&mut self, hash: u64, slot: Id) -> bool {
+        match self
+            .0
+            .find_entry(hash, |found| found.slot.index() == slot.index())
+        {
             Ok(entry) => {
                 entry.remove();
                 true
@@ -1011,35 +969,15 @@ impl KeyMap {
         }
     }
 
-    fn reserve<C: Configuration>(&mut self, hasher: &dyn Fn(&ValueKey<C>) -> u64) {
-        reserve_erased(&mut self.0, &|found| hasher(&found.of::<C>()));
+    /// Makes room for a slot.
+    fn reserve(&mut self) {
+        self.0.reserve(1, |found| found.hash);
     }
 
-    fn insert<C: Configuration>(
-        &mut self,
-        hash: u64,
-        key: ValueKey<C>,
-        hasher: &dyn Fn(&ValueKey<C>) -> u64,
-    ) {
-        insert_unique_erased(&mut self.0, hash, key.erased(), &|found| {
-            hasher(&found.of::<C>())
-        });
+    fn insert(&mut self, hash: u64, slot: Id) {
+        self.0
+            .insert_unique(hash, KeyEntry { hash, slot }, |found| found.hash);
     }
-}
-
-/// Makes room for a key, with the growing and rehashing independent of `C`.
-fn reserve_erased(table: &mut hashbrown::HashTable<RawKey>, hasher: &dyn Fn(&RawKey) -> u64) {
-    table.reserve(1, hasher);
-}
-
-/// Inserts a key, with the growing and rehashing independent of `C`.
-fn insert_unique_erased(
-    table: &mut hashbrown::HashTable<RawKey>,
-    hash: u64,
-    key: RawKey,
-    hasher: &dyn Fn(&RawKey) -> u64,
-) {
-    table.insert_unique(hash, key, hasher);
 }
 
 /// The index of a shard of an ingredient. Made only by `shard`, so it is below the number of shards.
@@ -1070,20 +1008,6 @@ struct Locked<'g, 'db, C: Configuration> {
     ingredient: &'db IngredientImpl<C>,
     index: usize,
     brand: Brand<'g>,
-}
-
-/// The lock `'g` is held. The key map calls back while it rehashes, with the keys of this shard and no one else's, and that is all
-/// that hashing a key needs.
-#[derive(Clone, Copy)]
-struct LockHeld<'g>(Brand<'g>);
-
-impl LockHeld<'_> {
-    /// Hashes the value by its fields, as the key map does.
-    fn hash_key<C: Configuration>(self, ingredient: &IngredientImpl<C>, key: &ValueKey<C>) -> u64 {
-        // SAFETY: The keys of the key map of a shard are values of this shard, which are good for as long as the ingredient is, and
-        // the lock of the shard is held, which is what protects their fields.
-        unsafe { ingredient.hasher.hash_one(&*key.value().fields.get()) }
-    }
 }
 
 /// A value that is in the shard of the lock `'g`.
@@ -1122,36 +1046,37 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
         ShardIndex(self.index).as_u16()
     }
 
-    /// The proof, for what is given to the key map to call back (it rehashes with it), that this lock is held.
-    fn held(&self) -> LockHeld<'g> {
-        LockHeld(PhantomData)
-    }
-
     /// The value of the shard that has these fields.
     fn find<Key>(&self, hash: u64, key: &Key) -> Option<Member<'g, 'db, C>>
     where
         C::Fields<'db>: HashEqLike<Key>,
     {
-        let found = self.shard.key_map.find(hash, |found: &ValueKey<C>| {
-            let member = self.member_of(found);
-            // SAFETY: The lock of the shard of `found` is held, since `self` is it, and the fields are read
+        let mut found = None;
+        self.shard.key_map.find(hash, |slot: Id| {
+            let Some(member) = self.member_of(slot) else {
+                return false;
+            };
+            // SAFETY: The lock of the shard of `slot` is held, since `self` is it, and the fields are read
             // here and not kept, at the lifetime that `from_internal_data` restores for the comparison.
             let fields = unsafe { &*member.value.fields.get() };
-            HashEqLike::eq(IngredientImpl::<C>::from_internal_data(fields), key)
-        })?;
-        Some(self.member_of(&found))
+            let is = HashEqLike::eq(IngredientImpl::<C>::from_internal_data(fields), key);
+            if is {
+                found = Some(member);
+            }
+            is
+        });
+        found
     }
 
-    /// The value that a key of the key map of this shard is of.
-    fn member_of(&self, key: &ValueKey<C>) -> Member<'g, 'db, C> {
-        // SAFETY: The keys of the key map of a shard are values of this shard, which are good for as long as the
-        // ingredient is: they are put in it only through `keep_key`, for a value of the shard, and taken out
-        // before the value is.
-        let value = unsafe { key.value() };
-        Member {
+    /// The value that a slot of the key map of this shard is of.
+    fn member_of(&self, slot: Id) -> Option<Member<'g, 'db, C>> {
+        // The slots of the key map of a shard are values of this shard: they are put in it only through `keep_key`, for a value of the
+        // shard, and taken out before the value is.
+        let value = self.ingredient.pages.get(slot)?;
+        Some(Member {
             value,
             brand: PhantomData,
-        }
+        })
     }
 
     /// The fields of the value.
@@ -1269,9 +1194,7 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
 
     /// Makes room for a value in the key map, which does not call user code again until it is inserted.
     fn reserve(&mut self) {
-        let (ingredient, held) = (self.ingredient, self.held());
-        let hasher = move |key: &ValueKey<C>| held.hash_key(ingredient, key);
-        self.shard.key_map.reserve(&hasher);
+        self.shard.key_map.reserve();
     }
 
     /// Clears the memos of a stale value, which no one is using.
@@ -1281,7 +1204,7 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
 
     /// Takes the key of a value out of the key map, where it is under the hash that its fields had.
     fn forget(&mut self, hash: u64, member: &Member<'g, 'db, C>) {
-        let removed = self.shard.key_map.remove(hash, ValueKey::new(member.value));
+        let removed = self.shard.key_map.remove(hash, member.value.lru.id.load());
         assert!(removed, "interned value in LRU so must be in key_map");
     }
 
@@ -1292,11 +1215,7 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
 
     /// Puts the key of a value of the shard into the key map.
     fn keep_key(&mut self, hash: u64, value: &Value<C>) {
-        let (ingredient, held) = (self.ingredient, self.held());
-        let hasher = move |key: &ValueKey<C>| held.hash_key(ingredient, key);
-        self.shard
-            .key_map
-            .insert(hash, ValueKey::new(value), &hasher);
+        self.shard.key_map.insert(hash, value.lru.id.load());
     }
 
     /// Replaces the fields of a stale value, and gives back the old.

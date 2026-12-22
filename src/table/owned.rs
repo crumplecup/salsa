@@ -35,6 +35,14 @@ impl OwnedMeta {
     }
 }
 
+/// The page number and the slot number of an id. The index of an id is below `u32::MAX`, so its page is below `2^25`, which the three levels
+/// of the pages (`3 * BITS` bits) hold without any page being named by two ids.
+#[inline(always)]
+fn locate(id: Id) -> (usize, usize) {
+    let index = id.index() as usize;
+    (index >> super::PAGE_LEN_BITS, index & super::PAGE_LEN_MASK)
+}
+
 const BITS: usize = 9;
 const FAN: usize = 1 << BITS;
 const MASK: usize = FAN - 1;
@@ -122,12 +130,8 @@ impl<T: Slot> OwnedPages<T> {
     /// The initialized slot that `id` names, if this ingredient has it.
     #[inline]
     pub(crate) fn get(&self, id: Id) -> Option<&T> {
-        // An id that no page can have (a saved or foreign one) is no slot of this ingredient.
-        if id.index() as usize / PAGE_LEN >= super::MAX_PAGES {
-            return None;
-        }
-        let (page, slot) = split_id(id);
-        self.page(page.0)?.slots.get(slot.0)?.get()
+        let (page, slot) = locate(id);
+        self.page(page)?.slots.get(slot)?.get()
     }
 
     /// The slot `id` names, and the guard of it, in one look: what the page has is what a guard of its slot is made from.
@@ -165,11 +169,8 @@ impl<T: Slot> OwnedPages<T> {
     /// The slot, to change: the exclusive borrow of the pages is the only access to them.
     #[inline]
     pub(crate) fn get_mut(&mut self, id: Id) -> Option<&mut T> {
-        if id.index() as usize / PAGE_LEN >= super::MAX_PAGES {
-            return None;
-        }
-        let (page, slot) = split_id(id);
-        self.page_mut(page.0)?.slots.get_mut(slot.0)?.get_mut()
+        let (page, slot) = locate(id);
+        self.page_mut(page)?.slots.get_mut(slot)?.get_mut()
     }
 
     /// As [`Self::get_mut`], for a handle that this storage made.
