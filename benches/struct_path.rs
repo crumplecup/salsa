@@ -10,6 +10,10 @@ use salsa::Setter;
 
 const COUNT: usize = 256;
 
+/// How many values the far modes intern first: more than the first 1024 pages of an ingredient hold (131072), so that the last of them are
+/// found through the tree and not in the flat first level.
+const BIG: usize = 300_000;
+
 trait Needs:
     salsa::Database
     + salsa::Has<Seed>
@@ -135,6 +139,30 @@ fn intern_hit(db: &TestDb, rounds: usize) -> usize {
     sum
 }
 
+/// As `field_interned`, for values that are past the flat first level of the pages.
+#[inline(never)]
+fn field_interned_far(db: &TestDb, names: &[Name<'_>], rounds: usize) -> usize {
+    let mut sum = 0;
+    for _ in 0..rounds {
+        for &n in names {
+            sum += black_box(n).value(black_box(db));
+        }
+    }
+    sum
+}
+
+/// As `intern_hit`, for the last values of `BIG`.
+#[inline(never)]
+fn intern_hit_far(db: &TestDb, rounds: usize) -> usize {
+    let mut sum = 0;
+    for _ in 0..rounds {
+        for i in BIG - COUNT..BIG {
+            sum += black_box(Name::new(black_box(db), black_box(i))).value(db) + 1;
+        }
+    }
+    sum
+}
+
 /// Each round is a new revision in which the query interns its values again: every one is found, and (the first time in the
 /// revision) moved to the front of the LRU list.
 #[inline(never)]
@@ -163,6 +191,7 @@ fn main() {
     let expected: usize = (0..COUNT).map(|i| i + 1).sum();
     assert_eq!(warm, expected);
     assert_eq!(warm_names, expected);
+    let mut expected_sum = None;
     let sum = match mode.as_str() {
         "tracked_fetch" => fetch_tracked(&db, &made, rounds),
         "tracked_field" => field_tracked(&db, &made, rounds) + rounds * COUNT,
@@ -174,7 +203,19 @@ fn main() {
             drop(names);
             lru_bump(&mut db, seed, rounds)
         }
+        "field_far" | "intern_hit_far" => {
+            let far: Vec<Name<'_>> = (0..BIG).map(|i| Name::new(&db, i)).collect();
+            let last = &far[BIG - COUNT..];
+            let once: usize = (BIG - COUNT..BIG).sum();
+            if mode == "field_far" {
+                expected_sum = Some(once * rounds);
+                field_interned_far(&db, last, rounds)
+            } else {
+                expected_sum = Some((once + COUNT) * rounds);
+                intern_hit_far(&db, rounds)
+            }
+        }
         other => panic!("unknown mode {other}"),
     };
-    assert_eq!(black_box(sum), expected * rounds);
+    assert_eq!(black_box(sum), expected_sum.unwrap_or(expected * rounds));
 }

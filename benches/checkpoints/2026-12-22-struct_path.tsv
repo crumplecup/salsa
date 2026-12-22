@@ -35,3 +35,7 @@ lru-before	lru_bump	225.8
 lru-before	intern_hit	197.0
 id-linked-lru	lru_bump	228.8
 id-linked-lru	intern_hit	200.0
+far-tier	field_far	49.0
+far-tier	intern_hit_far	218.0
+far-tier	interned_field	34.0
+far-tier	intern_hit	200.0
