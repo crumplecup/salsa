@@ -1,11 +1,11 @@
 #![allow(clippy::undocumented_unsafe_blocks)] // TODO(#697) document safety
 
+use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
 #[cfg(feature = "salsa_unstable")]
 use std::mem;
 use std::ops::Index;
-use std::{fmt, iter};
 
 use crossbeam_queue::SegQueue;
 use thin_vec::ThinVec;
@@ -161,6 +161,7 @@ impl<C: Configuration> Default for JarImpl<C> {
 
 impl<C: Configuration> Jar for JarImpl<C> {
     type Deps = ();
+    type Ingredients = (IngredientImpl<C>, Vec<FieldIngredientImpl<C>>);
 
     fn dependencies(_registrar: &mut crate::zalsa::Registrar) {}
 
@@ -168,24 +169,19 @@ impl<C: Configuration> Jar for JarImpl<C> {
         registrar: &mut crate::zalsa::Registrar,
         struct_index: crate::zalsa::IngredientIndex,
         _deps: (),
-    ) -> Vec<Box<dyn Ingredient>> {
+    ) -> Self::Ingredients {
         let struct_ingredient =
             <IngredientImpl<C>>::new(struct_index, registrar.columns_for(struct_index));
 
-        let tracked_field_ingredients =
-            C::TRACKED_FIELD_INDICES
-                .iter()
-                .copied()
-                .map(|tracked_index| {
-                    Box::new(<FieldIngredientImpl<C>>::new(
-                        tracked_index,
-                        struct_index.successor(tracked_index),
-                    )) as _
-                });
+        let tracked_field_ingredients = C::TRACKED_FIELD_INDICES
+            .iter()
+            .copied()
+            .map(|tracked_index| {
+                <FieldIngredientImpl<C>>::new(tracked_index, struct_index.successor(tracked_index))
+            })
+            .collect();
 
-        iter::once(Box::new(struct_ingredient) as _)
-            .chain(tracked_field_ingredients)
-            .collect()
+        (struct_ingredient, tracked_field_ingredients)
     }
 }
 

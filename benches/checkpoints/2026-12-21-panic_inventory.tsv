@@ -1,4 +1,4 @@
-src/accumulator.rs:151	keep:misuse	panic	panic!("cannot accumulate values outside of an active tracked function");
+src/accumulator.rs:152	keep:misuse	panic	panic!("cannot accumulate values outside of an active tracked function");
 src/active_query.rs:74	keep:internal	assert	assert!(self.input_outputs.is_empty());
 src/active_query.rs:567	keep:internal	assert_eq	assert_eq!(push_len, self.len(), "unbalanced push/pop");
 src/attach.rs:106	keep:misuse	panic	panic!(
@@ -18,17 +18,17 @@ src/function.rs:980	type:identity (storage brand)	panic	panic!(
 src/function.rs:2135	type:persist capability	assert	assert!(
 src/hash.rs:21	keep:internal	unreachable	unreachable!("`TypeId` calls `write_u64`");
 src/id.rs:131	external	expect	Self::try_from_bits(bits).expect("attempted to create invalid `Id`")
-src/ingredient.rs:648	type:ingredient capability	unimplemented	unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
-src/ingredient.rs:926	type:typed ingredient index	assert_eq	assert_eq!(
-src/ingredient.rs:961	type:typed ingredient index	assert_eq	assert_eq!(
+src/ingredient.rs:680	type:ingredient capability	unimplemented	unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
+src/ingredient.rs:958	type:typed ingredient index	assert_eq	assert_eq!(
+src/ingredient.rs:993	type:typed ingredient index	assert_eq	assert_eq!(
 src/ingredient_cache.rs:313	keep:poison	assert	const _: () = assert!(
-src/input.rs:248	keep:misuse	assert_ne	assert_ne!(
+src/input.rs:249	keep:misuse	assert_ne	assert_ne!(
 src/interned.rs:53	keep:limit	unwrap	const REVISIONS: NonZeroUsize = NonZeroUsize::new(DEFAULT_REVISIONS).unwrap();
-src/interned.rs:1074	keep:internal	assert	assert!(last_interned_at < current_revision);
-src/interned.rs:1097	keep:internal	unwrap	cursor.remove().unwrap();
-src/interned.rs:1123	keep:internal	panic	.unwrap_or_else(|_| panic!("interned value in LRU so must be in key_map"))
-src/interned.rs:1161	type:shard member	assert_eq	assert_eq!(
-src/interned.rs:1492	keep:misuse	panic	panic!(
+src/interned.rs:1072	keep:internal	assert	assert!(last_interned_at < current_revision);
+src/interned.rs:1095	keep:internal	unwrap	cursor.remove().unwrap();
+src/interned.rs:1121	keep:internal	panic	.unwrap_or_else(|_| panic!("interned value in LRU so must be in key_map"))
+src/interned.rs:1159	type:shard member	assert_eq	assert_eq!(
+src/interned.rs:1490	keep:misuse	panic	panic!(
 src/nonce.rs:31	keep:limit	expect	let next = value.checked_add(1).expect("storage nonce exhausted");
 src/nonce.rs:43	keep:limit	unwrap	Nonce(NonZeroU32::new(value).unwrap(), self.phantom)
 src/ownership.rs:201	type:ownership once	expect	.expect("ownership publication token exhausted");
@@ -57,14 +57,14 @@ src/table.rs:942	keep:poison	expect	.expect("collected exactly PAGE_LEN entries"
 src/table.rs:962	type:identity (storage brand)	assert	assert!(
 src/table.rs:1037	keep:internal	panic	panic!(
 src/table.rs:1073	type:identity (storage brand)	panic	panic!("`{id:?}` {reason}: it is a handle of another database")
-src/tracked_struct.rs:531	keep:misuse	expect	.expect("cannot create a tracked struct disambiguator outside of a tracked function")
-src/tracked_struct.rs:545	keep:misuse	expect	.expect("identity was reserved when creating this tracked struct")
-src/tracked_struct.rs:548	keep:misuse	expect	.expect("cannot store a tracked struct ID outside of a tracked function");
-src/tracked_struct.rs:809	type:liveness token	expect	.expect("a deleted slot of the free list is free to be reused");
-src/tracked_struct.rs:931	keep:poison	expect	.expect("generation maximum was checked before updating");
-src/tracked_struct.rs:1175	keep:misuse	panic	panic!("tracked struct is deleted, replaced, or write-locked")
-src/tracked_struct.rs:1243	keep:misuse	expect	.expect("tracked entry is deleted, replaced, or write-locked");
-src/tracked_struct.rs:1689	type:liveness token	panic	panic!("write lock taken; value leaked across threads or user functions not deterministic")
+src/tracked_struct.rs:527	keep:misuse	expect	.expect("cannot create a tracked struct disambiguator outside of a tracked function")
+src/tracked_struct.rs:541	keep:misuse	expect	.expect("identity was reserved when creating this tracked struct")
+src/tracked_struct.rs:544	keep:misuse	expect	.expect("cannot store a tracked struct ID outside of a tracked function");
+src/tracked_struct.rs:805	type:liveness token	expect	.expect("a deleted slot of the free list is free to be reused");
+src/tracked_struct.rs:927	keep:poison	expect	.expect("generation maximum was checked before updating");
+src/tracked_struct.rs:1171	keep:misuse	panic	panic!("tracked struct is deleted, replaced, or write-locked")
+src/tracked_struct.rs:1239	keep:misuse	expect	.expect("tracked entry is deleted, replaced, or write-locked");
+src/tracked_struct.rs:1685	type:liveness token	panic	panic!("write lock taken; value leaked across threads or user functions not deterministic")
 src/views.rs:333	type:identity (storage brand)	panic	panic!(
 src/zalsa.rs:801	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
 src/zalsa.rs:1971	type:identity (storage brand)	panic	panic!("ingredient `{name}` was not registered")

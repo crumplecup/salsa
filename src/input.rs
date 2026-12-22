@@ -99,6 +99,7 @@ impl<C: Configuration> Default for JarImpl<C> {
 
 impl<C: Configuration> Jar for JarImpl<C> {
     type Deps = ();
+    type Ingredients = (IngredientImpl<C>, Vec<FieldIngredientImpl<C>>);
 
     fn dependencies(_registrar: &mut crate::zalsa::Registrar) {}
 
@@ -106,15 +107,15 @@ impl<C: Configuration> Jar for JarImpl<C> {
         registrar: &mut crate::zalsa::Registrar,
         struct_index: crate::zalsa::IngredientIndex,
         _deps: (),
-    ) -> Vec<Box<dyn Ingredient>> {
+    ) -> Self::Ingredients {
         let struct_ingredient: IngredientImpl<C> =
             IngredientImpl::new(struct_index, registrar.columns_for(struct_index));
 
-        std::iter::once(Box::new(struct_ingredient) as _)
-            .chain((0..C::FIELD_DEBUG_NAMES.len()).map(|field_index| {
-                Box::new(<FieldIngredientImpl<C>>::new(struct_index, field_index)) as _
-            }))
-            .collect()
+        let field_ingredients = (0..C::FIELD_DEBUG_NAMES.len())
+            .map(|field_index| <FieldIngredientImpl<C>>::new(struct_index, field_index))
+            .collect();
+
+        (struct_ingredient, field_ingredients)
     }
 }
 

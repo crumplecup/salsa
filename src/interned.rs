@@ -389,6 +389,7 @@ impl<C: Configuration> Default for JarImpl<C> {
 
 impl<C: Configuration> Jar for JarImpl<C> {
     type Deps = ();
+    type Ingredients = IngredientImpl<C>;
 
     fn dependencies(_registrar: &mut crate::zalsa::Registrar) {}
 
@@ -396,11 +397,8 @@ impl<C: Configuration> Jar for JarImpl<C> {
         registrar: &mut crate::zalsa::Registrar,
         first_index: IngredientIndex,
         _deps: (),
-    ) -> Vec<Box<dyn Ingredient>> {
-        vec![Box::new(IngredientImpl::<C>::new(
-            first_index,
-            registrar.columns_for(first_index),
-        )) as _]
+    ) -> IngredientImpl<C> {
+        IngredientImpl::<C>::new(first_index, registrar.columns_for(first_index))
     }
 }
 

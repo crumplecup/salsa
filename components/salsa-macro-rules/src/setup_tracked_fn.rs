@@ -159,7 +159,9 @@ macro_rules! setup_tracked_fn {
         const _: () = {
             use ::salsa::plumbing as $zalsa;
 
-            struct $Configuration;
+            // As visible as the jar, which names it in the types of its ingredients.
+            #[doc(hidden)]
+            $vis struct $Configuration;
 
             $zalsa::register_jar! {
                 $zalsa::ErasedJar::erase::<$fn_name>()
@@ -183,7 +185,8 @@ macro_rules! setup_tracked_fn {
                     let _ = _assert_interned_inputs_are_salsa_values;
 
                     #[derive(Copy, Clone)]
-                    struct $InternedData<$db_lt>(
+                    #[doc(hidden)]
+                    $vis struct $InternedData<$db_lt>(
                         ::salsa::Id,
                         ::std::marker::PhantomData<fn() -> &$db_lt ()>,
                     );
@@ -611,6 +614,17 @@ macro_rules! setup_tracked_fn {
                 // the jars must be given in.
                 type Deps = $zalsa::IngredientIndices;
 
+                type Ingredients = $zalsa::macro_if! {
+                    if $needs_interner {
+                        (
+                            $zalsa::function::IngredientImpl<$Configuration>,
+                            $zalsa::interned::IngredientImpl<$Configuration>,
+                        )
+                    } else {
+                        $zalsa::function::IngredientImpl<$Configuration>
+                    }
+                };
+
                 fn dependencies(registrar: &mut $zalsa::Registrar) -> Self::Deps {
                     $zalsa::macro_if! {
                         if $needs_interner {
@@ -625,7 +639,7 @@ macro_rules! setup_tracked_fn {
                     registrar: &mut $zalsa::Registrar,
                     first_index: $zalsa::IngredientIndex,
                     deps: Self::Deps,
-                ) -> Vec<Box<dyn $zalsa::Ingredient>> {
+                ) -> Self::Ingredients {
                     let struct_index: $zalsa::IngredientIndices = $zalsa::macro_if! {
                         if $needs_interner {
                             first_index.successor(0).into()
@@ -649,14 +663,9 @@ macro_rules! setup_tracked_fn {
                     );
                     $zalsa::macro_if! {
                         if $needs_interner {
-                            vec![
-                                Box::new(fn_ingredient),
-                                Box::new(intern_ingredient),
-                            ]
+                            (fn_ingredient, intern_ingredient)
                         } else {
-                            vec![
-                                Box::new(fn_ingredient),
-                            ]
+                            fn_ingredient
                         }
                     }
                 }

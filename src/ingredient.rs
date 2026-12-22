@@ -21,6 +21,9 @@ pub trait Jar: Any {
     /// its index, so what it adds is before it.
     fn dependencies(registrar: &mut crate::zalsa::Registrar) -> Self::Deps;
 
+    /// The ingredients of the jar, as the types they are: nothing is erased until the registry holds them.
+    type Ingredients: IngredientSet;
+
     /// Create the ingredients given the index of the first one.
     ///
     /// All subsequent ingredients will be assigned contiguous indices.
@@ -28,7 +31,36 @@ pub trait Jar: Any {
         registrar: &mut crate::zalsa::Registrar,
         first_index: IngredientIndex,
         deps: Self::Deps,
-    ) -> Vec<Box<dyn Ingredient>>;
+    ) -> Self::Ingredients;
+}
+
+/// What a jar makes: one ingredient, a run of ingredients of one type, or a pair of those. It is what the registrar is given, and it is
+/// the one place where they are put in the registry (the one place that erases them, until the storage holds them as the types they are).
+pub trait IngredientSet {
+    /// The ingredients, in the order of their indices.
+    fn into_registry_order(self) -> Vec<Box<dyn Ingredient>>;
+}
+
+impl<I: Ingredient> IngredientSet for I {
+    fn into_registry_order(self) -> Vec<Box<dyn Ingredient>> {
+        vec![Box::new(self)]
+    }
+}
+
+impl<I: Ingredient> IngredientSet for Vec<I> {
+    fn into_registry_order(self) -> Vec<Box<dyn Ingredient>> {
+        self.into_iter()
+            .map(|ingredient| Box::new(ingredient) as Box<dyn Ingredient>)
+            .collect()
+    }
+}
+
+impl<A: IngredientSet, B: IngredientSet> IngredientSet for (A, B) {
+    fn into_registry_order(self) -> Vec<Box<dyn Ingredient>> {
+        let mut ingredients = self.0.into_registry_order();
+        ingredients.extend(self.1.into_registry_order());
+        ingredients
+    }
 }
 
 /// The jar of a tracked function: made only by the macro of tracked functions, so a door that wants a function (the registration of

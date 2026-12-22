@@ -12,7 +12,7 @@ use rustc_hash::FxHashMap;
 
 use super::ErasedJar;
 use crate::hash::TypeIdHasher;
-use crate::ingredient::Jar;
+use crate::ingredient::{IngredientSet, Jar};
 use crate::registry::Registry;
 use crate::table::column::{ErasedColumn, StructColumns};
 use crate::zalsa::IngredientIndex;
@@ -74,7 +74,7 @@ impl Registrar {
         let deps = J::dependencies(self);
         // A count past what an index can be is held back by the check below, that the ingredient has the index it was given.
         let index = IngredientIndex::from_stored(self.ingredients.len() as u32);
-        let ingredients = J::create_ingredients(self, index, deps);
+        let ingredients = J::create_ingredients(self, index, deps).into_registry_order();
         for mut ingredient in ingredients {
             let expected_index = ingredient.ingredient_index();
             if ingredient.as_resettable_mut().is_some() {

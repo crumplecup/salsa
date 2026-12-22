@@ -114,6 +114,7 @@ impl<A: Accumulator> Default for JarImpl<A> {
 
 impl<A: Accumulator> Jar for JarImpl<A> {
     type Deps = ();
+    type Ingredients = IngredientImpl<A>;
 
     fn dependencies(_registrar: &mut crate::zalsa::Registrar) {}
 
@@ -121,8 +122,8 @@ impl<A: Accumulator> Jar for JarImpl<A> {
         _registrar: &mut crate::zalsa::Registrar,
         first_index: IngredientIndex,
         _deps: (),
-    ) -> Vec<Box<dyn Ingredient>> {
-        vec![Box::new(<IngredientImpl<A>>::new(first_index))]
+    ) -> IngredientImpl<A> {
+        <IngredientImpl<A>>::new(first_index)
     }
 }
 

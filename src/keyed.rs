@@ -44,6 +44,7 @@ impl HasJar for KeyedHasJar {
 
 impl Jar for KeyedJar {
     type Deps = ();
+    type Ingredients = KeyedIngredient;
 
     fn dependencies(_registrar: &mut crate::zalsa::Registrar) {}
 
@@ -51,8 +52,8 @@ impl Jar for KeyedJar {
         _registrar: &mut crate::zalsa::Registrar,
         first_index: IngredientIndex,
         _deps: (),
-    ) -> Vec<Box<dyn Ingredient>> {
-        vec![Box::new(KeyedIngredient::new(first_index))]
+    ) -> KeyedIngredient {
+        KeyedIngredient::new(first_index)
     }
 }
 

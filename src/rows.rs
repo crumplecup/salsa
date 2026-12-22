@@ -826,6 +826,7 @@ impl HasJar for RowsHasJar {
 
 impl Jar for RowsJar {
     type Deps = ();
+    type Ingredients = RowsIngredient;
 
     fn dependencies(_registrar: &mut crate::zalsa::Registrar) {}
 
@@ -833,11 +834,11 @@ impl Jar for RowsJar {
         _registrar: &mut crate::zalsa::Registrar,
         first_index: IngredientIndex,
         _deps: (),
-    ) -> Vec<Box<dyn Ingredient>> {
-        vec![Box::new(RowsIngredient {
+    ) -> RowsIngredient {
+        RowsIngredient {
             index: first_index,
             table: Arc::default(),
-        })]
+        }
     }
 }
 
