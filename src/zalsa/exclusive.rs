@@ -25,7 +25,7 @@ use super::Zalsa;
 /// the set puts its memos back and says the handles they hold itself: nothing recovers a type from it, and there is no memo of another
 /// query that it could be given.
 #[cfg(feature = "persistence")]
-pub(crate) trait MemoSlotSet<Db>: Send {
+pub trait MemoSlotSet<Db>: Send {
     /// The query whose memos these are.
     fn ingredient_index(&self) -> IngredientIndex;
 
@@ -242,34 +242,10 @@ impl<'a, Db: Database> Inspected<'a, Db> {
             .restored_accumulator_replays(self.inspection)
     }
 
-    /// The query this ingredient is, if it is one.
-    #[cfg(feature = "persistence")]
-    #[inline]
-    pub(crate) fn as_function(&self) -> Option<InspectedFunction<'a, Db>> {
-        self.ingredient.is_function().then_some(InspectedFunction {
-            function: self.ingredient,
-            inspection: self.inspection,
-        })
-    }
-
     /// The ingredient itself, for what does not inspect (its index, its name, its kind).
     #[inline]
     pub(crate) fn ingredient_ref(&self) -> crate::ingredient_at::IngredientAt<'a, Db> {
         self.ingredient
-    }
-}
-
-/// A query of an inspected storage with the inspection made for it.
-#[cfg(feature = "persistence")]
-pub(crate) struct InspectedFunction<'a, Db: Database> {
-    function: crate::ingredient_at::IngredientAt<'a, Db>,
-    inspection: IngredientInspection<'a, Db>,
-}
-
-#[cfg(feature = "persistence")]
-impl<'a, Db: Database> InspectedFunction<'a, Db> {
-    pub(crate) fn inspected_memo(&self, input: Id) -> Option<ErasedMemo<'a>> {
-        self.function.inspected_memo(self.inspection, input)
     }
 }
 
@@ -283,7 +259,7 @@ pub(crate) struct MemoReclamation<'guard, Db: Database> {
 
 /// A reclamation of the storage the ingredient it is given to was found in: only [`ReclaimingFunction`] makes one.
 #[cfg(feature = "persistence")]
-pub(crate) struct OwnReclamation<'a, 'guard, Db: Database> {
+pub struct OwnReclamation<'a, 'guard, Db: Database> {
     access: &'a MemoReclamation<'guard, Db>,
 }
 

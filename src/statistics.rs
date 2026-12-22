@@ -226,20 +226,15 @@ pub fn last_forgotten() -> Vec<(&'static str, u64)> {
 static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
 
 /// Remember the name of the ingredient at `index`, so that a count by index can be said by name.
-#[inline]
+#[cfg(feature = "statistics")]
 pub(crate) fn note_ingredient_name(index: crate::IngredientIndex, name: &'static str) {
-    #[cfg(feature = "statistics")]
-    {
-        if let Ok(mut names) = NAMES.lock() {
-            let at = index.as_u32() as usize;
-            if names.len() <= at {
-                names.resize(at + 1, "");
-            }
-            names[at] = name;
+    if let Ok(mut names) = NAMES.lock() {
+        let at = index.as_u32() as usize;
+        if names.len() <= at {
+            names.resize(at + 1, "");
         }
+        names[at] = name;
     }
-    #[cfg(not(feature = "statistics"))]
-    let _ = (index, name);
 }
 
 /// How many memos of each query this process has deep-verified and how many dependencies those had, by the

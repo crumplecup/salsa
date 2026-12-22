@@ -1,7 +1,6 @@
 #![allow(clippy::undocumented_unsafe_blocks)] // TODO(#697) document safety
 
 use crate::Database;
-use crate::storage_layout::Jars;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
@@ -334,7 +333,7 @@ impl<C: Configuration> crate::ingredient::KeptFieldSet for KeptSet<C> {
 /// identity and ID pairs to seed the map on the next execution.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Copy, Clone)]
 #[cfg_attr(feature = "persistence", derive(serde::Serialize, serde::Deserialize))]
-pub(crate) struct Identity {
+pub struct Identity {
     // Conceptually, this contains an `IdentityHash`, but using `IdentityHash` directly will grow the size
     // of this struct struct by a `std::mem::size_of::<usize>()` due to unusable padding. To avoid this increase
     // in size, we inline the fields of `IdentityHash`.

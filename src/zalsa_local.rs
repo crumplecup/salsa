@@ -699,7 +699,7 @@ impl std::panic::RefUnwindSafe for ZalsaLocal {}
 /// Summarizes "all the inputs that a query used" and "all the outputs it has written to".
 #[derive(Debug)]
 // #[derive(Clone)] cloning this is expensive, so we don't derive
-pub(crate) struct QueryRevisions {
+pub struct QueryRevisions {
     /// The most revision in which some input changed.
     pub(crate) changed_at: Revision,
 

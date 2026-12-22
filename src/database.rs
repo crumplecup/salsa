@@ -1,36 +1,8 @@
 use std::borrow::Cow;
-use std::ptr::NonNull;
 
 use crate::zalsa::{IngredientIndex, ZalsaDatabase};
 use crate::zalsa_local::CancellationToken;
 use crate::{Durability, Revision};
-
-#[derive(Copy, Clone)]
-#[repr(transparent)]
-pub struct RawDatabase<'db, Db: Database> {
-    pub(crate) ptr: NonNull<()>,
-    _marker: std::marker::PhantomData<&'db Db>,
-}
-
-impl<'db, Db: Database + ?Sized> From<&'db Db> for RawDatabase<'db, Db> {
-    #[inline]
-    fn from(db: &'db Db) -> Self {
-        RawDatabase {
-            ptr: NonNull::from(db).cast(),
-            _marker: std::marker::PhantomData,
-        }
-    }
-}
-
-impl<'db, Db: Database + ?Sized> From<&'db mut Db> for RawDatabase<'db, Db> {
-    #[inline]
-    fn from(db: &'db mut Db) -> Self {
-        RawDatabase {
-            ptr: NonNull::from(db).cast(),
-            _marker: std::marker::PhantomData,
-        }
-    }
-}
 
 /// The trait implemented by all Salsa databases.
 /// You can create your own subtraits of this trait using the `#[salsa::db]`(`crate::db`) procedural macro.
@@ -442,18 +414,18 @@ pub trait Database: Send + ZalsaDatabase {
 /// The ids of the tracked structs of the ingredient named `name` that exist, without reading any of them: what a state that
 /// was restored holds of a struct before the query that makes it again has.
 #[cfg(feature = "persistence")]
-pub fn live_struct_ids<Db: ?Sized + Database>(db: &Db, name: &str) -> Vec<crate::Id> {
+pub fn live_struct_ids<Db: Database>(db: &Db, name: &str) -> Vec<crate::Id> {
     db.zalsa().live_struct_ids(name)
 }
 
-pub fn current_revision<Db: ?Sized + Database>(db: &Db) -> Revision {
+pub fn current_revision<Db: Database>(db: &Db) -> Revision {
     db.zalsa().current_revision()
 }
 
 /// The value of type `T` that belongs to this database: made with `T::default()` the first time it is asked for,
 /// shared by the database's handles, and dropped with it.
 #[cfg(feature = "persistence")]
-pub fn extension<T: std::any::Any + Send + Sync + Default, Db: ?Sized + Database>(
+pub fn extension<T: std::any::Any + Send + Sync + Default, Db: Database>(
     db: &Db,
 ) -> std::sync::Arc<T> {
     db.zalsa().extension::<T>()
@@ -1922,6 +1894,10 @@ mod memory_usage {
 
     impl<Db: crate::Database> ScratchExt for Db {}
 
+/// What the proof borrows when nothing is walked: the database, for `'db`, exclusively.
+#[cfg(not(feature = "persistence"))]
+type Borrow<'db, Db> = std::marker::PhantomData<(&'db mut (), fn() -> Db)>;
+
 /// The proof that a database is used by nothing else for as long as it is held: made by
 /// [`Database::exclusive`], and by nothing else.
 ///
@@ -1953,7 +1929,7 @@ pub struct Exclusive<'db, Db: Database> {
     zalsa: &'db mut crate::zalsa::Zalsa<Db>,
     /// Without persistence there is no walker, so the proof is the borrow and nothing more.
     #[cfg(not(feature = "persistence"))]
-    _borrow: std::marker::PhantomData<(&'db mut (), fn() -> Db)>,
+    _borrow: Borrow<'db, Db>,
 }
 
 impl<Db: Database> std::fmt::Debug for Exclusive<'_, Db> {

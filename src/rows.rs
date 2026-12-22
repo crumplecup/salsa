@@ -30,7 +30,6 @@
 //! and restored after the memos that name them), saved as pages: runs of rows with numbers one after another. A save that made
 //! rows adds a page to the file and leaves the pages of the last save where they are.
 
-use crate::storage_layout::Jars;
 use crate::Database;
 use parking_lot::RwLock;
 use std::cell::RefCell;
@@ -810,12 +809,10 @@ use std::fmt;
 
 use crate::function::VerifyResult;
 use crate::hash::{FxHashSet, FxIndexSet};
-use crate::ingredient::{Ingredient, Jar, Location};
-use crate::zalsa::{HasJar, IngredientIndex, JarKind, Zalsa};
+use crate::ingredient::{Ingredient, Location};
+use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{DatabaseKeyIndex, Id, Revision};
-
-/// The jar of the table of rows, registered with every database that persists.
 
 /// The rows of a database, saved and restored as an ingredient: after the values that name them when saving, and after the memos
 /// that hold those values when restoring (a value is not decoded until something reads it).

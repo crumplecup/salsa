@@ -18,8 +18,9 @@
 //! the group's first query collects what it reaches. Without that, a group of K queries that
 //! all call each other is walked along every path through it, K! times.
 
-use crate::Database;
+#[cfg(feature = "persistence")]
 use crate::durability::Durability;
+use crate::Database;
 #[cfg(feature = "persistence")]
 use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
 #[cfg(feature = "persistence")]

@@ -12,7 +12,9 @@ use crate::ingredient::OwnZalsa;
 use crate::hash::{FxHashSet, FxIndexSet};
 use crate::zalsa_local::QueryEdge;
 use crate::function::VerifyResult;
+#[cfg(feature = "persistence")]
 use crate::ingredient::Location;
+#[cfg(feature = "persistence")]
 use crate::zalsa::JarKind;
 
 /// What an operation holds of the borrows and the database it is made for.
@@ -277,6 +279,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
         }
     }
 
+    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
     pub(crate) fn ingredient_index(&self) -> IngredientIndex {
         self.index
     }
@@ -342,6 +345,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     
+    #[cfg(feature = "persistence")]
     pub(crate) fn should_serialize(&self)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
@@ -362,6 +366,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     
+    #[cfg(feature = "persistence")]
     pub(crate) fn field_changed_at(&self, _id: Id)  -> Option<Revision> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
@@ -584,6 +589,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     
+    #[cfg(feature = "persistence")]
     pub(crate) fn location(&self)  -> &'static Location {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
@@ -604,6 +610,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     
+    #[cfg(feature = "persistence")]
     pub(crate) fn jar_kind(&self)  -> JarKind {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
@@ -704,6 +711,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     
+    #[cfg(feature = "persistence")]
     pub(crate) fn is_tracked_struct(&self)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
@@ -1035,6 +1043,39 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
     }
 
+    #[cfg(feature = "accumulator")]
+    #[cfg(not(feature = "persistence"))]
+    pub(crate) fn accumulated(&self, db: &'z Db, key_index: Id)  -> (
+        Option<&'z crate::accumulator::accumulated_map::AccumulatedMap>,
+        crate::accumulator::accumulated_map::InputAccumulatedValues,
+    ) {
+        // The operation: what the visit does with the ingredient it is given.
+        struct Op<'o, Db: Database> {
+            db: &'o Db, key_index: Id,
+            _o: Marker<'o, Db>,
+        }
+        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+            type Out<'a> = (
+        Option<&'a crate::accumulator::accumulated_map::AccumulatedMap>,
+        crate::accumulator::accumulated_map::InputAccumulatedValues,
+    ) where Self: 'a;
+            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
+                ingredient.accumulated(self.db, self.key_index)
+            }
+            fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <(
+        Option<&'a crate::accumulator::accumulated_map::AccumulatedMap>,
+        crate::accumulator::accumulated_map::InputAccumulatedValues,
+    ) as Absent>::absent() }
+        }
+        match self.slot {
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { db, key_index, _o: ::std::marker::PhantomData }),
+            None => <(
+        Option<&'z crate::accumulator::accumulated_map::AccumulatedMap>,
+        crate::accumulator::accumulated_map::InputAccumulatedValues,
+    ) as Absent>::absent(),
+        }
+    }
+
     #[cfg(feature = "salsa_unstable")]
     pub(crate) fn memory_usage(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>)  -> Option<Vec<crate::database::SlotInfo>> {
         // The operation: what the visit does with the ingredient it is given.
@@ -1056,6 +1097,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     
+    #[cfg(feature = "persistence")]
     pub(crate) fn is_persistable(&self)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
@@ -1256,6 +1298,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     
+    #[cfg(feature = "persistence")]
     pub(crate) fn answers_without_a_revision(&self)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {

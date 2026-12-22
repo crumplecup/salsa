@@ -1,5 +1,4 @@
 use crate::Database;
-use crate::storage_layout::Jars;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -22,8 +21,6 @@ use crate::{DatabaseKeyIndex, Id, Revision};
 /// structs.
 pub struct FieldIngredientImpl<C: Configuration> {
     index: IngredientIndex,
-    /// The ingredient of the struct, which owns the slots that this field is read in.
-    struct_index: IngredientIndex,
     field_index: usize,
     phantom: PhantomData<fn() -> Value<C>>,
 }
@@ -39,7 +36,6 @@ where
     pub(super) fn new(struct_index: IngredientIndex, field_index: usize) -> Self {
         Self {
             index: struct_index.successor(field_index),
-            struct_index,
             field_index,
             phantom: PhantomData,
         }

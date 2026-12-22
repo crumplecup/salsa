@@ -1,3 +1,4 @@
+#[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
 use crate::Database;
 use std::alloc::Layout;
 use std::any::{Any, TypeId};

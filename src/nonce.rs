@@ -50,13 +50,6 @@ impl<T> std::hash::Hash for Nonce<T> {
     }
 }
 
-impl<T> Nonce<T> {
-    #[cfg(not(feature = "inventory"))]
-    pub(crate) fn into_u32(self) -> NonZeroU32 {
-        self.0
-    }
-}
-
 #[cfg(all(test, not(shuttle)))]
 mod tests {
     use super::*;

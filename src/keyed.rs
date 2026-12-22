@@ -11,13 +11,12 @@
 //! when its map is made with no map before it to say it against, [`touch_all`] says that every key of that scope
 //! changed, and no key of another does.
 
-use crate::storage_layout::Jars;
 use std::fmt;
 
 use crate::function::VerifyResult;
 use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
-use crate::ingredient::{Ingredient, Jar, Location};
-use crate::zalsa::{HasJar, IngredientIndex, JarKind, Zalsa};
+use crate::ingredient::{Ingredient, Location};
+use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{Database, DatabaseKeyIndex, Durability, Id, Revision};
 
@@ -32,8 +31,6 @@ pub fn counts() -> (u64, u64) {
         TOUCHES.load(std::sync::atomic::Ordering::Relaxed),
     )
 }
-
-/// The jar of the keyed ingredient, registered with every database.
 
 /// What is known of the keys.
 #[derive(Default)]

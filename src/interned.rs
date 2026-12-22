@@ -1,5 +1,4 @@
 use crate::Database;
-use crate::storage_layout::Jars;
 use std::borrow::Cow;
 use std::cell::UnsafeCell;
 use std::fmt;

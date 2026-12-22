@@ -1,12 +1,11 @@
-use crate::storage_layout::Jars;
-use std::any::{Any, TypeId};
+use std::any::Any;
 use std::fmt;
 
 use crate::Database;
 use crate::function::{VerifyResult};
 use crate::hash::{FxHashSet, FxIndexSet};
 use crate::table::Table;
-use crate::zalsa::{IngredientIndex, JarKind, Zalsa, transmute_data_mut_ptr, transmute_data_ptr};
+use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{DatabaseKeyIndex, Id, Revision};
 

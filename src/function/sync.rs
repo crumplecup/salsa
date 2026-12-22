@@ -153,7 +153,7 @@ impl ClaimState {
 ///
 /// What is tracked of a key is in its cell, which is in the column of the query at the slot of the struct that the key names. The table is
 /// the locks of the shards that order the reads and writes of the cells, and which of them a key is in.
-pub(crate) struct SyncTable {
+pub struct SyncTable {
     shards: Box<[CachePadded<SyncShard>]>,
     ingredient: IngredientIndex<crate::zalsa::Function>,
 }
@@ -165,7 +165,7 @@ struct SyncShard {
     ingredient: IngredientIndex<crate::zalsa::Function>,
 }
 
-pub(crate) enum ClaimResult<'a, Guard> {
+pub enum ClaimResult<'a, Guard> {
     /// Successfully claimed the query.
     Claimed(Guard),
     /// Can't claim the query because it is running on an other thread.
@@ -672,7 +672,7 @@ impl<Db: Database> std::fmt::Debug for ClaimGuard<'_, Db> {
 /// For example: if query `a` transferred its ownership to query `b`, and this thread holds
 /// the lock for `b`, then this thread can also claim `a` — but only when using [`Self::Allow`].
 #[derive(Copy, Clone, PartialEq, Eq)]
-pub(crate) enum Reentrancy {
+pub enum Reentrancy {
     /// Allow `try_claim` to reclaim a query's that transferred its ownership to a query
     /// hold by this thread.
     Allow,

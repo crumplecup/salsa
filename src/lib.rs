@@ -559,9 +559,6 @@ pub mod plumbing {
     pub use crate::tracked_struct::{TrackedStructInDb, update_field};
     #[cfg(feature = "persistence")]
     pub use crate::variants::{KeepPass, KeepWork};
-    
-    #[cfg(feature = "persistence")]
-    
     #[cfg(feature = "persistence")]
     pub use crate::zalsa::MemoMutation;
     #[cfg(feature = "persistence")]

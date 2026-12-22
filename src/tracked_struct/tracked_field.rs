@@ -1,5 +1,4 @@
 use crate::Database;
-use crate::storage_layout::Jars;
 use std::marker::PhantomData;
 
 use crate::function::VerifyResult;

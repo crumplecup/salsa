@@ -1,6 +1,5 @@
 //! Basic test of accumulator functionality.
 
-use crate::storage_layout::Jars;
 use std::any::Any;
 use std::fmt;
 use std::marker::PhantomData;

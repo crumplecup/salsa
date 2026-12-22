@@ -18,7 +18,7 @@ pub(crate) fn current_thread_id() -> thread::ThreadId {
 /// is held anywhere names a thread that is running, and a process that makes and ends threads for as long as it likes does not run
 /// out of numbers: it takes as many threads running at once as a number can name (2^32).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct ThreadNo(std::num::NonZeroU32);
+pub struct ThreadNo(std::num::NonZeroU32);
 
 impl std::fmt::Debug for ThreadNo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

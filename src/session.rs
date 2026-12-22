@@ -224,8 +224,6 @@ pub fn with_session<'s, R, Db: Database>(
     db: &'s Db,
     job: impl for<'b> FnOnce(&Session<'s, 'b, Db>) -> R,
 ) -> Result<R, Cancelled>
-where
-    Db: Database,
 {
     let mark = Cancelled::mark();
     let ran = Cancelled::catch(AssertUnwindSafe(|| {
@@ -392,8 +390,6 @@ pub fn with_query<'s, R, Db: Database>(
     db: &'s Db,
     body: impl for<'b> FnOnce(&Query<'s, 'b, Db>) -> R,
 ) -> Result<R, NoQueryRunning>
-where
-    Db: Database,
 {
     crate::attach::attach_query(db, |zalsa, zalsa_local| {
         let (running, _) = zalsa_local.active_query().ok_or(NoQueryRunning)?;
@@ -451,8 +447,6 @@ pub fn with_movement<'s, R, Db: Database>(
     db: &'s Db,
     conductor: impl for<'b> FnOnce(&Movement<'s, 'b, Db>) -> R,
 ) -> Result<R, Cancelled>
-where
-    Db: Database,
 {
     let mark = Cancelled::mark();
     let movement = Movement {

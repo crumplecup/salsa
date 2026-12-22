@@ -6,7 +6,6 @@ pub(crate) use exclusive::{MemoReclamation, OwnReclamation};
 #[cfg(feature = "persistence")]
 pub(crate) use exclusive::{MemoSlotSet, OwnedFields, OwnedSlots};
 #[doc(hidden)]
-
 #[cfg(feature = "persistence")]
 pub use exclusive::ExclusiveMemo;
 #[cfg(feature = "persistence")]
@@ -274,6 +273,7 @@ impl IngredientIndex {
         IngredientIndex(self.0 + 1 + index as u32, std::marker::PhantomData)
     }
 
+    #[cfg(feature = "persistence")]
     #[inline(always)]
     pub(crate) fn at_offset(self, offset: usize) -> Self {
         IngredientIndex(self.0 + offset as u32, std::marker::PhantomData)
@@ -505,7 +505,13 @@ impl<Db: Database> Zalsa<Db> {
     pub(crate) fn new(
         event_callback: Option<crate::storage::EventCallback<Db>>,
     ) -> Self {
-        Self::with_jars(event_callback, <Db::Jars as Jars<Db>>::build())
+        let this = Self::with_jars(event_callback, <Db::Jars as Jars<Db>>::build());
+        #[cfg(feature = "statistics")]
+        for at in 0..<Db::Jars as Jars<Db>>::COUNT {
+            let index = IngredientIndex::at(at);
+            crate::statistics::note_ingredient_name(index, this.ingredient_at(index).debug_name());
+        }
+        this
     }
 
     fn with_jars(
@@ -539,7 +545,6 @@ impl<Db: Database> Zalsa<Db> {
                 decoded_memos: Vec::new(),
             },
             scratch_epoch: 0,
-            #[cfg(feature = "persistence")]
             #[cfg(feature = "persistence")]
             layer_started: Revision::start(),
             #[cfg(feature = "persistence")]
@@ -809,6 +814,7 @@ impl<Db: Database> Zalsa<Db> {
     }
 
     /// Whether this storage has an ingredient with this index: an index that came from a saved state is only as good as the state.
+    #[cfg(feature = "persistence")]
     #[inline]
     pub(crate) fn has_ingredient(&self, index: IngredientIndex) -> bool {
         <Db::Jars as Jars<Db>>::admit(index).is_some()
@@ -952,12 +958,14 @@ impl<Db: Database> Zalsa<Db> {
     }
 
     /// The ingredients every database has.
+    #[cfg(feature = "persistence")]
     #[inline]
     pub(crate) fn universal(&self) -> &crate::storage_layout::Universal {
         self.store.ingredients_vec.universal()
     }
 
     /// Every ingredient of this storage, in the order of their indices.
+    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
     pub(crate) fn ingredients(&self) -> impl Iterator<Item = crate::ingredient_at::IngredientAt<'_, Db>> {
         (0..<Db::Jars as Jars<Db>>::COUNT).map(|index| self.ingredient_at(IngredientIndex::from_stored(index)))
     }
@@ -1758,30 +1766,6 @@ where
     S: HasJar<Db>,
     Db: StoresJar<<S as HasJar<Db>>::Jar>,
 {
-}
-
-/// Given a wide pointer `T`, extracts the data pointer (typed as `U`).
-///
-/// # Safety
-///
-/// `U` must be correct type for the data pointer.
-pub(crate) unsafe fn transmute_data_ptr<T: ?Sized, U>(t: &T) -> &U {
-    let t: *const T = t;
-    let u: *const U = t as *const U;
-    // SAFETY: the caller must guarantee that `T` is a wide pointer for `U`
-    unsafe { &*u }
-}
-
-/// Given a wide pointer `T`, extracts the data pointer (typed as `U`).
-///
-/// # Safety
-///
-/// `U` must be correct type for the data pointer.
-pub(crate) unsafe fn transmute_data_mut_ptr<T: ?Sized, U>(t: &mut T) -> &mut U {
-    let t: *mut T = t;
-    let u: *mut U = t as *mut U;
-    // SAFETY: the caller must guarantee that `T` is a wide pointer for `U`
-    unsafe { &mut *u }
 }
 
 /// The memos of one state of a flip, by query and key: what a flip changed, kept as it was computed, to be put back in the slots when the state comes back.

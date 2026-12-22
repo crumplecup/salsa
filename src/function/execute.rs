@@ -549,7 +549,7 @@ where
         let searched = search_kept(
             &Search {
                 zalsa,
-                db: db,
+                db,
                 claim,
                 query_name: C::DEBUG_NAME,
                 id,

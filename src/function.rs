@@ -3,11 +3,13 @@ pub(crate) use memo::ErasedMemo;
 pub(crate) use memo::MemoHeader;
 pub(crate) use sync::{ClaimGuard, ClaimResult, Reentrancy, SyncGuard, SyncOwner, SyncTable};
 
-use crate::Database;
+#[cfg(all(feature = "accumulator", feature = "persistence"))]
+use std::sync::OnceLock;
+#[cfg(feature = "persistence")]
 use crate::zalsa::ZalsaDatabase;
+use crate::Database;
 use std::any::Any;
 use std::fmt;
-use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
 use crate::cycle::{CycleRecoveryStrategy, IterationStamp, ProvisionalStatus};

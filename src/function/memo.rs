@@ -173,7 +173,7 @@ pub(super) enum SpilledAt {
 
 /// A shared handle to a [`Memo`] that does not say its query: the header, which every memo has, and the memo as what every memo is.
 #[derive(Clone, Copy)]
-pub(crate) struct ErasedMemo<'db> {
+pub struct ErasedMemo<'db> {
     header: &'db MemoHeader,
     memo: &'db dyn crate::table::memo::Memo,
 }
@@ -419,7 +419,7 @@ impl<'memo> ErasedMemo<'memo> {
 }
 
 #[derive(Debug)]
-pub(crate) struct MemoHeader {
+pub struct MemoHeader {
     /// Last revision when this memo was verified; this begins
     /// as the current revision.
     pub(super) verified_at: AtomicRevision,
