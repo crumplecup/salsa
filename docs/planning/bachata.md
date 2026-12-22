@@ -669,6 +669,23 @@ under proof-taking reads only. Order: (a) make the proof-taking reads the only i
 `OnceLock` pages for inputs under them; (c) `set_field` on `&mut` owned pages; (d) the same for interned and tracked structs, whose locks (the
 revision read lock, validation) become methods of the owner's typed page; (e) delete the wrapper door as users move.
 
+The rip-out list (2026-12-21, direction from the user: the type-safe architecture replaces the erasure solutions built on the unsafe core,
+it does not wrap them). Counted lines mentioning `unsafe` / `dyn` / `TypeId`, and what replaces each:
+- `table.rs` 45 / 0 / 32 (`Page` as `NonNull<()>` + `SlotVTable` of function pointers + `view_as`): ingredient-owned typed pages (`OnceLock` slots),
+  headers in the table for owner-from-id; the vtable and the casts go.
+- `interned.rs` 37 / 10 / 2 (the largest: the LRU and the value slots as raw pointers): the slot lifecycle as typed states under the owner's
+  `&mut`/shard lock; to be read and designed on its own, it is the biggest single block of `unsafe` left.
+- `views.rs` 11 / 14 / 9 and `zalsa.rs` downcasters: queries generic over `Db: View`; the registry of casters goes (`ViewsOf` retires).
+- `registry.rs` 0 / 8 and `ingredient.rs` 5 / 27 / 9 and `function.rs` 0 / 19 (`Vec<Box<dyn Ingredient>>`, `as_function` / `as_layered` kind
+  checks): the typed list and closed-world dispatch; the kinds become arms.
+- `ingredient_cache.rs` 2 / 0 / 8 (static caches keyed by `TypeId`, `assert_type_unchecked`): the `HasJar` projection; the caches go.
+- `table/column.rs` 8 / 13 / 4 (memo columns without their type): typed columns owned by the function ingredient and read through its arm.
+- `restore.rs` (ingredient deserialization is "type-erased" by its own comment): restoring through the typed list, one arm per ingredient.
+- `Detached` has no serde, so a kept handle cannot be persisted: it saves as the id, and the restore context (`RestoreContext::enter` in
+  `restore.rs`, today carrying error state only) is extended to carry the restoring storage's nonce to re-stamp it; the repro test comes first.
+Each item is removed, not wrapped: a replacement lands only with its erased predecessor deleted in the same step, so the `unsafe` count
+falls with every commit instead of a second mechanism growing beside the first.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
