@@ -170,6 +170,18 @@ impl<C: Configuration> Clone for Resolved<'_, C> {
 impl<C: Configuration> Copy for Resolved<'_, C> {}
 
 impl<'db, C: Configuration> Resolved<'db, C> {
+    /// A value that is not reused for as long as `'db`: made by `resolve`, which validated it in the current revision, and by the
+    /// slot that retained it (`ValidatedSlot`), the only two ways to such a value.
+    pub(super) fn retained(value: &'db Value<C>) -> Self {
+        Self(value)
+    }
+
+    /// The slot.
+    #[cfg(any(feature = "salsa_unstable", all(test, feature = "persistence")))]
+    pub(super) fn value(self) -> &'db Value<C> {
+        self.0
+    }
+
     /// The fields of the value.
     #[inline(always)]
     pub fn fields(self) -> &'db C::Fields<'db> {
@@ -321,17 +333,12 @@ where
     #[cfg(feature = "persistence")]
     fn inspected<'a>(
         inspection: &'a crate::zalsa::MemoInspection<'_>,
-    ) -> impl Iterator<Item = (Id, persistence::Inspected<'a, C>)> + 'a {
+    ) -> impl Iterator<Item = (Id, Inspected<'a, C>)> + 'a {
         inspection
             .storage()
             .table()
             .slots_of::<Value<C>>()
-            .map(|(_, value)| {
-                (
-                    value.lru.id.load(),
-                    persistence::Inspected::of(value, inspection),
-                )
-            })
+            .map(|(_, value)| (value.lru.id.load(), Inspected::of(value, inspection)))
     }
 
     /// The id of the value the initialized slot `slot` holds, in the inspected storage.
@@ -341,21 +348,6 @@ where
         value.lru.id.load()
     }
 
-    /// Fields of this interned struct.
-    #[cfg(any(feature = "salsa_unstable", feature = "persistence"))]
-    pub(crate) fn fields_ref<'db>(&'db self) -> &'db C::Fields<'db> {
-        // SAFETY: The public entry API only exposes this value through a
-        // ValidatedSlot, which retains its generation for the database borrow.
-        let fields = unsafe { &*self.fields.get() };
-        C::fields_erasure().restore(fields)
-    }
-
-    /// Fields of this interned struct.
-    #[cfg(feature = "salsa_unstable")]
-    pub fn fields<'db>(&'db self) -> &'db C::Fields<'db> {
-        self.fields_ref()
-    }
-
     /// Returns memory usage information about the interned value that `self` is the slot `id` of.
     #[cfg(all(not(shuttle), feature = "salsa_unstable"))]
     fn memory_usage(
@@ -363,7 +355,7 @@ where
         inspection: crate::zalsa::IngredientInspection<'_>,
         id: Id,
     ) -> crate::database::SlotInfo {
-        let heap_size = C::heap_size(self.fields());
+        let heap_size = C::heap_size(Inspected::of(self, &inspection).fields());
         let memos = inspection.memo_memory_usage(id);
 
         crate::database::SlotInfo {
@@ -374,6 +366,43 @@ where
             heap_size_of_fields: heap_size,
             memos,
         }
+    }
+}
+
+#[cfg(any(feature = "persistence", all(not(shuttle), feature = "salsa_unstable")))]
+/// A value of the inspected storage, which can be saved because the inspection that it was made
+/// with is held: `Value::inspected` is the only way to have one.
+pub(crate) struct Inspected<'a, C: Configuration>(&'a Value<C>);
+
+#[cfg(any(feature = "persistence", all(not(shuttle), feature = "salsa_unstable")))]
+impl<'a, C: Configuration> Inspected<'a, C> {
+    /// `value`, which `inspection` is of the storage of.
+    pub(crate) fn of(
+        value: &'a Value<C>,
+        _inspection: &'a crate::zalsa::MemoInspection<'_>,
+    ) -> Self {
+        Self(value)
+    }
+
+    /// The fields as they are held: the inspection holds the exclusive guard of the storage, so nothing reuses the slot or writes
+    /// its fields while this lives.
+    pub(crate) fn internal_fields(&self) -> &'a C::Fields<'static> {
+        // SAFETY: As above: an `Inspected` is made only with an inspection.
+        unsafe { &*self.0.fields.get() }
+    }
+
+    /// The fields, as `from_internal_data` restores their lifetime.
+    pub(crate) fn fields(&self) -> &'a C::Fields<'a> {
+        IngredientImpl::<C>::from_internal_data(self.internal_fields())
+    }
+}
+
+#[cfg(any(feature = "persistence", all(not(shuttle), feature = "salsa_unstable")))]
+impl<C: Configuration> std::ops::Deref for Inspected<'_, C> {
+    type Target = Value<C>;
+
+    fn deref(&self) -> &Value<C> {
+        self.0
     }
 }
 
@@ -803,7 +832,7 @@ where
             C::DEBUG_NAME,
         );
 
-        Resolved(value)
+        Resolved::retained(value)
     }
 
     pub fn reset(&mut self, zalsa_mut: &mut Zalsa) {
@@ -986,6 +1015,20 @@ struct Locked<'g, 'db, C: Configuration> {
     brand: Brand<'g>,
 }
 
+/// The lock `'g` is held. The key map calls back while it rehashes, with the keys of this shard and no one else's, and that is all
+/// that hashing a key needs.
+#[derive(Clone, Copy)]
+struct LockHeld<'g>(Brand<'g>);
+
+impl LockHeld<'_> {
+    /// Hashes the value by its fields, as the key map does.
+    fn hash_key<C: Configuration>(self, ingredient: &IngredientImpl<C>, key: &ValueKey<C>) -> u64 {
+        // SAFETY: The keys of the key map of a shard are values of this shard, which are good for as long as the ingredient is, and
+        // the lock of the shard is held, which is what protects their fields.
+        unsafe { ingredient.hasher.hash_one(&*key.value().fields.get()) }
+    }
+}
+
 /// A value that is in the shard of the lock `'g`.
 struct Member<'g, 'db, C: Configuration> {
     value: &'db Value<C>,
@@ -1022,15 +1065,9 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
         ShardIndex(self.index).as_u16()
     }
 
-    /// Hashes the value by its fields, as the key map does.
-    ///
-    /// # Safety
-    ///
-    /// The lock of the shard of `key` must be held.
-    unsafe fn hash_key(ingredient: &IngredientImpl<C>, key: &ValueKey<C>) -> u64 {
-        // SAFETY: The keys of a shard are values of this ingredient, which are good for as long as it is.
-        // The caller holds the lock of the shard.
-        unsafe { ingredient.hasher.hash_one(&*key.value().fields.get()) }
+    /// The proof, for what is given to the key map to call back (it rehashes with it), that this lock is held.
+    fn held(&self) -> LockHeld<'g> {
+        LockHeld(PhantomData)
     }
 
     /// The value of the shard that has these fields.
@@ -1175,9 +1212,8 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
 
     /// Makes room for a value in the key map, which does not call user code again until it is inserted.
     fn reserve(&mut self) {
-        let ingredient = self.ingredient;
-        // SAFETY: This is the lock of the shard of every value whose key is hashed.
-        let hasher = |key: &ValueKey<C>| unsafe { Self::hash_key(ingredient, key) };
+        let (ingredient, held) = (self.ingredient, self.held());
+        let hasher = move |key: &ValueKey<C>| held.hash_key(ingredient, key);
         self.shard.key_map.reserve(&hasher);
     }
 
@@ -1199,9 +1235,8 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
 
     /// Puts the key of a value of the shard into the key map.
     fn keep_key(&mut self, hash: u64, value: &Value<C>) {
-        let ingredient = self.ingredient;
-        // SAFETY: This is the lock of the shard of every value whose key is hashed.
-        let hasher = |key: &ValueKey<C>| unsafe { Self::hash_key(ingredient, key) };
+        let (ingredient, held) = (self.ingredient, self.held());
+        let hasher = move |key: &ValueKey<C>| held.hash_key(ingredient, key);
         self.shard
             .key_map
             .insert(hash, ValueKey::new(value), &hasher);
@@ -1312,7 +1347,7 @@ where
     ) {
         // Only initialized slots, whose fields the inspection keeps from being reused.
         for (id, value) in Value::<C>::inspected(&inspection) {
-            C::trace_fields(value.fields_ref(), tracer);
+            C::trace_fields(value.fields(), tracer);
             // The memos of queries that are asked of this value are in its slot: found here, once, and not by each query.
             self.columns.trace_slot(
                 &crate::table::Table::inspected_guard(&inspection, id),
@@ -2026,27 +2061,7 @@ mod persistence {
         }
     }
 
-    /// A value of the inspected storage, which can be saved because the inspection that it was made
-    /// with is held: `Value::inspected` is the only way to have one.
-    pub(super) struct Inspected<'a, C: Configuration>(&'a Value<C>);
-
-    impl<'a, C: Configuration> Inspected<'a, C> {
-        /// `value`, which `inspection` is of the storage of.
-        pub(super) fn of(
-            value: &'a Value<C>,
-            _inspection: &'a crate::zalsa::MemoInspection<'_>,
-        ) -> Self {
-            Self(value)
-        }
-    }
-
-    impl<C: Configuration> std::ops::Deref for Inspected<'_, C> {
-        type Target = Value<C>;
-
-        fn deref(&self) -> &Value<C> {
-            self.0
-        }
-    }
+    use super::Inspected;
 
     impl<C> serde::Serialize for Inspected<'_, C>
     where

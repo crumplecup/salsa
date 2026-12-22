@@ -1,6 +1,6 @@
 //! Revision-retained access to an initialized interned slot.
 
-use super::{Configuration, IMMORTAL, IngredientImpl, Value};
+use super::{Configuration, IMMORTAL, IngredientImpl, Resolved, Value};
 use crate::ingredient_cache::Bound;
 use crate::{Event, EventKind, Id};
 
@@ -12,7 +12,7 @@ pub(super) struct ValidatedSlot<'db, C: Configuration> {
         not(any(feature = "persistence", feature = "salsa_unstable")),
         allow(dead_code)
     )]
-    value: &'db Value<C>,
+    value: Resolved<'db, C>,
     id: Id,
 }
 
@@ -72,7 +72,10 @@ impl<'db, C: Configuration> ValidatedSlot<'db, C> {
             value.lru.last_interned_at.store(retained);
             id
         };
-        Some(Self { value, id })
+        Some(Self {
+            value: Resolved::retained(value),
+            id,
+        })
     }
 
     pub fn id(&self) -> Id {
@@ -81,15 +84,13 @@ impl<'db, C: Configuration> ValidatedSlot<'db, C> {
 
     #[cfg(feature = "salsa_unstable")]
     pub fn value(&self) -> &'db Value<C> {
-        self.value
+        self.value.value()
     }
 
     #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
     pub fn fields(&self) -> &'db C::Fields<'db> {
-        // SAFETY: Construction retained this exact generation for the current
-        // revision. Its shard cannot reuse or mutate its fields until the storage
-        // borrow ends. Configuration guarantees lifetime restoration.
-        IngredientImpl::<C>::from_internal_data(unsafe { &*self.value.fields.get() })
+        // Construction retained this exact generation for the current revision, which is what a `Resolved` says.
+        self.value.fields()
     }
 }
 
@@ -203,7 +204,7 @@ mod tests {
             let slot =
                 ValidatedSlot::new(Symbol::ingredient_bound(db.zalsa()), symbol.as_id()).unwrap();
             assert_eq!(
-                slot.value.lru.last_interned_at.load(),
+                slot.value.value().lru.last_interned_at.load(),
                 crate::Revision::max()
             );
             assert_eq!(slot.fields().0.0, "outside a query");
