@@ -732,6 +732,15 @@ the layout is a generated struct of typed ingredients, `Zalsa<L>` and `Ingredien
 object safety needed), and index-keyed access is a generated `match`. RA names its jars (`type RaJars`); tests and benches get generated jar lists, and a
 missing jar is a compile error. The sweep is one branch; gates run where it is whole.
 
+Typed layout, the erasure inventory (2026-12-21, branch `typed-layout`): the `Ingredient` trait erases twice, as a trait object and as capabilities handed
+out as `Option<&dyn X>`. Capabilities and call sites: `as_persist` 28 (always `Some`: a supertrait bound), `as_function` 39, `as_dependable` 4,
+`as_resettable_mut` 3, `as_page_owner` 2, `as_deletable` 1, `as_layered` (tracked struct and function only). Ten ingredient types implement it
+(accumulator, keyed, rows, input, input field, interned, function, tracked struct, tracked field). Each capability becomes a type-level fact (an
+associated type that is either the unit "none" or the implementation) and a per-capability visitor of the generated layout that calls only the
+ingredients that have it, so there is no `Option` and no unreachable `None` branch. 185 lookup call sites (`lookup_ingredient`, `lookup_jar_by_type`,
+`IngredientCache`, `ingredient_`) become projections or the generated `match`; 17 `inventory` cfg sites and 29 `dyn Ingredient` are deleted;
+180 `#[salsa::db]` uses in 75 files get generated `jars(..)` lists.
+
 The rip-out list (2026-12-21, direction from the user: the type-safe architecture replaces the erasure solutions built on the unsafe core,
 it does not wrap them). Counted lines mentioning `unsafe` / `dyn` / `TypeId`, and what replaces each:
 - `table.rs` 45 / 0 / 32 (`Page` as `NonNull<()>` + `SlotVTable` of function pointers + `view_as`): ingredient-owned typed pages (`OnceLock` slots),
