@@ -37,17 +37,24 @@ pub trait Jar: Any {
 /// What a jar makes: one ingredient, a run of ingredients of one type, or a pair of those. It is what the registrar is given, and it is
 /// the one place where they are put in the registry (the one place that erases them, until the storage holds them as the types they are).
 pub trait IngredientSet {
+    /// The type of the first ingredient, which is the one at the jar's index.
+    type First: Ingredient;
+
     /// The ingredients, in the order of their indices.
     fn into_registry_order(self) -> Vec<Box<dyn Ingredient>>;
 }
 
 impl<I: Ingredient> IngredientSet for I {
+    type First = I;
+
     fn into_registry_order(self) -> Vec<Box<dyn Ingredient>> {
         vec![Box::new(self)]
     }
 }
 
 impl<I: Ingredient> IngredientSet for Vec<I> {
+    type First = I;
+
     fn into_registry_order(self) -> Vec<Box<dyn Ingredient>> {
         self.into_iter()
             .map(|ingredient| Box::new(ingredient) as Box<dyn Ingredient>)
@@ -56,6 +63,8 @@ impl<I: Ingredient> IngredientSet for Vec<I> {
 }
 
 impl<A: IngredientSet, B: IngredientSet> IngredientSet for (A, B) {
+    type First = A::First;
+
     fn into_registry_order(self) -> Vec<Box<dyn Ingredient>> {
         let mut ingredients = self.0.into_registry_order();
         ingredients.extend(self.1.into_registry_order());

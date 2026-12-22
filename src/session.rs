@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use crate::Cancelled;
 use crate::function::{Configuration, IngredientImpl};
 use crate::id::AsId;
-use crate::ingredient::Jar;
+use crate::ingredient::{IngredientSet, Jar};
 use crate::ingredient_cache::Bound;
 use crate::input;
 use crate::nonce::Nonce;
@@ -32,29 +32,36 @@ use crate::{Database, Id};
 #[derive(Clone, Copy)]
 struct Brand<'b>(PhantomData<fn(&'b ()) -> &'b ()>);
 
-/// The proof that the storage of the session `'b` has the jar `J`, and where its first ingredient is: made only by [`Session::registered`], and
-/// the brand is the session's, so it is not taken for another storage's (a lifetime would not tell them apart). Holding one, nothing looks the
-/// jar up again: that lookup is where "the jar was not registered" is a failure, and it is made once, by whoever makes the proof.
+/// The proof that the storage of the session `'b` has the jar `J`, and its first ingredient as the type it is: made only by
+/// [`Session::registered`], and the brand is the session's, so it is not taken for another storage's (a lifetime would not tell them
+/// apart). Holding one, nothing looks the jar or its ingredient up again: that lookup is where "the jar was not registered" is a
+/// failure, and it is made once, by whoever makes the proof.
 #[doc(hidden)]
-pub struct Registered<'b, J> {
+pub struct Registered<'s, 'b, J: Jar> {
+    first: &'s <J::Ingredients as IngredientSet>::First,
     index: IngredientIndex,
     _brand: Brand<'b>,
-    _jar: PhantomData<fn() -> J>,
 }
 
-impl<J> Clone for Registered<'_, J> {
+impl<J: Jar> Clone for Registered<'_, '_, J> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<J> Copy for Registered<'_, J> {}
+impl<J: Jar> Copy for Registered<'_, '_, J> {}
 
-impl<J> Registered<'_, J> {
+impl<'s, J: Jar> Registered<'s, '_, J> {
     /// The index of the jar's first ingredient.
     #[inline(always)]
     pub fn index(self) -> IngredientIndex {
         self.index
+    }
+
+    /// The jar's first ingredient.
+    #[inline(always)]
+    pub fn first(self) -> &'s <J::Ingredients as IngredientSet>::First {
+        self.first
     }
 }
 
@@ -646,14 +653,18 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
     /// The proof that this session's storage has the jar `J`, for a database that says it does (`StoresJar`).
     #[doc(hidden)]
     #[inline]
-    pub fn registered<J: Jar>(&self) -> Registered<'b, J>
+    pub fn registered<J: Jar>(&self) -> Registered<'s, 'b, J>
     where
         Db: StoresJar<J>,
     {
+        let index = self.db.jar_index();
         Registered {
-            index: self.db.jar_index(),
+            first: self
+                .zalsa
+                .lookup_ingredient(index)
+                .assert_type::<<J::Ingredients as IngredientSet>::First>(),
+            index,
             _brand: self._brand,
-            _jar: PhantomData,
         }
     }
 
@@ -837,11 +848,11 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
     /// Makes an input in the storage of this session: what is made is of it and no other, so it is
     /// not adopted, and its slot is the one it was allocated in.
     ///
-    /// `ingredient` finds the input's ingredient in a storage; it is given this session's.
+    /// `registered` is the proof of this session's storage that the input's jar is in it, and holds its ingredient.
     #[inline]
     pub fn create_input<C>(
         &self,
-        ingredient: fn(&'s Zalsa) -> &'s input::IngredientImpl<C>,
+        registered: Registered<'s, 'b, input::JarImpl<C>>,
         fields: C::Fields,
         revisions: C::Revisions,
         durabilities: C::Durabilities,
@@ -851,7 +862,7 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
         C::Struct:
             input::Struct<Configuration = C> + SlotStruct<Resolved<'s> = input::Resolved<'s, C>>,
     {
-        let ingredient = ingredient(self.zalsa);
+        let ingredient = registered.first();
         let (key, value) = ingredient.new_input_slot(
             self.zalsa,
             self.zalsa_local,

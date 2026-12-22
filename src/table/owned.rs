@@ -177,9 +177,7 @@ impl Table {
     /// guard is made from, so the ingredient's pages are not looked at.
     #[inline]
     pub(crate) fn owned_guard_if_of<T: Slot>(&self, id: Id) -> Option<SlotGuard<'_, One<T>>> {
-        if id.index() as usize / PAGE_LEN >= super::MAX_PAGES {
-            return None;
-        }
+        // An `Id` is below `Id::MAX_U32`, so its page is below `MAX_PAGES` and there is no bound to check beyond the pages there are.
         let (page, slot) = split_id(id);
         let header = self.pages.get(page.0)?;
         match &header.store {

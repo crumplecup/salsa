@@ -449,7 +449,7 @@ macro_rules! setup_input_struct {
                 {
                     let current_revision = session.zalsa().current_revision();
                     let (fields, revision, durabilities) = builder::builder_into_inner(self, current_revision);
-                    session.create_input::<$Configuration>($Configuration::ingredient_, fields, revision, durabilities)
+                    session.create_input::<$Configuration>(session.registered::<$zalsa_struct::JarImpl<$Configuration>>(), fields, revision, durabilities)
                 }
             }
 
