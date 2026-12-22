@@ -414,9 +414,129 @@ pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
         false
     }
 
-    /// Returns the function-specific interface for this ingredient, if any.
+    /// Whether this is the ingredient of a tracked function: the ingredients that a query is the value of. What follows is what only such an
+    /// ingredient does, and the others leave it as it is (a no-op, or `None`), as the compiler sees.
     #[doc(hidden)]
-    fn as_function(&self) -> Option<FunctionIngredientRef<'_>> {
+    fn is_function(&self) -> bool {
+        false
+    }
+
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    #[doc(hidden)]
+    fn accumulator_summary_changed(&self) {}
+
+    #[doc(hidden)]
+    fn memo<'db, L: Jars>(&'db self, _zalsa: &'db Zalsa<L>, _input: Id) -> Option<crate::function::ErasedMemo<'db>> {
+        None
+    }
+
+    /// The value specified for `output_key` is valid in the current revision, as the query `executor` that specified it was found green.
+    #[doc(hidden)]
+    fn mark_validated_output<L: Jars>(&self, _zalsa: &Zalsa<L>, _executor: DatabaseKeyIndex, _output_key: Id) {}
+
+    /// Refresh and borrow the revisions of the memo at `key_index` through its owning database, for the values that accumulated in it.
+    #[cfg(all(feature = "accumulator", feature = "persistence"))]
+    #[doc(hidden)]
+    fn accumulated_revisions<'db>(
+        &'db self,
+        _db: OwnDatabase<'db>,
+        _key_index: Id,
+    ) -> Option<&'db crate::zalsa_local::QueryRevisions> {
+        None
+    }
+
+    /// The memo for `input` while `inspection` excludes writes to this ingredient's storage.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn inspected_memo<'db>(
+        &'db self,
+        _inspection: crate::zalsa::IngredientInspection<'db>,
+        _input: Id,
+    ) -> Option<crate::function::ErasedMemo<'db>> {
+        None
+    }
+
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn sync_table(&self) -> Option<&crate::function::SyncTable> {
+        None
+    }
+
+    /// As `SyncTable::peek_claim` for the query at `key`, whose cell is found by its slot: the key of a struct that is gone is not claimed.
+    #[doc(hidden)]
+    fn peek_claim<'db, L: Jars>(
+        &'db self,
+        _zalsa: &'db Zalsa<L>,
+        _key: Id,
+        _reentrant: crate::function::Reentrancy,
+    ) -> Option<crate::function::ClaimResult<'db, L, ()>> {
+        None
+    }
+
+    /// As `SyncTable::mark_as_transfer_target` for the query at `key`.
+    #[doc(hidden)]
+    fn mark_as_transfer_target<'db, L: Jars>(
+        &'db self,
+        _zalsa: &'db Zalsa<L>,
+        _key: Id,
+    ) -> Option<crate::function::SyncOwner> {
+        None
+    }
+
+    /// Takes the memo of this query out of the slot that `guard` holds, as what every memo is.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn take_erased(
+        &self,
+        _guard: &mut crate::table::column::SlotGuardMut<'_>,
+    ) -> Option<Box<dyn crate::table::memo::Memo>> {
+        None
+    }
+
+    /// Start or stop keeping the memos that running a query again replaces (see `Zalsa::record_memo_layer`).
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn record_replaced_memos(&self, _access: crate::zalsa::OwnReclamation<'_, '_>, _on: bool) {}
+
+    /// The memos replaced while recording, as they were, the first of each key (recording stops), and those of the keys in `emptied`, as a set of
+    /// the memos of this query.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn layer_slots(
+        &self,
+        _access: crate::zalsa::OwnReclamation<'_, '_>,
+        _created: &crate::hash::FxHashSet<Id>,
+        _emptied: Vec<Id>,
+    ) -> (Option<crate::zalsa::OwnedSlots>, Vec<Id>) {
+        (None, Vec::new())
+    }
+
+    /// A set of empty entries for the slots of `ids`: swapping it puts what is in them in the set.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn empty_slots(
+        &self,
+        _access: crate::zalsa::OwnReclamation<'_, '_>,
+        _ids: Vec<Id>,
+    ) -> Option<crate::zalsa::OwnedSlots> {
+        None
+    }
+
+    /// The keys that got a memo for the first time while recording.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn take_created_memo_keys(&self) -> Vec<Id> {
+        Vec::new()
+    }
+
+    /// Returns information about the current provisional status of `input`: a provisional value, a poisoned provisional memo, or finalized and
+    /// in which iteration. `None` if `input` doesn't exist.
+    #[doc(hidden)]
+    fn provisional_status<'db, L: Jars>(
+        &'db self,
+        _zalsa: &'db Zalsa<L>,
+        _input: Id,
+    ) -> Option<crate::function::ProvisionalStatus<'db>> {
         None
     }
 
