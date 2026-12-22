@@ -596,7 +596,21 @@ impl MemoHeader {
         }
     }
 
+    /// Removes what this memo made, as the memo of `executor`. The values that a query specified are not removed: they stay, stale, and are
+    /// dirty if read.
+    pub(crate) fn remove_outputs<Db: Database>(
+        &self,
+        zalsa: &Zalsa<Db>,
+        executor: DatabaseKeyIndex,
+    ) {
+        for (identity, id) in self.revisions.tracked_struct_ids() {
+            let key = DatabaseKeyIndex::new(identity.ingredient_index(), *id);
+            key.delete_stale_struct(zalsa, executor);
+        }
+    }
+
     /// What this memo made, as an owned list, for removing it after the memo is dropped.
+    #[cfg(feature = "persistence")]
     pub(crate) fn stale_outputs(&self) -> crate::table::column::StaleOutputs {
         crate::table::column::StaleOutputs::new(
             self.revisions

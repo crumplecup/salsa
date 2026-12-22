@@ -41,3 +41,7 @@ far-tier	interned_field	34.0
 far-tier	intern_hit	200.0
 scratch-before	scratch	37.8
 scratch-typed	scratch	33.8
+discard-before-columns-by-index	discard	2793.6
+discard-columns-by-index-linear-nest	discard	2901.6
+discard-balanced-nest	discard	2876.6
+discard-sequential-balanced	discard	2662.6

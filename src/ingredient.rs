@@ -256,12 +256,24 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     }
 
     /// Takes the memo of this query out of the slot that `guard` holds, and drops it as the type it is: what it made is what is given.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
     fn take_memo_outputs(
         &self,
         _guard: &mut crate::table::column::SlotGuardMut<'_>,
     ) -> Option<crate::table::column::StaleOutputs> {
         None
+    }
+
+    /// Takes the memo of this query out of the slot that `guard` holds, if there is one, and discards it: when `run` is not given, it is
+    /// dropped; when it is, the discard is said, and what the memo made is removed, as the memo of `executor`, before it is dropped.
+    #[doc(hidden)]
+    fn discard_memo(
+        &self,
+        _zalsa: &Zalsa<Db>,
+        _guard: &mut crate::table::column::SlotGuardMut<'_>,
+        _executor: Option<Id>,
+    ) {
     }
 
     /// Says every handle that the memo of this query in the slot that `guard` holds holds, if there is one.

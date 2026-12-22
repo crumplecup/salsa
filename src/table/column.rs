@@ -519,27 +519,25 @@ impl StructColumns {
         self.queries().contains(&query)
     }
 
-    /// Discard the memos of the slot of `id` that nothing else holds: each is taken out, in the order of the queries, and then what each
-    /// made is removed.
+    /// Discard the memos of the slot of `id` that nothing else holds, in the order of the queries: what each made is removed, and it is
+    /// dropped. If what is done for one panics, the memos of the queries after it are dropped while unwinding, and none is left in the slot
+    /// for a reuse that is not going to find it so.
     pub(crate) fn discard_slot<Db: crate::Database>(
         &self,
         zalsa: &crate::zalsa::Zalsa<Db>,
         guard: &mut SlotGuardMut<'_>,
         id: crate::Id,
     ) {
-        // Every memo is taken out first, so that if what is done for one panics the others are already gone, and none is left in the slot
-        // for a reuse that is not going to find it so.
-        let taken: smallvec::SmallVec<[(IngredientIndex, StaleOutputs); 4]> = self
-            .queries()
-            .iter()
-            .filter_map(|&query| {
-                Some((query, zalsa.ingredient_at(query).take_memo_outputs(guard)?))
-            })
-            .collect();
-        for (query, outputs) in taken {
-            let executor = crate::DatabaseKeyIndex::new(query, id);
-            zalsa.event(|| crate::Event::new(crate::EventKind::DidDiscard { key: executor }));
-            outputs.remove(zalsa, executor);
+        let mut rest = Remaining {
+            zalsa,
+            guard,
+            queries: self.queries(),
+        };
+        while let Some((&query, after)) = rest.queries.split_first() {
+            rest.queries = after;
+            zalsa
+                .ingredient_at(query)
+                .discard_memo(zalsa, rest.guard, Some(id));
         }
     }
 
@@ -570,12 +568,32 @@ impl StructColumns {
     }
 }
 
+/// The queries of a slot that are yet to be discarded: dropped, they discard the rest without running anything, so that a panic in what
+/// is done for one leaves no memo of the slot behind.
+struct Remaining<'a, 'g, 'p, Db: crate::Database> {
+    zalsa: &'a crate::zalsa::Zalsa<Db>,
+    guard: &'g mut SlotGuardMut<'p>,
+    queries: &'a [IngredientIndex],
+}
+
+impl<Db: crate::Database> Drop for Remaining<'_, '_, '_, Db> {
+    fn drop(&mut self) {
+        for &query in self.queries {
+            self.zalsa
+                .ingredient_at(query)
+                .discard_memo(self.zalsa, self.guard, None);
+        }
+    }
+}
+
 /// What the memo of a query that was taken out of a slot made: the keys of the tracked structs, which are removed when the slot is
 /// discarded, or the memo forgotten. It is owned, so that the memo is dropped, as the type it is, where its type is known.
 #[doc(hidden)]
+#[cfg(feature = "persistence")]
 #[derive(Default)]
 pub struct StaleOutputs(smallvec::SmallVec<[crate::DatabaseKeyIndex; 2]>);
 
+#[cfg(feature = "persistence")]
 impl StaleOutputs {
     /// What a memo made, as its header says.
     pub(crate) fn new(made: impl Iterator<Item = crate::DatabaseKeyIndex>) -> Self {

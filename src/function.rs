@@ -991,12 +991,29 @@ where
             .mark_as_transfer_target(key, slot.claim_cell())
     }
 
+    #[cfg(feature = "persistence")]
     fn take_memo_outputs(
         &self,
         guard: &mut crate::table::column::SlotGuardMut<'_>,
     ) -> Option<crate::table::column::StaleOutputs> {
         let memo = self.column.take(guard)?;
         Some(memo.header.stale_outputs())
+    }
+
+    fn discard_memo(
+        &self,
+        zalsa: &Zalsa<C::DbView>,
+        guard: &mut crate::table::column::SlotGuardMut<'_>,
+        executor: Option<Id>,
+    ) {
+        let Some(memo) = self.column.take(guard) else {
+            return;
+        };
+        if let Some(id) = executor {
+            let executor = DatabaseKeyIndex::new(self.index.erase(), id);
+            zalsa.event(|| crate::Event::new(crate::EventKind::DidDiscard { key: executor }));
+            memo.header.remove_outputs(zalsa, executor);
+        }
     }
 
     #[cfg(feature = "persistence")]

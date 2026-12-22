@@ -21,12 +21,13 @@ trait Needs:
     + salsa::Has<Name<'static>>
     + salsa::Has<make>
     + salsa::Has<make_names>
+    + salsa::Has<make_some>
     + salsa::Has<read_made>
     + salsa::Has<read_name>
 {
 }
 
-#[salsa::db(jars(Seed, Made<'static>, Name<'static>, make, make_names, read_made, read_name), scratch(Kept))]
+#[salsa::db(jars(Seed, Made<'static>, Name<'static>, make, make_names, make_some, read_made, read_name), scratch(Kept))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -61,6 +62,13 @@ fn make<'db>(db: &'db impl Needs, seed: Seed) -> Vec<Made<'db>> {
     (0..COUNT)
         .map(|i| Made::new(db, seed.value(db) + i))
         .collect()
+}
+
+/// As many structs as the seed says: when it says fewer, the rest are deleted with the memos that are in their slots.
+#[salsa::tracked(returns(clone))]
+#[inline(never)]
+fn make_some<'db>(db: &'db impl Needs, seed: Seed) -> Vec<Made<'db>> {
+    (0..seed.value(db)).map(|i| Made::new(db, i)).collect()
 }
 
 /// Interns the same values from a query: each is a value that can be reused, which is in the LRU list.
@@ -177,6 +185,22 @@ fn lru_bump(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
     sum
 }
 
+/// Each round deletes every struct that has a memo (the seed says none) and makes them again, each with its memo: the deletion is in the
+/// revision that reads the empty list, so the rounds are what is counted, in `discard`, the function to `--toggle-collect`.
+#[inline(never)]
+fn discard(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
+    let mut sum = 0;
+    for _ in 0..rounds {
+        seed.set_value(db).to(0);
+        sum += make_some(&*db, seed).len();
+        seed.set_value(db).to(COUNT);
+        for made in make_some(&*db, seed) {
+            sum += read_made(&*db, made);
+        }
+    }
+    sum
+}
+
 struct Kept;
 
 impl salsa::Scratch for Kept {
@@ -221,6 +245,12 @@ fn main() {
         "interned_field" => field_interned(&db, &names, rounds) + rounds * COUNT,
         "intern_hit" => intern_hit(&db, rounds),
         "scratch" => scratch_reach(&db, rounds),
+        "discard" => {
+            drop(made);
+            drop(names);
+            expected_sum = Some(rounds * expected);
+            discard(&mut db, seed, rounds)
+        }
         "lru_bump" => {
             drop(made);
             drop(names);

@@ -255,20 +255,15 @@ impl DbMacro {
             .map(|k| format_ident!("scratch{k}"))
             .collect();
 
-        // The nest, folded from the right: `Pair<I0, Pair<I1, I2>>`.
-        let mut tail: Option<TokenStream> = None;
-        let mut value: Option<TokenStream> = None;
-        for k in (0..count).rev() {
-            let (i, m) = (&ing[k], &made[k]);
-            tail = Some(match tail {
-                None => quote!(#i),
-                Some(rest) => quote!(#zalsa::Pair<#i, #rest>),
-            });
-            value = Some(match value {
-                None => quote!(#m),
-                Some(rest) => quote!(#zalsa::Pair(#m, #rest)),
-            });
-        }
+        // The nest is balanced, so that finding the ingredient at an index takes as many steps as the logarithm of how many jars there are,
+        // not as many as there are jars before it: `Pair<Pair<I0, I1>, Pair<I2, I3>>`. The jars are in order, so that the indices are.
+        let mut paths: Vec<TokenStream> = vec![quote!(); count];
+        let (tail, value) = if count > 0 {
+            let (tail, value) = balanced(&ing, &made, 0, quote!(), &mut paths, zalsa);
+            (Some(tail), Some(value))
+        } else {
+            (None, None)
+        };
         let (nest, nested) = match (tail, value) {
             (Some(tail), Some(value)) => (
                 quote!(#zalsa::Pair<#zalsa::Universal, #tail>),
@@ -288,13 +283,11 @@ impl DbMacro {
 
         let stores = (0..count).map(|k| {
             let (j, i, f) = (&jar[k], &ing[k], &first[k]);
-            let mut path = quote!(.0);
-            for _ in 0..=k {
-                path = quote!(#path .1);
-            }
-            if k + 1 < count {
-                path = quote!(#path .0);
-            }
+            // The projection of the jar: past the layout and the universal ingredients, then down the nest.
+            let path = {
+                let down = &paths[k];
+                quote!(.0 .1 #down)
+            };
             let path_mut = path.clone();
             quote! {
                 impl #zalsa::StoresJar<#j> for #db {
@@ -381,6 +374,43 @@ impl DbMacro {
             }
 
             #(#stores)*
+        }
+    }
+}
+
+/// The nest of the ingredients `ing[from..]` that are in `made[from..]`, balanced, with the type and the value of it, and in `paths` the
+/// projection of each ingredient (from the root of this nest, which is `prefix` from the root it is a part of).
+fn balanced(
+    ing: &[syn::Ident],
+    made: &[syn::Ident],
+    from: usize,
+    prefix: TokenStream,
+    paths: &mut [TokenStream],
+    zalsa: &syn::Ident,
+) -> (TokenStream, TokenStream) {
+    match ing.len() {
+        1 => {
+            paths[from] = prefix;
+            let (i, m) = (&ing[0], &made[0]);
+            (quote!(#i), quote!(#m))
+        }
+        len => {
+            let mid = len / 2;
+            let (left_prefix, right_prefix) = (quote!(#prefix .0), quote!(#prefix .1));
+            let (left_ty, left) =
+                balanced(&ing[..mid], &made[..mid], from, left_prefix, paths, zalsa);
+            let (right_ty, right) = balanced(
+                &ing[mid..],
+                &made[mid..],
+                from + mid,
+                right_prefix,
+                paths,
+                zalsa,
+            );
+            (
+                quote!(#zalsa::Pair<#left_ty, #right_ty>),
+                quote!(#zalsa::Pair(#left, #right)),
+            )
         }
     }
 }

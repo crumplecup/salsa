@@ -1652,6 +1652,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn take_memo_outputs(
         &self,
         _guard: &mut crate::table::column::SlotGuardMut<'_>,
@@ -1689,6 +1690,52 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 },
             ),
             None => <Option<crate::table::column::StaleOutputs> as Absent>::absent(),
+        }
+    }
+
+    pub(crate) fn discard_memo(
+        &self,
+        _zalsa: &Zalsa<Db>,
+        _guard: &mut crate::table::column::SlotGuardMut<'_>,
+        _executor: Option<Id>,
+    ) {
+        // The operation: what the visit does with the ingredient it is given.
+        struct Op<'o, 'p0, Db: Database> {
+            _zalsa: &'o Zalsa<Db>,
+            _guard: &'o mut crate::table::column::SlotGuardMut<'p0>,
+            _executor: Option<Id>,
+            _o: Marker<'o, Db>,
+        }
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
+            type Out<'a>
+                = ()
+            where
+                Self: 'a;
+            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                ingredient.discard_memo(self._zalsa, self._guard, self._executor)
+            }
+            fn absent<'a>(self) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                <() as Absent>::absent()
+            }
+        }
+        match self.slot {
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
+                self.jars,
+                slot,
+                Op {
+                    _zalsa,
+                    _guard,
+                    _executor,
+                    _o: ::std::marker::PhantomData,
+                },
+            ),
+            None => <() as Absent>::absent(),
         }
     }
 
