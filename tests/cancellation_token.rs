@@ -15,7 +15,8 @@ use crate::common::LogDatabase;
 
 trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<a> + salsa::Has<b> + salsa::Has<panicking_cycle_query> + salsa::Has<uncancelled_query> + salsa::Has<cancel_after_cycle_panic> + salsa::Has<cancel_before_nested_cycle_panic> {}
 
-common::databases!(jars(MyInput, a, b, panicking_cycle_query, uncancelled_query, cancel_after_cycle_panic, cancel_before_nested_cycle_panic));
+common::logger_database!(jars(MyInput, a, b, panicking_cycle_query, uncancelled_query, cancel_after_cycle_panic, cancel_before_nested_cycle_panic));
+common::event_logger_database!(jars(MyInput, a, b, panicking_cycle_query, uncancelled_query, cancel_after_cycle_panic, cancel_before_nested_cycle_panic));
 
 impl Needs for Outer {}
 
@@ -23,9 +24,7 @@ impl Needs for LoggerDatabase {}
 
 impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input(debug)]
 struct MyInput {

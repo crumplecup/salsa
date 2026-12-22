@@ -14,15 +14,12 @@ use salsa::{Database, Setter};
 
 trait Needs: salsa::Database + salsa::Has<ClassNode> + salsa::Has<TypeParamNode> + salsa::Has<Class<'static>> + salsa::Has<TypeParam<'static>> + salsa::Has<infer_class> + salsa::Has<infer_type_param> {}
 
-common::databases!(jars(ClassNode, TypeParamNode, Class<'static>, TypeParam<'static>, infer_class, infer_type_param));
+common::event_logger_database!(jars(ClassNode, TypeParamNode, Class<'static>, TypeParam<'static>, infer_class, infer_type_param));
 
-impl Needs for LoggerDatabase {}
 
 impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input(debug)]
 struct ClassNode {

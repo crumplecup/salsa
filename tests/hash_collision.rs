@@ -1,21 +1,8 @@
-
 use std::hash::Hash;
-
-trait Needs: salsa::Database + salsa::Has<Bool> + salsa::Has<True<'static>> + salsa::Has<False<'static>> {}
-
-#[salsa::db(jars(Bool, True<'static>, False<'static>))]
-#[derive(Default, Clone)]
-struct TestDb {
-    storage: salsa::Storage<Self>,
-}
-
-impl salsa::Database for TestDb {}
-
-impl Needs for TestDb {}
 
 #[test]
 fn hello() {
-    use salsa::{Database, TestDb, Setter};
+    use salsa::{Database, Setter};
 
     #[salsa::input]
     struct Bool {
@@ -29,6 +16,11 @@ fn hello() {
     #[salsa::tracked]
     struct False<'db> {}
 
+    trait Needs:
+        salsa::Database + salsa::Has<Bool> + salsa::Has<True<'static>> + salsa::Has<False<'static>> + salsa::Has<hello>
+    {
+    }
+
     #[salsa::tracked(returns(copy))]
     fn hello(db: &impl Needs, bool: Bool) {
         if bool.value(db) {
@@ -37,6 +29,16 @@ fn hello() {
             False::new(db);
         }
     }
+
+    #[salsa::db(jars(Bool, True<'static>, False<'static>, hello))]
+    #[derive(Default, Clone)]
+    struct TestDb {
+        storage: salsa::Storage<Self>,
+    }
+
+    impl Database for TestDb {}
+
+    impl Needs for TestDb {}
 
     let mut db = TestDb::default();
     let input = Bool::new(&db, false);

@@ -46,8 +46,8 @@ fn owners(db: &impl Needs, id: Id) -> QueryOwnership {
 
 fn configured() -> Db {
     let mut db = Db::default();
-    salsa::register_query_ownership::<first, dyn Database>(&mut db, owners).unwrap();
-    salsa::register_query_ownership::<second, dyn Database>(&mut db, owners).unwrap();
+    salsa::register_query_ownership::<first, Db>(&mut db, owners).unwrap();
+    salsa::register_query_ownership::<second, Db>(&mut db, owners).unwrap();
     db
 }
 
@@ -256,7 +256,7 @@ fn metadata_cost_uses_actual_records_and_owner_arrays() {
     fn metadata(registered: bool, owner_count: usize) -> usize {
         let mut db = Db::default();
         if registered {
-            salsa::register_query_ownership::<footprint, dyn Database>(&mut db, owners).unwrap();
+            salsa::register_query_ownership::<footprint, Db>(&mut db, owners).unwrap();
         }
         let roots: Vec<_> = (0..owner_count)
             .map(|_| Source::new(&db, vec![], 0).as_id())

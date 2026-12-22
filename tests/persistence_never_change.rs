@@ -6,15 +6,12 @@ use salsa::Durability;
 
 trait Needs: salsa::Database + salsa::Has<NonPersistedInput> + salsa::Has<query> {}
 
-common::databases!(jars(NonPersistedInput, query));
+common::logger_database!(jars(NonPersistedInput, query));
 
 impl Needs for LoggerDatabase {}
 
-impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input(singleton)]
 struct NonPersistedInput {

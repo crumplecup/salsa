@@ -2,33 +2,27 @@
 mod common;
 
 use common::LogDatabase;
-#[cfg(not(feature = "persistence"))]
-use ExecuteValidateLoggerDatabase;
 use expect_test::expect;
 use salsa::{Database, Durability, Setter};
 use test_log::test;
 
+#[cfg(all(not(not(feature = "persistence"))))]
+trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<Output<'static>> + salsa::Has<immutable_value> + salsa::Has<mixed_value> + salsa::Has<mixed_input_value> + salsa::Has<output> + salsa::Has<output_with_lru> + salsa::Has<specified> {}
+
+#[cfg(all(not(feature = "persistence")))]
 trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<Output<'static>> + salsa::Has<immutable_value> + salsa::Has<mixed_value> + salsa::Has<mixed_input_value> + salsa::Has<immutable_value_with_lru> + salsa::Has<value_from_lru> + salsa::Has<output> + salsa::Has<output_with_lru> + salsa::Has<specified> {}
 
-#[salsa::db(jars(MyInput, Output<'static>, immutable_value, mixed_value, mixed_input_value, immutable_value_with_lru, value_from_lru, output, output_with_lru, specified))]
-#[derive(Default, Clone)]
-struct TestDb {
-    storage: salsa::Storage<Self>,
-}
+common::logger_database!(jars(MyInput, Output<'static>, immutable_value, mixed_value, mixed_input_value, #[cfg(not(feature = "persistence"))] immutable_value_with_lru, #[cfg(not(feature = "persistence"))] value_from_lru, output, output_with_lru, specified));
 
-impl salsa::Database for TestDb {}
+common::discard_logger_database!(jars(MyInput, Output<'static>, immutable_value, mixed_value, mixed_input_value, #[cfg(not(feature = "persistence"))] immutable_value_with_lru, #[cfg(not(feature = "persistence"))] value_from_lru, output, output_with_lru, specified));
 
-common::databases!(jars(MyInput, Output<'static>, immutable_value, mixed_value, mixed_input_value, immutable_value_with_lru, value_from_lru, output, output_with_lru, specified));
+common::execute_validate_logger_database!(jars(MyInput, Output<'static>, immutable_value, mixed_value, mixed_input_value, #[cfg(not(feature = "persistence"))] immutable_value_with_lru, #[cfg(not(feature = "persistence"))] value_from_lru, output, output_with_lru, specified));
 
 impl Needs for LoggerDatabase {}
-
-impl Needs for EventLoggerDatabase {}
 
 impl Needs for DiscardLoggerDatabase {}
 
 impl Needs for ExecuteValidateLoggerDatabase {}
-
-impl Needs for TestDb {}
 
 #[salsa::input]
 struct MyInput {
@@ -118,7 +112,7 @@ fn skip_dependency_edge_to_never_change_query() {
 #[test]
 #[cfg(all(not(feature = "persistence"), feature = "salsa_unstable"))]
 fn skip_dependency_edge_to_never_change_input() {
-    let mut db = TestDb::default();
+    let mut db = LoggerDatabase::default();
     let immutable_input = MyInput::builder(10)
         .durability(Durability::NEVER_CHANGE)
         .new(&db);
@@ -137,7 +131,7 @@ fn skip_dependency_edge_to_never_change_input() {
 #[test]
 #[should_panic(expected = "never-changing inputs cannot be mutated")]
 fn never_change_input_cannot_be_mutated() {
-    let mut db = TestDb::default();
+    let mut db = LoggerDatabase::default();
     let input = MyInput::builder(10)
         .durability(Durability::NEVER_CHANGE)
         .new(&db);
@@ -174,7 +168,7 @@ fn callers_can_omit_edges_to_never_change_lru_queries() {
 
 #[test]
 fn never_change_lru_query_recreates_outputs_after_eviction() {
-    let mut db = TestDb::default();
+    let mut db = LoggerDatabase::default();
     let input1 = MyInput::builder(10)
         .durability(Durability::NEVER_CHANGE)
         .new(&db);

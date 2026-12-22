@@ -161,7 +161,6 @@ fn roundtrip(db: &mut Db, binary: bool) -> Db {
         )
         .unwrap();
     }
-    TestDb::zalsa_register_downcaster(&restored);
     restored
 }
 
@@ -339,7 +338,6 @@ fn native_roundtrip(db: &mut Db, format: usize) -> Db {
     )
     .unwrap();
     let mut restored = Db::default();
-    TestDb::zalsa_register_downcaster(&restored);
     if format == 2 {
         let mut txn =
             salsa::PersistenceExt::begin_restore(&mut restored, serde_json::from_str(&header).unwrap())
@@ -1129,7 +1127,6 @@ fn damaged_creator_guards_preserve_independent_diagnostics() {
             &mut serde_json::Deserializer::from_str(&text),
         )
         .unwrap();
-        TestDb::zalsa_register_downcaster(&restored);
         State::get(&restored).set_bits(&mut restored).to(1);
         read_output_only(&restored, 1);
         assert_executed(&restored, &[]);

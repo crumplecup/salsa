@@ -65,7 +65,7 @@ fn set(addresses: impl IntoIterator<Item = usize>) -> BTreeSet<usize> {
 }
 
 /// A database that has read 100, then flipped to read 200 and flipped back, which leaves the layer of the flip.
-fn flipped() -> (TestDb, Input, salsa::MemoLayer) {
+fn flipped() -> (TestDb, Input, salsa::MemoLayer<TestDb>) {
     let mut db = TestDb::default();
     let input = Input::new(&db, 100);
     assert_eq!(borrowed(&db, input).0, 100);

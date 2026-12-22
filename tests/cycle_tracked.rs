@@ -15,15 +15,12 @@ struct TestDb {
 
 impl salsa::Database for TestDb {}
 
-common::databases!(jars(Node<'static>, GraphInput, IterationNode<'static>, NameWithOffset<'static>, create_graph, cost_to_start, create_tracked_in_cycle, Graph_query_a, Graph_query_b));
+common::event_logger_database!(jars(Node<'static>, GraphInput, IterationNode<'static>, NameWithOffset<'static>, create_graph, cost_to_start, create_tracked_in_cycle, Graph_query_a, Graph_query_b));
 
-impl Needs for LoggerDatabase {}
 
 impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 impl Needs for TestDb {}
 

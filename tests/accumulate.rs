@@ -8,15 +8,12 @@ use test_log::test;
 
 trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<Log> + salsa::Has<CaptureBacktraceOnDrop> + salsa::Has<push_logs> + salsa::Has<push_a_logs> + salsa::Has<push_b_logs> {}
 
-common::databases!(jars(MyInput, Log, CaptureBacktraceOnDrop, push_logs, push_a_logs, push_b_logs));
+common::logger_database!(jars(MyInput, Log, CaptureBacktraceOnDrop, push_logs, push_a_logs, push_b_logs));
 
 impl Needs for LoggerDatabase {}
 
-impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input(debug)]
 struct MyInput {

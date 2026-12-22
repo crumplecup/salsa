@@ -10,15 +10,12 @@ use test_log::test;
 
 trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<final_result> + salsa::Has<intermediate_result> {}
 
-common::databases!(jars(MyInput, MyTracked<'static>, final_result, intermediate_result));
+common::logger_database!(jars(MyInput, MyTracked<'static>, final_result, intermediate_result));
 
 impl Needs for LoggerDatabase {}
 
-impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input(debug)]
 struct MyInput {

@@ -11,15 +11,12 @@ use salsa::Setter;
 
 trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<result_depends_on_x> + salsa::Has<result_depends_on_y> {}
 
-common::databases!(jars(MyInput, result_depends_on_x, result_depends_on_y));
+common::logger_database!(jars(MyInput, result_depends_on_x, result_depends_on_y));
 
 impl Needs for LoggerDatabase {}
 
-impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input(debug)]
 struct MyInput {

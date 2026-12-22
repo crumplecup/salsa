@@ -9,15 +9,14 @@ use expect_test::expect;
 
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MySingleton> + salsa::Has<MyInterned<'static>> + salsa::Has<MyTracked<'static>> + salsa::Has<unit_to_interned> + salsa::Has<input_to_tracked> + salsa::Has<input_pair_to_string> {}
 
-common::databases!(jars(MyInput, MySingleton, MyInterned<'static>, MyTracked<'static>, unit_to_interned, input_to_tracked, input_pair_to_string));
+common::logger_database!(jars(MyInput, MySingleton, MyInterned<'static>, MyTracked<'static>, unit_to_interned, input_to_tracked, input_pair_to_string));
+common::event_logger_database!(jars(MyInput, MySingleton, MyInterned<'static>, MyTracked<'static>, unit_to_interned, input_to_tracked, input_pair_to_string));
 
 impl Needs for LoggerDatabase {}
 
 impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 /// These queries have no accumulated values. Keep their common wire-state
 /// fixtures usable with either feature set, while checking the explicit summary

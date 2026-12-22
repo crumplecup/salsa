@@ -11,17 +11,14 @@ use common::LogDatabase;
 use salsa::Database as _;
 use test_log::test;
 
-trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<get_hot_potato> + salsa::Has<get_hot_potato2> + salsa::Has<HotPotato_Drop_read> {}
+trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<get_hot_potato> + salsa::Has<get_hot_potato2> {}
 
-common::databases!(jars(MyInput, get_hot_potato, get_hot_potato2, HotPotato_Drop_read));
+common::logger_database!(jars(MyInput, get_hot_potato, get_hot_potato2));
 
 impl Needs for LoggerDatabase {}
 
-impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[derive(Debug, PartialEq, Eq)]
 struct HotPotato(u32);
@@ -159,11 +156,18 @@ fn lru_keeps_dependency_info() {
 
 #[test]
 fn eviction_defaults_to_lru() {
+    trait LocalNeeds: Needs + salsa::Has<read> {}
+
     #[salsa::tracked(returns(copy), eviction(capacity = 1))]
-    fn read(db: &impl Needs, input: MyInput) -> u32 {
+    fn read(db: &impl LocalNeeds, input: MyInput) -> u32 {
         db.push_log(format!("read({})", input.field(db)));
         input.field(db)
     }
+
+    // The query is local to the test, so the database that runs it is too.
+    common::logger_database!(jars(MyInput, get_hot_potato, get_hot_potato2, read));
+    impl Needs for LoggerDatabase {}
+    impl LocalNeeds for LoggerDatabase {}
 
     let mut db = LoggerDatabase::default();
     let [a, b, c] = [0, 1, 2].map(|field| MyInput::new(&db, field));

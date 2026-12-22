@@ -9,15 +9,12 @@ mod common;
 
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<tracked_fn> {}
 
-common::databases!(jars(MyInput, tracked_fn));
+common::event_logger_database!(jars(MyInput, tracked_fn));
 
-impl Needs for LoggerDatabase {}
 
 impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 #[salsa::input]
 struct MyInput {
     #[returns(copy)]

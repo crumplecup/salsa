@@ -8,15 +8,12 @@ use salsa::Setter;
 
 trait Needs: salsa::Database + LogDatabase + salsa::Has<Input> + salsa::Has<choose> + salsa::Has<value> {}
 
-common::databases!(jars(Input, choose, value));
+common::logger_database!(jars(Input, choose, value));
 
 impl Needs for LoggerDatabase {}
 
-impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input]
 struct Input {

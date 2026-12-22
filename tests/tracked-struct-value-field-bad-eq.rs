@@ -11,13 +11,10 @@ use test_log::test;
 
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<the_fn> + salsa::Has<make_tracked_struct> + salsa::Has<read_tracked_struct> {}
 
-common::databases!(jars(MyInput, MyTracked<'static>, the_fn, make_tracked_struct, read_tracked_struct));
+common::execute_validate_logger_database!(jars(MyInput, MyTracked<'static>, the_fn, make_tracked_struct, read_tracked_struct));
 
-impl Needs for LoggerDatabase {}
 
-impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
 impl Needs for ExecuteValidateLoggerDatabase {}
 

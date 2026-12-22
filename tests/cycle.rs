@@ -20,13 +20,10 @@ struct TestDb {
 
 impl salsa::Database for TestDb {}
 
-common::databases!(jars(Inputs, Input, Interned<'static>, min_iterate, max_iterate, min_panic, max_panic, Input_head, Input_query_a, Input_query_b, Input_query_c, Input_query_d, Input_query_hot));
+common::execute_validate_logger_database!(jars(Inputs, Input, Interned<'static>, min_iterate, max_iterate, min_panic, max_panic, Input_head, Input_query_a, Input_query_b, Input_query_c, Input_query_d, Input_query_hot));
 
-impl Needs for LoggerDatabase {}
 
-impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
 impl Needs for ExecuteValidateLoggerDatabase {}
 

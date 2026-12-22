@@ -11,15 +11,12 @@ use test_log::test;
 
 trait Needs: salsa::Database + LogDatabase + salsa::Has<File> + salsa::Has<Log> + salsa::Has<compile> + salsa::Has<parse> {}
 
-common::databases!(jars(File, Log, compile, parse));
+common::logger_database!(jars(File, Log, compile, parse));
 
 impl Needs for LoggerDatabase {}
 
-impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input(debug)]
 struct File {

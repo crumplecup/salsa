@@ -58,9 +58,9 @@ pub trait LogDatabase: HasLogger + Database {
 
 impl<Db: HasLogger + Database> LogDatabase for Db {}
 
-/// Defines the databases that this module provides, each with the jars given: a test names what it uses, so the databases are made in the
-/// test that uses them.
-macro_rules! databases {
+/// The databases that this module provides are each a macro that is given the jars of the test: a test names what it uses, so each is made in
+/// the test that uses it.
+macro_rules! logger_database {
     (jars($($jars:tt)*)) => {
     /// Database that provides logging but does not log salsa event.
     #[salsa::db(jars($($jars)*))]
@@ -77,7 +77,12 @@ macro_rules! databases {
     }
 
     impl salsa::Database for LoggerDatabase {}
+    };
+}
+pub(crate) use logger_database;
 
+macro_rules! event_logger_database {
+    (jars($($jars:tt)*)) => {
     /// Database that provides logging and logs salsa events.
     #[salsa::db(jars($($jars)*))]
     #[derive(Clone)]
@@ -106,7 +111,12 @@ macro_rules! databases {
             &self.logger
         }
     }
+    };
+}
+pub(crate) use event_logger_database;
 
+macro_rules! discard_logger_database {
+    (jars($($jars:tt)*)) => {
     #[salsa::db(jars($($jars)*))]
     #[derive(Clone)]
     pub(crate) struct DiscardLoggerDatabase {
@@ -140,7 +150,12 @@ macro_rules! databases {
             &self.logger
         }
     }
+    };
+}
+pub(crate) use discard_logger_database;
 
+macro_rules! execute_validate_logger_database {
+    (jars($($jars:tt)*)) => {
     #[salsa::db(jars($($jars)*))]
     #[derive(Clone)]
     pub(crate) struct ExecuteValidateLoggerDatabase {
@@ -176,11 +191,9 @@ macro_rules! databases {
             &self.logger
         }
     }
-
-
     };
 }
-pub(crate) use databases;
+pub(crate) use execute_validate_logger_database;
 
 /// Trait implemented by databases that lets them provide a fixed u32 value.
 pub trait HasValue {

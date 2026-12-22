@@ -7,15 +7,12 @@ use salsa::Setter as _;
 
 trait Needs: salsa::Database + LogDatabase + salsa::Has<Input> + salsa::Has<abs_float> + salsa::Has<derived> {}
 
-common::databases!(jars(Input, abs_float, derived));
+common::logger_database!(jars(Input, abs_float, derived));
 
 impl Needs for LoggerDatabase {}
 
-impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input]
 struct Input {

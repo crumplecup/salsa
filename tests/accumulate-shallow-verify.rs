@@ -7,15 +7,12 @@ use salsa::{Accumulator, Setter};
 
 trait Needs: salsa::Database + LogDatabase + salsa::Has<List> + salsa::Has<Values> + salsa::Has<compute_single> + salsa::Has<compute> {}
 
-common::databases!(jars(List, Values, compute_single, compute));
+common::logger_database!(jars(List, Values, compute_single, compute));
 
 impl Needs for LoggerDatabase {}
 
-impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input]
 struct List {

@@ -6,15 +6,12 @@ use salsa::Database;
 
 trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<tracked_fn> + salsa::Has<tracked_fn_specify_twice> + salsa::Has<tracked_fn_extra> {}
 
-common::databases!(jars(MyInput, MyTracked<'static>, tracked_fn, tracked_fn_specify_twice, tracked_fn_extra));
+common::logger_database!(jars(MyInput, MyTracked<'static>, tracked_fn, tracked_fn_specify_twice, tracked_fn_extra));
 
 impl Needs for LoggerDatabase {}
 
-impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input(debug)]
 struct MyInput {

@@ -23,8 +23,6 @@ use salsa::{Durability, Setter};
 
 trait Needs: salsa::Database + Db + salsa::Has<File> + salsa::Has<Definition<'static>> + salsa::Has<Index<'static>> + salsa::Has<Definitions<'static>> + salsa::Has<Inference<'static>> + salsa::Has<index> + salsa::Has<definitions> + salsa::Has<infer> + salsa::Has<check> {}
 
-impl Needs for Database {}
-
 trait Db: salsa::Database {
     fn file(&self, idx: usize) -> File;
 }
@@ -103,6 +101,8 @@ fn execute() {
     }
 
     impl salsa::Database for Database {}
+
+    impl Needs for Database {}
 
     impl Db for Database {
         fn file(&self, idx: usize) -> File {

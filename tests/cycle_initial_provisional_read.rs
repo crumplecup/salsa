@@ -24,15 +24,12 @@ mod common;
 
 trait Needs: salsa::Database + LogDatabase + salsa::Has<Input> + salsa::Has<outer> + salsa::Has<inner> {}
 
-common::databases!(jars(Input, outer, inner));
+common::logger_database!(jars(Input, outer, inner));
 
 impl Needs for LoggerDatabase {}
 
-impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input]
 struct Input {

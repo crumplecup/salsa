@@ -20,6 +20,8 @@ impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
 
+impl Db for TestDb {}
+
 trait Db: salsa::Database {}
 
 #[salsa::input(constructor = from_string)]

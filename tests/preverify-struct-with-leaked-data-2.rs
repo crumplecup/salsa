@@ -12,15 +12,12 @@ use test_log::test;
 
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<function> + salsa::Has<counter_field> {}
 
-common::databases!(jars(MyInput, MyTracked<'static>, function, counter_field));
+common::event_logger_database!(jars(MyInput, MyTracked<'static>, function, counter_field));
 
-impl Needs for LoggerDatabase {}
 
 impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 thread_local! {
     static COUNTER: Cell<usize> = const { Cell::new(0) };

@@ -336,7 +336,7 @@ fn lookups_of_a_second_flip(
 ) -> (usize, usize) {
     let _serial = serial();
     let mut db = Db::default();
-    salsa::PersistenceExt::describe_keys::<dyn Database>(&mut db, NAMES, name_holds);
+    salsa::PersistenceExt::describe_keys(&mut db, NAMES, name_holds);
     let names = Names::new(&db, vec![(1, 10)]);
     looked_up(&db, one(&db));
     let mut said = 0;
@@ -438,7 +438,7 @@ fn number_holds(db: &impl Needs, _scope: salsa::Id, key: salsa::Id) -> Option<u6
 fn a_result_that_read_a_key_that_is_not_a_slot_is_given_back_while_it_holds_what_it_held() {
     let _serial = serial();
     let mut db = Db::default();
-    salsa::PersistenceExt::describe_keys::<dyn Database>(&mut db, NUMBERS, number_holds);
+    salsa::PersistenceExt::describe_keys(&mut db, NUMBERS, number_holds);
     let names = Names::new(&db, vec![(1, 10)]);
     looked_up_by_number(&db, one(&db));
     let mut said = 0;
@@ -589,7 +589,7 @@ fn identity_of_the_held(db: &impl Needs) -> usize {
 fn a_kept_result_that_is_a_handle_to_a_struct_since_replaced_is_not_given_back() {
     let _serial = serial();
     let mut db = Db::default();
-    salsa::PersistenceExt::describe_keys::<dyn Database>(&mut db, HELD, something_is_held);
+    salsa::PersistenceExt::describe_keys(&mut db, HELD, something_is_held);
     let setting = Setting::new(&db, 1);
     assert_eq!(identity_of_the_held(&db), 1);
     salsa::Database::record_memo_layer(&mut db);
@@ -634,7 +634,7 @@ fn asked_by_a_describer(db: &impl Needs) -> usize {
 fn a_describer_that_runs_a_query_is_counted() {
     let _serial = serial();
     let mut db = Db::default();
-    salsa::PersistenceExt::describe_keys::<dyn Database>(&mut db, HELD, describes_by_asking);
+    salsa::PersistenceExt::describe_keys(&mut db, HELD, describes_by_asking);
     let setting = Setting::new(&db, 1);
     assert_eq!(identity_of_the_held(&db), 1);
     salsa::Database::record_memo_layer(&mut db);
@@ -1314,7 +1314,7 @@ fn a_query_fingerprint_validates_an_idle_interned_key_first() {
 
     // A shared set can put the function before the key's own validation edge.
     // Ask for its fingerprint without interning the key in this revision.
-    let query = of_the_asked::fn_ingredient_(&db, db.zalsa());
+    let query = of_the_asked::fn_ingredient_(&db, db.zalsa()).ingredient();
     assert!(salsa::plumbing::Ingredient::fingerprint(query, &db, id).is_some());
 }
 

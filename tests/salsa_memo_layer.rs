@@ -142,7 +142,7 @@ fn a_maker_whose_struct_the_flip_changed_a_field_of_is_run_again_by_the_swap() {
     );
 }
 
-fn recorded_fields(db: &mut Db) -> (Setting, salsa::MemoLayer) {
+fn recorded_fields(db: &mut Db) -> (Setting, salsa::MemoLayer<Db>) {
     let setting = Setting::new(db, 1);
     assert!(salsa::PersistenceExt::keep_fields_over_layers::<
         Cell<'static>,
@@ -162,10 +162,10 @@ fn recorded_fields(db: &mut Db) -> (Setting, salsa::MemoLayer) {
 }
 
 #[track_caller]
-fn try_swap_through_helper(
-    db: &mut impl Needs,
-    layer: salsa::MemoLayer,
-) -> Result<salsa::MemoLayer, salsa::MemoLayerSwapError> {
+fn try_swap_through_helper<Db: Needs>(
+    db: &mut Db,
+    layer: salsa::MemoLayer<Db>,
+) -> Result<salsa::MemoLayer<Db>, salsa::MemoLayerSwapError<Db>> {
     db.try_swap_memo_layer(layer)
 }
 
@@ -207,7 +207,7 @@ fn infallible_layer_swap_preserves_the_typed_error_and_call_site() {
         foreign.swap_memo_layer(layer);
     }))
     .unwrap_err();
-    let error = panic.downcast::<salsa::MemoLayerSwapError>().unwrap();
+    let error = panic.downcast::<salsa::MemoLayerSwapError<Db>>().unwrap();
     assert_eq!(error.location().file(), file!());
     assert_eq!(error.location().line(), caller);
     owner.try_swap_memo_layer(error.into_layer()).unwrap();
@@ -217,7 +217,7 @@ fn infallible_layer_swap_preserves_the_typed_error_and_call_site() {
 fn default_layers_bind_to_storage_and_shared_handles_keep_the_same_owner() {
     let mut owner = Db::default();
     let empty = owner
-        .try_swap_memo_layer(salsa::MemoLayer::default())
+        .try_swap_memo_layer(salsa::MemoLayer::<Db>::default())
         .unwrap();
     assert!(empty.is_empty());
     let mut clone = owner.clone();
@@ -235,7 +235,7 @@ fn restored_storage_rejects_layers_from_its_previous_allocations() {
             recorded_fields(&mut owner).1
         } else {
             owner
-                .try_swap_memo_layer(salsa::MemoLayer::default())
+                .try_swap_memo_layer(salsa::MemoLayer::<Db>::default())
                 .unwrap()
         };
         // The legacy decoder requires persisted slots to be empty. Its empty snapshot

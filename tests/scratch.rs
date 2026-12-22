@@ -1,6 +1,6 @@
 //! A handle's scratch is kept while nothing reaches the database mutably, and is made anew after.
 
-use salsa::{Database, Durability};
+use salsa::{Database, Durability, ScratchExt};
 
 trait Needs: salsa::Database {}
 

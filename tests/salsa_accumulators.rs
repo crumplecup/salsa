@@ -136,7 +136,6 @@ fn restore(db: &mut Db) -> Db {
         &mut serde_json::Deserializer::from_str(&text),
     )
     .unwrap();
-    TestDb::zalsa_register_downcaster(&restored);
     restored
 }
 
@@ -258,7 +257,6 @@ fn saving_again_before_reading_restored_memos_retains_the_replay_requirement() {
     let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     let mut db = Db::default();
     salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(&text)).unwrap();
-    TestDb::zalsa_register_downcaster(&db);
     salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
     db.certify_unchanged_memos();
     assert_eq!(diagnostics(&db), [0, 1]);

@@ -1,6 +1,5 @@
 use proc_macro2::TokenStream;
 use syn::parse::{Parse, ParseStream};
-use syn::punctuated::Punctuated;
 
 use crate::hygiene::Hygiene;
 use crate::token_stream_with_error;
@@ -19,7 +18,7 @@ pub(crate) fn db(
     let jars = syn::parse_macro_input!(args as Jars);
     let hygiene = Hygiene::from1(&input);
     let item = parse_macro_input!(input as syn::Item);
-    let db_macro = DbMacro { hygiene, jars: jars.0 };
+    let db_macro = DbMacro { hygiene, entries: jars.0 };
     match db_macro.try_db(item) {
         Ok(v) => crate::debug::dump_tokens("db", v).into(),
         Err(e) => token_stream_with_error(input, e),
@@ -27,8 +26,15 @@ pub(crate) fn db(
 }
 
 /// The arguments of the attribute on a database struct: `jars(A, B, ..)`, the salsa structs, tracked functions and accumulators it has,
-/// in the order of their indices. A struct with a lifetime is written with `'static`.
-struct Jars(Vec<syn::Type>);
+/// in the order of their indices. A struct with a lifetime is written with `'static`. A jar may be given a `#[cfg(..)]`, and the database
+/// then has the layout for each way the conditions of the jars can be.
+struct Jars(Vec<JarEntry>);
+
+struct JarEntry {
+    /// The condition of a `#[cfg(condition)]` on the jar.
+    cfg: Option<TokenStream>,
+    ty: syn::Type,
+}
 
 impl Parse for Jars {
     fn parse(input: ParseStream) -> syn::Result<Self> {
@@ -44,14 +50,33 @@ impl Parse for Jars {
         }
         let content;
         syn::parenthesized!(content in input);
-        let types = Punctuated::<syn::Type, syn::Token![,]>::parse_terminated(&content)?;
-        Ok(Jars(types.into_iter().collect()))
+        let mut entries = Vec::new();
+        while !content.is_empty() {
+            let attrs = content.call(syn::Attribute::parse_outer)?;
+            let mut cfg = None;
+            for attr in attrs {
+                if !attr.path().is_ident("cfg") || cfg.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        attr,
+                        "a jar may have one `#[cfg(..)]` and no other attribute",
+                    ));
+                }
+                cfg = Some(attr.parse_args::<TokenStream>()?);
+            }
+            let ty: syn::Type = content.parse()?;
+            entries.push(JarEntry { cfg, ty });
+            if content.is_empty() {
+                break;
+            }
+            content.parse::<syn::Token![,]>()?;
+        }
+        Ok(Jars(entries))
     }
 }
 
 struct DbMacro {
     hygiene: Hygiene,
-    jars: Vec<syn::Type>,
+    entries: Vec<JarEntry>,
 }
 
 #[allow(non_snake_case)]
@@ -105,7 +130,49 @@ impl DbMacro {
         let storage = self.find_storage_field(input)?;
         let db = &input.ident;
         let zalsa = self.hygiene.ident("zalsa");
-        let layout = self.layout(db, &zalsa);
+
+        // The conditions of the jars, each once: a layout is made for each way they can hold.
+        let mut conditions: Vec<&TokenStream> = Vec::new();
+        for entry in &self.entries {
+            if let Some(cfg) = &entry.cfg
+                && !conditions.iter().any(|seen| seen.to_string() == cfg.to_string())
+            {
+                conditions.push(cfg);
+            }
+        }
+        let layouts = (0..1usize << conditions.len()).map(|mask| {
+            let holds = |cfg: &TokenStream| {
+                let at = conditions
+                    .iter()
+                    .position(|seen| seen.to_string() == cfg.to_string())
+                    .unwrap_or_default();
+                mask >> at & 1 == 1
+            };
+            let jars: Vec<&syn::Type> = self
+                .entries
+                .iter()
+                .filter(|entry| entry.cfg.as_ref().is_none_or(holds))
+                .map(|entry| &entry.ty)
+                .collect();
+            let layout = self.layout(db, &zalsa, &jars);
+            let tests = conditions.iter().enumerate().map(|(at, cfg)| {
+                if mask >> at & 1 == 1 {
+                    quote!(#cfg)
+                } else {
+                    quote!(not(#cfg))
+                }
+            });
+            quote! {
+                #[cfg(all(#(#tests),*))]
+                #[allow(clippy::all)]
+                #[allow(dead_code)]
+                const _: () = {
+                    use salsa::plumbing as #zalsa;
+
+                    #layout
+                };
+            }
+        });
 
         Ok(quote! {
             #[allow(clippy::all)]
@@ -124,22 +191,22 @@ impl DbMacro {
                         &mut self.#storage
                     }
                 }
-
-                #layout
             };
+
+            #(#layouts)*
         })
     }
 
     /// The layout of the database: the ingredients of each jar it names, nested after the universal ones, with the places of the jars as
     /// constants, so that finding the ingredients of a jar is a field projection and a jar that is not named is not found.
-    fn layout(&self, db: &syn::Ident, zalsa: &syn::Ident) -> TokenStream {
-        let count = self.jars.len();
+    fn layout(&self, db: &syn::Ident, zalsa: &syn::Ident, jars: &[&syn::Type]) -> TokenStream {
+        let count = jars.len();
         let jar: Vec<syn::Ident> = (0..count).map(|k| format_ident!("Jar{k}")).collect();
         let ing: Vec<syn::Ident> = (0..count).map(|k| format_ident!("Ingredients{k}")).collect();
         let first: Vec<syn::Ident> = (0..count).map(|k| format_ident!("FIRST{k}")).collect();
         let wired: Vec<syn::Ident> = (0..count).map(|k| format_ident!("wired{k}")).collect();
         let made: Vec<syn::Ident> = (0..count).map(|k| format_ident!("made{k}")).collect();
-        let ty = &self.jars;
+        let ty = jars;
 
         // The nest, folded from the right: `Pair<I0, Pair<I1, I2>>`.
         let mut tail: Option<TokenStream> = None;

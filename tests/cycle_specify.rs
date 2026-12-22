@@ -8,13 +8,10 @@ use expect_test::expect;
 
 trait Needs: salsa::Database + salsa::Has<Item<'static>> + salsa::Has<specified> + salsa::Has<read_specified> + salsa::Has<cycle> {}
 
-common::databases!(jars(Item<'static>, specified, read_specified, cycle));
+common::execute_validate_logger_database!(jars(Item<'static>, specified, read_specified, cycle));
 
-impl Needs for LoggerDatabase {}
 
-impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
 impl Needs for ExecuteValidateLoggerDatabase {}
 

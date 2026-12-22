@@ -13,15 +13,12 @@ use test_log::test;
 
 trait Needs: salsa::Database + LogDatabase + salsa::Has<List> + salsa::Has<Integers> + salsa::Has<compute> {}
 
-common::databases!(jars(List, Integers, compute));
+common::logger_database!(jars(List, Integers, compute));
 
 impl Needs for LoggerDatabase {}
 
-impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input(debug)]
 struct List {

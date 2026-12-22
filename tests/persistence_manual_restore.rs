@@ -45,14 +45,14 @@ fn atomic_restore_keeps_the_explicit_ingredient_layout() {
     let input = Input::new(&source, 41);
     assert_eq!(value(&source, input), 42);
     Name::new(&source, "incoming");
-    let bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut source)).unwrap();
+    let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut source)).unwrap();
     let mut target = db();
     Input::new(&target, 7);
     Name::new(&target, "old");
-    let before = <dyn Database>::ingredient_layout(&mut target);
-    <dyn Database>::try_deserialize(&mut target, &mut rmp_serde::Deserializer::new(&bytes[..]))
+    let before = salsa::PersistenceExt::ingredient_layout(&mut target);
+    salsa::PersistenceExt::try_deserialize(&mut target, &mut rmp_serde::Deserializer::new(&bytes[..]))
         .unwrap();
-    assert_eq!(before, <dyn Database>::ingredient_layout(&mut target));
+    assert_eq!(before, salsa::PersistenceExt::ingredient_layout(&mut target));
     assert_eq!(value(&target, input), 42);
     assert_eq!(Name::new(&target, "incoming").text(&target), "incoming");
     let next = Input::new(&target, 10);
@@ -62,8 +62,8 @@ fn atomic_restore_keeps_the_explicit_ingredient_layout() {
         storage: Storage::builder().ingredient::<Input>().build(),
     };
     let input = Input::new(&other, 99);
-    let bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut other)).unwrap();
-    <dyn Database>::try_deserialize(&mut other, &mut rmp_serde::Deserializer::new(&bytes[..]))
+    let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut other)).unwrap();
+    salsa::PersistenceExt::try_deserialize(&mut other, &mut rmp_serde::Deserializer::new(&bytes[..]))
         .unwrap();
     assert_eq!(input.value(&other), 99);
 }

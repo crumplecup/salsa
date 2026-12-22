@@ -9,15 +9,12 @@ mod common;
 
 trait Needs: salsa::Database + LogDatabase + salsa::Has<tracked_fn> + salsa::Has<tracked_custom_db> {}
 
-common::databases!(jars(tracked_fn, tracked_custom_db));
+common::logger_database!(jars(tracked_fn, tracked_custom_db));
 
 impl Needs for LoggerDatabase {}
 
-impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::tracked(returns(copy))]
 fn tracked_fn(db: &impl Needs) -> u32 {

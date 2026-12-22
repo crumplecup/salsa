@@ -532,7 +532,6 @@ fn diagnostics(db: &Db) -> Vec<u32> {
 }
 
 fn register_views(db: &Db) {
-    TestDb::zalsa_register_downcaster(db);
 }
 
 fn save(db: &mut Db) -> String {
@@ -1635,7 +1634,7 @@ fn forwarding_variants_keep_the_captured_order_and_refresh_contributions() {
 // `query` was restored under true. Isolate that restored memo in a layer,
 // record a replacement, and capture the restored memo after swapping it back.
 // Its shared sets must survive; executing it again would test an ordinary origin.
-fn capture_restored_variant(db: &mut Db, query: fn(&impl Needs) -> bool, name: &str) {
+fn capture_restored_variant(db: &mut Db, query: fn(&Db) -> bool, name: &str) {
     salsa::Database::record_memo_layer(db);
     Order::get(db).set_reversed(db).to(false);
     assert!(!query(db));

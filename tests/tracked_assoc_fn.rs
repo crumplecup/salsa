@@ -18,13 +18,10 @@ struct TestDb {
 
 impl salsa::Database for TestDb {}
 
-common::databases!(jars(MyInput, MyOutput<'static>, MyInput_tracked_fn, MyInput_tracked_fn_ref, MyOutput_TrackedTrait_tracked_trait_fn, UntrackedHelper_TrackedTrait_tracked_trait_fn));
+common::execute_validate_logger_database!(jars(MyInput, MyOutput<'static>, MyInput_tracked_fn, MyInput_tracked_fn_ref, MyOutput_TrackedTrait_tracked_trait_fn, UntrackedHelper_TrackedTrait_tracked_trait_fn));
 
-impl Needs for LoggerDatabase {}
 
-impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
 impl Needs for ExecuteValidateLoggerDatabase {}
 

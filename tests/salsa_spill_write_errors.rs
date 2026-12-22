@@ -266,8 +266,8 @@ impl Fixture {
             use salsa::plumbing::FromId;
             QueryOwnership::owned(Input::from_id(id).owner(db))
         }
-        salsa::register_query_ownership::<memo, dyn Database>(&mut db, owners).unwrap();
-        salsa::register_query_ownership::<transient, dyn Database>(&mut db, owners).unwrap();
+        salsa::register_query_ownership::<memo, Db>(&mut db, owners).unwrap();
+        salsa::register_query_ownership::<transient, Db>(&mut db, owners).unwrap();
         let root = Input::new(&db, 0, None).as_id();
         salsa::activate_owner_roots(&mut db, &[root]);
         let inputs = [

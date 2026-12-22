@@ -7,15 +7,12 @@ use salsa::{Database, Durability, Setter};
 
 trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Output<'static>> + salsa::Has<ClassLiteral<'static>> + salsa::Has<Scope<'static>> + salsa::Has<query_c> + salsa::Has<query_d> {}
 
-common::databases!(jars(Input, Output<'static>, ClassLiteral<'static>, Scope<'static>, query_c, query_d));
+common::event_logger_database!(jars(Input, Output<'static>, ClassLiteral<'static>, Scope<'static>, query_c, query_d));
 
-impl Needs for LoggerDatabase {}
 
 impl Needs for EventLoggerDatabase {}
 
-impl Needs for DiscardLoggerDatabase {}
 
-impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input(debug)]
 struct Input {
