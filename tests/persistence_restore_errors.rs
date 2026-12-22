@@ -580,7 +580,7 @@ fn transaction_state_errors_preserve_the_requesting_caller() {
     let mut db = populated(7);
     let mut legacy = snapshot.header.clone();
     legacy.as_object_mut().unwrap().remove("ingredients");
-    let line = line!() + 1;
+    let line = line!() + 2;
     let error =
         salsa::PersistenceExt::begin_restore(&mut db, serde_json::from_value(legacy).unwrap())
             .err()

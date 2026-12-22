@@ -480,10 +480,10 @@ fn partial_query() {
             ]
           },
           "pages": [
-            0
+            2
           ],
           "ingredients": {
-            "0": {
+            "2": {
               "1": {
                 "durabilities": [
                   0
@@ -496,11 +496,11 @@ fn partial_query() {
                 ]
               }
             },
-            "14": {
+            "13": {
               "universe": [
                 [
                   1,
-                  1
+                  3
                 ]
               ],
               "sets": [
@@ -511,7 +511,7 @@ fn partial_query() {
                   ]
                 ]
               ],
-              "0:1": {
+              "2:1": {
                 "value": [
                   1
                 ],
@@ -528,11 +528,12 @@ fn partial_query() {
                     ]
                   },
                   "verified_final": true,
-                  "extra": null
+                  "extra": null,
+                  "accumulated_inputs": false
                 }
               }
             },
-            "21": {}
+            "1": {}
           }
         }"#]];
     assert_serialized(expected, &serialized);
@@ -630,13 +631,13 @@ fn partial_query_interned() {
             ]
           },
           "pages": [
-            0,
-            18,
+            2,
+            14,
             16,
-            4
+            6
           ],
           "ingredients": {
-            "0": {
+            "2": {
               "1": {
                 "durabilities": [
                   0
@@ -649,7 +650,7 @@ fn partial_query_interned() {
                 ]
               }
             },
-            "4": {
+            "6": {
               "385": {
                 "durability": 0,
                 "last_interned_at": 1,
@@ -658,7 +659,7 @@ fn partial_query_interned() {
                 ]
               }
             },
-            "18": {
+            "14": {
               "129": {
                 "durability": 3,
                 "last_interned_at": 18446744073709551615,
@@ -668,15 +669,15 @@ fn partial_query_interned() {
                 ]
               }
             },
-            "17": {
+            "13": {
               "universe": [
                 [
                   1,
-                  1
+                  3
                 ],
                 [
                   385,
-                  4
+                  6
                 ]
               ],
               "sets": [
@@ -687,7 +688,7 @@ fn partial_query_interned() {
                   ]
                 ]
               ],
-              "18:129": {
+              "14:129": {
                 "value": [
                   205,
                   1,
@@ -706,11 +707,12 @@ fn partial_query_interned() {
                     ]
                   },
                   "verified_final": true,
-                  "extra": null
+                  "extra": null,
+                  "accumulated_inputs": false
                 }
               }
             },
-            "21": {}
+            "1": {}
           }
         }"#]];
     assert_serialized(expected, &serialized);

@@ -255,7 +255,7 @@ fn segmented_callback_errors_preserve_foreign_sources_and_caller() {
 fn segmented_callbacks_accept_boxed_errors_and_reports() {
     let mut db = new_db();
     let source: Box<dyn Error + Send + Sync> = Box::new(io::Error::from_raw_os_error(13));
-    let line = line!() + 2;
+    let line = line!() + 1;
     let error = salsa::PersistenceExt::try_save_segments(&mut db, |_| Err(source), |_, _| Ok(()))
         .unwrap_err();
     assert_eq!(error.location().line(), line);
