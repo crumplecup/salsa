@@ -339,6 +339,7 @@ mod hash;
 mod id;
 mod ingredient;
 pub mod storage_layout;
+mod debug_with;
 mod ingredient_cache;
 mod ingredient_at;
 mod input;
@@ -546,6 +547,7 @@ pub mod plumbing {
     pub use crate::session::{
         Branded, KeyedFn, Made, Query, Registered, Seared, Session, Slotted, TrackedFn,
     };
+    pub use crate::debug_with::DebugWith;
     pub use crate::storage::{HasStorage, Storage};
     pub use crate::storage_layout::{
         Construct, HasJars, Headed, IngredientSet, Layout, Pair, Universal, Wire, Wired, Wires,
