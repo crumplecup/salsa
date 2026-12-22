@@ -1,5 +1,6 @@
 #[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
+use crate::storage_layout::Jars;
 use crate::cycle::{CycleHeads, CycleRecoveryStrategy, ProvisionalStatus};
 use crate::function::memo::ErasedSlot;
 use crate::function::memo::{Memo, MemoHeader};
@@ -115,8 +116,8 @@ impl<C> IngredientImpl<C>
 where
     C: Configuration,
 {
-    pub(super) fn maybe_changed_after<'db>(
-        bound: Bound<'db, Self>,
+    pub(super) fn maybe_changed_after<'db, L: Jars>(
+        bound: Bound<'db, Self, L>,
         db: &'db C::DbView,
         id: Id,
         revision: Revision,
@@ -175,8 +176,8 @@ where
         }
     }
 
-    fn maybe_changed_after_cold<'db>(
-        bound: Bound<'db, Self>,
+    fn maybe_changed_after_cold<'db, L: Jars>(
+        bound: Bound<'db, Self, L>,
         zalsa_local: &'db ZalsaLocal,
         db: &'db C::DbView,
         database_key_index: DatabaseKeyIndex,
@@ -184,23 +185,23 @@ where
         memo_slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<VerifyResult> {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
-        enum ColdResult<'db> {
+        enum ColdResult<'db, L: Jars> {
             Retry,
             Verified(VerifyResult),
-            Reexecute { claim_guard: ClaimGuard<'db> },
+            Reexecute { claim_guard: ClaimGuard<'db, L> },
         }
 
         #[allow(clippy::too_many_arguments)]
-        fn inner<'db>(
+        fn inner<'db, L: Jars>(
             sync_table: &'db SyncTable,
-            zalsa: &'db Zalsa,
+            zalsa: &'db Zalsa<L>,
             zalsa_local: &'db ZalsaLocal,
             db: &'db dyn crate::Database,
             memo_slot: &dyn ErasedSlot<'db>,
             database_key_index: DatabaseKeyIndex,
             revision: Revision,
             cycle_recovery_strategy: CycleRecoveryStrategy,
-        ) -> ColdResult<'db> {
+        ) -> ColdResult<'db, L> {
             let claim_guard = match sync_table.try_claim(
                 zalsa,
                 zalsa_local,
@@ -312,9 +313,9 @@ where
     /// Try to reuse a final memo without claiming the query. Only advancing
     /// `verified_at` needs the key for the validation event and tracked outputs.
     #[inline]
-    pub(super) fn shallow_verify_final_memo(
+    pub(super) fn shallow_verify_final_memo<L: Jars>(
         &self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<L>,
         id: Id,
         header: &MemoHeader,
         #[cfg(feature = "detailed-trace")] has_value: bool,
@@ -389,9 +390,9 @@ impl MemoHeader {
     /// eagerly finalize all provisional memos in cycle iteration, the caller with a claim
     /// checks whether the memo's cycle heads are all now final before applying the update.
     #[inline]
-    pub(super) fn shallow_verify_memo(
+    pub(super) fn shallow_verify_memo<L: Jars>(
         &self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<L>,
         #[cfg(feature = "detailed-trace")] database_key_index: DatabaseKeyIndex,
         #[cfg(feature = "detailed-trace")] has_value: bool,
     ) -> ShallowUpdate {
@@ -425,9 +426,9 @@ impl MemoHeader {
 
     #[cold]
     #[inline(never)]
-    fn shallow_verify_memo_cold(
+    fn shallow_verify_memo_cold<L: Jars>(
         &self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<L>,
         #[cfg(feature = "detailed-trace")] database_key_index: DatabaseKeyIndex,
         verified_at: Revision,
     ) -> ShallowUpdate {
@@ -447,9 +448,9 @@ impl MemoHeader {
         }
     }
 
-    pub(super) fn update_shallow(
+    pub(super) fn update_shallow<L: Jars>(
         &self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<L>,
         database_key_index: DatabaseKeyIndex,
         update: ShallowUpdate,
     ) {
@@ -465,9 +466,9 @@ impl MemoHeader {
     ///   cycle heads have all been finalized.
     /// * provisional memos that have been created in the same revision and iteration and are part of the same cycle.
     #[inline]
-    fn validate_may_be_provisional(
+    fn validate_may_be_provisional<L: Jars>(
         &self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<L>,
         zalsa_local: &ZalsaLocal,
         database_key_index: crate::cycle::FunctionKey,
         #[cfg(feature = "detailed-trace")] has_value: bool,
@@ -787,8 +788,8 @@ fn deep_verify_edges(
 
 /// Check if this memo's cycle heads have all been finalized. If so, mark it verified final and
 /// return true, if not return false.
-fn validate_provisional(
-    zalsa: &Zalsa,
+fn validate_provisional<L: Jars>(
+    zalsa: &Zalsa<L>,
     database_key_index: crate::cycle::FunctionKey,
     memo_revisions: &QueryRevisions,
     memo_verified_at: Revision,
@@ -844,8 +845,8 @@ fn validate_provisional(
 /// If this is a provisional memo, validate that it was cached in the same iteration of the
 /// same cycle(s) that we are still executing. If so, it is valid for reuse. This avoids
 /// runaway re-execution of the same queries within a fixpoint iteration.
-fn validate_same_iteration(
-    zalsa: &Zalsa,
+fn validate_same_iteration<L: Jars>(
+    zalsa: &Zalsa<L>,
     zalsa_local: &ZalsaLocal,
     memo_database_key_index: crate::cycle::FunctionKey,
     memo_verified_at: Revision,

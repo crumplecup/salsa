@@ -4,6 +4,7 @@
 //! keeping a key alive for a revision. Destructive operations need a mutable guard borrow, so a
 //! reference obtained from the guard cannot overlap removal, replacement, or invalidation.
 
+use crate::storage_layout::Jars;
 use crate::Id;
 #[cfg(feature = "persistence")]
 use crate::function::ErasedMemo;
@@ -57,8 +58,8 @@ pub(crate) type OwnedFields = Box<dyn crate::ingredient::KeptFieldSet>;
 /// table handle escapes this guard. Dropping it releases the exclusive borrow; it does not begin
 /// a revision or change memo validity.
 #[doc(hidden)]
-pub struct ExclusiveMemos<'storage> {
-    zalsa: &'storage mut Zalsa,
+pub struct ExclusiveMemos<'storage, L: Jars> {
+    zalsa: &'storage mut Zalsa<L>,
 }
 
 /// Proof that this storage cannot execute queries or replace slots during inspection.
@@ -67,8 +68,8 @@ pub struct ExclusiveMemos<'storage> {
 /// than borrowed fields, so enumeration does not need to keep interned keys alive this revision.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
-pub struct MemoInspection<'storage> {
-    zalsa: &'storage Zalsa,
+pub struct MemoInspection<'storage, L: Jars> {
+    zalsa: &'storage Zalsa<L>,
 }
 
 /// The table of a storage, in which no slot is reused while this lives.
@@ -118,26 +119,26 @@ impl<'storage> MemoInspection<'storage> {
 /// given from outside ([`MemoInspection::adopt`]).
 #[doc(hidden)]
 #[derive(Clone, Copy)]
-pub struct IngredientInspection<'db> {
-    inspection: MemoInspection<'db>,
+pub struct IngredientInspection<'db, L: Jars> {
+    inspection: MemoInspection<'db, L>,
 }
 
-impl<'db> std::ops::Deref for IngredientInspection<'db> {
-    type Target = MemoInspection<'db>;
+impl<'db, L: Jars> std::ops::Deref for IngredientInspection<'db, L> {
+    type Target<L: Jars> = MemoInspection<'db, L>;
 
-    fn deref(&self) -> &MemoInspection<'db> {
+    fn deref(&self) -> &MemoInspection<'db, L> {
         &self.inspection
     }
 }
 
 /// An ingredient of an inspected storage, with the inspection that was made for it: the only way to call what
 /// inspects.
-pub(crate) struct Inspected<'a> {
+pub(crate) struct Inspected<'a, L: Jars> {
     ingredient: &'a dyn crate::ingredient::Ingredient,
-    inspection: IngredientInspection<'a>,
+    inspection: IngredientInspection<'a, L>,
 }
 
-impl<'a> Inspected<'a> {
+impl<'a, L: Jars> Inspected<'a, L> {
     #[cfg(feature = "persistence")]
     #[inline]
     pub(crate) fn inspect_ids(&self) -> Vec<Id> {
@@ -430,8 +431,8 @@ impl<'db> MemoReader<'db> {
     }
 }
 
-impl<'storage> MemoInspection<'storage> {
-    pub(crate) fn storage(&self) -> &'storage Zalsa {
+impl<'storage, L: Jars> MemoInspection<'storage, L> {
+    pub(crate) fn storage(&self) -> &'storage Zalsa<L> {
         self.zalsa
     }
 
@@ -453,7 +454,7 @@ impl<'storage> MemoInspection<'storage> {
     fn inspected(
         &self,
         ingredient: &'storage dyn crate::ingredient::Ingredient,
-    ) -> Inspected<'storage> {
+    ) -> Inspected<'storage, L> {
         Inspected {
             ingredient,
             inspection: IngredientInspection { inspection: *self },
@@ -861,7 +862,7 @@ impl ExclusiveMemo<'_> {
     }
 }
 
-impl<'storage> ExclusiveMemos<'storage> {
+impl<'storage, L: Jars> ExclusiveMemos<'storage, L> {
     #[cfg(feature = "persistence")]
     pub(crate) fn reclamation(&mut self) -> MemoReclamation<'_> {
         MemoReclamation { zalsa: self.zalsa }
@@ -874,11 +875,11 @@ impl<'storage> ExclusiveMemos<'storage> {
         });
     }
 
-    pub(super) fn new(zalsa: &'storage mut Zalsa) -> Self {
+    pub(super) fn new(zalsa: &'storage mut Zalsa<L>) -> Self {
         Self { zalsa }
     }
 
-    pub(crate) fn inspection(&self) -> MemoInspection<'_> {
+    pub(crate) fn inspection(&self) -> MemoInspection<'_, L> {
         MemoInspection { zalsa: self.zalsa }
     }
 

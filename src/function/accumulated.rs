@@ -1,3 +1,4 @@
+use crate::storage_layout::Jars;
 use crate::accumulator::accumulated_map::{AccumulatedMap, InputAccumulatedValues};
 use crate::accumulator::{self};
 use crate::function::{Configuration, IngredientImpl};
@@ -7,7 +8,7 @@ use crate::zalsa::ZalsaDatabase;
 use crate::zalsa_local::QueryOriginRef;
 use crate::{AccumulatorReadError, DatabaseKeyIndex, Id};
 
-impl<'db, C> Bound<'db, IngredientImpl<C>>
+impl<'db, C, L: Jars> Bound<'db, IngredientImpl<C>, L>
 where
     C: Configuration,
 {

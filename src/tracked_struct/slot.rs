@@ -2,6 +2,7 @@
 
 #[cfg(feature = "persistence")]
 use std::sync::atomic::AtomicBool;
+use crate::storage_layout::Jars;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{Configuration, IngredientImpl, Value};
@@ -111,7 +112,7 @@ impl<C: Configuration> Copy for ReadSlot<'_, C> {}
 
 impl<'db, C: Configuration> ReadSlot<'db, C> {
     #[inline]
-    pub fn new(zalsa: &'db Zalsa, id: Id) -> Option<Self> {
+    pub fn new<L: Jars>(zalsa: &'db Zalsa<L>, id: Id) -> Option<Self> {
         let (ingredient_index, data) = zalsa.table().get_raw_with_ingredient_index::<Value<C>>(id);
         let metadata = SlotMetadata::<C>::of(data);
         let data = data.as_ptr();
@@ -172,9 +173,9 @@ pub(super) enum WriteSlotError {
 /// projections borrow this guard, so publishing or retiring it excludes them.
 /// Dropping it without completing leaves the slot locked: a panicking field
 /// update must not publish partially updated data to readers.
-pub(super) struct WriteSlot<'db, C: Configuration> {
+pub(super) struct WriteSlot<'db, C: Configuration, L: Jars> {
     ingredient: &'db IngredientImpl<C>,
-    zalsa: &'db Zalsa,
+    zalsa: &'db Zalsa<L>,
     id: Id,
     metadata: SlotMetadata<'db, C>,
     data: *mut Value<C>,
@@ -182,7 +183,7 @@ pub(super) struct WriteSlot<'db, C: Configuration> {
 
 /// The guard holds the write lock of the slot, which it took after checking the generation (`WriteSlot::new`): no
 /// reference to a memo of the slot is live, and none can be made, until it is published or retired.
-impl<C: Configuration> crate::table::SlotExclusion for WriteSlot<'_, C> {
+impl<C: Configuration, L: Jars> crate::table::SlotExclusion for WriteSlot<'_, C, L> {
     fn slot(&self) -> Id {
         self.id
     }
@@ -194,14 +195,14 @@ pub(super) struct WriteSlotData<'guard, 'db, C: Configuration> {
     pub revisions: &'db C::Revisions,
 }
 
-impl<'db, C: Configuration> WriteSlot<'db, C> {
+impl<'db, C: Configuration, L: Jars> WriteSlot<'db, C, L> {
     /// The slot must be one that the ingredient made: it is looked up by the ingredient's index and
     /// its list of memo types, which is what the guard's memo clearing uses, so an id of a slot that is
     /// another ingredient's gets [`WriteSlotError::Missing`]. Retirement relies on the ingredient being
     /// the storage's own, which the `Bound` says: nothing is checked.
     #[inline]
     pub fn new(
-        bound: crate::ingredient_cache::Bound<'db, IngredientImpl<C>>,
+        bound: crate::ingredient_cache::Bound<'db, IngredientImpl<C>, L>,
         id: Id,
     ) -> Result<Self, WriteSlotError> {
         let (ingredient, zalsa) = (bound.ingredient(), bound.zalsa());
@@ -347,9 +348,9 @@ pub(super) struct RetiredSlot<C: Configuration> {
 /// The sole right to reuse a deleted slot. Only a pop of the free list of an ingredient that is `Bound` to its storage makes one, and it
 /// holds that `Bound`: what it is reused in is the ingredient it came out of, in the storage that has the ingredient, so there is no other
 /// ingredient or storage to give it, and nothing to check. Consuming it prevents duplicate reuse.
-pub(super) struct FreeSlot<'z, C: Configuration> {
+pub(super) struct FreeSlot<'z, C: Configuration, L: Jars> {
     id: Id,
-    bound: crate::ingredient_cache::Bound<'z, IngredientImpl<C>>,
+    bound: crate::ingredient_cache::Bound<'z, IngredientImpl<C>, L>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -369,10 +370,10 @@ pub(super) enum RestoreSlotError {
 
 impl<C: Configuration> RetiredSlot<C> {
     /// The right to reuse this slot in `bound`'s ingredient, which the list that held it is the free list of.
-    pub(super) fn into_free<'z>(
+    pub(super) fn into_free<'z, L: Jars>(
         self,
-        bound: crate::ingredient_cache::Bound<'z, IngredientImpl<C>>,
-    ) -> FreeSlot<'z, C> {
+        bound: crate::ingredient_cache::Bound<'z, IngredientImpl<C>, L>,
+    ) -> FreeSlot<'z, C, L> {
         FreeSlot { id: self.id, bound }
     }
 
@@ -408,7 +409,7 @@ impl<C: Configuration> RetiredSlot<C> {
     }
 }
 
-impl<C: Configuration> FreeSlot<'_, C> {
+impl<C: Configuration, L: Jars> FreeSlot<'_, C, L> {
     pub fn retired_id(&self) -> Id {
         self.id
     }

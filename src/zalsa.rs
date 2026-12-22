@@ -39,6 +39,7 @@ use crate::DatabaseKeyIndex;
 #[cfg(feature = "persistence")]
 use crate::hash::FxHashSet;
 use crate::hash::TypeIdHasher;
+use crate::storage_layout::Jars;
 use crate::ingredient::{Ingredient, Jar};
 use crate::plumbing::SalsaStructInDb;
 use crate::runtime::Runtime;
@@ -64,13 +65,13 @@ pub unsafe trait ZalsaDatabase: Any {
     /// Plumbing method: access both zalsa and zalsa-local at once.
     /// More efficient if you need both as it does only a single vtable dispatch.
     #[doc(hidden)]
-    fn zalsas(&self) -> (&Zalsa, &ZalsaLocal) {
+    fn zalsas<L: Jars>(&self) -> (&Zalsa<L>, &ZalsaLocal) {
         (self.zalsa(), self.zalsa_local())
     }
 
     /// Plumbing method: Access the internal salsa methods.
     #[doc(hidden)]
-    fn zalsa(&self) -> &Zalsa;
+    fn zalsa<L: Jars>(&self) -> &Zalsa<L>;
 
     /// Plumbing method: the registry of views of the storage of this database, for this type: what its storage was made for.
     #[doc(hidden)]
@@ -83,7 +84,7 @@ pub unsafe trait ZalsaDatabase: Any {
     /// **WARNING:** Triggers cancellation to other database handles.
     /// This can lead to deadlock!
     #[doc(hidden)]
-    fn zalsa_mut(&mut self) -> &mut Zalsa;
+    fn zalsa_mut<L: Jars>(&mut self) -> &mut Zalsa<L>;
 
     /// Exclusive access for metadata inspection, without changing query state.
     /// Implementations may avoid cancellation when this is the only handle.
@@ -306,8 +307,8 @@ impl IngredientIndex {
 ///
 /// What a restore replaces is here too, which the table's contents are the data of: whose they are, what is
 /// known of them, and which values were spilled from them.
-pub(crate) struct Store {
-    ingredients_vec: crate::registry::Registry,
+pub(crate) struct Store<L: Jars> {
+    ingredients_vec: L,
 
     /// The runtime for this particular salsa database handle.
     /// Each handle gets its own runtime, but the runtimes have shared state between them.
@@ -420,7 +421,7 @@ impl Decoding<'_> {
     }
 }
 
-pub struct Zalsa {
+pub struct Zalsa<L: Jars> {
     views_of: Views,
 
     /// This storage, counted among the databases that exist (see [`crate::Sole`]).
@@ -454,7 +455,7 @@ pub struct Zalsa {
     jars: Vec<ErasedJar>,
 
     /// The ingredients and the table that they keep pointers into, which only move together.
-    pub(crate) store: Store,
+    pub(crate) store: Store<L>,
 
     /// Indices of ingredients that require reset when a new revision starts.
     ingredients_requiring_reset: Vec<IngredientIndex>,
@@ -493,9 +494,9 @@ pub struct Zalsa {
 /// of [`Runtime::dependency_graph`]. However, [`Runtime::dependency_graph`] does not
 /// invoke any queries and as such there will be no panic from code downstream of Salsa. It can only
 /// panic if an assertion inside of Salsa fails.
-impl RefUnwindSafe for Zalsa {}
+impl<L: Jars> RefUnwindSafe for Zalsa<L> {}
 
-impl Zalsa {
+impl<L: Jars> Zalsa<L> {
     pub(crate) fn new<Db: Database>(
         event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
         jars: Vec<ErasedJar>,
@@ -1019,7 +1020,7 @@ impl Zalsa {
 }
 
 /// Semver unstable APIs used by the macro expansions
-impl Zalsa {
+impl<L: Jars> Zalsa<L> {
     /// **NOT SEMVER STABLE**
     pub fn views(&self) -> &Views {
         &self.views_of
@@ -1183,7 +1184,7 @@ impl Zalsa {
     /// Memo references borrow the returned guard, so they cannot survive its release.
     #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
     #[doc(hidden)]
-    pub fn exclusive_memos(&mut self) -> ExclusiveMemos<'_> {
+    pub fn exclusive_memos(&mut self) -> ExclusiveMemos<'_, L> {
         ExclusiveMemos::new(self)
     }
 

@@ -1,3 +1,4 @@
+use crate::storage_layout::Jars;
 use std::fmt::{Debug, Formatter};
 
 use crate::cycle::{CycleHeads, empty_cycle_heads};
@@ -13,7 +14,7 @@ use crate::zalsa::Zalsa;
 use crate::zalsa_local::{QueryOriginRef, QueryRevisions};
 use crate::{Event, EventKind, Id, Revision};
 
-impl<'db, C: Configuration> crate::ingredient_cache::Bound<'db, IngredientImpl<C>> {
+impl<'db, C: Configuration, L: Jars> crate::ingredient_cache::Bound<'db, IngredientImpl<C>, L> {
     /// Publish an owned allocation and retain a displaced memo on every unwind path.
     /// The returned guard can transfer ownership to another retention path; simply
     /// dropping it keeps the old allocation alive until exclusive cleanup.
@@ -59,9 +60,9 @@ impl<C: Configuration> IngredientImpl<C> {
     /// Loads the current memo for `key_index`. This does not hold any sort of
     /// lock on the `memo_map` once it returns, so this memo could immediately
     /// become outdated if other threads store into the `memo_map`.
-    pub(super) fn get_memo_from_table_for<'db>(
+    pub(super) fn get_memo_from_table_for<'db, L: Jars>(
         &'db self,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<L>,
         id: Id,
     ) -> Option<&'db Memo<C>> {
         self.memo_slot(zalsa, id).ok()?.get()
@@ -73,9 +74,9 @@ impl<C: Configuration> IngredientImpl<C> {
     /// memo that depends on a query of a tracked struct is verified through that key after the struct is gone. For a struct that
     /// is never gone the answer is always the slot.
     #[inline]
-    pub(super) fn memo_slot<'db>(
+    pub(super) fn memo_slot<'db, L: Jars>(
         &'db self,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<L>,
         id: Id,
     ) -> Result<TypedSlot<'db, Memo<C>, C::StructShape>, crate::Gone> {
         let guard = zalsa.open_for::<C::SalsaStruct<'_>>(id)?;
@@ -534,7 +535,7 @@ impl MemoHeader {
     /// The caller is responsible to update the memo's `accumulated` state if their accumulated
     /// values have changed since.
     #[inline]
-    pub(super) fn mark_as_verified(&self, zalsa: &Zalsa, database_key_index: DatabaseKeyIndex) {
+    pub(super) fn mark_as_verified<L: Jars>(&self, zalsa: &Zalsa<L>, database_key_index: DatabaseKeyIndex) {
         zalsa.event(&|| {
             Event::new(EventKind::DidValidateMemoizedValue {
                 database_key: database_key_index,
@@ -544,9 +545,9 @@ impl MemoHeader {
         self.verified_at.store(zalsa.current_revision());
     }
 
-    pub(super) fn mark_outputs_as_verified(
+    pub(super) fn mark_outputs_as_verified<L: Jars>(
         &self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<L>,
         database_key_index: DatabaseKeyIndex,
     ) {
         for output in self.revisions.origin().outputs() {
@@ -583,7 +584,7 @@ impl MemoHeader {
         }
     }
 
-    pub(super) fn remove_outputs(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex) {
+    pub(super) fn remove_outputs<L: Jars>(&self, zalsa: &Zalsa<L>, executor: DatabaseKeyIndex) {
         // The values that a query specified are not removed: they stay, stale, and are dirty if read.
         for (identity, id) in self.revisions.tracked_struct_ids() {
             let key = DatabaseKeyIndex::new(identity.ingredient_index(), *id);
@@ -935,7 +936,7 @@ impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
         self.holds_value()
     }
 
-    fn remove_outputs(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex) {
+    fn remove_outputs<L: Jars>(&self, zalsa: &Zalsa<L>, executor: DatabaseKeyIndex) {
         self.header.remove_outputs(zalsa, executor);
     }
 
@@ -1446,7 +1447,7 @@ mod _memory_usage {
         type Shape = crate::table::column::Many;
         const LEAF_TYPE_IDS: &'static [TypeId] = &[];
 
-        fn lookup_ingredient_index(_: &Zalsa) -> IngredientIndices {
+        fn lookup_ingredient_index<L: Jars>(_: &Zalsa<L>) -> IngredientIndices {
             unimplemented!()
         }
 
@@ -1458,21 +1459,21 @@ mod _memory_usage {
             unimplemented!()
         }
 
-        fn guard(_: &Zalsa, _: Id) -> SlotGuard<'_, Self::Shape> {
+        fn guard<L: Jars>(_: &Zalsa<L>, _: Id) -> SlotGuard<'_, Self::Shape> {
             unimplemented!()
         }
 
-        fn guard_if_of(_: &Zalsa, _: Id) -> Option<SlotGuard<'_, Self::Shape>> {
+        fn guard_if_of<L: Jars>(_: &Zalsa<L>, _: Id) -> Option<SlotGuard<'_, Self::Shape>> {
             unimplemented!()
         }
 
         type Fate = crate::salsa_struct::Immortal;
 
-        fn try_guard(_: &Zalsa, _: Id) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone> {
+        fn try_guard<L: Jars>(_: &Zalsa<L>, _: Id) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone> {
             unimplemented!()
         }
 
-        fn entries(_: &Zalsa) -> impl Iterator<Item = crate::DatabaseKeyIndex> + '_ {
+        fn entries<L: Jars>(_: &Zalsa<L>) -> impl Iterator<Item = crate::DatabaseKeyIndex> + '_ {
             std::iter::empty()
         }
     }
@@ -1502,7 +1503,7 @@ mod _memory_usage {
 
         fn trace_output(_: &Self::Output<'_>, _: &mut dyn crate::Tracer) {}
 
-        fn id_to_input(_: &Zalsa, _: Id) -> Self::Input<'_> {
+        fn id_to_input<L: Jars>(_: &Zalsa<L>, _: Id) -> Self::Input<'_> {
             unimplemented!()
         }
 

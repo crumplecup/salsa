@@ -1,5 +1,6 @@
 #[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
+use crate::storage_layout::Jars;
 use crate::active_query::CompletedQuery;
 use crate::cycle::CycleHeads;
 use crate::function::memo::{ErasedMemo, Memo};
@@ -13,7 +14,7 @@ use crate::zalsa::{Zalsa, ZalsaDatabase};
 use crate::zalsa_local::{OriginAndExtra, QueryOriginRef, QueryRevisions};
 use crate::{DatabaseKeyIndex, Id};
 
-impl<'db, C> Bound<'db, IngredientImpl<C>>
+impl<'db, C, L: Jars> Bound<'db, IngredientImpl<C>, L>
 where
     C: Configuration,
 {
@@ -51,7 +52,7 @@ where
     /// asked whether either is so. The running query is read for what it has seen so far, which is not known before.
     pub fn specify_made(
         self,
-        query: &crate::session::Query<'db, '_, C::DbView>,
+        query: &crate::session::Query<'db, '_, C::DbView, L>,
         key: Id,
         value: C::Output<'db>,
     ) where
@@ -219,8 +220,8 @@ where
 
 /// Marks the value at `database_key_index` as valid after its assigning `executor` is found green.
 /// Re-executing a green executor would specify the same value again.
-pub(super) fn validate_specified_value(
-    zalsa: &Zalsa,
+pub(super) fn validate_specified_value<L: Jars>(
+    zalsa: &Zalsa<L>,
     executor: DatabaseKeyIndex,
     database_key_index: DatabaseKeyIndex,
     memo: Option<ErasedMemo<'_>>,

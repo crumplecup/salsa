@@ -1,3 +1,4 @@
+use crate::storage_layout::Jars;
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -180,9 +181,9 @@ impl ZalsaLocal {
     ///
     /// If `f` asks for the same kind of scratch again.
     #[inline]
-    pub fn with_scratch<'db, S: Scratch, R>(
+    pub fn with_scratch<'db, S: Scratch, R, L: Jars>(
         &self,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<L>,
         f: impl FnOnce(&mut S::At<'db>) -> R,
     ) -> R {
         let epoch = zalsa.scratch_epoch();
@@ -320,9 +321,9 @@ impl ZalsaLocal {
     /// Allocate a new id in `table` for the given ingredient
     /// storing `value`. Remembers the most recent page from this
     /// thread and attempts to reuse it.
-    pub(crate) fn allocate<'db, T: Slot>(
+    pub(crate) fn allocate<'db, T: Slot, L: Jars>(
         &self,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<L>,
         ingredient: IngredientIndex,
         columns: &StructColumns,
         placement: impl crate::table::owned::Placement<'db, T>,
@@ -341,9 +342,9 @@ impl ZalsaLocal {
 
     #[cold]
     #[inline(never)]
-    pub(crate) fn allocate_cold<'db, T: Slot>(
+    pub(crate) fn allocate_cold<'db, T: Slot, L: Jars>(
         &self,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<L>,
         ingredient: IngredientIndex,
         columns: &StructColumns,
         placement: impl crate::table::owned::Placement<'db, T>,
@@ -731,9 +732,9 @@ impl QueryRevisions {
     /// reuse and reuse of this memo's original encoded bytes.
     #[cfg(feature = "accumulator")]
     #[inline]
-    pub(crate) fn update_accumulated_inputs(
+    pub(crate) fn update_accumulated_inputs<L: Jars>(
         &self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<L>,
         key: DatabaseKeyIndex,
         inputs: crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {

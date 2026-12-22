@@ -1,3 +1,4 @@
+use crate::storage_layout::Jars;
 use crossbeam_utils::CachePadded;
 use rustc_hash::FxBuildHasher;
 use std::hash::BuildHasher;
@@ -164,7 +165,7 @@ struct SyncShard {
     ingredient: IngredientIndex<crate::zalsa::Function>,
 }
 
-pub(crate) enum ClaimResult<'a, Guard = ClaimGuard<'a>> {
+pub(crate) enum ClaimResult<'a, Guard = ClaimGuard<'a, L>, L: Jars> {
     /// Successfully claimed the query.
     Claimed(Guard),
     /// Can't claim the query because it is running on an other thread.
@@ -208,14 +209,14 @@ impl SyncTable {
     }
 
     /// Claims the given key index, whose cell is `cell`, or blocks if it is running on another thread.
-    pub(crate) fn try_claim<'me>(
+    pub(crate) fn try_claim<'me, L: Jars>(
         &'me self,
-        zalsa: &'me Zalsa,
+        zalsa: &'me Zalsa<L>,
         zalsa_local: &'me ZalsaLocal,
         key_index: Id,
         cell: &'me ClaimCell,
         reentrant: Reentrancy,
-    ) -> ClaimResult<'me> {
+    ) -> ClaimResult<'me, L> {
         let hash = FxBuildHasher.hash_one(key_index);
         let shard = self.shard_for(hash);
         let mut write = SyncGuard::of(shard);
@@ -258,9 +259,9 @@ impl SyncTable {
     }
 
     /// Claims the given key index, or blocks if it is running on another thread.
-    pub(crate) fn peek_claim<'me>(
+    pub(crate) fn peek_claim<'me, L: Jars>(
         &'me self,
-        zalsa: &'me Zalsa,
+        zalsa: &'me Zalsa<L>,
         key_index: Id,
         cell: &'me ClaimCell,
         reentrant: Reentrancy,
@@ -293,9 +294,9 @@ impl SyncTable {
 
     #[cold]
     #[inline(never)]
-    fn try_claim_transferred<'me>(
+    fn try_claim_transferred<'me, L: Jars>(
         &'me self,
-        zalsa: &'me Zalsa,
+        zalsa: &'me Zalsa<L>,
         key_index: Id,
         cell: &ClaimCell,
         write: &mut SyncGuard<'me>,
@@ -333,9 +334,9 @@ impl SyncTable {
 
     #[cold]
     #[inline(never)]
-    fn peek_claim_transferred<'me>(
+    fn peek_claim_transferred<'me, L: Jars>(
         &'me self,
-        zalsa: &'me Zalsa,
+        zalsa: &'me Zalsa<L>,
         key_index: Id,
         cell: &ClaimCell,
         write: &mut SyncGuard<'me>,
@@ -418,9 +419,9 @@ pub enum SyncOwner {
 /// Marks an active 'claim' in the synchronization map. The claim is
 /// released when this value is dropped.
 #[must_use]
-pub(crate) struct ClaimGuard<'me> {
+pub(crate) struct ClaimGuard<'me, L: Jars> {
     key_index: Id,
-    zalsa: &'me Zalsa,
+    zalsa: &'me Zalsa<L>,
     shard: &'me SyncShard,
     /// The cell of the claim, which this guard is the one holder of the claim in: releasing is writing it, with no key to find it by.
     cell: &'me ClaimCell,
@@ -428,13 +429,13 @@ pub(crate) struct ClaimGuard<'me> {
     zalsa_local: &'me ZalsaLocal,
 }
 
-impl<'me> ClaimGuard<'me> {
+impl<'me, L: Jars> ClaimGuard<'me, L> {
     #[cfg(feature = "persistence")]
     pub(super) fn belongs_to(&self, table: &SyncTable) -> bool {
         std::ptr::eq(self.shard, table.shard_for(self.hash()))
     }
 
-    pub(crate) const fn zalsa(&self) -> &'me Zalsa {
+    pub(crate) const fn zalsa(&self) -> &'me Zalsa<L> {
         self.zalsa
     }
 
@@ -609,7 +610,7 @@ impl<'me> ClaimGuard<'me> {
     }
 }
 
-impl Drop for ClaimGuard<'_> {
+impl<L: Jars> Drop for ClaimGuard<'_, L> {
     fn drop(&mut self) {
         if thread::panicking() {
             self.release_panicking();
@@ -627,7 +628,7 @@ impl std::fmt::Debug for SyncTable {
 }
 
 #[cfg(all(not(shuttle), target_pointer_width = "64"))]
-const _: [(); std::mem::size_of::<ClaimGuard<'static>>()] = [(); std::mem::size_of::<[usize; 7]>()];
+const _: [(); std::mem::size_of::<ClaimGuard<'static, L>>()] = [(); std::mem::size_of::<[usize; 7]>()];
 
 /// Controls how the lock is released when the `ClaimGuard` is dropped.
 #[derive(Copy, Clone, Debug, Default)]
@@ -656,7 +657,7 @@ pub(crate) enum ReleaseMode {
     TransferTo(crate::cycle::FunctionKey),
 }
 
-impl std::fmt::Debug for ClaimGuard<'_> {
+impl<L: Jars> std::fmt::Debug for ClaimGuard<'_, L> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ClaimGuard")
             .field("key_index", &self.key_index)

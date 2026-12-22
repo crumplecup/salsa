@@ -11,6 +11,7 @@
 //! nothing of the database it is of. [`Session::adopt`] is that one check, and what it finds out is
 //! kept in the [`Branded`] it returns, so that a query run with it is not asked again.
 
+use crate::storage_layout::Jars;
 use std::marker::PhantomData;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -68,9 +69,9 @@ impl<'s, J: Jar> Registered<'s, '_, J> {
 /// The database of a job.
 ///
 /// `'s` is the borrow of the storage, as `'db` is; `'b` is the identity of this session.
-pub struct Session<'s, 'b, Db: ?Sized> {
+pub struct Session<'s, 'b, Db: ?Sized, L: Jars> {
     db: &'s Db,
-    zalsa: &'s Zalsa,
+    zalsa: &'s Zalsa<L>,
     zalsa_local: &'s ZalsaLocal,
     _brand: Brand<'b>,
 }
@@ -175,7 +176,7 @@ impl<D> Detached<D> {
 
     /// Whether the handle is of the storage of `zalsa`, which is all that a handle says of where it is from.
     #[inline(always)]
-    fn of_storage(&self, zalsa: &Zalsa) -> Result<(), OtherStorage> {
+    fn of_storage<L: Jars>(&self, zalsa: &Zalsa<L>) -> Result<(), OtherStorage> {
         if self.storage == zalsa.nonce() {
             Ok(())
         } else {
@@ -210,9 +211,9 @@ impl<D: Detachable> Detached<D> {
 /// caught unwind. A panic that is not a cancellation is not caught.
 ///
 /// Cancellation is an unwind, so this cannot be had with `panic = "abort"`.
-pub fn with_session<'s, Db, R>(
+pub fn with_session<'s, Db, R, L: Jars>(
     db: &'s Db,
-    job: impl for<'b> FnOnce(&Session<'s, 'b, Db>) -> R,
+    job: impl for<'b> FnOnce(&Session<'s, 'b, Db, L>) -> R,
 ) -> Result<R, Cancelled>
 where
     Db: ?Sized + Database,
@@ -240,22 +241,22 @@ where
 ///
 /// It is made by [`with_query`]. Everything a [`Session`] does it does, and it is the one that makes
 /// tracked structs, which are made by the query that is running and no other.
-pub struct Query<'s, 'b, Db: ?Sized> {
-    session: Session<'s, 'b, Db>,
+pub struct Query<'s, 'b, Db: ?Sized, L: Jars> {
+    session: Session<'s, 'b, Db, L>,
     /// The query that is running: found once, at the door, so nothing that the token is the proof of looks for it again.
     running: crate::DatabaseKeyIndex,
 }
 
-impl<'s, 'b, Db: ?Sized> std::ops::Deref for Query<'s, 'b, Db> {
-    type Target = Session<'s, 'b, Db>;
+impl<'s, 'b, Db: ?Sized, L: Jars> std::ops::Deref for Query<'s, 'b, Db, L> {
+    type Target<L: Jars> = Session<'s, 'b, Db, L>;
 
     #[inline(always)]
-    fn deref(&self) -> &Session<'s, 'b, Db> {
+    fn deref(&self) -> &Session<'s, 'b, Db, L> {
         &self.session
     }
 }
 
-impl<'s, 'b, Db: ?Sized + Database> Query<'s, 'b, Db> {
+impl<'s, 'b, Db: ?Sized + Database, L: Jars> Query<'s, 'b, Db, L> {
     /// The query that is running.
     #[inline(always)]
     pub fn running(&self) -> crate::DatabaseKeyIndex {
@@ -279,7 +280,7 @@ impl<'s, 'b, Db: ?Sized + Database> Query<'s, 'b, Db> {
     #[inline]
     pub fn read<C>(
         &self,
-        ingredient: fn(&Db, &'s Zalsa) -> Bound<'s, IngredientImpl<C>>,
+        ingredient: fn(&Db, &'s Zalsa<L>) -> Bound<'s, IngredientImpl<C>, L>,
         key: Branded<'s, 'b, C::SalsaStruct<'s>>,
     ) -> Seared<'s, 'b, C::Output<'s>>
     where
@@ -319,16 +320,16 @@ pub trait KeyedFn: TrackedFn {
     type Output<'db>;
 
     /// The value for `key`, read by a session.
-    fn fetch<'s, 'b>(
+    fn fetch<'s, 'b, L: Jars>(
         &self,
-        session: &Session<'s, 'b, Self::Db>,
+        session: &Session<'s, 'b, Self::Db, L>,
         key: Branded<'s, 'b, Self::Key<'s>>,
     ) -> &'s Self::Output<'s>;
 
     /// The value for `key`, read by the running query, and held: see [`Seared`].
-    fn read<'s, 'b>(
+    fn read<'s, 'b, L: Jars>(
         &self,
-        query: &Query<'s, 'b, Self::Db>,
+        query: &Query<'s, 'b, Self::Db, L>,
         key: Branded<'s, 'b, Self::Key<'s>>,
     ) -> Seared<'s, 'b, Self::Output<'s>>;
 }
@@ -380,9 +381,9 @@ impl<T: ?Sized + std::fmt::Debug> std::fmt::Debug for Seared<'_, '_, T> {
 ///
 /// [`NoQueryRunning`] if no query is running on this thread, which is the one thing looked at here: what is
 /// asked of the [`Query`] after that is asked of the proof, and not of the stack of queries.
-pub fn with_query<'s, Db, R>(
+pub fn with_query<'s, Db, R, L: Jars>(
     db: &'s Db,
-    body: impl for<'b> FnOnce(&Query<'s, 'b, Db>) -> R,
+    body: impl for<'b> FnOnce(&Query<'s, 'b, Db, L>) -> R,
 ) -> Result<R, NoQueryRunning>
 where
     Db: ?Sized + Database,
@@ -426,8 +427,8 @@ impl std::error::Error for NoQueryRunning {}
 ///
 /// A key made in a player's session is of that player's borrow of its handle and does not go to another
 /// player; keys go from the conductor to the players, and what the players give back is plain data.
-pub struct Movement<'s, 'b> {
-    zalsa: &'s Zalsa,
+pub struct Movement<'s, 'b, L: Jars> {
+    zalsa: &'s Zalsa<L>,
     /// The reason that a player was cancelled, plus one, or 0: the thread that opened the movement
     /// does not see what is raised on the threads of its players, and this is how it is told.
     raised: AtomicU8,
@@ -439,9 +440,9 @@ pub struct Movement<'s, 'b> {
 /// What is given back is as for [`with_session`], and as much for the players: `Ok` says that neither
 /// the conductor nor any player that ran in the movement was cancelled, whatever became of the results
 /// that the conductor was given of them.
-pub fn with_movement<'s, Db, R>(
+pub fn with_movement<'s, Db, R, L: Jars>(
     db: &'s Db,
-    conductor: impl for<'b> FnOnce(&Movement<'s, 'b>) -> R,
+    conductor: impl for<'b> FnOnce(&Movement<'s, 'b, L>) -> R,
 ) -> Result<R, Cancelled>
 where
     Db: ?Sized + Database,
@@ -534,8 +535,8 @@ impl From<crate::Gone> for AttachError {
 /// The door of a struct that a caller names: it is looked at once, and only an id that is an initialized slot of its kind in this
 /// storage is let in, so no later step meets a slot of another type.
 #[inline]
-fn adopt_to<'s, 'b, S: SalsaStructInDb + AsId>(
-    zalsa: &'s Zalsa,
+fn adopt_to<'s, 'b, S: SalsaStructInDb + AsId, L: Jars>(
+    zalsa: &'s Zalsa<L>,
     key: S,
 ) -> Result<Branded<'s, 'b, S>, UnknownStruct> {
     let id = key.as_id();
@@ -548,8 +549,8 @@ fn adopt_to<'s, 'b, S: SalsaStructInDb + AsId>(
 }
 
 #[inline]
-fn attach_to<'s, 'b, S: Detachable>(
-    zalsa: &'s Zalsa,
+fn attach_to<'s, 'b, S: Detachable, L: Jars>(
+    zalsa: &'s Zalsa<L>,
     detached: Detached<S::Static>,
 ) -> Result<Branded<'s, 'b, S>, AttachError> {
     detached.of_storage(zalsa)?;
@@ -571,7 +572,7 @@ fn conclude<R>(ran: Result<R, Cancelled>, mark: u64) -> Result<R, Cancelled> {
     }
 }
 
-impl<'s, 'b> Movement<'s, 'b> {
+impl<'s, 'b, L: Jars> Movement<'s, 'b, L> {
     /// The door, for the whole movement: as [`Session::adopt`], and what is found is accepted by every
     /// player's session.
     #[inline]
@@ -649,7 +650,7 @@ impl<'s, 'b> Movement<'s, 'b> {
     }
 }
 
-impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
+impl<'s, 'b, Db: ?Sized + Database, L: Jars> Session<'s, 'b, Db, L> {
     /// The proof that this session's storage has the jar `J`, for a database that says it does (`StoresJar`).
     #[doc(hidden)]
     #[inline]
@@ -686,7 +687,7 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
     #[inline]
     pub fn fetch<C>(
         &self,
-        ingredient: fn(&Db, &'s Zalsa) -> Bound<'s, IngredientImpl<C>>,
+        ingredient: fn(&Db, &'s Zalsa<L>) -> Bound<'s, IngredientImpl<C>, L>,
         key: Branded<'s, 'b, C::SalsaStruct<'s>>,
     ) -> &'s C::Output<'s>
     where
@@ -774,9 +775,9 @@ where
     /// The fields of the input as of this revision, as `field_index` is read: the read is recorded
     /// as a dependency of the query that is running, if any.
     #[inline]
-    pub fn field<Db: ?Sized + Database>(
+    pub fn field<Db: ?Sized + Database, L: Jars>(
         self,
-        session: &Session<'s, 'b, Db>,
+        session: &Session<'s, 'b, Db, L>,
         field_index: usize,
     ) -> &'s <S::Configuration as input::Configuration>::Fields {
         input::IngredientImpl::<S::Configuration>::field_in(
@@ -788,13 +789,13 @@ where
     }
 }
 
-impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
+impl<'s, 'b, Db: ?Sized + Database, L: Jars> Session<'s, 'b, Db, L> {
     /// Interns `key` in the storage of this session, which the key it gives is of, so it is not
     /// adopted: the interner is the one that was found in the session's own storage.
     #[inline]
     pub fn intern<C, Key>(
         &self,
-        ingredient: fn(&'s Zalsa) -> &'s crate::interned::IngredientImpl<C>,
+        ingredient: fn(&'s Zalsa<L>) -> &'s crate::interned::IngredientImpl<C>,
         key: Key,
     ) -> Branded<'s, 'b, C::Struct<'s>>
     where
@@ -823,7 +824,7 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
     #[inline]
     pub fn intern_slotted<C, Key>(
         &self,
-        ingredient: fn(&'s Zalsa) -> &'s crate::interned::IngredientImpl<C>,
+        ingredient: fn(&'s Zalsa<L>) -> &'s crate::interned::IngredientImpl<C>,
         key: Key,
     ) -> Slotted<'s, 'b, C::Struct<'s>>
     where
@@ -841,7 +842,7 @@ impl<'s, 'b, Db: ?Sized + Database> Session<'s, 'b, Db> {
 
     /// The state of the session's storage, for what is made in it.
     #[inline(always)]
-    pub fn zalsa(&self) -> &'s Zalsa {
+    pub fn zalsa(&self) -> &'s Zalsa<L> {
         self.zalsa
     }
 

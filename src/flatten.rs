@@ -26,6 +26,7 @@ use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
 use crate::sync::Arc;
 #[cfg(feature = "persistence")]
 use crate::zalsa::MemoReader;
+use crate::storage_layout::Jars;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::QueryEdge;
 
@@ -41,8 +42,8 @@ pub(crate) const WATERMARK_DURABILITY: Durability = Durability::HIGH;
 /// those of the structs, to be joined with a table of what they are). It says the revision it was found
 /// in and the one the memo was last verified at: a memo not verified since a restore is one the restore
 /// gave, found out of date before anything of this process made it so.
-pub(crate) fn stale_event(
-    zalsa: &Zalsa,
+pub(crate) fn stale_event<L: Jars>(
+    zalsa: &Zalsa<L>,
     edge: QueryEdge,
     memo: crate::key::DatabaseKeyIndex,
     verified_at: crate::Revision,
@@ -67,8 +68,8 @@ pub(crate) fn stale_event(
 /// again (a restore gives that flag to a memo the save wrote as to be run), it is provisional, it took part in a cycle, it was
 /// assigned by another query, or it read something outside what is tracked. The reasons a memo is out of date that name a
 /// dependency are said by [`stale_event`].
-pub(crate) fn own_state_event(
-    zalsa: &Zalsa,
+pub(crate) fn own_state_event<L: Jars>(
+    zalsa: &Zalsa<L>,
     memo: crate::key::DatabaseKeyIndex,
     reason: &'static str,
     verified_at: crate::Revision,

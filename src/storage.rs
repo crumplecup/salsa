@@ -1,4 +1,5 @@
 //! Public API facades for the implementation details of [`Zalsa`] and [`ZalsaLocal`].
+use crate::storage_layout::Jars;
 use std::marker::PhantomData;
 use std::panic::RefUnwindSafe;
 
@@ -8,10 +9,10 @@ use crate::zalsa_local::{self, ZalsaLocal};
 use crate::{Database, Event, EventKind};
 
 /// A handle to non-local database state.
-pub struct StorageHandle<Db> {
+pub struct StorageHandle<Db, L: Jars> {
     // Note: Drop order is important, zalsa_impl needs to drop before coordinate
     /// Reference to the database.
-    zalsa_impl: Arc<Zalsa>,
+    zalsa_impl: Arc<Zalsa<L>>,
 
     // Note: Drop order is important, coordinate needs to drop after zalsa_impl
     /// Coordination data for cancellation of other handles when `zalsa_mut` is called.
@@ -22,7 +23,7 @@ pub struct StorageHandle<Db> {
     phantom: PhantomData<fn() -> Db>,
 }
 
-impl<Db> Clone for StorageHandle<Db> {
+impl<Db, L: Jars> Clone for StorageHandle<Db, L> {
     fn clone(&self) -> Self {
         *self.coordinate.clones.lock() += 1;
 
@@ -34,13 +35,13 @@ impl<Db> Clone for StorageHandle<Db> {
     }
 }
 
-impl<Db: Database> Default for StorageHandle<Db> {
+impl<Db: Database, L: Jars> Default for StorageHandle<Db, L> {
     fn default() -> Self {
         Self::new(None)
     }
 }
 
-impl<Db: Database> StorageHandle<Db> {
+impl<Db: Database, L: Jars> StorageHandle<Db, L> {
     pub fn new(event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>) -> Self {
         Self::with_jars(event_callback, Vec::new())
     }
@@ -59,7 +60,7 @@ impl<Db: Database> StorageHandle<Db> {
         }
     }
 
-    pub fn into_storage(self) -> Storage<Db> {
+    pub fn into_storage(self) -> Storage<Db, L> {
         Storage {
             handle: self,
             zalsa_local: ZalsaLocal::new(),
@@ -75,19 +76,19 @@ impl<Db: Database> StorageHandle<Db> {
 /// The `storage` and `storage_mut` fields must both return a reference to the same
 /// storage field which must be owned by `self`.
 pub unsafe trait HasStorage: Database + Sized {
-    fn storage(&self) -> &Storage<Self>;
-    fn storage_mut(&mut self) -> &mut Storage<Self>;
+    fn storage<L: Jars>(&self) -> &Storage<Self, L>;
+    fn storage_mut<L: Jars>(&mut self) -> &mut Storage<Self, L>;
 }
 
 /// Concrete implementation of the [`Database`] trait with local state that can be used to drive computations.
-pub struct Storage<Db> {
-    handle: StorageHandle<Db>,
+pub struct Storage<Db, L: Jars> {
+    handle: StorageHandle<Db, L>,
 
     /// Per-thread state
     zalsa_local: zalsa_local::ZalsaLocal,
 }
 
-impl<Db> Drop for Storage<Db> {
+impl<Db, L: Jars> Drop for Storage<Db, L> {
     fn drop(&mut self) {
         self.zalsa_local
             .record_unfilled_pages(self.handle.zalsa_impl.table());
@@ -105,13 +106,13 @@ struct Coordinate {
 // inconsistent state.
 impl RefUnwindSafe for Coordinate {}
 
-impl<Db: Database> Default for Storage<Db> {
+impl<Db: Database, L: Jars> Default for Storage<Db, L> {
     fn default() -> Self {
         Self::new(None)
     }
 }
 
-impl<Db: Database> Storage<Db> {
+impl<Db: Database, L: Jars> Storage<Db, L> {
     /// The registry of views of this storage, which was made with it for `Db`.
     #[doc(hidden)]
     pub fn views_of(&self) -> crate::views::ViewsOf<'_, Db> {
@@ -137,7 +138,7 @@ impl<Db: Database> Storage<Db> {
     ///
     /// This will discard the local state of this [`Storage`], thereby returning a value that
     /// is both [`Sync`] and [`std::panic::UnwindSafe`].
-    pub fn into_zalsa_handle(mut self) -> StorageHandle<Db> {
+    pub fn into_zalsa_handle(mut self) -> StorageHandle<Db, L> {
         self.zalsa_local
             .record_unfilled_pages(self.handle.zalsa_impl.table());
         let Self {
@@ -163,7 +164,7 @@ impl<Db: Database> Storage<Db> {
     /// same database!
     ///
     /// Needs to be paired with a call to `reset_cancellation_flag`.
-    fn cancel_others(&mut self) -> &mut Zalsa {
+    fn cancel_others(&mut self) -> &mut Zalsa<L> {
         debug_assert!(
             self.zalsa_local
                 .try_with_query_stack(|stack| stack.is_empty())
@@ -237,7 +238,7 @@ impl<Db: Database> StorageBuilder<Db> {
     }
 
     /// Construct the [`Storage`] using the provided builder options.
-    pub fn build(self) -> Storage<Db> {
+    pub fn build<L: Jars>(self) -> Storage<Db, L> {
         Storage {
             handle: StorageHandle::with_jars(self.event_callback, self.jars),
             zalsa_local: ZalsaLocal::new(),
@@ -248,7 +249,7 @@ impl<Db: Database> StorageBuilder<Db> {
 #[allow(clippy::undocumented_unsafe_blocks)] // TODO(#697) document safety
 unsafe impl<T: HasStorage> ZalsaDatabase for T {
     #[inline(always)]
-    fn zalsa(&self) -> &Zalsa {
+    fn zalsa<L: Jars>(&self) -> &Zalsa<L> {
         &self.storage().handle.zalsa_impl
     }
 
@@ -259,7 +260,7 @@ unsafe impl<T: HasStorage> ZalsaDatabase for T {
         self.storage().views_of()
     }
 
-    fn zalsa_mut(&mut self) -> &mut Zalsa {
+    fn zalsa_mut<L: Jars>(&mut self) -> &mut Zalsa<L> {
         self.storage_mut().cancel_others()
     }
 
@@ -291,7 +292,7 @@ unsafe impl<T: HasStorage> ZalsaDatabase for T {
     }
 }
 
-impl<Db: Database> Clone for Storage<Db> {
+impl<Db: Database, L: Jars> Clone for Storage<Db, L> {
     fn clone(&self) -> Self {
         Self {
             handle: self.handle.clone(),
@@ -318,16 +319,16 @@ impl Drop for CoordinateDrop {
 }
 
 #[must_use]
-struct CancellationFlagGuard<'a>(&'a Zalsa);
+struct CancellationFlagGuard<'a, L: Jars>(&'a Zalsa<L>);
 
-impl<'a> CancellationFlagGuard<'a> {
-    fn new(zalsa: &'a Zalsa) -> Self {
+impl<'a, L: Jars> CancellationFlagGuard<'a, L> {
+    fn new(zalsa: &'a Zalsa<L>) -> Self {
         zalsa.runtime().set_cancellation_flag();
         Self(zalsa)
     }
 }
 
-impl Drop for CancellationFlagGuard<'_> {
+impl<L: Jars> Drop for CancellationFlagGuard<'_, L> {
     fn drop(&mut self) {
         self.0.runtime().reset_cancellation_flag();
     }

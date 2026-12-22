@@ -1,5 +1,6 @@
 //! Revision-retained access to an initialized interned slot.
 
+use crate::storage_layout::Jars;
 use super::{Configuration, IMMORTAL, IngredientImpl, Resolved, Value};
 use crate::ingredient_cache::Bound;
 use crate::{Event, EventKind, Id};
@@ -17,7 +18,7 @@ pub(super) struct ValidatedSlot<'db, C: Configuration> {
 }
 
 impl<'db, C: Configuration> ValidatedSlot<'db, C> {
-    pub fn new(bound: Bound<'db, IngredientImpl<C>>, id: Id) -> Option<Self> {
+    pub fn new<L: Jars>(bound: Bound<'db, IngredientImpl<C>, L>, id: Id) -> Option<Self> {
         let slot = Self::retain(bound, id, Some(id))?;
         // Retention is established before invoking user-provided event handlers.
         // No shard lock needs to be held while those handlers run.
@@ -33,12 +34,12 @@ impl<'db, C: Configuration> ValidatedSlot<'db, C> {
     /// Capture the generation currently occupying an enumerated slot, which the enumeration stands on: it visits the slots of this
     /// ingredient's type in the storage's table, so it is not looked for again. Selection and retention happen under the same lock, so
     /// reuse cannot race between them.
-    pub fn current(bound: Bound<'db, IngredientImpl<C>>, value: &'db Value<C>) -> Option<Self> {
+    pub fn current<L: Jars>(bound: Bound<'db, IngredientImpl<C>, L>, value: &'db Value<C>) -> Option<Self> {
         Self::retain_value(bound, value, None)
     }
 
-    fn retain(
-        bound: Bound<'db, IngredientImpl<C>>,
+    fn retain<L: Jars>(
+        bound: Bound<'db, IngredientImpl<C>, L>,
         index: Id,
         expected: Option<Id>,
     ) -> Option<Self> {
@@ -51,8 +52,8 @@ impl<'db, C: Configuration> ValidatedSlot<'db, C> {
     }
 
     /// Validate and retain the generation that occupies `value`, which is of `ingredient`.
-    fn retain_value(
-        bound: Bound<'db, IngredientImpl<C>>,
+    fn retain_value<L: Jars>(
+        bound: Bound<'db, IngredientImpl<C>, L>,
         value: &'db Value<C>,
         expected: Option<Id>,
     ) -> Option<Self> {

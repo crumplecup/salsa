@@ -5,6 +5,7 @@
 //! fetching and verifying, so it is compiled only with the `statistics` feature. Without it, the
 //! hooks below are empty and the readings are not there.
 
+use crate::storage_layout::Jars;
 use crate::durability::Durability;
 
 #[cfg(feature = "statistics")]
@@ -601,8 +602,8 @@ pub fn set_verifications() -> (u64, u64, u64) {
 
 /// Record that a memo of `memo`'s query was found out of date because of the dependency `edge`.
 #[inline]
-pub(crate) fn note_stale(
-    zalsa: &crate::zalsa::Zalsa,
+pub(crate) fn note_stale<L: Jars>(
+    zalsa: &crate::zalsa::Zalsa<L>,
     edge: crate::zalsa_local::QueryEdge,
     memo: crate::key::DatabaseKeyIndex,
 ) {

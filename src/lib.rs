@@ -339,6 +339,7 @@ mod function;
 mod hash;
 mod id;
 mod ingredient;
+pub mod storage_layout;
 mod ingredient_cache;
 mod input;
 mod interned;

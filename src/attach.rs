@@ -1,3 +1,4 @@
+use crate::storage_layout::Jars;
 use std::cell::Cell;
 use std::ptr::NonNull;
 
@@ -181,9 +182,9 @@ where
 /// Attach a tracked function using the storage references needed by the query.
 #[cfg(not(feature = "persistence"))]
 #[inline(always)]
-pub fn attach_query<'db, R, Db: ?Sized + Database>(
+pub fn attach_query<'db, R, Db: ?Sized + Database, L: Jars>(
     db: &'db Db,
-    op: impl FnOnce(&'db Zalsa, &'db ZalsaLocal) -> R,
+    op: impl FnOnce(&'db Zalsa<L>, &'db ZalsaLocal) -> R,
 ) -> R {
     let (zalsa, local) = db.zalsas();
     let _guard = ATTACHED.with(|a| a.attach(db, local));

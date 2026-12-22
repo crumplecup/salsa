@@ -1,5 +1,6 @@
 pub use imp::IngredientCache;
 
+use crate::storage_layout::Jars;
 use crate::zalsa::Zalsa;
 
 /// An ingredient with the storage it was found in: the ingredient is one of that storage's own.
@@ -8,28 +9,28 @@ use crate::zalsa::Zalsa;
 /// the ingredient registered with its storage when it was created, such as the type of the memo
 /// at each of its memo indices, is what that storage holds. Code given a `Bound` does not check that
 /// the ingredient and the storage belong together; it cannot be given one that does not.
-pub struct Bound<'z, I: ?Sized> {
-    zalsa: &'z Zalsa,
+pub struct Bound<'z, I: ?Sized, L: Jars> {
+    zalsa: &'z Zalsa<L>,
     ingredient: &'z I,
 }
 
-impl<I: ?Sized> Clone for Bound<'_, I> {
+impl<I: ?Sized, L: Jars> Clone for Bound<'_, I, L> {
     #[inline(always)]
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<I: ?Sized> Copy for Bound<'_, I> {}
+impl<I: ?Sized, L: Jars> Copy for Bound<'_, I, L> {}
 
 /// A proof, made by the lookup that found an ingredient in a storage, that a storage is the one the ingredient is in.
 pub(crate) trait OwnStorage<'z>: Copy {
-    fn own_storage(self) -> &'z Zalsa;
+    fn own_storage<L: Jars>(self) -> &'z Zalsa<L>;
 }
 
-impl<'z> OwnStorage<'z> for crate::ingredient::OwnZalsa<'z> {
+impl<'z, L: Jars> OwnStorage<'z> for crate::ingredient::OwnZalsa<'z, L> {
     #[inline(always)]
-    fn own_storage(self) -> &'z Zalsa {
+    fn own_storage(self) -> &'z Zalsa<L> {
         self.zalsa()
     }
 }
@@ -42,22 +43,22 @@ impl<'z> OwnStorage<'z> for crate::ingredient::OwnDatabase<'z> {
     }
 }
 
-impl<'z> OwnStorage<'z> for crate::key::Resident<'z> {
+impl<'z, L: Jars> OwnStorage<'z> for crate::key::Resident<'z, L> {
     #[inline(always)]
-    fn own_storage(self) -> &'z Zalsa {
+    fn own_storage(self) -> &'z Zalsa<L> {
         self.zalsa()
     }
 }
 
 #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
-impl<'z> OwnStorage<'z> for crate::zalsa::IngredientInspection<'z> {
+impl<'z, L: Jars> OwnStorage<'z> for crate::zalsa::IngredientInspection<'z, L> {
     #[inline(always)]
-    fn own_storage(self) -> &'z Zalsa {
+    fn own_storage(self) -> &'z Zalsa<L> {
         self.storage()
     }
 }
 
-impl<'z, I: ?Sized> Bound<'z, I> {
+impl<'z, I: ?Sized, L: Jars> Bound<'z, I, L> {
     /// The ingredient that a method was called on, with the storage it was given as the one the ingredient was found in (`own`: an
     /// [`OwnStorage`], which only the lookups that find an ingredient in a storage make): the pair is the one the call gave.
     #[inline(always)]
@@ -70,7 +71,7 @@ impl<'z, I: ?Sized> Bound<'z, I> {
 
     /// The storage that has the ingredient.
     #[inline(always)]
-    pub fn zalsa(self) -> &'z Zalsa {
+    pub fn zalsa(self) -> &'z Zalsa<L> {
         self.zalsa
     }
 
@@ -81,7 +82,7 @@ impl<'z, I: ?Sized> Bound<'z, I> {
     }
 }
 
-impl<I: ?Sized> std::ops::Deref for Bound<'_, I> {
+impl<I: ?Sized, L: Jars> std::ops::Deref for Bound<'_, I, L> {
     type Target = I;
 
     #[inline(always)]
@@ -100,7 +101,7 @@ impl<I: ?Sized> std::ops::Deref for Bound<'_, I> {
 /// If `index` is not in this storage, or what is there is not an `I`: the jar and the type that was asked
 /// for disagree, which is a bug of the macros that wrote them.
 #[inline]
-fn shown_to_be<I: crate::ingredient::Ingredient>(zalsa: &Zalsa, index: crate::IngredientIndex) {
+fn shown_to_be<I: crate::ingredient::Ingredient, L: Jars>(zalsa: &Zalsa<L>, index: crate::IngredientIndex) {
     let _: &I = zalsa.lookup_ingredient(index).assert_type::<I>();
 }
 
@@ -161,10 +162,10 @@ mod imp {
         ///
         /// If ingredient `OFFSET` in `J` does not have type `I`.
         #[inline(always)]
-        pub fn get_or_create<'db, J: Jar, const OFFSET: usize>(
+        pub fn get_or_create<'db, J: Jar, const OFFSET: usize, L: Jars>(
             &self,
-            zalsa: &'db Zalsa,
-        ) -> Bound<'db, I> {
+            zalsa: &'db Zalsa<L>,
+        ) -> Bound<'db, I, L> {
             let mut ingredient_index = self.ingredient_index.load(Ordering::Acquire);
             if ingredient_index == Self::UNINITIALIZED {
                 ingredient_index = get_or_create_index_slow(
@@ -199,10 +200,10 @@ mod imp {
 
     #[cold]
     #[inline(never)]
-    fn get_or_create_index_slow(
+    fn get_or_create_index_slow<L: Jars>(
         cached_index: &AtomicU32,
-        shown: fn(&Zalsa, IngredientIndex),
-        zalsa: &Zalsa,
+        shown: fn(&Zalsa<L>, IngredientIndex),
+        zalsa: &Zalsa<L>,
         jar_type_id: TypeId,
         jar_type_name: &'static str,
         ingredient_offset: usize,

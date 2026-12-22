@@ -1,5 +1,6 @@
 #![allow(clippy::undocumented_unsafe_blocks)] // TODO(#697) document safety
 
+use crate::storage_layout::Jars;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;
@@ -187,7 +188,7 @@ impl<C: Configuration> Jar for JarImpl<C> {
 
 pub trait TrackedStructInDb: SalsaStructInDb {
     /// Converts the identifier for this tracked struct into a `DatabaseKeyIndex`.
-    fn database_key_index(zalsa: &Zalsa, id: Id) -> DatabaseKeyIndex;
+    fn database_key_index<L: Jars>(zalsa: &Zalsa<L>, id: Id) -> DatabaseKeyIndex;
 }
 
 /// How the values of a struct's fields are copied, for a struct whose fields a layer puts back.
@@ -694,8 +695,8 @@ where
 
     /// Makes the struct. `zalsa` is the storage of `self`, which `Bound` says, so nothing is checked: [`WriteSlot`] and
     /// retirement rely on it.
-    fn make_struct<'db>(
-        bound: crate::ingredient_cache::Bound<'db, Self>,
+    fn make_struct<'db, L: Jars>(
+        bound: crate::ingredient_cache::Bound<'db, Self, L>,
         zalsa_local: &'db ZalsaLocal,
         mut fields: C::Fields<'db>,
     ) -> C::Struct<'db> {
@@ -766,8 +767,8 @@ where
         FromId::from_id(id)
     }
 
-    fn allocate<'db>(
-        bound: crate::ingredient_cache::Bound<'db, Self>,
+    fn allocate<'db, L: Jars>(
+        bound: crate::ingredient_cache::Bound<'db, Self, L>,
         zalsa_local: &'db ZalsaLocal,
         current_deps: &Stamp,
         identity: Identity,
@@ -817,7 +818,7 @@ where
     }
 
     /// The right to reuse the next deleted slot of this ingredient, in the ingredient and the storage that `bound` says are one another's.
-    fn pop_free<'db>(bound: crate::ingredient_cache::Bound<'db, Self>) -> Option<FreeSlot<'db, C>> {
+    fn pop_free<'db, L: Jars>(bound: crate::ingredient_cache::Bound<'db, Self, L>) -> Option<FreeSlot<'db, C, L>> {
         bound
             .ingredient()
             .free_list
@@ -829,8 +830,8 @@ where
     /// A slot already read in this revision keeps its old fields: validation of
     /// a later dependency may have caused the creator to execute again after
     /// another query borrowed those fields (see the preverify/leaked-data tests).
-    fn update<'db>(
-        bound: crate::ingredient_cache::Bound<'db, Self>,
+    fn update<'db, L: Jars>(
+        bound: crate::ingredient_cache::Bound<'db, Self, L>,
         id: Id,
         current_deps: &Stamp,
         fields: C::Fields<'db>,
@@ -972,7 +973,7 @@ where
     /// keep its fields alive, and their read lock is never removed.
     #[cold]
     #[inline(never)]
-    fn defer_deletion(&self, zalsa: &Zalsa, id: Id) {
+    fn defer_deletion<L: Jars>(&self, zalsa: &Zalsa<L>, id: Id) {
         let revision = zalsa.current_revision();
         if let Ok(mut deferred) = self.deferred_deletions.lock() {
             deferred.push((id, revision));
@@ -987,7 +988,7 @@ where
     }
 
     #[inline]
-    fn delete_what_was_deferred(bound: crate::ingredient_cache::Bound<'_, Self>) {
+    fn delete_what_was_deferred<L: Jars>(bound: crate::ingredient_cache::Bound<'_, Self, L>) {
         if bound
             .has_deferred
             .load(std::sync::atomic::Ordering::Acquire)
@@ -998,7 +999,7 @@ where
 
     #[cold]
     #[inline(never)]
-    fn delete_what_was_deferred_cold(bound: crate::ingredient_cache::Bound<'_, Self>) {
+    fn delete_what_was_deferred_cold<L: Jars>(bound: crate::ingredient_cache::Bound<'_, Self, L>) {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         let current = zalsa.current_revision();
         let ready: Vec<Id> = match this.deferred_deletions.lock() {
@@ -1030,7 +1031,7 @@ where
     /// Using this method on an entity id that MAY be used in the current revision will lead to
     /// unspecified results (but not UB). See [`InternedIngredient::delete_index`] for more
     /// discussion and important considerations.
-    pub(crate) fn delete_entity(bound: crate::ingredient_cache::Bound<'_, Self>, id: Id) {
+    pub(crate) fn delete_entity<L: Jars>(bound: crate::ingredient_cache::Bound<'_, Self, L>, id: Id) {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         Self::delete_what_was_deferred(bound);
         zalsa.event(&|| {
@@ -1060,7 +1061,7 @@ where
     /// does to say which are kept off the path of every read.
     #[cold]
     #[inline(never)]
-    fn say_if_gone(zalsa: &Zalsa, id: Id) {
+    fn say_if_gone<L: Jars>(zalsa: &Zalsa<L>, id: Id) {
         let ingredient = zalsa.lookup_ingredient(zalsa.table().ingredient_index(id));
         let state = ingredient.existence(zalsa, id);
         let dormant = ingredient.is_dormant(zalsa, id);
@@ -1080,7 +1081,7 @@ where
 
     /// Return reference to the field data ignoring dependency tracking.
     /// Used for debugging.
-    pub fn leak_fields<'db>(zalsa: &'db Zalsa, s: C::Struct<'db>) -> &'db C::Fields<'db> {
+    pub fn leak_fields<'db, L: Jars>(zalsa: &'db Zalsa<L>, s: C::Struct<'db>) -> &'db C::Fields<'db> {
         Self::untracked_field(zalsa, s)
     }
 
@@ -1088,8 +1089,8 @@ where
     ///
     /// Note that this function returns the entire tuple of value fields.
     /// The caller is responsible for selecting the appropriate element.
-    pub fn tracked_field<'db>(
-        zalsa: &'db Zalsa,
+    pub fn tracked_field<'db, L: Jars>(
+        zalsa: &'db Zalsa<L>,
         zalsa_local: &'db ZalsaLocal,
         s: C::Struct<'db>,
         relative_tracked_index: usize,
@@ -1130,7 +1131,7 @@ where
 
     /// Read-locks the slot of `id` for the revision, for a session to keep.
     #[inline]
-    pub fn resolve(zalsa: &Zalsa, id: Id) -> Resolved<'_, C> {
+    pub fn resolve<L: Jars>(zalsa: &Zalsa<L>, id: Id) -> Resolved<'_, C> {
         Resolved(Self::read_slot(zalsa, id))
     }
 
@@ -1144,7 +1145,7 @@ where
     ///
     /// Note that this function returns the entire tuple of value fields.
     /// The caller is responsible for selecting the appropriate element.
-    pub fn untracked_field<'db>(zalsa: &'db Zalsa, s: C::Struct<'db>) -> &'db C::Fields<'db> {
+    pub fn untracked_field<'db, L: Jars>(zalsa: &'db Zalsa<L>, s: C::Struct<'db>) -> &'db C::Fields<'db> {
         let id = AsId::as_id(&s);
 
         // A read of a tracked struct's fields locks it for the revision, and a struct that was read cannot be deleted
@@ -1163,7 +1164,7 @@ where
 
     /// Read-lock the fields of `id`, saying so if the struct is gone or dormant.
     #[inline]
-    fn read_slot(zalsa: &Zalsa, id: Id) -> ReadSlot<'_, C> {
+    fn read_slot<L: Jars>(zalsa: &Zalsa<L>, id: Id) -> ReadSlot<'_, C> {
         match ReadSlot::<C>::new(zalsa, id) {
             Some(slot) => {
                 if slot.is_dormant() {
@@ -1180,8 +1181,8 @@ where
 
     /// Enumerate live entry handles without locking their fields. Accessing an
     /// entry's value takes a revision read lock and checks that its ID is current.
-    pub fn entries<'db>(
-        bound: crate::ingredient_cache::Bound<'db, Self>,
+    pub fn entries<'db, L: Jars>(
+        bound: crate::ingredient_cache::Bound<'db, Self, L>,
     ) -> impl Iterator<Item = StructEntry<'db, C>> {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         zalsa
@@ -1210,17 +1211,17 @@ where
 }
 
 /// A tracked struct entry.
-pub struct StructEntry<'db, C>
+pub struct StructEntry<'db, C, L: Jars>
 where
     C: Configuration,
 {
     #[cfg_attr(not(feature = "salsa_unstable"), allow(dead_code))]
-    zalsa: &'db Zalsa,
+    zalsa: &'db Zalsa<L>,
     phantom: PhantomData<fn() -> C>,
     key: DatabaseKeyIndex,
 }
 
-impl<'db, C> StructEntry<'db, C>
+impl<'db, C, L: Jars> StructEntry<'db, C, L>
 where
     C: Configuration,
 {
@@ -1246,7 +1247,7 @@ where
     }
 }
 
-impl<'db, C> crate::ingredient_cache::Bound<'db, IngredientImpl<C>>
+impl<'db, C, L: Jars> crate::ingredient_cache::Bound<'db, IngredientImpl<C>, L>
 where
     C: Configuration,
 {
@@ -1356,7 +1357,7 @@ where
         }
     }
 
-    fn is_dormant(&self, zalsa: &Zalsa, id: Id) -> bool {
+    fn is_dormant<L: Jars>(&self, zalsa: &Zalsa<L>, id: Id) -> bool {
         SlotMetadata::<C>::new(zalsa.table(), id).is_dormant(id)
     }
 
@@ -1383,9 +1384,9 @@ where
         (0..C::TRACKED_FIELD_INDICES.len()).any(|index| data.revisions[index].load() > revision)
     }
 
-    fn maybe_changed_after(
+    fn maybe_changed_after<L: Jars>(
         &self,
-        _at: crate::key::Resident<'_>,
+        _at: crate::key::Resident<'_, L>,
         _input: Id,
         _revision: Revision,
     ) -> VerifyResult {
@@ -1419,9 +1420,9 @@ where
 
     /// Returns memory usage information about any tracked structs.
     #[cfg(feature = "salsa_unstable")]
-    fn memory_usage(
+    fn memory_usage<L: Jars>(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_, L>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
         let memory_usage = Self::entries(crate::ingredient_cache::Bound::of_own(inspection, self))
             .map(|entry| {
@@ -1439,7 +1440,7 @@ where
         Some(memory_usage)
     }
 
-    fn existence(&self, zalsa: &Zalsa, id: Id) -> crate::Existence {
+    fn existence<L: Jars>(&self, zalsa: &Zalsa<L>, id: Id) -> crate::Existence {
         SlotMetadata::<C>::new(zalsa.table(), id).existence(id)
     }
 
@@ -1459,7 +1460,7 @@ where
         C::PERSIST
     }
 
-    fn should_serialize(&self, zalsa: &Zalsa) -> bool {
+    fn should_serialize<L: Jars>(&self, zalsa: &Zalsa<L>) -> bool {
         C::PERSIST
             && zalsa
                 .table()
@@ -1511,9 +1512,9 @@ impl<C> crate::ingredient::Deletable for IngredientImpl<C>
 where
     C: Configuration,
 {
-    fn delete_stale(
+    fn delete_stale<L: Jars>(
         &self,
-        zalsa: crate::ingredient::OwnZalsa<'_>,
+        zalsa: crate::ingredient::OwnZalsa<'_, L>,
         executor: DatabaseKeyIndex,
         stale_key: crate::Id,
     ) {
@@ -1720,9 +1721,9 @@ where
     C: Configuration,
 {
     /// Returns memory usage information about the tracked struct that `self` is the slot `id` of.
-    fn memory_usage(
+    fn memory_usage<L: Jars>(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_, L>,
         id: Id,
     ) -> crate::database::SlotInfo {
         let heap_size = C::heap_size(self.fields());

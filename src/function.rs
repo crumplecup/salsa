@@ -4,6 +4,7 @@ pub(crate) use memo::ErasedMemo;
 pub(crate) use memo::MemoHeader;
 pub(crate) use sync::{ClaimGuard, ClaimResult, Reentrancy, SyncGuard, SyncOwner, SyncTable};
 
+use crate::storage_layout::Jars;
 use std::any::Any;
 use std::fmt;
 use std::sync::OnceLock;
@@ -117,7 +118,7 @@ pub trait Configuration: Any {
 
     /// Convert from the id used internally to the value that execute is expecting.
     /// This is a no-op if the input to the function is a salsa struct.
-    fn id_to_input(zalsa: &Zalsa, key: Id) -> Self::Input<'_>;
+    fn id_to_input<L: Jars>(zalsa: &Zalsa<L>, key: Id) -> Self::Input<'_>;
 
     /// Returns the size of any heap allocations in the output value, in bytes.
     fn heap_size(_value: &Self::Output<'_>) -> Option<usize> {
@@ -308,9 +309,9 @@ impl<'db> FunctionIngredientRef<'db> {
     }
 
     /// See [`FunctionIngredient::mark_validated_output`].
-    pub(crate) fn mark_validated_output(
+    pub(crate) fn mark_validated_output<L: Jars>(
         &self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<L>,
         executor: DatabaseKeyIndex,
         output_key: Id,
     ) {
@@ -318,7 +319,7 @@ impl<'db> FunctionIngredientRef<'db> {
             .mark_validated_output(zalsa, executor, output_key);
     }
 
-    pub(crate) fn memo(&self, zalsa: &'db Zalsa, input: Id) -> Option<ErasedMemo<'db>> {
+    pub(crate) fn memo<L: Jars>(&self, zalsa: &'db Zalsa<L>, input: Id) -> Option<ErasedMemo<'db>> {
         self.ingredient.memo(zalsa, input)
     }
 
@@ -328,9 +329,9 @@ impl<'db> FunctionIngredientRef<'db> {
     }
 
     /// Whether the query at `key` is claimed, as [`SyncTable::peek_claim`] says: a struct that is gone has no claim.
-    pub(crate) fn peek_claim(
+    pub(crate) fn peek_claim<L: Jars>(
         &self,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<L>,
         key: Id,
         reentrant: Reentrancy,
     ) -> ClaimResult<'db, ()> {
@@ -338,7 +339,7 @@ impl<'db> FunctionIngredientRef<'db> {
     }
 
     /// Marks the query at `key` as a transfer target, and says which thread owns it: `None` if it is not claimed.
-    pub(crate) fn mark_as_transfer_target(&self, zalsa: &'db Zalsa, key: Id) -> Option<SyncOwner> {
+    pub(crate) fn mark_as_transfer_target<L: Jars>(&self, zalsa: &'db Zalsa<L>, key: Id) -> Option<SyncOwner> {
         self.ingredient.mark_as_transfer_target(zalsa, key)
     }
 
@@ -405,9 +406,9 @@ impl<'db> FunctionIngredientRef<'db> {
     /// which iteration.
     ///
     /// Returns `None` if `input` doesn't exist.
-    pub(crate) fn provisional_status(
+    pub(crate) fn provisional_status<L: Jars>(
         &self,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<L>,
         input: Id,
     ) -> Option<ProvisionalStatus<'db>> {
         self.ingredient.provisional_status(zalsa, input)
@@ -418,10 +419,10 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     fn accumulator_summary_changed(&self);
 
-    fn memo<'db>(&'db self, zalsa: &'db Zalsa, input: Id) -> Option<ErasedMemo<'db>>;
+    fn memo<'db, L: Jars>(&'db self, zalsa: &'db Zalsa<L>, input: Id) -> Option<ErasedMemo<'db>>;
 
     /// The value specified for `output_key` is valid in the current revision, as the query `executor` that specified it was found green.
-    fn mark_validated_output(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex, output_key: Id);
+    fn mark_validated_output<L: Jars>(&self, zalsa: &Zalsa<L>, executor: DatabaseKeyIndex, output_key: Id);
 
     /// Refresh and borrow the revisions of the memo at `key_index` through its owning database, for the values that accumulated in it.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
@@ -445,15 +446,15 @@ pub(crate) trait FunctionIngredient: Send + Sync {
 
     /// As [`SyncTable::peek_claim`] for the query at `key`, whose cell is found by its slot: the key of a struct that is gone is not
     /// claimed.
-    fn peek_claim<'db>(
+    fn peek_claim<'db, L: Jars>(
         &'db self,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<L>,
         key: Id,
         reentrant: Reentrancy,
     ) -> ClaimResult<'db, ()>;
 
     /// As [`SyncTable::mark_as_transfer_target`] for the query at `key`.
-    fn mark_as_transfer_target<'db>(&'db self, zalsa: &'db Zalsa, key: Id) -> Option<SyncOwner>;
+    fn mark_as_transfer_target<'db, L: Jars>(&'db self, zalsa: &'db Zalsa<L>, key: Id) -> Option<SyncOwner>;
 
     /// Takes the memo of this query out of the slot that `guard` holds, as what every memo is.
     #[cfg(feature = "persistence")]
@@ -495,9 +496,9 @@ pub(crate) trait FunctionIngredient: Send + Sync {
     /// which iteration.
     ///
     /// Returns `None` if `input` doesn't exist.
-    fn provisional_status<'db>(
+    fn provisional_status<'db, L: Jars>(
         &'db self,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<L>,
         input: Id,
     ) -> Option<ProvisionalStatus<'db>>;
 }
@@ -791,25 +792,25 @@ impl<C: Configuration> crate::table::memo::HasColumn<Memo<C>> for IngredientImpl
     }
 
     #[inline(always)]
-    fn guard_of_live<'z>(
+    fn guard_of_live<'z, L: Jars>(
         &self,
-        zalsa: &'z Zalsa,
+        zalsa: &'z Zalsa<L>,
         id: Id,
     ) -> crate::table::column::SlotGuard<'z, C::StructShape> {
         zalsa.guard_of_live::<C::SalsaStruct<'_>>(id)
     }
 
     #[inline(always)]
-    fn open<'z>(
+    fn open<'z, L: Jars>(
         &self,
-        zalsa: &'z Zalsa,
+        zalsa: &'z Zalsa<L>,
         id: Id,
     ) -> Result<crate::table::column::SlotGuard<'z, C::StructShape>, crate::Gone> {
         zalsa.open_for::<C::SalsaStruct<'_>>(id)
     }
 }
 
-impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>> {
+impl<'db, C: Configuration, L: Jars> Bound<'db, IngredientImpl<C>, L> {
     /// Where a memo that a newer one replaced goes, when a layer is recorded or a kept result waits for its memo: to the
     /// layer being recorded, to the kept results when the layer that is in force read it, and otherwise to be freed.
     #[cfg(feature = "persistence")]
@@ -911,7 +912,7 @@ impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>> {
 impl<C: Configuration> IngredientImpl<C> {
     /// The memo of this query for `input`, as what it is: the column that holds it is this ingredient's own, so nothing says it
     /// again and nothing has to be checked to use it as a `Memo<C>`.
-    pub(crate) fn memo_of<'db>(&'db self, zalsa: &'db Zalsa, input: Id) -> Option<&'db Memo<C>> {
+    pub(crate) fn memo_of<'db, L: Jars>(&'db self, zalsa: &'db Zalsa<L>, input: Id) -> Option<&'db Memo<C>> {
         self.memo_slot(zalsa, input).ok()?.get()
     }
 
@@ -996,7 +997,7 @@ where
         self.touched.touch();
     }
 
-    fn memo<'db>(&'db self, zalsa: &'db Zalsa, input: Id) -> Option<ErasedMemo<'db>> {
+    fn memo<'db, L: Jars>(&'db self, zalsa: &'db Zalsa<L>, input: Id) -> Option<ErasedMemo<'db>> {
         self.memo_of(zalsa, input).map(ErasedMemo::of)
     }
 
@@ -1019,7 +1020,7 @@ where
             .revisions
     }
 
-    fn mark_validated_output(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex, output_key: Id) {
+    fn mark_validated_output<L: Jars>(&self, zalsa: &Zalsa<L>, executor: DatabaseKeyIndex, output_key: Id) {
         let database_key_index = self.database_key_index(output_key);
         let memo_slot = self.memo_slot(zalsa, output_key).ok();
         specify::validate_specified_value(
@@ -1045,9 +1046,9 @@ where
         &self.sync_table
     }
 
-    fn peek_claim<'db>(
+    fn peek_claim<'db, L: Jars>(
         &'db self,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<L>,
         key: Id,
         reentrant: Reentrancy,
     ) -> ClaimResult<'db, ()> {
@@ -1060,7 +1061,7 @@ where
         }
     }
 
-    fn mark_as_transfer_target<'db>(&'db self, zalsa: &'db Zalsa, key: Id) -> Option<SyncOwner> {
+    fn mark_as_transfer_target<'db, L: Jars>(&'db self, zalsa: &'db Zalsa<L>, key: Id) -> Option<SyncOwner> {
         let slot = self.memo_slot(zalsa, key).ok()?;
         self.sync_table
             .mark_as_transfer_target(key, slot.claim_cell())
@@ -1163,9 +1164,9 @@ where
     /// Otherwise, the value is still provisional or the provisional memo has been poisoned. It
     /// also returns the iteration in which this memo was created (always 0 except for cycle
     /// heads).
-    fn provisional_status<'db>(
+    fn provisional_status<'db, L: Jars>(
         &'db self,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<L>,
         input: Id,
     ) -> Option<ProvisionalStatus<'db>> {
         let memo = self.get_memo_from_table_for(zalsa, input)?;
@@ -1258,9 +1259,9 @@ where
         self.index.erase()
     }
 
-    fn maybe_changed_after(
+    fn maybe_changed_after<L: Jars>(
         &self,
-        at: crate::key::Resident<'_>,
+        at: crate::key::Resident<'_, L>,
         input: Id,
         revision: Revision,
     ) -> VerifyResult {
@@ -1313,9 +1314,9 @@ where
     }
 
     #[cfg(feature = "accumulator")]
-    fn accumulated<'db>(
+    fn accumulated<'db, L: Jars>(
         &'db self,
-        at: crate::key::Resident<'db>,
+        at: crate::key::Resident<'db, L>,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
@@ -1433,7 +1434,7 @@ where
             .unwrap_or(Ok(()))
     }
 
-    fn should_serialize(&self, zalsa: &Zalsa) -> bool {
+    fn should_serialize<L: Jars>(&self, zalsa: &Zalsa<L>) -> bool {
         if !C::PERSIST {
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
             if zalsa.has_accumulators() {
@@ -1535,9 +1536,9 @@ where
         }
     }
 
-    fn flatten_cycle_head_dependencies(
+    fn flatten_cycle_head_dependencies<L: Jars>(
         &self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<L>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -1938,9 +1939,9 @@ impl<C: Configuration> IngredientImpl<C> {
     }
 }
 
-fn flatten_cycle_head_dependencies(
+fn flatten_cycle_head_dependencies<L: Jars>(
     ingredient: &dyn FunctionIngredient,
-    zalsa: &Zalsa,
+    zalsa: &Zalsa<L>,
     database_key_index: DatabaseKeyIndex,
     cycle_recovery_strategy: CycleRecoveryStrategy,
     flattened_input_outputs: &mut FxIndexSet<QueryEdge>,

@@ -1,3 +1,4 @@
+use crate::storage_layout::Jars;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicPtr, Ordering};
@@ -478,9 +479,9 @@ impl<T> SharedBox<T> {
 
     /// Take ownership of an allocation displaced from one of `zalsa`'s memo slots. Its
     /// published aliases borrow `zalsa` and cannot survive its next exclusive revision change.
-    pub(super) fn displaced(
+    pub(super) fn displaced<L: Jars>(
         value: crate::table::column::Displaced<T>,
-        zalsa: &crate::zalsa::Zalsa,
+        zalsa: &crate::zalsa::Zalsa<L>,
     ) -> Self {
         #[cfg(not(feature = "persistence"))]
         let _ = zalsa;

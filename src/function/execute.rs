@@ -1,3 +1,4 @@
+use crate::storage_layout::Jars;
 use indexmap::map::Entry;
 
 use crate::active_query::CompletedQuery;
@@ -623,7 +624,7 @@ where
     }
 }
 
-impl<'db, C> Bound<'db, IngredientImpl<C>>
+impl<'db, C, L: Jars> Bound<'db, IngredientImpl<C>, L>
 where
     C: Configuration,
 {
@@ -645,7 +646,7 @@ where
     pub(super) fn execute(
         self,
         db: &'db C::DbView,
-        mut claim_guard: ClaimGuard<'db>,
+        mut claim_guard: ClaimGuard<'db, L>,
         opt_old_memo: Option<&'db Memo<C>>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
@@ -755,7 +756,7 @@ where
         self,
         db: &'db C::DbView,
         opt_old_memo: Option<&'db Memo<C>>,
-        claim_guard: &mut ClaimGuard<'db>,
+        claim_guard: &mut ClaimGuard<'db, L>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> (C::Output<'db>, CompletedQuery) {
         claim_guard.set_release_mode(ReleaseMode::Default);
@@ -972,9 +973,9 @@ where
     C: Configuration,
 {
     #[inline]
-    fn execute_query<'db>(
+    fn execute_query<'db, L: Jars>(
         db: &'db C::DbView,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<L>,
         active_query: ActiveQueryGuard<'db>,
         opt_old_header: Option<&MemoHeader>,
     ) -> (C::Output<'db>, ActiveQueryGuard<'db>) {
@@ -996,9 +997,9 @@ where
     }
 
     #[inline]
-    fn execute_timed<'db>(
+    fn execute_timed<'db, L: Jars>(
         db: &'db C::DbView,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<L>,
         active_query: ActiveQueryGuard<'db>,
         again: bool,
     ) -> (C::Output<'db>, ActiveQueryGuard<'db>) {
@@ -1016,9 +1017,9 @@ where
     /// timings is rare, and the timing and the saying would otherwise grow every `execute`.
     #[cold]
     #[inline(never)]
-    fn execute_and_say_time<'db>(
+    fn execute_and_say_time<'db, L: Jars>(
         db: &'db C::DbView,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<L>,
         active_query: ActiveQueryGuard<'db>,
         again: bool,
     ) -> (C::Output<'db>, ActiveQueryGuard<'db>) {
@@ -1073,9 +1074,9 @@ impl TimedRun {
     /// Says how long the query took, and what it did.
     #[cold]
     #[inline(never)]
-    fn say(
+    fn say<L: Jars>(
         self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<L>,
         zalsa_local: &crate::zalsa_local::ZalsaLocal,
         ingredient: &'static str,
         key: DatabaseKeyIndex,
@@ -1221,7 +1222,7 @@ impl MemoHeader {
         })
     }
 
-    fn seed_active_query(&self, zalsa: &Zalsa, active_query: &ActiveQueryGuard<'_>) {
+    fn seed_active_query<L: Jars>(&self, zalsa: &Zalsa<L>, active_query: &ActiveQueryGuard<'_>) {
         // If we already executed this query once, then use the tracked-struct ids from the
         // previous execution as the starting point for the new one.
         active_query.seed_tracked_struct_ids(self.revisions.tracked_struct_ids());
@@ -1235,10 +1236,10 @@ impl MemoHeader {
     }
 }
 
-fn try_complete_query<'db>(
-    zalsa: &Zalsa,
+fn try_complete_query<'db, L: Jars>(
+    zalsa: &Zalsa<L>,
     mut active_query: ActiveQueryGuard<'db>,
-    claim_guard: &mut ClaimGuard<'db>,
+    claim_guard: &mut ClaimGuard<'db, L>,
     iteration: IterationStamp,
 ) -> QueryExecutionOutcome<'db> {
     let database_key_index = active_query.database_key_index;
@@ -1349,16 +1350,16 @@ impl Drop for DisableLocalCancellationGuard<'_> {
 /// a new fix point initial value if that happens.
 ///
 /// We could insert a fixpoint initial value here, but it seems unnecessary.
-struct PoisonProvisionalIfPanicking<'a, C: Configuration> {
-    ingredient: Bound<'a, IngredientImpl<C>>,
+struct PoisonProvisionalIfPanicking<'a, C: Configuration, L: Jars> {
+    ingredient: Bound<'a, IngredientImpl<C>, L>,
     id: Id,
     /// The slot of the memo, which the query that panicked was running for: the slot is held, so it can be written to on unwinding.
     slot: TypedSlot<'a, Memo<C>, C::StructShape>,
 }
 
-impl<'a, C: Configuration> PoisonProvisionalIfPanicking<'a, C> {
+impl<'a, C: Configuration, L: Jars> PoisonProvisionalIfPanicking<'a, C, L> {
     fn new(
-        ingredient: Bound<'a, IngredientImpl<C>>,
+        ingredient: Bound<'a, IngredientImpl<C>, L>,
         id: Id,
         slot: TypedSlot<'a, Memo<C>, C::StructShape>,
     ) -> Self {
@@ -1370,7 +1371,7 @@ impl<'a, C: Configuration> PoisonProvisionalIfPanicking<'a, C> {
     }
 }
 
-impl<C: Configuration> Drop for PoisonProvisionalIfPanicking<'_, C> {
+impl<C: Configuration, L: Jars> Drop for PoisonProvisionalIfPanicking<'_, C, L> {
     fn drop(&mut self) {
         if thread::panicking() {
             tracing::warn!(
@@ -1392,8 +1393,8 @@ impl<C: Configuration> Drop for PoisonProvisionalIfPanicking<'_, C> {
 /// Returns the key of any potential outer cycle head or `None` if there is no outer cycle.
 ///
 /// That is, any query that's currently blocked on the result computed by this query (claiming it results in a cycle).
-fn outer_cycle(
-    zalsa: &Zalsa,
+fn outer_cycle<L: Jars>(
+    zalsa: &Zalsa<L>,
     zalsa_local: &ZalsaLocal,
     cycle_heads: &CycleHeads,
     current_key: crate::cycle::FunctionKey,
@@ -1448,14 +1449,14 @@ fn outer_cycle(
 /// `X` then completes with `[B, C, D]` as it's heads. But `B`, `C`, and `D` are no longer on the stack
 /// when `X` completes (which is the real outermost cycle). That's why we need to resolve all cycle heads
 /// recursively, so that `X` completes with `[B, C, D, E]
-fn collect_all_cycle_heads(
-    zalsa: &Zalsa,
+fn collect_all_cycle_heads<L: Jars>(
+    zalsa: &Zalsa<L>,
     cycle_heads: &mut CycleHeads,
     database_key_index: crate::cycle::FunctionKey,
     iteration: IterationStamp,
 ) -> (IterationStamp, bool) {
-    fn collect_recursive(
-        zalsa: &Zalsa,
+    fn collect_recursive<L: Jars>(
+        zalsa: &Zalsa<L>,
         current_head: crate::cycle::FunctionKey,
         me: crate::cycle::FunctionKey,
         query_heads: &CycleHeads,
@@ -1546,9 +1547,9 @@ fn collect_all_cycle_heads(
 
 // Called when completing the query of a cycle head participating
 // in an outer cycle head (which doesn't depend on itself).
-fn complete_cycle_participant(
+fn complete_cycle_participant<L: Jars>(
     active_query: ActiveQueryGuard,
-    claim_guard: &mut ClaimGuard,
+    claim_guard: &mut ClaimGuard<L>,
     cycle_heads: CycleHeads,
     outer_cycle: crate::cycle::FunctionKey,
     iteration: IterationStamp,
@@ -1585,9 +1586,9 @@ fn complete_cycle_participant(
 #[allow(clippy::too_many_arguments)]
 // Shuttle's instrumented sync types enlarge `CompletedQuery`; the error is the same value as `Ok`.
 #[cfg_attr(shuttle, expect(clippy::result_large_err))]
-fn try_complete_cycle_head(
+fn try_complete_cycle_head<L: Jars>(
     active_query: ActiveQueryGuard,
-    claim_guard: &mut ClaimGuard,
+    claim_guard: &mut ClaimGuard<L>,
     mut cycle_heads: CycleHeads,
     last_provisional_revisions: &QueryRevisions,
     outer_cycle: Option<crate::cycle::FunctionKey>,
@@ -1740,8 +1741,8 @@ thread_local! {
     static FLATTEN_MAPS: std::cell::Cell<Option<(FxIndexSet<QueryEdge>, FxHashSet<DatabaseKeyIndex>)>> = const { std::cell::Cell::new(None) };
 }
 
-pub(super) fn complete_cycle_query(
-    zalsa: &Zalsa,
+pub(super) fn complete_cycle_query<L: Jars>(
+    zalsa: &Zalsa<L>,
     active_query: ActiveQueryGuard<'_>,
     iteration: IterationStamp,
 ) -> CompletedQuery {
@@ -1777,8 +1778,8 @@ pub(super) fn complete_cycle_query(
 
 /// Flattens the dependencies of `head` so that `head`'s origin only depends on finalized queries,
 /// or salsa structs (input, tracked, interned).
-fn flatten_cycle_dependencies(
-    zalsa: &Zalsa,
+fn flatten_cycle_dependencies<L: Jars>(
+    zalsa: &Zalsa<L>,
     direct_input_outputs: &[QueryEdge],
     flattened: &mut FxIndexSet<QueryEdge>,
     seen: &mut FxHashSet<DatabaseKeyIndex>,

@@ -1,3 +1,4 @@
+use crate::storage_layout::Jars;
 use std::fmt;
 
 use crate::Id;
@@ -11,13 +12,13 @@ use crate::zalsa::{IngredientIndex, Zalsa};
 /// that storage made, which cast the database's own type, and are asked of the proof and of nothing else:
 /// so a view of the database cannot be had from a cast that was made for another type of database.
 #[derive(Clone, Copy)]
-pub struct DbAndStorage<'db> {
+pub struct DbAndStorage<'db, L: Jars> {
     // The thin pointer, so that the two together are two words and are passed in registers.
     db: crate::database::RawDatabase<'db>,
-    zalsa: &'db Zalsa,
+    zalsa: &'db Zalsa<L>,
 }
 
-impl<'db> DbAndStorage<'db> {
+impl<'db, L: Jars> DbAndStorage<'db, L> {
     #[inline]
     pub(crate) fn new(db: &'db dyn crate::Database) -> Self {
         Self {
@@ -27,12 +28,12 @@ impl<'db> DbAndStorage<'db> {
     }
 
     #[inline]
-    pub(crate) fn zalsa(self) -> &'db Zalsa {
+    pub(crate) fn zalsa(self) -> &'db Zalsa<L> {
         self.zalsa
     }
 }
 
-impl<'db> DbAndStorage<'db> {
+impl<'db, L: Jars> DbAndStorage<'db, L> {
     /// Every ingredient of this storage, as [`Self::ingredient`] finds one.
     #[cfg(feature = "persistence")]
     pub(crate) fn ingredients(self) -> impl Iterator<Item = Located<'db>> {
@@ -45,7 +46,7 @@ impl<'db> DbAndStorage<'db> {
     /// The ingredient at `index` of this storage, as it is asked about an edge: it is read out of this storage, and nothing else
     /// makes a [`Located`], so what the ingredient is given is the proof that it is this storage's own.
     #[inline]
-    pub(crate) fn ingredient(self, index: IngredientIndex) -> Located<'db> {
+    pub(crate) fn ingredient(self, index: IngredientIndex) -> Located<'db, L> {
         Located {
             ingredient: self.zalsa.lookup_ingredient(index),
             at: Resident(self),
@@ -55,15 +56,15 @@ impl<'db> DbAndStorage<'db> {
 
 /// An ingredient that was found in the storage of a database, with the database and the proof that it is of it.
 #[derive(Clone, Copy)]
-pub(crate) struct Located<'db> {
+pub(crate) struct Located<'db, L: Jars> {
     ingredient: &'db dyn crate::ingredient::Ingredient,
-    at: Resident<'db>,
+    at: Resident<'db, L>,
 }
 
-impl<'db> Located<'db> {
+impl<'db, L: Jars> Located<'db, L> {
     /// The proof that the ingredient was found in the storage of the database.
     #[cfg(all(feature = "accumulator", not(feature = "persistence")))]
-    pub(crate) fn resident(self) -> Resident<'db> {
+    pub(crate) fn resident(self) -> Resident<'db, L> {
         self.at
     }
 
@@ -74,7 +75,7 @@ impl<'db> Located<'db> {
     }
 }
 
-impl Located<'_> {
+impl<L: Jars> Located<'_, L> {
     /// Has the value for `input` in the ingredient changed after `revision`?
     #[inline]
     pub(crate) fn maybe_changed_after(self, input: Id, revision: crate::Revision) -> VerifyResult {
@@ -89,11 +90,11 @@ impl Located<'_> {
 /// queries are written against is made once, from the storage the ingredient is of, and is the cast of the database of every
 /// [`Resident`] it is ever given. Only [`Located`] makes one, and it makes it for the ingredient it holds.
 #[derive(Clone, Copy)]
-pub struct Resident<'db>(DbAndStorage<'db>);
+pub struct Resident<'db, L: Jars>(DbAndStorage<'db, L>);
 
-impl<'db> Resident<'db> {
+impl<'db, L: Jars> Resident<'db, L> {
     #[inline]
-    pub(crate) fn zalsa(self) -> &'db Zalsa {
+    pub(crate) fn zalsa(self) -> &'db Zalsa<L> {
         self.0.zalsa
     }
 
@@ -258,7 +259,7 @@ impl DatabaseKeyIndex {
     }
 
     /// Deletes the tracked struct that `executor` made and does not make any more.
-    pub(crate) fn delete_stale_struct(&self, zalsa: &Zalsa, executor: DatabaseKeyIndex) {
+    pub(crate) fn delete_stale_struct<L: Jars>(&self, zalsa: &Zalsa<L>, executor: DatabaseKeyIndex) {
         let ingredient = crate::ingredient::LinkedZalsa::new(zalsa, self.ingredient_index());
         // Only a tracked struct is in the identity map of a query.
         let deleted = ingredient.delete_stale(executor, self.key_index());
@@ -270,9 +271,9 @@ impl DatabaseKeyIndex {
     }
 
     /// The value that `database_key_index` specified is valid in the current revision.
-    pub(crate) fn mark_validated_output(
+    pub(crate) fn mark_validated_output<L: Jars>(
         &self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<L>,
         database_key_index: DatabaseKeyIndex,
     ) {
         let ingredient = zalsa.lookup_ingredient(self.ingredient_index());

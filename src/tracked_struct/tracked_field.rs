@@ -1,3 +1,4 @@
+use crate::storage_layout::Jars;
 use std::marker::PhantomData;
 
 use crate::function::VerifyResult;
@@ -68,9 +69,9 @@ where
         self.ingredient_index
     }
 
-    fn maybe_changed_after(
+    fn maybe_changed_after<L: Jars>(
         &self,
-        at: crate::key::Resident<'_>,
+        at: crate::key::Resident<'_, L>,
         input: Id,
         revision: crate::Revision,
     ) -> VerifyResult {
@@ -104,7 +105,7 @@ where
         C::PERSIST
     }
 
-    fn should_serialize(&self, _zalsa: &Zalsa) -> bool {
+    fn should_serialize<L: Jars>(&self, _zalsa: &Zalsa<L>) -> bool {
         // However, they are never serialized directly.
         false
     }
@@ -113,7 +114,7 @@ where
     fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
         self
     }
-    fn field_changed_at(&self, zalsa: &crate::zalsa::Zalsa, id: Id) -> Option<crate::Revision> {
+    fn field_changed_at<L: Jars>(&self, zalsa: &crate::zalsa::Zalsa<L>, id: Id) -> Option<crate::Revision> {
         let metadata = super::SlotMetadata::<C>::new(zalsa.table(), id);
         metadata
             .is_present(id)
@@ -140,9 +141,9 @@ where
         serialized_edges.insert(edge);
     }
 
-    fn flatten_cycle_head_dependencies(
+    fn flatten_cycle_head_dependencies<L: Jars>(
         &self,
-        _zalsa: &Zalsa,
+        _zalsa: &Zalsa<L>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         _seen: &mut FxHashSet<crate::DatabaseKeyIndex>,

@@ -1,3 +1,4 @@
+use crate::storage_layout::Jars;
 use std::any::TypeId;
 
 use crate::memo_ingredient_indices::IngredientIndices;
@@ -17,7 +18,7 @@ pub trait Fate: fate_sealed::Sealed + 'static {
 
     /// The guard of the slot `id` names, which is the proof that it is not gone: asked for no more than the kind needs (for a
     /// kind that is never gone, the slot is the one `id` names; for a kind that can be, the slot is checked to be).
-    fn open<S: SalsaStructInDb>(zalsa: &Zalsa, id: Id) -> Result<SlotGuard<'_, S::Shape>, Gone>;
+    fn open<S: SalsaStructInDb, L: Jars>(zalsa: &Zalsa<L>, id: Id) -> Result<SlotGuard<'_, S::Shape>, Gone>;
 }
 
 /// The fate of a kind whose slots are never deleted or reused while a database is used: inputs and interned values.
@@ -34,7 +35,7 @@ impl Fate for Immortal {
     const CAN_BE_GONE: bool = false;
 
     #[inline(always)]
-    fn open<S: SalsaStructInDb>(zalsa: &Zalsa, id: Id) -> Result<SlotGuard<'_, S::Shape>, Gone> {
+    fn open<S: SalsaStructInDb, L: Jars>(zalsa: &Zalsa<L>, id: Id) -> Result<SlotGuard<'_, S::Shape>, Gone> {
         Ok(S::guard(zalsa, id))
     }
 }
@@ -43,7 +44,7 @@ impl Fate for Mortal {
     const CAN_BE_GONE: bool = true;
 
     #[inline(always)]
-    fn open<S: SalsaStructInDb>(zalsa: &Zalsa, id: Id) -> Result<SlotGuard<'_, S::Shape>, Gone> {
+    fn open<S: SalsaStructInDb, L: Jars>(zalsa: &Zalsa<L>, id: Id) -> Result<SlotGuard<'_, S::Shape>, Gone> {
         S::try_guard(zalsa, id)
     }
 }
@@ -71,7 +72,7 @@ pub trait SlotStruct: SalsaStructInDb + crate::id::AsId {
     type Resolved<'s>: Copy;
 
     /// Finds the slot of `id`, which panics as a read of the struct would if it is not one.
-    fn resolve(zalsa: &Zalsa, id: Id) -> Self::Resolved<'_>;
+    fn resolve<L: Jars>(zalsa: &Zalsa<L>, id: Id) -> Self::Resolved<'_>;
 }
 
 /// A salsa struct that can be named with no session and no borrow, as a [`Detached`](crate::Detached)
@@ -104,14 +105,14 @@ pub trait SalsaStructInDb: Sized {
     /// While implementors of this trait may call [`Zalsa::lookup_jar_by_type`]
     /// to create the ingredient, they aren't required to. For example, supertypes recursively
     /// call [`Zalsa::lookup_jar_by_type`] for their variants and combine them.
-    fn lookup_ingredient_index(zalsa: &Zalsa) -> IngredientIndices;
+    fn lookup_ingredient_index<L: Jars>(zalsa: &Zalsa<L>) -> IngredientIndices;
 
     /// Adds the jars of the struct to the registrar if they are not in, and says their indices: what a function over this struct is
     /// given, so that it does not rely on the struct having been registered before it.
     fn register(registrar: &mut crate::zalsa::Registrar) -> IngredientIndices;
 
     /// Returns the IDs of any instances of this struct in the database.
-    fn entries(zalsa: &Zalsa) -> impl Iterator<Item = DatabaseKeyIndex> + '_;
+    fn entries<L: Jars>(zalsa: &Zalsa<L>) -> impl Iterator<Item = DatabaseKeyIndex> + '_;
 
     /// Plumbing to support nested salsa supertypes.
     ///
@@ -171,10 +172,10 @@ pub trait SalsaStructInDb: Sized {
 
     /// The guard of the slot `id` names, if `id` is an initialized slot of this kind in this storage, and nothing if it is not (it was
     /// made by another database): the page is looked at once, and the guard is made from what was found.
-    fn guard_if_of(zalsa: &Zalsa, id: Id) -> Option<SlotGuard<'_, Self::Shape>>;
+    fn guard_if_of<L: Jars>(zalsa: &Zalsa<L>, id: Id) -> Option<SlotGuard<'_, Self::Shape>>;
 
     /// Return the guard of the slot of `id`, which the columns of the queries are read with.
-    fn guard(zalsa: &Zalsa, id: Id) -> SlotGuard<'_, Self::Shape>;
+    fn guard<L: Jars>(zalsa: &Zalsa<L>, id: Id) -> SlotGuard<'_, Self::Shape>;
 
     /// What can become of the slot of a struct of this kind: only a tracked struct can be deleted or reused, so that an id of it
     /// is stale. For a kind that cannot, a read of its memo table never needs to ask, and does not.
@@ -188,7 +189,7 @@ pub trait SalsaStructInDb: Sized {
     /// The guard of the slot `id` names, or why it names none now: the way to a slot for a caller that has no proof that `id` is
     /// not stale, which for a kind that is never gone is always the guard.
     #[inline(always)]
-    fn open(zalsa: &Zalsa, id: Id) -> Result<SlotGuard<'_, Self::Shape>, Gone> {
+    fn open<L: Jars>(zalsa: &Zalsa<L>, id: Id) -> Result<SlotGuard<'_, Self::Shape>, Gone> {
         <Self::Fate as Fate>::open::<Self>(zalsa, id)
     }
 
@@ -197,7 +198,7 @@ pub trait SalsaStructInDb: Sized {
     /// can be a salsa struct is never deleted while a database is used, and always gives its table.
     ///
     /// There is no default: whether the slot of a struct can be gone is for each kind to say.
-    fn try_guard(zalsa: &Zalsa, id: Id) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone>;
+    fn try_guard<L: Jars>(zalsa: &Zalsa<L>, id: Id) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone>;
 }
 
 /// Asserts that no two variants of a supertype enum transitively contain the same concrete

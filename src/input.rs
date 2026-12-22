@@ -1,3 +1,4 @@
+use crate::storage_layout::Jars;
 use std::any::Any;
 use std::fmt;
 use std::ops::IndexMut;
@@ -158,7 +159,7 @@ impl<C: Configuration> IngredientImpl<C> {
         crate::variants::of_serialized(|serializer| C::serialize(fields, serializer))
     }
 
-    pub(super) fn data<'db>(&'db self, zalsa: &'db Zalsa, id: Id) -> &'db Value<C> {
+    pub(super) fn data<'db, L: Jars>(&'db self, zalsa: &'db Zalsa<L>, id: Id) -> &'db Value<C> {
         self.pages.get_or_foreign(zalsa.table(), id)
     }
 
@@ -166,9 +167,9 @@ impl<C: Configuration> IngredientImpl<C> {
         DatabaseKeyIndex::new(self.ingredient_index, id)
     }
 
-    pub fn new_input(
+    pub fn new_input<L: Jars>(
         &self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<L>,
         zalsa_local: &ZalsaLocal,
         fields: C::Fields,
         revisions: C::Revisions,
@@ -180,9 +181,9 @@ impl<C: Configuration> IngredientImpl<C> {
 
     /// [`Self::new_input`], and the slot it made.
     #[inline(always)]
-    pub(crate) fn new_input_slot<'db>(
+    pub(crate) fn new_input_slot<'db, L: Jars>(
         &'db self,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<L>,
         zalsa_local: &ZalsaLocal,
         fields: C::Fields,
         revisions: C::Revisions,
@@ -266,7 +267,7 @@ impl<C: Configuration> IngredientImpl<C> {
 
     /// Get the singleton input previously created (if any).
     #[doc(hidden)]
-    pub fn get_singleton_input(&self, zalsa: &Zalsa) -> Option<C::Struct>
+    pub fn get_singleton_input<L: Jars>(&self, zalsa: &Zalsa<L>) -> Option<C::Struct>
     where
         C: Configuration<Singleton = Singleton>,
     {
@@ -278,9 +279,9 @@ impl<C: Configuration> IngredientImpl<C> {
     /// Access field of an input.
     /// Note that this function returns the entire tuple of value fields.
     /// The caller is responsible for selecting the appropriate element.
-    pub fn field<'db>(
+    pub fn field<'db, L: Jars>(
         &'db self,
-        zalsa: &'db Zalsa,
+        zalsa: &'db Zalsa<L>,
         zalsa_local: &'db ZalsaLocal,
         id: C::Struct,
         field_index: usize,
@@ -292,7 +293,7 @@ impl<C: Configuration> IngredientImpl<C> {
 
     /// Finds the slot of `id` and the ingredient it belongs to, for a session to keep.
     #[inline]
-    pub fn resolve<'db>(&'db self, zalsa: &'db Zalsa, id: Id) -> Resolved<'db, C> {
+    pub fn resolve<'db, L: Jars>(&'db self, zalsa: &'db Zalsa<L>, id: Id) -> Resolved<'db, C> {
         Resolved {
             ingredient: self.ingredient_index,
             value: self.data(zalsa, id),
@@ -346,7 +347,7 @@ impl<C: Configuration> IngredientImpl<C> {
 
     /// Peek at the field values without recording any read dependency.
     /// Used for debug printouts.
-    pub fn leak_fields<'db>(&'db self, zalsa: &'db Zalsa, id: C::Struct) -> &'db C::Fields {
+    pub fn leak_fields<'db, L: Jars>(&'db self, zalsa: &'db Zalsa<L>, id: C::Struct) -> &'db C::Fields {
         let id = id.as_id();
         let value = self.data(zalsa, id);
         &value.fields
@@ -430,9 +431,9 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
         self.ingredient_index
     }
 
-    fn maybe_changed_after(
+    fn maybe_changed_after<L: Jars>(
         &self,
-        _at: crate::key::Resident<'_>,
+        _at: crate::key::Resident<'_, L>,
         _input: Id,
         _revision: Revision,
     ) -> VerifyResult {
@@ -462,9 +463,9 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
 
     /// Returns memory usage information about any inputs.
     #[cfg(feature = "salsa_unstable")]
-    fn memory_usage(
+    fn memory_usage<L: Jars>(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_, L>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
         let memory_usage = self
             .entries()
@@ -478,7 +479,7 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
         C::PERSIST
     }
 
-    fn should_serialize(&self, _zalsa: &Zalsa) -> bool {
+    fn should_serialize<L: Jars>(&self, _zalsa: &Zalsa<L>) -> bool {
         C::PERSIST && self.entries().next().is_some()
     }
 
@@ -600,9 +601,9 @@ where
 
     /// Returns memory usage information about the input that `self` is the slot `id` of.
     #[cfg(feature = "salsa_unstable")]
-    fn memory_usage(
+    fn memory_usage<L: Jars>(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_>,
+        inspection: crate::zalsa::IngredientInspection<'_, L>,
         id: Id,
     ) -> crate::database::SlotInfo {
         let heap_size = C::heap_size(&self.fields);

@@ -1,5 +1,6 @@
 //! Basic test of accumulator functionality.
 
+use crate::storage_layout::Jars;
 use std::any::Any;
 use std::fmt;
 use std::marker::PhantomData;
@@ -95,7 +96,7 @@ pub trait Accumulator: Send + Sync + Any + Sized + UnwindSafe {
 
     /// [`Self::accumulate`] by the query that is running, which the [`Query`](crate::Query) is the proof of: there is no
     /// database to find the query through and no query to be absent, so this cannot be called outside of a tracked function.
-    fn accumulate_in<Db>(self, query: &crate::Query<'_, '_, Db>)
+    fn accumulate_in<Db, L: Jars>(self, query: &crate::Query<'_, '_, Db, L>)
     where
         Db: ?Sized + Database;
 }
@@ -134,7 +135,7 @@ pub struct IngredientImpl<A: Accumulator> {
 
 impl<A: Accumulator> IngredientImpl<A> {
     /// Find the accumulator ingredient for `A` in the database, if any.
-    pub fn from_zalsa(zalsa: &Zalsa) -> Option<&Self> {
+    pub fn from_zalsa<L: Jars>(zalsa: &Zalsa<L>) -> Option<&Self> {
         let index = zalsa.lookup_jar_by_type::<JarImpl<A>>();
         let ingredient = zalsa.lookup_ingredient(index).assert_type::<Self>();
         Some(ingredient)
@@ -154,7 +155,7 @@ impl<A: Accumulator> IngredientImpl<A> {
     }
 
     /// [`Self::push`] for the query that `query` is the proof of.
-    pub fn push_in<Db: ?Sized + Database>(&self, query: &crate::Query<'_, '_, Db>, value: A) {
+    pub fn push_in<Db: ?Sized + Database, L: Jars>(&self, query: &crate::Query<'_, '_, Db, L>, value: A) {
         query
             .zalsa_local()
             .accumulate_by(query.running(), self.index, value);
@@ -179,9 +180,9 @@ impl<A: Accumulator> Ingredient for IngredientImpl<A> {
         self.index
     }
 
-    fn maybe_changed_after(
+    fn maybe_changed_after<L: Jars>(
         &self,
-        _at: crate::key::Resident<'_>,
+        _at: crate::key::Resident<'_, L>,
         _input: Id,
         _revision: Revision,
     ) -> VerifyResult {

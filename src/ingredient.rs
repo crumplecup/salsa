@@ -1,3 +1,4 @@
+use crate::storage_layout::Jars;
 use std::any::{Any, TypeId};
 use std::fmt;
 
@@ -121,27 +122,27 @@ impl<'a> OwnDatabase<'a> {
 /// A storage that is the one an ingredient was found in (see [`OwnDatabase`]); only [`LinkedZalsa`] makes one.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
-pub struct OwnZalsa<'a> {
-    zalsa: &'a Zalsa,
+pub struct OwnZalsa<'a, L: Jars> {
+    zalsa: &'a Zalsa<L>,
 }
 
-impl<'a> OwnZalsa<'a> {
+impl<'a, L: Jars> OwnZalsa<'a, L> {
     /// The storage.
-    pub(crate) fn zalsa(self) -> &'a Zalsa {
+    pub(crate) fn zalsa(self) -> &'a Zalsa<L> {
         self.zalsa
     }
 }
 
 /// An ingredient with the storage it is found in: the way to call what reads through the storage.
 #[doc(hidden)]
-pub struct LinkedZalsa<'a> {
+pub struct LinkedZalsa<'a, L: Jars> {
     ingredient: &'a dyn Ingredient,
-    zalsa: OwnZalsa<'a>,
+    zalsa: OwnZalsa<'a, L>,
 }
 
-impl<'a> LinkedZalsa<'a> {
+impl<'a, L: Jars> LinkedZalsa<'a, L> {
     /// The ingredient at `index` of `zalsa`.
-    pub fn new(zalsa: &'a Zalsa, index: IngredientIndex) -> Self {
+    pub fn new(zalsa: &'a Zalsa<L>, index: IngredientIndex) -> Self {
         Self {
             ingredient: zalsa.lookup_ingredient(index),
             zalsa: OwnZalsa { zalsa },
@@ -336,7 +337,7 @@ pub trait PageOwner {
 pub trait Deletable {
     /// Invoked when `stale_key` was made by `executor` in a previous revision, but is NOT made in the current one: this clears out
     /// the stale value so others cannot read it.
-    fn delete_stale(&self, zalsa: OwnZalsa<'_>, executor: DatabaseKeyIndex, stale_key: Id);
+    fn delete_stale<L: Jars>(&self, zalsa: OwnZalsa<'_, L>, executor: DatabaseKeyIndex, stale_key: Id);
 }
 
 /// What an ingredient that a query can read does for the walks that flatten the dependencies of a memo: save time, and cycles.
@@ -374,9 +375,9 @@ pub trait Dependable {
     /// contain any cycles.
     ///
     /// See `cycle_dependency_order_different_entry_queries` and `cycle_left_recursive_query`.
-    fn flatten_cycle_head_dependencies(
+    fn flatten_cycle_head_dependencies<L: Jars>(
         &self,
-        zalsa: &Zalsa,
+        zalsa: &Zalsa<L>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -425,9 +426,9 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// `at` is the database with its storage, given to this ingredient by the lookup that found it in that storage and to no
     /// other ingredient, so the ingredient is of that storage, and sees the database as the view it was registered with by the
     /// cast it keeps from it.
-    fn maybe_changed_after(
+    fn maybe_changed_after<L: Jars>(
         &self,
-        at: crate::key::Resident<'_>,
+        at: crate::key::Resident<'_, L>,
         input: Id,
         revision: Revision,
     ) -> VerifyResult;
@@ -462,7 +463,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
 
     /// Whether the struct of `id` is marked so.
     #[doc(hidden)]
-    fn is_dormant(&self, _zalsa: &Zalsa, _id: Id) -> bool {
+    fn is_dormant<L: Jars>(&self, _zalsa: &Zalsa<L>, _id: Id) -> bool {
         false
     }
 
@@ -545,9 +546,9 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// The database comes with its storage, which only this crate makes, so it is not a database that
     /// can be of a type that this ingredient has no view of.
     #[cfg(feature = "accumulator")]
-    fn accumulated<'db>(
+    fn accumulated<'db, L: Jars>(
         &'db self,
-        at: crate::key::Resident<'db>,
+        at: crate::key::Resident<'db, L>,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
@@ -566,9 +567,9 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// The inspection proves that the storage is exclusively borrowed: no query execution or
     /// mutation can overlap the traversal.
     #[cfg(feature = "salsa_unstable")]
-    fn memory_usage(
+    fn memory_usage<L: Jars>(
         &self,
-        _inspection: crate::zalsa::IngredientInspection<'_>,
+        _inspection: crate::zalsa::IngredientInspection<'_, L>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
         None
     }
@@ -593,7 +594,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     }
 
     /// What became of `id`, an id of this ingredient. Only a tracked struct is ever deleted.
-    fn existence(&self, _zalsa: &Zalsa, _id: Id) -> crate::Existence {
+    fn existence<L: Jars>(&self, _zalsa: &Zalsa<L>, _id: Id) -> crate::Existence {
         crate::Existence::Exists
     }
 
@@ -655,7 +656,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// Set up a tracked function from the views the database has registered, so that a memo that
     /// depends on it can be verified before anything has called it. Does nothing for the others,
     /// and for a function whose view has not been registered.
-    fn init_view_caster(&self, _zalsa: OwnZalsa<'_>) {}
+    fn init_view_caster<L: Jars>(&self, _zalsa: OwnZalsa<'_, L>) {}
 
     #[cfg(feature = "persistence")]
     /// Require replay while retaining the memo's payload and output identities.
@@ -669,7 +670,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     ///
     /// If this returns `false`, the ingredient will not be serialized, even if `is_persistable`
     /// returns `true`.
-    fn should_serialize(&self, _zalsa: &Zalsa) -> bool {
+    fn should_serialize<L: Jars>(&self, _zalsa: &Zalsa<L>) -> bool {
         false
     }
 
@@ -724,7 +725,7 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     }
     /// The revision the field `id` of this ingredient last changed in, for an input's or a tracked struct's field,
     /// and `None` for what is not one. Read from the field's record: nothing runs and nothing is read as a query.
-    fn field_changed_at(&self, _zalsa: &Zalsa, _id: Id) -> Option<Revision> {
+    fn field_changed_at<L: Jars>(&self, _zalsa: &Zalsa<L>, _id: Id) -> Option<Revision> {
         None
     }
 

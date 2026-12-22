@@ -1,3 +1,4 @@
+use crate::storage_layout::Jars;
 use std::fmt;
 use std::marker::PhantomData;
 
@@ -41,7 +42,7 @@ where
 
     /// The ingredient of the struct of this field, in the storage `zalsa`.
     #[inline]
-    fn owner<'z>(&self, zalsa: &'z Zalsa) -> &'z IngredientImpl<C> {
+    fn owner<'z, L: Jars>(&self, zalsa: &'z Zalsa<L>) -> &'z IngredientImpl<C> {
         zalsa
             .lookup_ingredient(self.struct_index)
             .assert_type::<IngredientImpl<C>>()
@@ -74,9 +75,9 @@ where
         self.index
     }
 
-    fn maybe_changed_after(
+    fn maybe_changed_after<L: Jars>(
         &self,
-        at: crate::key::Resident<'_>,
+        at: crate::key::Resident<'_, L>,
         input: Id,
         revision: Revision,
     ) -> VerifyResult {
@@ -108,7 +109,7 @@ where
         C::PERSIST
     }
 
-    fn should_serialize(&self, _zalsa: &Zalsa) -> bool {
+    fn should_serialize<L: Jars>(&self, _zalsa: &Zalsa<L>) -> bool {
         // However, they are never serialized directly.
         false
     }
@@ -117,7 +118,7 @@ where
     fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
         self
     }
-    fn field_changed_at(&self, zalsa: &Zalsa, id: Id) -> Option<Revision> {
+    fn field_changed_at<L: Jars>(&self, zalsa: &Zalsa<L>, id: Id) -> Option<Revision> {
         Some(self.owner(zalsa).data(zalsa, id).revisions[self.field_index])
     }
 }
@@ -156,9 +157,9 @@ where
         serialized_edges.insert(edge);
     }
 
-    fn flatten_cycle_head_dependencies(
+    fn flatten_cycle_head_dependencies<L: Jars>(
         &self,
-        _zalsa: &Zalsa,
+        _zalsa: &Zalsa<L>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         _seen: &mut FxHashSet<crate::DatabaseKeyIndex>,
