@@ -1,6 +1,25 @@
 use db::CalcDatabaseImpl;
 use ir::{Diagnostic, SourceProgram};
-use salsa::Database as Db;
+
+/// What the queries need of a database: the salsa structs and queries that they use.
+pub trait Db:
+    salsa::Database
+    + salsa::Has<ir::SourceProgram>
+    + salsa::Has<ir::VariableId<'static>>
+    + salsa::Has<ir::FunctionId<'static>>
+    + salsa::Has<ir::Program<'static>>
+    + salsa::Has<ir::Function<'static>>
+    + salsa::Has<ir::Span<'static>>
+    + salsa::Has<ir::Diagnostic>
+    + salsa::Has<compile::compile>
+    + salsa::Has<parser::parse_statements>
+    + salsa::Has<type_check::type_check_program>
+    + salsa::Has<type_check::type_check_function>
+    + salsa::Has<type_check::find_function>
+{
+}
+
+impl Db for CalcDatabaseImpl {}
 
 mod compile;
 mod db;

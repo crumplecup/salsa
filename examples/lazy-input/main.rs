@@ -12,6 +12,10 @@ use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, Debouncer, new_debouncer};
 use salsa::{Accumulator, Setter, Storage};
 
+trait Needs: salsa::Database + Db + salsa::Has<File> + salsa::Has<Diagnostic> + salsa::Has<ParsedFile<'static>> + salsa::Has<compile> + salsa::Has<parse> + salsa::Has<sum> {}
+
+impl Needs for LazyInputDatabase {}
+
 // ANCHOR: main
 fn main() -> Result<()> {
     // Create the channel to receive file change events.
@@ -89,12 +93,11 @@ struct File {
     contents: String,
 }
 
-#[salsa::db]
 trait Db: salsa::Database {
     fn input(&self, path: PathBuf) -> Result<File>;
 }
 
-#[salsa::db]
+#[salsa::db(jars(File, Diagnostic, ParsedFile<'static>, compile, parse, sum))]
 #[derive(Clone)]
 struct LazyInputDatabase {
     storage: Storage<Self>,
@@ -128,10 +131,8 @@ impl LazyInputDatabase {
     }
 }
 
-#[salsa::db]
 impl salsa::Database for LazyInputDatabase {}
 
-#[salsa::db]
 impl Db for LazyInputDatabase {
     fn input(&self, path: PathBuf) -> Result<File> {
         let path = path
@@ -163,7 +164,7 @@ impl Db for LazyInputDatabase {
 struct Diagnostic(String);
 
 impl Diagnostic {
-    fn push_error(db: &dyn Db, file: File, error: Report) {
+    fn push_error(db: &impl Needs, file: File, error: Report) {
         Diagnostic(format!(
             "Error in file {}: {:?}\n",
             file.path(db)
@@ -185,13 +186,13 @@ struct ParsedFile<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn compile(db: &dyn Db, input: File) -> u32 {
+fn compile(db: &impl Needs, input: File) -> u32 {
     let parsed = parse(db, input);
     sum(db, parsed)
 }
 
 #[salsa::tracked(returns(copy))]
-fn parse(db: &dyn Db, input: File) -> ParsedFile<'_> {
+fn parse(db: &impl Needs, input: File) -> ParsedFile<'_> {
     let mut lines = input.contents(db).lines();
     let value = match lines.next().map(|line| (line.parse::<u32>(), line)) {
         Some((Ok(num), _)) => num,
@@ -227,7 +228,7 @@ fn parse(db: &dyn Db, input: File) -> ParsedFile<'_> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn sum<'db>(db: &'db dyn Db, input: ParsedFile<'db>) -> u32 {
+fn sum<'db>(db: &'db impl Needs, input: ParsedFile<'db>) -> u32 {
     input.value(db)
         + input
             .links(db)

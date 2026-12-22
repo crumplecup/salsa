@@ -8,7 +8,7 @@ use crate::ir::{
 
 // ANCHOR: parse_statements
 #[salsa::tracked(returns(copy))]
-pub fn parse_statements(db: &dyn crate::Db, source: SourceProgram) -> Program<'_> {
+pub fn parse_statements(db: &impl crate::Db, source: SourceProgram) -> Program<'_> {
     // Get the source text from the database
     let source_text = source.text(db);
 
@@ -59,13 +59,13 @@ pub fn parse_statements(db: &dyn crate::Db, source: SourceProgram) -> Program<'_
 /// or [`Parser::word`]). These methods guarantee that, when they return `None`, the position
 /// is not changed apart from consuming whitespace. This allows them to be used to probe ahead
 /// and test the next token.
-struct Parser<'source, 'db> {
-    db: &'db dyn crate::Db,
+struct Parser<'source, 'db, Db: crate::Db> {
+    db: &'db Db,
     source_text: &'source str,
     position: usize,
 }
 
-impl<'db> Parser<'_, 'db> {
+impl<'db, Db: crate::Db> Parser<'_, 'db, Db> {
     // Invoke `f` and, if it returns `None`, then restore the parsing position.
     fn probe<T: std::fmt::Debug>(&mut self, f: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
         let p = self.position;
@@ -353,7 +353,7 @@ fn parse_string(source_text: &str) -> String {
         let accumulated = parse_statements::accumulated::<Diagnostic>(db, source_program);
 
         // Format the result as a string and return it
-        format!("{:#?}", (statements, accumulated))
+        format!("{:#?}", (statements.debug(db), accumulated))
     })
 }
 // ANCHOR_END: parse_string
@@ -370,22 +370,16 @@ fn parse_print() {
                     Statement {
                         span: Span {
                             [salsa id]: Id(84),
-                            start: 0,
-                            end: 11,
                         },
                         data: Print(
                             Expression {
                                 span: Span {
                                     [salsa id]: Id(83),
-                                    start: 6,
-                                    end: 11,
                                 },
                                 data: Op(
                                     Expression {
                                         span: Span {
                                             [salsa id]: Id(80),
-                                            start: 6,
-                                            end: 7,
                                         },
                                         data: Number(
                                             1.0,
@@ -395,8 +389,6 @@ fn parse_print() {
                                     Expression {
                                         span: Span {
                                             [salsa id]: Id(82),
-                                            start: 10,
-                                            end: 11,
                                         },
                                         data: Number(
                                             2.0,
@@ -433,167 +425,40 @@ fn parse_example() {
                     Statement {
                         span: Span {
                             [salsa id]: Id(89),
-                            start: 13,
-                            end: 57,
                         },
                         data: Function(
                             Function {
                                 [salsa id]: Id(200),
-                                name: FunctionId {
-                                    text: "area_rectangle",
-                                },
-                                name_span: Span {
-                                    [salsa id]: Id(80),
-                                    start: 16,
-                                    end: 30,
-                                },
-                                args: [
-                                    VariableId {
-                                        text: "w",
-                                    },
-                                    VariableId {
-                                        text: "h",
-                                    },
-                                ],
-                                body: Expression {
-                                    span: Span {
-                                        [salsa id]: Id(88),
-                                        start: 39,
-                                        end: 57,
-                                    },
-                                    data: Op(
-                                        Expression {
-                                            span: Span {
-                                                [salsa id]: Id(85),
-                                                start: 39,
-                                                end: 41,
-                                            },
-                                            data: Variable(
-                                                VariableId {
-                                                    text: "w",
-                                                },
-                                            ),
-                                        },
-                                        Multiply,
-                                        Expression {
-                                            span: Span {
-                                                [salsa id]: Id(87),
-                                                start: 43,
-                                                end: 57,
-                                            },
-                                            data: Variable(
-                                                VariableId {
-                                                    text: "h",
-                                                },
-                                            ),
-                                        },
-                                    ),
-                                },
                             },
                         ),
                     },
                     Statement {
                         span: Span {
                             [salsa id]: Id(95),
-                            start: 57,
-                            end: 102,
                         },
                         data: Function(
                             Function {
                                 [salsa id]: Id(201),
-                                name: FunctionId {
-                                    text: "area_circle",
-                                },
-                                name_span: Span {
-                                    [salsa id]: Id(8a),
-                                    start: 60,
-                                    end: 71,
-                                },
-                                args: [
-                                    VariableId {
-                                        text: "r",
-                                    },
-                                ],
-                                body: Expression {
-                                    span: Span {
-                                        [salsa id]: Id(94),
-                                        start: 77,
-                                        end: 102,
-                                    },
-                                    data: Op(
-                                        Expression {
-                                            span: Span {
-                                                [salsa id]: Id(91),
-                                                start: 77,
-                                                end: 86,
-                                            },
-                                            data: Op(
-                                                Expression {
-                                                    span: Span {
-                                                        [salsa id]: Id(8e),
-                                                        start: 77,
-                                                        end: 81,
-                                                    },
-                                                    data: Number(
-                                                        3.14,
-                                                    ),
-                                                },
-                                                Multiply,
-                                                Expression {
-                                                    span: Span {
-                                                        [salsa id]: Id(90),
-                                                        start: 84,
-                                                        end: 86,
-                                                    },
-                                                    data: Variable(
-                                                        VariableId {
-                                                            text: "r",
-                                                        },
-                                                    ),
-                                                },
-                                            ),
-                                        },
-                                        Multiply,
-                                        Expression {
-                                            span: Span {
-                                                [salsa id]: Id(93),
-                                                start: 88,
-                                                end: 102,
-                                            },
-                                            data: Variable(
-                                                VariableId {
-                                                    text: "r",
-                                                },
-                                            ),
-                                        },
-                                    ),
-                                },
                             },
                         ),
                     },
                     Statement {
                         span: Span {
                             [salsa id]: Id(9c),
-                            start: 102,
-                            end: 141,
                         },
                         data: Print(
                             Expression {
                                 span: Span {
                                     [salsa id]: Id(9b),
-                                    start: 108,
-                                    end: 128,
                                 },
                                 data: Call(
-                                    FunctionId {
-                                        text: "area_rectangle",
-                                    },
+                                    FunctionId(
+                                        Id(100),
+                                    ),
                                     [
                                         Expression {
                                             span: Span {
                                                 [salsa id]: Id(97),
-                                                start: 123,
-                                                end: 124,
                                             },
                                             data: Number(
                                                 3.0,
@@ -602,8 +467,6 @@ fn parse_example() {
                                         Expression {
                                             span: Span {
                                                 [salsa id]: Id(99),
-                                                start: 126,
-                                                end: 127,
                                             },
                                             data: Number(
                                                 4.0,
@@ -617,26 +480,20 @@ fn parse_example() {
                     Statement {
                         span: Span {
                             [salsa id]: Id(a1),
-                            start: 141,
-                            end: 174,
                         },
                         data: Print(
                             Expression {
                                 span: Span {
                                     [salsa id]: Id(a0),
-                                    start: 147,
-                                    end: 161,
                                 },
                                 data: Call(
-                                    FunctionId {
-                                        text: "area_circle",
-                                    },
+                                    FunctionId(
+                                        Id(101),
+                                    ),
                                     [
                                         Expression {
                                             span: Span {
                                                 [salsa id]: Id(9e),
-                                                start: 159,
-                                                end: 160,
                                             },
                                             data: Number(
                                                 1.0,
@@ -650,22 +507,16 @@ fn parse_example() {
                     Statement {
                         span: Span {
                             [salsa id]: Id(a6),
-                            start: 174,
-                            end: 195,
                         },
                         data: Print(
                             Expression {
                                 span: Span {
                                     [salsa id]: Id(a5),
-                                    start: 180,
-                                    end: 186,
                                 },
                                 data: Op(
                                     Expression {
                                         span: Span {
                                             [salsa id]: Id(a2),
-                                            start: 180,
-                                            end: 182,
                                         },
                                         data: Number(
                                             11.0,
@@ -675,8 +526,6 @@ fn parse_example() {
                                     Expression {
                                         span: Span {
                                             [salsa id]: Id(a4),
-                                            start: 185,
-                                            end: 186,
                                         },
                                         data: Number(
                                             2.0,
@@ -728,29 +577,21 @@ fn parse_precedence() {
                     Statement {
                         span: Span {
                             [salsa id]: Id(8a),
-                            start: 0,
-                            end: 19,
                         },
                         data: Print(
                             Expression {
                                 span: Span {
                                     [salsa id]: Id(89),
-                                    start: 6,
-                                    end: 19,
                                 },
                                 data: Op(
                                     Expression {
                                         span: Span {
                                             [salsa id]: Id(86),
-                                            start: 6,
-                                            end: 16,
                                         },
                                         data: Op(
                                             Expression {
                                                 span: Span {
                                                     [salsa id]: Id(80),
-                                                    start: 6,
-                                                    end: 7,
                                                 },
                                                 data: Number(
                                                     1.0,
@@ -760,15 +601,11 @@ fn parse_precedence() {
                                             Expression {
                                                 span: Span {
                                                     [salsa id]: Id(85),
-                                                    start: 10,
-                                                    end: 15,
                                                 },
                                                 data: Op(
                                                     Expression {
                                                         span: Span {
                                                             [salsa id]: Id(82),
-                                                            start: 10,
-                                                            end: 11,
                                                         },
                                                         data: Number(
                                                             2.0,
@@ -778,8 +615,6 @@ fn parse_precedence() {
                                                     Expression {
                                                         span: Span {
                                                             [salsa id]: Id(84),
-                                                            start: 14,
-                                                            end: 15,
                                                         },
                                                         data: Number(
                                                             3.0,
@@ -793,8 +628,6 @@ fn parse_precedence() {
                                     Expression {
                                         span: Span {
                                             [salsa id]: Id(88),
-                                            start: 18,
-                                            end: 19,
                                         },
                                         data: Number(
                                             4.0,

@@ -2,7 +2,7 @@
 use std::sync::{Arc, Mutex};
 
 // ANCHOR: db_struct
-#[salsa::db]
+#[salsa::db(jars(crate::ir::SourceProgram, crate::ir::VariableId<'static>, crate::ir::FunctionId<'static>, crate::ir::Program<'static>, crate::ir::Function<'static>, crate::ir::Span<'static>, crate::ir::Diagnostic, crate::compile::compile, crate::parser::parse_statements, crate::type_check::type_check_program, crate::type_check::type_check_function, crate::type_check::find_function))]
 #[derive(Clone)]
 #[cfg_attr(not(test), derive(Default))]
 pub struct CalcDatabaseImpl {
@@ -60,6 +60,5 @@ impl CalcDatabaseImpl {
 }
 
 // ANCHOR: db_impl
-#[salsa::db]
 impl salsa::Database for CalcDatabaseImpl {}
 // ANCHOR_END: db_impl

@@ -10,7 +10,7 @@ use crate::ir::{
 
 // ANCHOR: parse_statements
 #[salsa::tracked(returns(copy))]
-pub fn type_check_program<'db>(db: &'db dyn crate::Db, program: Program<'db>) {
+pub fn type_check_program<'db>(db: &'db impl crate::Db, program: Program<'db>) {
     for statement in program.statements(db) {
         match &statement.data {
             StatementData::Function(f) => type_check_function(db, *f, program),
@@ -21,7 +21,7 @@ pub fn type_check_program<'db>(db: &'db dyn crate::Db, program: Program<'db>) {
 
 #[salsa::tracked(returns(copy))]
 pub fn type_check_function<'db>(
-    db: &'db dyn crate::Db,
+    db: &'db impl crate::Db,
     function: Function<'db>,
     program: Program<'db>,
 ) {
@@ -30,7 +30,7 @@ pub fn type_check_function<'db>(
 
 #[salsa::tracked(returns(copy))]
 pub fn find_function<'db>(
-    db: &'db dyn crate::Db,
+    db: &'db impl crate::Db,
     program: Program<'db>,
     name: FunctionId<'db>,
 ) -> Option<Function<'db>> {
@@ -44,15 +44,15 @@ pub fn find_function<'db>(
         .next()
 }
 
-struct CheckExpression<'input, 'db> {
-    db: &'db dyn crate::Db,
+struct CheckExpression<'input, 'db, Db: crate::Db> {
+    db: &'db Db,
     program: Program<'db>,
     names_in_scope: &'input [VariableId<'db>],
 }
 
-impl<'input, 'db> CheckExpression<'input, 'db> {
+impl<'input, 'db, Db: crate::Db> CheckExpression<'input, 'db, Db> {
     pub fn new(
-        db: &'db dyn crate::Db,
+        db: &'db Db,
         program: Program<'db>,
         names_in_scope: &'input [VariableId<'db>],
     ) -> Self {
@@ -64,7 +64,7 @@ impl<'input, 'db> CheckExpression<'input, 'db> {
     }
 }
 
-impl<'db> CheckExpression<'_, 'db> {
+impl<'db, Db: crate::Db> CheckExpression<'_, 'db, Db> {
     fn check(&self, expression: &Expression<'db>) {
         match &expression.data {
             crate::ir::ExpressionData::Op(left, _, right) => {
