@@ -384,17 +384,16 @@ pub trait Dependable {
     );
 }
 
-/// What is done to an ingredient when a new revision is about to start.
-///
-/// This moment is important because it means that we have an `&mut`-reference to the database, and hence any pre-existing
-/// `&`-references must have expired. Many ingredients, given an `&'db`-reference to the database, use unsafe code to return
-/// `&'db`-references to internal values. The backing memory for those values can only be freed once an `&mut`-reference to the
-/// database is created.
-pub trait Resettable {
-    fn reset_for_new_revision(&mut self, table: &mut Table);
-}
-
 pub trait Ingredient: Any + fmt::Debug + Send + Sync {
+    /// Gives this ingredient to `visitor`, by the method of its kind (see [`Visitor`]): the ingredient says what it is, so a visitor is
+    /// never given a capability that the ingredient does not have, and nothing is asked of it at run time.
+    fn accept<Db: Database, V: crate::storage_layout::Visitor<Db>>(&self, visitor: V) -> V::Out
+    where
+        Self: Sized,
+    {
+        visitor.other(self)
+    }
+
     fn debug_name(&self) -> &'static str;
     fn location(&self) -> &'static Location;
     fn jar_kind(&self) -> JarKind;
@@ -505,13 +504,15 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// Returns the [`IngredientIndex`] of this ingredient.
     fn ingredient_index(&self) -> IngredientIndex;
 
-    /// Returns the view of this ingredient that is reset when a new revision starts, if it has one: the functions, which evict what they
-    /// were told to. Asked once when the ingredient is added; the ones that answer are the ones that are reset, so there is no ingredient that
-    /// says it is reset and has nothing to do.
+    /// What is done to this ingredient when a new revision is about to start: the functions evict what they were told to, the others do nothing,
+    /// and that is a no-op that the compiler sees, not an answer that is asked for.
+    ///
+    /// This moment is important because it means that we have an `&mut`-reference to the database, and hence any pre-existing
+    /// `&`-references must have expired. Many ingredients, given an `&'db`-reference to the database, use unsafe code to return
+    /// `&'db`-references to internal values. The backing memory for those values can only be freed once an `&mut`-reference to the
+    /// database is created.
     #[doc(hidden)]
-    fn as_resettable_mut(&mut self) -> Option<&mut dyn Resettable> {
-        None
-    }
+    fn reset_for_new_revision(&mut self, _table: &mut Table) {}
 
     /// Returns the view of this ingredient that owns pages of the table, if it does: the inputs, the interned and the tracked structs. The
     /// others (functions, fields, accumulators, the keyed and row ingredients) own none, so a saved state that says one of them owns a

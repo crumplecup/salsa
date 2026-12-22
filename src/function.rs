@@ -1273,8 +1273,8 @@ where
         Some(FunctionIngredientRef::new(self))
     }
 
-    fn as_resettable_mut(&mut self) -> Option<&mut dyn crate::ingredient::Resettable> {
-        Some(self)
+    fn reset_for_new_revision(&mut self, table: &mut Table) {
+        self.reset(table);
     }
 
     #[cfg(feature = "persistence")]
@@ -1554,11 +1554,11 @@ where
     }
 }
 
-impl<C> crate::ingredient::Resettable for IngredientImpl<C>
+impl<C> IngredientImpl<C>
 where
     C: Configuration,
 {
-    fn reset_for_new_revision(&mut self, table: &mut Table) {
+    fn reset(&mut self, table: &mut Table) {
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
         if let Some(reads) = self.contribution_reads.get_mut() {
             reads.clear();
