@@ -726,6 +726,12 @@ moved a check to run time). The index of an ingredient is a type-level fact for 
   machinery goes. Stage 5: `inventory` keeps the dynamic registrar through the blanket impl; RA names `type RaJars`; then the registrar and
   `IngredientCache` are deleted. Stage 6: tracked/interned onto typed pages, tokens carry guards, `table.rs` unsafe (45) goes, Miri once at the end.
 
+Typed storage, decision (2026-12-21, user): no type erasure of ingredients in any form. No `dyn Ingredient`, no `dyn Ingredient<L>`, no `Registry` of
+boxes, no default layout while converting, and `inventory` is not kept as a dynamic path: every database names its jars (`#[salsa::db(jars(..))]`),
+the layout is a generated struct of typed ingredients, `Zalsa<L>` and `Ingredient<L>` are generic with `L` a trait parameter (static calls, no
+object safety needed), and index-keyed access is a generated `match`. RA names its jars (`type RaJars`); tests and benches get generated jar lists, and a
+missing jar is a compile error. The sweep is one branch; gates run where it is whole.
+
 The rip-out list (2026-12-21, direction from the user: the type-safe architecture replaces the erasure solutions built on the unsafe core,
 it does not wrap them). Counted lines mentioning `unsafe` / `dyn` / `TypeId`, and what replaces each:
 - `table.rs` 45 / 0 / 32 (`Page` as `NonNull<()>` + `SlotVTable` of function pointers + `view_as`): ingredient-owned typed pages (`OnceLock` slots),
