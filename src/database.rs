@@ -951,9 +951,10 @@ mod persistence {
         where
             D: serde::Deserializer<'db>,
         {
-            let _restoring = crate::stamps::Restoring::enter(header.runtime.current_revision());
             let _blobs = crate::blob::Reading::enter(header._format.blobs());
             let zalsa = self.zalsa_mut();
+            let _restoring =
+                crate::stamps::Restoring::enter(header.runtime.current_revision(), zalsa.nonce());
             // The pages the header lists are made before the first slot is written; once they are, this finds them there, so each segment
             // may be the first this database is given.
             zalsa
@@ -1264,8 +1265,10 @@ mod persistence {
                     actual: index,
                 }));
             }
-            let _restoring =
-                crate::stamps::Restoring::enter(self.header.runtime.current_revision());
+            let _restoring = crate::stamps::Restoring::enter(
+                self.header.runtime.current_revision(),
+                staged.nonce(),
+            );
             let _blobs = crate::blob::Reading::enter(self.header._format.blobs());
             let index = IngredientIndex::from_stored(index); // validated by begin_restore
             let (mut ingredient, decoding) = staged.decoding(index);
@@ -1457,7 +1460,8 @@ mod persistence {
             self.0
                 .restore_pages(&pages)
                 .map_err(crate::restore::state_error)?;
-            let _restoring = crate::stamps::Restoring::enter(runtime.current_revision());
+            let _restoring =
+                crate::stamps::Restoring::enter(runtime.current_revision(), self.0.nonce());
             let _blobs = crate::blob::Reading::enter(format.blobs());
             let () = seq
                 .next_element_seed(DeserializeIngredients(self.0))?
@@ -1521,8 +1525,10 @@ mod persistence {
                                 "the runtime must come before the ingredients",
                             ));
                         };
-                        let _restoring =
-                            crate::stamps::Restoring::enter(Runtime::current_revision(runtime));
+                        let _restoring = crate::stamps::Restoring::enter(
+                            Runtime::current_revision(runtime),
+                            self.0.nonce(),
+                        );
                         let _blobs =
                             crate::blob::Reading::enter(format.is_some_and(FormatVersion::blobs));
                         ingredients = Some(map.next_value_seed(DeserializeIngredients(self.0))?);

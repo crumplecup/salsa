@@ -108,6 +108,37 @@ impl<D> Clone for Detached<D> {
 
 impl<D> Copy for Detached<D> {}
 
+/// A kept handle is saved as its id: the storage it names is the one it was made in, which a file does not hold.
+#[cfg(feature = "persistence")]
+impl<D> serde::Serialize for Detached<D> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.id.serialize(serializer)
+    }
+}
+
+/// A kept handle is restored as the handle of the storage the state is restored into, which is whose slot its id names there, and it
+/// is read only where there is such a storage to say: while a state is restored, or in a database that is attached to the thread.
+#[cfg(feature = "persistence")]
+impl<'de, D> serde::Deserialize<'de> for Detached<D> {
+    fn deserialize<De: serde::Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
+        let id = <Id as serde::Deserialize>::deserialize(deserializer)?;
+        // While a state is restored it is the storage it is restored into; a value that is decoded when it is first read (a memo's) is the
+        // storage of the database that reads it, which is attached to the thread.
+        let storage = crate::stamps::restoring_into()
+            .or_else(|| crate::attach::with_attached_database(|db| db.zalsa().nonce()))
+            .ok_or_else(|| {
+                serde::de::Error::custom(
+                    "a detached handle can only be read while a state is restored or a query is running",
+                )
+            })?;
+        Ok(Self {
+            id,
+            storage,
+            _of: PhantomData,
+        })
+    }
+}
+
 impl<D> PartialEq for Detached<D> {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id && self.storage == other.storage
