@@ -45,7 +45,7 @@ impl QueryOwnership {
     }
 }
 
-type Resolver<Db> = Box<dyn Fn(&Db, Id) -> QueryOwnership + Send + Sync>;
+type Resolver<Db> = fn(&Db, Id) -> QueryOwnership;
 
 /// Why an argument resolver was not registered. What the registration is given is checked by the compiler where it can be (the jar is
 /// that of a tracked function: [`TrackedFnJar`]); what is left is state of the database, which is said here. (That the query is one of this database is checked too: `StoresJar`.)
@@ -82,9 +82,7 @@ pub fn register_query_ownership<
     if zalsa.ownership_resolvers.contains_key(&ingredient) {
         return Err(OwnershipRegistrationError::AlreadyRegistered);
     }
-    zalsa
-        .ownership_resolvers
-        .insert(ingredient, Box::new(resolver));
+    zalsa.ownership_resolvers.insert(ingredient, resolver);
     Ok(())
 }
 
