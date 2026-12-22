@@ -73,7 +73,7 @@ struct Macro {
 
 struct ValidFn<'item> {
     db_ident: &'item syn::Ident,
-    db_path: &'item syn::Path,
+    db_path: &'item syn::punctuated::Punctuated<syn::TypeParamBound, syn::Token![+]>,
 }
 
 const ALLOWED_RETURN_MODES: &[&str] = &["copy", "clone", "ref", "deref", "as_ref", "as_deref"];
@@ -249,7 +249,7 @@ impl Macro {
                 vis: #vis,
                 fn_name: #fn_name,
                 db_lt: #db_lt,
-                Db: #db_path,
+                Db: { #db_path },
                 db: #db_ident,
                 input_ids: [#(#input_ids),*],
                 input_tys: [#(#input_tys),*],
@@ -387,7 +387,10 @@ fn function_type(item_fn: &syn::ItemFn) -> FunctionType {
 pub fn check_db_argument<'arg>(
     fn_arg: &'arg syn::FnArg,
     explicit_lt: Option<&'arg syn::LifetimeParam>,
-) -> syn::Result<(&'arg syn::Ident, &'arg syn::Path)> {
+) -> syn::Result<(
+    &'arg syn::Ident,
+    &'arg syn::punctuated::Punctuated<syn::TypeParamBound, syn::Token![+]>,
+)> {
     match fn_arg {
         syn::FnArg::Receiver(_) => {
             // If we see `&self` where a database was expected, that indicates
@@ -457,43 +460,48 @@ pub fn check_db_argument<'arg>(
                 ));
             }
 
-            let extract_db_path = || -> Result<&'arg syn::Path, Span> {
+            let extract_db_path = || -> Result<
+                &'arg syn::punctuated::Punctuated<syn::TypeParamBound, syn::Token![+]>,
+                Span,
+            > {
                 if let Some(m) = &ref_type.mutability {
                     return Err(m.span());
                 }
 
-                let syn::Type::ImplTrait(d) = &*ref_type.elem else {
+                let mut elem = &*ref_type.elem;
+                while let syn::Type::Paren(paren) = elem {
+                    elem = &paren.elem;
+                }
+                let syn::Type::ImplTrait(d) = elem else {
                     return Err(ref_type.span());
                 };
 
-                if d.bounds.len() != 1 {
-                    return Err(d.span());
+                for bound in &d.bounds {
+                    let syn::TypeParamBound::Trait(syn::TraitBound {
+                        paren_token,
+                        lifetimes,
+                        modifiers,
+                        maybe,
+                        ..
+                    }) = bound
+                    else {
+                        return Err(bound.span());
+                    };
+
+                    if let Some(p) = paren_token {
+                        return Err(p.span.open());
+                    }
+
+                    if modifiers.require_empty().is_err() || maybe.is_some() {
+                        return Err(bound.span());
+                    }
+
+                    if let Some(lt) = lifetimes {
+                        return Err(lt.span());
+                    }
                 }
 
-                let syn::TypeParamBound::Trait(syn::TraitBound {
-                    paren_token,
-                    lifetimes,
-                    modifiers,
-                    maybe,
-                    path,
-                }) = &d.bounds[0]
-                else {
-                    return Err(d.span());
-                };
-
-                if let Some(p) = paren_token {
-                    return Err(p.span.open());
-                }
-
-                if modifiers.require_empty().is_err() || maybe.is_some() {
-                    return Err(d.span());
-                }
-
-                if let Some(lt) = lifetimes {
-                    return Err(lt.span());
-                }
-
-                Ok(path)
+                Ok(&d.bounds)
             };
 
             let db_path =

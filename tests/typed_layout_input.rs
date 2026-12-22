@@ -50,7 +50,7 @@ fn sum<'db>(db: &'db impl Db, a: Input, b: Input) -> u32 {
 }
 
 #[salsa::tracked]
-fn answer<'db>(_db: &'db impl Db) -> u32 {
+fn answer<'db>(_db: &'db (impl salsa::Database + salsa::Has<Input>)) -> u32 {
     42
 }
 
