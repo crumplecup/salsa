@@ -9,7 +9,7 @@ use crate::zalsa_local::{self, ZalsaLocal};
 use crate::{Database, Event, EventKind};
 
 /// The jars of the database `Db`.
-pub(crate) type JarsOf<Db> = <Db as HasStorage>::Jars;
+pub(crate) type JarsOf<Db> = <Db as crate::storage_layout::HasJars>::Jars;
 
 /// A handle to non-local database state.
 pub struct StorageHandle<Db: HasStorage> {
@@ -78,9 +78,7 @@ impl<Db: HasStorage> StorageHandle<Db> {
 ///
 /// The `storage` and `storage_mut` fields must both return a reference to the same
 /// storage field which must be owned by `self`.
-pub unsafe trait HasStorage: Database + Sized {
-    /// The jars of this database, by the type that names them: what its storage holds, as the types they are.
-    type Jars: Jars;
+pub unsafe trait HasStorage: Database + crate::storage_layout::HasJars + Sized {
 
     fn storage(&self) -> &Storage<Self>;
     fn storage_mut(&mut self) -> &mut Storage<Self>;
@@ -254,10 +252,8 @@ impl<Db: HasStorage> StorageBuilder<Db> {
 
 #[allow(clippy::undocumented_unsafe_blocks)] // TODO(#697) document safety
 unsafe impl<T: HasStorage> ZalsaDatabase for T {
-    type Jars = <T as HasStorage>::Jars;
-
     #[inline(always)]
-    fn zalsa(&self) -> &Zalsa<<T as HasStorage>::Jars> {
+    fn zalsa(&self) -> &Zalsa<<T as crate::storage_layout::HasJars>::Jars> {
         &self.storage().handle.zalsa_impl
     }
 
@@ -268,12 +264,12 @@ unsafe impl<T: HasStorage> ZalsaDatabase for T {
         self.storage().views_of()
     }
 
-    fn zalsa_mut(&mut self) -> &mut Zalsa<<T as HasStorage>::Jars> {
+    fn zalsa_mut(&mut self) -> &mut Zalsa<<T as crate::storage_layout::HasJars>::Jars> {
         self.storage_mut().cancel_others()
     }
 
     #[cfg(feature = "persistence")]
-    fn zalsa_mut_for_inspection(&mut self) -> &mut Zalsa<<T as HasStorage>::Jars> {
+    fn zalsa_mut_for_inspection(&mut self) -> &mut Zalsa<<T as crate::storage_layout::HasJars>::Jars> {
         let storage = self.storage_mut();
         if Arc::strong_count(&storage.handle.zalsa_impl) == 1 {
             // Exclusive access to the sole handle prevents all query execution
@@ -285,7 +281,7 @@ unsafe impl<T: HasStorage> ZalsaDatabase for T {
     }
 
     #[cfg(feature = "persistence")]
-    fn zalsa_commit_restore(&mut self, staged: Zalsa<<T as HasStorage>::Jars>) {
+    fn zalsa_commit_restore(&mut self, staged: Zalsa<<T as crate::storage_layout::HasJars>::Jars>) {
         let storage = self.storage_mut();
         let previous = storage.cancel_others().commit_restore(staged);
         // Page numbers cached by the old runtime must never be used with its replacement.

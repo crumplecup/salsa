@@ -61,9 +61,7 @@ use crate::{Database, Durability, Id, Revision};
 /// which makes use of private data from the [`Storage`](`crate::storage::Storage`) struct.
 /// Do not implement this yourself, instead, apply the [`#[salsa::db]`](`crate::db`) macro
 /// to your database.
-pub unsafe trait ZalsaDatabase: Any {
-    /// The jars of this database: the type that holds its ingredients.
-    type Jars: Jars;
+pub unsafe trait ZalsaDatabase: Any + crate::storage_layout::HasJars {
 
     /// Plumbing method: access both zalsa and zalsa-local at once.
     /// More efficient if you need both as it does only a single vtable dispatch.

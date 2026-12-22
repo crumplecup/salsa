@@ -49,9 +49,12 @@ impl<L: Jars> DatabaseImpl<L> {
 impl<L: Jars> Database for DatabaseImpl<L> {}
 
 // SAFETY: The `storage` and `storage_mut` fields return a reference to the same storage field owned by `self`.
-unsafe impl<L: Jars> HasStorage for DatabaseImpl<L> {
+impl<L: Jars> crate::storage_layout::HasJars for DatabaseImpl<L> {
     type Jars = L;
+}
 
+// SAFETY: The `storage` and `storage_mut` fields return a reference to the same storage field owned by `self`.
+unsafe impl<L: Jars> HasStorage for DatabaseImpl<L> {
     #[inline(always)]
     fn storage(&self) -> &Storage<Self> {
         &self.storage

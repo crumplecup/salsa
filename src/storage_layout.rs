@@ -40,6 +40,12 @@ pub trait JarSlots: Copy + 'static {
     fn local(self) -> u32;
 }
 
+/// A database that has jars: the one place that says which, as a type.
+pub trait HasJars {
+    /// The jars of this database: the type that holds its ingredients.
+    type Jars: Jars;
+}
+
 /// The ingredients of one database, as the types they are.
 pub trait Jars: Send + Sync + Sized + 'static {
     /// One variant for each ingredient of the database.
@@ -55,10 +61,10 @@ pub trait Jars: Send + Sync + Sized + 'static {
     fn index_of(slot: Self::Slot) -> IngredientIndex;
 
     /// Gives the ingredient at `slot` to `visitor`, by the method of its kind.
-    fn visit<Db: Database<Jars = Self>, V: Visitor<Db>>(&self, slot: Self::Slot, visitor: V) -> V::Out;
+    fn visit<Db: Database + HasJars<Jars = Self>, V: Visitor<Db>>(&self, slot: Self::Slot, visitor: V) -> V::Out;
 
     /// Gives every ingredient, in the order of their indices, to a visitor made for each.
-    fn visit_each<Db: Database<Jars = Self>, V: Visitor<Db>>(&self, make: impl FnMut() -> V, each: impl FnMut(V::Out));
+    fn visit_each<Db: Database + HasJars<Jars = Self>, V: Visitor<Db>>(&self, make: impl FnMut() -> V, each: impl FnMut(V::Out));
 }
 
 /// Whether the ingredient at `index` has changed after `revision`: the visit that verification makes of an edge.

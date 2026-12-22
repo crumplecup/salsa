@@ -274,7 +274,7 @@ impl<'a, 'guard> OwnReclamation<'a, 'guard> {
 /// A function ingredient with the reclamation of the storage it is found in.
 #[cfg(feature = "persistence")]
 pub(crate) struct ReclaimingFunction<'a, 'guard> {
-    function: crate::function::FunctionIngredientRef<'a>,
+    function: &'a dyn crate::ingredient::Ingredient,
     access: OwnReclamation<'a, 'guard>,
 }
 

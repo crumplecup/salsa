@@ -4,7 +4,7 @@ use std::fmt;
 
 #[cfg(feature = "persistence")]
 use crate::Database;
-use crate::function::{FunctionIngredientRef, VerifyResult};
+use crate::function::{VerifyResult};
 use crate::hash::{FxHashSet, FxIndexSet};
 use crate::table::Table;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa, transmute_data_mut_ptr, transmute_data_ptr};
