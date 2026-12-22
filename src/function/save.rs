@@ -830,8 +830,8 @@ pub(super) trait VariantMemo<Db: Database>: super::delete::Headed {
 }
 
 /// One kept result as it is written: what it read and its memo if it is in memory, and the bytes it has saved, which are made when it has none.
-pub(super) struct KeptRef<'a, Db: Database> {
-    pub(super) held: Option<(&'a crate::variants::Read, &'a dyn VariantMemo<Db>)>,
+pub(super) struct KeptRef<'a, V> {
+    pub(super) held: Option<(&'a crate::variants::Read, &'a V)>,
     pub(super) saved: &'a mut Option<Arc<[u8]>>,
     pub(super) idle_since: Option<u64>,
 }
@@ -847,12 +847,12 @@ impl serde::Serialize for AsBytes<'_> {
 
 /// The kept results (see `crate::variants`), an entry for each key and in the order of the keys, so that they are cut and taken from the last state as the
 /// memos are. Each result is the bytes it has, and is encoded only when it has none. Gives how many are kept in memory only.
-pub(super) fn write_kept<M: serde::ser::SerializeMap, Db: Database>(
+pub(super) fn write_kept<M: serde::ser::SerializeMap, Db: Database, V: VariantMemo<Db>>(
     map: &mut M,
     errors: Option<&crate::save::SaveContext>,
     name: &'static str,
     zalsa: &Zalsa<Db>,
-    kept: &mut [(crate::Id, Vec<KeptRef<'_, Db>>)],
+    kept: &mut [(crate::Id, Vec<KeptRef<'_, V>>)],
 ) -> Result<u64, M::Error> {
     kept.sort_unstable_by_key(|(id, _)| id.as_bits());
     let mut native_only_variants = 0u64;

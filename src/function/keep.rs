@@ -1,7 +1,7 @@
 //! Keeping the results of a flip of a query that said what they read.
 //!
-//! What is kept does not depend on the query's types: the generic side of a query tells [`keep_variants`] what it has through [`KeepSource`] and
-//! [`KeptMemo`], and what is decided about each result is compiled once, not once for each query.
+//! What is kept is said of the query's types through [`KeepSource`] and [`KeptMemo`], which [`keep_variants`] is generic over: it is compiled
+//! for each query, with nothing erased.
 
 use crate::Database;
 use crate::Id;
@@ -27,6 +27,9 @@ pub(super) trait KeptMemo {
 
 /// A query as keeping sees it.
 pub(super) trait KeepSource<Db: Database> {
+    /// The memos of the query.
+    type Memo: KeptMemo;
+
     fn persists(&self) -> bool;
     fn name(&self) -> &'static str;
     #[cfg(feature = "accumulator")]
@@ -45,11 +48,11 @@ pub(super) trait KeepSource<Db: Database> {
     ) -> Option<ClaimResult<'db, ClaimGuard<'db, Db>>>;
     /// Verify, running nothing, that the result of `id` is the answer to the values in force.
     fn verify(&self, database: &Db, id: Id);
-    fn memo<'z>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> Option<&'z dyn KeptMemo>;
+    fn memo<'z>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> Option<&'z Self::Memo>;
 }
 
-pub(super) fn keep_variants<Db: Database>(
-    source: &dyn KeepSource<Db>,
+pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
+    source: &S,
     own: &Db,
     pass: &crate::variants::KeepPass,
 ) -> (u64, u64) {
@@ -336,6 +339,8 @@ impl<C: super::Configuration> KeptMemo for super::memo::Memo<C> {
 }
 
 impl<C: super::Inputs> KeepSource<C::DbView> for super::IngredientImpl<C> {
+    type Memo = super::memo::Memo<C>;
+
     fn persists(&self) -> bool {
         C::PERSIST
     }
@@ -382,7 +387,7 @@ impl<C: super::Inputs> KeepSource<C::DbView> for super::IngredientImpl<C> {
         );
     }
 
-    fn memo<'z>(&'z self, zalsa: &'z Zalsa<C::DbView>, id: Id) -> Option<&'z dyn KeptMemo> {
+    fn memo<'z>(&'z self, zalsa: &'z Zalsa<C::DbView>, id: Id) -> Option<&'z Self::Memo> {
         let memo = self.get_memo_from_table_for(zalsa, id)?;
         Some(memo)
     }

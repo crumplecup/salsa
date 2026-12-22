@@ -838,7 +838,7 @@ where
         tracer: &mut dyn crate::Tracer,
     ) {
         use crate::table::memo::Memo as _;
-        self.deleted_entries.erased().trace_recorded(tracer);
+        self.deleted_entries.trace_recorded(tracer);
         let kept = self
             .variants
             .lock()
@@ -2164,18 +2164,16 @@ mod persistence {
 
             // The kept results (see `crate::variants`), an entry for each key and in the order of the keys, so that they are cut and taken from the last state as the
             // memos are. Each result is the bytes it has, and is encoded only when it has none.
-            let mut results: Vec<(Id, Vec<super::save::KeptRef<'_, Db>>)> = kept
+            let mut results: Vec<(Id, Vec<super::save::KeptRef<'_, Memo<C>>>)> = kept
                 .iter_mut()
                 .map(|(&id, of_key)| {
                     let refs = of_key
                         .iter_mut()
                         .map(|result| super::save::KeptRef {
-                            held: result.held.as_ref().map(|(read, memo)| {
-                                (
-                                    read,
-                                    memo.as_ref() as &dyn super::save::VariantMemo<C::DbView>,
-                                )
-                            }),
+                            held: result
+                                .held
+                                .as_ref()
+                                .map(|(read, memo)| (read, memo.as_ref())),
                             saved: &mut result.saved,
                             idle_since: result.idle_since,
                         })

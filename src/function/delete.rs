@@ -126,15 +126,6 @@ impl ErasedQueue {
         })
     }
 
-    /// Says every handle the log's memos hold.
-    pub(super) fn trace_recorded(&self, tracer: &mut dyn crate::Tracer) {
-        self.log(|recorded, stale| {
-            for (_, memo) in recorded.iter().flatten().chain(stale.iter()) {
-                memo.trace_handles(tracer);
-            }
-        });
-    }
-
     /// Retires what is recorded, which is freed when the queue is cleared.
     pub(super) fn retire_recorded(&mut self) {
         let recorded = self
@@ -331,6 +322,19 @@ impl<T: Send + Sync + 'static> DeletedEntries<T> {
     #[cfg(feature = "persistence")]
     pub(super) fn retire_logged(&self, memo: Logged<T>) {
         self.queue.push_ptr(memo.0.into_raw().cast());
+    }
+
+    /// Says every handle the log's memos hold: each is a memo of this queue's type, which says its own.
+    #[cfg(feature = "persistence")]
+    pub(super) fn trace_recorded(&self, tracer: &mut dyn crate::Tracer)
+    where
+        T: Headed + crate::table::memo::Memo,
+    {
+        self.queue.log(|recorded, stale| {
+            for (_, memo) in recorded.iter().flatten().chain(stale.iter()) {
+                memo.of_queue_type::<T>().trace_handles(tracer);
+            }
+        });
     }
 
     /// The queue without the type of its entries, for what does not know it.
@@ -629,8 +633,6 @@ struct OwnedVTable {
     free: fn(&Expired, ErasedRetiring),
     /// The header of the memo, which every memo has and which is all that does not depend on its query's types.
     header: fn(&OwnedMemo) -> &super::memo::MemoHeader,
-    /// Says every handle that the memo holds, which a type that is erased can still say: it is made where the type is known.
-    trace: fn(&OwnedMemo, &mut dyn crate::Tracer),
 }
 
 /// What has the header of a memo, and says the handles that it holds.
@@ -651,7 +653,6 @@ impl<T: crate::table::memo::Memo> OwnedVTableOf<T> {
     const UNHEADED: OwnedVTable = OwnedVTable {
         free: |expired, allocation| expired.free(allocation.of_own_vtable::<T>()),
         header: |_| panic!("an owned value of a test has no header"),
-        trace: |_, _| {},
     };
 }
 
@@ -660,7 +661,6 @@ impl<T: Headed + crate::table::memo::Memo> OwnedVTableOf<T> {
     const VTABLE: OwnedVTable = OwnedVTable {
         free: |expired, allocation| expired.free(allocation.of_own_vtable::<T>()),
         header: |memo| Headed::header(memo.of_own_vtable::<T>()),
-        trace: |memo, tracer| memo.of_own_vtable::<T>().trace_handles(tracer),
     };
 }
 
@@ -684,9 +684,10 @@ impl OwnedMemo {
         (self.vtable.header)(self)
     }
 
-    /// Says every handle that the memo holds, whatever the type that was erased.
-    pub(super) fn trace_handles(&self, tracer: &mut dyn crate::Tracer) {
-        (self.vtable.trace)(self, tracer);
+    /// The memo as the `T` of the queue whose log it is in: only a [`DeletedEntries<T>`] asks, and only of memos that its own log holds, which
+    /// [`DeletedEntries::record_or_retire`] puts in as the type of its entries.
+    fn of_queue_type<T: 'static>(&self) -> &T {
+        self.of_own_vtable::<T>()
     }
 
     /// The memo as the `T` that this owner's own vtable was made for: only the functions of that vtable call it.
