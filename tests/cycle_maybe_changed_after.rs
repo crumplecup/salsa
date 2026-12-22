@@ -2,17 +2,9 @@
 //! Tests for incremental validation for queries involved in a cycle.
 mod common;
 
-use EventLoggerDatabase;
 use salsa::{Database, Durability, Setter};
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Output<'static>> + salsa::Has<ClassLiteral<'static>> + salsa::Has<Scope<'static>> + salsa::Has<query_c> + salsa::Has<query_d> {}
-
-common::event_logger_database!(jars(Input, Output<'static>, ClassLiteral<'static>, Scope<'static>, query_c, query_d));
-
-
-impl Needs for EventLoggerDatabase {}
-
-
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Output<'static>> + salsa::Has<query_c> + salsa::Has<query_d> {}
 
 #[salsa::input(debug)]
 struct Input {
@@ -61,13 +53,19 @@ fn query_a_initial(
 /// from the previous iteration.
 #[test_log::test]
 fn first_iteration_input_only() {
+    trait LocalNeeds: Needs + salsa::Has<query_a> + salsa::Has<query_b> {}
+
+    common::event_logger_database!(jars(Input, Output<'static>, query_c, query_d, query_a, query_b));
+    impl Needs for EventLoggerDatabase {}
+    impl LocalNeeds for EventLoggerDatabase {}
+
     #[salsa::tracked(returns(copy), cycle_initial=query_a_initial)]
-    fn query_a(db: &impl Needs, input: Input) -> u32 {
+    fn query_a(db: &impl LocalNeeds, input: Input) -> u32 {
         query_b(db, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_b(db: &impl Needs, input: Input) -> u32 {
+    fn query_b(db: &impl LocalNeeds, input: Input) -> u32 {
         let value = query_a(db, input);
 
         if value < input.max(db) {
@@ -102,6 +100,12 @@ fn first_iteration_input_only() {
 /// both the `cycle_head` and the `entry` function.
 #[test_log::test]
 fn nested_cycle_fewer_dependencies_in_first_iteration() {
+    trait LocalNeeds: Needs + salsa::Has<ClassLiteral<'static>> + salsa::Has<Scope<'static>> + salsa::Has<ClassLiteral_context> + salsa::Has<create_interned> + salsa::Has<cycle_head> + salsa::Has<cycle_outer> + salsa::Has<cycle_participant> + salsa::Has<index> + salsa::Has<entry> {}
+
+    common::event_logger_database!(jars(Input, Output<'static>, query_c, query_d, ClassLiteral<'static>, Scope<'static>, ClassLiteral_context, create_interned, cycle_head, cycle_outer, cycle_participant, index, entry));
+    impl Needs for EventLoggerDatabase {}
+    impl LocalNeeds for EventLoggerDatabase {}
+
     #[salsa::interned(debug)]
     struct ClassLiteral<'db> {
         #[returns(copy)]
@@ -111,7 +115,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     #[salsa::tracked]
     impl<'db> ClassLiteral<'db> {
         #[salsa::tracked(returns(copy))]
-        fn context(self, db: &'db impl Needs) -> u32 {
+        fn context(self, db: &'db impl LocalNeeds) -> u32 {
             let scope = self.scope(db);
 
             // Access a field on `scope` that changed in the new revision.
@@ -126,7 +130,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     }
 
     #[salsa::tracked(returns(copy))]
-    fn create_interned<'db>(db: &'db impl Needs, scope: Scope<'db>) -> ClassLiteral<'db> {
+    fn create_interned<'db>(db: &'db impl LocalNeeds, scope: Scope<'db>) -> ClassLiteral<'db> {
         ClassLiteral::new(db, scope)
     }
 
@@ -136,7 +140,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     }
 
     #[salsa::tracked(returns(copy), cycle_initial=head_initial)]
-    fn cycle_head(db: &impl Needs, input: Input) -> Option<ClassLiteral<'_>> {
+    fn cycle_head(db: &impl LocalNeeds, input: Input) -> Option<ClassLiteral<'_>> {
         let b = cycle_outer(db, input);
         tracing::info!("query_b = {b:?}");
 
@@ -147,7 +151,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     }
 
     fn head_initial<'db>(
-        _db: &'db impl Needs,
+        _db: &'db impl LocalNeeds,
         _id: salsa::Id,
         _last_provisional_value: Option<&Option<ClassLiteral<'db>>>,
         _input: Input,
@@ -156,12 +160,12 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     }
 
     #[salsa::tracked(returns(copy))]
-    fn cycle_outer(db: &impl Needs, input: Input) -> Option<ClassLiteral<'_>> {
+    fn cycle_outer(db: &impl LocalNeeds, input: Input) -> Option<ClassLiteral<'_>> {
         cycle_participant(db, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn cycle_participant(db: &impl Needs, input: Input) -> Option<ClassLiteral<'_>> {
+    fn cycle_participant(db: &impl LocalNeeds, input: Input) -> Option<ClassLiteral<'_>> {
         let value = cycle_head(db, input);
         tracing::info!("cycle_head = {value:?}");
 
@@ -174,14 +178,14 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     }
 
     #[salsa::tracked(returns(ref))]
-    fn index(db: &impl Needs, input: Input) -> Index<'_> {
+    fn index(db: &impl LocalNeeds, input: Input) -> Index<'_> {
         Index {
             scope: Scope::new(db, input.value(db) * 2),
         }
     }
 
     #[salsa::tracked(returns(copy))]
-    fn entry(db: &impl Needs, input: Input) -> u32 {
+    fn entry(db: &impl LocalNeeds, input: Input) -> u32 {
         let _ = input.value(db);
         let head = cycle_head(db, input);
 

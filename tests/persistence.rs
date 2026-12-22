@@ -10,13 +10,12 @@ use expect_test::expect;
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MySingleton> + salsa::Has<MyInterned<'static>> + salsa::Has<MyTracked<'static>> + salsa::Has<unit_to_interned> + salsa::Has<input_to_tracked> + salsa::Has<input_pair_to_string> {}
 
 common::logger_database!(jars(MyInput, MySingleton, MyInterned<'static>, MyTracked<'static>, unit_to_interned, input_to_tracked, input_pair_to_string));
+
 common::event_logger_database!(jars(MyInput, MySingleton, MyInterned<'static>, MyTracked<'static>, unit_to_interned, input_to_tracked, input_pair_to_string));
 
 impl Needs for LoggerDatabase {}
 
 impl Needs for EventLoggerDatabase {}
-
-
 
 /// These queries have no accumulated values. Keep their common wire-state
 /// fixtures usable with either feature set, while checking the explicit summary
@@ -399,14 +398,20 @@ fn everything() {
 
 #[test]
 fn partial_query() {
+    trait LocalNeeds: Needs + salsa::Has<query> + salsa::Has<inner_query> {}
+
+    common::event_logger_database!(jars(MyInput, MySingleton, MyInterned<'static>, MyTracked<'static>, unit_to_interned, input_to_tracked, input_pair_to_string, query, inner_query));
+    impl Needs for EventLoggerDatabase {}
+    impl LocalNeeds for EventLoggerDatabase {}
+
     #[salsa::tracked(returns(copy), persist)]
-    fn query(db: &impl Needs, input: MyInput) -> usize {
+    fn query(db: &impl LocalNeeds, input: MyInput) -> usize {
         inner_query(db, input) + 1
     }
 
     // Note that the inner query is not persisted, but we should still preserve the dependency on `input.field`.
     #[salsa::tracked(returns(copy))]
-    fn inner_query(db: &impl Needs, input: MyInput) -> usize {
+    fn inner_query(db: &impl LocalNeeds, input: MyInput) -> usize {
         input.field(db)
     }
 
@@ -528,16 +533,22 @@ fn partial_query() {
 
 #[test]
 fn partial_query_interned() {
+    trait LocalNeeds: Needs + salsa::Has<intern> + salsa::Has<do_intern> {}
+
+    common::event_logger_database!(jars(MyInput, MySingleton, MyInterned<'static>, MyTracked<'static>, unit_to_interned, input_to_tracked, input_pair_to_string, intern, do_intern));
+    impl Needs for EventLoggerDatabase {}
+    impl LocalNeeds for EventLoggerDatabase {}
+
     use salsa::plumbing::{AsId, ZalsaDatabase};
 
     #[salsa::tracked(returns(copy), persist)]
-    fn intern(db: &impl Needs, input: MyInput, value: usize) -> MyInterned<'_> {
+    fn intern(db: &impl LocalNeeds, input: MyInput, value: usize) -> MyInterned<'_> {
         do_intern(db, input, value)
     }
 
     // Note that the inner query is not persisted, but we should still preserve the dependency on `MyInterned`.
     #[salsa::tracked(returns(copy))]
-    fn do_intern(db: &impl Needs, input: MyInput, value: usize) -> MyInterned<'_> {
+    fn do_intern(db: &impl LocalNeeds, input: MyInput, value: usize) -> MyInterned<'_> {
         let _i = input.field(db); // Only low durability interned values are garbage collected.
         MyInterned::new(db, value.to_string())
     }
@@ -661,13 +672,10 @@ fn partial_query_interned() {
         .as_struct();
 
     // Directly re-intern the restored value to exercise the rebuilt key map.
-    let restored_i0_id = salsa::plumbing::interned::IngredientImpl::entries(
-        MyInterned::ingredient_bound(db.zalsa()),
-    )
-    .next()
-    .unwrap()
-    .key()
-    .key_index();
+    let restored_i0_id = salsa::plumbing::interned::IngredientImpl::entries(MyInterned::ingredient_bound(db.zalsa()))
+        .next()
+        .unwrap()
+        .key().key_index();
     assert_eq!(
         MyInterned::new(&db, "0".to_string()).as_id(),
         restored_i0_id
@@ -710,14 +718,20 @@ fn partial_query_interned() {
 #[test]
 #[should_panic(expected = "must be persistable")]
 fn invalid_specified_dependency() {
+    trait LocalNeeds: Needs + salsa::Has<specify> + salsa::Has<specified_query> {}
+
+    common::logger_database!(jars(MyInput, MySingleton, MyInterned<'static>, MyTracked<'static>, unit_to_interned, input_to_tracked, input_pair_to_string, specify, specified_query));
+    impl Needs for LoggerDatabase {}
+    impl LocalNeeds for LoggerDatabase {}
+
     #[salsa::tracked(returns(copy))]
-    fn specify(db: &impl Needs) {
+    fn specify(db: &impl LocalNeeds) {
         let tracked = MyTracked::new(db, "a".to_string());
         specified_query::specify(db, tracked, 2222);
     }
 
     #[salsa::tracked(returns(copy), specify, persist)]
-    fn specified_query<'db>(_db: &'db impl Needs, _tracked: MyTracked<'db>) -> u32 {
+    fn specified_query<'db>(_db: &'db impl LocalNeeds, _tracked: MyTracked<'db>) -> u32 {
         0
     }
 

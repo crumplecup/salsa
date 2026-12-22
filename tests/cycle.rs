@@ -10,24 +10,15 @@ use salsa::{Database as Db, Durability, Setter};
 #[cfg(not(miri))]
 use test_log::test;
 
-trait Needs: salsa::Database + Db + salsa::Has<Inputs> + salsa::Has<Input> + salsa::Has<Interned<'static>> + salsa::Has<min_iterate> + salsa::Has<max_iterate> + salsa::Has<min_panic> + salsa::Has<max_panic> + salsa::Has<Input_head> + salsa::Has<Input_query_a> + salsa::Has<Input_query_b> + salsa::Has<Input_query_c> + salsa::Has<Input_query_d> + salsa::Has<Input_query_hot> {}
+trait Needs: salsa::Database + Db + salsa::Has<Inputs> + salsa::Has<min_iterate> + salsa::Has<max_iterate> + salsa::Has<min_panic> + salsa::Has<max_panic> {}
 
-#[salsa::db(jars(Inputs, Input, Interned<'static>, min_iterate, max_iterate, min_panic, max_panic, Input_head, Input_query_a, Input_query_b, Input_query_c, Input_query_d, Input_query_hot))]
-#[derive(Default, Clone)]
-struct TestDb {
-    storage: salsa::Storage<Self>,
-}
+common::logger_database!(jars(Inputs, min_iterate, max_iterate, min_panic, max_panic));
 
-impl salsa::Database for TestDb {}
+common::execute_validate_logger_database!(jars(Inputs, min_iterate, max_iterate, min_panic, max_panic));
 
-common::execute_validate_logger_database!(jars(Inputs, Input, Interned<'static>, min_iterate, max_iterate, min_panic, max_panic, Input_head, Input_query_a, Input_query_b, Input_query_c, Input_query_d, Input_query_hot));
-
-
-
+impl Needs for LoggerDatabase {}
 
 impl Needs for ExecuteValidateLoggerDatabase {}
-
-impl Needs for TestDb {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Value {
@@ -57,7 +48,7 @@ struct Inputs {
 }
 
 impl Inputs {
-    fn values(self, db: &impl Needs) -> impl Iterator<Item = Value> + use<'_> {
+    fn values(self, db: &impl Needs) -> impl Iterator<Item = Value> {
         self.inputs(db).iter().map(|input| input.eval(db))
     }
 }
@@ -261,7 +252,7 @@ fn value(num: u8) -> Input {
 #[test]
 #[should_panic(expected = "dependency graph cycle")]
 fn self_panic() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let a = Input::MinPanic(a_in);
     a_in.set_inputs(&mut db).to(vec![a.clone()]);
@@ -276,7 +267,7 @@ fn self_panic() {
 #[test]
 #[should_panic(expected = "dependency graph cycle")]
 fn self_untracked_panic() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let a = Input::MinPanic(a_in);
     a_in.set_inputs(&mut db).to(vec![untracked(10), a.clone()]);
@@ -291,7 +282,7 @@ fn self_untracked_panic() {
 /// Simple self-cycle, iteration converges on initial value.
 #[test]
 fn self_converge_initial_value() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let a = Input::MinIterate(a_in);
     a_in.set_inputs(&mut db).to(vec![a.clone()]);
@@ -307,7 +298,7 @@ fn self_converge_initial_value() {
 /// If we enter from the one with iteration, we converge on its initial value.
 #[test]
 fn two_mixed_converge_initial_value() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let a = Input::MinIterate(a_in);
@@ -327,7 +318,7 @@ fn two_mixed_converge_initial_value() {
 #[test]
 #[should_panic(expected = "dependency graph cycle")]
 fn two_mixed_panic() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let a = Input::MinPanic(b_in);
@@ -346,7 +337,7 @@ fn two_mixed_panic() {
 /// We converge on the initial value of whichever we first enter from.
 #[test]
 fn two_iterate_converge_initial_value() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let a = Input::MinIterate(a_in);
@@ -367,7 +358,7 @@ fn two_iterate_converge_initial_value() {
 /// (Same setup as above test, different query order.)
 #[test]
 fn two_iterate_converge_initial_value_2() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let a = Input::MaxIterate(a_in);
@@ -386,7 +377,7 @@ fn two_iterate_converge_initial_value_2() {
 /// Two-query cycle, enter indirectly at node with iteration, converge on its initial value.
 #[test]
 fn two_indirect_iterate_converge_initial_value() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -408,7 +399,7 @@ fn two_indirect_iterate_converge_initial_value() {
 #[test]
 #[should_panic(expected = "dependency graph cycle")]
 fn two_indirect_panic() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -429,7 +420,7 @@ fn two_indirect_panic() {
 /// Two-query cycle, converges to non-initial value.
 #[test]
 fn two_converge() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -450,7 +441,7 @@ fn two_converge() {
 /// Two-query cycle, falls back due to >3 iterations.
 #[test]
 fn two_fallback_count() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -472,7 +463,7 @@ fn two_fallback_count() {
 /// Two-query cycle, falls back but fallback does not converge.
 #[test]
 fn two_fallback_diverge() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -495,7 +486,7 @@ fn two_fallback_diverge() {
 /// iteration increments until we reach >245).
 #[test]
 fn two_fallback_value() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -517,7 +508,7 @@ fn two_fallback_value() {
 /// Three-query cycle, (b) and (c) both depend on (a). We converge on 25.
 #[test]
 fn three_fork_converge() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -538,7 +529,7 @@ fn three_fork_converge() {
 /// Layered cycles. We converge on 25.
 #[test]
 fn layered_converge() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -559,7 +550,7 @@ fn layered_converge() {
 /// Layered cycles. We hit max iterations and fall back.
 #[test]
 fn layered_fallback_count() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -580,7 +571,7 @@ fn layered_fallback_count() {
 /// Layered cycles. We hit max value and fall back.
 #[test]
 fn layered_fallback_value() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -602,7 +593,7 @@ fn layered_fallback_value() {
 /// Nested cycles. We converge on 25.
 #[test]
 fn nested_converge() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -623,7 +614,7 @@ fn nested_converge() {
 /// Nested cycles, inner first. We converge on 25.
 #[test]
 fn nested_inner_first_converge() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -644,7 +635,7 @@ fn nested_inner_first_converge() {
 /// Nested cycles. We hit max iterations and fall back.
 #[test]
 fn nested_fallback_count() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -666,7 +657,7 @@ fn nested_fallback_count() {
 /// Nested cycles, inner first. We hit max iterations and fall back.
 #[test]
 fn nested_inner_first_fallback_count() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -688,7 +679,7 @@ fn nested_inner_first_fallback_count() {
 /// Nested cycles. We hit max value and fall back.
 #[test]
 fn nested_fallback_value() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -714,7 +705,7 @@ fn nested_fallback_value() {
 /// Nested cycles, inner first. We hit max value and fall back.
 #[test]
 fn nested_inner_first_fallback_value() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -738,7 +729,7 @@ fn nested_inner_first_fallback_value() {
 /// Nested cycles, double head. We converge on 25.
 #[test]
 fn nested_double_converge() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -763,7 +754,7 @@ fn nested_double_converge() {
 /// Cycle becomes not-a-cycle in next revision.
 #[test]
 fn cycle_becomes_non_cycle() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let a = Input::MinIterate(a_in);
@@ -787,7 +778,7 @@ fn cycle_becomes_non_cycle() {
 /// Non-cycle becomes a cycle in next revision.
 #[test]
 fn non_cycle_becomes_cycle() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let a = Input::MinIterate(a_in);
@@ -812,7 +803,7 @@ fn non_cycle_becomes_cycle() {
 /// revision, then converge on the next.
 #[test]
 fn nested_double_multiple_revisions() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -861,7 +852,7 @@ fn nested_double_multiple_revisions() {
 /// input still re-executes the full cycle in the next revision.
 #[test]
 fn cycle_durability() {
-    let mut db = DbImpl::new();
+    let mut db = LoggerDatabase::default();
     let a_in = Inputs::new(&db, vec![]);
     let b_in = Inputs::new(&db, vec![]);
     let c_in = Inputs::new(&db, vec![]);
@@ -1193,6 +1184,12 @@ fn repeat_provisional_query_incremental() {
 /// * Salsa doesn't run `execute` because some inputs may not have been verified yet (which can lead to all sort of pancis).
 #[test]
 fn repeat_query_participating_in_cycle() {
+    trait LocalNeeds: Needs + salsa::Has<Input> + salsa::Has<Interned<'static>> + salsa::Has<head> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> + salsa::Has<query_d> + salsa::Has<query_hot> {}
+
+    common::execute_validate_logger_database!(jars(Inputs, min_iterate, max_iterate, min_panic, max_panic, Input, Interned<'static>, head, query_a, query_b, query_c, query_d, query_hot));
+    impl Needs for ExecuteValidateLoggerDatabase {}
+    impl LocalNeeds for ExecuteValidateLoggerDatabase {}
+
     #[salsa::input]
     struct Input {
         #[returns(copy)]
@@ -1208,14 +1205,14 @@ fn repeat_query_participating_in_cycle() {
     }
 
     #[salsa::tracked(returns(copy), cycle_initial=initial)]
-    fn head(db: &impl Needs, input: Input) -> u32 {
+    fn head(db: &impl LocalNeeds, input: Input) -> u32 {
         let a = query_a(db, input);
 
         a.min(2)
     }
 
     fn initial(
-        _db: &impl Needs,
+        _db: &impl LocalNeeds,
         _id: salsa::Id,
         _last_provisional_value: Option<&u32>,
         _input: Input,
@@ -1224,33 +1221,33 @@ fn repeat_query_participating_in_cycle() {
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_a(db: &impl Needs, input: Input) -> u32 {
+    fn query_a(db: &impl LocalNeeds, input: Input) -> u32 {
         let _ = query_b(db, input);
 
         query_hot(db, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_b(db: &impl Needs, input: Input) -> u32 {
+    fn query_b(db: &impl LocalNeeds, input: Input) -> u32 {
         let _ = query_c(db, input);
 
         query_hot(db, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_c(db: &impl Needs, input: Input) -> u32 {
+    fn query_c(db: &impl LocalNeeds, input: Input) -> u32 {
         let _ = query_d(db, input);
 
         query_hot(db, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_d(db: &impl Needs, input: Input) -> u32 {
+    fn query_d(db: &impl LocalNeeds, input: Input) -> u32 {
         query_hot(db, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_hot(db: &impl Needs, input: Input) -> u32 {
+    fn query_hot(db: &impl LocalNeeds, input: Input) -> u32 {
         let value = head(db, input);
 
         let _ = input.stable(db);
@@ -1310,6 +1307,12 @@ fn repeat_query_participating_in_cycle() {
 /// that `query_hot` is called before calling the next `query_xxx`.
 #[test]
 fn repeat_query_participating_in_cycle2() {
+    trait LocalNeeds: Needs + salsa::Has<Input> + salsa::Has<Interned<'static>> + salsa::Has<head> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> + salsa::Has<query_d> + salsa::Has<query_hot> {}
+
+    common::execute_validate_logger_database!(jars(Inputs, min_iterate, max_iterate, min_panic, max_panic, Input, Interned<'static>, head, query_a, query_b, query_c, query_d, query_hot));
+    impl Needs for ExecuteValidateLoggerDatabase {}
+    impl LocalNeeds for ExecuteValidateLoggerDatabase {}
+
     #[salsa::input]
     struct Input {
         #[returns(copy)]
@@ -1325,14 +1328,14 @@ fn repeat_query_participating_in_cycle2() {
     }
 
     #[salsa::tracked(returns(copy), cycle_initial=initial)]
-    fn head(db: &impl Needs, input: Input) -> u32 {
+    fn head(db: &impl LocalNeeds, input: Input) -> u32 {
         let a = query_a(db, input);
 
         a.min(2)
     }
 
     fn initial(
-        _db: &impl Needs,
+        _db: &impl LocalNeeds,
         _id: salsa::Id,
         _last_provisional_value: Option<&u32>,
         _input: Input,
@@ -1341,25 +1344,25 @@ fn repeat_query_participating_in_cycle2() {
     }
 
     #[salsa::tracked(returns(copy), cycle_initial=initial)]
-    fn query_a(db: &impl Needs, input: Input) -> u32 {
+    fn query_a(db: &impl LocalNeeds, input: Input) -> u32 {
         let _ = query_hot(db, input);
         query_b(db, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_b(db: &impl Needs, input: Input) -> u32 {
+    fn query_b(db: &impl LocalNeeds, input: Input) -> u32 {
         let _ = query_hot(db, input);
         query_c(db, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_c(db: &impl Needs, input: Input) -> u32 {
+    fn query_c(db: &impl LocalNeeds, input: Input) -> u32 {
         let _ = query_hot(db, input);
         query_d(db, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_d(db: &impl Needs, input: Input) -> u32 {
+    fn query_d(db: &impl LocalNeeds, input: Input) -> u32 {
         let _ = query_hot(db, input);
 
         let value = head(db, input);
@@ -1369,7 +1372,7 @@ fn repeat_query_participating_in_cycle2() {
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_hot(db: &impl Needs, input: Input) -> u32 {
+    fn query_hot(db: &impl LocalNeeds, input: Input) -> u32 {
         let _ = input.stable(db);
 
         let _ = Interned::new(db, 2);

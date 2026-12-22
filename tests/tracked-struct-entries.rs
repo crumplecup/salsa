@@ -1,21 +1,21 @@
+#![cfg(feature = "inventory")]
 
 use salsa::Setter;
-use salsa::plumbing::ZalsaDatabase;
-
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Entity<'static>> {}
-
-#[salsa::db(jars(Input, Entity<'static>))]
-#[derive(Default, Clone)]
-struct TestDb {
-    storage: salsa::Storage<Self>,
-}
-
-impl salsa::Database for TestDb {}
-
-impl Needs for TestDb {}
 
 mod deleted {
     use super::*;
+
+    trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Entity<'static>> + salsa::Has<maybe_entity> {}
+
+    #[salsa::db(jars(Input, Entity<'static>, maybe_entity))]
+    #[derive(Default, Clone)]
+    struct TestDb {
+        storage: salsa::Storage<Self>,
+    }
+
+    impl salsa::Database for TestDb {}
+
+    impl Needs for TestDb {}
 
     #[salsa::input]
     struct Input {
@@ -44,7 +44,7 @@ mod deleted {
         assert!(maybe_entity(&db, input).is_none());
 
         assert_eq!(
-            <Entity as salsa::plumbing::SalsaStructInDb>::entries(db.zalsa()).count(),
+            salsa::plumbing::tracked_struct::IngredientImpl::entries(Entity::ingredient_bound(salsa::plumbing::ZalsaDatabase::zalsa(&db))).count(),
             0
         );
     }
@@ -52,6 +52,18 @@ mod deleted {
 
 mod stale {
     use super::*;
+
+    trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Entity<'static>> + salsa::Has<make_entity> {}
+
+    #[salsa::db(jars(Input, Entity<'static>, make_entity))]
+    #[derive(Default, Clone)]
+    struct TestDb {
+        storage: salsa::Storage<Self>,
+    }
+
+    impl salsa::Database for TestDb {}
+
+    impl Needs for TestDb {}
 
     #[salsa::input]
     struct Input {
@@ -79,7 +91,7 @@ mod stale {
         input.set_value(&mut db).to(2);
 
         assert_eq!(
-            <Entity as salsa::plumbing::SalsaStructInDb>::entries(db.zalsa()).count(),
+            salsa::plumbing::tracked_struct::IngredientImpl::entries(Entity::ingredient_bound(salsa::plumbing::ZalsaDatabase::zalsa(&db))).count(),
             1
         );
         assert_eq!(make_entity(&db, input).value(&db), 2);

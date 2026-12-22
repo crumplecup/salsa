@@ -5,24 +5,11 @@ use common::LogDatabase;
 use expect_test::expect;
 use salsa::{Database, Setter};
 
-trait Needs: salsa::Database + salsa::Has<Node<'static>> + salsa::Has<GraphInput> + salsa::Has<IterationNode<'static>> + salsa::Has<NameWithOffset<'static>> + salsa::Has<create_graph> + salsa::Has<cost_to_start> + salsa::Has<create_tracked_in_cycle> + salsa::Has<Graph_query_a> + salsa::Has<Graph_query_b> {}
+trait Needs: salsa::Database + salsa::Has<Node<'static>> + salsa::Has<GraphInput> + salsa::Has<IterationNode<'static>> + salsa::Has<NameWithOffset<'static>> + salsa::Has<create_graph> + salsa::Has<cost_to_start> + salsa::Has<create_tracked_in_cycle> {}
 
-#[salsa::db(jars(Node<'static>, GraphInput, IterationNode<'static>, NameWithOffset<'static>, create_graph, cost_to_start, create_tracked_in_cycle, Graph_query_a, Graph_query_b))]
-#[derive(Default, Clone)]
-struct TestDb {
-    storage: salsa::Storage<Self>,
-}
-
-impl salsa::Database for TestDb {}
-
-common::event_logger_database!(jars(Node<'static>, GraphInput, IterationNode<'static>, NameWithOffset<'static>, create_graph, cost_to_start, create_tracked_in_cycle, Graph_query_a, Graph_query_b));
-
+common::event_logger_database!(jars(Node<'static>, GraphInput, IterationNode<'static>, NameWithOffset<'static>, create_graph, cost_to_start, create_tracked_in_cycle));
 
 impl Needs for EventLoggerDatabase {}
-
-
-
-impl Needs for TestDb {}
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, salsa::SalsaValue)]
 struct Graph<'db> {
@@ -338,8 +325,14 @@ struct NameWithOffset<'db> {
 
 #[test]
 fn cycle_tracked_struct_with_tracked_field() {
+    trait LocalNeeds: Needs + salsa::Has<query_a> + salsa::Has<query_b> {}
+
+    common::logger_database!(jars(Node<'static>, GraphInput, IterationNode<'static>, NameWithOffset<'static>, create_graph, cost_to_start, create_tracked_in_cycle, query_a, query_b));
+    impl Needs for LoggerDatabase {}
+    impl LocalNeeds for LoggerDatabase {}
+
     #[salsa::tracked(returns(copy), cycle_initial=|_, _, _| 0)]
-    fn query_a(db: &impl Needs) -> u32 {
+    fn query_a(db: &impl LocalNeeds) -> u32 {
         let offset = query_b(db);
 
         let tracked = NameWithOffset::new(db, "test".to_string(), offset);
@@ -348,13 +341,13 @@ fn cycle_tracked_struct_with_tracked_field() {
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_b(db: &impl Needs) -> u32 {
+    fn query_b(db: &impl LocalNeeds) -> u32 {
         let base_offset = query_a(db);
 
         (base_offset + 1).min(5)
     }
 
-    let db = TestDb::default();
+    let db = LoggerDatabase::default();
 
     let result = query_a(&db);
 

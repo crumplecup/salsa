@@ -5,10 +5,10 @@
 //! type of the key (`<Configuration as function::Configuration>::SalsaStruct`) could not be named by a caller: the compiler
 //! refused the call from another module as a use of a private type. The signatures write the types of the query instead.
 
-use salsa::Database;
+
 
 mod producer {
-    use salsa::Database;
+    use super::Needs;
 
     #[salsa::input]
     pub struct Cell {
@@ -50,12 +50,11 @@ mod producer {
     }
 
     pub mod inner {
-        use salsa::Database;
-
         use super::Cell;
+        use crate::Needs;
 
         #[salsa::tracked(returns(copy))]
-        pub(super) fn quadruple(db: &impl Needs, cell: Cell) -> u32 {
+        pub(crate) fn quadruple(db: &impl Needs, cell: Cell) -> u32 {
             cell.value(db) * 4
         }
     }
@@ -71,9 +70,9 @@ mod producer {
 
 use producer::{Cell, double, label, make, number_of, triple};
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Item<'static>> + salsa::Has<reads_in_a_query> {}
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<producer::Item<'static>> + salsa::Has<double> + salsa::Has<label> + salsa::Has<make> + salsa::Has<number_of> + salsa::Has<triple> + salsa::Has<producer::inner::quadruple> + salsa::Has<reads_in_a_query> {}
 
-#[salsa::db(jars(Cell, Item<'static>, reads_in_a_query))]
+#[salsa::db(jars(Cell, producer::Item<'static>, double, label, make, number_of, triple, producer::inner::quadruple, reads_in_a_query))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,

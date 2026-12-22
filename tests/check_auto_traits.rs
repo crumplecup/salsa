@@ -4,6 +4,7 @@
 use std::panic::UnwindSafe;
 
 use salsa::Database;
+use salsa::plumbing::HasStorage;
 use test_log::test;
 
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<MyInterned<'static>> + salsa::Has<test> {}
