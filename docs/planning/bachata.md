@@ -925,14 +925,25 @@ the wrong bytes, which then fail to decode: an identity gap of pillar 1 that no 
 attached database, so `attach` (wave 4: "attach misuse becomes a typed error") cannot be removed while a value can be decoded; (3) `known`
 keys by address and `TypeId`, correct only because what RA asks about is interned and outlives the save epoch.
 
-It becomes a blocker when one of these is decided, and not before: the plan removes `attach` as ambient state; or pillar 1 is declared
-complete for the persistence path (a branded `RowId<'table>`); or a `Db`-typed rows context is wanted (typed row tables by kind, declared on
-the database as `scratch(..)` is). All three need the same thing: the context passed through the codec call instead of found. The shape is
-`Accumulator::CODEC`'s: a salsa-owned codec trait for persisted outputs, `save(&self, ctx: &RowWriter<'_, Db>, serializer)` and
-`load(ctx: &RowReader<'_, Db>, deserializer)`, opt-in per query (`persist(codec = ..)`), with a blanket adapter so a plain
-`Serialize + Deserialize` output keeps working with no rows. RA's `SavedTy` would implement it (an RA change, which we own). Until then the
-rule is containment: nothing new in salsa may depend on the context, `restore` enters its own scope (the spill token design does), and the
-decision that promotes it is taken at the start of wave 4, not at the end.
+Moved into the principled-win column (decided 2026-12-22): the context is passed through the codec call instead of found, in three stages.
+
+- **A. One decode capability, with the spill token (wave 4).** The token that `Memo::value` takes for the store (above) is the capability to
+  decode: it carries the store and the table of rows, both reached through the typed jars (the table is an ingredient of the database). A
+  decode enters its `Scope` from the token, so `reading_attached` and the dependence of a decode on `attach` go; the write side already has
+  the inspection. Underneath it is still a thread-local, so no user code changes. Measured on `persistence` restore.
+- **B. A codec that is given the context.** The macros already take `serialize = path, deserialize = path` for a persisted output, with
+  the signature `(value, serializer)`. A codec form takes the context as well: `save(&self, ctx: &RowWriter<'_, Db>, serializer)` and
+  `load(ctx: &RowReader<'_, Db>, deserializer)`, with a blanket adapter for any `Serialize + Deserialize` output (no rows, no change). The hard
+  part is a row-using type inside a serde-derived container: a derive cannot pass a context, so a `salsa::Persist` derive (the serde shape,
+  with the context threaded to each field) is needed for those containers, and RA's row-using types (`next_solver/saved.rs`, `intern`) move to
+  it. That is the effort; it is an RA port, which we own.
+- **C. Delete the thread-local.** With the context in the call, `RowId` is branded by the table (`RowId<'t>`, so a row of another state does
+  not type-check), `known` is a field of the writer rather than an address map in a thread-local, and `shared<T>` and `with_scratch<T>` become
+  typed lists declared on the database as `scratch(..)` is, with no `TypeId`. `CONTEXT`, `Scope` and `LOCAL` are deleted.
+
+Order: A with the spill store; B and C after the accumulated map and wave 3, since B is a macro and port change that wants the layers below it
+settled. Containment until C: nothing new in salsa depends on the thread-local, and each stage is measured in instructions on `persistence`
+and `rows_threads` before it is kept.
 
 ### Done so far
 
