@@ -129,7 +129,7 @@ struct IngredientShard {
     ///
     /// The pointer is stable for the lifetime of the database. Storing it directly avoids a table
     /// lookup when hashing or comparing an existing entry.
-    key_map: hashbrown::HashTable<ValueKey>,
+    key_map: KeyMap,
 
     /// An intrusive linked list for LRU.
     lru: LinkedList<LruEntryAdapter>,
@@ -139,7 +139,7 @@ impl Default for IngredientShard {
     fn default() -> Self {
         Self {
             lru: LinkedList::default(),
-            key_map: hashbrown::HashTable::new(),
+            key_map: KeyMap::new(),
         }
     }
 }
@@ -181,17 +181,21 @@ impl<'db, C: Configuration> Resolved<'db, C> {
 }
 
 /// Struct storing the interned fields.
+///
+/// `lru` is first: the LRU list holds the entries of values of every configuration alike, and a value is its entry's address (see
+/// `LRU_IS_FIRST`), so that nothing has to know the offset of the entry in a value of its configuration to find the value.
+#[repr(C)]
 pub struct Value<C>
 where
     C: Configuration,
 {
+    /// Type-erased state used by the LRU scan.
+    lru: LruEntry,
+
     /// The index of the shard containing this value.
     ///
     /// This is immutable after construction and may be read to locate the protecting shard lock.
     shard: u16,
-
-    /// Type-erased state used by the LRU scan.
-    lru: LruEntry,
 
     /// The interned fields for this value.
     ///
@@ -241,16 +245,17 @@ struct LruEntry {
     last_interned_at: AtomicRevision,
 }
 
+impl<C: Configuration> Value<C> {
+    /// The entry is at the start of the value, which is what makes the address of one the address of the other.
+    const LRU_IS_FIRST: () = assert!(std::mem::offset_of!(Value<C>, lru) == 0);
+}
+
 impl LruEntry {
-    /// Returns a pointer to `value.lru` with provenance derived from `value`.
+    /// The entry of `value`, which is at its address.
     #[inline]
     fn ptr_from_value<C: Configuration>(value: &Value<C>) -> *const Self {
-        let value = std::ptr::from_ref(value).cast::<u8>();
-
-        // SAFETY: `lru` is a field within `value`, so adding its offset is in bounds. Starting from
-        // `value`, rather than `value.lru`, gives the result provenance that permits
-        // `value_from_ptr` to subtract the offset again.
-        unsafe { value.add(std::mem::offset_of!(Value<C>, lru)).cast() }
+        let () = Value::<C>::LRU_IS_FIRST;
+        std::ptr::from_ref(value).cast()
     }
 
     /// Recovers a value from its LRU entry.
@@ -261,15 +266,10 @@ impl LruEntry {
     /// its value must remain live for the returned lifetime.
     #[inline]
     unsafe fn value_from_ptr<'a, C: Configuration>(entry: *const Self) -> &'a Value<C> {
-        // SAFETY: `ptr_from_value` derives `entry` from the enclosing `Value<C>` pointer, so
-        // subtracting the same field offset recovers that pointer. The other requirements are
-        // guaranteed by the caller.
-        unsafe {
-            &*entry
-                .cast::<u8>()
-                .sub(std::mem::offset_of!(Value<C>, lru))
-                .cast::<Value<C>>()
-        }
+        let () = Value::<C>::LRU_IS_FIRST;
+        // SAFETY: `ptr_from_value` made `entry` from the address of the value, and the entry is at the start of the value, so it is the
+        // address of the value. The other requirements are guaranteed by the caller.
+        unsafe { &*entry.cast::<Value<C>>() }
     }
 }
 
@@ -845,39 +845,118 @@ fn new_shards() -> Box<[CachePadded<Mutex<IngredientShard>>]> {
     (0..shard_count).map(|_| Default::default()).collect()
 }
 
-/// A stable pointer to an interned value allocated in the database table.
+/// A stable pointer to an interned value of `C` allocated in the database table: the key of the key map, as the shard's lock hands it out.
 #[repr(transparent)]
-#[derive(Clone, Copy)]
-struct ValueKey(NonNull<()>);
+struct ValueKey<C: Configuration>(NonNull<Value<C>>);
 
-impl ValueKey {
-    fn new<C: Configuration>(value: &Value<C>) -> Self {
-        Self(NonNull::from(value).cast())
+impl<C: Configuration> Clone for ValueKey<C> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<C: Configuration> Copy for ValueKey<C> {}
+
+impl<C: Configuration> ValueKey<C> {
+    fn new(value: &Value<C>) -> Self {
+        Self(NonNull::from(value))
     }
 
     /// # Safety
     ///
     /// The ingredient that has this key must still be alive, which keeps the table that it is in.
-    unsafe fn value<'db, C: Configuration>(&self) -> &'db Value<C> {
-        // SAFETY: Guaranteed by the caller. The erased pointer was created from a `Value<C>`.
-        unsafe { &*self.0.as_ptr().cast::<Value<C>>() }
+    unsafe fn value<'db>(&self) -> &'db Value<C> {
+        // SAFETY: Guaranteed by the caller.
+        unsafe { &*self.0.as_ptr() }
+    }
+
+    fn erased(self) -> RawKey {
+        RawKey(self.0.cast())
+    }
+}
+
+/// A key as the key map holds it: a pointer to a value, with no configuration, so that what is done to the table (growing, rehashing)
+/// is made once and not for each configuration. It is made only by [`ValueKey::erased`] and read only by [`RawKey::of`], which are
+/// generic, and a shard is reached only through [`Locked`], which is of one configuration: the shard of an ingredient holds the keys of
+/// its own values and no others.
+#[repr(transparent)]
+#[derive(Clone, Copy)]
+struct RawKey(NonNull<()>);
+
+impl RawKey {
+    fn of<C: Configuration>(self) -> ValueKey<C> {
+        ValueKey(self.0.cast())
     }
 }
 
 // SAFETY: Values remain allocated until after the ingredient and its key map are dropped.
 // Access to their mutable state is synchronized by the corresponding shard lock.
-unsafe impl Send for ValueKey {}
+unsafe impl Send for RawKey {}
 // SAFETY: See the `Send` implementation above.
-unsafe impl Sync for ValueKey {}
+unsafe impl Sync for RawKey {}
 
-/// Inserts a value pointer while keeping the hasher and rehashing logic independent of `C`.
+/// The map from the fields of a value to its key.
+struct KeyMap(hashbrown::HashTable<RawKey>);
+
+impl KeyMap {
+    fn new() -> Self {
+        Self(hashbrown::HashTable::new())
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    fn find<C: Configuration>(
+        &self,
+        hash: u64,
+        mut eq: impl FnMut(&ValueKey<C>) -> bool,
+    ) -> Option<ValueKey<C>> {
+        self.0
+            .find(hash, |found| eq(&found.of::<C>()))
+            .map(|found| found.of::<C>())
+    }
+
+    /// Takes the key out, if it is there.
+    fn remove<C: Configuration>(&mut self, hash: u64, key: ValueKey<C>) -> bool {
+        match self.0.find_entry(hash, |found| found.0 == key.0.cast()) {
+            Ok(entry) => {
+                entry.remove();
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn reserve<C: Configuration>(&mut self, hasher: &dyn Fn(&ValueKey<C>) -> u64) {
+        reserve_erased(&mut self.0, &|found| hasher(&found.of::<C>()));
+    }
+
+    fn insert<C: Configuration>(
+        &mut self,
+        hash: u64,
+        key: ValueKey<C>,
+        hasher: &dyn Fn(&ValueKey<C>) -> u64,
+    ) {
+        insert_unique_erased(&mut self.0, hash, key.erased(), &|found| {
+            hasher(&found.of::<C>())
+        });
+    }
+}
+
+/// Makes room for a key, with the growing and rehashing independent of `C`.
+fn reserve_erased(table: &mut hashbrown::HashTable<RawKey>, hasher: &dyn Fn(&RawKey) -> u64) {
+    table.reserve(1, hasher);
+}
+
+/// Inserts a key, with the growing and rehashing independent of `C`.
 fn insert_unique_erased(
-    shard: &mut IngredientShard,
+    table: &mut hashbrown::HashTable<RawKey>,
     hash: u64,
-    value: ValueKey,
-    hasher: &dyn Fn(&ValueKey) -> u64,
+    key: RawKey,
+    hasher: &dyn Fn(&RawKey) -> u64,
 ) {
-    shard.key_map.insert_unique(hash, value, hasher);
+    table.insert_unique(hash, key, hasher);
 }
 
 /// The index of a shard of an ingredient. Made only by `shard`, so it is below the number of shards.
@@ -951,10 +1030,10 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
     /// # Safety
     ///
     /// The lock of the shard of `key` must be held.
-    unsafe fn hash_key(ingredient: &IngredientImpl<C>, key: &ValueKey) -> u64 {
+    unsafe fn hash_key(ingredient: &IngredientImpl<C>, key: &ValueKey<C>) -> u64 {
         // SAFETY: The keys of a shard are values of this ingredient, which are good for as long as it is.
         // The caller holds the lock of the shard.
-        unsafe { ingredient.hasher.hash_one(&*key.value::<C>().fields.get()) }
+        unsafe { ingredient.hasher.hash_one(&*key.value().fields.get()) }
     }
 
     /// The value of the shard that has these fields.
@@ -962,22 +1041,22 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
     where
         C::Fields<'db>: HashEqLike<Key>,
     {
-        let found = self.shard.key_map.find(hash, |found: &ValueKey| {
+        let found = self.shard.key_map.find(hash, |found: &ValueKey<C>| {
             let member = self.member_of(found);
             // SAFETY: The lock of the shard of `found` is held, since `self` is it, and the fields are read
             // here and not kept, at the lifetime that `from_internal_data` restores for the comparison.
             let fields = unsafe { &*member.value.fields.get() };
             HashEqLike::eq(IngredientImpl::<C>::from_internal_data(fields), key)
         })?;
-        Some(self.member_of(found))
+        Some(self.member_of(&found))
     }
 
     /// The value that a key of the key map of this shard is of.
-    fn member_of(&self, key: &ValueKey) -> Member<'g, 'db, C> {
+    fn member_of(&self, key: &ValueKey<C>) -> Member<'g, 'db, C> {
         // SAFETY: The keys of the key map of a shard are values of this shard, which are good for as long as the
         // ingredient is: they are put in it only through `keep_key`, for a value of the shard, and taken out
         // before the value is.
-        let value = unsafe { key.value::<C>() };
+        let value = unsafe { key.value() };
         Member {
             value,
             brand: PhantomData,
@@ -1103,8 +1182,8 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
     fn reserve(&mut self) {
         let ingredient = self.ingredient;
         // SAFETY: This is the lock of the shard of every value whose key is hashed.
-        let hasher = |key: &ValueKey| unsafe { Self::hash_key(ingredient, key) };
-        self.shard.key_map.reserve(1, hasher);
+        let hasher = |key: &ValueKey<C>| unsafe { Self::hash_key(ingredient, key) };
+        self.shard.key_map.reserve(&hasher);
     }
 
     /// Clears the memos of a stale value, which no one is using.
@@ -1114,12 +1193,8 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
 
     /// Takes the key of a value out of the key map, where it is under the hash that its fields had.
     fn forget(&mut self, hash: u64, member: &Member<'g, 'db, C>) {
-        let key = ValueKey::new(member.value);
-        self.shard
-            .key_map
-            .find_entry(hash, |found| found.0 == key.0)
-            .unwrap_or_else(|_| panic!("interned value in LRU so must be in key_map"))
-            .remove();
+        let removed = self.shard.key_map.remove(hash, ValueKey::new(member.value));
+        assert!(removed, "interned value in LRU so must be in key_map");
     }
 
     /// Puts the key of a value into the key map under this hash, which is the hash of its fields.
@@ -1131,8 +1206,10 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
     fn keep_key(&mut self, hash: u64, value: &Value<C>) {
         let ingredient = self.ingredient;
         // SAFETY: This is the lock of the shard of every value whose key is hashed.
-        let hasher = |key: &ValueKey| unsafe { Self::hash_key(ingredient, key) };
-        insert_unique_erased(self.shard, hash, ValueKey::new(value), &hasher);
+        let hasher = |key: &ValueKey<C>| unsafe { Self::hash_key(ingredient, key) };
+        self.shard
+            .key_map
+            .insert(hash, ValueKey::new(value), &hasher);
     }
 
     /// Replaces the fields of a stale value, and gives back the old.

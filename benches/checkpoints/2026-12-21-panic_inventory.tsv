@@ -8,8 +8,8 @@ src/container.rs:537	external	expect	let length = u64::from_le_bytes(trailer[..8
 src/container.rs:538	external	expect	let hash = u64::from_le_bytes(trailer[8..16].try_into().expect("eight bytes"));
 src/container.rs:573	external	expect	let mut block = vec![0; usize::try_from(block_end - start).expect("a block fits")];
 src/cycle.rs:417	keep:internal	assert_eq	assert_eq!(
-src/database.rs:1393	external	expect	let serializer = serializer.take().expect(
-src/database.rs:1405	external	expect	result.expect("`Ingredient::serialize` must invoke the serialization callback")
+src/database.rs:1396	external	expect	let serializer = serializer.take().expect(
+src/database.rs:1408	external	expect	result.expect("`Ingredient::serialize` must invoke the serialization callback")
 src/flatten.rs:191	external	expect	*span = u32::try_from(end - u64::from(*before)).expect("fewer than 2^32 edges");
 src/flatten.rs:787	external	expect	let number = u32::try_from(self.edges.len()).expect("fewer than 2^32 persisted edges");
 src/flatten.rs:1474	external	panic	.unwrap_or_else(|| panic!("a live memo must own its restored set {number}"))
@@ -24,11 +24,12 @@ src/ingredient.rs:993	type:typed ingredient index	assert_eq	assert_eq!(
 src/ingredient_cache.rs:313	keep:poison	assert	const _: () = assert!(
 src/input.rs:249	keep:misuse	assert_ne	assert_ne!(
 src/interned.rs:53	keep:limit	unwrap	const REVISIONS: NonZeroUsize = NonZeroUsize::new(DEFAULT_REVISIONS).unwrap();
-src/interned.rs:1072	keep:internal	assert	assert!(last_interned_at < current_revision);
-src/interned.rs:1095	keep:internal	unwrap	cursor.remove().unwrap();
-src/interned.rs:1121	keep:internal	panic	.unwrap_or_else(|_| panic!("interned value in LRU so must be in key_map"))
-src/interned.rs:1159	type:shard member	assert_eq	assert_eq!(
-src/interned.rs:1490	keep:misuse	panic	panic!(
+src/interned.rs:250	type:compile-time fact (layout)	assert	const LRU_IS_FIRST: () = assert!(std::mem::offset_of!(Value<C>, lru) == 0);
+src/interned.rs:1151	keep:internal	assert	assert!(last_interned_at < current_revision);
+src/interned.rs:1174	keep:internal	unwrap	cursor.remove().unwrap();
+src/interned.rs:1197	keep:internal	assert	assert!(removed, "interned value in LRU so must be in key_map");
+src/interned.rs:1236	type:shard member	assert_eq	assert_eq!(
+src/interned.rs:1567	keep:misuse	panic	panic!(
 src/nonce.rs:31	keep:limit	expect	let next = value.checked_add(1).expect("storage nonce exhausted");
 src/nonce.rs:43	keep:limit	unwrap	Nonce(NonZeroU32::new(value).unwrap(), self.phantom)
 src/ownership.rs:201	type:ownership once	expect	.expect("ownership publication token exhausted");
@@ -42,7 +43,7 @@ src/rows.rs:329	external	assert	assert!(number < NONE, "fewer than 2^32 rows are
 src/rows.rs:334	external	expect	.expect("built above")
 src/runtime.rs:227	keep:misuse	assert_ne	assert_ne!(
 src/salsa_struct.rs:214	keep:misuse	assert	assert!(
-src/session.rs:567	keep:misuse	assert	assert!(
+src/session.rs:625	keep:misuse	assert	assert!(
 src/storage.rs:187	keep:poison	unwrap	let zalsa = Arc::get_mut(&mut self.handle.zalsa_impl).unwrap();
 src/storage.rs:272	keep:poison	unwrap	Arc::get_mut(&mut storage.handle.zalsa_impl).unwrap()
 src/sync.rs:115	keep:limit	panic	panic!("more threads run at once than a thread number can name")
@@ -67,7 +68,7 @@ src/tracked_struct.rs:1239	keep:misuse	expect	.expect("tracked entry is deleted,
 src/tracked_struct.rs:1685	type:liveness token	panic	panic!("write lock taken; value leaked across threads or user functions not deterministic")
 src/views.rs:333	type:identity (storage brand)	panic	panic!(
 src/zalsa.rs:801	type:typed ingredient index	expect	.expect("the key of a memo is of a function ingredient")
-src/zalsa.rs:1971	type:identity (storage brand)	panic	panic!("ingredient `{name}` was not registered")
+src/zalsa.rs:1990	type:identity (storage brand)	panic	panic!("ingredient `{name}` was not registered")
 src/zalsa_local.rs:197	keep:misuse	assert	assert!(!slot.busy.replace(true), "this scratch is already in use");
 src/zalsa_local.rs:244	keep:misuse	assert	assert!(!slot.busy.get(), "this scratch is already in use");
 src/zalsa_local.rs:456	keep:misuse	panic	panic!("can only use `specify` inside a tracked function");
