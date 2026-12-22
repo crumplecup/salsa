@@ -571,6 +571,21 @@ Stages, in order, each measured on `fetch_path` at one codegen unit (expect 967,
 3. The walks as visitors; `IngredientIndex` stays only as the persisted number of a jar's position, a deliberate format decision.
 4. The bare-`Id` door: a brand on handles (the session brand of `prototypes/brand`), which the typed storage makes possible.
 
+Typed storage: what was found while starting it (2026-12-21), which changes the staging above.
+
+- Built: `Jar::Ingredients` / `IngredientSet` (`b8a23361`): each jar says its concrete ingredient types and only the registrar erases them.
+- `inventory` is the linker's registry, and rust-analyzer uses it: under it the jar set is not a type, so the typed list and its 2-instruction
+  projection exist only for a database that names its jars. Decided: RA is reworked to name them (a generated `type RaJars = (..)`
+  from `xtask codegen`, a flat tuple with const indices, not a recursive list; measure at RA's size before committing), and a missing jar is
+  a compile error at its first use because the `HasJar`-style bound is real, so a stale list cannot hide. `inventory` stays as the dynamic
+  path for databases that do not name them; the bounds are the same under both (a blanket impl over an `Inventory` marker).
+- The door for the proof is the session: constructors already have `new_in(&Session<'s, 'b, Db>)`, a typed door whose type names the storage, so
+  jar membership (`Db: StoresJar<J>`, proof `Registered<J>`) is added there first, and the `&Db` / `&dyn Database` constructors follow when
+  `dyn` leaves the signatures. Until then a blanket impl for `Db: ?Sized` does today's lookup behind the token, and narrowing it is the step that
+  turns `jar_not_registered` into a compile error.
+- The guarantee RA needs is the point, not the speedup: with the proof in the type, the lookups behind it have no failure to handle, and the
+  panics and `unsafe` that stand in for "the ingredient is there" (`lookup_jar_*`, `assert_type`, `downcast`) have nothing left to guard.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
