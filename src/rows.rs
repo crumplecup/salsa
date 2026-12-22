@@ -870,8 +870,27 @@ impl fmt::Debug for RowsIngredient {
 }
 
 impl Ingredient for RowsIngredient {
-    fn as_dependable(&self) -> Option<&dyn crate::ingredient::Dependable> {
-        Some(self)
+    #[cfg(feature = "persistence")]
+    fn collect_minimum_serialized_edges(
+        &self,
+        reader: &crate::zalsa::MemoReader<'_>,
+        edge: QueryEdge,
+        serialized_edges: &mut FxIndexSet<QueryEdge>,
+        flattener: &mut crate::flatten::EdgeFlattener,
+    ) -> bool {
+        self.collect_edges(reader, edge, serialized_edges, flattener);
+        true
+    }
+
+    fn flatten_cycle_head_dependencies<L: Jars>(
+        &self,
+        zalsa: &Zalsa<L>,
+        id: Id,
+        flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
+        seen: &mut FxHashSet<DatabaseKeyIndex>,
+    ) -> bool {
+        self.flatten_cycle_head(zalsa, id, flattened_input_outputs, seen);
+        true
     }
 
     fn location(&self) -> &'static Location {
@@ -964,8 +983,8 @@ impl Ingredient for RowsIngredient {
     }
 }
 
-impl crate::ingredient::Dependable for RowsIngredient {
-    fn collect_minimum_serialized_edges(
+impl RowsIngredient {
+    fn collect_edges(
         &self,
         _reader: &crate::zalsa::MemoReader<'_>,
         edge: QueryEdge,
@@ -975,7 +994,7 @@ impl crate::ingredient::Dependable for RowsIngredient {
         serialized_edges.insert(edge);
     }
 
-    fn flatten_cycle_head_dependencies(
+    fn flatten_cycle_head(
         &self,
         _zalsa: &Zalsa,
         _id: Id,

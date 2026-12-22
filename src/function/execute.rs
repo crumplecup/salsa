@@ -1792,18 +1792,15 @@ fn flatten_cycle_dependencies<L: Jars>(
             QueryEdgeKind::Input => {
                 let input = edge.key();
                 let ingredient = zalsa.lookup_ingredient(input.ingredient_index());
-                let Some(dependable) = ingredient.as_dependable() else {
-                    debug_assert!(
-                        false,
-                        "an edge to {ingredient:?} that nothing can depend on"
-                    );
-                    continue;
-                };
-                dependable.flatten_cycle_head_dependencies(
+                let flattened = ingredient.flatten_cycle_head_dependencies(
                     zalsa,
                     input.key_index(),
                     flattened,
                     seen,
+                );
+                debug_assert!(
+                    flattened,
+                    "an edge to {ingredient:?} that nothing can depend on"
                 );
             }
 

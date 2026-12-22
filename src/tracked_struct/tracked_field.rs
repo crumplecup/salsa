@@ -51,8 +51,27 @@ impl<C> Ingredient for FieldIngredientImpl<C>
 where
     C: Configuration,
 {
-    fn as_dependable(&self) -> Option<&dyn crate::ingredient::Dependable> {
-        Some(self)
+    #[cfg(feature = "persistence")]
+    fn collect_minimum_serialized_edges(
+        &self,
+        reader: &crate::zalsa::MemoReader<'_>,
+        edge: QueryEdge,
+        serialized_edges: &mut FxIndexSet<QueryEdge>,
+        flattener: &mut crate::flatten::EdgeFlattener,
+    ) -> bool {
+        self.collect_edges(reader, edge, serialized_edges, flattener);
+        true
+    }
+
+    fn flatten_cycle_head_dependencies<L: Jars>(
+        &self,
+        zalsa: &Zalsa<L>,
+        id: Id,
+        flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
+        seen: &mut FxHashSet<DatabaseKeyIndex>,
+    ) -> bool {
+        self.flatten_cycle_head(zalsa, id, flattened_input_outputs, seen);
+        true
     }
 
     #[cfg(feature = "persistence")]
@@ -122,12 +141,12 @@ where
     }
 }
 
-impl<C> crate::ingredient::Dependable for FieldIngredientImpl<C>
+impl<C> FieldIngredientImpl<C>
 where
     C: Configuration,
 {
     #[cfg(feature = "persistence")]
-    fn collect_minimum_serialized_edges(
+    fn collect_edges(
         &self,
         _reader: &crate::zalsa::MemoReader<'_>,
         edge: QueryEdge,
@@ -141,7 +160,7 @@ where
         serialized_edges.insert(edge);
     }
 
-    fn flatten_cycle_head_dependencies<L: Jars>(
+    fn flatten_cycle_head<L: Jars>(
         &self,
         _zalsa: &Zalsa<L>,
         id: Id,

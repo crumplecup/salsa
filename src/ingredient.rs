@@ -328,50 +328,6 @@ pub trait PageOwner {
     fn columns(&self) -> &crate::table::column::StructColumns;
 }
 
-/// What an ingredient that a query can read does for the walks that flatten the dependencies of a memo: save time, and cycles.
-///
-/// It is a view that the ingredient gives out ([`Ingredient::as_dependable`]) and not methods of every ingredient, so an edge that
-/// reaches one that has none is an edge that nothing makes, and the walk that finds it says so where it finds it.
-#[doc(hidden)]
-pub trait Dependable {
-    /// Collects the minimum edges necessary to serialize a given dependency edge on this ingredient,
-    /// without necessarily serializing the dependency edge itself.
-    ///
-    /// This generally only returns any transitive input dependencies, i.e. the leaves of the dependency
-    /// tree, as most other fine-grained dependencies are covered by the inputs.
-    ///
-    /// Note that any ingredients returned by this function must be persistable.
-    ///
-    /// The reader supplies either exclusive snapshot access or checked revision access.
-    #[cfg(feature = "persistence")]
-    fn collect_minimum_serialized_edges(
-        &self,
-        reader: &crate::zalsa::MemoReader<'_>,
-        edge: QueryEdge,
-        serialized_edges: &mut FxIndexSet<QueryEdge>,
-        flattener: &mut crate::flatten::EdgeFlattener,
-    );
-
-    /// Flattens the dependencies of a query with cycle handling that participates in a cycle.
-    ///
-    /// This query recursively walks the dependency graph of `id` and flattens input dependencies
-    /// on provisional queries into `flattened_input_outputs`. Outputs aren't flattened because
-    /// outputs are owned by the creating query and not the cycle head.
-    ///
-    /// Flattening the dependencies is necessary because the memo's dependency graph only captures
-    /// the dependencies from the last iteration. It also ensures that the dependency graph doesn't
-    /// contain any cycles.
-    ///
-    /// See `cycle_dependency_order_different_entry_queries` and `cycle_left_recursive_query`.
-    fn flatten_cycle_head_dependencies<L: Jars>(
-        &self,
-        zalsa: &Zalsa<L>,
-        id: Id,
-        flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
-        seen: &mut FxHashSet<DatabaseKeyIndex>,
-    );
-}
-
 pub trait Ingredient: Any + fmt::Debug + Send + Sync {
     /// Gives this ingredient to `visitor`, by the method of its kind (see [`Visitor`]): the ingredient says what it is, so a visitor is
     /// never given a capability that the ingredient does not have, and nothing is asked of it at run time.
@@ -486,12 +442,40 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         false
     }
 
-    /// Returns the view of this ingredient that says what it is when it is the target of an edge in a walk that flattens
-    /// dependencies, if it has one: the ingredients that a query can read. A struct that is only made (an input, a tracked struct, an
-    /// accumulator) is not read through its own key, so it has none, and has no methods that would panic for it.
+    /// Collects the minimum edges necessary to serialize a given dependency edge on this ingredient, without necessarily serializing the
+    /// dependency edge itself: generally only the transitive input dependencies, as most other fine-grained dependencies are covered by the
+    /// inputs. Any ingredient returned must be persistable. The reader supplies either exclusive snapshot access or checked revision access.
+    ///
+    /// Says whether it did: only an ingredient that a query can read (a function, an interned struct, a field, the keyed and row ingredients)
+    /// does. An edge to another one is an edge that nothing makes, a defect of the state that was read, and what cannot be flattened is not
+    /// trusted.
+    #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn as_dependable(&self) -> Option<&dyn Dependable> {
-        None
+    fn collect_minimum_serialized_edges(
+        &self,
+        _reader: &crate::zalsa::MemoReader<'_>,
+        _edge: QueryEdge,
+        _serialized_edges: &mut FxIndexSet<QueryEdge>,
+        _flattener: &mut crate::flatten::EdgeFlattener,
+    ) -> bool {
+        false
+    }
+
+    /// Flattens the dependencies of a query with cycle handling that participates in a cycle: recursively walks the dependency graph of `id` and
+    /// flattens input dependencies on provisional queries into `flattened_input_outputs`. Outputs aren't flattened because outputs are owned
+    /// by the creating query and not the cycle head. Flattening is necessary because the memo's dependency graph only captures the
+    /// dependencies from the last iteration, and it ensures the graph does not contain cycles.
+    ///
+    /// See `cycle_dependency_order_different_entry_queries` and `cycle_left_recursive_query`. Says whether it did, as above.
+    #[doc(hidden)]
+    fn flatten_cycle_head_dependencies<L: Jars>(
+        &self,
+        _zalsa: &Zalsa<L>,
+        _id: Id,
+        _flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
+        _seen: &mut FxHashSet<DatabaseKeyIndex>,
+    ) -> bool {
+        false
     }
 
     /// Returns the [`IngredientIndex`] of this ingredient.

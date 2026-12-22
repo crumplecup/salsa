@@ -1186,8 +1186,27 @@ impl<C> Ingredient for IngredientImpl<C>
 where
     C: Configuration,
 {
-    fn as_dependable(&self) -> Option<&dyn crate::ingredient::Dependable> {
-        Some(self)
+    #[cfg(feature = "persistence")]
+    fn collect_minimum_serialized_edges(
+        &self,
+        reader: &crate::zalsa::MemoReader<'_>,
+        edge: QueryEdge,
+        serialized_edges: &mut FxIndexSet<QueryEdge>,
+        flattener: &mut crate::flatten::EdgeFlattener,
+    ) -> bool {
+        self.collect_edges(reader, edge, serialized_edges, flattener);
+        true
+    }
+
+    fn flatten_cycle_head_dependencies<L: Jars>(
+        &self,
+        zalsa: &Zalsa<L>,
+        id: Id,
+        flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
+        seen: &mut FxHashSet<DatabaseKeyIndex>,
+    ) -> bool {
+        self.flatten_cycle_head(zalsa, id, flattened_input_outputs, seen);
+        true
     }
 
     /// The memos in the slots are said by the struct that holds the slots. What is said here is what this query holds outside them: the memos a
@@ -1518,12 +1537,12 @@ where
     }
 }
 
-impl<C> crate::ingredient::Dependable for IngredientImpl<C>
+impl<C> IngredientImpl<C>
 where
     C: Configuration,
 {
     #[cfg(feature = "persistence")]
-    fn collect_minimum_serialized_edges(
+    fn collect_edges(
         &self,
         reader: &crate::zalsa::MemoReader<'_>,
         edge: QueryEdge,
@@ -1536,7 +1555,7 @@ where
         }
     }
 
-    fn flatten_cycle_head_dependencies<L: Jars>(
+    fn flatten_cycle_head<L: Jars>(
         &self,
         zalsa: &Zalsa<L>,
         id: Id,
@@ -1988,18 +2007,15 @@ fn flatten_cycle_head_dependencies<L: Jars>(
         CycleRecoveryStrategy::Panic => {
             for input in inputs {
                 let ingredient = zalsa.lookup_ingredient(input.ingredient_index());
-                let Some(dependable) = ingredient.as_dependable() else {
-                    debug_assert!(
-                        false,
-                        "an edge to {ingredient:?} that nothing can depend on"
-                    );
-                    continue;
-                };
-                dependable.flatten_cycle_head_dependencies(
+                let flattened = ingredient.flatten_cycle_head_dependencies(
                     zalsa,
                     input.key_index(),
                     flattened_input_outputs,
                     seen,
+                );
+                debug_assert!(
+                    flattened,
+                    "an edge to {ingredient:?} that nothing can depend on"
                 );
             }
         }
@@ -2719,7 +2735,7 @@ mod persistence {
                 }
             } else {
                 // Otherwise, serialize the minimum edges necessary to cover the dependency.
-                let Some(dependable) = dependency.as_dependable() else {
+                if !dependency.collect_minimum_serialized_edges(reader, edge, &mut own, flattener) {
                     // Nothing makes an edge to what a query cannot read: what cannot be flattened is not trusted.
                     debug_assert!(
                         false,
@@ -2727,8 +2743,7 @@ mod persistence {
                     );
                     closure.trusted = false;
                     continue;
-                };
-                dependable.collect_minimum_serialized_edges(reader, edge, &mut own, flattener);
+                }
             }
         }
 
