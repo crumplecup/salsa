@@ -563,7 +563,7 @@ impl Universal {
             #[cfg(feature = "persistence")]
             keyed: crate::keyed::KeyedIngredient::new(first_index),
             #[cfg(feature = "persistence")]
-            rows: crate::rows::RowsIngredient::new(first_index.successor(1)),
+            rows: crate::rows::RowsIngredient::new(first_index.at_offset(1)),
         }
     }
 
