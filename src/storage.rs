@@ -1,5 +1,4 @@
 //! Public API facades for the implementation details of [`Zalsa`] and [`ZalsaLocal`].
-use crate::storage_layout::Jars;
 use std::marker::PhantomData;
 use std::panic::RefUnwindSafe;
 

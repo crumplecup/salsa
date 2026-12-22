@@ -1,7 +1,6 @@
 use crate::Database;
 #[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
-use crate::storage_layout::Jars;
 use crate::active_query::CompletedQuery;
 use crate::cycle::CycleHeads;
 use crate::function::memo::{ErasedMemo, Memo};

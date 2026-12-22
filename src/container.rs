@@ -30,7 +30,6 @@
 //! after a restore that left chunks out writes the ingredients that changed without them.
 
 use crate::PersistenceExt;
-use crate::storage_layout::Jars;
 use std::{
     fs::File,
     io::{self, BufWriter, Read as _, Seek as _, SeekFrom, Write as _},

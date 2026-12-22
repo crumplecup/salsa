@@ -1,5 +1,4 @@
 use crate::Database;
-use crate::storage_layout::Jars;
 use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
 use std::marker::PhantomData;

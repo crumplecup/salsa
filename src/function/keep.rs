@@ -5,7 +5,6 @@
 
 use crate::Database;
 use crate::zalsa::ZalsaDatabase;
-use crate::storage_layout::Jars;
 use crate::Id;
 use crate::function::layers::Layers;
 use crate::function::memo::MemoHeader;

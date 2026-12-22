@@ -1,5 +1,3 @@
-use crate::Database;
-use crate::storage_layout::Jars;
 use crate::cycle::{CycleRecoveryStrategy, IterationStamp};
 use crate::function::eviction::EvictionPolicy;
 use crate::function::execute::complete_cycle_query;

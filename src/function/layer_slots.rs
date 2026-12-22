@@ -5,8 +5,6 @@
 //! again: the layer holds sets of every query as `dyn MemoSlotSet`, and what is erased is the type of the set and not a type that has to
 //! be recovered. A memo of another query is not an entry of it, as none can be given to it.
 
-use crate::Database;
-use crate::storage_layout::Jars;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rustc_hash::FxHashMap;

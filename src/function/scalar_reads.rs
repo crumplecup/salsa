@@ -3,7 +3,6 @@
 //! A result that read a query that is not saved read what that query read, and so on down to what is saved. Those reads are the same
 //! for every result that read the query, so they are worked out once for the pass and shared, as a node, by the results.
 
-use crate::storage_layout::Jars;
 use std::sync::Arc;
 
 use crate::hash::{FxHashMap, FxHashSet};

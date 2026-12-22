@@ -1,5 +1,4 @@
 use crate::Database;
-use crate::storage_layout::Jars;
 use indexmap::map::Entry;
 
 use crate::active_query::CompletedQuery;

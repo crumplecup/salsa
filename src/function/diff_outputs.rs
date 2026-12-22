@@ -1,5 +1,4 @@
 use crate::Database;
-use crate::storage_layout::Jars;
 use crate::active_query::CompletedQuery;
 use crate::function::memo::MemoHeader;
 use crate::hash::FxIndexSet;

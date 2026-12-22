@@ -10,7 +10,6 @@
 
 #![cfg(feature = "persistence")]
 
-use crate::storage_layout::Jars;
 use crate::layout::{size_at_most, size_is};
 use std::mem::size_of;
 

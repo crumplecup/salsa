@@ -2,7 +2,6 @@
 
 use crate::Database;
 use std::sync::atomic::AtomicBool;
-use crate::storage_layout::Jars;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{Configuration, IngredientImpl, Value};

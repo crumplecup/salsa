@@ -26,7 +26,6 @@ use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
 use crate::sync::Arc;
 #[cfg(feature = "persistence")]
 use crate::zalsa::MemoReader;
-use crate::storage_layout::Jars;
 use crate::zalsa::Zalsa;
 use crate::zalsa_local::QueryEdge;
 

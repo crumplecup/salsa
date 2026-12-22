@@ -5,7 +5,6 @@
 //! order.
 
 use crate::Database;
-use crate::storage_layout::Jars;
 use super::memo::MemoHeader;
 use super::persistence::{Flat, entry_key, flat_of, kept_origin};
 use crate::IngredientIndex;

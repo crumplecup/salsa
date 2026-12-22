@@ -1,7 +1,6 @@
 //! Revision-retained access to an initialized interned slot.
 
 use crate::Database;
-use crate::storage_layout::Jars;
 use super::{Configuration, IMMORTAL, IngredientImpl, Resolved, Value};
 use crate::ingredient_cache::Bound;
 use crate::{Event, EventKind, Id};

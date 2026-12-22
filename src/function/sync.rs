@@ -1,5 +1,4 @@
 use crate::Database;
-use crate::storage_layout::Jars;
 use crossbeam_utils::CachePadded;
 use rustc_hash::FxBuildHasher;
 use std::hash::BuildHasher;

@@ -25,10 +25,8 @@ pub use exclusive::TrackedFieldMutation;
 pub use exclusive::{ExclusiveMemos, IngredientInspection, MemoInspection};
 
 use std::any::{Any, TypeId};
-use std::hash::BuildHasherDefault;
 use std::panic::RefUnwindSafe;
 
-use hashbrown::HashMap;
 #[cfg(feature = "persistence")]
 use rustc_hash::FxHashMap;
 
@@ -36,7 +34,6 @@ use rustc_hash::FxHashMap;
 use crate::DatabaseKeyIndex;
 #[cfg(feature = "persistence")]
 use crate::hash::FxHashSet;
-use crate::hash::TypeIdHasher;
 use crate::storage_layout::Jars;
 use crate::ingredient::{Ingredient, Jar};
 use crate::plumbing::SalsaStructInDb;

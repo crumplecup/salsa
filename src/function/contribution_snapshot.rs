@@ -8,7 +8,6 @@
 //! reads is what the nodes of its graph read, less the fields of structs that the graph made: that is worked out from the nodes when a
 //! snapshot is checked, and not copied into each snapshot as it is made.
 
-use crate::storage_layout::Jars;
 use std::sync::Arc;
 
 use crate::accumulator::accumulated_map::AccumulatedMap;

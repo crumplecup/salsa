@@ -6,9 +6,7 @@
 //! this module, and these reads do not lock fields against fallback execution.
 
 use crate::Database;
-use crate::storage_layout::Jars;
 use crate::function::{ClaimGuard, MemoHeader};
-use crate::ingredient::Ingredient;
 use crate::{Id, Revision};
 
 use crate::tracked_struct::Identity;

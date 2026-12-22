@@ -4,7 +4,6 @@
 //! compiled once instead of once per query, and does not sit among the hot functions of each.
 
 use crate::Database;
-use crate::storage_layout::Jars;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};

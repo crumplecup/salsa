@@ -11,7 +11,6 @@
 //! nothing of the database it is of. [`Session::adopt`] is that one check, and what it finds out is
 //! kept in the [`Branded`] it returns, so that a query run with it is not asked again.
 
-use crate::storage_layout::Jars;
 use std::marker::PhantomData;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -28,7 +27,6 @@ use crate::salsa_struct::{Detachable, ResolveIn, SalsaStructInDb, SlotStruct};
 use crate::table::column::SlotGuard;
 use crate::zalsa::{IngredientIndex, StorageNonce, StoresJar, Zalsa};
 use crate::zalsa_local::ZalsaLocal;
-use crate::storage_layout::HasJars;
 use crate::{Database, Id};
 
 /// Invariant in `'b`: it can be neither shortened nor lengthened, so it is exactly one session's.

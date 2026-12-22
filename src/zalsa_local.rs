@@ -1,5 +1,4 @@
 use crate::Database;
-use crate::storage_layout::Jars;
 use std::alloc::{Layout, alloc, dealloc, handle_alloc_error};
 use std::cell::{Cell, RefCell};
 use std::fmt;

@@ -5,7 +5,6 @@
 //! reference obtained from the guard cannot overlap removal, replacement, or invalidation.
 
 use crate::Database;
-use crate::storage_layout::Jars;
 use crate::Id;
 #[cfg(feature = "persistence")]
 use crate::function::ErasedMemo;

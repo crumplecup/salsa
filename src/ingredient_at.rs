@@ -4,26 +4,19 @@
 //! saved state that is not this database's can make) is an absent ingredient: it answers as an ingredient with no capability does.
 
 use crate::ingredient::Ingredient;
-use crate::storage_layout::{Absent, Dispatch, DispatchMut, HasJars, Jars};
+use crate::storage_layout::{Absent, Dispatch, HasJars, Jars};
 use crate::Database;
-#[allow(unused_imports)]
 use crate::{DatabaseKeyIndex, Id, Revision};
-#[allow(unused_imports)]
 use crate::zalsa::{IngredientIndex, Zalsa};
-#[allow(unused_imports)]
 use crate::ingredient::OwnZalsa;
-#[allow(unused_imports)]
 use crate::hash::{FxHashSet, FxIndexSet};
-#[allow(unused_imports)]
 use crate::zalsa_local::QueryEdge;
-#[allow(unused_imports)]
 use crate::function::VerifyResult;
-#[allow(unused_imports)]
-use std::fmt;
-#[allow(unused_imports)]
 use crate::ingredient::Location;
-#[allow(unused_imports)]
 use crate::zalsa::JarKind;
+
+/// What an operation holds of the borrows and the database it is made for.
+type Marker<'o, Db> = ::std::marker::PhantomData<(&'o (), fn() -> Db)>;
 
 /// The ingredient at an index of the database `Db`.
 pub struct IngredientAt<'z, Db: Database> {
@@ -38,7 +31,6 @@ pub struct IngredientAt<'z, Db: Database> {
 /// given the slot of a memo, say) can be done while the storage is borrowed in pieces.
 pub struct Placed<'z, Db: Database> {
     jars: &'z <Db as HasJars>::Jars,
-    index: IngredientIndex,
     slot: Option<<<Db as HasJars>::Jars as Jars<Db>>::Slot>,
 }
 
@@ -52,11 +44,7 @@ impl<'z, Db: Database> Copy for Placed<'z, Db> {}
 impl<'z, Db: Database> Placed<'z, Db> {
     /// The ingredient at `index` of `jars`.
     pub(crate) fn new(jars: &'z <Db as HasJars>::Jars, index: IngredientIndex) -> Self {
-        Self { jars, index, slot: <<Db as HasJars>::Jars as Jars<Db>>::admit(index) }
-    }
-
-    pub(crate) fn ingredient_index(&self) -> IngredientIndex {
-        self.index
+        Self { jars, slot: <<Db as HasJars>::Jars as Jars<Db>>::admit(index) }
     }
 }
 
@@ -90,12 +78,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn entry_keys(&self) -> Vec<DatabaseKeyIndex> {
+    pub(crate) fn entry_keys(&self)  -> Vec<DatabaseKeyIndex> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _zalsa: OwnZalsa<'p0, Db>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Vec<DatabaseKeyIndex> where Self: 'a;
@@ -111,12 +98,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn set_dormant(&self, _id: Id) -> () {
+    pub(crate) fn set_dormant(&self, _id: Id)  {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _zalsa: OwnZalsa<'p0, Db>, _id: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = () where Self: 'a;
@@ -132,12 +118,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn is_dormant(&self, _id: Id) -> bool {
+    pub(crate) fn is_dormant(&self, _id: Id)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>, _id: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -153,12 +138,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn memo(&self, _input: Id) -> Option<crate::function::ErasedMemo<'z>> {
+    pub(crate) fn memo(&self, _input: Id)  -> Option<crate::function::ErasedMemo<'z>> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>, _input: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = Option<crate::function::ErasedMemo<'a>> where Self: 'a;
@@ -174,12 +158,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn mark_validated_output(&self, _executor: DatabaseKeyIndex, _output_key: Id) -> () {
+    pub(crate) fn mark_validated_output(&self, _executor: DatabaseKeyIndex, _output_key: Id)  {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>, _executor: DatabaseKeyIndex, _output_key: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = () where Self: 'a;
@@ -195,12 +178,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn peek_claim(&self, _key: Id, _reentrant: crate::function::Reentrancy) -> Option<crate::function::ClaimResult<'z, ()>> {
+    pub(crate) fn peek_claim(&self, _key: Id, _reentrant: crate::function::Reentrancy)  -> Option<crate::function::ClaimResult<'z, ()>> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>, _key: Id, _reentrant: crate::function::Reentrancy,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = Option<crate::function::ClaimResult<'a, ()>> where Self: 'a;
@@ -216,12 +198,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn mark_as_transfer_target(&self, _key: Id) -> Option<crate::function::SyncOwner> {
+    pub(crate) fn mark_as_transfer_target(&self, _key: Id)  -> Option<crate::function::SyncOwner> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>, _key: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = Option<crate::function::SyncOwner> where Self: 'a;
@@ -237,12 +218,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn provisional_status(&self, _input: Id) -> Option<crate::cycle::ProvisionalStatus<'z>> {
+    pub(crate) fn provisional_status(&self, _input: Id)  -> Option<crate::cycle::ProvisionalStatus<'z>> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>, _input: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = Option<crate::cycle::ProvisionalStatus<'a>> where Self: 'a;
@@ -258,12 +238,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn delete_stale(&self, _executor: DatabaseKeyIndex, _stale_key: Id) -> bool {
+    pub(crate) fn delete_stale(&self, _executor: DatabaseKeyIndex, _stale_key: Id)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _zalsa: OwnZalsa<'p0, Db>, _executor: DatabaseKeyIndex, _stale_key: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -279,12 +258,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn flatten_cycle_head_dependencies(&self, _id: Id, _flattened_input_outputs: &mut FxIndexSet<QueryEdge>, _seen: &mut FxHashSet<DatabaseKeyIndex>) -> bool {
+    pub(crate) fn flatten_cycle_head_dependencies(&self, _id: Id, _flattened_input_outputs: &mut FxIndexSet<QueryEdge>, _seen: &mut FxHashSet<DatabaseKeyIndex>)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>, _id: Id, _flattened_input_outputs: &'o mut FxIndexSet<QueryEdge>, _seen: &'o mut FxHashSet<DatabaseKeyIndex>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -304,12 +282,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn slot_count(&self) -> Option<u64> {
+    pub(crate) fn slot_count(&self)  -> Option<u64> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = Option<u64> where Self: 'a;
@@ -325,12 +302,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn live_struct_ids(&self) -> Vec<Id> {
+    pub(crate) fn live_struct_ids(&self)  -> Vec<Id> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _zalsa: OwnZalsa<'p0, Db>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Vec<Id> where Self: 'a;
@@ -346,12 +322,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn existence(&self, _id: Id) -> crate::Existence {
+    pub(crate) fn existence(&self, _id: Id)  -> crate::Existence {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>, _id: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = crate::Existence where Self: 'a;
@@ -367,12 +342,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn should_serialize(&self) -> bool {
+    pub(crate) fn should_serialize(&self)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -388,12 +362,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn field_changed_at(&self, _id: Id) -> Option<Revision> {
+    pub(crate) fn field_changed_at(&self, _id: Id)  -> Option<Revision> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>, _id: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = Option<Revision> where Self: 'a;
@@ -409,12 +382,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn shared_memo_ids(&self) -> Vec<Id> {
+    pub(crate) fn shared_memo_ids(&self)  -> Vec<Id> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _zalsa: OwnZalsa<'p0, Db>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Vec<Id> where Self: 'a;
@@ -430,12 +402,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn unsaved_reads(&self, _input: Id) -> Option<Vec<crate::zalsa_local::QueryEdge>> {
+    pub(crate) fn unsaved_reads(&self, _input: Id)  -> Option<Vec<crate::zalsa_local::QueryEdge>> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>, _input: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = Option<Vec<crate::zalsa_local::QueryEdge>> where Self: 'a;
@@ -451,12 +422,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn unverified_persisted(&self, _into: &mut Vec<crate::DatabaseKeyIndex>) -> () {
+    pub(crate) fn unverified_persisted(&self, _into: &mut Vec<crate::DatabaseKeyIndex>)  {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>, _into: &'o mut Vec<crate::DatabaseKeyIndex>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = () where Self: 'a;
@@ -472,12 +442,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn key_is_there(&self, _input: Id) -> bool {
+    pub(crate) fn key_is_there(&self, _input: Id)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _zalsa: OwnZalsa<'p0, Db>, _input: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -493,12 +462,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn prepare_memo_key(&self, input: Id) -> bool {
+    pub(crate) fn prepare_memo_key(&self, input: Id)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             zalsa: OwnZalsa<'p0, Db>, input: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -514,12 +482,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn tracked_output_stamps(&self, _id: Id) -> Option<Box<[Revision]>> {
+    pub(crate) fn tracked_output_stamps(&self, _id: Id)  -> Option<Box<[Revision]>> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _zalsa: OwnZalsa<'p0, Db>, _id: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Option<Box<[Revision]>> where Self: 'a;
@@ -535,12 +502,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn watermarked(&self, _input: Id) -> bool {
+    pub(crate) fn watermarked(&self, _input: Id)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>, _input: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -556,12 +522,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn is_lowest_durability(&self, _input: Id) -> bool {
+    pub(crate) fn is_lowest_durability(&self, _input: Id)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>, _input: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -577,12 +542,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn all_verified_now(&self) -> bool {
+    pub(crate) fn all_verified_now(&self)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -600,12 +564,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
 
 impl<'z, Db: Database> Placed<'z, Db> {
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn debug_name(&self) -> &'static str {
+    pub(crate) fn debug_name(&self)  -> &'static str {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = &'static str where Self: 'a;
@@ -621,12 +584,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn location(&self) -> &'static Location {
+    pub(crate) fn location(&self)  -> &'static Location {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = &'static Location where Self: 'a;
@@ -642,12 +604,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn jar_kind(&self) -> JarKind {
+    pub(crate) fn jar_kind(&self)  -> JarKind {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = JarKind where Self: 'a;
@@ -663,12 +624,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn inspect_ids(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>) -> Vec<Id> {
+    pub(crate) fn inspect_ids(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>)  -> Vec<Id> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _inspection: crate::zalsa::IngredientInspection<'p0, Db>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Vec<Id> where Self: 'a;
@@ -684,12 +644,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn inspect_slot_matches(&self, _slots: crate::zalsa::SlotsStable<'_>, _id: Id) -> bool {
+    pub(crate) fn inspect_slot_matches(&self, _slots: crate::zalsa::SlotsStable<'_>, _id: Id)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _slots: crate::zalsa::SlotsStable<'p0>, _id: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -704,35 +663,12 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
     }
 
-    #[cfg(feature = "persistence")]
-    #[cfg(feature = "accumulator")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn is_accumulator(&self) -> bool {
-        // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
-        }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
-            type Out<'a> = bool where Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
-                ingredient.is_accumulator()
-            }
-            fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
-        }
-        match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
-            None => <bool as Absent>::absent(),
-        }
-    }
-
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn maybe_changed_after(&self, db: &Db, input: Id, revision: Revision) -> VerifyResult {
+    pub(crate) fn maybe_changed_after(&self, db: &Db, input: Id, revision: Revision)  -> VerifyResult {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             db: &'o Db, input: Id, revision: Revision,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = VerifyResult where Self: 'a;
@@ -748,12 +684,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn fingerprint(&self, _db: &Db, _input: Id) -> Option<u64> {
+    pub(crate) fn fingerprint(&self, _db: &Db, _input: Id)  -> Option<u64> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db, _input: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = Option<u64> where Self: 'a;
@@ -769,12 +704,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn is_tracked_struct(&self) -> bool {
+    pub(crate) fn is_tracked_struct(&self)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -790,12 +724,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn keys_are_slots(&self) -> bool {
+    pub(crate) fn keys_are_slots(&self)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -811,12 +744,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn struct_fields_changed_after(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>, _id: Id, _revision: Revision) -> bool {
+    pub(crate) fn struct_fields_changed_after(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>, _id: Id, _revision: Revision)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _inspection: crate::zalsa::IngredientInspection<'p0, Db>, _id: Id, _revision: Revision,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -832,12 +764,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn is_function(&self) -> bool {
+    pub(crate) fn is_function(&self)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -853,12 +784,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn accumulator_summary_changed(&self) -> () {
+    pub(crate) fn accumulator_summary_changed(&self)  {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = () where Self: 'a;
@@ -874,12 +804,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn accumulated_revisions(&self, _db: &'z Db, _key_index: Id) -> Option<&'z crate::zalsa_local::QueryRevisions> {
+    pub(crate) fn accumulated_revisions(&self, _db: &'z Db, _key_index: Id)  -> Option<&'z crate::zalsa_local::QueryRevisions> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db, _key_index: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = Option<&'a crate::zalsa_local::QueryRevisions> where Self: 'a;
@@ -895,12 +824,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn inspected_memo(&self, _inspection: crate::zalsa::IngredientInspection<'z, Db>, _input: Id) -> Option<crate::function::ErasedMemo<'z>> {
+    pub(crate) fn inspected_memo(&self, _inspection: crate::zalsa::IngredientInspection<'z, Db>, _input: Id)  -> Option<crate::function::ErasedMemo<'z>> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _inspection: crate::zalsa::IngredientInspection<'p0, Db>, _input: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Option<crate::function::ErasedMemo<'a>> where Self: 'a;
@@ -916,12 +844,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn sync_table(&self) -> Option<&'z crate::function::SyncTable> {
+    pub(crate) fn sync_table(&self)  -> Option<&'z crate::function::SyncTable> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = Option<&'a crate::function::SyncTable> where Self: 'a;
@@ -937,12 +864,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn take_erased(&self, _guard: &mut crate::table::column::SlotGuardMut<'_>) -> Option<Box<dyn crate::table::memo::Memo>> {
+    pub(crate) fn take_erased(&self, _guard: &mut crate::table::column::SlotGuardMut<'_>)  -> Option<Box<dyn crate::table::memo::Memo>> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _guard: &'o mut crate::table::column::SlotGuardMut<'p0>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Option<Box<dyn crate::table::memo::Memo>> where Self: 'a;
@@ -958,12 +884,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn record_replaced_memos(&self, _access: crate::zalsa::OwnReclamation<'_, '_, Db>, _on: bool) -> () {
+    pub(crate) fn record_replaced_memos(&self, _access: crate::zalsa::OwnReclamation<'_, '_, Db>, _on: bool)  {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, 'p1, Db: Database> {
             _access: crate::zalsa::OwnReclamation<'p0, 'p1, Db>, _on: bool,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, 'p1, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, Db> {
             type Out<'a> = () where Self: 'a;
@@ -979,12 +904,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn layer_slots(&self, _access: crate::zalsa::OwnReclamation<'_, '_, Db>, _created: &crate::hash::FxHashSet<Id>, _emptied: Vec<Id>) -> (Option<crate::zalsa::OwnedSlots<Db>>, Vec<Id>) {
+    pub(crate) fn layer_slots(&self, _access: crate::zalsa::OwnReclamation<'_, '_, Db>, _created: &crate::hash::FxHashSet<Id>, _emptied: Vec<Id>)  -> (Option<crate::zalsa::OwnedSlots<Db>>, Vec<Id>) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, 'p1, Db: Database> {
             _access: crate::zalsa::OwnReclamation<'p0, 'p1, Db>, _created: &'o crate::hash::FxHashSet<Id>, _emptied: Vec<Id>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, 'p1, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, Db> {
             type Out<'a> = (Option<crate::zalsa::OwnedSlots<Db>>, Vec<Id>) where Self: 'a;
@@ -1000,12 +924,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn empty_slots(&self, _access: crate::zalsa::OwnReclamation<'_, '_, Db>, _ids: Vec<Id>) -> Option<crate::zalsa::OwnedSlots<Db>> {
+    pub(crate) fn empty_slots(&self, _access: crate::zalsa::OwnReclamation<'_, '_, Db>, _ids: Vec<Id>)  -> Option<crate::zalsa::OwnedSlots<Db>> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, 'p1, Db: Database> {
             _access: crate::zalsa::OwnReclamation<'p0, 'p1, Db>, _ids: Vec<Id>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, 'p1, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, Db> {
             type Out<'a> = Option<crate::zalsa::OwnedSlots<Db>> where Self: 'a;
@@ -1021,12 +944,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn take_created_memo_keys(&self) -> Vec<Id> {
+    pub(crate) fn take_created_memo_keys(&self)  -> Vec<Id> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = Vec<Id> where Self: 'a;
@@ -1042,12 +964,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn collect_minimum_serialized_edges(&self, _reader: &crate::zalsa::MemoReader<'_, Db>, _edge: QueryEdge, _serialized_edges: &mut FxIndexSet<QueryEdge>, _flattener: &mut crate::flatten::EdgeFlattener) -> bool {
+    pub(crate) fn collect_minimum_serialized_edges(&self, _reader: &crate::zalsa::MemoReader<'_, Db>, _edge: QueryEdge, _serialized_edges: &mut FxIndexSet<QueryEdge>, _flattener: &mut crate::flatten::EdgeFlattener)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _reader: &'o crate::zalsa::MemoReader<'p0, Db>, _edge: QueryEdge, _serialized_edges: &'o mut FxIndexSet<QueryEdge>, _flattener: &'o mut crate::flatten::EdgeFlattener,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -1063,33 +984,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn owned_columns(&self) -> Option<&'z crate::table::column::StructColumns> {
-        // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
-        }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
-            type Out<'a> = Option<&'a crate::table::column::StructColumns> where Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
-                ingredient.owned_columns()
-            }
-            fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<&'a crate::table::column::StructColumns> as Absent>::absent() }
-        }
-        match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _o: ::std::marker::PhantomData }),
-            None => <Option<&'z crate::table::column::StructColumns> as Absent>::absent(),
-        }
-    }
-
-    #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn push_empty_page(&self, _table: &crate::table::Table) -> bool {
+    pub(crate) fn push_empty_page(&self, _table: &crate::table::Table)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _table: &'o crate::table::Table,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -1104,37 +1003,15 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
     }
 
-    
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn fmt_index(&self, index: Id, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, 'p0, Db: Database> {
-            index: Id, fmt: &'o mut fmt::Formatter<'p0>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
-        }
-        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
-            type Out<'a> = fmt::Result where Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
-                ingredient.fmt_index(self.index, self.fmt)
-            }
-            fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <fmt::Result as Absent>::absent() }
-        }
-        match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { index, fmt, _o: ::std::marker::PhantomData }),
-            None => <fmt::Result as Absent>::absent(),
-        }
-    }
-
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn accumulated_in(&self, db: &'z Db, key_index: Id) -> (
+    pub(crate) fn accumulated_in(&self, db: &'z Db, key_index: Id)  -> (
         Option<&'z crate::accumulator::accumulated_map::AccumulatedMap>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             db: &'o Db, key_index: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = (
@@ -1158,46 +1035,12 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
     }
 
-    #[cfg(feature = "accumulator")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn accumulated(&self, db: &'z Db, key_index: Id) -> (
-        Option<&'z crate::accumulator::accumulated_map::AccumulatedMap>,
-        crate::accumulator::accumulated_map::InputAccumulatedValues,
-    ) {
-        // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            db: &'o Db, key_index: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
-        }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
-            type Out<'a> = (
-        Option<&'a crate::accumulator::accumulated_map::AccumulatedMap>,
-        crate::accumulator::accumulated_map::InputAccumulatedValues,
-    ) where Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
-                ingredient.accumulated(self.db, self.key_index)
-            }
-            fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <(
-        Option<&'a crate::accumulator::accumulated_map::AccumulatedMap>,
-        crate::accumulator::accumulated_map::InputAccumulatedValues,
-    ) as Absent>::absent() }
-        }
-        match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { db, key_index, _o: ::std::marker::PhantomData }),
-            None => <(
-        Option<&'z crate::accumulator::accumulated_map::AccumulatedMap>,
-        crate::accumulator::accumulated_map::InputAccumulatedValues,
-    ) as Absent>::absent(),
-        }
-    }
-
     #[cfg(feature = "salsa_unstable")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn memory_usage(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>) -> Option<Vec<crate::database::SlotInfo>> {
+    pub(crate) fn memory_usage(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>)  -> Option<Vec<crate::database::SlotInfo>> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _inspection: crate::zalsa::IngredientInspection<'p0, Db>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Option<Vec<crate::database::SlotInfo>> where Self: 'a;
@@ -1213,12 +1056,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn is_persistable(&self) -> bool {
+    pub(crate) fn is_persistable(&self)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -1234,12 +1076,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn values_in_memory(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>, _inputs: Option<&FxHashSet<Id>>) -> u64 {
+    pub(crate) fn values_in_memory(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>, _inputs: Option<&FxHashSet<Id>>)  -> u64 {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, 'p1, Db: Database> {
             _inspection: crate::zalsa::IngredientInspection<'p0, Db>, _inputs: Option<&'p1 FxHashSet<Id>>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, 'p1, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, Db> {
             type Out<'a> = u64 where Self: 'a;
@@ -1255,12 +1096,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn trace_values(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>, _tracer: &mut dyn crate::Tracer) -> () {
+    pub(crate) fn trace_values(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>, _tracer: &mut dyn crate::Tracer)  {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _inspection: crate::zalsa::IngredientInspection<'p0, Db>, _tracer: &'o mut dyn crate::Tracer,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = () where Self: 'a;
@@ -1276,12 +1116,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn drop_value_in_memory(&self, _access: crate::zalsa::OwnMemo<'_>, _include_persisted: bool) -> bool {
+    pub(crate) fn drop_value_in_memory(&self, _access: crate::zalsa::OwnMemo<'_>, _include_persisted: bool)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _access: crate::zalsa::OwnMemo<'p0>, _include_persisted: bool,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -1297,12 +1136,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn retire_owned_value(&self, _access: crate::zalsa::OwnMemo<'_>, _batch: Option<&mut crate::spill::SpillBatch<'_>>, _report: &mut crate::OwnerRetirementReport) -> Result<(), crate::ownership::RetireError> {
+    pub(crate) fn retire_owned_value(&self, _access: crate::zalsa::OwnMemo<'_>, _batch: Option<&mut crate::spill::SpillBatch<'_>>, _report: &mut crate::OwnerRetirementReport)  -> Result<(), crate::ownership::RetireError> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, 'p1, 'p2, Db: Database> {
             _access: crate::zalsa::OwnMemo<'p0>, _batch: Option<&'p2 mut crate::spill::SpillBatch<'p1>>, _report: &'o mut crate::OwnerRetirementReport,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, 'p1, 'p2, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, 'p2, Db> {
             type Out<'a> = Result<(), crate::ownership::RetireError> where Self: 'a;
@@ -1318,12 +1156,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn invalidate_memo(&self, _access: crate::zalsa::OwnMemo<'_>) -> () {
+    pub(crate) fn invalidate_memo(&self, _access: crate::zalsa::OwnMemo<'_>)  {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _access: crate::zalsa::OwnMemo<'p0>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = () where Self: 'a;
@@ -1339,12 +1176,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn touch_memos(&self) -> () {
+    pub(crate) fn touch_memos(&self)  {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = () where Self: 'a;
@@ -1360,12 +1196,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn serialize(&self, _inspection: crate::zalsa::IngredientInspection<'z, Db>, _f: &mut dyn FnMut(&dyn erased_serde::Serialize)) -> () {
+    pub(crate) fn serialize(&self, _inspection: crate::zalsa::IngredientInspection<'z, Db>, _f: &mut dyn FnMut(&dyn erased_serde::Serialize))  {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _inspection: crate::zalsa::IngredientInspection<'p0, Db>, _f: &'o mut dyn FnMut(&dyn erased_serde::Serialize),
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = () where Self: 'a;
@@ -1381,12 +1216,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn serialize_with_errors(&self, inspection: crate::zalsa::IngredientInspection<'z, Db>, _errors: &'z crate::save::SaveContext, f: &mut dyn FnMut(&dyn erased_serde::Serialize)) -> () {
+    pub(crate) fn serialize_with_errors(&self, inspection: crate::zalsa::IngredientInspection<'z, Db>, _errors: &'z crate::save::SaveContext, f: &mut dyn FnMut(&dyn erased_serde::Serialize))  {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             inspection: crate::zalsa::IngredientInspection<'p0, Db>, _errors: &'o crate::save::SaveContext, f: &'o mut dyn FnMut(&dyn erased_serde::Serialize),
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = () where Self: 'a;
@@ -1402,12 +1236,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn validate_interned(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>, _id: Id) -> bool {
+    pub(crate) fn validate_interned(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>, _id: Id)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _inspection: crate::zalsa::IngredientInspection<'p0, Db>, _id: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -1423,12 +1256,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn answers_without_a_revision(&self) -> bool {
+    pub(crate) fn answers_without_a_revision(&self)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -1444,12 +1276,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn keep_fields_with(&self, _cloner: Box<dyn std::any::Any>) -> bool {
+    pub(crate) fn keep_fields_with(&self, _cloner: Box<dyn std::any::Any>)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _cloner: Box<dyn std::any::Any>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -1465,12 +1296,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn keeps_fields(&self) -> bool {
+    pub(crate) fn keeps_fields(&self)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -1486,12 +1316,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn record_kept_fields(&self) -> () {
+    pub(crate) fn record_kept_fields(&self)  {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = () where Self: 'a;
@@ -1507,12 +1336,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn take_kept_fields(&self) -> Option<crate::zalsa::OwnedFields> {
+    pub(crate) fn take_kept_fields(&self)  -> Option<crate::zalsa::OwnedFields> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = Option<crate::zalsa::OwnedFields> where Self: 'a;
@@ -1528,12 +1356,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn age_kept(&self, _now: u64) -> u64 {
+    pub(crate) fn age_kept(&self, _now: u64)  -> u64 {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _now: u64,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = u64 where Self: 'a;
@@ -1549,12 +1376,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn kept_idle_since(&self, _into: &mut Vec<Option<u64>>) -> () {
+    pub(crate) fn kept_idle_since(&self, _into: &mut Vec<Option<u64>>)  {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _into: &'o mut Vec<Option<u64>>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = () where Self: 'a;
@@ -1570,12 +1396,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn keep_variants(&self, _db: &Db, _pass: &crate::variants::KeepPass) -> (u64, u64) {
+    pub(crate) fn keep_variants(&self, _db: &Db, _pass: &crate::variants::KeepPass)  -> (u64, u64) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db, _pass: &'o crate::variants::KeepPass,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = (u64, u64) where Self: 'a;
@@ -1591,12 +1416,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read)> {
+    pub(crate) fn take_pending_variants(&self)  -> Vec<(Id, crate::variants::Read)> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = Vec<(Id, crate::variants::Read)> where Self: 'a;
@@ -1612,12 +1436,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn drain_kept(&self) -> () {
+    pub(crate) fn drain_kept(&self)  {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = () where Self: 'a;
@@ -1633,12 +1456,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn verify_persisted_key(&self, _db: &Db, _input: Id) -> () {
+    pub(crate) fn verify_persisted_key(&self, _db: &Db, _input: Id)  {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db, _input: Id,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = () where Self: 'a;
@@ -1654,12 +1476,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn tracked_output_fingerprint(&self, _output: crate::function::outputs::OwnOutput<'_, Db>) -> Option<u64> {
+    pub(crate) fn tracked_output_fingerprint(&self, _output: crate::function::outputs::OwnOutput<'_, Db>)  -> Option<u64> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _output: crate::function::outputs::OwnOutput<'p0, Db>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Option<u64> where Self: 'a;
@@ -1675,12 +1496,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn spill_persisted(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>, _batch: &mut crate::spill::SpillBatch<'_>, _inputs: Option<&FxHashSet<Id>>) -> Result<(), crate::SpillWriteError> {
+    pub(crate) fn spill_persisted(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>, _batch: &mut crate::spill::SpillBatch<'_>, _inputs: Option<&FxHashSet<Id>>)  -> Result<(), crate::SpillWriteError> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, 'p1, 'p2, Db: Database> {
             _inspection: crate::zalsa::IngredientInspection<'p0, Db>, _batch: &'o mut crate::spill::SpillBatch<'p1>, _inputs: Option<&'p2 FxHashSet<Id>>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, 'p1, 'p2, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, 'p2, Db> {
             type Out<'a> = Result<(), crate::SpillWriteError> where Self: 'a;
@@ -1696,12 +1516,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn commit_spill(&self, _access: crate::zalsa::OwnMemo<'_>, _flushed: &mut crate::spill::FlushedSpills, _counters: &crate::spill::SpillCounters) -> bool {
+    pub(crate) fn commit_spill(&self, _access: crate::zalsa::OwnMemo<'_>, _flushed: &mut crate::spill::FlushedSpills, _counters: &crate::spill::SpillCounters)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _access: crate::zalsa::OwnMemo<'p0>, _flushed: &'o mut crate::spill::FlushedSpills, _counters: &'o crate::spill::SpillCounters,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -1717,12 +1536,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn verify_persisted(&self, _db: &Db, _part: usize, _parts: usize) -> () {
+    pub(crate) fn verify_persisted(&self, _db: &Db, _part: usize, _parts: usize)  {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db, _part: usize, _parts: usize,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = () where Self: 'a;
@@ -1738,12 +1556,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn verify_persisted_by_closure(&self, _db: &Db) -> () {
+    pub(crate) fn verify_persisted_by_closure(&self, _db: &Db)  {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = () where Self: 'a;
@@ -1759,12 +1576,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn unchanged_since_restore(&self) -> bool {
+    pub(crate) fn unchanged_since_restore(&self)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -1780,12 +1596,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn touched_by(&self) -> Option<String> {
+    pub(crate) fn touched_by(&self)  -> Option<String> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = Option<String> where Self: 'a;
@@ -1801,12 +1616,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn mark_restored(&self) -> () {
+    pub(crate) fn mark_restored(&self)  {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = () where Self: 'a;
@@ -1823,12 +1637,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
 
     #[cfg(feature = "persistence")]
     #[cfg(feature = "accumulator")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn restored_accumulator_replays(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>) -> Vec<Id> {
+    pub(crate) fn restored_accumulator_replays(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>)  -> Vec<Id> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _inspection: crate::zalsa::IngredientInspection<'p0, Db>,
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Vec<Id> where Self: 'a;
@@ -1844,12 +1657,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn changed_durability(&self) -> bool {
+    pub(crate) fn changed_durability(&self)  -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = bool where Self: 'a;
@@ -1865,12 +1677,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn changed_durability_by(&self) -> Option<String> {
+    pub(crate) fn changed_durability_by(&self)  -> Option<String> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             
-            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+            _o: Marker<'o, Db>,
         }
         impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
             type Out<'a> = Option<String> where Self: 'a;

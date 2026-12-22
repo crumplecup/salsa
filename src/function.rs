@@ -5,7 +5,6 @@ pub(crate) use sync::{ClaimGuard, ClaimResult, Reentrancy, SyncGuard, SyncOwner,
 
 use crate::Database;
 use crate::zalsa::ZalsaDatabase;
-use crate::storage_layout::Jars;
 use std::any::Any;
 use std::fmt;
 use std::sync::OnceLock;
@@ -1799,7 +1798,7 @@ mod persistence {
     use crate::Id;
     use crate::flatten::{EdgeFlattener, LeafSet, Runs};
     use crate::hash::FxHashMap;
-    use crate::plumbing::SalsaStructInDb;
+    
     use crate::sync::Arc;
     use crate::zalsa::Zalsa;
     use crate::zalsa_local::persistence::PersistentQueryOrigin;

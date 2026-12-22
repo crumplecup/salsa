@@ -3,7 +3,6 @@
 //! Nothing of it depends on the types of a query: a memo has its header whatever its type, so that is compiled once.
 
 use crate::Database;
-use crate::storage_layout::Jars;
 use crate::Id;
 use crate::function::layers::Layers;
 use crate::function::memo;

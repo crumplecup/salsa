@@ -6,7 +6,6 @@
 //! to recover it, and borrowed deserializers and errors remain supported.
 
 use crate::Database;
-use crate::storage_layout::Jars;
 use std::cell::RefCell;
 use std::fmt;
 

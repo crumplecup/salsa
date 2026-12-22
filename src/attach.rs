@@ -2,7 +2,6 @@
 //!
 //! No database is kept here, so nothing is erased: what a caller needs of the database it is given, and the thread's own state is all that
 //! is looked up here. A debug print of a name, which has no database to be given, says the name's indices and not the ingredient's.
-use crate::storage_layout::Jars;
 use std::cell::Cell;
 use std::ptr::NonNull;
 

@@ -4,7 +4,6 @@
 //! A link identifies the exact function and full generational input ID. A publication
 //! token prevents deferred destruction of a replaced memo from removing its successor.
 
-use crate::storage_layout::Jars;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 

@@ -22,7 +22,6 @@
 //! backdates), and what read that query is shown unchanged in turn.
 
 use crate::Database;
-use crate::storage_layout::Jars;
 use crate::Revision;
 use crate::hash::FxHashMap;
 use crate::key::DatabaseKeyIndex;

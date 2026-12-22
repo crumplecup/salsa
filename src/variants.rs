@@ -6,7 +6,6 @@
 //! no number, or reads something that has none, is run.
 
 use crate::Database;
-use crate::storage_layout::Jars;
 use crate::key::DatabaseKeyIndex;
 use crate::sync::Arc;
 

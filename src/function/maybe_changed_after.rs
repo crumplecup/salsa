@@ -1,7 +1,6 @@
 use crate::Database;
 #[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
-use crate::storage_layout::Jars;
 use crate::cycle::{CycleHeads, CycleRecoveryStrategy, ProvisionalStatus};
 use crate::function::memo::ErasedSlot;
 use crate::function::memo::{Memo, MemoHeader};

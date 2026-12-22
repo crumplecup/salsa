@@ -1,11 +1,10 @@
 use crate::Database;
-use crate::storage_layout::Jars;
 use std::any::TypeId;
 
 use crate::memo_ingredient_indices::IngredientIndices;
 use crate::table::column::SlotGuard;
 use crate::zalsa::Zalsa;
-use crate::{DatabaseKeyIndex, Gone, Id};
+use crate::{Gone, Id};
 
 mod fate_sealed {
     pub trait Sealed {}

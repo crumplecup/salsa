@@ -6,7 +6,6 @@
 //! hooks below are empty and the readings are not there.
 
 use crate::Database;
-use crate::storage_layout::Jars;
 use crate::durability::Durability;
 
 #[cfg(feature = "statistics")]

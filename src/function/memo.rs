@@ -1,5 +1,4 @@
 use crate::Database;
-use crate::storage_layout::Jars;
 use std::fmt::{Debug, Formatter};
 
 use crate::cycle::{CycleHeads, empty_cycle_heads};
@@ -1425,10 +1424,10 @@ mod publication_tests {
 
 #[cfg(all(not(shuttle), target_pointer_width = "64"))]
 mod _memory_usage {
-    use crate::storage_layout::Jars;
+    
     use crate::cycle::CycleRecoveryStrategy;
     use crate::ingredient::Location;
-    use crate::plumbing::{self, IngredientIndices, SalsaStructInDb};
+    use crate::plumbing::{self, SalsaStructInDb};
     use crate::table::column::SlotGuard;
     use crate::zalsa::Zalsa;
     use crate::{Database, Id};

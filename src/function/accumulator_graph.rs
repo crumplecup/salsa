@@ -7,7 +7,6 @@
 //! can also retain a native producer's contribution header when its argument
 //! identity and accumulated payloads are persistent.
 
-use crate::storage_layout::Jars;
 use crate::function::memo::MemoHeader;
 use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
 use crate::zalsa::Zalsa;
