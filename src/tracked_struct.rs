@@ -1906,6 +1906,27 @@ mod slot_lifecycle_tests {
     use crate::zalsa::ZalsaDatabase;
     use crate::{Database, Existence, Setter};
 
+    trait Needs:
+        Database
+        + salsa::Has<Source>
+        + salsa::Has<Output<'static>>
+        + salsa::Has<original>
+        + salsa::Has<replacement>
+        + salsa::Has<text_of>
+        + salsa::Has<text_of_either>
+    {
+    }
+
+    #[salsa::db(jars(Source, Output<'static>, original, replacement, text_of, text_of_either))]
+    #[derive(Default, Clone)]
+    struct TestDb {
+        storage: crate::Storage<Self>,
+    }
+
+    impl Database for TestDb {}
+
+    impl Needs for TestDb {}
+
     #[salsa::input]
     struct Source {
         present: bool,
@@ -1919,17 +1940,17 @@ mod slot_lifecycle_tests {
     }
 
     #[salsa::tracked]
-    fn original(db: &Db, source: Source) -> Option<Output<'_>> {
+    fn original(db: &impl Needs, source: Source) -> Option<Output<'_>> {
         (*source.present(db)).then(|| Output::new(db, "original".into(), "first".into()))
     }
 
     #[salsa::tracked]
-    fn replacement(db: &Db) -> Output<'_> {
+    fn replacement(db: &impl Needs) -> Output<'_> {
         Output::new(db, "replacement".into(), "second".into())
     }
 
     #[salsa::tracked(returns(clone))]
-    fn text_of<'db>(db: &'db Db, output: Output<'db>) -> String {
+    fn text_of<'db>(db: &'db impl Needs, output: Output<'db>) -> String {
         output.text(db).to_string()
     }
 
@@ -1940,14 +1961,14 @@ mod slot_lifecycle_tests {
     }
 
     #[salsa::tracked(returns(clone))]
-    fn text_of_either<'db>(db: &'db Db, either: Either<'db>) -> String {
+    fn text_of_either<'db>(db: &'db impl Needs, either: Either<'db>) -> String {
         match either {
             Either::Output(output) => output.text(db).to_string(),
         }
     }
 
     /// The key of the query `name` of the salsa struct `id`.
-    fn key_of(db: &crate::DatabaseImpl, name: &str, id: Id) -> crate::DatabaseKeyIndex {
+    fn key_of(db: &TestDb, name: &str, id: Id) -> crate::DatabaseKeyIndex {
         let index = db
             .zalsa()
             .ingredients()
@@ -1959,7 +1980,7 @@ mod slot_lifecycle_tests {
         crate::DatabaseKeyIndex::new(index, id)
     }
 
-    fn replacement_value(db: &crate::DatabaseImpl, id: Id) -> Value<Output<'static>> {
+    fn replacement_value(db: &TestDb, id: Id) -> Value<Output<'static>> {
         Value {
             #[cfg(feature = "persistence")]
             identity: Identity {
@@ -1983,7 +2004,7 @@ mod slot_lifecycle_tests {
 
     #[test]
     fn free_slot_rejects_a_replacement_with_the_wrong_generation() {
-        let mut db = crate::DatabaseImpl::default();
+        let mut db = TestDb::default();
         let source = Source::new(&db, true);
         let id = original(&db, source).unwrap().as_id();
         source.set_present(&mut db).to(false);
@@ -2002,7 +2023,7 @@ mod slot_lifecycle_tests {
     /// on it has changed. It is not for the key to be looked up in a slot that holds nothing, or something else.
     #[test]
     fn verifying_a_query_of_a_deleted_struct_reports_it_changed() {
-        let mut db = crate::DatabaseImpl::default();
+        let mut db = TestDb::default();
         let source = Source::new(&db, true);
         let output = original(&db, source).unwrap();
         let id = output.as_id();
@@ -2016,7 +2037,7 @@ mod slot_lifecycle_tests {
         );
 
         let key = key_of(&db, "text_of", id);
-        let result = key.maybe_changed_after(crate::key::DbAndStorage::new(&db), verified);
+        let result = key.maybe_changed_after(&db, verified);
         assert!(
             matches!(result, crate::function::VerifyResult::Changed),
             "{result:?}"
@@ -2025,7 +2046,7 @@ mod slot_lifecycle_tests {
 
     #[test]
     fn verifying_a_query_of_a_deleted_struct_through_a_supertype_reports_it_changed() {
-        let mut db = crate::DatabaseImpl::default();
+        let mut db = TestDb::default();
         let source = Source::new(&db, true);
         let output = original(&db, source).unwrap();
         let id = output.as_id();
@@ -2035,7 +2056,7 @@ mod slot_lifecycle_tests {
         assert!(original(&db, source).is_none());
 
         let key = key_of(&db, "text_of_either", id);
-        let result = key.maybe_changed_after(crate::key::DbAndStorage::new(&db), verified);
+        let result = key.maybe_changed_after(&db, verified);
         assert!(
             matches!(result, crate::function::VerifyResult::Changed),
             "{result:?}"
@@ -2044,7 +2065,7 @@ mod slot_lifecycle_tests {
 
     #[test]
     fn verifying_a_query_of_a_struct_made_again_in_its_slot_reports_it_changed() {
-        let mut db = crate::DatabaseImpl::default();
+        let mut db = TestDb::default();
         let source = Source::new(&db, true);
         let output = original(&db, source).unwrap();
         let id = output.as_id();
@@ -2063,7 +2084,7 @@ mod slot_lifecycle_tests {
         );
 
         let key = key_of(&db, "text_of", id);
-        let result = key.maybe_changed_after(crate::key::DbAndStorage::new(&db), verified);
+        let result = key.maybe_changed_after(&db, verified);
         assert!(
             matches!(result, crate::function::VerifyResult::Changed),
             "{result:?}"
@@ -2073,7 +2094,7 @@ mod slot_lifecycle_tests {
     #[test]
     #[cfg(feature = "persistence")]
     fn restored_deleted_slots_gain_one_reuse_capability_after_order_validation() {
-        let mut db = crate::DatabaseImpl::default();
+        let mut db = TestDb::default();
         let index = Output::ingredient(&db).ingredient_index;
         let id = Id::from_bits(1).next_generation().unwrap();
         let mut value = replacement_value(&db, id);
@@ -2084,10 +2105,7 @@ mod slot_lifecycle_tests {
             let zalsa = db.zalsa_mut_for_inspection();
             // The page of the saved slot is made first, as a restore makes the pages its state says.
             zalsa.restore_pages(&[index.as_u32()]).unwrap();
-            let (mut held, mut decoding) = zalsa.decoding(index);
-            let ingredient = held
-                .ingredient()
-                .assert_type_mut::<IngredientImpl<Output<'static>>>();
+            let (ingredient, mut decoding) = zalsa.decoding_of_jar::<<Output<'static> as crate::plumbing::HasJar<TestDb>>::Jar>();
             RetiredSlot::restore(ingredient, &mut decoding, id, value).unwrap();
             assert_eq!(ingredient.free_list.len(), 1);
             assert!(matches!(
@@ -2106,19 +2124,15 @@ mod slot_lifecycle_tests {
     #[test]
     #[cfg(feature = "persistence")]
     fn restoring_a_slot_in_a_page_no_table_has_is_refused_without_pushing_pages() {
-        let mut db = crate::DatabaseImpl::default();
+        let mut db = TestDb::default();
         let source = Source::new(&db, true);
         let id = original(&db, source).unwrap().as_id();
-        let index = Output::ingredient(&db).ingredient_index;
         let value = replacement_value(&db, id);
         let far = Id::from_bits(u64::from(u32::MAX));
         let zalsa = db.zalsa_mut_for_inspection();
         let pages = zalsa.table().page_count();
         {
-            let (mut held, mut decoding) = zalsa.decoding(index);
-            let ingredient = held
-                .ingredient()
-                .assert_type_mut::<IngredientImpl<Output<'static>>>();
+            let (ingredient, mut decoding) = zalsa.decoding_of_jar::<<Output<'static> as crate::plumbing::HasJar<TestDb>>::Jar>();
             assert_eq!(
                 RetiredSlot::restore(ingredient, &mut decoding, far, value),
                 Err(slot::RestoreSlotError::PageOutOfRange)
@@ -2129,7 +2143,7 @@ mod slot_lifecycle_tests {
 
     #[test]
     fn write_guard_excludes_readers_other_writers_and_deletion_until_publication() {
-        let mut db = crate::DatabaseImpl::default();
+        let mut db = TestDb::default();
         let source = Source::new(&db, true);
         let id = original(&db, source).unwrap().as_id();
         source.set_present(&mut db).to(false);
@@ -2159,7 +2173,7 @@ mod slot_lifecycle_tests {
 
     #[test]
     fn concurrent_field_read_and_write_acquisition_preserve_the_winning_lock() {
-        let mut db = crate::DatabaseImpl::default();
+        let mut db = TestDb::default();
         let source = Source::new(&db, true);
         let id = original(&db, source).unwrap().as_id();
         source.set_present(&mut db).to(false);
@@ -2205,7 +2219,7 @@ mod slot_lifecycle_tests {
 
     #[test]
     fn unwinding_does_not_publish_or_recycle_partially_updated_fields() {
-        let mut db = crate::DatabaseImpl::default();
+        let mut db = TestDb::default();
         let source = Source::new(&db, true);
         let id = original(&db, source).unwrap().as_id();
         source.set_present(&mut db).to(false);
@@ -2224,7 +2238,7 @@ mod slot_lifecycle_tests {
 
     #[test]
     fn write_guard_rejects_missing_wrongly_typed_and_replaced_slots() {
-        let mut db = crate::DatabaseImpl::default();
+        let mut db = TestDb::default();
         let source = Source::new(&db, true);
         let id = original(&db, source).unwrap().as_id();
         source.set_present(&mut db).to(false);
@@ -2253,7 +2267,7 @@ mod slot_lifecycle_tests {
 
     #[test]
     fn metadata_borrows_survive_deletion_and_slot_reuse() {
-        let mut db = crate::DatabaseImpl::default();
+        let mut db = TestDb::default();
         let source = Source::new(&db, true);
         let old = original(&db, source).unwrap().as_id();
         source.set_present(&mut db).to(false);
@@ -2311,7 +2325,7 @@ mod slot_lifecycle_tests {
 
     #[test]
     fn metadata_rejects_uninitialized_and_wrongly_typed_slots() {
-        let db = crate::DatabaseImpl::default();
+        let db = TestDb::default();
         let source = Source::new(&db, true);
         original(&db, source);
         for invalid in [source.as_id(), Id::from_bits(u64::from(u32::MAX))] {
@@ -2325,7 +2339,7 @@ mod slot_lifecycle_tests {
     #[test]
     #[cfg(feature = "salsa_unstable")]
     fn enumerated_keys_allow_reuse_and_reject_replaced_value_access() {
-        let mut db = crate::DatabaseImpl::default();
+        let mut db = TestDb::default();
         let source = Source::new(&db, true);
         let old = original(&db, source).unwrap().as_id();
         source.set_present(&mut db).to(false);
@@ -2344,7 +2358,7 @@ mod slot_lifecycle_tests {
     #[test]
     #[cfg(feature = "salsa_unstable")]
     fn enumerated_value_access_keeps_borrowed_fields_alive() {
-        let mut db = crate::DatabaseImpl::default();
+        let mut db = TestDb::default();
         let source = Source::new(&db, true);
         let old = original(&db, source).unwrap().as_id();
         source.set_present(&mut db).to(false);

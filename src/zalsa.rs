@@ -673,6 +673,29 @@ impl<Db: Database> Zalsa<Db> {
         <Db as StoresJar<J>>::jar_in_mut(&mut self.store.ingredients_vec)
     }
 
+    /// The first ingredient of the jar `J` to change, and the parts of the storage that decoding what it holds is given, as the decode of
+    /// an ingredient has them: for the tests of how a slot is restored.
+    #[cfg(all(test, feature = "persistence"))]
+    pub(crate) fn decoding_of_jar<J: Jar<Db>>(
+        &mut self,
+    ) -> (&mut <J::Ingredients as crate::storage_layout::Headed<Db>>::Head, Decoding<'_>)
+    where
+        Db: Database + StoresJar<J>,
+        J::Ingredients: crate::storage_layout::Headed<Db>,
+    {
+        let store = &mut self.store;
+        let decoding = Decoding {
+            table: store.runtime.table_mut(),
+            restored_dependency_sets: &mut store.restored_dependency_sets,
+            owner_index: &store.owner_index,
+            decoded_memos: &mut store.decoded_memos,
+        };
+        (
+            crate::storage_layout::Headed::head_mut(<Db as StoresJar<J>>::jar_in_mut(&mut store.ingredients_vec)),
+            decoding,
+        )
+    }
+
     /// Returns the [`Table`] used to store the value of salsa structs
     #[inline]
     pub fn table(&self) -> &Table {

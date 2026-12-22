@@ -149,6 +149,7 @@ macro_rules! setup_tracked_fn {
         // function, and is nothing else.
         ::salsa::plumbing::macro_if! { $expose =>
             #[doc(hidden)]
+            #[allow(non_camel_case_types)]
             #[derive(Clone, Copy)]
             $vis struct $Handle;
 

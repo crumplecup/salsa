@@ -155,12 +155,19 @@ pub trait Headed<Db: Database>: IngredientSet<Db> {
 
     /// The first ingredient.
     fn head(&self) -> &Self::Head;
+
+    /// The first ingredient, to change.
+    fn head_mut(&mut self) -> &mut Self::Head;
 }
 
 impl<Db: Database, I: Ingredient<Db>> Headed<Db> for I {
     type Head = I;
 
     fn head(&self) -> &I {
+        self
+    }
+
+    fn head_mut(&mut self) -> &mut I {
         self
     }
 }
@@ -170,6 +177,10 @@ impl<Db: Database, A: Headed<Db>, B: IngredientSet<Db>> Headed<Db> for Pair<A, B
 
     fn head(&self) -> &A::Head {
         self.0.head()
+    }
+
+    fn head_mut(&mut self) -> &mut A::Head {
+        self.0.head_mut()
     }
 }
 

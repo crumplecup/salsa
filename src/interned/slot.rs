@@ -125,34 +125,26 @@ mod tests {
         text: SameShard,
     }
 
+    trait Needs:
+        salsa::Database + salsa::Has<Source> + salsa::Has<Symbol<'static>> + salsa::Has<intern>
+    {
+    }
+
+    impl Needs for TestDb {}
+
     #[salsa::tracked]
-    fn intern(db: &Db, source: Source) -> Symbol<'_> {
+    fn intern(db: &impl Needs, source: Source) -> Symbol<'_> {
         Symbol::new(db, SameShard(source.text(db).clone()))
     }
 
-    /// The database of these tests: with `inventory` every jar is registered, and without it these are, by hand.
-    #[salsa::db]
-    #[derive(Clone)]
+    /// The database of these tests.
+    #[salsa::db(jars(Source, Symbol<'static>, intern))]
+    #[derive(Clone, Default)]
     struct TestDb {
         storage: salsa::Storage<Self>,
     }
 
-    #[salsa::db]
     impl salsa::Database for TestDb {}
-
-    impl Default for TestDb {
-        fn default() -> Self {
-            #[cfg(feature = "inventory")]
-            let storage = salsa::Storage::default();
-            #[cfg(not(feature = "inventory"))]
-            let storage = salsa::Storage::builder()
-                .ingredient::<Source>()
-                .ingredient::<Symbol<'_>>()
-                .ingredient::<intern>()
-                .build();
-            Self { storage }
-        }
-    }
 
     #[test]
     fn retained_fields_survive_concurrent_reuse_pressure() {

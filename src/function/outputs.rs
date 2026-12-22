@@ -132,36 +132,28 @@ mod tests {
         value: String,
     }
 
+    trait Needs:
+        salsa::Database + salsa::Has<Source> + salsa::Has<Output<'static>> + salsa::Has<make>
+    {
+    }
+
+    impl Needs for TestDb {}
+
     #[salsa::tracked]
-    fn make(db: &Db, source: Source) -> Output<'_> {
+    fn make(db: &impl Needs, source: Source) -> Output<'_> {
         Output::new(db, "output".into(), source.value(db).clone())
     }
 
-    /// The database of these tests: with `inventory` every jar is registered, and without it these are, by hand.
-    #[salsa::db]
-    #[derive(Clone)]
+    /// The database of these tests.
+    #[salsa::db(jars(Source, Output<'static>, make))]
+    #[derive(Clone, Default)]
     struct TestDb {
         storage: salsa::Storage<Self>,
     }
 
-    #[salsa::db]
     impl salsa::Database for TestDb {}
 
-    impl Default for TestDb {
-        fn default() -> Self {
-            #[cfg(feature = "inventory")]
-            let storage = salsa::Storage::default();
-            #[cfg(not(feature = "inventory"))]
-            let storage = salsa::Storage::builder()
-                .ingredient::<Source>()
-                .ingredient::<Output<'_>>()
-                .ingredient::<make>()
-                .build();
-            Self { storage }
-        }
-    }
-
-    fn claim(db: &TestDb, source: Source) -> ClaimGuard<'_, Db> {
+    fn claim(db: &TestDb, source: Source) -> ClaimGuard<'_, TestDb> {
         let function = make::fn_ingredient_(db, db.zalsa()).ingredient();
         let slot = function.memo_slot(db.zalsa(), source.as_id()).unwrap();
         let ClaimResult::Claimed(claim) = function.sync_table.try_claim(
@@ -249,8 +241,11 @@ mod tests {
             let db = TestDb::default();
             let source = Source::new(&db, "first".into());
             let id = make(&db, source).as_id();
-            let ingredient = db.zalsa().ingredient_at(Output::ingredient(&db).ingredient_index(),
-            );
+            let ingredient = db
+                .zalsa()
+                .ingredient_at(crate::ingredient::Ingredient::<TestDb>::ingredient_index(
+                    Output::ingredient(&db),
+                ));
             assert!(ingredient.tracked_output_stamps(id).is_some());
             for invalid in [
                 source.as_id(),

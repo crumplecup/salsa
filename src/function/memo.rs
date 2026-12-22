@@ -1372,13 +1372,25 @@ mod publication_tests {
     struct Key {}
 
     #[salsa::tracked(returns(ref))]
-    fn payload<Db: Database>(_db: &Db, _key: Key) -> String {
+    fn payload(_db: &impl Needs, _key: Key) -> String {
         "original".to_owned()
     }
 
+    trait Needs: Database + crate::Has<Key> + crate::Has<payload> {}
+
+    #[salsa::db(jars(Key, payload))]
+    #[derive(Default, Clone)]
+    struct TestDb {
+        storage: crate::Storage<Self>,
+    }
+
+    impl Database for TestDb {}
+
+    impl Needs for TestDb {}
+
     #[test]
     fn publication_retires_displaced_allocations_on_unwinding_and_normal_drop() {
-        let db = crate::DatabaseImpl::default();
+        let db = TestDb::default();
         let key = Key::new(&db);
         let original = payload(&db, key);
         let zalsa = db.zalsa();

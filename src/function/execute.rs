@@ -1819,7 +1819,7 @@ mod variant_search_tests {
 
     #[test]
     fn validation_unwinding_returns_published_memos_without_freeing_them() {
-        let zalsa = crate::zalsa::Zalsa::new::<crate::DatabaseImpl>(None, Vec::new());
+        let zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
         let owner = SharedBox::published(Box::new(String::from("published value")), &zalsa);
         let pointer = owner.pointer();
         // SAFETY: The retained map keeps this allocation alive until after the last read below.

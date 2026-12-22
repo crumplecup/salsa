@@ -182,9 +182,12 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             #( #variant_types: zalsa::InDb<__SalsaDb>, )*
         {
             fn indices() -> zalsa::IngredientIndices {
+                // Constants, which name no lifetime parameter of the enum: the leaves of each variant are what its static form has.
+                const __LEAVES: &[&[zalsa::TypeId]] =
+                    &[#( <#variant_types_static as zalsa::SalsaStructInDb>::LEAF_TYPE_IDS ),*];
                 zalsa::assert_supertype_no_overlap(
                     stringify!(#enum_name),
-                    &[#( <#variant_types_static as zalsa::SalsaStructInDb>::LEAF_TYPE_IDS ),*],
+                    __LEAVES,
                     &[#( stringify!(#variant_names) ),*],
                 );
                 zalsa::IngredientIndices::merge([ #( <#variant_types as zalsa::InDb<__SalsaDb>>::indices() ),* ])

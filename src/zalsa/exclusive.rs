@@ -339,7 +339,7 @@ impl<Db: Database> ReclaimingFunction<'_, '_, Db> {
 impl<'guard, Db: Database> MemoReclamation<'guard, Db> {
     /// The reclamation of this storage as the own one of an ingredient that is in it, for a test of what that proves.
     #[cfg(test)]
-    pub(crate) fn own_for_test(&self) -> OwnReclamation<'_, 'guard> {
+    pub(crate) fn own_for_test(&self) -> OwnReclamation<'_, 'guard, Db> {
         OwnReclamation { access: self }
     }
 
@@ -1326,19 +1326,34 @@ mod field_inspection_tests {
         value: u32,
     }
 
+    trait Needs:
+        Database + salsa::Has<Setting> + salsa::Has<Output<'static>> + salsa::Has<make> + salsa::Has<payload>
+    {
+    }
+
+    #[salsa::db(jars(Setting, Output<'static>, make, payload))]
+    #[derive(Default, Clone)]
+    struct TestDb {
+        storage: crate::Storage<Self>,
+    }
+
+    impl Database for TestDb {}
+
+    impl Needs for TestDb {}
+
     #[salsa::tracked]
-    fn make(db: &Db, setting: Setting) -> Output<'_> {
+    fn make(db: &impl Needs, setting: Setting) -> Output<'_> {
         Output::new(db, *setting.value(db))
     }
 
     #[salsa::tracked(returns(ref))]
-    fn payload(db: &Db, setting: Setting) -> String {
+    fn payload(db: &impl Needs, setting: Setting) -> String {
         setting.value(db).to_string()
     }
 
     #[test]
     fn field_inspection_checks_changes_and_rejects_invalid_slot_identities() {
-        let mut db = crate::DatabaseImpl::default();
+        let mut db = TestDb::default();
         let setting = Setting::new(&db, 10);
         let id = make(&db, setting).as_id();
         let index = db.zalsa().ingredient_index(id);
@@ -1362,43 +1377,5 @@ mod field_inspection_tests {
         assert!(
             !ingredient.struct_fields_changed_after(id, inspection.storage().current_revision(),)
         );
-    }
-
-    /// While one ingredient is held for decoding, an index still finds the ingredient that has it: the registry does not move, the
-    /// held index is the one `match` arm, and every other index finds its own.
-    ///
-    /// The repro of bachata step 1 (`docs/planning/bachata.md`): when decoding took the ingredient out of the vector, every later one was
-    /// found one position early, and a lookup of such an index gave its neighbour without a panic.
-    #[test]
-    #[cfg(feature = "persistence")]
-    fn an_index_finds_its_own_ingredient_while_another_is_held() {
-        use crate::registry::Pick;
-
-        let mut db = crate::DatabaseImpl::default();
-        let setting = Setting::new(&db, 10);
-        make(&db, setting);
-        let index = db.zalsa().ingredient_index(setting.as_id());
-        let storage = db.zalsa_mut_for_inspection();
-        let count = storage.ingredients().count();
-        assert!(
-            index.as_u32() as usize + 1 < count,
-            "an ingredient is registered after the setting's"
-        );
-        let (mut lease, others) = storage.store.ingredients_vec.split(index);
-        assert_eq!(lease.ingredient().ingredient_index(), index);
-        assert!(matches!(others.classify(index), Pick::Held(_)));
-        for raw in (0..count as u32).filter(|raw| *raw != index.as_u32()) {
-            let at = crate::IngredientIndex::new(raw);
-            let Pick::Other(other) = others.classify(at) else {
-                panic!("{at:?} is not the held index");
-            };
-            let found = others.try_get(other).expect("an index of the registry");
-            assert_eq!(found.ingredient_index(), at);
-        }
-        let past = crate::IngredientIndex::new(count as u32);
-        let Pick::Other(past) = others.classify(past) else {
-            panic!("an index past the last is not the held one");
-        };
-        assert!(others.try_get(past).is_none());
     }
 }
