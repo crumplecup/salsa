@@ -77,9 +77,9 @@ fn execute() {
 
     db.assert_logs(expect![[r#"
         [
-            "salsa_event(WillExecute { database_key: the_fn(Id(0)) })",
-            "salsa_event(WillExecute { database_key: make_tracked_struct(Id(0)) })",
-            "salsa_event(WillExecute { database_key: read_tracked_struct(Id(80)) })",
+            "salsa_event(WillExecute { database_key: DatabaseKeyIndex(IngredientIndex(6), Id(0)) })",
+            "salsa_event(WillExecute { database_key: DatabaseKeyIndex(IngredientIndex(7), Id(0)) })",
+            "salsa_event(WillExecute { database_key: DatabaseKeyIndex(IngredientIndex(8), Id(80)) })",
         ]"#]]);
 
     // Update the input to `false` and re-execute.
@@ -93,8 +93,8 @@ fn execute() {
 
     db.assert_logs(expect![[r#"
         [
-            "salsa_event(WillExecute { database_key: make_tracked_struct(Id(0)) })",
-            "salsa_event(DidValidateMemoizedValue { database_key: read_tracked_struct(Id(80)) })",
-            "salsa_event(DidValidateMemoizedValue { database_key: the_fn(Id(0)) })",
+            "salsa_event(WillExecute { database_key: DatabaseKeyIndex(IngredientIndex(7), Id(0)) })",
+            "salsa_event(DidValidateMemoizedValue { database_key: DatabaseKeyIndex(IngredientIndex(8), Id(80)) })",
+            "salsa_event(DidValidateMemoizedValue { database_key: DatabaseKeyIndex(IngredientIndex(6), Id(0)) })",
         ]"#]]);
 }

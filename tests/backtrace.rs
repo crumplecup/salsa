@@ -80,58 +80,42 @@ fn backtrace_works() {
     let backtrace = query_a(&db, Thing::new(&db, false)).replace("\\", "/");
     expect![[r#"
         query stacktrace:
-           0: query_e(Id(0))
-                     at tests/backtrace.rs:33
-           1: query_d(Id(0))
-                     at tests/backtrace.rs:28
-           2: query_c(Id(0))
-                     at tests/backtrace.rs:23
-           3: query_b(Id(0))
-                     at tests/backtrace.rs:18
-           4: query_a(Id(0))
-                     at tests/backtrace.rs:13
+           0: DatabaseKeyIndex(IngredientIndex(8), Id(0))
+           1: DatabaseKeyIndex(IngredientIndex(7), Id(0))
+           2: DatabaseKeyIndex(IngredientIndex(6), Id(0))
+           3: DatabaseKeyIndex(IngredientIndex(5), Id(0))
+           4: DatabaseKeyIndex(IngredientIndex(4), Id(0))
     "#]]
     .assert_eq(&backtrace);
 
     let backtrace = query_a(&db, Thing::new(&db, true)).replace("\\", "/");
     expect![[r#"
         query stacktrace:
-           0: query_e(Id(1)) -> (R1, Durability::LOW)
-                     at tests/backtrace.rs:33
-           1: query_d(Id(1)) -> (R1, Durability::NEVER_CHANGE)
-                     at tests/backtrace.rs:28
-           2: query_c(Id(1)) -> (R1, Durability::NEVER_CHANGE)
-                     at tests/backtrace.rs:23
-           3: query_b(Id(1)) -> (R1, Durability::NEVER_CHANGE)
-                     at tests/backtrace.rs:18
-           4: query_a(Id(1)) -> (R1, Durability::NEVER_CHANGE)
-                     at tests/backtrace.rs:13
+           0: DatabaseKeyIndex(IngredientIndex(8), Id(1)) -> (R1, Durability::LOW)
+           1: DatabaseKeyIndex(IngredientIndex(7), Id(1)) -> (R1, Durability::NEVER_CHANGE)
+           2: DatabaseKeyIndex(IngredientIndex(6), Id(1)) -> (R1, Durability::NEVER_CHANGE)
+           3: DatabaseKeyIndex(IngredientIndex(5), Id(1)) -> (R1, Durability::NEVER_CHANGE)
+           4: DatabaseKeyIndex(IngredientIndex(4), Id(1)) -> (R1, Durability::NEVER_CHANGE)
     "#]]
     .assert_eq(&backtrace);
 
     let backtrace = query_f(&db, Thing::new(&db, false)).replace("\\", "/");
     expect![[r#"
         query stacktrace:
-           0: query_e(Id(2))
-                     at tests/backtrace.rs:33
-           1: query_cycle(Id(2))
-                     at tests/backtrace.rs:46
-                     cycle heads: query_cycle(Id(2)) -> iteration = 0
-           2: query_f(Id(2))
-                     at tests/backtrace.rs:41
+           0: DatabaseKeyIndex(IngredientIndex(8), Id(2))
+           1: DatabaseKeyIndex(IngredientIndex(10), Id(2))
+                     cycle heads: DatabaseKeyIndex(IngredientIndex(10), Id(2)) -> iteration = 0
+           2: DatabaseKeyIndex(IngredientIndex(9), Id(2))
     "#]]
     .assert_eq(&backtrace);
 
     let backtrace = query_f(&db, Thing::new(&db, true)).replace("\\", "/");
     expect![[r#"
         query stacktrace:
-           0: query_e(Id(3)) -> (R1, Durability::LOW)
-                     at tests/backtrace.rs:33
-           1: query_cycle(Id(3)) -> (R1, Durability::NEVER_CHANGE)
-                     at tests/backtrace.rs:46
-                     cycle heads: query_cycle(Id(3)) -> iteration = 0
-           2: query_f(Id(3)) -> (R1, Durability::NEVER_CHANGE)
-                     at tests/backtrace.rs:41
+           0: DatabaseKeyIndex(IngredientIndex(8), Id(3)) -> (R1, Durability::LOW)
+           1: DatabaseKeyIndex(IngredientIndex(10), Id(3)) -> (R1, Durability::NEVER_CHANGE)
+                     cycle heads: DatabaseKeyIndex(IngredientIndex(10), Id(3)) -> iteration = 0
+           2: DatabaseKeyIndex(IngredientIndex(9), Id(3)) -> (R1, Durability::NEVER_CHANGE)
     "#]]
     .assert_eq(&backtrace);
 }

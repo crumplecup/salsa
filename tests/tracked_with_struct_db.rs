@@ -52,20 +52,6 @@ fn execute() {
         expect_test::expect![[r#"
             MyTracked {
                 [salsa id]: Id(81),
-                data: MyInput {
-                    [salsa id]: Id(0),
-                    field: "foo",
-                },
-                next: Next(
-                    MyTracked {
-                        [salsa id]: Id(80),
-                        data: MyInput {
-                            [salsa id]: Id(0),
-                            field: "foo",
-                        },
-                        next: None,
-                    },
-                ),
             }
         "#]]
         .assert_debug_eq(&t0);

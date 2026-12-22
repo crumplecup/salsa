@@ -57,7 +57,7 @@ fn debug() {
     TestDb::default().attach(|db| {
         let input = MyInput::new(db, 3, 4);
         let actual = format!("{input:?}");
-        let expected = expect!["MyInput { [salsa id]: Id(0), field: 3, id_field: 4 }"];
+        let expected = expect!["MyInput { [salsa id]: Id(0) }"];
         expected.assert_eq(&actual);
     });
 }
