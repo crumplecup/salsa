@@ -420,15 +420,6 @@ pub fn current_revision<Db: Database>(db: &Db) -> Revision {
     db.zalsa().current_revision()
 }
 
-/// The value of type `T` that belongs to this database: made with `T::default()` the first time it is asked for,
-/// shared by the database's handles, and dropped with it.
-#[cfg(feature = "persistence")]
-pub fn extension<T: std::any::Any + Send + Sync + Default, Db: Database>(
-    db: &Db,
-) -> std::sync::Arc<T> {
-    db.zalsa().extension::<T>()
-}
-
 #[cfg(feature = "persistence")]
 pub use persistence::PersistenceExt;
 
@@ -991,7 +982,7 @@ mod persistence {
         /// discards the staged replacement. Existing inputs,
         /// memos, ownership links, and runtime revisions remain intact. Success
         /// replaces all query state; IDs from the previous state must be discarded.
-        /// Host configuration and extensions are retained. Staging holds both the
+        /// Host configuration is retained. Staging holds both the
         /// old and incoming state in memory until publication; it does not clone
         /// or serialize the old values. Deserializer side effects outside Salsa
         /// are not rolled back. Old values are dropped after publication; if an

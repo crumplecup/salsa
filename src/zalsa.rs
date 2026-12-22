@@ -425,10 +425,6 @@ pub struct Zalsa<Db: crate::storage_layout::HasJars> {
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     has_accumulators: bool,
 
-    /// Values that belong to this storage and are not a query's result, by their type: made when first asked for.
-    #[cfg(feature = "persistence")]
-    extensions: std::sync::Mutex<FxHashMap<TypeId, std::sync::Arc<dyn Any + Send + Sync>>>,
-
     /// The revision a memo layer began recording in.
     #[cfg(feature = "persistence")]
     layer_started: Revision,
@@ -566,8 +562,6 @@ impl<Db: Database> Zalsa<Db> {
             save_flattener: std::sync::Mutex::new(None),
             #[cfg(feature = "persistence")]
             chunk_plan: std::sync::Mutex::new(Default::default()),
-            #[cfg(feature = "persistence")]
-            extensions: std::sync::Mutex::new(FxHashMap::default()),
         }
     }
 
@@ -582,7 +576,7 @@ impl<Db: Database> Zalsa<Db> {
         staged
     }
 
-    /// Replace runtime data only. Host extensions, callbacks, resolvers, views,
+    /// Replace runtime data only. Host callbacks, resolvers, views,
     /// and cutoffs remain attached to this database.
     #[cfg(feature = "persistence")]
     pub(crate) fn commit_restore(&mut self, mut staged: Self) -> Self {
@@ -601,26 +595,6 @@ impl<Db: Database> Zalsa<Db> {
             ingredient.mark_restored();
         }
         staged
-    }
-
-    /// The value of type `T` that belongs to this storage, made with `T::default()` the first time it is asked for.
-    /// It is shared by every handle of the storage and dropped with it.
-    #[cfg(feature = "persistence")]
-    pub fn extension<T: Any + Send + Sync + Default>(&self) -> std::sync::Arc<T> {
-        let mut extensions = self
-            .extensions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let kept = extensions.entry(TypeId::of::<T>()).or_insert_with(|| {
-            std::sync::Arc::new(T::default()) as std::sync::Arc<dyn Any + Send + Sync>
-        });
-        // What is kept under a `TypeId` is of that type: a value that is not is replaced, not trusted.
-        if let Ok(found) = kept.clone().downcast::<T>() {
-            return found;
-        }
-        let made = std::sync::Arc::new(T::default());
-        *kept = made.clone();
-        made
     }
 
     pub(crate) fn nonce(&self) -> crate::nonce::Nonce<StorageNonce> {

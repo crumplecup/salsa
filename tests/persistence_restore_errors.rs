@@ -21,9 +21,28 @@ trait Needs:
     + salsa::Has<node>
     + salsa::Has<lru_value>
 {
+    fn calls_of(&self) -> &std::sync::Arc<Calls>;
+    fn lru_calls_of(&self) -> &std::sync::Arc<LruCalls>;
 }
 
-impl Needs for Db {}
+impl Needs for Db {
+    fn calls_of(&self) -> &std::sync::Arc<Calls> {
+        &self.calls
+    }
+    fn lru_calls_of(&self) -> &std::sync::Arc<LruCalls> {
+        &self.lru_calls
+    }
+}
+
+/// How many times `intermediate` ran, shared by every handle of the database.
+fn calls_of(db: &impl Needs) -> std::sync::Arc<Calls> {
+    db.calls_of().clone()
+}
+
+/// How many times `lru_value` ran, shared by every handle of the database.
+fn lru_calls_of(db: &impl Needs) -> std::sync::Arc<LruCalls> {
+    db.lru_calls_of().clone()
+}
 
 #[salsa::input(persist, singleton)]
 struct Setting {
@@ -33,7 +52,7 @@ struct Setting {
 
 #[salsa::tracked]
 fn intermediate(db: &impl Needs) -> u32 {
-    salsa::plumbing::extension::<Calls, _>(db)
+    calls_of(db)
         .0
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Setting::get(db).value(db)
@@ -48,6 +67,8 @@ fn read(db: &impl Needs) -> u32 {
 #[derive(Default, Clone)]
 struct Db {
     storage: Storage<Self>,
+    calls: std::sync::Arc<Calls>,
+    lru_calls: std::sync::Arc<LruCalls>,
 }
 
 impl Database for Db {}
@@ -469,10 +490,7 @@ fn populated(value: u32) -> Db {
 
 fn assert_unchanged(db: &Db, revision: salsa::Revision, calls: &std::sync::Arc<Calls>) {
     assert_eq!(salsa::plumbing::current_revision(db), revision);
-    assert!(std::sync::Arc::ptr_eq(
-        calls,
-        &salsa::plumbing::extension::<Calls, _>(db)
-    ));
+    assert!(std::sync::Arc::ptr_eq(calls, &calls_of(db)));
     assert_eq!(read(db), 8);
     assert_eq!(calls.0.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
@@ -480,7 +498,7 @@ fn assert_unchanged(db: &Db, revision: salsa::Revision, calls: &std::sync::Arc<C
 #[test]
 fn full_restore_replaces_populated_state_only_after_success() {
     let mut db = populated(7);
-    let calls = salsa::plumbing::extension::<Calls, _>(&db);
+    let calls = calls_of(&db);
     let revision = salsa::plumbing::current_revision(&db);
     let mut snapshot = Snapshot::new();
     *snapshot.query().field("sets") = json!([[[0, 2]]]);
@@ -490,10 +508,7 @@ fn full_restore_replaces_populated_state_only_after_success() {
     }
     Snapshot::new().restore(&mut db).unwrap();
     assert_eq!(read(&db), 42);
-    assert!(std::sync::Arc::ptr_eq(
-        &calls,
-        &salsa::plumbing::extension::<Calls, _>(&db)
-    ));
+    assert!(std::sync::Arc::ptr_eq(&calls, &calls_of(&db)));
     // New writes and allocations use the replacement's storage and local page caches.
     Setting::get(&db).set_value(&mut db).to(100);
     assert_eq!(read(&db), 101);
@@ -505,7 +520,7 @@ fn full_restore_replaces_populated_state_only_after_success() {
 fn segmented_transactions_commit_or_discard_the_entire_snapshot() {
     let snapshot = Snapshot::new();
     let mut db = populated(7);
-    let calls = salsa::plumbing::extension::<Calls, _>(&db);
+    let calls = calls_of(&db);
     let revision = salsa::plumbing::current_revision(&db);
     // Abandon a partially successful restore.
     {
@@ -699,7 +714,7 @@ fn io_failures_at_every_snapshot_byte_retain_sources_and_existing_memos() {
         segments,
     } = binary_snapshot();
     let mut db = populated(7);
-    let calls = salsa::plumbing::extension::<Calls, _>(&db);
+    let calls = calls_of(&db);
     let revision = salsa::plumbing::current_revision(&db);
     for end in 0..bytes.len() {
         let mut decoder = rmp_serde::Deserializer::new(FailsAfter(&bytes[..end]));
@@ -747,7 +762,7 @@ fn unwinding_discards_staged_state_and_a_caught_panic_aborts_the_transaction() {
         segments,
     } = binary_snapshot();
     let mut db = populated(7);
-    let calls = salsa::plumbing::extension::<Calls, _>(&db);
+    let calls = calls_of(&db);
     let revision = salsa::plumbing::current_revision(&db);
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         salsa::PersistenceExt::try_deserialize(
@@ -807,7 +822,7 @@ fn invalid_manifests_and_full_snapshot_layouts_are_typed_and_atomic() {
             .unwrap()
             .push(json!(index));
         let mut db = populated(7);
-        let calls = salsa::plumbing::extension::<Calls, _>(&db);
+        let calls = calls_of(&db);
         let revision = salsa::plumbing::current_revision(&db);
         assert_eq!(
             snapshot.restore(&mut db).unwrap_err().kind(),
@@ -833,7 +848,7 @@ fn invalid_manifests_and_full_snapshot_layouts_are_typed_and_atomic() {
     let first = manifest.remove(0);
     manifest.push(first);
     let mut db = populated(7);
-    let calls = salsa::plumbing::extension::<Calls, _>(&db);
+    let calls = calls_of(&db);
     let revision = salsa::plumbing::current_revision(&db);
     assert_eq!(
         snapshot.restore(&mut db).unwrap_err().kind(),
@@ -922,7 +937,7 @@ fn node(db: &impl Needs, entry: Entry) -> Node<'_> {
 struct LruCalls(std::sync::atomic::AtomicUsize);
 #[salsa::tracked(lru = 8, returns(clone))]
 fn lru_value(db: &impl Needs, entry: Entry) -> String {
-    salsa::plumbing::extension::<LruCalls, _>(db)
+    lru_calls_of(db)
         .0
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     entry.value(db).to_string()
@@ -959,7 +974,7 @@ fn replacement_retains_host_eviction_policy_and_rebuilds_allocation_caches() {
         assert_eq!(lru_value(&db, entry), value.to_string());
     }
     assert_eq!(
-        salsa::plumbing::extension::<LruCalls, _>(&db)
+        lru_calls_of(&db)
             .0
             .load(std::sync::atomic::Ordering::Relaxed),
         32

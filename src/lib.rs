@@ -514,8 +514,6 @@ pub mod plumbing {
     pub use crate::attach::{attach, attach_query, attached_nonce, with_attached_local};
     pub use crate::cycle::CycleRecoveryStrategy;
     #[cfg(feature = "persistence")]
-    pub use crate::database::extension;
-    #[cfg(feature = "persistence")]
     pub use crate::database::live_struct_ids;
     pub use crate::database::{Database, current_revision};
     pub use crate::debug_with::DebugWith;
