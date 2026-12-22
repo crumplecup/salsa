@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use salsa::{Database, Setter, Storage};
 use tracing_subscriber::layer::SubscriberExt as _;
 
-trait Needs: salsa::Database + std::fmt::Debug + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<Library> + salsa::Has<Plain<'static>> + salsa::Has<Unrelated> + salsa::Has<Mode> + salsa::Has<Switch> + salsa::Has<SideA> + salsa::Has<SideB> + salsa::Has<Page> + salsa::Has<Pages> + salsa::Has<Cell> + salsa::Has<Group> + salsa::Has<Shaped<'static>> + salsa::Has<layer> + salsa::Has<ping> + salsa::Has<pong> + salsa::Has<cluster> + salsa::Has<persisted> + salsa::Has<reads_both> + salsa::Has<reads_workspace> + salsa::Has<keyed_by_plain> + salsa::Has<reads_keyed_by_plain> + salsa::Has<middle> + salsa::Has<outer> + salsa::Has<reader> + salsa::Has<total> + salsa::Has<member> + salsa::Has<shape> + salsa::Has<shape_fingerprint> + salsa::Has<sized> + salsa::Has<shaped> + salsa::Has<shaped_fingerprint> + salsa::Has<sized_through_a_struct> {}
+trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<Library> + salsa::Has<Plain<'static>> + salsa::Has<Unrelated> + salsa::Has<Mode> + salsa::Has<Switch> + salsa::Has<SideA> + salsa::Has<SideB> + salsa::Has<Page> + salsa::Has<Pages> + salsa::Has<Cell> + salsa::Has<Group> + salsa::Has<Shaped<'static>> + salsa::Has<layer> + salsa::Has<ping> + salsa::Has<pong> + salsa::Has<cluster> + salsa::Has<persisted> + salsa::Has<reads_both> + salsa::Has<reads_workspace> + salsa::Has<keyed_by_plain> + salsa::Has<reads_keyed_by_plain> + salsa::Has<middle> + salsa::Has<outer> + salsa::Has<reader> + salsa::Has<total> + salsa::Has<member> + salsa::Has<shape> + salsa::Has<shape_fingerprint> + salsa::Has<sized> + salsa::Has<shaped> + salsa::Has<shaped_fingerprint> + salsa::Has<sized_through_a_struct> {}
 
 impl Needs for Db {}
 
@@ -146,7 +146,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Reports {
                     self.ingredient = value.to_owned();
                 }
             }
-            fn record_debug(&mut self, _: &tracing::field::Field, _: &impl Needs) {}
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
         }
         let mut fields = Fields::default();
         event.record(&mut fields);
@@ -175,7 +175,7 @@ fn a_shared_graph_is_walked_once_and_what_is_saved_still_covers_it() {
         .collect();
     assert_eq!(EXECUTED.load(Ordering::SeqCst), PERSISTED);
 
-    let saved = serde_json::to_string(&<dyn Database>::as_serialize(&mut db))
+    let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .unwrap_or_else(|error| panic!("serializing: {error}"));
 
     // Every persisted memo reads the same chain and cycle; they are walked once between
@@ -213,7 +213,7 @@ fn a_shared_graph_is_walked_once_and_what_is_saved_still_covers_it() {
     // Restored: nothing is computed again, because nothing changed...
     let before = EXECUTED.load(Ordering::SeqCst);
     let mut restored = Db::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(&saved),
     )
@@ -276,7 +276,7 @@ fn what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it() {
     assert_eq!(reads_both(&db, key), 11);
     assert_eq!(reads_workspace(&db, key), 1);
 
-    let saved = serde_json::to_string(&<dyn Database>::as_serialize(&mut db))
+    let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .unwrap_or_else(|error| panic!("serializing: {error}"));
     // The library input is not an edge of its own: one edge stands for it, so a memo that
     // reads it carries two edges (the workspace input and the watermark), not thousands.
@@ -286,7 +286,7 @@ fn what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it() {
     );
 
     let mut restored = Db::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(&saved),
     )
@@ -377,11 +377,11 @@ fn save_and_restore(scenario: Scenario) -> usize {
 
     // Saving looks at the memo of the query behind the interned key, which was last interned
     // revisions ago.
-    let saved = serde_json::to_string(&<dyn Database>::as_serialize(&mut db))
+    let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .unwrap_or_else(|error| panic!("serializing {scenario:?}: {error}"));
 
     let mut restored = Db::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(&saved),
     )
@@ -462,13 +462,13 @@ fn outer_runs_again(before: BeforeSaving) -> bool {
     match before {
         BeforeSaving::SomethingToCatch => {}
         BeforeSaving::AskedOuter => assert_eq!(outer(&db), 2),
-        BeforeSaving::VerifiedPersisted => <dyn Database>::verify_persisted_memos(&db),
+        BeforeSaving::VerifiedPersisted => salsa::PersistenceExt::verify_persisted_memos(&db),
     }
 
-    let saved = serde_json::to_string(&<dyn Database>::as_serialize(&mut db))
+    let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .unwrap_or_else(|error| panic!("serializing {before:?}: {error}"));
     let mut restored = Db::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(&saved),
     )
@@ -535,10 +535,10 @@ fn verify_restored(pages: usize, readers: usize) -> (std::time::Duration, usize)
     for n in 0..readers {
         reader(&db, Key::new(&db, n));
     }
-    let saved = serde_json::to_string(&<dyn Database>::as_serialize(&mut db))
+    let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .unwrap_or_else(|error| panic!("serializing: {error}"));
     let mut restored = Db::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(&saved),
     )
@@ -707,10 +707,10 @@ impl Format {
 }
 
 fn round_trip(db: &mut Db) -> (Db, String) {
-    let saved = serde_json::to_string(&<dyn Database>::as_serialize(db))
+    let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(db))
         .unwrap_or_else(|error| panic!("serializing: {error}"));
     let mut restored = Db::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(&saved),
     )
@@ -726,10 +726,10 @@ fn round_trip_in(db: &mut Db, format: Format) -> (Db, usize) {
             (restored, saved.len())
         }
         Format::MessagePack => {
-            let saved = rmp_serde::to_vec(&<dyn Database>::as_serialize(db))
+            let saved = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(db))
                 .unwrap_or_else(|error| panic!("serializing: {error}"));
             let mut restored = Db::default();
-            <dyn Database>::deserialize(
+            salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut rmp_serde::Deserializer::from_read_ref(saved.as_slice()),
             )
@@ -737,11 +737,11 @@ fn round_trip_in(db: &mut Db, format: Format) -> (Db, usize) {
             (restored, saved.len())
         }
         Format::JsonReader => {
-            let saved = serde_json::to_vec(&<dyn Database>::as_serialize(db))
+            let saved = serde_json::to_vec(&salsa::PersistenceExt::as_serialize(db))
                 .unwrap_or_else(|error| panic!("serializing: {error}"));
             let mut restored = Db::default();
             let reader = std::io::BufReader::with_capacity(7, saved.as_slice());
-            <dyn Database>::deserialize(
+            salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut serde_json::Deserializer::from_reader(reader),
             )
@@ -749,11 +749,11 @@ fn round_trip_in(db: &mut Db, format: Format) -> (Db, usize) {
             (restored, saved.len())
         }
         Format::MessagePackReader => {
-            let saved = rmp_serde::to_vec(&<dyn Database>::as_serialize(db))
+            let saved = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(db))
                 .unwrap_or_else(|error| panic!("serializing: {error}"));
             let mut restored = Db::default();
             let reader = std::io::BufReader::with_capacity(7, saved.as_slice());
-            <dyn Database>::deserialize(&mut restored, &mut rmp_serde::Deserializer::new(reader))
+            salsa::PersistenceExt::deserialize(&mut restored, &mut rmp_serde::Deserializer::new(reader))
                 .unwrap_or_else(|error| panic!("deserializing from reader: {error}"));
             (restored, saved.len())
         }
@@ -1054,7 +1054,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Verified {
                     self.member = value == "member";
                 }
             }
-            fn record_debug(&mut self, _: &tracing::field::Field, _: &impl Needs) {}
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
         }
         let mut fields = Fields::default();
         event.record(&mut fields);
@@ -1105,7 +1105,7 @@ fn verified_after(change: Change, parts: usize, how: How) -> ([u64; 5], usize) {
     }
     let before = executions();
     if let How::FlattenFirst = how {
-        <dyn Database>::verify_persisted_memos_by_closure_part(&db, 0, 1);
+        salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
     }
     let handles: Vec<Db> = (0..parts).map(|_| db.clone()).collect();
     std::thread::scope(|scope| {
@@ -1113,7 +1113,7 @@ fn verified_after(change: Change, parts: usize, how: How) -> ([u64; 5], usize) {
             let dispatch = dispatch.clone();
             scope.spawn(move || {
                 tracing::dispatcher::with_default(&dispatch, || {
-                    <dyn Database>::verify_persisted_memos_part(&handle, part, parts);
+                    salsa::PersistenceExt::verify_persisted_memos_part(&handle, part, parts);
                 });
             });
         }
@@ -1287,7 +1287,7 @@ fn sized_after(cutoff: Cutoff, format: Format, trips: Trips, edit: Edit) -> usiz
     let declare = |db: &Db| {
         if let Cutoff::Registered = cutoff {
             assert!(
-                <dyn Database>::register_cutoff(db, "shape", "shape_fingerprint"),
+                salsa::PersistenceExt::register_cutoff(db, "shape", "shape_fingerprint"),
                 "both queries are there to be declared"
             );
         }
@@ -1362,13 +1362,13 @@ fn sized_after_an_edit_to_the_second_group(asked: Asked, format: Format) -> usiz
             shape_fingerprint(&db, fixture.groups[0]);
         }
     }
-    assert!(<dyn Database>::register_cutoff(
+    assert!(salsa::PersistenceExt::register_cutoff(
         &db,
         "shape",
         "shape_fingerprint"
     ));
     let (mut restored, _) = round_trip_in(&mut db, format);
-    assert!(<dyn Database>::register_cutoff(
+    assert!(salsa::PersistenceExt::register_cutoff(
         &restored,
         "shape",
         "shape_fingerprint"
@@ -1441,7 +1441,7 @@ fn read_through_a_struct_after(cutoff: Cutoff, format: Format, edit: Edit) -> us
     ask(&db);
     let declare = |db: &Db| {
         if let Cutoff::Registered = cutoff {
-            assert!(<dyn Database>::register_cutoff(
+            assert!(salsa::PersistenceExt::register_cutoff(
                 db,
                 "shaped",
                 "shaped_fingerprint"
@@ -1504,19 +1504,18 @@ fn sized_after_a_restore_with(setup: Setup) -> Option<usize> {
     let fixture = Fixture::new(&db);
     ask_sizes(&db, &fixture);
     ask_fingerprints(&db, &fixture);
-    assert!(<dyn Database>::register_cutoff(
+    assert!(salsa::PersistenceExt::register_cutoff(
         &db,
         "shape",
         "shape_fingerprint"
     ));
     let (mut restored, _) = round_trip_in(&mut db, Format::MessagePack);
-    assert!(<dyn Database>::register_cutoff(
+    assert!(salsa::PersistenceExt::register_cutoff(
         &restored,
         "shape",
         "shape_fingerprint"
     ));
     if let Setup::InitViewCasters = setup {
-        <dyn Database>::init_view_casters(&restored);
     }
     let before = SIZED_EXECUTIONS.load(Ordering::SeqCst);
     let cell = fixture.cells[0][CELLS / 2];

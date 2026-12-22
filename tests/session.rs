@@ -45,7 +45,7 @@ fn a_query_run_in_a_session_is_the_same_query() {
 
     // The same memo is read through both paths, so the query runs once.
     assert_eq!(double(&db, cell), 20);
-    salsa::with_session(&db as &impl Needs, |session| {
+    salsa::with_session(&db, |session| {
         let cell = session.adopt(cell).unwrap();
         assert_eq!(double::in_session(session, cell), 20);
         assert_eq!(double::in_session(session, cell), 20);
@@ -56,7 +56,7 @@ fn a_query_run_in_a_session_is_the_same_query() {
 
     // After a write the session finds the query stale, as a plain call does.
     cell.set_value(&mut db).to(11);
-    salsa::with_session(&db as &impl Needs, |session| {
+    salsa::with_session(&db, |session| {
         let cell = session.adopt(cell).unwrap();
         assert_eq!(double::in_session(session, cell), 22);
     })
@@ -74,7 +74,7 @@ fn sessions_are_for_threads_that_run_a_job() {
         for _ in 0..2 {
             let db = db.clone();
             threads.spawn(move || {
-                salsa::with_session(&db as &impl Needs, |session| {
+                salsa::with_session(&db, |session| {
                     let cell = session.adopt(cell).unwrap();
                     assert_eq!(double::in_session(session, cell), 6);
                 })
@@ -89,7 +89,7 @@ fn an_input_adopted_in_a_session_is_read_from_its_slot() {
     let mut db = TestDb::default();
     let cell = Cell::new(&db, 10, "ten".to_string());
 
-    salsa::with_session(&db as &impl Needs, |session| {
+    salsa::with_session(&db, |session| {
         let slot = session.adopt_slot(cell).unwrap();
         assert_eq!(slot.field(session, 0).0, 10);
         // The getter that is named for the field gives what the plain getter gives, in its return mode.
@@ -103,7 +103,7 @@ fn an_input_adopted_in_a_session_is_read_from_its_slot() {
 
     // A write is seen by the next session, as it is by a plain read.
     cell.set_value(&mut db).to(11);
-    salsa::with_session(&db as &impl Needs, |session| {
+    salsa::with_session(&db, |session| {
         let slot = session.adopt_slot(cell).unwrap();
         assert_eq!(slot.field(session, 0).0, 11);
         assert_eq!(double::in_session(session, slot.key()), 22);
@@ -114,7 +114,7 @@ fn an_input_adopted_in_a_session_is_read_from_its_slot() {
 #[test]
 fn an_input_made_in_a_session_is_of_it_and_is_not_adopted() {
     let mut db = TestDb::default();
-    let made = salsa::with_session(&db as &impl Needs, |session| {
+    let made = salsa::with_session(&db, |session| {
         let slot = Cell::builder(7, "seven".to_string()).new_in(session);
         assert_eq!(slot.field(session, 0).0, 7);
         assert_eq!(double::in_session(session, slot.key()), 14);
@@ -142,7 +142,7 @@ fn a_query_of_several_arguments_is_interned_in_the_session_and_is_the_same_query
     EXECUTED.store(0, Ordering::SeqCst);
 
     assert_eq!(offset(&db, cell, 1), 11);
-    salsa::with_session(&db as &impl Needs, |session| {
+    salsa::with_session(&db, |session| {
         // The arguments intern to the key the plain call made, so the memo is the same.
         assert_eq!(offset::in_session(session, cell, 1), 11);
         assert_eq!(offset::in_session(session, cell, 2), 12);
@@ -151,7 +151,7 @@ fn a_query_of_several_arguments_is_interned_in_the_session_and_is_the_same_query
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 2);
 
     cell.set_value(&mut db).to(20);
-    salsa::with_session(&db as &impl Needs, |session| {
+    salsa::with_session(&db, |session| {
         assert_eq!(offset::in_session(session, cell, 1), 21);
     })
     .unwrap();

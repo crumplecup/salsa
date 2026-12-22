@@ -5,8 +5,14 @@ use std::panic::catch_unwind;
 
 use salsa::{Cancelled, Database};
 
-use crate::setup::{Knobs, KnobsDatabase};
+use crate::setup::{KnobsDatabase};
 use crate::sync::thread;
+
+trait Needs: salsa::Database + KnobsDatabase + salsa::Has<Input> + salsa::Has<cycle_query> + salsa::Has<inner_query> {}
+
+crate::setup::knobs!(jars(Input, cycle_query, inner_query));
+
+impl Needs for Knobs {}
 
 #[salsa::input]
 struct Input {
@@ -18,7 +24,7 @@ struct Input {
 /// This uses `cycle_initial` which gives it `FallbackImmediate` cycle recovery strategy,
 /// meaning it goes through `execute_maybe_iterate` and has `PoisonProvisionalIfPanicking`.
 #[salsa::tracked(returns(copy), cycle_initial = cycle_initial)]
-fn cycle_query(db: &dyn KnobsDatabase, input: Input) -> u32 {
+fn cycle_query(db: &impl Needs, input: Input) -> u32 {
     // Signal that we've started the cycle query
     db.signal(1);
     // Wait for signal that the cancellation flag has been set
@@ -28,12 +34,12 @@ fn cycle_query(db: &dyn KnobsDatabase, input: Input) -> u32 {
 }
 
 #[salsa::tracked(returns(copy))]
-fn inner_query(db: &dyn KnobsDatabase, input: Input) -> u32 {
+fn inner_query(db: &impl Needs, input: Input) -> u32 {
     input.value(db)
 }
 
 fn cycle_initial(
-    _db: &dyn KnobsDatabase,
+    _db: &impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&u32>,
     _input: Input,

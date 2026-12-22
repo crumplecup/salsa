@@ -152,7 +152,7 @@ fn holder_of<'db>(db: &'db impl Needs, input: Input) -> Holder<'db> {
 fn database_that_keeps_fields() -> (salsa::TestDb, Input) {
     let mut db = TestDb::default();
     let input = Input::new(&db, 100);
-    assert!(<dyn Database>::keep_fields_over_layers::<
+    assert!(salsa::PersistenceExt::keep_fields_over_layers::<
         Holder<'static>,
         (Token<'static>,),
     >(&mut db));

@@ -89,11 +89,11 @@ fn after_a_restore(naming: Naming) -> (bool, bool) {
     let mut db = Db::default();
     Source::new(&db, 5);
     mentions(&db);
-    let saved = serde_json::to_string(&<dyn Database>::as_serialize(&mut db))
+    let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .unwrap_or_else(|error| panic!("serializing: {error}"));
 
     let mut restored = Db::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(&saved),
     )
@@ -150,7 +150,7 @@ fn the_size_of_a_saved_database_is_told_by_ingredient() {
     let mut db = Db::default();
     Source::new(&db, 5);
     mentions(&db);
-    let sizes = <dyn Database>::ingredient_sizes(&mut db, &|part| {
+    let sizes = salsa::PersistenceExt::ingredient_sizes(&mut db, &|part| {
         serde_json::to_vec(part).map_or(0, |encoded| encoded.len())
     });
     let size_of = |name: &str| {

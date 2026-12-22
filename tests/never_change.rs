@@ -127,7 +127,7 @@ fn skip_dependency_edge_to_never_change_input() {
     assert_eq!(mixed_value(&db, immutable_input, mutable_input), 30);
     assert_eq!(mixed_input_value(&db, immutable_input, mutable_input), 30);
 
-    let memory_usage = <dyn Database>::memory_usage(&mut db);
+    let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db);
     assert_eq!(
         memory_usage.queries["mixed_input_value"].size_of_metadata(),
         memory_usage.queries["mixed_value"].size_of_metadata()

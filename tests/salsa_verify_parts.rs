@@ -69,15 +69,15 @@ fn executions_after_a_restore(second_key_has_a_memo_when_the_first_part_runs: bo
         saved_of(&db, Key::new(&db, *n));
     }
     source.set_value(&mut db).to(2);
-    <dyn Database>::verify_persisted_memos_part(&db, 1, 2);
+    salsa::PersistenceExt::verify_persisted_memos_part(&db, 1, 2);
     for n in late {
         saved_of(&db, Key::new(&db, *n));
     }
-    <dyn Database>::verify_persisted_memos_part(&db, 0, 2);
+    salsa::PersistenceExt::verify_persisted_memos_part(&db, 0, 2);
 
     let mut header = String::new();
     let mut parts = Vec::new();
-    <dyn Database>::save_segments(
+    salsa::PersistenceExt::save_segments(
         &mut db,
         |value| {
             header = serde_json::to_string(value)?;
@@ -93,7 +93,7 @@ fn executions_after_a_restore(second_key_has_a_memo_when_the_first_part_runs: bo
     let mut restored = Db::default();
     let header: salsa::SegmentHeader = serde_json::from_str(&header).expect("the header restores");
     for (index, text) in &parts {
-        <dyn Database>::restore_segment(
+        salsa::PersistenceExt::restore_segment(
             &mut restored,
             &header,
             *index,
@@ -101,7 +101,7 @@ fn executions_after_a_restore(second_key_has_a_memo_when_the_first_part_runs: bo
         )
         .expect("the segment restores");
     }
-    <dyn Database>::finish_segments(&mut restored, header);
+    salsa::PersistenceExt::finish_segments(&mut restored, header);
 
     let before = EXECUTED.load(Ordering::SeqCst);
     for n in 0..3 {

@@ -1,7 +1,12 @@
 
-trait Needs: salsa::Database + salsa::Has<MyInput> {}
+//! Test that a `tracked` fn with `Self` in its signature or body on a `salsa::input`
+//! compiles and executes successfully.
+#![allow(warnings)]
 
-#[salsa::db(jars(MyInput))]
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyInput_tracked_fn> + salsa::Has<MyInput_TrackedTrait_tracked_trait_fn> {}
+
+#[salsa::db(jars(MyInput, MyInput_tracked_fn, MyInput_TrackedTrait_tracked_trait_fn))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -10,11 +15,6 @@ struct TestDb {
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
-
-//! Test that a `tracked` fn with `Self` in its signature or body on a `salsa::input`
-//! compiles and executes successfully.
-#![allow(warnings)]
-
 trait TrackedTrait {
     type Type;
 

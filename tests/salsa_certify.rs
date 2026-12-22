@@ -211,17 +211,16 @@ impl Subject {
     fn round_trip(&mut self) {
         // Every persisted memo is verified before a save, as cordial does: a memo saved out of date would be restored with its dependencies
         // flattened to what they read, and would run again for a change that its own dependencies backdated.
-        <dyn Database>::verify_persisted_memos(&self.db);
-        let saved = serde_json::to_string(&<dyn Database>::as_serialize(&mut self.db))
+        salsa::PersistenceExt::verify_persisted_memos(&self.db);
+        let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut self.db))
             .expect("serializing");
         let mut restored = Self::empty(&self.ran, &self.reused);
-        <dyn Database>::deserialize(
+        salsa::PersistenceExt::deserialize(
             &mut restored,
             &mut serde_json::Deserializer::from_str(&saved),
         )
         .expect("deserializing");
         // A tracked function is set up the first time it is called, and a restored memo is verified before anything has called it.
-        <dyn Database>::init_view_casters(&restored);
         self.db = restored;
     }
 

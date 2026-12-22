@@ -108,11 +108,11 @@ fn a_state_restores_through_a_deserializer_of_either_kind() {
     for saved_as in [Readable::No, Readable::Yes] {
         for read_as in [Readable::No, Readable::Yes] {
             let (mut db, _) = populated();
-            let bytes = write(&<dyn Database>::as_serialize(&mut db), saved_as)
+            let bytes = write(&salsa::PersistenceExt::as_serialize(&mut db), saved_as)
                 .expect("the state is saved");
 
             let mut restored = Db::default();
-            read_as!(&bytes[..], read_as, |de| <dyn Database>::deserialize(
+            read_as!(&bytes[..], read_as, |de| salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut de
             ))
@@ -135,7 +135,7 @@ fn segments_saved_by_other_serializers_than_the_header_restore_as_the_header_say
                 let (mut db, _) = populated();
                 let mut header = Vec::new();
                 let mut segments = Vec::new();
-                <dyn Database>::save_segments::<rmp_serde::encode::Error>(
+                salsa::PersistenceExt::save_segments::<rmp_serde::encode::Error>(
                     &mut db,
                     |part| {
                         header = write(part, header_as)?;
@@ -152,7 +152,7 @@ fn segments_saved_by_other_serializers_than_the_header_restore_as_the_header_say
                 let header: salsa::SegmentHeader =
                     rmp_serde::from_slice(&header).expect("the header restores");
                 for (index, bytes) in &segments {
-                    read_as!(&bytes[..], read_as, |de| <dyn Database>::restore_segment(
+                    read_as!(&bytes[..], read_as, |de| salsa::PersistenceExt::restore_segment(
                         &mut restored,
                         &header,
                         *index,
@@ -162,7 +162,7 @@ fn segments_saved_by_other_serializers_than_the_header_restore_as_the_header_say
                         panic!("header {header_as:?}, segments {segments_as:?}, read as {read_as:?}: {error}")
                     });
                 }
-                <dyn Database>::finish_segments(&mut restored, header);
+                salsa::PersistenceExt::finish_segments(&mut restored, header);
                 assert_eq!(
                     executions_after(&restored),
                     0,

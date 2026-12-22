@@ -102,8 +102,8 @@ fn saved(
     String,
     BTreeMap<String, BTreeMap<String, serde_json::Value>>,
 ) {
-    <dyn Database>::verify_persisted_memos(db);
-    let text = serde_json::to_string(&<dyn Database>::as_serialize(db)).expect("serializing");
+    salsa::PersistenceExt::verify_persisted_memos(db);
+    let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).expect("serializing");
     let entries = entries_of(&text);
     (text, entries)
 }
@@ -131,7 +131,7 @@ fn entries_of(text: &str) -> BTreeMap<String, BTreeMap<String, serde_json::Value
 
 fn restore_text(text: &str) -> Db {
     let mut restored = Db::default();
-    <dyn Database>::deserialize(&mut restored, &mut serde_json::Deserializer::from_str(text))
+    salsa::PersistenceExt::deserialize(&mut restored, &mut serde_json::Deserializer::from_str(text))
         .unwrap_or_else(|error| panic!("deserializing: {error}"));
     restored
 }
@@ -199,7 +199,7 @@ fn a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it() {
     Left::get(&restored).set_value(&mut restored).to(2);
     // Saved without verifying: the memos that read the left input are out of date.
     let stale_text =
-        serde_json::to_string(&<dyn Database>::as_serialize(&mut restored)).expect("serializing");
+        serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut restored)).expect("serializing");
 
     let again = restore_text(&stale_text);
     let executed = EXECUTED.load(Ordering::SeqCst);

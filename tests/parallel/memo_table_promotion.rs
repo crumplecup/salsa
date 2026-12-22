@@ -3,6 +3,8 @@ use salsa::{Database, Setter};
 use crate::Knobs;
 use crate::sync::thread;
 
+trait Needs: salsa::Database + salsa::Has<File> + salsa::Has<byte_len> + salsa::Has<line_count> {}
+
 #[salsa::input]
 struct File {
     #[returns(ref)]
@@ -10,12 +12,12 @@ struct File {
 }
 
 #[salsa::tracked(returns(ref))]
-fn byte_len(db: &dyn Database, file: File) -> usize {
+fn byte_len(db: &impl Needs, file: File) -> usize {
     file.text(db).len()
 }
 
 #[salsa::tracked(returns(copy))]
-fn line_count(db: &dyn Database, file: File) -> usize {
+fn line_count(db: &impl Needs, file: File) -> usize {
     file.text(db).lines().count()
 }
 

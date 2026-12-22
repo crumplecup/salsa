@@ -33,7 +33,7 @@ fn serialize_stale_interned_query_key() {
     assert_eq!(payload(&db, value), 1);
 
     db.synthetic_write(salsa::Durability::LOW);
-    serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
 }
 
 #[test]
@@ -45,9 +45,9 @@ fn serialize_through_stale_nonpersistent_key() {
 
     // Flattening the dependency on `inner` reads a memo whose key wasn't enumerated:
     // neither `TransientValue` nor `inner` is persisted.
-    let serialized = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     let mut restored = TestDb::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(&serialized),
     )
@@ -63,14 +63,13 @@ fn restored_flattened_queries_validate_idle_interned_keys_before_reading_their_m
     let mut db = TestDb::default();
     let input = Input::new(&db, 1);
     assert_eq!(flattened_value(&db, input), 1);
-    let serialized = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     let mut db = TestDb::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut db,
         &mut serde_json::Deserializer::from_str(&serialized),
     )
     .unwrap();
-    <dyn Database>::init_view_casters(&db);
 
     db.synthetic_write(salsa::Durability::LOW);
     // The flattened set is unordered: its query is verified before its interned
@@ -85,12 +84,12 @@ fn restore_into_a_later_revision() {
     let mut source = TestDb::default();
     let input = Input::new(&source, 1);
     assert_eq!(payload(&source, create(&source, input)), 1);
-    let serialized = serde_json::to_string(&<dyn Database>::as_serialize(&mut source)).unwrap();
+    let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut source)).unwrap();
 
     let mut restored = TestDb::default();
     restored.synthetic_write(salsa::Durability::LOW);
     // Memos are restored before the saved runtime revision replaces the destination's revision.
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(&serialized),
     )

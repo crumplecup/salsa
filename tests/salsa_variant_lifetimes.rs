@@ -50,12 +50,12 @@ fn a_codec_panic_preserves_retained_variants_for_the_next_attempt() {
     let mut db = TestDb::default();
     let setting = Setting::new(&db, Value(1));
     assert_eq!(answer(&db), "1");
-    <dyn Database>::record_memo_layer(&mut db);
+    salsa::Database::record_memo_layer(&mut db);
     setting.set_value(&mut db).to(Value(2));
     assert_eq!(answer(&db), "2");
-    <dyn Database>::keep_variants(&db);
+    salsa::PersistenceExt::keep_variants(&db);
     setting.set_value(&mut db).to(Value(1));
-    drop(<dyn Database>::end_memo_layer(&mut db));
+    drop(salsa::Database::end_memo_layer(&mut db));
     assert_eq!(answer(&db), "1");
     setting.set_value(&mut db).to(Value(2));
 

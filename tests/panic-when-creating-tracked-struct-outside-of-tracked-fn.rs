@@ -1,4 +1,8 @@
 
+//! Test that creating a tracked struct outside of a
+//! tracked function panics with an assert message.
+
+
 trait Needs: salsa::Database + salsa::Has<MyTracked<'static>> {}
 
 #[salsa::db(jars(MyTracked<'static>))]
@@ -10,10 +14,6 @@ struct TestDb {
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
-
-//! Test that creating a tracked struct outside of a
-//! tracked function panics with an assert message.
-
 #[salsa::tracked]
 struct MyTracked<'db> {
     #[returns(copy)]

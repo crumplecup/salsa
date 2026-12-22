@@ -264,7 +264,7 @@ fn metadata_cost_uses_actual_records_and_owner_arrays() {
         salsa::activate_owner_roots(&mut db, &roots);
         let source = Source::new(&db, roots, 1);
         footprint(&db, Arguments::new(&db, source, 0));
-        let report = <dyn Database>::memory_usage(&mut db);
+        let report = salsa::MemoryUsageExt::memory_usage(&mut db);
         let info = &report.queries["footprint"];
         assert_eq!(info.count(), 1);
         info.size_of_metadata()

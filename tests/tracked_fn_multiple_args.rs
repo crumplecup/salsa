@@ -1,4 +1,8 @@
 
+//! Test that a `tracked` fn on multiple salsa struct args
+//! compiles and executes successfully.
+
+
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyInterned<'static>> + salsa::Has<tracked_fn> {}
 
 #[salsa::db(jars(MyInput, MyInterned<'static>, tracked_fn))]
@@ -10,10 +14,6 @@ struct TestDb {
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
-
-//! Test that a `tracked` fn on multiple salsa struct args
-//! compiles and executes successfully.
-
 #[salsa::input]
 struct MyInput {
     #[returns(copy)]

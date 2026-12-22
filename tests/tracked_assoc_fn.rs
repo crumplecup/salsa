@@ -8,9 +8,9 @@ use expect_test::expect;
 
 mod common;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyOutput<'static>> {}
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyOutput<'static>> + salsa::Has<MyInput_tracked_fn> + salsa::Has<MyInput_tracked_fn_ref> + salsa::Has<MyOutput_TrackedTrait_tracked_trait_fn> + salsa::Has<UntrackedHelper_TrackedTrait_tracked_trait_fn> {}
 
-#[salsa::db(jars(MyInput, MyOutput<'static>))]
+#[salsa::db(jars(MyInput, MyOutput<'static>, MyInput_tracked_fn, MyInput_tracked_fn_ref, MyOutput_TrackedTrait_tracked_trait_fn, UntrackedHelper_TrackedTrait_tracked_trait_fn))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -18,7 +18,7 @@ struct TestDb {
 
 impl salsa::Database for TestDb {}
 
-common::databases!(jars(MyInput, MyOutput<'static>));
+common::databases!(jars(MyInput, MyOutput<'static>, MyInput_tracked_fn, MyInput_tracked_fn_ref, MyOutput_TrackedTrait_tracked_trait_fn, UntrackedHelper_TrackedTrait_tracked_trait_fn));
 
 impl Needs for LoggerDatabase {}
 

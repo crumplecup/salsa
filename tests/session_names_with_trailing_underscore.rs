@@ -1,3 +1,8 @@
+//! The names of the session forms are the user's names with `_in` after them, so a constructor or a field written with
+//! a trailing underscore gives a name with two, which must not trip `non_snake_case` in a crate that denies it.
+#![deny(non_snake_case)]
+#![allow(dead_code)]
+
 
 trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Name<'static>> + salsa::Has<Node<'static>> {}
 
@@ -10,11 +15,6 @@ struct TestDb {
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
-//! The names of the session forms are the user's names with `_in` after them, so a constructor or a field written with
-//! a trailing underscore gives a name with two, which must not trip `non_snake_case` in a crate that denies it.
-#![deny(non_snake_case)]
-#![allow(dead_code)]
-
 #[salsa::input(constructor = new_)]
 struct Input {
     count: u32,

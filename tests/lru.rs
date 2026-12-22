@@ -11,9 +11,9 @@ use common::LogDatabase;
 use salsa::Database as _;
 use test_log::test;
 
-trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<get_hot_potato> + salsa::Has<get_hot_potato2> {}
+trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<get_hot_potato> + salsa::Has<get_hot_potato2> + salsa::Has<HotPotato_Drop_read> {}
 
-common::databases!(jars(MyInput, get_hot_potato, get_hot_potato2));
+common::databases!(jars(MyInput, get_hot_potato, get_hot_potato2, HotPotato_Drop_read));
 
 impl Needs for LoggerDatabase {}
 

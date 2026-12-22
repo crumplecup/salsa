@@ -614,12 +614,12 @@ fn spilling_the_owner_leaves_projection_references_until_they_are_evicted() {
 }
 
 fn save(db: &mut Db) -> String {
-    serde_json::to_string(&<dyn Database>::as_serialize(db)).unwrap()
+    serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).unwrap()
 }
 
 fn restore(saved: &str) -> Db {
     let mut db = Db::default();
-    <dyn Database>::deserialize(&mut db, &mut serde_json::Deserializer::from_str(saved)).unwrap();
+    salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(saved)).unwrap();
     db
 }
 

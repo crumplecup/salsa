@@ -43,10 +43,10 @@ fn the_evidence_is_given_while_a_memo_is_decoded_and_not_after() {
 
     let mut db = Db::default();
     assert_eq!(held(&db), Held(7));
-    let serialized = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
 
     let mut restored = Db::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(&serialized),
     )
@@ -77,10 +77,10 @@ struct Keyed<'db> {
 fn the_evidence_is_given_while_the_fields_of_an_interned_value_are_decoded() {
     let mut db = Db::default();
     Keyed::new(&db, Held(9));
-    let serialized = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
 
     let mut restored = Db::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(&serialized),
     )

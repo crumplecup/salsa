@@ -1,9 +1,9 @@
 
 use salsa::Database;
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<SourceTree<'static>> {}
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<SourceTree<'static>> + salsa::Has<Input_source_tree> + salsa::Has<SourceTree_inherent_item_name> + salsa::Has<SourceTree_ItemName_trait_item_name> {}
 
-#[salsa::db(jars(Input, SourceTree<'static>))]
+#[salsa::db(jars(Input, SourceTree<'static>, Input_source_tree, SourceTree_inherent_item_name, SourceTree_ItemName_trait_item_name))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,

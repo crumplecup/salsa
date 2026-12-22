@@ -9,8 +9,14 @@
 
 use salsa::{Cancelled, Database};
 
-use crate::setup::{Knobs, KnobsDatabase};
+use crate::setup::{KnobsDatabase};
 use crate::sync::thread;
+
+trait Needs: salsa::Database + KnobsDatabase + salsa::Has<Input> + salsa::Has<cycle_a> + salsa::Has<cycle_b> + salsa::Has<cancellation_point> {}
+
+crate::setup::knobs!(jars(Input, cycle_a, cycle_b, cancellation_point));
+
+impl Needs for Knobs {}
 
 #[salsa::input]
 struct Input {
@@ -19,7 +25,7 @@ struct Input {
 }
 
 #[salsa::tracked(returns(copy), cycle_fn = cycle_fn, cycle_initial = cycle_initial)]
-fn cycle_a(db: &dyn KnobsDatabase, input: Input) -> u32 {
+fn cycle_a(db: &impl Needs, input: Input) -> u32 {
     let value = cycle_b(db, input);
 
     db.signal(1);
@@ -30,18 +36,18 @@ fn cycle_a(db: &dyn KnobsDatabase, input: Input) -> u32 {
 }
 
 #[salsa::tracked(returns(copy), cycle_fn = cycle_fn, cycle_initial = cycle_initial)]
-fn cycle_b(db: &dyn KnobsDatabase, input: Input) -> u32 {
+fn cycle_b(db: &impl Needs, input: Input) -> u32 {
     let value = cycle_a(db, input);
     value.saturating_add(1).min(input.value(db))
 }
 
 #[salsa::tracked]
-fn cancellation_point(db: &dyn KnobsDatabase, input: Input) {
+fn cancellation_point(db: &impl Needs, input: Input) {
     input.value(db);
 }
 
 fn cycle_initial(
-    _db: &dyn KnobsDatabase,
+    _db: &impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&u32>,
     _input: Input,
@@ -50,7 +56,7 @@ fn cycle_initial(
 }
 
 fn cycle_fn(
-    _db: &dyn KnobsDatabase,
+    _db: &impl Needs,
     _cycle: &salsa::Cycle,
     _last_provisional_value: &u32,
     value: u32,

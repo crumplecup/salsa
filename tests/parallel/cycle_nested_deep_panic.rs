@@ -8,6 +8,8 @@ use crate::{Knobs, KnobsDatabase};
 use std::fmt;
 use std::panic::catch_unwind;
 
+trait Needs: salsa::Database + KnobsDatabase + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> + salsa::Has<query_d> + salsa::Has<query_e> {}
+
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)]
 struct CycleValue(u32);
 
@@ -15,18 +17,18 @@ const MIN: CycleValue = CycleValue(0);
 const MAX: CycleValue = CycleValue(3);
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_a(db: &dyn KnobsDatabase) -> CycleValue {
+fn query_a(db: &impl Needs) -> CycleValue {
     query_b(db)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_b(db: &dyn KnobsDatabase) -> CycleValue {
+fn query_b(db: &impl Needs) -> CycleValue {
     let c_value = query_c(db);
     CycleValue(c_value.0 + 1).min(MAX)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c(db: &dyn KnobsDatabase) -> CycleValue {
+fn query_c(db: &impl Needs) -> CycleValue {
     let d_value = query_d(db);
 
     if d_value > CycleValue(0) {
@@ -40,17 +42,17 @@ fn query_c(db: &dyn KnobsDatabase) -> CycleValue {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_d(db: &dyn KnobsDatabase) -> CycleValue {
+fn query_d(db: &impl Needs) -> CycleValue {
     query_b(db)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_e(db: &dyn KnobsDatabase) -> CycleValue {
+fn query_e(db: &impl Needs) -> CycleValue {
     query_c(db)
 }
 
 fn initial(
-    _db: &dyn KnobsDatabase,
+    _db: &impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&CycleValue>,
 ) -> CycleValue {

@@ -8,9 +8,9 @@ mod common;
 use salsa::{Database, Setter};
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> {}
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<MyInput_create_tracked_struct> {}
 
-#[salsa::db(jars(MyInput, MyTracked<'static>))]
+#[salsa::db(jars(MyInput, MyTracked<'static>, MyInput_create_tracked_struct))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,

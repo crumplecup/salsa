@@ -15,6 +15,18 @@
 //! Specifically, the maybe_changed_after flow.
 use crate::sync::thread;
 
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> + salsa::Has<query_d> + salsa::Has<query_e> {}
+
+#[salsa::db(jars(Input, query_a, query_b, query_c, query_d, query_e))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)]
 struct CycleValue(u32);
 
@@ -28,18 +40,18 @@ struct Input {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_a(db: &dyn salsa::Database, input: Input) -> CycleValue {
+fn query_a(db: &impl Needs, input: Input) -> CycleValue {
     query_b(db, input)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_b(db: &dyn salsa::Database, input: Input) -> CycleValue {
+fn query_b(db: &impl Needs, input: Input) -> CycleValue {
     let c_value = query_c(db, input);
     CycleValue(c_value.0 + input.value(db).max(1)).min(MAX)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_c(db: &dyn salsa::Database, input: Input) -> CycleValue {
+fn query_c(db: &impl Needs, input: Input) -> CycleValue {
     let d_value = query_d(db, input);
 
     if d_value > CycleValue(0) {
@@ -53,17 +65,17 @@ fn query_c(db: &dyn salsa::Database, input: Input) -> CycleValue {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_d(db: &dyn salsa::Database, input: Input) -> CycleValue {
+fn query_d(db: &impl Needs, input: Input) -> CycleValue {
     query_c(db, input)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_e(db: &dyn salsa::Database, input: Input) -> CycleValue {
+fn query_e(db: &impl Needs, input: Input) -> CycleValue {
     query_c(db, input)
 }
 
 fn initial(
-    _db: &dyn salsa::Database,
+    _db: &impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&CycleValue>,
     _input: Input,
@@ -79,17 +91,17 @@ fn the_test() {
         tracing::debug!("Starting new run");
 
         // This is a bit silly but it works around https://github.com/awslabs/shuttle/issues/192
-        static INITIALIZE: sync::Mutex<Option<(salsa::DatabaseImpl, Input)>> =
+        static INITIALIZE: sync::Mutex<Option<(salsa::TestDb, Input)>> =
             sync::Mutex::new(None);
 
-        fn get_db(f: impl FnOnce(&salsa::DatabaseImpl, Input)) -> (salsa::DatabaseImpl, Input) {
+        fn get_db(f: impl FnOnce(&salsa::TestDb, Input)) -> (salsa::TestDb, Input) {
             let mut shared = INITIALIZE.lock().unwrap();
 
             if let Some((db, input)) = shared.as_ref() {
                 return (db.clone(), *input);
             }
 
-            let mut db = salsa::DatabaseImpl::default();
+            let mut db = TestDb::default();
 
             let input = Input::new(&db, 0);
 

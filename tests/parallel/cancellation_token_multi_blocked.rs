@@ -8,15 +8,21 @@
 //! 2. The final result is correctly computed by the remaining threads
 use salsa::{Cancelled, Database};
 
-use crate::setup::{Knobs, KnobsDatabase};
+use crate::setup::{KnobsDatabase};
+
+trait Needs: salsa::Database + KnobsDatabase + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> {}
+
+crate::setup::knobs!(jars(query_a, query_b, query_c));
+
+impl Needs for Knobs {}
 
 #[salsa::tracked(returns(copy))]
-fn query_a(db: &dyn KnobsDatabase) -> u32 {
+fn query_a(db: &impl Needs) -> u32 {
     query_b(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_b(db: &dyn KnobsDatabase) -> u32 {
+fn query_b(db: &impl Needs) -> u32 {
     // Signal that t1 has started computing query_b
     db.signal(1);
     // Wait for t2 and t3 to block on us
@@ -27,7 +33,7 @@ fn query_b(db: &dyn KnobsDatabase) -> u32 {
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c(_db: &dyn KnobsDatabase) -> u32 {
+fn query_c(_db: &impl Needs) -> u32 {
     42
 }
 

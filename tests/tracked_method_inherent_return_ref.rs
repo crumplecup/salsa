@@ -1,9 +1,9 @@
 
 use salsa::Database;
 
-trait Needs: salsa::Database + salsa::Has<Input> {}
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Input_test> {}
 
-#[salsa::db(jars(Input))]
+#[salsa::db(jars(Input, Input_test))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,

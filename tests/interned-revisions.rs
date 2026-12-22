@@ -8,9 +8,9 @@ use expect_test::expect;
 use salsa::{Database, Durability, HashEqLike, Lookup, Setter};
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Interned<'static>> + salsa::Has<PanickingInterned<'static>> + salsa::Has<NestedInterned<'static>> + salsa::Has<Immortal<'static>> + salsa::Has<SpilledInterned<'static>> + salsa::Has<intern_panicking> {}
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Interned<'static>> + salsa::Has<PanickingInterned<'static>> + salsa::Has<NestedInterned<'static>> + salsa::Has<Immortal<'static>> + salsa::Has<SpilledInterned<'static>> + salsa::Has<intern_panicking> + salsa::Has<BadHash_HashEqLike_function> + salsa::Has<BadHash_HashEqLike_outer> + salsa::Has<BadHash_HashEqLike_intern_from_input> + salsa::Has<BadHash_HashEqLike_intern> + salsa::Has<BadHash_HashEqLike_read> + salsa::Has<BadHash_HashEqLike_intern_inner> + salsa::Has<BadHash_HashEqLike_create_interned> + salsa::Has<BadHash_HashEqLike_use_interned> + salsa::Has<BadHash_HashEqLike_create_nested_interned> + salsa::Has<BadHash_HashEqLike_use_nested_interned> {}
 
-common::databases!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking));
+common::databases!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking, BadHash_HashEqLike_function, BadHash_HashEqLike_outer, BadHash_HashEqLike_intern_from_input, BadHash_HashEqLike_intern, BadHash_HashEqLike_read, BadHash_HashEqLike_intern_inner, BadHash_HashEqLike_create_interned, BadHash_HashEqLike_use_interned, BadHash_HashEqLike_create_nested_interned, BadHash_HashEqLike_use_nested_interned));
 
 impl Needs for LoggerDatabase {}
 

@@ -5,9 +5,9 @@
 
 use salsa::Database;
 
-trait Needs: salsa::Database + salsa::Has<Call> {}
+trait Needs: salsa::Database + salsa::Has<Call> + salsa::Has<Call_big> + salsa::Has<Call_small> {}
 
-#[salsa::db(jars(Call))]
+#[salsa::db(jars(Call, Call_big, Call_small))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,

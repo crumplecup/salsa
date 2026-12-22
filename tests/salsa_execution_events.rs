@@ -5,7 +5,7 @@
 
 use salsa::{Database, Setter};
 
-trait Needs: salsa::Database + std::fmt::Debug + salsa::Has<Cell> + salsa::Has<inner> + salsa::Has<outer> {}
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<inner> + salsa::Has<outer> {}
 
 #[salsa::db(jars(Cell, inner, outer))]
 #[derive(Default, Clone)]
@@ -44,7 +44,7 @@ struct Said {
 }
 
 impl tracing::field::Visit for Said {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &impl Needs) {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
         match field.name() {
             "ingredient" => self.ingredient = format!("{value:?}").trim_matches('"').into(),
             "asked_by" => self.asked_by = format!("{value:?}").trim_matches('"').into(),

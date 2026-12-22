@@ -565,9 +565,9 @@ fn spill_mutation_handles_tracked_keys_without_freezing_their_fields() {
 #[test]
 fn snapshot_bytes_survive_flush_failure_without_decoding_or_recomputing() {
     let mut fixture = Fixture::new();
-    let snapshot = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut fixture.db)).unwrap();
+    let snapshot = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut fixture.db)).unwrap();
     let mut restored = Db::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut rmp_serde::Deserializer::new(snapshot.as_slice()),
     )

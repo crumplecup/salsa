@@ -1,4 +1,8 @@
 
+//! Test that a `tracked` fn on a `salsa::interned`
+//! compiles and executes successfully.
+
+
 trait Needs: salsa::Database + salsa::Has<Name> + salsa::Has<NameAndAge<'static>> + salsa::Has<Age> + salsa::Has<Input> + salsa::Has<tracked_fn> + salsa::Has<tracked_fn2> {}
 
 #[salsa::db(jars(Name, NameAndAge<'static>, Age, Input, tracked_fn, tracked_fn2))]
@@ -10,10 +14,6 @@ struct TestDb {
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
-
-//! Test that a `tracked` fn on a `salsa::interned`
-//! compiles and executes successfully.
-
 #[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX, debug)]
 struct Name {
     name: String,

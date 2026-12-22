@@ -58,6 +58,7 @@ macro_rules! setup_tracked_fn {
         // Whether the function is given out as a value that can be called, read by a session, or read by a query,
         // for a function that is defined where nothing outside can name it: a tracked method.
         expose: $expose:tt,
+        handle: $Handle:ident,
 
         // Whether the function says where it was called from, which is what the counts of reads by place are of.
         track_sites: $track_sites:tt,
@@ -144,18 +145,19 @@ macro_rules! setup_tracked_fn {
             _priv: ::std::convert::Infallible,
         }
 
-        // What a tracked method gives out in the place of a function that nothing outside can name: a value that
-        // is the function, and is nothing else. The body of a method holds one function, so the names are not shared.
+        // What a tracked method gives out, to be read by key or called without naming the database: a value that is the
+        // function, and is nothing else.
         ::salsa::plumbing::macro_if! { $expose =>
             #[doc(hidden)]
             #[derive(Clone, Copy)]
-            struct __SalsaFn;
+            $vis struct $Handle;
 
-            #[doc(hidden)]
-            #[allow(dead_code)]
-            #[inline(always)]
-            fn __salsa_fn() -> __SalsaFn {
-                __SalsaFn
+            impl $fn_name {
+                #[doc(hidden)]
+                #[inline(always)]
+                $vis fn handle() -> $Handle {
+                    $Handle
+                }
             }
         }
 
@@ -385,7 +387,7 @@ macro_rules! setup_tracked_fn {
             $zalsa::macro_if! { $expose =>
                 $zalsa::macro_if! {
                     if $track_sites {
-                impl<$DB: $($Db)+ + $zalsa::StoresJar<$fn_name>> $zalsa::TrackedFn<$DB> for __SalsaFn {
+                impl<$DB: $($Db)+ + $zalsa::StoresJar<$fn_name>> $zalsa::TrackedFn<$DB> for $Handle {
                     type Input<$db_lt> = ($($input_ty,)*);
                     type Returned<$db_lt> = $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty);
 
@@ -397,7 +399,7 @@ macro_rules! setup_tracked_fn {
                     }
                 }
                     } else {
-                impl<$DB: $($Db)+ + $zalsa::StoresJar<$fn_name>> $zalsa::TrackedFn<$DB> for __SalsaFn {
+                impl<$DB: $($Db)+ + $zalsa::StoresJar<$fn_name>> $zalsa::TrackedFn<$DB> for $Handle {
                     type Input<$db_lt> = ($($input_ty,)*);
                     type Returned<$db_lt> = $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty);
 
@@ -413,7 +415,7 @@ macro_rules! setup_tracked_fn {
                 $zalsa::macro_if! {
                     if $needs_interner {
                     } else {
-                        impl<$DB: $($Db)+ + $zalsa::StoresJar<$fn_name>> $zalsa::KeyedFn<$DB> for __SalsaFn {
+                        impl<$DB: $($Db)+ + $zalsa::StoresJar<$fn_name>> $zalsa::KeyedFn<$DB> for $Handle {
                             type Key<$db_lt> = <$FnConfiguration<$DB> as $zalsa::function::Configuration>::SalsaStruct<$db_lt>;
                             type Output<$db_lt> = <$FnConfiguration<$DB> as $zalsa::function::Configuration>::Output<$db_lt>;
 

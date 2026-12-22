@@ -1,3 +1,5 @@
+#![cfg(all(feature = "salsa_unstable"))]
+
 
 trait Needs: salsa::Database + salsa::Has<InternedStruct<'static>> + salsa::Has<InputStruct> + salsa::Has<TrackedStruct<'static>> + salsa::Has<tracked_fn> {}
 
@@ -10,8 +12,6 @@ struct TestDb {
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
-#![cfg(all(feature = "salsa_unstable"))]
-
 #[salsa::interned(debug)]
 struct InternedStruct<'db> {
     name: String,

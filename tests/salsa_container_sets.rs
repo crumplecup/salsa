@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use salsa::container::{SaveStats, SavedFile, save};
 use salsa::{Database, Setter, Storage};
 
-trait Needs: salsa::Database + std::fmt::Debug + salsa::Has<Node> + salsa::Has<Group> + salsa::Has<group_sum> + salsa::Has<reach> + salsa::Has<member> {}
+trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<Group> + salsa::Has<group_sum> + salsa::Has<reach> + salsa::Has<member> {}
 
 impl Needs for Db {}
 
@@ -168,7 +168,7 @@ struct Said(Arc<Mutex<Vec<String>>>);
 struct Fields(String);
 
 impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &impl Needs) {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
         self.0.push_str(&format!(" {}={value:?}", field.name()));
     }
 }

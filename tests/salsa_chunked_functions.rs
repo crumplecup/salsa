@@ -9,7 +9,7 @@
 
 use salsa::{Database, Setter, Storage};
 
-trait Needs: salsa::Database + std::fmt::Debug + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<derived> + salsa::Has<keys> {}
+trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<derived> + salsa::Has<keys> {}
 
 impl Needs for Db {}
 
@@ -91,10 +91,10 @@ struct Saved {
 }
 
 fn save(db: &mut Db) -> Saved {
-    <dyn Database>::verify_persisted_memos(db);
+    salsa::PersistenceExt::verify_persisted_memos(db);
     let mut header = String::new();
     let mut segments = Vec::new();
-    <dyn Database>::save_segments(
+    salsa::PersistenceExt::save_segments(
         db,
         |part| {
             header = serde_json::to_string(part)?;
@@ -114,7 +114,7 @@ fn restore(saved: &Saved) -> Db {
     let header: salsa::SegmentHeader =
         serde_json::from_str(&saved.header).expect("the header reads back");
     for (segment, text) in &saved.segments {
-        <dyn Database>::restore_segment(
+        salsa::PersistenceExt::restore_segment(
             &mut db,
             &header,
             segment.index,
@@ -122,7 +122,7 @@ fn restore(saved: &Saved) -> Db {
         )
         .expect("the ingredient is restored");
     }
-    <dyn Database>::finish_segments(&mut db, header);
+    salsa::PersistenceExt::finish_segments(&mut db, header);
     db
 }
 
@@ -181,7 +181,7 @@ fn memos_that_were_read_after_a_restore_and_did_not_change_are_not_encoded_again
     let mut restored = restore(&first);
     Source::get(&restored).set_value(&mut restored).to(2);
     read_all(&restored);
-    <dyn Database>::set_chunk_plan(&mut restored, vec![(index, plan)]);
+    salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan)]);
     let second = save(&mut restored);
 
     assert_eq!(
@@ -219,7 +219,7 @@ fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
                         self.1 = true;
                     }
                 }
-                fn record_debug(&mut self, _: &tracing::field::Field, _: &impl Needs) {}
+                fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
             }
             let mut fields = Fields(Vec::new(), false);
             event.record(&mut fields);
@@ -251,7 +251,7 @@ fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
         let mut restored = restore(&first);
         Source::get(&restored).set_value(&mut restored).to(2);
         read_all(&restored);
-        <dyn Database>::set_chunk_plan(&mut restored, vec![(index, plan)]);
+        salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan)]);
         save(&mut restored);
     });
     let seen = counts.0.lock().expect("a lock").clone();

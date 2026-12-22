@@ -3,9 +3,9 @@
 
 use salsa::Database;
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Name<'static>> + salsa::Has<Node<'static>> + salsa::Has<make> + salsa::Has<weight_of> + salsa::Has<length_of> + salsa::Has<describe> {}
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Name<'static>> + salsa::Has<Node<'static>> + salsa::Has<make> + salsa::Has<weight_of> + salsa::Has<length_of> + salsa::Has<describe> + salsa::Has<Node_tripled> {}
 
-#[salsa::db(jars(Cell, Name<'static>, Node<'static>, make, weight_of, length_of, describe))]
+#[salsa::db(jars(Cell, Name<'static>, Node<'static>, make, weight_of, length_of, describe, Node_tripled))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -78,7 +78,7 @@ fn queries_keyed_by_tracked_interned_and_supertype_keys_run_in_a_session() {
         describe(&db, Thing::Node(node)),
     );
 
-    salsa::with_session(&db as &impl Needs, |session| {
+    salsa::with_session(&db, |session| {
         let in_session = (
             weight_of::in_session(session, session.adopt(node).unwrap()),
             length_of::in_session(session, session.adopt(name).unwrap()),
@@ -107,7 +107,7 @@ fn fields_of_interned_and_tracked_structs_are_read_from_the_slot_a_session_kept(
     let node = make(&db, cell);
     let name = Name::new(&db, "hello".to_string());
 
-    salsa::with_session(&db as &impl Needs, |session| {
+    salsa::with_session(&db, |session| {
         // An interned struct that was made elsewhere is adopted, and one made in the session is not.
         let adopted = session.adopt_slot(name).unwrap();
         assert_eq!(Name::text_in(adopted, session), name.text(&db));
@@ -137,7 +137,7 @@ fn a_tracked_method_is_called_on_the_database_of_a_session() {
     let cell = Cell::new(&db, 5);
     let node = make(&db, cell);
     let plain = node.tripled(&db);
-    salsa::with_session(&db as &impl Needs, |session| {
+    salsa::with_session(&db, |session| {
         assert_eq!(node.tripled(session.db()), plain);
         assert_eq!(plain, 315);
     })

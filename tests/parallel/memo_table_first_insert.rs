@@ -1,6 +1,8 @@
 use crate::sync::thread;
 use crate::{Knobs, KnobsDatabase};
 
+trait Needs: salsa::Database + KnobsDatabase + salsa::Has<Input> + salsa::Has<query_a> + salsa::Has<query_b> {}
+
 #[salsa::input]
 struct Input {
     #[returns(copy)]
@@ -8,14 +10,14 @@ struct Input {
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_a(db: &dyn KnobsDatabase, input: Input) -> u32 {
+fn query_a(db: &impl Needs, input: Input) -> u32 {
     db.signal(1);
     db.wait_for(2);
     input.value(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_b(db: &dyn KnobsDatabase, input: Input) -> u32 {
+fn query_b(db: &impl Needs, input: Input) -> u32 {
     db.wait_for(1);
     db.signal(2);
     input.value(db)

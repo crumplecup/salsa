@@ -282,7 +282,7 @@ fn foreign_errors_inside_the_decoder_keep_their_source_chain() {
 #[track_caller]
 fn save(db: &mut Db) -> Result<Vec<u8>, SaveError> {
     let mut bytes = Vec::new();
-    <dyn Database>::try_serialize(db, &mut serde_json::Serializer::new(&mut bytes))?;
+    salsa::PersistenceExt::try_serialize(db, &mut serde_json::Serializer::new(&mut bytes))?;
     Ok(bytes)
 }
 
@@ -295,7 +295,7 @@ fn lazy_snapshot_decode_failures_are_typed_without_a_store() {
     assert!(text.contains(&payload));
     let corrupt = text.replacen(&payload, "\"value\":[193]", 1);
     let mut db = Db::default();
-    <dyn Database>::try_deserialize(&mut db, &mut serde_json::Deserializer::from_str(&corrupt))
+    salsa::PersistenceExt::try_deserialize(&mut db, &mut serde_json::Deserializer::from_str(&corrupt))
         .unwrap();
     salsa::set_spill_store(None);
     let error = read(&db).unwrap_err();
@@ -376,7 +376,7 @@ fn segment_callbacks_cannot_swallow_a_retained_spill_failure() {
     let mut fixture = Fixture::new();
     fixture.mode(Mode::WrappedIo);
     let line = line!() + 1;
-    let error = <dyn Database>::try_save_segments::<io::Error>(
+    let error = salsa::PersistenceExt::try_save_segments::<io::Error>(
         &mut fixture.db,
         |_| Ok(()),
         |_, value| {

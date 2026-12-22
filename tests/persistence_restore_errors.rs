@@ -103,7 +103,7 @@ impl Snapshot {
         let mut header = Value::Null;
         let mut segments = Vec::new();
         let mut query = None;
-        <dyn Database>::save_segments::<serde_json::Error>(
+        salsa::PersistenceExt::save_segments::<serde_json::Error>(
             &mut db,
             |value| {
                 header = serde_json::to_value(value)?;
@@ -147,7 +147,7 @@ impl Snapshot {
     #[track_caller]
     fn restore(&self, db: &mut Db) -> Result<(), RestoreError> {
         let text = serde_json::to_string(self).unwrap();
-        <dyn Database>::try_deserialize(db, &mut serde_json::Deserializer::from_str(&text))
+        salsa::PersistenceExt::try_deserialize(db, &mut serde_json::Deserializer::from_str(&text))
     }
 }
 
@@ -251,7 +251,7 @@ fn malformed_ranges_fail_during_restore_and_keep_typed_details() {
         assert!(format!("{:?}", eyre::Report::new(error)).contains("dependency set 0, run 0"));
         // Returning an error must not leave the ingredient removed from its database.
         assert!(
-            <dyn Database>::ingredient_layout(&mut db)
+            salsa::PersistenceExt::ingredient_layout(&mut db)
                 .iter()
                 .any(|(index, _, _)| *index == snapshot.query)
         );
@@ -359,7 +359,7 @@ fn segmented_restore_has_the_same_validation_and_call_site() {
     for (index, ingredient) in &snapshot.segments {
         let bytes = serde_json::to_vec(ingredient).unwrap();
         let line = line!() + 1;
-        let result = <dyn Database>::try_restore_segment(
+        let result = salsa::PersistenceExt::try_restore_segment(
             &mut db,
             &header,
             *index,
@@ -413,7 +413,7 @@ impl Read for BrokenReader {
 fn foreign_deserializer_sources_survive_tracked_helpers_and_reporting() {
     #[track_caller]
     fn inner(db: &mut Db) -> Result<(), RestoreError> {
-        <dyn Database>::try_deserialize(db, &mut rmp_serde::Deserializer::new(BrokenReader))
+        salsa::PersistenceExt::try_deserialize(db, &mut rmp_serde::Deserializer::new(BrokenReader))
     }
     #[track_caller]
     fn outer(db: &mut Db) -> Result<(), RestoreError> {
@@ -437,7 +437,7 @@ fn foreign_deserializer_sources_survive_tracked_helpers_and_reporting() {
 #[test]
 fn a_damaged_memo_in_a_binary_snapshot_fails_with_the_error_of_the_format() {
     let mut db = populated(7);
-    let mut bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    let mut bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     // A memo is saved as a binary value of its own, keyed by "ingredient:id", that starts with its
     // three fields as an array. Make that a byte MessagePack does not use.
     let starts: Vec<usize> = (0..bytes.len() - 4)
@@ -455,7 +455,7 @@ fn a_damaged_memo_in_a_binary_snapshot_fails_with_the_error_of_the_format() {
     bytes[start] = 0xc1;
 
     let mut restored = Db::default();
-    let error = <dyn Database>::try_deserialize(
+    let error = salsa::PersistenceExt::try_deserialize(
         &mut restored,
         &mut rmp_serde::Deserializer::from_read_ref(bytes.as_slice()),
     )
@@ -513,7 +513,7 @@ fn segmented_transactions_commit_or_discard_the_entire_snapshot() {
     let revision = salsa::plumbing::current_revision(&db);
     // Abandon a partially successful restore.
     {
-        let mut txn = <dyn Database>::begin_restore(
+        let mut txn = salsa::PersistenceExt::begin_restore(
             &mut db,
             serde_json::from_value(snapshot.header.clone()).unwrap(),
         )
@@ -528,7 +528,7 @@ fn segmented_transactions_commit_or_discard_the_entire_snapshot() {
     let mut bad = Snapshot::new();
     *bad.query().field("sets") = json!([[[0, 2]]]);
     {
-        let mut txn = <dyn Database>::begin_restore(
+        let mut txn = salsa::PersistenceExt::begin_restore(
             &mut db,
             serde_json::from_value(bad.header.clone()).unwrap(),
         )
@@ -547,7 +547,7 @@ fn segmented_transactions_commit_or_discard_the_entire_snapshot() {
         }
     }
     assert_unchanged(&db, revision, &calls);
-    let mut txn = <dyn Database>::begin_restore(
+    let mut txn = salsa::PersistenceExt::begin_restore(
         &mut db,
         serde_json::from_value(snapshot.header.clone()).unwrap(),
     )
@@ -569,7 +569,7 @@ fn transaction_state_errors_preserve_the_requesting_caller() {
     let mut legacy = snapshot.header.clone();
     legacy.as_object_mut().unwrap().remove("ingredients");
     let line = line!() + 1;
-    let error = <dyn Database>::begin_restore(&mut db, serde_json::from_value(legacy).unwrap())
+    let error = salsa::PersistenceExt::begin_restore(&mut db, serde_json::from_value(legacy).unwrap())
         .err()
         .unwrap();
     assert_eq!(
@@ -577,7 +577,7 @@ fn transaction_state_errors_preserve_the_requesting_caller() {
         RestoreErrorKind::State(State::MissingManifest)
     );
     assert_eq!(error.location().line(), line);
-    let txn = <dyn Database>::begin_restore(
+    let txn = salsa::PersistenceExt::begin_restore(
         &mut db,
         serde_json::from_value(snapshot.header.clone()).unwrap(),
     )
@@ -591,7 +591,7 @@ fn transaction_state_errors_preserve_the_requesting_caller() {
         })
     );
     assert_eq!(error.location().line(), line);
-    let mut txn = <dyn Database>::begin_restore(
+    let mut txn = salsa::PersistenceExt::begin_restore(
         &mut db,
         serde_json::from_value(snapshot.header.clone()).unwrap(),
     )
@@ -615,7 +615,7 @@ fn transaction_state_errors_preserve_the_requesting_caller() {
     assert_eq!(error.location().line(), line);
     assert_eq!(read(&db), 8);
 
-    let mut txn = <dyn Database>::begin_restore(
+    let mut txn = salsa::PersistenceExt::begin_restore(
         &mut db,
         serde_json::from_value(snapshot.header.clone()).unwrap(),
     )
@@ -676,10 +676,10 @@ struct BinarySnapshot {
 
 fn binary_snapshot() -> BinarySnapshot {
     let mut db = populated(41);
-    let bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     let mut header = Value::Null;
     let mut segments = Vec::new();
-    <dyn Database>::save_segments::<rmp_serde::encode::Error>(
+    salsa::PersistenceExt::save_segments::<rmp_serde::encode::Error>(
         &mut db,
         |value| {
             header = serde_json::to_value(value).unwrap();
@@ -711,13 +711,13 @@ fn io_failures_at_every_snapshot_byte_retain_sources_and_existing_memos() {
     for end in 0..bytes.len() {
         let mut decoder = rmp_serde::Deserializer::new(FailsAfter(&bytes[..end]));
         let line = line!() + 1;
-        let result = <dyn Database>::try_deserialize(&mut db, &mut decoder);
+        let result = salsa::PersistenceExt::try_deserialize(&mut db, &mut decoder);
         assert_foreign_chain(result.unwrap_err(), line);
         assert_unchanged(&db, revision, &calls);
     }
     for (position, (index, bytes)) in segments.iter().enumerate() {
         for end in 0..bytes.len() {
-            let mut txn = <dyn Database>::begin_restore(
+            let mut txn = salsa::PersistenceExt::begin_restore(
                 &mut db,
                 serde_json::from_value(header.clone()).unwrap(),
             )
@@ -757,7 +757,7 @@ fn unwinding_discards_staged_state_and_a_caught_panic_aborts_the_transaction() {
     let calls = salsa::plumbing::extension::<Calls, _>(&db);
     let revision = salsa::plumbing::current_revision(&db);
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        <dyn Database>::try_deserialize(
+        salsa::PersistenceExt::try_deserialize(
             &mut db,
             &mut rmp_serde::Deserializer::new(PanicsAfter(&bytes[..bytes.len() - 1])),
         )
@@ -767,7 +767,7 @@ fn unwinding_discards_staged_state_and_a_caught_panic_aborts_the_transaction() {
     assert!(panic.is::<ForeignCause>());
     assert_unchanged(&db, revision, &calls);
     let mut txn =
-        <dyn Database>::begin_restore(&mut db, serde_json::from_value(header).unwrap()).unwrap();
+        salsa::PersistenceExt::begin_restore(&mut db, serde_json::from_value(header).unwrap()).unwrap();
     for (index, bytes) in &segments[..segments.len() - 1] {
         txn.restore_segment(*index, &mut rmp_serde::Deserializer::new(&bytes[..]))
             .unwrap();
@@ -804,7 +804,7 @@ fn invalid_manifests_and_full_snapshot_layouts_are_typed_and_atomic() {
         } else {
             State::InvalidIngredient {
                 index,
-                count: <dyn Database>::ingredient_layout(&mut Db::default()).len(),
+                count: salsa::PersistenceExt::ingredient_layout(&mut Db::default()).len(),
             }
         };
         snapshot.segments.push((index, Ingredient(Vec::new())));
@@ -820,7 +820,7 @@ fn invalid_manifests_and_full_snapshot_layouts_are_typed_and_atomic() {
             RestoreErrorKind::State(expected)
         );
         assert_unchanged(&db, revision, &calls);
-        let error = <dyn Database>::begin_restore(
+        let error = salsa::PersistenceExt::begin_restore(
             &mut db,
             serde_json::from_value(snapshot.header).unwrap(),
         )
@@ -846,7 +846,7 @@ fn invalid_manifests_and_full_snapshot_layouts_are_typed_and_atomic() {
         RestoreErrorKind::State(State::IngredientOrder { index })
     );
     let error =
-        <dyn Database>::begin_restore(&mut db, serde_json::from_value(snapshot.header).unwrap())
+        salsa::PersistenceExt::begin_restore(&mut db, serde_json::from_value(snapshot.header).unwrap())
             .err()
             .unwrap();
     assert_eq!(
@@ -885,7 +885,7 @@ fn a_panicking_old_value_destructor_cannot_leave_old_allocation_caches() {
     let old = Entry::new(&db, 100);
     assert_eq!(node(&db, old).value(&db), 100);
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        <dyn Database>::try_deserialize(&mut db, &mut serde_json::Deserializer::from_str(&text))
+        salsa::PersistenceExt::try_deserialize(&mut db, &mut serde_json::Deserializer::from_str(&text))
             .unwrap();
     }))
     .unwrap_err();
@@ -935,14 +935,14 @@ fn replacement_retains_host_eviction_policy_and_rebuilds_allocation_caches() {
     let first = Entry::new(&source, 41);
     assert_eq!(node(&source, first).value(&source), 41);
     Token::new(&source, "incoming");
-    let bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut source)).unwrap();
+    let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut source)).unwrap();
     let mut db = Db::default();
     // Populate both the old input and interned per-thread page caches.
     let old = Entry::new(&db, 7);
     assert_eq!(node(&db, old).value(&db), 7);
     Token::new(&db, "old");
     lru_value::set_lru_capacity(&mut db, 0); // unlimited, overriding the declaration's eight
-    <dyn Database>::try_deserialize(&mut db, &mut rmp_serde::Deserializer::new(&bytes[..]))
+    salsa::PersistenceExt::try_deserialize(&mut db, &mut rmp_serde::Deserializer::new(&bytes[..]))
         .unwrap();
     assert_eq!(node(&db, first).value(&db), 41);
     let token = Token::new(&db, "incoming");

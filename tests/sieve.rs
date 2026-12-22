@@ -8,9 +8,9 @@ use common::LogDatabase;
 use salsa::Database as _;
 use test_log::test;
 
-trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> {}
+trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<MyInput_read> {}
 
-common::databases!(jars(MyInput));
+common::databases!(jars(MyInput, MyInput_read));
 
 impl Needs for LoggerDatabase {}
 

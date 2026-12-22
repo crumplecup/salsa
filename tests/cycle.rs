@@ -6,13 +6,13 @@
 mod common;
 use common::LogDatabase;
 use expect_test::expect;
-use salsa::{Database as Db,  as DbImpl, Durability, Setter};
+use salsa::{Database as Db, Durability, Setter};
 #[cfg(not(miri))]
 use test_log::test;
 
-trait Needs: salsa::Database + Db + salsa::Has<Inputs> + salsa::Has<Input> + salsa::Has<Interned> + salsa::Has<Input> + salsa::Has<Interned> + salsa::Has<min_iterate> + salsa::Has<max_iterate> + salsa::Has<min_panic> + salsa::Has<max_panic> {}
+trait Needs: salsa::Database + Db + salsa::Has<Inputs> + salsa::Has<Input> + salsa::Has<Interned> + salsa::Has<min_iterate> + salsa::Has<max_iterate> + salsa::Has<min_panic> + salsa::Has<max_panic> + salsa::Has<Input_head> + salsa::Has<Input_query_a> + salsa::Has<Input_query_b> + salsa::Has<Input_query_c> + salsa::Has<Input_query_d> + salsa::Has<Input_query_hot> {}
 
-#[salsa::db(jars(Inputs, Input, Interned, Input, Interned, min_iterate, max_iterate, min_panic, max_panic))]
+#[salsa::db(jars(Inputs, Input, Interned, min_iterate, max_iterate, min_panic, max_panic, Input_head, Input_query_a, Input_query_b, Input_query_c, Input_query_d, Input_query_hot))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -20,7 +20,7 @@ struct TestDb {
 
 impl salsa::Database for TestDb {}
 
-common::databases!(jars(Inputs, Input, Interned, Input, Interned, min_iterate, max_iterate, min_panic, max_panic));
+common::databases!(jars(Inputs, Input, Interned, min_iterate, max_iterate, min_panic, max_panic, Input_head, Input_query_a, Input_query_b, Input_query_c, Input_query_d, Input_query_hot));
 
 impl Needs for LoggerDatabase {}
 

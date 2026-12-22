@@ -1,4 +1,7 @@
 
+//! It's possible to call a Salsa query from within a cycle recovery fn.
+
+
 trait Needs: salsa::Database + salsa::Has<fallback_value> + salsa::Has<query> {}
 
 #[salsa::db(jars(fallback_value, query))]
@@ -10,9 +13,6 @@ struct TestDb {
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
-
-//! It's possible to call a Salsa query from within a cycle recovery fn.
-
 #[salsa::tracked(returns(copy))]
 fn fallback_value(_db: &impl Needs) -> u32 {
     10

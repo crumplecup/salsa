@@ -62,11 +62,11 @@ fn saved_and_restored(values: &[usize]) -> (Vec<u64>, Vec<u64>) {
         ids(&db);
     }
     let before = ids(&db);
-    let saved = serde_json::to_string(&<dyn Database>::as_serialize(&mut db))
+    let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .expect("the database is serialized");
 
     let mut restored = Db::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(&saved),
     )

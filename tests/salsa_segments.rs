@@ -57,10 +57,10 @@ struct Saved {
 }
 
 fn save(db: &mut Db) -> Saved {
-    <dyn Database>::verify_persisted_memos(db);
+    salsa::PersistenceExt::verify_persisted_memos(db);
     let mut header = Vec::new();
     let mut segments = Vec::new();
-    <dyn Database>::save_segments::<rmp_serde::encode::Error>(
+    salsa::PersistenceExt::save_segments::<rmp_serde::encode::Error>(
         db,
         |part| {
             rmp_serde::encode::write(&mut header, part)?;
@@ -82,7 +82,7 @@ fn restore(saved: &Saved) -> Db {
     let header: salsa::SegmentHeader =
         rmp_serde::from_slice(&saved.header).expect("a header reads back");
     for (index, name, bytes) in &saved.segments {
-        <dyn Database>::restore_segment(
+        salsa::PersistenceExt::restore_segment(
             &mut db,
             &header,
             *index,
@@ -90,7 +90,7 @@ fn restore(saved: &Saved) -> Db {
         )
         .unwrap_or_else(|error| panic!("restoring {name}: {error}"));
     }
-    <dyn Database>::finish_segments(&mut db, header);
+    salsa::PersistenceExt::finish_segments(&mut db, header);
     db
 }
 

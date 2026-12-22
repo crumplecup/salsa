@@ -48,6 +48,6 @@ fn deleted_tracked_structs_are_not_persisted() {
     input.set_enabled(&mut db).to(false);
     assert!(maybe_entity(&db, input).is_none());
 
-    let serialized = serde_json::to_string(&<dyn salsa::Database>::as_serialize(&mut db)).unwrap();
+    let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     assert!(!serialized.contains(DELETED_VALUE));
 }

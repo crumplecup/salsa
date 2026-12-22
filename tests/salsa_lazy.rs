@@ -67,13 +67,13 @@ fn read(db: &Db, count: usize) -> Vec<String> {
 }
 
 fn save(db: &mut Db) -> String {
-    serde_json::to_string(&<dyn Database>::as_serialize(db))
+    serde_json::to_string(&salsa::PersistenceExt::as_serialize(db))
         .unwrap_or_else(|error| panic!("serializing: {error}"))
 }
 
 fn restore(saved: &str) -> Db {
     let mut restored = Db::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(saved),
     )
@@ -174,7 +174,7 @@ fn a_streaming_restore_keeps_values_lazy_and_the_saved_bytes_unchanged() {
     let mut db = Db::default();
     Source::new(&db, 1);
     read(&db, KEYS);
-    let saved = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db))
+    let saved = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db))
         .unwrap_or_else(|error| panic!("serializing: {error}"));
     drop(db);
 
@@ -183,7 +183,7 @@ fn a_streaming_restore_keeps_values_lazy_and_the_saved_bytes_unchanged() {
     let encoded = ENCODED.load(Ordering::SeqCst);
     let mut restored = Db::default();
     let reader = std::io::BufReader::with_capacity(7, saved.as_slice());
-    <dyn Database>::deserialize(&mut restored, &mut rmp_serde::Deserializer::new(reader))
+    salsa::PersistenceExt::deserialize(&mut restored, &mut rmp_serde::Deserializer::new(reader))
         .unwrap_or_else(|error| panic!("deserializing from reader: {error}"));
     assert_eq!(DECODED.load(Ordering::SeqCst), decoded);
     assert_eq!(EXECUTED.load(Ordering::SeqCst), executed);
@@ -191,7 +191,7 @@ fn a_streaming_restore_keeps_values_lazy_and_the_saved_bytes_unchanged() {
     assert_eq!(read(&restored, 5)[3], "3:1");
     assert_eq!(DECODED.load(Ordering::SeqCst) - decoded, 5);
     assert_eq!(EXECUTED.load(Ordering::SeqCst), executed);
-    let again = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut restored))
+    let again = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut restored))
         .unwrap_or_else(|error| panic!("serializing again: {error}"));
     assert_eq!(ENCODED.load(Ordering::SeqCst), encoded);
     assert_eq!(again, saved);

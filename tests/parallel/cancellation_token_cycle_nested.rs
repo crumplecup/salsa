@@ -8,8 +8,14 @@
 //! can take effect.
 use salsa::Database;
 
-use crate::setup::{Knobs, KnobsDatabase};
+use crate::setup::{KnobsDatabase};
 use crate::sync::thread;
+
+trait Needs: salsa::Database + KnobsDatabase + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> + salsa::Has<query_d> + salsa::Has<query_e> + salsa::Has<query_f> + salsa::Has<query_h> {}
+
+crate::setup::knobs!(jars(query_a, query_b, query_c, query_d, query_e, query_f, query_h));
+
+impl Needs for Knobs {}
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)]
 struct CycleValue(u32);
@@ -18,18 +24,18 @@ const MIN: CycleValue = CycleValue(0);
 const MAX: CycleValue = CycleValue(3);
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_a(db: &dyn KnobsDatabase) -> CycleValue {
+fn query_a(db: &impl Needs) -> CycleValue {
     query_b(db)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_b(db: &dyn KnobsDatabase) -> CycleValue {
+fn query_b(db: &impl Needs) -> CycleValue {
     let c_value = query_c(db);
     CycleValue(c_value.0 + 1).min(MAX)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_c(db: &dyn KnobsDatabase) -> CycleValue {
+fn query_c(db: &impl Needs) -> CycleValue {
     let d_value = query_d(db);
     let e_value = query_e(db);
     let b_value = query_b(db);
@@ -38,17 +44,17 @@ fn query_c(db: &dyn KnobsDatabase) -> CycleValue {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_d(db: &dyn KnobsDatabase) -> CycleValue {
+fn query_d(db: &impl Needs) -> CycleValue {
     query_c(db)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_e(db: &dyn KnobsDatabase) -> CycleValue {
+fn query_e(db: &impl Needs) -> CycleValue {
     query_c(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_f(db: &dyn KnobsDatabase) -> CycleValue {
+fn query_f(db: &impl Needs) -> CycleValue {
     let c = query_c(db);
     // this should trigger cancellation again
     query_h(db);
@@ -56,12 +62,12 @@ fn query_f(db: &dyn KnobsDatabase) -> CycleValue {
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_h(db: &dyn KnobsDatabase) {
+fn query_h(db: &impl Needs) {
     _ = db;
 }
 
 fn initial(
-    db: &dyn KnobsDatabase,
+    db: &impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&CycleValue>,
 ) -> CycleValue {

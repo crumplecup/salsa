@@ -11,7 +11,7 @@
 use salsa::plumbing::{AsId, FromId};
 use salsa::{Database, Setter, Storage};
 
-trait Needs: salsa::Database + std::fmt::Debug + salsa::Has<Switch> + salsa::Has<Module<'static>> + salsa::Has<Item<'static>> + salsa::Has<modules> + salsa::Has<describe> + salsa::Has<stable> {}
+trait Needs: salsa::Database + salsa::Has<Switch> + salsa::Has<Module<'static>> + salsa::Has<Item<'static>> + salsa::Has<modules> + salsa::Has<describe> + salsa::Has<stable> {}
 
 impl Needs for Db {}
 
@@ -77,11 +77,11 @@ fn a_memo_of_an_item_of_a_module_that_is_gone_is_forgotten_and_not_run_again() {
     assert_eq!(modules(&db, switch).len(), 1);
 
     // What was computed for the item of the module that is gone is forgotten, and nothing else.
-    let forgotten = <dyn Database>::forget_memos_for_inputs(&mut db, &[gone]);
+    let forgotten = salsa::Database::forget_memos_for_inputs(&mut db, &[gone]);
     assert_eq!(forgotten, 1);
 
     // Verifying every persisted memo, as a save does, does not run the memo of the item that is gone.
-    <dyn Database>::verify_persisted_memos(&db);
+    salsa::PersistenceExt::verify_persisted_memos(&db);
     assert_eq!(describe(&db, Item::from_id(kept)), "a:1");
 }
 
@@ -93,11 +93,11 @@ fn a_tracked_struct_says_whether_it_exists_deleted_or_replaced_without_being_rea
     let b = {
         let all = modules(&db, switch);
         assert_eq!(
-            <dyn Database>::existence(&db, all[0].as_id()),
+            salsa::Database::existence(&db, all[0].as_id()),
             Existence::Exists
         );
         assert_eq!(
-            <dyn Database>::existence(&db, all[1].as_id()),
+            salsa::Database::existence(&db, all[1].as_id()),
             Existence::Exists
         );
         all[1].as_id()
@@ -106,14 +106,14 @@ fn a_tracked_struct_says_whether_it_exists_deleted_or_replaced_without_being_rea
     // `b` is not made again: it is deleted, and asking says so; its fields are not read.
     switch.set_on(&mut db).to(false);
     assert_eq!(modules(&db, switch).len(), 1);
-    assert_eq!(<dyn Database>::existence(&db, b), Existence::Deleted);
+    assert_eq!(salsa::Database::existence(&db, b), Existence::Deleted);
 
     // Made again, it takes the slot back with the next generation: the old id is not the new struct.
     switch.set_on(&mut db).to(true);
     let again = modules(&db, switch)[1].as_id();
     assert_ne!(again, b);
-    assert_eq!(<dyn Database>::existence(&db, again), Existence::Exists);
-    assert_eq!(<dyn Database>::existence(&db, b), Existence::Replaced);
+    assert_eq!(salsa::Database::existence(&db, again), Existence::Exists);
+    assert_eq!(salsa::Database::existence(&db, b), Existence::Replaced);
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn a_query_says_which_keys_it_holds_a_memo_for() {
         describe(&db, items[2]);
         (vec![items[0].as_id(), items[2].as_id()], items[1].as_id())
     };
-    let mut held = <dyn Database>::memo_keys(&mut db, &["describe"]);
+    let mut held = salsa::Database::memo_keys(&mut db, &["describe"]);
     held.sort_by_key(|id| id.as_bits());
     let mut asked = asked;
     asked.sort_by_key(|id| id.as_bits());
@@ -172,9 +172,9 @@ fn what_changed_while_a_switch_was_on_is_forgotten_and_what_did_not_is_kept() {
     switch.set_on(&mut db).to(false);
     let _ = modules(&db, switch);
 
-    let held = |db: &mut Db, name: &str| <dyn Database>::memo_keys(db, &[name]);
+    let held = |db: &mut Db, name: &str| salsa::Database::memo_keys(db, &[name]);
     assert!(held(&mut db, "describe").contains(&gone));
-    let forgotten = <dyn Database>::forget_memos_changed_after(&mut db, before);
+    let forgotten = salsa::Database::forget_memos_changed_after(&mut db, before);
     assert!(
         forgotten >= 1,
         "what was made while the switch was on is forgotten"
@@ -205,7 +205,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DeadReads {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         struct Fields(String, String);
         impl tracing::field::Visit for Fields {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &impl Needs) {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
                 match field.name() {
                     "struct_kind" => self.0 = format!("{value:?}"),
                     "state" => self.1 = format!("{value:?}"),
@@ -236,7 +236,7 @@ fn a_read_of_a_tracked_struct_that_is_gone_says_which_before_it_fails() {
     };
     switch.set_on(&mut db).to(false);
     assert_eq!(modules(&db, switch).len(), 1);
-    assert_eq!(<dyn Database>::existence(&db, b), salsa::Existence::Deleted);
+    assert_eq!(salsa::Database::existence(&db, b), salsa::Existence::Deleted);
 
     let reads = DeadReads::default();
     let subscriber = tracing_subscriber::registry().with(reads.clone());

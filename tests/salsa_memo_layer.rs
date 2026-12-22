@@ -58,7 +58,7 @@ fn after_a_layer_kept_across_revisions_nothing_read_the_key_in() -> (usize, usiz
     let mut db = Db::default();
     let setting = Setting::new(&db, 1);
     let before = outer(&db);
-    <dyn Database>::record_memo_layer(&mut db);
+    salsa::Database::record_memo_layer(&mut db);
     // The flip: the payload of the key is made again with another setting, so the memo it had is kept.
     setting.set_value(&mut db).to(2);
     let flipped = outer(&db);
@@ -66,7 +66,7 @@ fn after_a_layer_kept_across_revisions_nothing_read_the_key_in() -> (usize, usiz
     setting.set_value(&mut db).to(1);
     setting.set_value(&mut db).to(1);
     setting.set_value(&mut db).to(1);
-    let layer = <dyn Database>::end_memo_layer(&mut db);
+    let layer = salsa::Database::end_memo_layer(&mut db);
     assert!(
         !layer.is_empty(),
         "not vacuous: the layer holds what the flip replaced"
@@ -113,7 +113,7 @@ fn makers_made_out_of_date_by_a_flip_to(flipped: usize) -> String {
         0,
         "not vacuous: the struct is made before the flip"
     );
-    <dyn Database>::record_memo_layer(&mut db);
+    salsa::Database::record_memo_layer(&mut db);
     setting.set_value(&mut db).to(flipped);
     assert_eq!(
         tens(&db),
@@ -121,7 +121,7 @@ fn makers_made_out_of_date_by_a_flip_to(flipped: usize) -> String {
         "not vacuous: the flip runs the maker"
     );
     setting.set_value(&mut db).to(1);
-    format!("{:?}", <dyn Database>::end_memo_layer(&mut db))
+    format!("{:?}", salsa::Database::end_memo_layer(&mut db))
 }
 
 #[test]
@@ -144,7 +144,7 @@ fn a_maker_whose_struct_the_flip_changed_a_field_of_is_run_again_by_the_swap() {
 
 fn recorded_fields(db: &mut Db) -> (Setting, salsa::MemoLayer) {
     let setting = Setting::new(db, 1);
-    assert!(<dyn Database>::keep_fields_over_layers::<
+    assert!(salsa::PersistenceExt::keep_fields_over_layers::<
         Cell<'static>,
         (usize, usize),
     >(db));
@@ -241,12 +241,12 @@ fn restored_storage_rejects_layers_from_its_previous_allocations() {
         // The legacy decoder requires persisted slots to be empty. Its empty snapshot
         // still invalidates layers because it offers no atomic rollback guarantee.
         let marker = atomic.then(|| PersistedMarker::new(&owner, 41));
-        let bytes = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut owner)).unwrap();
+        let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut owner)).unwrap();
         let mut deserializer = rmp_serde::Deserializer::new(&bytes[..]);
         if atomic {
-            <dyn Database>::try_deserialize(&mut owner, &mut deserializer).unwrap();
+            salsa::PersistenceExt::try_deserialize(&mut owner, &mut deserializer).unwrap();
         } else {
-            <dyn Database>::deserialize(&mut owner, &mut deserializer).unwrap();
+            salsa::PersistenceExt::deserialize(&mut owner, &mut deserializer).unwrap();
         }
         if let Some(marker) = marker {
             assert_eq!(marker.value(&owner), 41);
@@ -262,7 +262,7 @@ fn restored_storage_rejects_layers_from_its_previous_allocations() {
 fn failed_atomic_restore_preserves_layer_ownership() {
     let mut owner = Db::default();
     let (setting, layer) = recorded_fields(&mut owner);
-    assert!(<dyn Database>::try_deserialize(
+    assert!(salsa::PersistenceExt::try_deserialize(
         &mut owner,
         &mut rmp_serde::Deserializer::new(&[0xc1][..]),
     )

@@ -87,7 +87,7 @@ impl Needs for TestDb {}
 fn a_public_query_is_called_in_a_session_from_another_module() {
     let db = TestDb::default();
     let cell = Cell::new(&db, 4);
-    let answer = salsa::with_session(&db as &impl Needs, |session| {
+    let answer = salsa::with_session(&db, |session| {
         double::in_session(session, session.adopt(cell).unwrap())
     });
     assert_eq!(answer.unwrap(), 8);
@@ -97,7 +97,7 @@ fn a_public_query_is_called_in_a_session_from_another_module() {
 fn a_query_that_gives_a_borrowed_result_and_one_that_is_crate_visible_are_too() {
     let db = TestDb::default();
     let cell = Cell::new(&db, 5);
-    salsa::with_session(&db as &impl Needs, |session| {
+    salsa::with_session(&db, |session| {
         assert_eq!(
             label::in_session(session, session.adopt(cell).unwrap()),
             "cell 5"
@@ -122,7 +122,7 @@ fn a_key_that_has_the_lifetime_of_the_database_is_adopted_and_read_in_a_session(
     let db = TestDb::default();
     let cell = Cell::new(&db, 7);
     let item = make(&db, cell);
-    salsa::with_session(&db as &impl Needs, |session| {
+    salsa::with_session(&db, |session| {
         assert_eq!(
             number_of::in_session(session, session.adopt(item).unwrap()),
             107

@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Setter};
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Has<many_doubles> + salsa::Has<many_triples> {}
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Has<many_doubles> + salsa::Has<Cell_tripled> + salsa::Has<Cell_quadrupled> + salsa::Has<Cell_scaled> + salsa::Has<many_triples> {}
 
-#[salsa::db(jars(Cell, double, many_doubles, many_triples))]
+#[salsa::db(jars(Cell, double, many_doubles, Cell_tripled, Cell_quadrupled, Cell_scaled, many_triples))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,

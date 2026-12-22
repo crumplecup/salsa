@@ -1,3 +1,7 @@
+#![cfg(not(feature = "inventory"))]
+//! A tracked function brings the jars of the structs it is over: registering the function alone is enough, and registering the struct as
+//! well, before or after, is the same database.
+
 
 trait Needs: salsa::Database + salsa::Has<Number> {}
 
@@ -12,10 +16,6 @@ impl salsa::Database for TestDb {}
 impl Needs for DatabaseImpl {}
 
 impl Needs for TestDb {}
-#![cfg(not(feature = "inventory"))]
-//! A tracked function brings the jars of the structs it is over: registering the function alone is enough, and registering the struct as
-//! well, before or after, is the same database.
-
 mod ingredients {
     #[salsa::input]
     pub(super) struct Number {

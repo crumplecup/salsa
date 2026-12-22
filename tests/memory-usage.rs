@@ -141,7 +141,7 @@ fn test() {
     let _string1 = input_to_string(&db);
     let _string2 = input_to_string_get_size(&db);
 
-    let memory_usage = <dyn salsa::Database>::memory_usage(&mut db);
+    let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db);
 
     let input_info = memory_usage
         .structs
@@ -521,14 +521,14 @@ fn cancellation_does_not_allocate_extra_for_ordinary_memos() {
     let input2 = MyInput::new(&db, "a".repeat(150));
 
     assert_eq!(input_to_length(&db, input1), 50);
-    let before = <dyn salsa::Database>::memory_usage(&mut db);
+    let before = salsa::MemoryUsageExt::memory_usage(&mut db);
     let before = &before.queries["input_to_length"];
     assert_eq!(before.count(), 1);
 
     db.trigger_lru_eviction();
 
     assert_eq!(input_to_length(&db, input2), 150);
-    let after = <dyn salsa::Database>::memory_usage(&mut db);
+    let after = salsa::MemoryUsageExt::memory_usage(&mut db);
     let after = &after.queries["input_to_length"];
     assert_eq!(after.count(), 2);
     assert_eq!(after.size_of_metadata(), before.size_of_metadata() * 2);
@@ -544,12 +544,12 @@ fn never_change_query_discards_edges() {
     let mutable = MyInput::new(&db, "a".repeat(150));
 
     assert_eq!(input_to_length(&db, never_change), 50);
-    let before = <dyn salsa::Database>::memory_usage(&mut db);
+    let before = salsa::MemoryUsageExt::memory_usage(&mut db);
     let before = &before.queries["input_to_length"];
     assert_eq!(before.count(), 1);
 
     assert_eq!(input_to_length(&db, mutable), 150);
-    let after = <dyn salsa::Database>::memory_usage(&mut db);
+    let after = salsa::MemoryUsageExt::memory_usage(&mut db);
     let after = &after.queries["input_to_length"];
     assert_eq!(after.count(), 2);
     assert!(after.size_of_metadata() > before.size_of_metadata() * 2);
@@ -565,12 +565,12 @@ fn never_change_cycle_query_discards_edges_after_converging() {
     let mutable = MyInput::new(&db, "a".repeat(150));
 
     assert_eq!(cycle_input_to_length(&db, never_change), 50);
-    let before = <dyn salsa::Database>::memory_usage(&mut db);
+    let before = salsa::MemoryUsageExt::memory_usage(&mut db);
     let before = &before.queries["cycle_input_to_length"];
     assert_eq!(before.count(), 1);
 
     assert_eq!(cycle_input_to_length(&db, mutable), 150);
-    let after = <dyn salsa::Database>::memory_usage(&mut db);
+    let after = salsa::MemoryUsageExt::memory_usage(&mut db);
     let after = &after.queries["cycle_input_to_length"];
     assert_eq!(after.count(), 2);
     assert!(after.size_of_metadata() > before.size_of_metadata() * 2);
@@ -590,7 +590,7 @@ fn structs_that_hold_memos_are_measured_through_their_slots() {
     let interned = input_to_interned(&db, input);
     assert_eq!(interned_field_length(&db, interned), 10);
 
-    let memory_usage = <dyn salsa::Database>::memory_usage(&mut db);
+    let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db);
     for name in ["MyInput", "MyTracked", "MyInterned"] {
         let info = memory_usage
             .structs
@@ -611,7 +611,7 @@ fn page_info_tracks_allocated_slots_after_tracked_struct_deletion() {
     input.set_field(&mut db).to(String::new());
     assert!(maybe_input_to_tracked(&db, input).is_none());
 
-    let memory_usage = <dyn salsa::Database>::memory_usage(&mut db);
+    let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db);
     let tracked = memory_usage
         .structs
         .iter()
@@ -665,7 +665,7 @@ mod cancellation {
 
         let snapshot = db.clone();
         let worker = thread::spawn(move || {
-            let memory_usage = <dyn salsa::Database>::memory_usage(&mut db);
+            let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db);
             (db, memory_usage)
         });
 

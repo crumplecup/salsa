@@ -40,7 +40,7 @@ fn cancelled_db() -> (salsa::TestDb, Cell) {
 fn a_job_that_is_not_cancelled_is_ok() {
     let db = TestDb::default();
     let cell = Cell::new(&db, 4);
-    let got = salsa::with_session(&db as &impl Needs, |session| {
+    let got = salsa::with_session(&db, |session| {
         double::in_session(session, session.adopt(cell).unwrap())
     });
     assert_eq!(got.unwrap(), 8);
@@ -49,7 +49,7 @@ fn a_job_that_is_not_cancelled_is_ok() {
 #[test]
 fn a_cancellation_that_ends_the_job_is_given_back() {
     let (db, cell) = cancelled_db();
-    let got = salsa::with_session(&db as &impl Needs, |session| {
+    let got = salsa::with_session(&db, |session| {
         double::in_session(session, session.adopt(cell).unwrap())
     });
     assert!(matches!(got, Err(Cancelled::Local)), "{got:?}");
@@ -58,7 +58,7 @@ fn a_cancellation_that_ends_the_job_is_given_back() {
 #[test]
 fn a_cancellation_the_job_swallowed_is_given_back_all_the_same() {
     let (db, cell) = cancelled_db();
-    let got = salsa::with_session(&db as &impl Needs, |session| {
+    let got = salsa::with_session(&db, |session| {
         let key = session.adopt(cell).unwrap();
         // The job catches the unwind and goes on, as code that is careless of unwinding may.
         let swallowed = Cancelled::catch(AssertUnwindSafe(|| double::in_session(session, key)));
@@ -71,7 +71,7 @@ fn a_cancellation_the_job_swallowed_is_given_back_all_the_same() {
 #[test]
 fn a_cancellation_does_not_outlast_its_session() {
     let (db, cell) = cancelled_db();
-    let first = salsa::with_session(&db as &impl Needs, |session| {
+    let first = salsa::with_session(&db, |session| {
         double::in_session(session, session.adopt(cell).unwrap())
     });
     assert!(first.is_err());
@@ -79,7 +79,7 @@ fn a_cancellation_does_not_outlast_its_session() {
     // Another database on the same thread is not cancelled, and the earlier one is not held against it.
     let other = TestDb::default();
     let cell = Cell::new(&other, 5);
-    let second = salsa::with_session(&other as &impl Needs, |session| {
+    let second = salsa::with_session(&other, |session| {
         double::in_session(session, session.adopt(cell).unwrap())
     });
     assert_eq!(second.unwrap(), 10);
@@ -88,9 +88,9 @@ fn a_cancellation_does_not_outlast_its_session() {
 #[test]
 fn a_cancelled_session_inside_a_session_cancels_the_one_around_it() {
     let (db, cell) = cancelled_db();
-    let got = salsa::with_session(&db as &impl Needs, |_outer| {
+    let got = salsa::with_session(&db, |_outer| {
         // The inner result is dropped, so the outer job would return normally.
-        let _ = salsa::with_session(&db as &impl Needs, |session| {
+        let _ = salsa::with_session(&db, |session| {
             double::in_session(session, session.adopt(cell).unwrap())
         });
         7
@@ -102,7 +102,7 @@ fn a_cancelled_session_inside_a_session_cancels_the_one_around_it() {
 fn a_panic_that_is_not_a_cancellation_is_not_caught() {
     let db = TestDb::default();
     let payload = panic::catch_unwind(AssertUnwindSafe(|| {
-        let _ = salsa::with_session(&db as &impl Needs, |_session| {
+        let _ = salsa::with_session(&db, |_session| {
             panic!("not a cancellation");
         });
     }))

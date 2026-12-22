@@ -37,5 +37,5 @@ fn never_change_dependency_must_be_persistable() {
     query(&db);
 
     let _serialized =
-        serde_json::to_string_pretty(&<dyn salsa::Database>::as_serialize(&mut db)).unwrap();
+        serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
 }

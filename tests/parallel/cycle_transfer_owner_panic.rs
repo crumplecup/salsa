@@ -6,6 +6,8 @@ use salsa::Setter;
 use crate::sync::thread;
 use crate::{Knobs, KnobsDatabase};
 
+trait Needs: salsa::Database + KnobsDatabase + salsa::Has<Input> + salsa::Has<owner> + salsa::Has<participant> + salsa::Has<inner> {}
+
 #[salsa::input]
 struct Input {
     #[returns(copy)]
@@ -32,7 +34,7 @@ impl PartialEq for Value {
 }
 
 #[salsa::tracked(returns(clone), cycle_initial = initial_owner)]
-fn owner(db: &dyn KnobsDatabase, input: Input) -> Value {
+fn owner(db: &impl Needs, input: Input) -> Value {
     Value {
         epoch: input.epoch(db),
         value: participant(db, input),
@@ -40,7 +42,7 @@ fn owner(db: &dyn KnobsDatabase, input: Input) -> Value {
 }
 
 fn initial_owner(
-    db: &dyn KnobsDatabase,
+    db: &impl Needs,
     _: salsa::Id,
     _last_provisional_value: Option<&Value>,
     input: Input,
@@ -52,7 +54,7 @@ fn initial_owner(
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
-fn participant(db: &dyn KnobsDatabase, input: Input) -> u32 {
+fn participant(db: &impl Needs, input: Input) -> u32 {
     if input.epoch(db) == 1 {
         db.signal(1);
         db.wait_for(2);
@@ -65,7 +67,7 @@ fn participant(db: &dyn KnobsDatabase, input: Input) -> u32 {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
-fn inner(db: &dyn KnobsDatabase, input: Input) -> u32 {
+fn inner(db: &impl Needs, input: Input) -> u32 {
     participant(db, input)
 }
 

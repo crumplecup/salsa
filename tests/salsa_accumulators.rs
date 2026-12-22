@@ -10,7 +10,7 @@
 use salsa::{Accumulator, Database, Setter, Storage};
 use std::sync::{Arc, Mutex};
 
-trait Needs: salsa::Database + TestDb + std::fmt::Debug + salsa::Has<State> + salsa::Has<Diagnostic> + salsa::Has<Key<'static>> + salsa::Has<leaf_query> + salsa::Has<transient> + salsa::Has<root> + salsa::Has<unsaved_producer> + salsa::Has<unsaved_parent> + salsa::Has<direct> + salsa::Has<optional> {}
+trait Needs: salsa::Database + TestDb + salsa::Has<State> + salsa::Has<Diagnostic> + salsa::Has<Key<'static>> + salsa::Has<leaf_query> + salsa::Has<transient> + salsa::Has<root> + salsa::Has<unsaved_producer> + salsa::Has<unsaved_parent> + salsa::Has<direct> + salsa::Has<optional> {}
 
 impl Needs for Db {}
 
@@ -128,16 +128,15 @@ fn new_db(bits: u32) -> Db {
 }
 
 fn restore(db: &mut Db) -> Db {
-    <dyn Database>::verify_persisted_memos(db);
-    let text = serde_json::to_string(&<dyn Database>::as_serialize(db)).unwrap();
+    salsa::PersistenceExt::verify_persisted_memos(db);
+    let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).unwrap();
     let mut restored = Db::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(&text),
     )
     .unwrap();
     TestDb::zalsa_register_downcaster(&restored);
-    <dyn Database>::init_view_casters(&restored);
     restored
 }
 
@@ -225,7 +224,7 @@ fn closure_verification_refreshes_diagnostics_without_executing_callers() {
     leaf(&db, 0);
     leaf(&db, 1);
     db.executed.lock().unwrap().clear();
-    <dyn Database>::verify_persisted_memos_by_closure_part(&db, 0, 1);
+    salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
     assert_eq!(diagnostics(&db), [0, 1]);
     assert!(db.executed.lock().unwrap().is_empty());
 }
@@ -234,12 +233,12 @@ fn closure_verification_refreshes_diagnostics_without_executing_callers() {
 fn empty_variant_cannot_hide_later_contributions_behind_an_equal_child_value() {
     let mut db = new_db(1);
     assert_eq!(direct::accumulated::<Diagnostic>(&db).len(), 1);
-    <dyn Database>::record_memo_layer(&mut db);
+    salsa::Database::record_memo_layer(&mut db);
     State::get(&db).set_diagnostics(&mut db).to(0);
     assert!(direct::accumulated::<Diagnostic>(&db).is_empty());
-    <dyn Database>::keep_variants(&db);
+    salsa::PersistenceExt::keep_variants(&db);
     State::get(&db).set_diagnostics(&mut db).to(1);
-    let _layer = <dyn Database>::end_memo_layer(&mut db);
+    let _layer = salsa::Database::end_memo_layer(&mut db);
     // The child still returns zero, but its diagnostic stream has changed.
     // A value fingerprint cannot stand in for that child's contributor link.
     assert_eq!(direct::accumulated::<Diagnostic>(&db).len(), 1);
@@ -256,12 +255,11 @@ fn saving_again_before_reading_restored_memos_retains_the_replay_requirement() {
     let mut db = restore(&mut db);
     // Serialize without verification or reads. Encoded values may be reused,
     // but their out-of-date marker must survive this second save.
-    let text = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     let mut db = Db::default();
-    <dyn Database>::deserialize(&mut db, &mut serde_json::Deserializer::from_str(&text)).unwrap();
+    salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(&text)).unwrap();
     TestDb::zalsa_register_downcaster(&db);
-    <dyn Database>::init_view_casters(&db);
-    <dyn Database>::verify_persisted_memos_by_closure_part(&db, 0, 1);
+    salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
     db.certify_unchanged_memos();
     assert_eq!(diagnostics(&db), [0, 1]);
 }
@@ -271,9 +269,9 @@ fn bulk_verification_reconstructs_diagnostics_before_reporting_memos_current() {
     let mut db = new_db(3);
     assert_eq!(diagnostics(&db), [0, 1]);
     let db = restore(&mut db);
-    assert!(!<dyn Database>::unverified_persisted_memos(&db).is_empty());
-    <dyn Database>::verify_persisted_memos(&db);
-    assert!(<dyn Database>::unverified_persisted_memos(&db).is_empty());
+    assert!(!salsa::PersistenceExt::unverified_persisted_memos(&db).is_empty());
+    salsa::PersistenceExt::verify_persisted_memos(&db);
+    assert!(salsa::PersistenceExt::unverified_persisted_memos(&db).is_empty());
     assert!(!db.executed.lock().unwrap().is_empty());
     db.executed.lock().unwrap().clear();
     assert_eq!(diagnostics(&db), [0, 1]);
@@ -328,7 +326,7 @@ fn save_reports_distinguish_missing_payloads_from_unsaved_contributors() {
             }
         }
 
-        fn record_debug(&mut self, _: &tracing::field::Field, _: &impl Needs) {}
+        fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
     }
 
     impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Reports {
@@ -359,7 +357,7 @@ fn save_reports_distinguish_missing_payloads_from_unsaved_contributors() {
         let mut db = new_db(bits);
         root(&db);
         unsaved_parent(&db);
-        serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
+        serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
         let reports = reports.0.lock().unwrap();
         let root = reports
             .iter()

@@ -48,7 +48,7 @@ fn a_key_the_conductor_admitted_is_accepted_by_players_on_other_threads() {
     let db = TestDb::default();
     let cells: Vec<Cell> = (1..=4).map(|n| Cell::new(&db, n)).collect();
 
-    let got = salsa::with_movement(&db as &impl Needs, |movement| {
+    let got = salsa::with_movement(&db, |movement| {
         let keys: Vec<_> = cells
             .iter()
             .map(|&cell| movement.adopt(cell).unwrap())
@@ -61,7 +61,7 @@ fn a_key_the_conductor_admitted_is_accepted_by_players_on_other_threads() {
                     let handle = db.clone();
                     scope.spawn(move || {
                         movement
-                            .player(&handle as &impl Needs, |session| {
+                            .player(&handle, |session| {
                                 double::in_session(session, key)
                             })
                             .unwrap()
@@ -81,13 +81,13 @@ fn a_key_the_conductor_admitted_is_accepted_by_players_on_other_threads() {
 fn a_key_goes_from_one_player_of_the_movement_to_the_next() {
     let db = TestDb::default();
     let cell = Cell::new(&db, 21);
-    let got = salsa::with_movement(&db as &impl Needs, |movement| {
+    let got = salsa::with_movement(&db, |movement| {
         // What a player gives back may be a key of the movement, and another player takes it.
         let key = movement
-            .player(&db as &impl Needs, |session| session.adopt(cell).unwrap())
+            .player(&db, |session| session.adopt(cell).unwrap())
             .unwrap();
         movement
-            .player(&db as &impl Needs, |session| {
+            .player(&db, |session| {
                 double::in_session(session, key)
             })
             .unwrap()
@@ -100,14 +100,14 @@ fn a_tracked_struct_the_conductor_admitted_is_read_by_players() {
     let db = TestDb::default();
     let cell = Cell::new(&db, 5);
     let node = node_of(&db, cell);
-    let got = salsa::with_movement(&db as &impl Needs, |movement| {
+    let got = salsa::with_movement(&db, |movement| {
         let key = movement.adopt_slot(node).unwrap().key();
         let handle = db.clone();
         thread::scope(|scope| {
             scope
                 .spawn(move || {
                     movement
-                        .player(&handle as &impl Needs, |session| {
+                        .player(&handle, |session| {
                             let slot = session.slotted(key);
                             (
                                 *Node::weight_in(slot, session),
@@ -128,8 +128,8 @@ fn a_tracked_struct_the_conductor_admitted_is_read_by_players() {
 fn a_player_of_another_storage_is_not_let_in() {
     let db = TestDb::default();
     let other = TestDb::default();
-    let _ = salsa::with_movement(&db as &impl Needs, |movement| {
-        let _ = movement.player(&other as &impl Needs, |_session| ());
+    let _ = salsa::with_movement(&db, |movement| {
+        let _ = movement.player(&other, |_session| ());
     });
 }
 
@@ -137,7 +137,7 @@ fn a_player_of_another_storage_is_not_let_in() {
 fn a_player_that_was_cancelled_cancels_the_movement_whatever_the_conductor_does() {
     let db = TestDb::default();
     let cell = Cell::new(&db, 4);
-    let got = salsa::with_movement(&db as &impl Needs, |movement| {
+    let got = salsa::with_movement(&db, |movement| {
         let key = movement.adopt(cell).unwrap();
         let handle = db.clone();
         // Only this handle is asked to cancel; it runs on another thread, which the conductor's own
@@ -146,7 +146,7 @@ fn a_player_that_was_cancelled_cancels_the_movement_whatever_the_conductor_does(
         let player = thread::scope(|scope| {
             scope
                 .spawn(move || {
-                    movement.player(&handle as &impl Needs, |session| {
+                    movement.player(&handle, |session| {
                         double::in_session(session, key)
                     })
                 })
@@ -164,14 +164,14 @@ fn a_player_that_was_cancelled_cancels_the_movement_whatever_the_conductor_does(
 fn a_movement_none_of_whose_players_was_cancelled_is_ok() {
     let db = TestDb::default();
     let cell = Cell::new(&db, 4);
-    let got = salsa::with_movement(&db as &impl Needs, |movement| {
+    let got = salsa::with_movement(&db, |movement| {
         let key = movement.adopt(cell).unwrap();
         let handle = db.clone();
         thread::scope(|scope| {
             scope
                 .spawn(move || {
                     movement
-                        .player(&handle as &impl Needs, |session| {
+                        .player(&handle, |session| {
                             double::in_session(session, key)
                         })
                         .unwrap()

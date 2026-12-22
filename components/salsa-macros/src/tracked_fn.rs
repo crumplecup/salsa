@@ -174,6 +174,7 @@ impl Macro {
 
         // A method's function is defined where nothing can name it, so it is handed out as a value.
         let expose = self.args.self_ty.is_some();
+        let handle = quote::format_ident!("{}__salsa_fn", fn_name);
 
         let (policy, capacity, setter) = match self.args.eviction {
             None => (quote!(NoopEviction), 0, quote!()),
@@ -263,6 +264,7 @@ impl Macro {
                 values_equal: {#eq},
                 needs_interner: #needs_interner,
                 expose: #expose,
+                handle: #handle,
                 track_sites: #track_sites,
                 heap_size_fn: #(#heap_size_fn)*,
                 eviction: ::salsa::plumbing::function::#policy,

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use salsa::{Database, Storage};
 use tracing_subscriber::layer::SubscriberExt as _;
 
-trait Needs: salsa::Database + std::fmt::Debug + salsa::Has<Cell> + salsa::Has<reads> + salsa::Has<first> + salsa::Has<second> {}
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<reads> + salsa::Has<first> + salsa::Has<second> {}
 
 impl Needs for Db {}
 
@@ -78,7 +78,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Walks {
                     self.ingredient = value.to_owned();
                 }
             }
-            fn record_debug(&mut self, _: &tracing::field::Field, _: &impl Needs) {}
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
         }
         let mut fields = Fields::default();
         event.record(&mut fields);
@@ -105,7 +105,7 @@ fn ingredients_that_read_the_same_query_walk_it_once_between_them() {
         first(&db, cell);
         second(&db, cell);
     }
-    serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).expect("serializing");
+    serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).expect("serializing");
 
     let all = walks.0.lock().expect("walks");
     let of = |name: &str| {

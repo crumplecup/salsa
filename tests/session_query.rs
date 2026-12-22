@@ -90,7 +90,7 @@ fn a_query_that_reads_what_another_made_is_run_again_when_its_input_changes() {
 fn a_query_is_not_what_a_plain_call_has() {
     let db = TestDb::default();
     assert_eq!(
-        salsa::with_query(&db as &impl Needs, |_query| ()),
+        salsa::with_query(&db, |_query| ()),
         Err(salsa::NoQueryRunning)
     );
 }

@@ -5,9 +5,9 @@ use crate::common::{EventLoggerDatabase, LogDatabase};
 use expect_test::expect;
 use salsa::{Database, Setter};
 
-trait Needs: salsa::Database + salsa::Has<Node<'static>> + salsa::Has<GraphInput> + salsa::Has<IterationNode<'static>> + salsa::Has<NameWithOffset<'static>> + salsa::Has<create_graph> + salsa::Has<cost_to_start> + salsa::Has<create_tracked_in_cycle> {}
+trait Needs: salsa::Database + salsa::Has<Node<'static>> + salsa::Has<GraphInput> + salsa::Has<IterationNode<'static>> + salsa::Has<NameWithOffset<'static>> + salsa::Has<create_graph> + salsa::Has<cost_to_start> + salsa::Has<create_tracked_in_cycle> + salsa::Has<Graph_query_a> + salsa::Has<Graph_query_b> {}
 
-#[salsa::db(jars(Node<'static>, GraphInput, IterationNode<'static>, NameWithOffset<'static>, create_graph, cost_to_start, create_tracked_in_cycle))]
+#[salsa::db(jars(Node<'static>, GraphInput, IterationNode<'static>, NameWithOffset<'static>, create_graph, cost_to_start, create_tracked_in_cycle, Graph_query_a, Graph_query_b))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -15,7 +15,7 @@ struct TestDb {
 
 impl salsa::Database for TestDb {}
 
-common::databases!(jars(Node<'static>, GraphInput, IterationNode<'static>, NameWithOffset<'static>, create_graph, cost_to_start, create_tracked_in_cycle));
+common::databases!(jars(Node<'static>, GraphInput, IterationNode<'static>, NameWithOffset<'static>, create_graph, cost_to_start, create_tracked_in_cycle, Graph_query_a, Graph_query_b));
 
 impl Needs for LoggerDatabase {}
 

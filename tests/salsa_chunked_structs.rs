@@ -84,7 +84,7 @@ struct Saved {
 fn save(db: &mut Db) -> Saved {
     let mut header = String::new();
     let mut segments = Vec::new();
-    <dyn Database>::save_segments(
+    salsa::PersistenceExt::save_segments(
         db,
         |part| {
             header = serde_json::to_string(part)?;
@@ -104,7 +104,7 @@ fn restore(saved: &Saved) -> Db {
     let header: salsa::SegmentHeader =
         serde_json::from_str(&saved.header).expect("the header reads back");
     for (segment, text) in &saved.segments {
-        <dyn Database>::restore_segment(
+        salsa::PersistenceExt::restore_segment(
             &mut db,
             &header,
             segment.index,
@@ -112,7 +112,7 @@ fn restore(saved: &Saved) -> Db {
         )
         .expect("the ingredient is restored");
     }
-    <dyn Database>::finish_segments(&mut db, header);
+    salsa::PersistenceExt::finish_segments(&mut db, header);
     db
 }
 
@@ -152,7 +152,7 @@ fn a_run_of_structs_that_is_a_chunk_of_the_last_state_and_unchanged_is_not_encod
     let mut restored = restore(&first);
     Source::get(&restored).set_value(&mut restored).to(2);
     cells(&restored);
-    <dyn Database>::set_chunk_plan(&mut restored, vec![(index, plan.clone())]);
+    salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan.clone())]);
     let second = save(&mut restored);
     let (_, text) = second
         .segments

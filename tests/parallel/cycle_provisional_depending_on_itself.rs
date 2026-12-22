@@ -20,7 +20,13 @@
 
 use crate::sync::thread;
 
-use crate::setup::{Knobs, KnobsDatabase};
+use crate::setup::{KnobsDatabase};
+
+trait Needs: salsa::Database + KnobsDatabase + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> {}
+
+crate::setup::knobs!(jars(query_a, query_b, query_c));
+
+impl Needs for Knobs {}
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)]
 struct CycleValue(u32);
@@ -29,12 +35,12 @@ const MIN: CycleValue = CycleValue(0);
 const MAX: CycleValue = CycleValue(1);
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_a(db: &dyn KnobsDatabase) -> CycleValue {
+fn query_a(db: &impl Needs) -> CycleValue {
     query_b(db)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_b(db: &dyn KnobsDatabase) -> CycleValue {
+fn query_b(db: &impl Needs) -> CycleValue {
     // Wait for thread 2 to have entered `query_c`.
     tracing::debug!("Wait for signal 1 from thread 2");
     db.wait_for(1);
@@ -55,7 +61,7 @@ fn query_b(db: &dyn KnobsDatabase) -> CycleValue {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_c(db: &dyn KnobsDatabase) -> CycleValue {
+fn query_c(db: &impl Needs) -> CycleValue {
     tracing::debug!("query_c: signaling thread1 to call c");
     db.signal(1);
 
@@ -68,7 +74,7 @@ fn query_c(db: &dyn KnobsDatabase) -> CycleValue {
 }
 
 fn cycle_initial(
-    _db: &dyn KnobsDatabase,
+    _db: &impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&CycleValue>,
 ) -> CycleValue {

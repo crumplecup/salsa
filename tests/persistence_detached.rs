@@ -39,10 +39,10 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
     let before = *kept(&db, number);
     assert_eq!(RUNS.load(Ordering::Relaxed), 1);
 
-    let json = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    let json = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
 
     let mut restored = Db::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(&json),
     )
@@ -53,7 +53,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
     assert_eq!(RUNS.load(Ordering::Relaxed), 1, "the memo was restored");
     assert_eq!(after.id(), before.id());
     assert_ne!(after, before, "the saved storage is not the restored one");
-    let value = salsa::with_session(&restored as &impl Needs, |session| {
+    let value = salsa::with_session(&restored, |session| {
         let slot = session.slotted(session.attach::<Number>(after).unwrap());
         *Number::value_in(slot, session)
     });
@@ -77,7 +77,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
 
     let mut header = Vec::new();
     let mut segments = Vec::new();
-    <dyn Database>::save_segments::<rmp_serde::encode::Error>(
+    salsa::PersistenceExt::save_segments::<rmp_serde::encode::Error>(
         &mut db,
         |part| {
             rmp_serde::encode::write(&mut header, part)?;
@@ -95,7 +95,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
     let mut restored = Db::default();
     let header: salsa::SegmentHeader = rmp_serde::from_slice(&header).unwrap();
     for (index, bytes) in &segments {
-        <dyn Database>::restore_segment(
+        salsa::PersistenceExt::restore_segment(
             &mut restored,
             &header,
             *index,
@@ -103,7 +103,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
         )
         .unwrap();
     }
-    <dyn Database>::finish_segments(&mut restored, header);
+    salsa::PersistenceExt::finish_segments(&mut restored, header);
 
     let after = *kept_in_segments(&restored, number);
     assert_eq!(
@@ -113,7 +113,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
     );
     assert_eq!(after.id(), before.id());
     assert_ne!(after, before);
-    let value = salsa::with_session(&restored as &impl Needs, |session| {
+    let value = salsa::with_session(&restored, |session| {
         let slot = session.slotted(session.attach::<Number>(after).unwrap());
         *Number::value_in(slot, session)
     });

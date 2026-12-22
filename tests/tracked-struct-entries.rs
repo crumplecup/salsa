@@ -2,9 +2,9 @@
 use salsa::Setter;
 use salsa::plumbing::ZalsaDatabase;
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Entity<'static>> + salsa::Has<Input> + salsa::Has<Entity<'static>> {}
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Entity<'static>> {}
 
-#[salsa::db(jars(Input, Entity<'static>, Input, Entity<'static>))]
+#[salsa::db(jars(Input, Entity<'static>))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,

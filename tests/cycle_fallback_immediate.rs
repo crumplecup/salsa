@@ -1,4 +1,8 @@
 
+//! It is possible to omit the `cycle_fn`, only specifying `cycle_result` in which case
+//! an immediate fallback value is used as the cycle handling opposed to doing a fixpoint resolution.
+
+
 trait Needs: salsa::Database + salsa::Has<one_o_one> + salsa::Has<two_queries1> + salsa::Has<two_queries2> {}
 
 #[salsa::db(jars(one_o_one, two_queries1, two_queries2))]
@@ -10,10 +14,6 @@ struct TestDb {
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
-
-//! It is possible to omit the `cycle_fn`, only specifying `cycle_result` in which case
-//! an immediate fallback value is used as the cycle handling opposed to doing a fixpoint resolution.
-
 #[salsa::tracked(returns(copy), cycle_result=db_)]
 fn one_o_one(db: &impl Needs) -> u32 {
     let val = one_o_one(db);

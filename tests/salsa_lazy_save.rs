@@ -56,12 +56,12 @@ struct Saved {
 
 /// Save as cordial does: what can be shown current by revisions is marked so, and nothing is run for the rest.
 fn save(db: &mut Db) -> Saved {
-    <dyn Database>::verify_persisted_memos_by_closure_part(db, 0, 1);
-    <dyn Database>::verify_persisted_memos_without_running_part(db, 0, 1);
+    salsa::PersistenceExt::verify_persisted_memos_by_closure_part(db, 0, 1);
+    salsa::PersistenceExt::verify_persisted_memos_without_running_part(db, 0, 1);
     let mut header = Vec::new();
     let mut segments = Vec::new();
     let mut unchanged = Vec::new();
-    <dyn Database>::save_segments::<rmp_serde::encode::Error>(
+    salsa::PersistenceExt::save_segments::<rmp_serde::encode::Error>(
         db,
         |part| {
             rmp_serde::encode::write(&mut header, part)?;
@@ -89,7 +89,7 @@ fn restore(saved: &Saved) -> Db {
     let mut db = Db::default();
     let header: salsa::SegmentHeader = rmp_serde::from_slice(&saved.header).expect("a header");
     for (index, bytes) in &saved.segments {
-        <dyn Database>::restore_segment(
+        salsa::PersistenceExt::restore_segment(
             &mut db,
             &header,
             *index,
@@ -97,9 +97,8 @@ fn restore(saved: &Saved) -> Db {
         )
         .expect("a segment restores");
     }
-    <dyn Database>::finish_segments(&mut db, header);
+    salsa::PersistenceExt::finish_segments(&mut db, header);
     // A restored memo is verified before anything has called its function, which has to be set up first.
-    <dyn Database>::init_view_casters(&db);
     db
 }
 
@@ -185,7 +184,7 @@ fn a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_
     Edited::new(&db, 1);
     Untouched::new(&db, 1);
     assert_eq!(what_it_says(&db), 1);
-    <dyn Database>::record_memo_layer(&mut db);
+    salsa::Database::record_memo_layer(&mut db);
     Edited::get(&db).set_value(&mut db).to(2);
     assert_eq!(
         what_it_says(&db),
@@ -193,7 +192,7 @@ fn a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_
         "not vacuous: the flip makes the struct again"
     );
     Edited::get(&db).set_value(&mut db).to(1);
-    let layer = <dyn Database>::end_memo_layer(&mut db);
+    let layer = salsa::Database::end_memo_layer(&mut db);
     assert!(
         format!("{layer:?}").contains("made_out_of_date: 1"),
         "not vacuous: the maker is left to be run again: {layer:?}"
@@ -213,13 +212,13 @@ fn a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_
 fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
     let mut db = Db::default();
     assert!(
-        <dyn Database>::keep_fields_over_layers::<Made<'static>, (usize, usize)>(&mut db),
+        salsa::PersistenceExt::keep_fields_over_layers::<Made<'static>, (usize, usize)>(&mut db),
         "not vacuous: the fields are the ones said"
     );
     Edited::new(&db, 1);
     Untouched::new(&db, 1);
     assert_eq!(what_it_says(&db), 1);
-    <dyn Database>::record_memo_layer(&mut db);
+    salsa::Database::record_memo_layer(&mut db);
     Edited::get(&db).set_value(&mut db).to(2);
     assert_eq!(
         what_it_says(&db),
@@ -227,7 +226,7 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
         "not vacuous: the flip makes the struct again"
     );
     Edited::get(&db).set_value(&mut db).to(1);
-    let layer = <dyn Database>::end_memo_layer(&mut db);
+    let layer = salsa::Database::end_memo_layer(&mut db);
     assert!(
         format!("{layer:?}").contains("made_out_of_date: 0"),
         "the maker is put back with the fields: {layer:?}"
@@ -241,10 +240,10 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
     );
     // The other way: the flip swapped in again holds the flip's field, and swapped out the ordinary one.
     Edited::get(&db).set_value(&mut db).to(2);
-    let ordinary = <dyn Database>::swap_memo_layer(&mut db, layer);
+    let ordinary = salsa::Database::swap_memo_layer(&mut db, layer);
     assert_eq!(*make(&db).says(&db), 2, "the flip's field is swapped in");
     Edited::get(&db).set_value(&mut db).to(1);
-    let _flip = <dyn Database>::swap_memo_layer(&mut db, ordinary);
+    let _flip = salsa::Database::swap_memo_layer(&mut db, ordinary);
     assert_eq!(what_it_says(&db), 1, "and the ordinary one back");
     assert_eq!(
         READS.load(Ordering::Relaxed),

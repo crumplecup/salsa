@@ -1,4 +1,9 @@
 
+//! Test that a `tracked` fn on a `salsa::input`
+//! compiles and executes successfully.
+#![allow(warnings)]
+
+
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<tracked_fn> {}
 
 #[salsa::db(jars(MyInput, tracked_fn))]
@@ -10,11 +15,6 @@ struct TestDb {
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
-
-//! Test that a `tracked` fn on a `salsa::input`
-//! compiles and executes successfully.
-#![allow(warnings)]
-
 #[salsa::input]
 struct MyInput {
     #[returns(copy)]

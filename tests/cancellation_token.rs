@@ -115,7 +115,7 @@ fn reattaching_the_same_database_preserves_cancellation() {
     let token = db.cancellation_token();
 
     salsa::attach(&db, || {
-        salsa::attach_allow_change(&db as &impl Needs, || token.cancel());
+        salsa::attach_allow_change(&db, || token.cancel());
         assert!(token.is_cancelled());
     });
     assert!(!token.is_cancelled());
@@ -206,7 +206,7 @@ fn nested_attachment_keeps_cancellation_until_outer_detach() {
     let token = db.cancellation_token();
 
     salsa::attach(view, || {
-        salsa::attach(&db as &impl Needs, || {
+        salsa::attach(&db, || {
             salsa::attach_allow_change(view, || token.cancel());
             assert!(token.is_cancelled());
         });
@@ -224,5 +224,5 @@ fn nested_attachment_rejects_another_database() {
     let other = LoggerDatabase::default();
     let view: &impl Needs = &db;
 
-    salsa::attach(view, || salsa::attach(&other as &impl Needs, || ()));
+    salsa::attach(view, || salsa::attach(&other, || ()));
 }

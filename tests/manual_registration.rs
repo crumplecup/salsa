@@ -1,3 +1,5 @@
+#![cfg(not(feature = "inventory"))]
+
 
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<MyInterned<'static>> {}
 
@@ -12,8 +14,6 @@ impl salsa::Database for TestDb {}
 impl Needs for DatabaseImpl {}
 
 impl Needs for TestDb {}
-#![cfg(not(feature = "inventory"))]
-
 mod ingredients {
     #[salsa::input]
     pub(super) struct MyInput {

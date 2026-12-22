@@ -1,4 +1,7 @@
 
+//! Calling back into the same cycle from your cycle initial function will trigger another cycle.
+
+
 trait Needs: salsa::Database + salsa::Has<initial_value> + salsa::Has<query> {}
 
 #[salsa::db(jars(initial_value, query))]
@@ -10,9 +13,6 @@ struct TestDb {
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
-
-//! Calling back into the same cycle from your cycle initial function will trigger another cycle.
-
 #[salsa::tracked(returns(copy))]
 fn initial_value(db: &impl Needs) -> u32 {
     query(db)

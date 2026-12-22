@@ -118,9 +118,9 @@ fn guard_inspection_keeps_restored_payloads_encoded() {
     let key = Key::new(&original, 5);
     assert_eq!(payload(&original, key), &[6; 8]);
     let memo_key = original.execution_key("payload");
-    let saved = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut original)).unwrap();
+    let saved = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut original)).unwrap();
     let mut db = Db::default();
-    <dyn Database>::deserialize(&mut db, &mut rmp_serde::Deserializer::new(saved.as_slice()))
+    salsa::PersistenceExt::deserialize(&mut db, &mut rmp_serde::Deserializer::new(saved.as_slice()))
         .unwrap();
     let current = current_revision(&db);
     {
@@ -166,14 +166,13 @@ fn invalidation_retains_output_identity_but_requires_replay_after_save_and_resto
             .is_empty()
     );
 
-    let saved = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    let saved = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     let mut restored = Db::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut rmp_serde::Deserializer::new(saved.as_slice()),
     )
     .unwrap();
-    <dyn Database>::init_view_casters(&restored);
     assert_eq!(restored.execution_count(), 0);
     assert!(
         restored
@@ -517,7 +516,7 @@ fn closure_verification_retains_idle_dependency_keys_like_ordinary_verification(
         let first_id = reusable_key(&db).as_id();
         db.synthetic_write(salsa::Durability::LOW);
         if by_closure {
-            <dyn Database>::verify_persisted_memos_by_closure_part(&db, 0, 1);
+            salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
         } else {
             assert_eq!(persisted_reusable_number(&db), 0);
         }
@@ -551,7 +550,7 @@ fn closure_verification_can_overlap_query_replacement() {
             let start = &start;
             scope.spawn(move || {
                 start.wait();
-                <dyn Database>::verify_persisted_memos_by_closure_part(&verifier, 0, 1);
+                salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&verifier, 0, 1);
             });
             scope.spawn(move || {
                 start.wait();
@@ -578,7 +577,7 @@ fn closure_verification_does_not_freeze_unverified_tracked_fields() {
     let setting = Setting::new(&db, 1);
     assert_eq!(persisted_cell_value(&db), 0);
     setting.set_value(&mut db).to(20);
-    <dyn Database>::verify_persisted_memos_by_closure_part(&db, 0, 1);
+    salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
     assert_eq!(persisted_cell_value(&db), 2);
 }
 
@@ -594,7 +593,7 @@ fn closure_verification_leaves_tracked_keys_to_their_creators_and_preserves_reus
     assert_eq!(persisted_tracked_value(&db, maker(&db)), 0);
     let executions = db.execution_count();
     setting.set_value(&mut db).to(2);
-    <dyn Database>::verify_persisted_memos_by_closure_part(&db, 0, 1);
+    salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
     assert_eq!(
         db.execution_count(),
         executions,
@@ -607,6 +606,6 @@ fn closure_verification_leaves_tracked_keys_to_their_creators_and_preserves_reus
         "only the creator reruns"
     );
     setting.set_value(&mut db).to(20);
-    <dyn Database>::verify_persisted_memos_by_closure_part(&db, 0, 1);
+    salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
     assert_eq!(persisted_tracked_value(&db, maker(&db)), 2);
 }

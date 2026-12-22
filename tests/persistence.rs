@@ -93,7 +93,7 @@ fn everything() {
     let _input2 = MyInput::new(&db, 2);
 
     let serialized =
-        serde_json::to_string_pretty(&<dyn salsa::Database>::as_serialize(&mut db)).unwrap();
+        serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
 
     let expected = expect![[r#"
         {
@@ -147,7 +147,7 @@ fn everything() {
     let _out = input_pair_to_string(&db, input1, input2);
 
     let serialized =
-        serde_json::to_string_pretty(&<dyn salsa::Database>::as_serialize(&mut db)).unwrap();
+        serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
 
     let expected = expect![[r#"
         {
@@ -376,7 +376,7 @@ fn everything() {
     assert_serialized(expected, &serialized);
 
     let mut db = EventLoggerDatabase::default();
-    <dyn salsa::Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut db,
         &mut serde_json::Deserializer::from_str(&serialized),
     )
@@ -419,7 +419,7 @@ fn partial_query() {
     assert_eq!(result, 1);
 
     let serialized =
-        serde_json::to_string_pretty(&<dyn salsa::Database>::as_serialize(&mut db)).unwrap();
+        serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     let expected = expect![[r#"
         {
           "format": 4,
@@ -489,7 +489,7 @@ fn partial_query() {
     assert_serialized(expected, &serialized);
 
     let mut db = EventLoggerDatabase::default();
-    <dyn salsa::Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut db,
         &mut serde_json::Deserializer::from_str(&serialized),
     )
@@ -551,7 +551,7 @@ fn partial_query_interned() {
     assert_eq!(i0.field(&db), "0");
 
     let serialized =
-        serde_json::to_string_pretty(&<dyn salsa::Database>::as_serialize(&mut db)).unwrap();
+        serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     let expected = expect![[r#"
         {
           "format": 4,
@@ -649,7 +649,7 @@ fn partial_query_interned() {
     assert_serialized(expected, &serialized);
 
     let mut db = EventLoggerDatabase::default();
-    <dyn salsa::Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut db,
         &mut serde_json::Deserializer::from_str(&serialized),
     )
@@ -724,7 +724,7 @@ fn invalid_specified_dependency() {
     specify(&db);
 
     let _serialized =
-        serde_json::to_string_pretty(&<dyn salsa::Database>::as_serialize(&mut db)).unwrap();
+        serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
 }
 
 #[test]
@@ -732,7 +732,7 @@ fn serialize_nothing() {
     let mut db = LoggerDatabase::default();
 
     let serialized =
-        serde_json::to_string_pretty(&<dyn salsa::Database>::as_serialize(&mut db)).unwrap();
+        serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
 
     // Empty ingredients should not be serialized.
     let expected = expect![[r#"

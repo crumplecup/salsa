@@ -195,10 +195,10 @@ fn spill_fetch_and_restore_track_encoded_and_decoded_ram_without_reclassificatio
         (before.0, before.1)
     );
     assert_eq!(DECODES.load(Ordering::SeqCst), before.2 + 1);
-    let encoded = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
+    let encoded = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     let before_decode = DECODES.load(Ordering::SeqCst);
     let mut restored = Db::default();
-    <dyn Database>::deserialize(
+    salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut rmp_serde::Deserializer::new(encoded.as_slice()),
     )
@@ -513,7 +513,7 @@ fn incompatible_snapshot_versions_fail_before_loading_memos() {
     for encoded in ["[0]", "[1]", "[4]", "{\"ingredients\":[]}"] {
         let mut db = Db::default();
         let error =
-            <dyn Database>::deserialize(&mut db, &mut serde_json::Deserializer::from_str(encoded))
+            salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(encoded))
                 .unwrap_err();
         assert!(
             error.to_string().contains("ownership format") || error.to_string().contains("format"),
@@ -619,14 +619,14 @@ fn restored_encoded_population_retires_by_owner_without_decoding_or_scanning_nei
                     key.as_id()
                 })
                 .collect();
-            let saved = rmp_serde::to_vec(&<dyn Database>::as_serialize(&mut db)).unwrap();
+            let saved = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
             let before = (
                 DECODES.load(Ordering::SeqCst),
                 EXECUTIONS.load(Ordering::SeqCst),
                 CLASSIFICATIONS.load(Ordering::SeqCst),
             );
             let mut restored = Db::default();
-            <dyn Database>::deserialize(
+            salsa::PersistenceExt::deserialize(
                 &mut restored,
                 &mut rmp_serde::Deserializer::new(saved.as_slice()),
             )

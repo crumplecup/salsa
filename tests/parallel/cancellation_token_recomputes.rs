@@ -4,22 +4,28 @@
 //! Test for cancellation when another query is blocked on the cancelled thread.
 use salsa::{Cancelled, Database};
 
-use crate::setup::{Knobs, KnobsDatabase};
+use crate::setup::{KnobsDatabase};
+
+trait Needs: salsa::Database + KnobsDatabase + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> {}
+
+crate::setup::knobs!(jars(query_a, query_b, query_c));
+
+impl Needs for Knobs {}
 
 #[salsa::tracked(returns(copy))]
-fn query_a(db: &dyn KnobsDatabase) -> u32 {
+fn query_a(db: &impl Needs) -> u32 {
     query_b(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_b(db: &dyn KnobsDatabase) -> u32 {
+fn query_b(db: &impl Needs) -> u32 {
     db.signal(1);
     db.wait_for(3);
     query_c(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c(_db: &dyn KnobsDatabase) -> u32 {
+fn query_c(_db: &impl Needs) -> u32 {
     1
 }
 
