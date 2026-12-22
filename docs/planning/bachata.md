@@ -637,6 +637,14 @@ proof is an `Entry` token made by `entries()` and carried by what walks them; (c
 a key is data, so it is typed by closed-world dispatch, or checked once where it is made (restore already does, with `columns.is_same`).
 Order inside the storage step: (b) first, since it needs nothing from outside the ingredient; then (c) with the arms; (a) with the brand.
 
+Typed pages, prototype 5 (`prototypes/pages/pages.rs`, uncommitted; instructions per read, same build, loop overhead included, 100k reads,
+callgrind): erased page with `TypeId` check and cast (today) 38.7; typed pages owned by the ingredient behind a page-to-local map, owner
+proven by a typed id 37.7 (-1); typed pages with the owner checked, which is what a bare `Id` costs 45.7 (+7); typed pages where the id's page
+is already the owner's local page 34.7 (-4). So the proof is what makes typed pages cost neutral or better: with a bare `Id` they are worse than
+today, with the owner proven by the type they are better, and best when the `Id` carries the owner-local page. Consequences for the design:
+the owner-proving id and the typed page are one change (as found), and the `Id` layout should carry the owner-local page index, with the
+global page to owner map kept for the erased walks only.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
