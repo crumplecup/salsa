@@ -629,6 +629,14 @@ compare and no cast. A function's own memo for a struct is likewise typed where 
 owner arrives as data from outside, which is why it needs the brand. So storage and dispatch are one change: the arm is what knows the type that
 the page and the memo hold.
 
+Typed storage, the 13 checked slot fetches by where their `Id` comes from (2026-12-21): `Table::get`/`get_raw`/`get_raw_of` do a page lookup,
+a `TypeId` compare (`view_as`) and, on a foreign id, `foreign_handle`. Their ids: (a) from the user's handle, `MyInput(Id)` read with a
+`&Db` (`input::field`, `interned::resolve`, `ReadSlot::new`): the bare-`Id` door, closed only by the brand; (b) from the ingredient's own
+enumeration of its pages (`trace_values`, `inspect_slot_matches`, `entries`, the tracked-struct `value()` of an entry): ids it made itself, so a
+proof is an `Entry` token made by `entries()` and carried by what walks them; (c) from a key (`ReadSlot` from a memo key, `get_raw_of` at restore):
+a key is data, so it is typed by closed-world dispatch, or checked once where it is made (restore already does, with `columns.is_same`).
+Order inside the storage step: (b) first, since it needs nothing from outside the ingredient; then (c) with the arms; (a) with the brand.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
