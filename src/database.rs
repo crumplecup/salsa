@@ -692,7 +692,7 @@ mod persistence {
                 zalsa
                     .ingredients()
                     .find(|ingredient| {
-                        ingredient.debug_name() == name && ingredient.as_function().is_some()
+                        ingredient.debug_name() == name && ingredient.is_function()
                     })
                     .map(|ingredient| ingredient.ingredient_index())
             };
@@ -882,7 +882,7 @@ mod persistence {
             for inspected in ingredients {
                 let ingredient = inspected.ingredient_ref();
                 let untouched = ingredient.unchanged_since_restore();
-                let durable = durabilities_held || ingredient.as_function().is_none();
+                let durable = durabilities_held || !ingredient.is_function();
                 // Whether every memo is verified is a visit of every memo: it is looked at when the rest says the ingredient may be copied.
                 let verified =
                     untouched && durable && ingredient.all_verified_now(zalsa);

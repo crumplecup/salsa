@@ -283,11 +283,7 @@ impl<'a> Linked<'a> {
         key_index: Id,
     ) -> Option<&'a crate::zalsa_local::QueryRevisions> {
         // What accumulates is a function's memo: a key of anything else has none.
-        Some(
-            self.ingredient
-                .as_function()?
-                .accumulated_revisions(self.db, key_index),
-        )
+        self.ingredient.accumulated_revisions(self.db, key_index)
     }
 
     pub(crate) fn keep_variants(&self, pass: &crate::variants::KeepPass) -> Option<(u64, u64)> {

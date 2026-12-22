@@ -1222,7 +1222,7 @@ pub(crate) fn leaves_of(
         }
         let dependency = zalsa.lookup_ingredient(dependency_edge.key().ingredient_index());
 
-        if dependency.as_function().is_some() {
+        if dependency.is_function() {
             if dependency.is_persistable() {
                 // A persisted query is serialized itself: depend on it, and do not walk through
                 // it (its own dependencies are covered by its own memo).
@@ -1717,9 +1717,7 @@ pub(crate) fn edge_unchanged(
         return false;
     }
     if zalsa
-        .lookup_ingredient(edge.key().ingredient_index())
-        .as_function()
-        .is_some()
+        .lookup_ingredient(edge.key().ingredient_index()).is_function()
     {
         return false;
     }
@@ -1863,9 +1861,7 @@ pub(crate) fn set_changed_after(
                 continue;
             }
             let is_query = zalsa
-                .lookup_ingredient(edge.key().ingredient_index())
-                .as_function()
-                .is_some();
+                .lookup_ingredient(edge.key().ingredient_index()).is_function();
             let edge_pass = if is_query {
                 1
             } else if zalsa.is_field_of_tracked_struct(edge.key()) {

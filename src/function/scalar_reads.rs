@@ -169,9 +169,7 @@ impl ReadTable {
                     let is_query = |edge: &QueryEdge| {
                         !edge.is_summary()
                             && zalsa
-                                .lookup_ingredient(edge.key().ingredient_index())
-                                .as_function()
-                                .is_some()
+                                .lookup_ingredient(edge.key().ingredient_index()).is_function()
                     };
                     pending.extend(set.edges().rev().filter(|edge| !is_query(edge)));
                     pending.extend(set.edges().rev().filter(is_query));

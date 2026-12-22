@@ -295,9 +295,7 @@ impl SnapshotTable {
             }
             let child = edge.key();
             if zalsa
-                .lookup_ingredient(child.ingredient_index())
-                .as_function()
-                .is_some()
+                .lookup_ingredient(child.ingredient_index()).is_function()
             {
                 children.insert(child);
             } else {

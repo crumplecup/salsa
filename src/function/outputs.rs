@@ -21,10 +21,8 @@ impl<'claim> ClaimedOutputs<'claim> {
         let zalsa = claim.zalsa();
         let key = claim.database_key_index();
         zalsa.memo_key_input(key.erase())?;
-        let function = zalsa
-            .lookup_ingredient(key.ingredient_index().erase())
-            .as_function()?;
-        if !claim.belongs_to(function.sync_table()) {
+        let function = zalsa.lookup_ingredient(key.ingredient_index().erase());
+        if !claim.belongs_to(function.sync_table()?) {
             return None;
         }
         let header = function.memo(zalsa, key.key_index())?.header();

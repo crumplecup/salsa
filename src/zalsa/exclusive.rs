@@ -222,8 +222,8 @@ impl<'a, L: Jars> Inspected<'a, L> {
     #[cfg(feature = "persistence")]
     #[inline]
     pub(crate) fn as_function(&self) -> Option<InspectedFunction<'a>> {
-        Some(InspectedFunction {
-            function: self.ingredient.as_function()?,
+        self.ingredient.is_function().then_some(InspectedFunction {
+            function: self.ingredient,
             inspection: self.inspection,
         })
     }
@@ -238,7 +238,7 @@ impl<'a, L: Jars> Inspected<'a, L> {
 /// A query of an inspected storage with the inspection made for it.
 #[cfg(feature = "persistence")]
 pub(crate) struct InspectedFunction<'a> {
-    function: crate::function::FunctionIngredientRef<'a>,
+    function: &'a dyn crate::ingredient::Ingredient,
     inspection: IngredientInspection<'a>,
 }
 
@@ -313,8 +313,9 @@ impl<'guard> MemoReclamation<'guard> {
         &self,
         index: IngredientIndex,
     ) -> Option<ReclaimingFunction<'_, 'guard>> {
-        Some(ReclaimingFunction {
-            function: self.zalsa.lookup_ingredient(index).as_function()?,
+        let function = self.zalsa.lookup_ingredient(index);
+        function.is_function().then_some(ReclaimingFunction {
+            function,
             access: OwnReclamation { access: self },
         })
     }
@@ -370,9 +371,10 @@ impl<'db> MemoReader<'db> {
             #[cfg(feature = "persistence")]
             MemoReadMode::Current(db) => {
                 let zalsa = db.zalsa();
-                let function = zalsa
-                    .lookup_ingredient(key.ingredient_index())
-                    .as_function()?;
+                let function = zalsa.lookup_ingredient(key.ingredient_index());
+                if !function.is_function() {
+                    return None;
+                }
                 let input = zalsa.memo_key_input(key)?;
                 if !crate::ingredient::LinkedZalsa::new(zalsa, input)
                     .prepare_memo_key(key.key_index())
@@ -469,16 +471,17 @@ impl<'storage, L: Jars> MemoInspection<'storage, L> {
     #[cfg(feature = "persistence")]
     pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<ErasedMemo<'storage>> {
         self.is_memo_slot(key).then_some(())?;
-        let function = self.ingredient(key.ingredient_index()).as_function()?;
-        function.inspected_memo(key.key_index())
+        let function = self.ingredient(key.ingredient_index());
+        function.inspected_memo(self.inspection(), key.key_index())
     }
 
     /// Whether `key` is the slot of a struct that the query of `key` is of, which is a struct of the storage that is as `key` says.
     #[cfg(feature = "persistence")]
     pub(crate) fn is_memo_slot(&self, key: DatabaseKeyIndex) -> bool {
-        let Some(_function) = self.ingredient(key.ingredient_index()).as_function() else {
+        let _function = self.ingredient(key.ingredient_index());
+        if !_function.is_function() {
             return false;
-        };
+        }
         let input = self.zalsa.ingredient_index(key.key_index());
         self.zalsa
             .table()
@@ -514,9 +517,10 @@ impl<'storage, L: Jars> MemoInspection<'storage, L> {
         query: IngredientIndex,
         mut each: impl FnMut(Id, ErasedMemo<'storage>),
     ) {
-        let Some(function) = self.ingredient(query).as_function() else {
+        let function = self.ingredient(query);
+        if !function.is_function() {
             return;
-        };
+        }
         for (input, columns) in self.zalsa.struct_owners() {
             if !columns.has_query(query) {
                 continue;
@@ -653,7 +657,7 @@ impl<'guard> MemoMutation<'guard> {
 
     /// Takes the memo of the query of this mutation out of its slot, as what every memo is.
     pub(crate) fn take_erased(mut self) -> Option<Box<dyn Memo>> {
-        self.ingredient.as_function()?.take_erased(&mut self.guard)
+        self.ingredient.take_erased(&mut self.guard)
     }
 
     /// Takes the memo out of the slot of the column, which is of type `M` as the column is.
@@ -1034,7 +1038,7 @@ impl<'storage, L: Jars> ExclusiveMemos<'storage, L> {
     pub(super) fn functions(&self) -> Vec<(IngredientIndex, &'static str)> {
         self.zalsa
             .ingredients()
-            .filter(|ingredient| ingredient.as_function().is_some())
+            .filter(|ingredient| ingredient.is_function())
             .map(|ingredient| (ingredient.ingredient_index(), ingredient.debug_name()))
             .collect()
     }
@@ -1106,9 +1110,7 @@ impl<'storage, L: Jars> ExclusiveMemos<'storage, L> {
     pub(super) fn take_created(&mut self, index: IngredientIndex) -> Vec<Id> {
         self.zalsa
             .lookup_ingredient(index)
-            .as_function()
-            .map(|function| function.take_created_memo_keys())
-            .unwrap_or_default()
+            .take_created_memo_keys()
     }
 
     #[cfg(feature = "persistence")]
@@ -1177,13 +1179,14 @@ impl<'storage, L: Jars> ExclusiveMemos<'storage, L> {
             let ingredient = self.zalsa.lookup_ingredient(key.ingredient_index());
             // An input's or a tracked struct's field changed when its record says it did; what else is not a query
             // (an interned value) is never written.
-            let Some(_) = ingredient.as_function() else {
+            let _ = ingredient;
+            if !_.is_function() {
                 return Look::Answer(
                     ingredient
                         .field_changed_at(self.zalsa, key.key_index())
                         .is_some_and(|changed| changed > revision),
                 );
-            };
+            }
             let Some(memo) = self.get(key) else {
                 return Look::Answer(true);
             };

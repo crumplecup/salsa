@@ -816,10 +816,9 @@ impl<L: Jars> Zalsa<L> {
     pub(crate) fn lookup_function(
         &self,
         index: IngredientIndex<Function>,
-    ) -> crate::function::FunctionIngredientRef<'_> {
+    ) -> &dyn Ingredient {
+        // The index says it is a function's: nothing is asked.
         self.lookup_ingredient(index.erase())
-            .as_function()
-            .expect("the key of a memo is of a function ingredient")
     }
 
     /// The ingredient with this index, or `None` when this storage has no such one: of an index that
@@ -1494,7 +1493,7 @@ impl<L: Jars> Zalsa<L> {
         let mut planned = Vec::new();
         for &key in inputs {
             for ingredient in self.table().columns_of(key).queries() {
-                if self.lookup_ingredient(ingredient).as_function().is_some() {
+                if self.lookup_ingredient(ingredient).is_function() {
                     planned.push(DatabaseKeyIndex::new(ingredient, key));
                 }
             }

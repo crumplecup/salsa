@@ -2472,7 +2472,7 @@ mod persistence {
                         edge
                     },
                 );
-            } else if dependency.as_function().is_some() {
+            } else if dependency.is_function() {
                 if let Some((set, below)) = crate::flatten::leaves_of(reader, edge, flattener) {
                     closure.merge(below);
                     if !sets.iter().any(|known| Arc::ptr_eq(known, &set)) {

@@ -1947,7 +1947,7 @@ mod slot_lifecycle_tests {
             .zalsa()
             .ingredients()
             .find(|ingredient| {
-                ingredient.debug_name() == name && ingredient.as_function().is_some()
+                ingredient.debug_name() == name && ingredient.is_function()
             })
             .expect("the query is registered")
             .ingredient_index();

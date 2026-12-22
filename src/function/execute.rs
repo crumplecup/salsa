@@ -303,7 +303,7 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
                 let mut not_a_slot = None;
                 if !read.values().iter().filter(|(key, _)| {
                     let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-                    if ingredient.as_function().is_some() {
+                    if ingredient.is_function() {
                         return false;
                     }
                     if !ingredient.keys_are_slots() {
@@ -341,7 +341,7 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
                     };
                     for key in origin.inputs() {
                         let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-                        if ingredient.is_persistable() || ingredient.as_function().is_none() {
+                        if ingredient.is_persistable() || !ingredient.is_function() {
                             continue;
                         }
                         if !crate::function::accumulator_graph::AccumulatorGraph::validate_key(db, key) {
@@ -373,9 +373,10 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
                     };
                     for key in origin.inputs() {
                         let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-                        let Some(function) = ingredient.as_function() else {
+                        let function = ingredient;
+                        if !function.is_function() {
                             continue;
-                        };
+                        }
                         if !crate::function::accumulator_graph::AccumulatorGraph::validate_key(db, key) {
                             return false;
                         }

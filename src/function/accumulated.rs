@@ -96,13 +96,14 @@ where
             // (interned, input and tracked structs) out of the set, which is the hottest
             // part of this traversal.
             #[cfg(feature = "persistence")]
-            if ingredient.as_function().is_none() {
+            if !ingredient.is_function() {
                 continue;
             }
             #[cfg(not(feature = "persistence"))]
-            let Some(function) = ingredient.as_function() else {
+            let function = ingredient;
+            if !function.is_function() {
                 continue;
-            };
+            }
 
             if visited.contains(&k) {
                 continue;
@@ -169,9 +170,7 @@ where
             // the stack stays small and non-function ingredients are never popped and looked up.
             stack.extend(origin.inputs().rev().filter(|input| {
                 zalsa
-                    .lookup_ingredient(input.ingredient_index())
-                    .as_function()
-                    .is_some()
+                    .lookup_ingredient(input.ingredient_index()).is_function()
             }));
 
             visited.reserve(stack.len());

@@ -762,8 +762,6 @@ impl QueryRevisions {
         self.flags.fetch_or(4, Ordering::Release);
         zalsa
             .lookup_ingredient(key.ingredient_index())
-            .as_function()
-            .expect("accumulator summaries belong to function memos")
             .accumulator_summary_changed();
     }
 
@@ -842,8 +840,6 @@ impl QueryRevisions {
         self.flags.fetch_or(8 | 4, Ordering::Release);
         zalsa
             .lookup_ingredient(key.ingredient_index())
-            .as_function()
-            .expect("contribution snapshots belong to function memos")
             .accumulator_summary_changed();
     }
 

@@ -116,11 +116,12 @@ impl DatabaseKeyIndex {
         database_key_index: DatabaseKeyIndex,
     ) {
         let ingredient = zalsa.lookup_ingredient(self.ingredient_index());
-        let Some(function) = ingredient.as_function() else {
+        let function = ingredient;
+        if !function.is_function() {
             // Only a query specifies a value.
             debug_assert!(false, "{ingredient:?} specifies no value");
             return;
-        };
+        }
         function.mark_validated_output(zalsa, database_key_index, self.key_index());
     }
 }

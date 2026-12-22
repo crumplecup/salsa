@@ -123,7 +123,7 @@ pub(crate) struct CapturedContributors {
 pub(crate) fn reads_unsaved_query(zalsa: &Zalsa, origin: QueryOriginRef<'_>) -> bool {
     origin.inputs().any(|key| {
         let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-        ingredient.as_function().is_some() && !ingredient.is_persistable()
+        ingredient.is_function() && !ingredient.is_persistable()
     })
 }
 
@@ -179,7 +179,10 @@ impl AccumulatorGraph {
             return None;
         }
         let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-        let function = ingredient.as_function()?;
+        let function = ingredient;
+        if !function.is_function() {
+            return None;
+        }
         if !function
             .memo(zalsa, key.key_index())?
             .header()
@@ -275,7 +278,7 @@ impl AccumulatorGraph {
         let mut inputs = FxIndexSet::default();
         for key in origin.inputs() {
             let ingredient = zalsa.lookup_ingredient(key.ingredient_index());
-            if ingredient.as_function().is_none() {
+            if !ingredient.is_function() {
                 // A forwarded query can be keyed by an interned value made in
                 // this frame. Preserve its validation edge before the query as
                 // native execution did.
@@ -329,9 +332,7 @@ impl AccumulatorGraph {
                             member.kind() == QueryEdgeKind::Input
                                 && !member.is_summary()
                                 && zalsa
-                                    .lookup_ingredient(member.key().ingredient_index())
-                                    .as_function()
-                                    .is_some()
+                                    .lookup_ingredient(member.key().ingredient_index()).is_function()
                         })
                         .collect()
                 });

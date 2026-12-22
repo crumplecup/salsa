@@ -167,7 +167,7 @@ pub(crate) fn certify(zalsa: &mut Zalsa) -> CertifyReport {
     let zalsa = inspection.storage();
     let functions: Vec<_> = zalsa
         .ingredients()
-        .filter(|ingredient| ingredient.as_function().is_some())
+        .filter(|ingredient| ingredient.is_function())
         .map(|ingredient| ingredient.ingredient_index())
         .collect();
     let mut pass = Pass {
@@ -393,7 +393,7 @@ impl Pass<'_> {
             return *kind;
         }
         let ingredient = self.zalsa.lookup_ingredient(index);
-        let kind = if ingredient.as_function().is_some() {
+        let kind = if ingredient.is_function() {
             Kind::Query
         } else if ingredient.answers_without_a_revision() {
             Kind::Interned
