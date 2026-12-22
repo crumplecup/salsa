@@ -752,6 +752,18 @@ Dispatch by an index that is data: `Jars::Slot` (generated enum, one variant per
 ingredient found by index is a small `Visitor` type, written with one macro; operations that every ingredient has (defaulted `Ingredient` methods)
 need only the kind-independent body. Vec/array ingredient sets (fields) get a per-struct slot enum from the struct macro.
 
+Typed layout, the Jar redesign (2026-12-21, in progress on `typed-layout`): `src/storage_layout.rs` now holds the whole closed-world API: `HasJars`
+(`Db::Jars`), `Jars` (generated per database: `Slot` enum, `admit`, `index_of`, `visit`/`visit_mut`/`visit_each[_mut]`), `IngredientSet<Db>` (a single
+ingredient, or `Pair<A, B>` nested: `Slot` = `()` or `Either`, `COUNT` a const, `first()`), and `Visitor<Db>`/`VisitorMut<Db>` (one method each: a
+capability is a defaulted `Ingredient` method, so no kinds). The old `IngredientSet` (boxing into a registry) and `Vec<I>` sets are deleted:
+field ingredients become a nested tuple the struct macro writes (`FieldIngredientImpl<C, const N: usize>`), since the macro knows the count.
+Still to write: `Jar<Db>` (generic over the database, because a function ingredient is only an `Ingredient<C::DbView>`) with `type Ingredients:
+IngredientSet<Db>` and `create_ingredients(first_index, needs)` where `needs` are the typed ingredients of the jars it depends on, borrowed from the
+layout's earlier fields (a GAT `Needs<'a>`): this replaces `Registrar::columns_for/register_column`, `dependencies(registrar)`, `jar_map` and
+`lookup_jar_by_type`; requiring-reset is a loop over `visit_each_mut` with a defaulted no-op; `stage_restore` builds a fresh layout of the same
+type. Then `#[salsa::db(jars(..))]` generates the layout struct, `Jars`, `HasJars` and `HasStorage`; `DatabaseKeyIndex::maybe_changed_after` becomes
+`admit` + `visit`. The registrar, registry, `ErasedJar`, `inventory` and `attach` are deleted when this lands.
+
 The rip-out list (2026-12-21, direction from the user: the type-safe architecture replaces the erasure solutions built on the unsafe core,
 it does not wrap them). Counted lines mentioning `unsafe` / `dyn` / `TypeId`, and what replaces each:
 - `table.rs` 45 / 0 / 32 (`Page` as `NonNull<()>` + `SlotVTable` of function pointers + `view_as`): ingredient-owned typed pages (`OnceLock` slots),

@@ -35,44 +35,6 @@ pub trait Jar: Any {
     ) -> Self::Ingredients;
 }
 
-/// What a jar makes: one ingredient, a run of ingredients of one type, or a pair of those. It is what the registrar is given, and it is
-/// the one place where they are put in the registry (the one place that erases them, until the storage holds them as the types they are).
-pub trait IngredientSet {
-    /// The type of the first ingredient, which is the one at the jar's index.
-    type First: Ingredient;
-
-    /// The ingredients, in the order of their indices.
-    fn into_registry_order(self) -> Vec<Box<dyn Ingredient>>;
-}
-
-impl<I: Ingredient> IngredientSet for I {
-    type First = I;
-
-    fn into_registry_order(self) -> Vec<Box<dyn Ingredient>> {
-        vec![Box::new(self)]
-    }
-}
-
-impl<I: Ingredient> IngredientSet for Vec<I> {
-    type First = I;
-
-    fn into_registry_order(self) -> Vec<Box<dyn Ingredient>> {
-        self.into_iter()
-            .map(|ingredient| Box::new(ingredient) as Box<dyn Ingredient>)
-            .collect()
-    }
-}
-
-impl<A: IngredientSet, B: IngredientSet> IngredientSet for (A, B) {
-    type First = A::First;
-
-    fn into_registry_order(self) -> Vec<Box<dyn Ingredient>> {
-        let mut ingredients = self.0.into_registry_order();
-        ingredients.extend(self.1.into_registry_order());
-        ingredients
-    }
-}
-
 /// The jar of a tracked function: made only by the macro of tracked functions, so a door that wants a function (the registration of
 /// ownership) takes `J: TrackedFnJar` and a jar of anything else is refused by the compiler, instead of by a check of the ingredient
 /// at run time.
@@ -274,15 +236,6 @@ pub trait PersistBase<Db: Database> {}
 impl<Db: Database, T> PersistBase<Db> for T {}
 
 pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + Sync {
-    /// Gives this ingredient to `visitor`, by the method of its kind (see [`Visitor`]): the ingredient says what it is, so a visitor is
-    /// never given a capability that the ingredient does not have, and nothing is asked of it at run time.
-    fn accept<V: crate::storage_layout::Visitor<Db>>(&self, visitor: V) -> V::Out
-    where
-        Self: Sized,
-    {
-        visitor.other(self)
-    }
-
     fn debug_name(&self) -> &'static str;
     fn location(&self) -> &'static Location;
     fn jar_kind(&self) -> JarKind;

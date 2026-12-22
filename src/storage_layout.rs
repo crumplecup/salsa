@@ -2,48 +2,167 @@
 //!
 //! A [`Jars`] is a struct of the typed ingredients of the jars a database names. Nothing is erased:
 //!
-//! - what an ingredient *can do* is chosen by the ingredient, statically, through the [`Visitor`] method it calls from
-//!   [`Ingredient::accept`]: there is no `Option` of a capability and no trait object;
+//! - what an ingredient *can do* is a method of [`Ingredient`] (a no-op for the ones that cannot do it), so there is no `Option` of a
+//!   capability and no trait object;
 //! - an index that is data (an edge of a dependency, a number in a saved state) is admitted once, into a [`Jars::Slot`], an enum with
 //!   a variant for each ingredient, and dispatch on a slot is an exhaustive `match`: the only check is the one that makes the slot.
 
-use crate::function::VerifyResult;
 use crate::ingredient::Ingredient;
 use crate::zalsa::IngredientIndex;
-use crate::{Database, Id, Revision};
+use crate::Database;
 
-/// What is done to an ingredient, by the kind of ingredient it is. An ingredient calls the method of its own kind from
-/// [`Ingredient::accept`], so a visitor says what to do for each kind and nothing is asked of an ingredient that cannot do it.
+/// What is done to an ingredient found by a slot. Rust has no closure that is generic over the type of what it is given, so each operation
+/// the engine runs on an ingredient it found by an index is a type that implements this.
 pub trait Visitor<Db: Database>: Sized {
     /// What the visit gives back.
     type Out;
 
-    /// An ingredient with no capability beyond [`Ingredient`]: inputs' fields, accumulators, the keyed and row ingredients.
-    fn other<I: Ingredient<Db>>(self, ingredient: &I) -> Self::Out;
-
-    /// A struct that owns pages of the table (an input, an interned struct, a tracked struct).
-    fn owner<I: Ingredient<Db>>(self, ingredient: &I) -> Self::Out;
-
-    /// A tracked function.
-    fn function<I: Ingredient<Db>>(self, ingredient: &I) -> Self::Out;
+    /// The operation, given the ingredient as the type it is.
+    fn ingredient<I: Ingredient<Db>>(&mut self, ingredient: &I) -> Self::Out;
 }
 
-/// The slots of one jar's ingredients: one for each, so dispatch on a slot cannot miss.
-pub trait JarSlots: Copy + 'static {
-    /// How many ingredients the jar has.
-    const COUNT: u32;
+/// [`Visitor`], for an operation that changes the ingredient.
+pub trait VisitorMut<Db: Database>: Sized {
+    /// What the visit gives back.
+    type Out;
 
-    /// The slot of the `local`th ingredient of the jar, or `None` past the last.
-    fn admit(local: u32) -> Option<Self>;
-
-    /// The position of the slot in its jar.
-    fn local(self) -> u32;
+    /// The operation, given the ingredient as the type it is.
+    fn ingredient<I: Ingredient<Db>>(&mut self, ingredient: &mut I) -> Self::Out;
 }
 
 /// A database that has jars: the one place that says which, as a type.
 pub trait HasJars {
     /// The jars of this database: the type that holds its ingredients.
     type Jars: Jars;
+}
+
+/// What a jar makes: one ingredient, or a pair of those (nested for more). The slots of the set are one for each ingredient, so a dispatch on a
+/// slot cannot miss.
+pub trait IngredientSet<Db: Database>: Send + Sync + 'static {
+    /// The type of the first ingredient, which is the one at the jar's index.
+    type First: Ingredient<Db>;
+
+    /// One variant for each ingredient of the set.
+    type Slot: Copy + 'static;
+
+    /// How many ingredients the set has.
+    const COUNT: u32;
+
+    /// The first ingredient.
+    fn first(&self) -> &Self::First;
+
+    /// The slot of the `local`th ingredient of the set, or `None` past the last.
+    fn admit(local: u32) -> Option<Self::Slot>;
+
+    /// The position of the slot in its set.
+    fn local(slot: Self::Slot) -> u32;
+
+    /// Gives the ingredient at `slot` to `visitor`.
+    fn visit<V: Visitor<Db>>(&self, slot: Self::Slot, visitor: &mut V) -> V::Out;
+
+    /// Gives the ingredient at `slot` to `visitor`, to change.
+    fn visit_mut<V: VisitorMut<Db>>(&mut self, slot: Self::Slot, visitor: &mut V) -> V::Out;
+
+    /// Gives every ingredient, in the order of their indices, to `visitor`.
+    fn visit_each<V: Visitor<Db>>(&self, visitor: &mut V, each: &mut impl FnMut(V::Out));
+
+    /// Gives every ingredient, in the order of their indices, to `visitor`, to change.
+    fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out));
+}
+
+impl<Db: Database, I: Ingredient<Db>> IngredientSet<Db> for I {
+    type First = I;
+    type Slot = ();
+    const COUNT: u32 = 1;
+
+    fn first(&self) -> &I {
+        self
+    }
+
+    fn admit(local: u32) -> Option<()> {
+        (local == 0).then_some(())
+    }
+
+    fn local((): ()) -> u32 {
+        0
+    }
+
+    fn visit<V: Visitor<Db>>(&self, (): (), visitor: &mut V) -> V::Out {
+        visitor.ingredient(self)
+    }
+
+    fn visit_mut<V: VisitorMut<Db>>(&mut self, (): (), visitor: &mut V) -> V::Out {
+        visitor.ingredient(self)
+    }
+
+    fn visit_each<V: Visitor<Db>>(&self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
+        each(visitor.ingredient(self));
+    }
+
+    fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
+        each(visitor.ingredient(self));
+    }
+}
+
+/// The slot of one of two sets.
+#[derive(Clone, Copy)]
+pub enum Either<A, B> {
+    /// A slot of the first set.
+    First(A),
+    /// A slot of the second set.
+    Second(B),
+}
+
+/// Two sets in one, the ingredients of the first before those of the second.
+pub struct Pair<A, B>(pub A, pub B);
+
+impl<Db: Database, A: IngredientSet<Db>, B: IngredientSet<Db>> IngredientSet<Db> for Pair<A, B> {
+    type First = A::First;
+    type Slot = Either<A::Slot, B::Slot>;
+    const COUNT: u32 = A::COUNT + B::COUNT;
+
+    fn first(&self) -> &A::First {
+        self.0.first()
+    }
+
+    fn admit(local: u32) -> Option<Self::Slot> {
+        if local < A::COUNT {
+            A::admit(local).map(Either::First)
+        } else {
+            B::admit(local - A::COUNT).map(Either::Second)
+        }
+    }
+
+    fn local(slot: Self::Slot) -> u32 {
+        match slot {
+            Either::First(a) => A::local(a),
+            Either::Second(b) => A::COUNT + B::local(b),
+        }
+    }
+
+    fn visit<V: Visitor<Db>>(&self, slot: Self::Slot, visitor: &mut V) -> V::Out {
+        match slot {
+            Either::First(a) => self.0.visit(a, visitor),
+            Either::Second(b) => self.1.visit(b, visitor),
+        }
+    }
+
+    fn visit_mut<V: VisitorMut<Db>>(&mut self, slot: Self::Slot, visitor: &mut V) -> V::Out {
+        match slot {
+            Either::First(a) => self.0.visit_mut(a, visitor),
+            Either::Second(b) => self.1.visit_mut(b, visitor),
+        }
+    }
+
+    fn visit_each<V: Visitor<Db>>(&self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
+        self.0.visit_each(visitor, each);
+        self.1.visit_each(visitor, each);
+    }
+
+    fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
+        self.0.visit_each_mut(visitor, each);
+        self.1.visit_each_mut(visitor, each);
+    }
 }
 
 /// The ingredients of one database, as the types they are.
@@ -60,16 +179,15 @@ pub trait Jars: Send + Sync + Sized + 'static {
     /// The index of the ingredient at `slot`.
     fn index_of(slot: Self::Slot) -> IngredientIndex;
 
-    /// Gives the ingredient at `slot` to `visitor`, by the method of its kind.
-    fn visit<Db: Database + HasJars<Jars = Self>, V: Visitor<Db>>(&self, slot: Self::Slot, visitor: V) -> V::Out;
+    /// Gives the ingredient at `slot` to `visitor`.
+    fn visit<Db: Database + HasJars<Jars = Self>, V: Visitor<Db>>(&self, slot: Self::Slot, visitor: &mut V) -> V::Out;
 
-    /// Gives every ingredient, in the order of their indices, to a visitor made for each.
-    fn visit_each<Db: Database + HasJars<Jars = Self>, V: Visitor<Db>>(&self, make: impl FnMut() -> V, each: impl FnMut(V::Out));
-}
+    /// Gives the ingredient at `slot` to `visitor`, to change.
+    fn visit_mut<Db: Database + HasJars<Jars = Self>, V: VisitorMut<Db>>(&mut self, slot: Self::Slot, visitor: &mut V) -> V::Out;
 
-/// Whether the ingredient at `index` has changed after `revision`: the visit that verification makes of an edge.
-pub struct MaybeChangedAfter<'db, Db: Database> {
-    pub db: &'db Db,
-    pub input: Id,
-    pub revision: Revision,
+    /// Gives every ingredient, in the order of their indices, to `visitor`.
+    fn visit_each<Db: Database + HasJars<Jars = Self>, V: Visitor<Db>>(&self, visitor: &mut V, each: &mut impl FnMut(V::Out));
+
+    /// Gives every ingredient, in the order of their indices, to `visitor`, to change.
+    fn visit_each_mut<Db: Database + HasJars<Jars = Self>, V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out));
 }
