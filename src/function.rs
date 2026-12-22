@@ -74,7 +74,7 @@ pub trait Configuration: Any {
     const PERSIST: bool;
 
     /// The database that this function is associated with.
-    type DbView: ?Sized + crate::Database;
+    type DbView: crate::Database;
 
     /// The "salsa struct type" that this function is associated with.
     /// This can be just `salsa::Id` for functions that intern their arguments
@@ -402,7 +402,7 @@ where
     #[inline]
     fn seed_held(
         &self,
-        zalsa: &Zalsa<Db>,
+        zalsa: &Zalsa<C::DbView>,
         id: Id,
         active_query: &crate::zalsa_local::ActiveQueryGuard<'_>,
     ) {
@@ -420,7 +420,7 @@ where
     #[inline]
     fn delete_of_stale(
         &self,
-        zalsa: &Zalsa<Db>,
+        zalsa: &Zalsa<C::DbView>,
         id: Id,
         stale: &mut Vec<(crate::tracked_struct::Identity, Id)>,
     ) {
@@ -568,7 +568,7 @@ impl<C: Configuration> crate::table::memo::HasColumn<Memo<C>> for IngredientImpl
     }
 }
 
-impl<'db, C: Configuration, Db: Database> Bound<'db, IngredientImpl<C>, Db> {
+impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>, C::DbView> {
     /// Where a memo that a newer one replaced goes, when a layer is recorded or a kept result waits for its memo: to the
     /// layer being recorded, to the kept results when the layer that is in force read it, and otherwise to be freed.
     #[cfg(feature = "persistence")]
@@ -670,7 +670,7 @@ impl<'db, C: Configuration, Db: Database> Bound<'db, IngredientImpl<C>, Db> {
 impl<C: Configuration> IngredientImpl<C> {
     /// The memo of this query for `input`, as what it is: the column that holds it is this ingredient's own, so nothing says it
     /// again and nothing has to be checked to use it as a `Memo<C>`.
-    pub(crate) fn memo_of<'db, Db: Database>(&'db self, zalsa: &'db Zalsa<Db>, input: Id) -> Option<&'db Memo<C>> {
+    pub(crate) fn memo_of<'db>(&'db self, zalsa: &'db Zalsa<C::DbView>, input: Id) -> Option<&'db Memo<C>> {
         self.memo_slot(zalsa, input).ok()?.get()
     }
 
@@ -678,7 +678,7 @@ impl<C: Configuration> IngredientImpl<C> {
     #[cfg(feature = "persistence")]
     pub(crate) fn inspected_memo_of<'db>(
         &'db self,
-        inspection: crate::zalsa::IngredientInspection<'db, Db>,
+        inspection: crate::zalsa::IngredientInspection<'db, C::DbView>,
         input: Id,
     ) -> Option<&'db Memo<C>> {
         // The inspection borrows this storage's exclusive guard for `'db`, so no query can execute, and no slot or memo can
@@ -692,7 +692,7 @@ impl<C: Configuration> IngredientImpl<C> {
     #[cfg(feature = "persistence")]
     pub(crate) fn memo_at<'db>(
         &'db self,
-        inspection: crate::zalsa::IngredientInspection<'db, Db>,
+        inspection: crate::zalsa::IngredientInspection<'db, C::DbView>,
         input: Id,
     ) -> Option<&'db Memo<C>> {
         inspection
@@ -734,7 +734,7 @@ impl<C: Configuration> IngredientImpl<C> {
 
 }
 
-impl<C, Db: Database> Ingredient<Db> for IngredientImpl<C>
+impl<C> Ingredient<C::DbView> for IngredientImpl<C>
 where
     C: Configuration,
 {
@@ -752,7 +752,7 @@ where
 
     fn flatten_cycle_head_dependencies(
         &self,
-        zalsa: &Zalsa<Db>,
+        zalsa: &Zalsa<C::DbView>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -766,7 +766,7 @@ where
     #[cfg(feature = "persistence")]
     fn trace_values(
         &self,
-        _inspection: crate::zalsa::IngredientInspection<'_, Db>,
+        _inspection: crate::zalsa::IngredientInspection<'_, C::DbView>,
         tracer: &mut dyn crate::Tracer,
     ) {
         use crate::table::memo::Memo as _;
@@ -785,7 +785,7 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: &Db, input: Id) -> Option<u64> {
+    fn fingerprint(&self, db: &C::DbView, input: Id) -> Option<u64> {
         let zalsa = db.storage();
         zalsa.memo_key_input(self.database_key_index(input))?;
         if !C::PERSIST {
@@ -832,7 +832,7 @@ where
 
     fn maybe_changed_after(
         &self,
-        db: &Db,
+        db: &C::DbView,
         input: Id,
         revision: Revision,
     ) -> VerifyResult {
@@ -848,7 +848,7 @@ where
         self.touched.touch();
     }
 
-    fn memo<'db>(&'db self, zalsa: &'db Zalsa<Db>, input: Id) -> Option<ErasedMemo<'db>> {
+    fn memo<'db>(&'db self, zalsa: &'db Zalsa<C::DbView>, input: Id) -> Option<ErasedMemo<'db>> {
         self.memo_of(zalsa, input).map(ErasedMemo::of)
     }
 
@@ -859,7 +859,7 @@ where
     #[allow(private_interfaces)]
     fn accumulated_revisions<'db>(
         &'db self,
-        db: &Db,
+        db: &C::DbView,
         key_index: Id,
     ) -> Option<&'db crate::zalsa_local::QueryRevisions> {
         let view = db;
@@ -871,7 +871,7 @@ where
         )
     }
 
-    fn mark_validated_output(&self, zalsa: &Zalsa<Db>, executor: DatabaseKeyIndex, output_key: Id) {
+    fn mark_validated_output(&self, zalsa: &Zalsa<C::DbView>, executor: DatabaseKeyIndex, output_key: Id) {
         let database_key_index = self.database_key_index(output_key);
         let memo_slot = self.memo_slot(zalsa, output_key).ok();
         specify::validate_specified_value(
@@ -885,7 +885,7 @@ where
     #[cfg(feature = "persistence")]
     fn inspected_memo<'db>(
         &'db self,
-        inspection: crate::zalsa::IngredientInspection<'db, Db>,
+        inspection: crate::zalsa::IngredientInspection<'db, C::DbView>,
         input: Id,
     ) -> Option<ErasedMemo<'db>> {
         self.inspected_memo_of(inspection, input)
@@ -899,10 +899,10 @@ where
 
     fn peek_claim<'db>(
         &'db self,
-        zalsa: &'db Zalsa<Db>,
+        zalsa: &'db Zalsa<C::DbView>,
         key: Id,
         reentrant: Reentrancy,
-    ) -> Option<ClaimResult<'db, Db, ()>> {
+    ) -> Option<ClaimResult<'db, ()>> {
         Some(match self.memo_slot(zalsa, key) {
             Ok(slot) => self
                 .sync_table
@@ -912,7 +912,7 @@ where
         })
     }
 
-    fn mark_as_transfer_target<'db>(&'db self, zalsa: &'db Zalsa<Db>, key: Id) -> Option<SyncOwner> {
+    fn mark_as_transfer_target<'db>(&'db self, zalsa: &'db Zalsa<C::DbView>, key: Id) -> Option<SyncOwner> {
         let slot = self.memo_slot(zalsa, key).ok()?;
         self.sync_table
             .mark_as_transfer_target(key, slot.claim_cell())
@@ -1017,7 +1017,7 @@ where
     /// heads).
     fn provisional_status<'db>(
         &'db self,
-        zalsa: &'db Zalsa<Db>,
+        zalsa: &'db Zalsa<C::DbView>,
         input: Id,
     ) -> Option<ProvisionalStatus<'db>> {
         let memo = self.get_memo_from_table_for(zalsa, input)?;
@@ -1060,7 +1060,7 @@ where
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     fn accumulated_in<'db>(
         &'db self,
-        db: &Db,
+        db: &C::DbView,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
@@ -1073,7 +1073,7 @@ where
     #[cfg(feature = "accumulator")]
     fn accumulated<'db>(
         &'db self,
-        db: &Db,
+        db: &'db C::DbView,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
@@ -1089,7 +1089,7 @@ where
     #[cfg(feature = "persistence")]
     fn values_in_memory(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_, Db>,
+        inspection: crate::zalsa::IngredientInspection<'_, C::DbView>,
         inputs: Option<&FxHashSet<Id>>,
     ) -> u64 {
         let mut held = 0;
@@ -1181,7 +1181,7 @@ where
             .unwrap_or(Ok(()))
     }
 
-    fn should_serialize(&self, zalsa: &Zalsa<Db>) -> bool {
+    fn should_serialize(&self, zalsa: &Zalsa<C::DbView>) -> bool {
         if !C::PERSIST {
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
             if zalsa.has_accumulators() {
@@ -1229,7 +1229,7 @@ where
     #[cfg(feature = "persistence")]
     fn serialize<'db>(
         &'db self,
-        inspection: crate::zalsa::IngredientInspection<'db, Db>,
+        inspection: crate::zalsa::IngredientInspection<'db, C::DbView>,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
         f(&persistence::SerializeIngredient {
@@ -1316,7 +1316,7 @@ where
     #[cfg(feature = "persistence")]
     fn keep_variants(
         &self,
-        database: &Db,
+        database: &C::DbView,
         pass: &crate::variants::KeepPass,
     ) -> (u64, u64) {
         keep::keep_variants(self, database, pass)
@@ -1341,9 +1341,9 @@ where
         }
     }
 
-    fn flatten_cycle_head<Db: Database>(
+    fn flatten_cycle_head(
         &self,
-        zalsa: &Zalsa<Db>,
+        zalsa: &Zalsa<C::DbView>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -1399,13 +1399,13 @@ where
 
 
 #[cfg(feature = "persistence")]
-impl<C, Db: Database> crate::ingredient::PersistIngredient<Db> for IngredientImpl<C>
+impl<C> crate::ingredient::PersistIngredient<C::DbView> for IngredientImpl<C>
 where
     C: Configuration,
 {
     fn unsaved_reads(
         &self,
-        zalsa: &Zalsa<Db>,
+        zalsa: &Zalsa<C::DbView>,
         input: Id,
     ) -> Option<Vec<crate::zalsa_local::QueryEdge>> {
         if C::PERSIST {
@@ -1429,7 +1429,7 @@ where
     #[cfg(feature = "accumulator")]
     fn restored_accumulator_replays(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_, Db>,
+        inspection: crate::zalsa::IngredientInspection<'_, C::DbView>,
     ) -> Vec<Id> {
         let zalsa = inspection.storage();
         if !zalsa.has_accumulators() || self.restored_sets.is_none_or(|sets| sets.count() == 0) {
@@ -1456,7 +1456,7 @@ where
     }
     fn spill_persisted(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_, Db>,
+        inspection: crate::zalsa::IngredientInspection<'_, C::DbView>,
         batch: &mut crate::spill::SpillBatch<'_>,
         inputs: Option<&FxHashSet<Id>>,
     ) -> Result<(), crate::SpillWriteError> {
@@ -1498,7 +1498,7 @@ where
             false
         }
     }
-    fn verify_persisted_by_closure(&self, own: &Db) {
+    fn verify_persisted_by_closure(&self, own: &C::DbView) {
         // Flattened value dependencies cannot update accumulator summaries. Use
         // native verification without running queries when accumulators are enabled.
         #[cfg(feature = "accumulator")]
@@ -1511,7 +1511,7 @@ where
         }
         persistence::verify_by_closure(self, own);
     }
-    fn verify_persisted(&self, db: &Db, part: usize, parts: usize) {
+    fn verify_persisted(&self, db: &C::DbView, part: usize, parts: usize) {
         let zalsa = db.storage();
         if !C::PERSIST {
             return;
@@ -1570,7 +1570,7 @@ where
             );
         }
     }
-    fn unverified_persisted(&self, zalsa: &Zalsa<Db>, into: &mut Vec<crate::DatabaseKeyIndex>) {
+    fn unverified_persisted(&self, zalsa: &Zalsa<C::DbView>, into: &mut Vec<crate::DatabaseKeyIndex>) {
         if !C::PERSIST {
             return;
         }
@@ -1584,7 +1584,7 @@ where
             }
         }
     }
-    fn verify_persisted_key(&self, db: &Db, input: Id) {
+    fn verify_persisted_key(&self, db: &C::DbView, input: Id) {
         let zalsa = db.storage();
         let Some(input_ingredient) = zalsa.memo_key_input(self.database_key_index(input)) else {
             return;
@@ -1603,7 +1603,7 @@ where
         let own = db;
         Self::maybe_changed_after(Bound::of_own(own, self), db, input, verified_at);
     }
-    fn all_verified_now(&self, zalsa: &Zalsa<Db>) -> bool {
+    fn all_verified_now(&self, zalsa: &Zalsa<C::DbView>) -> bool {
         if !C::PERSIST {
             return true;
         }
@@ -1634,7 +1634,7 @@ where
     }
     fn serialize_with_errors<'db>(
         &'db self,
-        inspection: crate::zalsa::IngredientInspection<'db, Db>,
+        inspection: crate::zalsa::IngredientInspection<'db, C::DbView>,
         errors: &'db crate::save::SaveContext,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
@@ -1652,7 +1652,7 @@ where
 
 #[cfg(all(feature = "persistence", feature = "accumulator"))]
 impl<C: Configuration> IngredientImpl<C> {
-    fn should_serialize_contributions(&self, zalsa: &Zalsa<Db>, id: Id, memo: &Memo<C>) -> bool {
+    fn should_serialize_contributions(&self, zalsa: &Zalsa<C::DbView>, id: Id, memo: &Memo<C>) -> bool {
         (memo.header.revisions.accumulated().is_some()
             || zalsa.cutoff_of(self.index.erase()).is_some()
             || memo.header.tracked_output_ids().next().is_some())
@@ -2468,9 +2468,9 @@ mod persistence {
     /// verify: none of the inputs in their sets, and none of the queries between, changed after
     /// they were verified, and what they read could all be seen. It is the walk the save does to
     /// flatten, once, in place of a walk through everything each memo reads for every memo.
-    pub(super) fn verify_by_closure<C: Configuration>(
+    pub(super) fn verify_by_closure<C: Configuration, Db: Database>(
         ingredient: &IngredientImpl<C>,
-        database: &dyn crate::Database,
+        database: &Db,
     ) {
         if !C::PERSIST {
             return;

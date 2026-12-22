@@ -8,7 +8,6 @@ use crate::function::memo::{Memo, MemoHeader};
 use crate::function::sync::ReleaseMode;
 use crate::function::{ClaimGuard, ClaimResult, Configuration, IngredientImpl, Reentrancy};
 use crate::hash::{FxHashSet, FxIndexMap, FxIndexSet};
-#[cfg(feature = "persistence")]
 use crate::ingredient_cache::Bound;
 use crate::plumbing::ZalsaLocal;
 use crate::sync::thread;
@@ -25,7 +24,7 @@ use crate::{DatabaseKeyIndex, Event, EventKind, Id};
 #[cfg(feature = "persistence")]
 #[cold]
 #[inline(never)]
-fn adopt_read(
+fn adopt_read<Db: Database>(
     header: &mut MemoHeader,
     read: &crate::variants::Read,
     zalsa: &Zalsa<Db>,
@@ -169,8 +168,8 @@ struct KeptView<'a> {
 #[cfg(feature = "persistence")]
 struct Search<'a, 'db> {
     zalsa: &'a Zalsa<Db>,
-    db: &'a dyn crate::Database,
-    claim: &'a ClaimGuard<'db>,
+    db: &'a Db,
+    claim: &'a ClaimGuard<'db, Db>,
     query_name: &'static str,
     id: Id,
     persist: bool,
@@ -500,7 +499,7 @@ where
     pub(super) fn matching_variant<'db, const NEEDS_VALUE: bool>(
         bound: Bound<'db, Self>,
         db: &'db C::DbView,
-        claim: &ClaimGuard<'db>,
+        claim: &ClaimGuard<'db, C::DbView>,
         opt_old_memo: Option<&'db Memo<C>>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
@@ -522,7 +521,7 @@ where
     fn find_matching_variant<'db>(
         bound: Bound<'db, Self>,
         db: &'db C::DbView,
-        claim: &ClaimGuard<'db>,
+        claim: &ClaimGuard<'db, C::DbView>,
         opt_old_memo: Option<&'db Memo<C>>,
         needs_value: bool,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
@@ -625,7 +624,7 @@ where
     }
 }
 
-impl<'db, C, Db: Database> Bound<'db, IngredientImpl<C>, Db>
+impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
 where
     C: Configuration,
 {
@@ -647,7 +646,7 @@ where
     pub(super) fn execute(
         self,
         db: &'db C::DbView,
-        mut claim_guard: ClaimGuard<'db, Db>,
+        mut claim_guard: ClaimGuard<'db, C::DbView>,
         opt_old_memo: Option<&'db Memo<C>>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> Option<&'db Memo<C>> {
@@ -757,7 +756,7 @@ where
         self,
         db: &'db C::DbView,
         opt_old_memo: Option<&'db Memo<C>>,
-        claim_guard: &mut ClaimGuard<'db, Db>,
+        claim_guard: &mut ClaimGuard<'db, C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> (C::Output<'db>, CompletedQuery) {
         claim_guard.set_release_mode(ReleaseMode::Default);
@@ -974,9 +973,9 @@ where
     C: Configuration,
 {
     #[inline]
-    fn execute_query<'db, Db: Database>(
+    fn execute_query<'db>(
         db: &'db C::DbView,
-        zalsa: &'db Zalsa<Db>,
+        zalsa: &'db Zalsa<C::DbView>,
         active_query: ActiveQueryGuard<'db>,
         opt_old_header: Option<&MemoHeader>,
     ) -> (C::Output<'db>, ActiveQueryGuard<'db>) {
@@ -998,9 +997,9 @@ where
     }
 
     #[inline]
-    fn execute_timed<'db, Db: Database>(
+    fn execute_timed<'db>(
         db: &'db C::DbView,
-        zalsa: &'db Zalsa<Db>,
+        zalsa: &'db Zalsa<C::DbView>,
         active_query: ActiveQueryGuard<'db>,
         again: bool,
     ) -> (C::Output<'db>, ActiveQueryGuard<'db>) {
@@ -1018,9 +1017,9 @@ where
     /// timings is rare, and the timing and the saying would otherwise grow every `execute`.
     #[cold]
     #[inline(never)]
-    fn execute_and_say_time<'db, Db: Database>(
+    fn execute_and_say_time<'db>(
         db: &'db C::DbView,
-        zalsa: &'db Zalsa<Db>,
+        zalsa: &'db Zalsa<C::DbView>,
         active_query: ActiveQueryGuard<'db>,
         again: bool,
     ) -> (C::Output<'db>, ActiveQueryGuard<'db>) {
@@ -1351,16 +1350,16 @@ impl Drop for DisableLocalCancellationGuard<'_> {
 /// a new fix point initial value if that happens.
 ///
 /// We could insert a fixpoint initial value here, but it seems unnecessary.
-struct PoisonProvisionalIfPanicking<'a, C: Configuration, Db: Database> {
-    ingredient: Bound<'a, IngredientImpl<C>, Db>,
+struct PoisonProvisionalIfPanicking<'a, C: Configuration> {
+    ingredient: Bound<'a, IngredientImpl<C>, C::DbView>,
     id: Id,
     /// The slot of the memo, which the query that panicked was running for: the slot is held, so it can be written to on unwinding.
     slot: TypedSlot<'a, Memo<C>, C::StructShape>,
 }
 
-impl<'a, C: Configuration, Db: Database> PoisonProvisionalIfPanicking<'a, C, Db> {
+impl<'a, C: Configuration> PoisonProvisionalIfPanicking<'a, C> {
     fn new(
-        ingredient: Bound<'a, IngredientImpl<C>, Db>,
+        ingredient: Bound<'a, IngredientImpl<C>, C::DbView>,
         id: Id,
         slot: TypedSlot<'a, Memo<C>, C::StructShape>,
     ) -> Self {
@@ -1372,7 +1371,7 @@ impl<'a, C: Configuration, Db: Database> PoisonProvisionalIfPanicking<'a, C, Db>
     }
 }
 
-impl<C: Configuration, Db: Database> Drop for PoisonProvisionalIfPanicking<'_, C, Db> {
+impl<C: Configuration> Drop for PoisonProvisionalIfPanicking<'_, C> {
     fn drop(&mut self) {
         if thread::panicking() {
             tracing::warn!(
@@ -1422,8 +1421,8 @@ fn outer_cycle<Db: Database>(
             let function = zalsa.ingredient_at_function(head.database_key_index.ingredient_index());
 
             matches!(
-                function.peek_claim( head.database_key_index.key_index(), Reentrancy::Deny,),
-                ClaimResult::Cycle { inner: false }
+                function.peek_claim(head.database_key_index.key_index(), Reentrancy::Deny),
+                Some(ClaimResult::Cycle { inner: false })
             )
         })
         .map(|head| head.database_key_index)

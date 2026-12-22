@@ -476,22 +476,22 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
 
     
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn peek_claim(&self, _key: Id, _reentrant: crate::function::Reentrancy) -> Option<crate::function::ClaimResult<'z, Db, ()>> {
+    pub(crate) fn peek_claim(&self, _key: Id, _reentrant: crate::function::Reentrancy) -> Option<crate::function::ClaimResult<'z, ()>> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>, _key: Id, _reentrant: crate::function::Reentrancy,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
         impl<'o, Db: Database> Visitor<Db> for Op<'o, Db> {
-            type Out<'a> = Option<crate::function::ClaimResult<'a, Db, ()>> where Self: 'a;
+            type Out<'a> = Option<crate::function::ClaimResult<'a, ()>> where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.peek_claim(self._zalsa, self._key, self._reentrant)
             }
-            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Option<crate::function::ClaimResult<'a, Db, ()>> as Absent>::absent() }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Option<crate::function::ClaimResult<'a, ()>> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _zalsa: self.zalsa, _key, _reentrant, _o: ::std::marker::PhantomData }),
-            None => <Option<crate::function::ClaimResult<'z, Db, ()>> as Absent>::absent(),
+            None => <Option<crate::function::ClaimResult<'z, ()>> as Absent>::absent(),
         }
     }
 

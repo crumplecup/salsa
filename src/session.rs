@@ -40,21 +40,30 @@ struct Brand<'b>(PhantomData<fn(&'b ()) -> &'b ()>);
 /// apart). Holding one, nothing looks the jar or its ingredient up again: that lookup is where "the jar was not registered" is a
 /// failure, and it is made once, by whoever makes the proof.
 #[doc(hidden)]
-pub struct Registered<'s, 'b, J: Jar<Db>, Db: Database> {
+pub struct Registered<'s, 'b, J: Jar<Db>, Db: Database>
+where
+    J::Ingredients: Headed<Db>,
+{
     first: &'s <J::Ingredients as Headed<Db>>::Head,
     index: IngredientIndex,
     _brand: Brand<'b>,
 }
 
-impl<J: Jar<Db>, Db: Database> Clone for Registered<'_, '_, J, Db> {
+impl<J: Jar<Db>, Db: Database> Clone for Registered<'_, '_, J, Db>
+where
+    J::Ingredients: Headed<Db>,
+{
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<J: Jar<Db>, Db: Database> Copy for Registered<'_, '_, J, Db> {}
+impl<J: Jar<Db>, Db: Database> Copy for Registered<'_, '_, J, Db> where J::Ingredients: Headed<Db> {}
 
-impl<'s, J: Jar<Db>, Db: Database> Registered<'s, '_, J, Db> {
+impl<'s, J: Jar<Db>, Db: Database> Registered<'s, '_, J, Db>
+where
+    J::Ingredients: Headed<Db>,
+{
     /// The index of the jar's first ingredient.
     #[inline(always)]
     pub fn index(self) -> IngredientIndex {
@@ -655,7 +664,8 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     #[inline]
     pub fn registered<J: Jar<Db>>(&self) -> Registered<'s, 'b, J, Db>
     where
-        Db: StoresJar<J> + HasJars<Jars = Db>,
+        J::Ingredients: Headed<Db>,
+        Db: StoresJar<J>,
     {
         Registered {
             first: <J::Ingredients as Headed<Db>>::head(<Db as StoresJar<J>>::jar(self.zalsa)),
@@ -857,6 +867,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         C: input::Configuration,
         C::Struct:
             input::Struct<Configuration = C> + SlotStruct<Resolved<'s> = input::Resolved<'s, C>>,
+        Db: StoresJar<input::JarImpl<C>>,
     {
         let ingredient = registered.first();
         let (key, value) = ingredient.new_input_slot(
@@ -870,7 +881,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         Slotted {
             key: self.adopt_known(id),
             resolved: input::Resolved::new(
-                crate::ingredient::Ingredient::ingredient_index(ingredient),
+                crate::ingredient::Ingredient::<Db>::ingredient_index(ingredient),
                 value,
             ),
         }

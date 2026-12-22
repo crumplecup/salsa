@@ -1,3 +1,5 @@
+use crate::storage_layout::Jars;
+use crate::Database;
 use std::alloc::Layout;
 use std::any::{Any, TypeId};
 use std::cell::UnsafeCell;
@@ -733,8 +735,8 @@ impl Table {
     /// The guard of the slot `id` names, without validating or locking it. The inspection keeps the slot alive, without
     /// reuse or deletion, for its storage borrow.
     #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
-    pub(crate) fn inspected_guard<'storage>(
-        inspection: &crate::zalsa::MemoInspection<'storage>,
+    pub(crate) fn inspected_guard<'storage, Db: Database>(
+        inspection: &crate::zalsa::MemoInspection<'storage, Db>,
         id: Id,
     ) -> SlotGuard<'storage> {
         let (_, slot) = split_id(id);
@@ -748,8 +750,8 @@ impl Table {
 
     /// The columns of the ingredient of the slot `id`, which the memos of the slot are in.
     #[cfg(feature = "salsa_unstable")]
-    pub(crate) fn inspected_columns<'storage>(
-        inspection: &crate::zalsa::MemoInspection<'storage>,
+    pub(crate) fn inspected_columns<'storage, Db: Database>(
+        inspection: &crate::zalsa::MemoInspection<'storage, Db>,
         id: Id,
     ) -> &'storage StructColumns {
         &inspection.storage().table().page_of(id).columns

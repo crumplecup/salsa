@@ -180,7 +180,7 @@ pub trait SalsaStructInDb: Sized {
     /// not stale, which for a kind that is never gone is always the guard.
     #[inline(always)]
     fn open<Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> Result<SlotGuard<'_, Self::Shape>, Gone> {
-        <Self::Fate as Fate>::open::<Self>(zalsa, id)
+        <Self::Fate as Fate>::open::<Self, _>(zalsa, id)
     }
 
     /// Return the memo table associated with `id`, or why `id` no longer names a struct: a tracked struct is deleted when

@@ -12,12 +12,12 @@ use crate::{Id, Revision};
 use crate::tracked_struct::Identity;
 
 pub(crate) struct ClaimedOutputs<'claim> {
-    claim: &'claim ClaimGuard<'claim>,
+    claim: &'claim ClaimGuard<'claim, Db>,
     header: &'claim MemoHeader,
 }
 
 impl<'claim> ClaimedOutputs<'claim> {
-    pub(crate) fn new(claim: &'claim ClaimGuard<'_>) -> Option<Self> {
+    pub(crate) fn new(claim: &'claim ClaimGuard<'_, Db>) -> Option<Self> {
         let zalsa = claim.zalsa();
         let key = claim.database_key_index();
         zalsa.memo_key_input(key.erase())?;
@@ -67,7 +67,7 @@ impl<'claim> ClaimedOutputs<'claim> {
 /// Its constructor is private to the membership check above.
 #[doc(hidden)]
 pub struct ClaimedOutput<'claim> {
-    claim: &'claim ClaimGuard<'claim>,
+    claim: &'claim ClaimGuard<'claim, Db>,
     ingredient: &'claim dyn Ingredient,
     id: Id,
     stamps: Box<[Revision]>,
@@ -78,7 +78,7 @@ pub struct ClaimedOutput<'claim> {
 /// in, so the ingredient that receives it is the output's own and there is nothing to compare.
 #[doc(hidden)]
 pub struct OwnOutput<'claim> {
-    claim: &'claim ClaimGuard<'claim>,
+    claim: &'claim ClaimGuard<'claim, Db>,
     id: Id,
 }
 
@@ -159,7 +159,7 @@ mod tests {
         }
     }
 
-    fn claim(db: &TestDb, source: Source) -> ClaimGuard<'_> {
+    fn claim(db: &TestDb, source: Source) -> ClaimGuard<'_, Db> {
         let function = make::fn_ingredient_(db, db.zalsa()).ingredient();
         let slot = function.memo_slot(db.zalsa(), source.as_id()).unwrap();
         let ClaimResult::Claimed(claim) = function.sync_table.try_claim(

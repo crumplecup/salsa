@@ -425,7 +425,11 @@ pub use self::cancelled::Cancelled;
 #[cfg(feature = "persistence")]
 pub use self::chunks::{PlannedChunk, REUSED_PREFIX, key_digest};
 pub use self::cycle::Cycle;
-pub use self::database::{Database, Exclusive, Sole};
+pub use self::database::{Database, Exclusive, ScratchExt, Sole};
+#[cfg(feature = "persistence")]
+pub use self::database::PersistenceExt;
+#[cfg(feature = "salsa_unstable")]
+pub use self::database::MemoryUsageExt;
 #[cfg(feature = "persistence")]
 pub use self::database::{RestoreTransaction, Segment, SegmentHeader, SegmentKind};
 pub use self::database_impl::DatabaseImpl;

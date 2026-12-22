@@ -47,10 +47,13 @@ where
 
     /// The ingredient of the struct of this field, in the storage `zalsa`.
     #[inline]
-    fn owner<'z, Db: Database>(&self, zalsa: &'z Zalsa<Db>) -> &'z IngredientImpl<C> {
-        zalsa
-            .ingredient_at(self.struct_index)
-            .assert_type::<IngredientImpl<C>>()
+    fn owner<'z, Db: Database + crate::zalsa::StoresJar<super::JarImpl<C>>>(
+        &self,
+        zalsa: &'z Zalsa<Db>,
+    ) -> &'z IngredientImpl<C> {
+        crate::storage_layout::Headed::<Db>::head(
+            <Db as crate::zalsa::StoresJar<super::JarImpl<C>>>::jar(zalsa),
+        )
     }
 
     fn database_key_index(&self, id: Id) -> DatabaseKeyIndex {
@@ -58,7 +61,7 @@ where
     }
 }
 
-impl<C, Db: Database> Ingredient<Db> for FieldIngredientImpl<C>
+impl<C, Db: Database + crate::zalsa::StoresJar<super::JarImpl<C>>> Ingredient<Db> for FieldIngredientImpl<C>
 where
     C: Configuration,
 {
@@ -190,7 +193,7 @@ where
 }
 
 #[cfg(feature = "persistence")]
-impl<C, Db: Database> crate::ingredient::PersistIngredient<Db> for FieldIngredientImpl<C>
+impl<C, Db: Database + crate::zalsa::StoresJar<super::JarImpl<C>>> crate::ingredient::PersistIngredient<Db> for FieldIngredientImpl<C>
 where
     C: Configuration,
 {

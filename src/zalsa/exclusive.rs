@@ -68,10 +68,18 @@ pub struct ExclusiveMemos<'storage, Db: Database> {
 /// Its private field ties the proof to one storage borrow. Inspectors return owned IDs rather
 /// than borrowed fields, so enumeration does not need to keep interned keys alive this revision.
 #[doc(hidden)]
-#[derive(Clone, Copy)]
 pub struct MemoInspection<'storage, Db: Database> {
     zalsa: &'storage Zalsa<Db>,
 }
+
+impl<'storage, Db: Database> Clone for MemoInspection<'storage, Db> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'storage, Db: Database> Copy for MemoInspection<'storage, Db> {}
 
 /// The table of a storage, in which no slot is reused while this lives.
 ///
@@ -101,7 +109,7 @@ impl<'table> SlotsStable<'table> {
 }
 
 #[cfg(feature = "persistence")]
-impl<'storage> MemoInspection<'storage> {
+impl<'storage> MemoInspection<'storage, Db> {
     /// The table of the inspected storage, as the guarantee that no slot of it is reused: the inspection excludes slot reuse, the only
     /// writer of a slot's id.
     #[inline]
@@ -119,10 +127,18 @@ impl<'storage> MemoInspection<'storage> {
 /// with the ingredient it holds. The ingredient is found in the storage (so it is its own), or checked once when it is
 /// given from outside ([`MemoInspection::adopt`]).
 #[doc(hidden)]
-#[derive(Clone, Copy)]
 pub struct IngredientInspection<'db, Db: Database> {
     inspection: MemoInspection<'db, Db>,
 }
+
+impl<'db, Db: Database> Clone for IngredientInspection<'db, Db> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'db, Db: Database> Copy for IngredientInspection<'db, Db> {}
 
 impl<'db, Db: Database> std::ops::Deref for IngredientInspection<'db, Db> {
     type Target = MemoInspection<'db, Db>;
@@ -135,7 +151,7 @@ impl<'db, Db: Database> std::ops::Deref for IngredientInspection<'db, Db> {
 /// An ingredient of an inspected storage, with the inspection that was made for it: the only way to call what
 /// inspects.
 pub(crate) struct Inspected<'a, Db: Database> {
-    ingredient: &'a dyn crate::ingredient::Ingredient,
+    ingredient: crate::ingredient_at::IngredientAt<'a, Db>,
     inspection: IngredientInspection<'a, Db>,
 }
 
@@ -231,7 +247,7 @@ impl<'a, Db: Database> Inspected<'a, Db> {
 
     /// The ingredient itself, for what does not inspect (its index, its name, its kind).
     #[inline]
-    pub(crate) fn ingredient_ref(&self) -> &'a dyn crate::ingredient::Ingredient {
+    pub(crate) fn ingredient_ref(&self) -> crate::ingredient_at::IngredientAt<'a, Db> {
         self.ingredient
     }
 }
@@ -322,7 +338,7 @@ impl<'guard> MemoReclamation<'guard> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn inspection(&self) -> MemoInspection<'_> {
+    pub(crate) fn inspection(&self) -> MemoInspection<'_, Db> {
         MemoInspection { zalsa: self.zalsa }
     }
 }
@@ -337,7 +353,7 @@ pub struct MemoReader<'db> {
 
 #[cfg(feature = "persistence")]
 enum MemoReadMode<'db> {
-    Snapshot(&'db MemoInspection<'db>),
+    Snapshot(&'db MemoInspection<'db, Db>),
     #[cfg(feature = "persistence")]
     Current(&'db dyn crate::Database),
 }
@@ -345,7 +361,7 @@ enum MemoReadMode<'db> {
 #[cfg(feature = "persistence")]
 impl<'db> MemoReader<'db> {
     #[cfg(feature = "persistence")]
-    pub(crate) fn snapshot(inspection: &'db MemoInspection<'db>) -> Self {
+    pub(crate) fn snapshot(inspection: &'db MemoInspection<'db, Db>) -> Self {
         Self {
             mode: MemoReadMode::Snapshot(inspection),
         }
@@ -443,7 +459,7 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     }
 
     /// Every ingredient of this storage.
-    pub(crate) fn ingredients(&self) -> impl Iterator<Item = Inspected<'storage>> + use<'storage> {
+    pub(crate) fn ingredients(&self) -> impl Iterator<Item = Inspected<'storage, Db>> + use<'storage, Db> {
         let inspection = *self;
         self.zalsa
             .ingredients()
@@ -453,7 +469,7 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     /// `ingredient` must be one of this storage's: it comes from it, or was checked.
     fn inspected(
         &self,
-        ingredient: &'storage dyn crate::ingredient::Ingredient,
+        ingredient: crate::ingredient_at::IngredientAt<'storage, Db>,
     ) -> Inspected<'storage, Db> {
         Inspected {
             ingredient,
@@ -1000,7 +1016,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn into_inspection(self) -> MemoInspection<'storage> {
+    pub(crate) fn into_inspection(self) -> MemoInspection<'storage, Db> {
         MemoInspection { zalsa: self.zalsa }
     }
 

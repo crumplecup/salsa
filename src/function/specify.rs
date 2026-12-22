@@ -15,7 +15,7 @@ use crate::zalsa::{Zalsa, ZalsaDatabase};
 use crate::zalsa_local::{OriginAndExtra, QueryOriginRef, QueryRevisions};
 use crate::{DatabaseKeyIndex, Id};
 
-impl<'db, C, Db: Database> Bound<'db, IngredientImpl<C>, Db>
+impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
 where
     C: Configuration,
 {
@@ -53,7 +53,7 @@ where
     /// asked whether either is so. The running query is read for what it has seen so far, which is not known before.
     pub fn specify_made(
         self,
-        query: &crate::session::Query<'db, '_, C::DbView, Db>,
+        query: &crate::session::Query<'db, '_, C::DbView>,
         key: Id,
         value: C::Output<'db>,
     ) where

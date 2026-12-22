@@ -40,7 +40,7 @@ pub(super) trait KeepSource {
         zalsa_local: &'db ZalsaLocal,
         key: Id,
         reentrant: Reentrancy,
-    ) -> Option<ClaimResult<'db, Db>>;
+    ) -> Option<ClaimResult<'db, ClaimGuard<'db, Db>>>;
     /// Whether the database can be asked about this query at all.
     fn has_view(&self, database: &Db) -> bool;
     /// Verify, running nothing, that the result of `id` is the answer to the values in force.
@@ -363,11 +363,11 @@ impl<C: super::Configuration> KeepSource for super::IngredientImpl<C> {
 
     fn try_claim<'db>(
         &'db self,
-        zalsa: &'db Zalsa<Db>,
+        zalsa: &'db Zalsa<C::DbView>,
         zalsa_local: &'db ZalsaLocal,
         key: Id,
         reentrant: Reentrancy,
-    ) -> Option<ClaimResult<'db, Db>> {
+    ) -> Option<ClaimResult<'db, ClaimGuard<'db, C::DbView>>> {
         let slot = self.memo_slot(zalsa, key).ok()?;
         Some(
             self.sync_table
@@ -375,7 +375,7 @@ impl<C: super::Configuration> KeepSource for super::IngredientImpl<C> {
         )
     }
 
-    fn verify(&self, database: &Db, id: Id) {
+    fn verify(&self, database: &C::DbView, id: Id) {
         Self::maybe_changed_after(
             Bound::of_own(database, self),
             database,
@@ -384,7 +384,7 @@ impl<C: super::Configuration> KeepSource for super::IngredientImpl<C> {
         );
     }
 
-    fn memo<'z>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> Option<&'z dyn KeptMemo> {
+    fn memo<'z>(&'z self, zalsa: &'z Zalsa<C::DbView>, id: Id) -> Option<&'z dyn KeptMemo> {
         let memo = self.get_memo_from_table_for(zalsa, id)?;
         Some(memo)
     }

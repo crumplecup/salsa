@@ -805,7 +805,7 @@ where
                 .expect("a deleted slot of the free list is free to be reused");
         }
 
-        let (id, _) = zalsa_local.allocate::<Value<C>>(
+        let (id, _) = zalsa_local.allocate::<Value<C>, _>(
             zalsa,
             this.ingredient_index,
             &this.columns,
@@ -1182,7 +1182,7 @@ where
     /// entry's value takes a revision read lock and checks that its ID is current.
     pub fn entries<'db, Db: Database>(
         bound: crate::ingredient_cache::Bound<'db, Self, Db>,
-    ) -> impl Iterator<Item = StructEntry<'db, C>> {
+    ) -> impl Iterator<Item = StructEntry<'db, C, Db>> {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         zalsa
             .table()

@@ -15,7 +15,7 @@ use crate::zalsa::Zalsa;
 use crate::zalsa_local::{QueryOriginRef, QueryRevisions};
 use crate::{Event, EventKind, Id, Revision};
 
-impl<'db, C: Configuration, Db: Database> crate::ingredient_cache::Bound<'db, IngredientImpl<C>, Db> {
+impl<'db, C: Configuration> crate::ingredient_cache::Bound<'db, IngredientImpl<C>, C::DbView> {
     /// Publish an owned allocation and retain a displaced memo on every unwind path.
     /// The returned guard can transfer ownership to another retention path; simply
     /// dropping it keeps the old allocation alive until exclusive cleanup.
@@ -61,9 +61,9 @@ impl<C: Configuration> IngredientImpl<C> {
     /// Loads the current memo for `key_index`. This does not hold any sort of
     /// lock on the `memo_map` once it returns, so this memo could immediately
     /// become outdated if other threads store into the `memo_map`.
-    pub(super) fn get_memo_from_table_for<'db, Db: Database>(
+    pub(super) fn get_memo_from_table_for<'db>(
         &'db self,
-        zalsa: &'db Zalsa<Db>,
+        zalsa: &'db Zalsa<C::DbView>,
         id: Id,
     ) -> Option<&'db Memo<C>> {
         self.memo_slot(zalsa, id).ok()?.get()
@@ -75,9 +75,9 @@ impl<C: Configuration> IngredientImpl<C> {
     /// memo that depends on a query of a tracked struct is verified through that key after the struct is gone. For a struct that
     /// is never gone the answer is always the slot.
     #[inline]
-    pub(super) fn memo_slot<'db, Db: Database>(
+    pub(super) fn memo_slot<'db>(
         &'db self,
-        zalsa: &'db Zalsa<Db>,
+        zalsa: &'db Zalsa<C::DbView>,
         id: Id,
     ) -> Result<TypedSlot<'db, Memo<C>, C::StructShape>, crate::Gone> {
         let guard = zalsa.open_for::<C::SalsaStruct<'_>>(id)?;
@@ -1371,7 +1371,7 @@ mod publication_tests {
     struct Key {}
 
     #[salsa::tracked(returns(ref))]
-    fn payload(_db: &dyn crate::Database, _key: Key) -> String {
+    fn payload<Db: Database>(_db: &Db, _key: Key) -> String {
         "original".to_owned()
     }
 
@@ -1482,7 +1482,7 @@ mod _memory_usage {
         const PERSIST: bool = false;
         const CYCLE_STRATEGY: CycleRecoveryStrategy = CycleRecoveryStrategy::Panic;
 
-        type DbView = dyn Database;
+        type DbView = crate::DatabaseImpl<crate::storage_layout::Empty>;
         type SalsaStruct<'db> = DummyStruct;
         type StructShape = crate::table::column::Many;
         type Input<'db> = ();

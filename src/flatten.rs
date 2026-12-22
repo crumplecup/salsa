@@ -1704,8 +1704,8 @@ impl Known {
 /// is, with no query run and no query walked. A leaf that is a persisted query is not known so
 /// here: that is for walking what it reads.
 #[cfg(feature = "persistence")]
-pub(crate) fn edge_unchanged(
-    db: &dyn crate::Database,
+pub(crate) fn edge_unchanged<Db: Database>(
+    db: &Db,
     edge: QueryEdge,
     since: crate::Revision,
 ) -> bool {
@@ -1793,8 +1793,8 @@ impl EdgeFlattener {
 /// Every memo of a crate refers to the same set, and was verified at the same revision, so the
 /// answer is worked out once for all of them and kept until the database changes. Nothing is
 /// kept across a change: the answer is a fact about the inputs as they are in one revision.
-pub(crate) fn set_changed_after(
-    db: &dyn crate::Database,
+pub(crate) fn set_changed_after<Db: Database>(
+    db: &Db,
     id: RestoredSetId,
     since: crate::Revision,
 ) -> Option<QueryEdge> {

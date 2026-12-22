@@ -132,10 +132,12 @@ pub struct IngredientImpl<A: Accumulator> {
 
 impl<A: Accumulator> IngredientImpl<A> {
     /// Find the accumulator ingredient for `A` in the database, if any.
-    pub fn from_zalsa<Db: Database>(zalsa: &Zalsa<Db>) -> Option<&Self> {
-        let index = zalsa.lookup_jar_by_type::<JarImpl<A>>();
-        let ingredient = zalsa.ingredient_at(index).assert_type::<Self>();
-        Some(ingredient)
+    pub fn from_zalsa<Db: Database + crate::zalsa::StoresJar<JarImpl<A>>>(
+        zalsa: &Zalsa<Db>,
+    ) -> &Self {
+        crate::storage_layout::Headed::<Db>::head(<Db as crate::zalsa::StoresJar<JarImpl<A>>>::jar(
+            zalsa,
+        ))
     }
 
     pub fn new(index: IngredientIndex) -> Self {

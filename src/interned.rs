@@ -348,7 +348,7 @@ where
     /// field is borrowed and no key lifetime is extended.
     #[cfg(feature = "persistence")]
     fn inspected<'a>(
-        inspection: &'a crate::zalsa::MemoInspection<'_>,
+        inspection: &'a crate::zalsa::MemoInspection<'_, Db>,
     ) -> impl Iterator<Item = (Id, Inspected<'a, C>)> + 'a {
         inspection
             .storage()

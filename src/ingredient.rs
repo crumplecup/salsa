@@ -19,7 +19,7 @@ pub trait Jar<Db: Database>: Any {
     type Deps;
 
     /// The ingredients of the jar, as the types they are.
-    type Ingredients: crate::storage_layout::Headed<Db>;
+    type Ingredients;
 
     /// Create the ingredients given the index of the first one.
     ///
@@ -42,10 +42,18 @@ pub struct Location {
 
 /// A storage that is the one an ingredient was found in ; only [`LinkedZalsa`] makes one.
 #[doc(hidden)]
-#[derive(Clone, Copy)]
 pub struct OwnZalsa<'a, Db: Database> {
     zalsa: &'a Zalsa<Db>,
 }
+
+impl<'a, Db: Database> Clone for OwnZalsa<'a, Db> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'a, Db: Database> Copy for OwnZalsa<'a, Db> {}
 
 impl<'a, Db: Database> OwnZalsa<'a, Db> {
     /// The storage that an ingredient was found in: made only by [`crate::ingredient_at::IngredientAt`], which is what finds one.
@@ -211,7 +219,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         _zalsa: &'db Zalsa<Db>,
         _key: Id,
         _reentrant: crate::function::Reentrancy,
-    ) -> Option<crate::function::ClaimResult<'db, Db, ()>> {
+    ) -> Option<crate::function::ClaimResult<'db, ()>> {
         None
     }
 
@@ -369,7 +377,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     fn accumulated_in<'db>(
         &'db self,
-        db: &Db,
+        db: &'db Db,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
@@ -387,7 +395,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[cfg(feature = "accumulator")]
     fn accumulated<'db>(
         &'db self,
-        db: &Db,
+        db: &'db Db,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,

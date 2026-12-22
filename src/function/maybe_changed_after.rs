@@ -117,8 +117,8 @@ impl<C> IngredientImpl<C>
 where
     C: Configuration,
 {
-    pub(super) fn maybe_changed_after<'db, Db: Database>(
-        bound: Bound<'db, Self, Db>,
+    pub(super) fn maybe_changed_after<'db>(
+        bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
         id: Id,
         revision: Revision,
@@ -177,8 +177,8 @@ where
         }
     }
 
-    fn maybe_changed_after_cold<'db, Db: Database>(
-        bound: Bound<'db, Self, Db>,
+    fn maybe_changed_after_cold<'db>(
+        bound: Bound<'db, Self, C::DbView>,
         zalsa_local: &'db ZalsaLocal,
         db: &'db C::DbView,
         database_key_index: DatabaseKeyIndex,
@@ -197,7 +197,7 @@ where
             sync_table: &'db SyncTable,
             zalsa: &'db Zalsa<Db>,
             zalsa_local: &'db ZalsaLocal,
-            db: &'db dyn crate::Database,
+            db: &'db Db,
             memo_slot: &dyn ErasedSlot<'db>,
             database_key_index: DatabaseKeyIndex,
             revision: Revision,
@@ -314,9 +314,9 @@ where
     /// Try to reuse a final memo without claiming the query. Only advancing
     /// `verified_at` needs the key for the validation event and tracked outputs.
     #[inline]
-    pub(super) fn shallow_verify_final_memo<Db: Database>(
+    pub(super) fn shallow_verify_final_memo(
         &self,
-        zalsa: &Zalsa<Db>,
+        zalsa: &Zalsa<C::DbView>,
         id: Id,
         header: &MemoHeader,
         #[cfg(feature = "detailed-trace")] has_value: bool,
@@ -342,10 +342,10 @@ where
 
 impl MemoHeader {
     /// Returns whether this memo is still valid in the current revision.
-    pub(super) fn verify_memo(
+    pub(super) fn verify_memo<Db: Database>(
         &self,
-        db: &dyn crate::Database,
-        claim_guard: &ClaimGuard<'_>,
+        db: &Db,
+        claim_guard: &ClaimGuard<'_, Db>,
         cycle_recovery_strategy: CycleRecoveryStrategy,
         #[cfg(feature = "detailed-trace")] has_value: bool,
     ) -> bool {
@@ -519,10 +519,10 @@ impl MemoHeader {
     /// Takes a [`ClaimGuard`] argument because this function recursively
     /// walks dependencies of `old_memo` and may even execute them to see if their
     /// outputs have changed.
-    fn deep_verify_memo(
+    fn deep_verify_memo<Db: Database>(
         &self,
-        db: &dyn crate::Database,
-        claim_guard: &ClaimGuard<'_>,
+        db: &Db,
+        claim_guard: &ClaimGuard<'_, Db>,
         cycle_recovery_strategy: CycleRecoveryStrategy,
         #[cfg(feature = "detailed-trace")] has_value: bool,
     ) -> VerifyResult {
@@ -686,16 +686,15 @@ fn maybe_changed_after_cold_cycle(
     }
 }
 
-fn deep_verify_edges(
-    db: &dyn crate::Database,
+fn deep_verify_edges<Db: Database>(
+    db: &Db,
     #[allow(unused)] old_revisions: &QueryRevisions,
     old_verified_at: Revision,
     edges: QueryEdges<'_>,
     database_key_index: DatabaseKeyIndex,
 ) -> VerifyResult {
     // Resolved once for every edge.
-    let db_storage = crate::key::DbAndStorage::new(db);
-    let zalsa = db_storage.zalsa();
+    let zalsa = db.zalsa();
     #[cfg(feature = "accumulator")]
     let mut inputs = InputAccumulatedValues::Empty;
 
@@ -732,7 +731,7 @@ fn deep_verify_edges(
             QueryEdgeKind::Input => {
                 let dependency_index = edge.key();
                 let input_result =
-                    dependency_index.maybe_changed_after(db_storage, old_verified_at);
+                    dependency_index.maybe_changed_after(db, old_verified_at);
 
                 match input_result {
                     VerifyResult::Changed => {
@@ -880,13 +879,15 @@ fn validate_same_iteration<Db: Database>(
         let head_key_index = head_database_key.key_index();
         let function = zalsa.ingredient_at_function(head_database_key.ingredient_index());
 
-        match function.peek_claim( head_key_index, Reentrancy::Deny) {
-            ClaimResult::Claimed(()) => return false,
-            ClaimResult::Running(running) => {
+        match function.peek_claim(head_key_index, Reentrancy::Deny) {
+            // What is at a function's index is a function: if it is not one it has no claim to wait for, and so no cycle with this query.
+            None => return false,
+            Some(ClaimResult::Claimed(())) => return false,
+            Some(ClaimResult::Running(running)) => {
                 crate::tracing::trace!("Ingredient {head_database_key:?} is running: {running:?}");
                 return false;
             }
-            ClaimResult::Cycle { .. } => {
+            Some(ClaimResult::Cycle { .. }) => {
                 // Waiting for this head would form a cycle, so this query participates in it.
                 crate::tracing::trace!("Waiting for {head_database_key:?} results in a cycle");
             }

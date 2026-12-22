@@ -133,7 +133,7 @@ enum Blocker {
 
 struct Pass<'z> {
     zalsa: &'z Zalsa<Db>,
-    inspection: &'z MemoInspection<'z>,
+    inspection: &'z MemoInspection<'z, Db>,
     now: Revision,
     kinds: Vec<Option<Kind>>,
     standing: FxHashMap<DatabaseKeyIndex, Standing>,

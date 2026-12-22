@@ -9,7 +9,7 @@ use crate::zalsa::ZalsaDatabase;
 use crate::zalsa_local::QueryOriginRef;
 use crate::{AccumulatorReadError, DatabaseKeyIndex, Id};
 
-impl<'db, C, Db: Database> Bound<'db, IngredientImpl<C>, Db>
+impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
 where
     C: Configuration,
 {
@@ -19,6 +19,7 @@ where
     pub fn accumulated_by<A>(self, db: &'db C::DbView, key: Id) -> Vec<&'db A>
     where
         A: accumulator::Accumulator,
+        C::DbView: crate::zalsa::StoresJar<accumulator::JarImpl<A>>,
     {
         match self.try_accumulated_by(db, key) {
             Ok(values) => values,
@@ -36,6 +37,7 @@ where
     ) -> Result<Vec<&'db A>, AccumulatorReadError>
     where
         A: accumulator::Accumulator,
+        C::DbView: crate::zalsa::StoresJar<accumulator::JarImpl<A>>,
     {
         let zalsa = self.zalsa();
         let (_, zalsa_local) = db.zalsas();
@@ -54,9 +56,7 @@ where
         // are read from outside of salsa anyway so this is not a big deal.
         zalsa_local.report_untracked_read(zalsa.current_revision());
 
-        let Some(accumulator) = <accumulator::IngredientImpl<A>>::from_zalsa(zalsa) else {
-            return Ok(vec![]);
-        };
+        let accumulator = <accumulator::IngredientImpl<A>>::from_zalsa(zalsa);
         let mut output = vec![];
 
         #[cfg(feature = "persistence")]
@@ -77,11 +77,6 @@ where
         // untracked read above: enclosing queries inherit this contributor graph.
         let memo = IngredientImpl::refresh_accumulated_memo(self, db, zalsa_local, key);
         self.record_memo_read(zalsa_local, key, memo);
-
-        // The database with its storage, made once for the whole walk.
-        #[cfg(not(feature = "persistence"))]
-        let db_storage =
-            crate::key::DbAndStorage::new(db);
 
         let db_key = self.database_key_index(key);
         let mut visited: FxHashSet<DatabaseKeyIndex> = FxHashSet::default();
@@ -126,10 +121,7 @@ where
             let (accumulated_map, input) =
                 (revisions.accumulated(), revisions.accumulated_inputs.load());
             #[cfg(not(feature = "persistence"))]
-            let (accumulated_map, input) = ingredient.accumulated(
-                db_storage.ingredient(k.ingredient_index()).resident(),
-                k.key_index(),
-            );
+            let (accumulated_map, input) = ingredient.accumulated(db, k.key_index());
             #[cfg(feature = "persistence")]
             if let Some(snapshot) = revisions.contribution_snapshot() {
                 snapshot.extend(accumulator.index(), &mut visited, &mut output)?;

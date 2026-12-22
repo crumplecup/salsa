@@ -65,9 +65,9 @@ impl KeepPass {
     }
 
     /// The number for the value of `key` as it is in force, as [`crate::ingredient::Ingredient::fingerprint`] gives it: worked out once in the pass.
-    pub(crate) fn fingerprint(
+    pub(crate) fn fingerprint<Db: Database>(
         &self,
-        db: &dyn crate::Database,
+        db: &Db,
         key: DatabaseKeyIndex,
     ) -> Option<u64> {
         let known = self
@@ -203,7 +203,7 @@ pub(crate) struct TrackedOutputs {
 
 #[cfg(feature = "persistence")]
 impl TrackedOutputs {
-    pub(crate) fn capture(claim: &crate::function::ClaimGuard<'_>) -> Option<Self> {
+    pub(crate) fn capture(claim: &crate::function::ClaimGuard<'_, Db>) -> Option<Self> {
         let outputs = crate::function::outputs::ClaimedOutputs::new(claim)?;
         if !outputs.is_current() {
             return None;
@@ -242,7 +242,7 @@ impl TrackedOutputs {
         })
     }
 
-    pub(crate) fn matches(&self, claim: &crate::function::ClaimGuard<'_>) -> bool {
+    pub(crate) fn matches(&self, claim: &crate::function::ClaimGuard<'_, Db>) -> bool {
         let Some(outputs) = crate::function::outputs::ClaimedOutputs::new(claim) else {
             return false;
         };

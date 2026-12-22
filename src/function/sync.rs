@@ -166,7 +166,7 @@ struct SyncShard {
     ingredient: IngredientIndex<crate::zalsa::Function>,
 }
 
-pub(crate) enum ClaimResult<'a, Db: Database, Guard = ClaimGuard<'a, Db>> {
+pub(crate) enum ClaimResult<'a, Guard> {
     /// Successfully claimed the query.
     Claimed(Guard),
     /// Can't claim the query because it is running on an other thread.
@@ -217,7 +217,7 @@ impl SyncTable {
         key_index: Id,
         cell: &'me ClaimCell,
         reentrant: Reentrancy,
-    ) -> ClaimResult<'me, Db> {
+    ) -> ClaimResult<'me, ClaimGuard<'me, Db>> {
         let hash = FxBuildHasher.hash_one(key_index);
         let shard = self.shard_for(hash);
         let mut write = SyncGuard::of(shard);
@@ -266,7 +266,7 @@ impl SyncTable {
         key_index: Id,
         cell: &'me ClaimCell,
         reentrant: Reentrancy,
-    ) -> ClaimResult<'me, Db, ()> {
+    ) -> ClaimResult<'me, ()> {
         let hash = FxBuildHasher.hash_one(key_index);
         let mut write = SyncGuard::of(self.shard_for(hash));
         let state = write.state(cell);
@@ -342,7 +342,7 @@ impl SyncTable {
         cell: &ClaimCell,
         write: &mut SyncGuard<'me>,
         reentrant: Reentrancy,
-    ) -> Result<ClaimResult<'me, Db, ()>, Box<BlockOnTransferredOwner<'me>>> {
+    ) -> Result<ClaimResult<'me, ()>, Box<BlockOnTransferredOwner<'me>>> {
         let database_key_index = DatabaseKeyIndex::of_function(self.ingredient, key_index).erase();
         let thread_id = ThreadNo::current();
 

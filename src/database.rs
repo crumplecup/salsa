@@ -1,3 +1,4 @@
+use crate::storage_layout::Jars;
 use std::borrow::Cow;
 use std::ptr::NonNull;
 
@@ -12,7 +13,7 @@ pub struct RawDatabase<'db, Db: Database> {
     _marker: std::marker::PhantomData<&'db Db>,
 }
 
-impl<'db, Db: Database + ?Sized> From<&'db Db> for RawDatabase<'db> {
+impl<'db, Db: Database + ?Sized> From<&'db Db> for RawDatabase<'db, Db> {
     #[inline]
     fn from(db: &'db Db) -> Self {
         RawDatabase {
@@ -22,7 +23,7 @@ impl<'db, Db: Database + ?Sized> From<&'db Db> for RawDatabase<'db> {
     }
 }
 
-impl<'db, Db: Database + ?Sized> From<&'db mut Db> for RawDatabase<'db> {
+impl<'db, Db: Database + ?Sized> From<&'db mut Db> for RawDatabase<'db, Db> {
     #[inline]
     fn from(db: &'db mut Db) -> Self {
         RawDatabase {
@@ -460,6 +461,9 @@ pub fn extension<T: std::any::Any + Send + Sync + Default, Db: ?Sized + Database
 }
 
 #[cfg(feature = "persistence")]
+pub use persistence::PersistenceExt;
+
+#[cfg(feature = "persistence")]
 mod persistence {
     use crate::plumbing::Ingredient;
     use crate::save::SaveContext;
@@ -471,11 +475,12 @@ mod persistence {
     use serde::de::{self, DeserializeSeed, SeqAccess};
     use serde::ser::SerializeMap;
 
-    impl dyn Database {
+    /// What a database that can be saved and restored can do, for any database.
+    pub trait PersistenceExt: crate::Database {
         /// Say how to tell what a key of a kind holds now (see `salsa::keyed::read_of`): `describe` gives a number for what the key, read under a scope, holds in the
         /// values in force, the same for the same, and a number for a key nothing holds too; `None` for what it cannot tell. A result that read keys no one describes
         /// is not kept (see [`Self::keep_variants`](crate::Database#method.keep_variants)). It reads what it reads without being depended on.
-        pub fn describe_keys<View: ?Sized + std::any::Any>(
+        fn describe_keys<View: ?Sized + std::any::Any>(
             &mut self,
             kind: u32,
             describe: fn(&View, crate::Id, crate::Id) -> Option<u64>,
@@ -491,7 +496,7 @@ mod persistence {
         /// Say which kept results the pass that just ended had no use for: one that was neither computed nor given back since the last call, and is not marked, is idle
         /// since the current revision. A host calls it when a pass that asks what it asks has completed, so that what a cleanup drops first is what has gone longest
         /// unused. Returns how many were marked now.
-        pub fn age_kept_results(&self) -> u64 {
+        fn age_kept_results(&self) -> u64 {
             let zalsa = self.zalsa();
             let now = zalsa.current_revision().as_usize() as u64;
             let marked = zalsa
@@ -504,7 +509,7 @@ mod persistence {
         }
 
         /// Since which revision each kept result has been idle, `None` for one in use.
-        pub fn kept_idle_since(&self) -> Vec<Option<u64>> {
+        fn kept_idle_since(&self) -> Vec<Option<u64>> {
             let mut found = Vec::new();
             for layered in self.zalsa().ingredients() {
                 layered.kept_idle_since(&mut found);
@@ -516,13 +521,13 @@ mod persistence {
         /// written back. A kept result is given back in place of running its query when everything it read holds what it held.
         ///
         /// Runs nothing: a result that read something not current is not kept. Serializing a value may need the database attached, which is the caller's to do.
-        pub fn keep_variants(&self) {
+        fn keep_variants(&self) {
             self.keep_variants_in(&crate::variants::KeepPass::begin());
         }
 
         /// As [`Self::keep_variants`], in a pass that the caller keeps, to say afterwards what the pass did.
         #[doc(hidden)]
-        pub fn keep_variants_in(&self, pass: &crate::variants::KeepPass) {
+        fn keep_variants_in(&self, pass: &crate::variants::KeepPass) {
             let started = std::time::Instant::now();
             let (mut kept, mut not_kept) = (0_u64, 0_u64);
             crate::function::maybe_changed_after::running_nothing(|| {
@@ -542,7 +547,7 @@ mod persistence {
         /// in them is kept in the layer, and what they held before, with when each was last written, is put back. A struct whose fields a layer does not put back is
         /// written back by running again the query that made it, which dates a field with a value it may never have changed from. Returns whether `F` is the fields of
         /// `S`.
-        pub fn keep_fields_over_layers<
+        fn keep_fields_over_layers<
             S: crate::salsa_struct::SalsaStructInDb,
             F: Clone + 'static,
         >(
@@ -560,7 +565,7 @@ mod persistence {
         /// Verify every persisted memo at the current revision, running again the queries whose
         /// dependencies changed. Call it before [`Self::as_serialize`](crate::Database#method.as_serialize): a memo is saved with the
         /// dependencies of the queries it reads as they are now, and so must be valid as of now.
-        pub fn verify_persisted_memos(&self) {
+        fn verify_persisted_memos(&self) {
             self.verify_persisted_memos_part(0, 1);
         }
 
@@ -574,7 +579,7 @@ mod persistence {
         /// preserves diagnostic changes that are independent of return values.
         /// Queries keyed by tracked structs are left to the ordinary query walk,
         /// which reaches these keys after their creators have been validated.
-        pub fn verify_persisted_memos_by_closure_part(&self, part: usize, parts: usize) {
+        fn verify_persisted_memos_by_closure_part(&self, part: usize, parts: usize) {
             for (index, ingredient) in self
                 .zalsa()
                 .ingredients()
@@ -592,7 +597,7 @@ mod persistence {
         /// key, as a number, is `part` modulo `parts`: a part does not depend on which memos exist when it looks. Calling it for each part, each from a handle of its own on its own
         /// thread, verifies every memo as [`Self::verify_persisted_memos`](crate::Database#method.verify_persisted_memos) does, with the walks
         /// through what the memos read shared between the threads as queries are.
-        pub fn verify_persisted_memos_part(&self, part: usize, parts: usize) {
+        fn verify_persisted_memos_part(&self, part: usize, parts: usize) {
             for ingredient in self
                 .zalsa()
                 .ingredients()
@@ -604,7 +609,7 @@ mod persistence {
 
         /// [`Self::verify_persisted_memos_part`](crate::Database#method.verify_persisted_memos_part) running no query: what each memo read is walked and compared by revision, and a memo that could only be shown
         /// current by running something is left as it is, unverified. A save stores what the run has and calculates nothing.
-        pub fn verify_persisted_memos_without_running_part(&self, part: usize, parts: usize) {
+        fn verify_persisted_memos_without_running_part(&self, part: usize, parts: usize) {
             crate::function::maybe_changed_after::running_nothing(|| {
                 self.verify_persisted_memos_part(part, parts)
             });
@@ -612,7 +617,7 @@ mod persistence {
 
         /// The persisted memos that are not verified in the current revision, found by looking at each once: what a save has to walk. A save that walked every memo
         /// in each of its parts looked at all of them as many times as it had parts, to walk the few that were not current.
-        pub fn unverified_persisted_memos(&self) -> Vec<crate::DatabaseKeyIndex> {
+        fn unverified_persisted_memos(&self) -> Vec<crate::DatabaseKeyIndex> {
             let zalsa = self.zalsa();
             let mut found = Vec::new();
             for ingredient in zalsa
@@ -626,7 +631,7 @@ mod persistence {
         }
 
         /// [`Self::verify_persisted_memos_without_running_part`](crate::Database#method.verify_persisted_memos_without_running_part) for the memos given, which any share of [`Self::unverified_persisted_memos`](crate::Database#method.unverified_persisted_memos) is.
-        pub fn verify_memos_without_running(&self, memos: &[crate::DatabaseKeyIndex]) {
+        fn verify_memos_without_running(&self, memos: &[crate::DatabaseKeyIndex]) {
             crate::function::maybe_changed_after::running_nothing(|| {
                 for memo in memos {
                     self.zalsa()
@@ -649,7 +654,7 @@ mod persistence {
         /// `query`: if it leaves something out, a memo that read that stays valid when it changes.
         /// `fingerprint` must be asked for, for each argument `query` was, before a save: where it
         /// has not been, the save goes through `query` as before. Returns whether both were found.
-        pub fn register_cutoff(&self, query: &str, fingerprint: &str) -> bool {
+        fn register_cutoff(&self, query: &str, fingerprint: &str) -> bool {
             let zalsa = self.zalsa();
             let find = |name: &str| {
                 zalsa
@@ -684,7 +689,7 @@ mod persistence {
         ///     serde_json::to_vec(&saved).unwrap();
         /// }
         /// ```
-        pub fn as_serialize(&mut self) -> impl serde::Serialize + '_ {
+        fn as_serialize(&mut self) -> impl serde::Serialize + '_ {
             SerializeDatabase::new(self)
         }
 
@@ -697,7 +702,7 @@ mod persistence {
         /// Cancels other workers and waits for their database handles to be dropped.
         /// A failed save can leave partial output in the supplied serializer.
         #[track_caller]
-        pub fn try_serialize<S>(&mut self, serializer: S) -> Result<S::Ok, crate::SaveError>
+        fn try_serialize<S>(&mut self, serializer: S) -> Result<S::Ok, crate::SaveError>
         where
             S: serde::Serializer,
             S::Error: Send + Sync + 'static,
@@ -714,7 +719,7 @@ mod persistence {
         /// name of the ingredient and what `encoded_size` says of what is saved of it. This
         /// encodes the whole database once more, so it is for finding out where the size of a
         /// saved database is, not for every save.
-        pub fn ingredient_sizes(
+        fn ingredient_sizes(
             &mut self,
             encoded_size: &dyn Fn(&dyn erased_serde::Serialize) -> usize,
         ) -> Vec<(&'static str, usize)> {
@@ -739,7 +744,7 @@ mod persistence {
         /// Say how the state this database was restored from cut each ingredient into chunks (by
         /// ingredient index), so that a save can leave to it the entries nothing has changed (see
         /// [`PlannedChunk`](crate::PlannedChunk)). It is used by the next [`Self::save_segments`](crate::Database#method.save_segments).
-        pub fn set_chunk_plan(&mut self, plan: Vec<(u32, Vec<crate::chunks::PlannedChunk>)>) {
+        fn set_chunk_plan(&mut self, plan: Vec<(u32, Vec<crate::chunks::PlannedChunk>)>) {
             self.zalsa_mut().set_chunk_plan(plan);
         }
 
@@ -749,7 +754,7 @@ mod persistence {
         /// deserializes; `segment` is given each ingredient with what names it.
         ///
         /// Cancels other workers and waits for their database handles to be dropped.
-        pub fn save_segments<E>(
+        fn save_segments<E>(
             &mut self,
             header: impl FnOnce(&dyn erased_serde::Serialize) -> Result<(), E>,
             segment: impl FnMut(Segment, &dyn erased_serde::Serialize) -> Result<(), E>,
@@ -762,7 +767,7 @@ mod persistence {
         /// Like `save_segments`, callbacks serialize synchronously. On error,
         /// output already written by earlier callbacks remains the caller's responsibility.
         #[track_caller]
-        pub fn try_save_segments<E>(
+        fn try_save_segments<E>(
             &mut self,
             header: impl FnOnce(&dyn erased_serde::Serialize) -> Result<(), E>,
             segment: impl FnMut(Segment, &dyn erased_serde::Serialize) -> Result<(), E>,
@@ -879,7 +884,7 @@ mod persistence {
         /// Every ingredient that is saved when it has something to save, or not, by index: its name and
         /// the file it is declared in. What a state restores into has to number its ingredients as the
         /// one that saved it did, and this is how that is checked.
-        pub fn ingredient_layout(&mut self) -> Vec<(u32, &'static str, &'static str)> {
+        fn ingredient_layout(&mut self) -> Vec<(u32, &'static str, &'static str)> {
             let zalsa = self.zalsa_mut();
             let zalsa: &Zalsa<Db> = zalsa;
             zalsa
@@ -896,7 +901,7 @@ mod persistence {
 
         /// Restore one ingredient that [`Self::save_segments`](crate::Database#method.save_segments) wrote, from `deserializer`. Segments
         /// are restored in the order they were written, and [`Self::finish_segments`](crate::Database#method.finish_segments) follows the last.
-        pub fn restore_segment<'db, D>(
+        fn restore_segment<'db, D>(
             &mut self,
             header: &SegmentHeader,
             index: u32,
@@ -941,7 +946,7 @@ mod persistence {
         /// This compatibility API modifies the database in place. Use
         /// [`Self::begin_restore`](crate::Database#method.begin_restore) for atomic restoration across all segments.
         #[track_caller]
-        pub fn try_restore_segment<'de, D>(
+        fn try_restore_segment<'de, D>(
             &mut self,
             header: &SegmentHeader,
             index: u32,
@@ -966,7 +971,7 @@ mod persistence {
         /// retaining host configuration. Staging holds old and incoming values in
         /// memory together without copying the old state. Cancels other workers.
         #[track_caller]
-        pub fn begin_restore(
+        fn begin_restore(
             &mut self,
             header: SegmentHeader,
         ) -> Result<RestoreTransaction<'_>, crate::RestoreError> {
@@ -1006,7 +1011,7 @@ mod persistence {
         }
 
         /// Take the runtime's state from the header, once every segment is restored.
-        pub fn finish_segments(&mut self, mut header: SegmentHeader) {
+        fn finish_segments(&mut self, mut header: SegmentHeader) {
             let zalsa = self.zalsa_mut();
             zalsa.runtime_mut().deserialize_from(&mut header.runtime);
             // What the ingredients hold now is what the state holds.
@@ -1018,7 +1023,7 @@ mod persistence {
         /// Deserialize the database using a [`serde::Deserializer`].
         ///
         /// This method will modify the database in-place based on the serialized data.
-        pub fn deserialize<'db, D>(&mut self, deserializer: D) -> Result<(), D::Error>
+        fn deserialize<'db, D>(&mut self, deserializer: D) -> Result<(), D::Error>
         where
             D: serde::Deserializer<'db>,
         {
@@ -1038,7 +1043,7 @@ mod persistence {
         /// are not rolled back. Old values are dropped after publication; if an
         /// application destructor panics, the replacement remains installed.
         #[track_caller]
-        pub fn try_deserialize<'de, D>(
+        fn try_deserialize<'de, D>(
             &mut self,
             deserializer: D,
         ) -> Result<(), crate::RestoreError>
@@ -1053,6 +1058,8 @@ mod persistence {
             Ok(())
         }
     }
+
+    impl<Db: crate::Database> PersistenceExt for Db {}
 
     // Ownership declarations change the memo encoding. Reject snapshots that cannot
     // distinguish absent policy from a proved shared declaration before loading memos.
@@ -1302,7 +1309,7 @@ mod persistence {
         }
     }
 
-    struct SerializeIngredients<'db>(crate::zalsa::MemoInspection<'db>, Option<&'db SaveContext>);
+    struct SerializeIngredients<'db>(crate::zalsa::MemoInspection<'db, Db>, Option<&'db SaveContext>);
 
     impl serde::Serialize for SerializeIngredients<'_> {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -1607,6 +1614,8 @@ pub use memory_usage::{IngredientInfo, PageInfo};
 
 #[cfg(feature = "salsa_unstable")]
 pub(crate) use memory_usage::{MemoInfo, SlotInfo};
+#[cfg(feature = "salsa_unstable")]
+pub use memory_usage::MemoryUsageExt;
 
 #[cfg(feature = "salsa_unstable")]
 mod memory_usage {
@@ -1614,13 +1623,14 @@ mod memory_usage {
 
     use crate::Database;
 
-    impl dyn Database {
+    /// What a database says of its memory.
+    pub trait MemoryUsageExt: crate::Database {
         /// Returns memory usage information about ingredients in the database.
         ///
         /// **WARNING:** Just like an ordinary write, this method triggers
         /// cancellation. It blocks until all other database handles are dropped,
         /// which can deadlock if the current thread owns another handle.
-        pub fn memory_usage(&mut self) -> DatabaseInfo {
+        fn memory_usage(&mut self) -> DatabaseInfo {
             // Measuring fields and memos requires exclusive access to their storage.
             // `Database::trigger_cancellation` can be overridden by safe downstream code,
             // so it cannot provide this guarantee. Call `zalsa_mut` directly, relying
@@ -1689,6 +1699,8 @@ mod memory_usage {
             DatabaseInfo { structs, queries }
         }
     }
+
+    impl<Db: crate::Database> MemoryUsageExt for Db {}
 
     /// Memory usage information about ingredients in the Salsa database.
     pub struct DatabaseInfo {
@@ -1892,20 +1904,23 @@ mod memory_usage {
     }
 }
 
-impl dyn Database + '_ {
+/// What a database keeps for the length of a revision.
+    pub trait ScratchExt: crate::Database {
     /// Runs `f` with this handle's [`Scratch`] of kind `S`, for the borrow of the database that `self` is.
     ///
     /// It is the same value on each call until the database is reached by mutable access (a new
     /// revision, or [`Database::exclusive`]), and a fresh one after, so what `S` holds of the database
     /// cannot outlive what it refers to.
-    pub fn with_scratch<'db, S: crate::Scratch, R>(
+    fn with_scratch<'db, S: crate::Scratch, R>(
         &'db self,
         f: impl FnOnce(&mut S::At<'db>) -> R,
     ) -> R {
         crate::zalsa::ZalsaDatabase::zalsa_local(self)
-            .with_scratch::<S, R>(crate::zalsa::ZalsaDatabase::zalsa(self), f)
+            .with_scratch::<S, R, Self>(crate::zalsa::ZalsaDatabase::zalsa(self), f)
     }
 }
+
+    impl<Db: crate::Database> ScratchExt for Db {}
 
 /// The proof that a database is used by nothing else for as long as it is held: made by
 /// [`Database::exclusive`], and by nothing else.

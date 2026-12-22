@@ -783,25 +783,6 @@ impl<Db: Database> Zalsa<Db> {
         columns.has_query(key.ingredient_index()).then_some(input)
     }
 
-    /// Returns the ingredient at the given index.
-    ///
-    /// # Safety
-    ///
-    /// The index must be in-bounds.
-    #[inline]
-    pub(crate) unsafe fn lookup_ingredient_unchecked(
-        &self,
-        index: IngredientIndex,
-    ) -> &dyn Ingredient {
-        // SAFETY: Guaranteed by caller.
-        unsafe {
-            self.store
-                .ingredients_vec
-                .get_unchecked(index.as_u32() as usize)
-                .as_ref()
-        }
-    }
-
     /// The query whose value is the saved fingerprint of the value of `query`, if there is one.
     /// Cutoffs are registered only with `persistence`.
     #[cfg(feature = "persistence")]
