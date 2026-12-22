@@ -645,6 +645,17 @@ today, with the owner proven by the type they are better, and best when the `Id`
 the owner-proving id and the typed page are one change (as found), and the `Id` layout should carry the owner-local page index, with the
 global page to owner map kept for the erased walks only.
 
+Typed storage, the first vertical slice: input structs own their slots (2026-12-21). Why inputs: their `Slot::lock` is a no-op (never reused
+or deleted), so no erased lock/drop is needed, and the one `unsafe` in `input.rs`, `set_field`'s `&mut *data_raw` ("we hold `&mut` on the runtime, so no
+`&` is active"), is a borrow argument that typed ownership turns into a borrow the compiler checks: `set_field(&mut self, ..)` on storage the
+ingredient owns yields `&mut Value<C>` with no pointer. Design decisions made on the numbers (prototype 5) and the 22 owner-from-id sites:
+(1) the global `Id` layout stays (an id names its owner; neutral cost); (2) the ingredient owns its typed pages (one owner, no pointer in the
+table); the table keeps a header per page (owner, columns, local number) so owner-from-id, the page-owner map for restore, and the
+columns' positions are unchanged; (3) reads from an owner-proven id go header -> local index -> typed page, no `TypeId`, no cast. Sequence:
+page headers without data in `Table`; `Pages<T>` for inputs; allocation, reads, `entries`, restore (`push_restored_page`), setters; then the erased
+walks that touch input pages through the header only (`dyn_guard` on an input has nothing to lock). Gate: `set_field`'s `unsafe` and the input half of
+`table.rs` `view_as` use gone, and the field-read bench within noise.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
