@@ -511,9 +511,6 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
     }
 
     #[cfg(feature = "persistence")]
-    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
-        self
-    }
 }
 
 #[cfg(feature = "persistence")]

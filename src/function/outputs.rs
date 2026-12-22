@@ -105,7 +105,6 @@ impl ClaimedOutput<'_> {
 
     pub(crate) fn fingerprint(&self) -> Option<u64> {
         self.ingredient
-            .as_persist()
             .tracked_output_fingerprint(OwnOutput {
                 claim: self.claim,
                 id: self.id,

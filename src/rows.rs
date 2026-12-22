@@ -974,10 +974,6 @@ impl Ingredient for RowsIngredient {
         false
     }
 
-    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
-        self
-    }
-
     fn field_changed_at(&self, _zalsa: &Zalsa, _id: Id) -> Option<Revision> {
         None
     }

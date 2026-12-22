@@ -485,9 +485,6 @@ impl Ingredient for KeyedIngredient {
     }
 
     #[cfg(feature = "persistence")]
-    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
-        self
-    }
     fn field_changed_at(&self, _zalsa: &Zalsa, id: Id) -> Option<Revision> {
         Some(self.changed_at(id))
     }

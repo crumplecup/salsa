@@ -1505,9 +1505,6 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
-        self
-    }
     #[cfg(feature = "persistence")]
     fn validate_interned(
         &self,

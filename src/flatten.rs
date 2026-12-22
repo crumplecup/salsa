@@ -1927,7 +1927,6 @@ pub(crate) fn is_low_crate_data(zalsa: &Zalsa, edge: QueryEdge) -> bool {
     let ingredient = zalsa.lookup_ingredient(edge.key().ingredient_index());
     ingredient.debug_name() == "data"
         && ingredient
-            .as_persist()
             .is_lowest_durability(zalsa, edge.key().key_index())
 }
 

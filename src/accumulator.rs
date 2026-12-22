@@ -209,9 +209,6 @@ impl<A: Accumulator> Ingredient for IngredientImpl<A> {
     }
 
     #[cfg(feature = "persistence")]
-    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
-        self
-    }
 }
 
 #[cfg(feature = "persistence")]

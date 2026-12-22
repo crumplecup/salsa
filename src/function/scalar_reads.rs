@@ -193,7 +193,6 @@ impl ReadTable {
             } else if let Some(Some(node)) = nodes.get(&(key, through_contributors)) {
                 items.push(Raw::Item(ReadItem::Below(key, Arc::clone(node))));
             } else if let Some(below) = ingredient
-                .as_persist()
                 .unsaved_reads(zalsa, key.key_index())
             {
                 // Captured graphs retain native output owners. Their

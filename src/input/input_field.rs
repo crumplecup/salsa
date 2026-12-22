@@ -134,9 +134,6 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
-        self
-    }
     fn field_changed_at<L: Jars>(&self, zalsa: &Zalsa<L>, id: Id) -> Option<Revision> {
         Some(self.owner(zalsa).data(zalsa, id).revisions[self.field_index])
     }

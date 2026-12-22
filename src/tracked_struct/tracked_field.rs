@@ -130,9 +130,6 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
-        self
-    }
     fn field_changed_at<L: Jars>(&self, zalsa: &crate::zalsa::Zalsa<L>, id: Id) -> Option<crate::Revision> {
         let metadata = super::SlotMetadata::<C>::new(zalsa.table(), id);
         metadata

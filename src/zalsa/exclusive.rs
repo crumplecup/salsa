@@ -197,7 +197,6 @@ impl<'a, L: Jars> Inspected<'a, L> {
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
     ) {
         self.ingredient
-            .as_persist()
             .serialize_with_errors(self.inspection, errors, f);
     }
 
@@ -209,7 +208,6 @@ impl<'a, L: Jars> Inspected<'a, L> {
         inputs: Option<&crate::hash::FxHashSet<Id>>,
     ) -> Result<(), crate::SpillWriteError> {
         self.ingredient
-            .as_persist()
             .spill_persisted(self.inspection, batch, inputs)
     }
 
@@ -217,7 +215,6 @@ impl<'a, L: Jars> Inspected<'a, L> {
     #[inline]
     pub(crate) fn restored_accumulator_replays(&self) -> Vec<Id> {
         self.ingredient
-            .as_persist()
             .restored_accumulator_replays(self.inspection)
     }
 
@@ -696,7 +693,7 @@ impl<'guard> MemoMutation<'guard> {
         counters: &crate::spill::SpillCounters,
     ) -> bool {
         let (ingredient, own) = self.split();
-        ingredient.as_persist().commit_spill(own, flushed, counters)
+        ingredient.commit_spill(own, flushed, counters)
     }
 
     /// The ingredient, and the slot for it to mutate: the only place that makes an [`OwnMemo`].

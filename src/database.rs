@@ -148,7 +148,7 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
     #[cfg(feature = "persistence")]
     fn mark_saved(&mut self) {
         for ingredient in self.zalsa_mut().ingredients() {
-            ingredient.as_persist().mark_restored();
+            ingredient.mark_restored();
         }
     }
 
@@ -654,7 +654,6 @@ mod persistence {
                 .filter(|ingredient| ingredient.is_persistable())
             {
                 ingredient
-                    .as_persist()
                     .unverified_persisted(zalsa, &mut found);
             }
             found
@@ -839,7 +838,7 @@ mod persistence {
                 let not_verified: Vec<&'static str> = zalsa
                     .ingredients()
                     .filter(|ingredient| ingredient.should_serialize(zalsa))
-                    .filter(|ingredient| !ingredient.as_persist().all_verified_now(zalsa))
+                    .filter(|ingredient| !ingredient.all_verified_now(zalsa))
                     .map(|ingredient| ingredient.debug_name())
                     .collect();
                 crate::tracing::diag!(INFO, target: "salsa::persistence",
@@ -871,15 +870,15 @@ mod persistence {
             // one makes the memos of every function suspect.
             let durabilities_held = zalsa
                 .ingredients()
-                .all(|ingredient| !ingredient.as_persist().changed_durability());
+                .all(|ingredient| !ingredient.changed_durability());
             if !durabilities_held {
                 let changed: Vec<_> = zalsa
                     .ingredients()
-                    .filter(|ingredient| ingredient.as_persist().changed_durability())
+                    .filter(|ingredient| ingredient.changed_durability())
                     .map(|ingredient| {
                         (
                             ingredient.debug_name(),
-                            ingredient.as_persist().changed_durability_by(),
+                            ingredient.changed_durability_by(),
                         )
                     })
                     .collect();
@@ -890,11 +889,11 @@ mod persistence {
             }
             for inspected in ingredients {
                 let ingredient = inspected.ingredient_ref();
-                let untouched = ingredient.as_persist().unchanged_since_restore();
+                let untouched = ingredient.unchanged_since_restore();
                 let durable = durabilities_held || ingredient.as_function().is_none();
                 // Whether every memo is verified is a visit of every memo: it is looked at when the rest says the ingredient may be copied.
                 let verified =
-                    untouched && durable && ingredient.as_persist().all_verified_now(zalsa);
+                    untouched && durable && ingredient.all_verified_now(zalsa);
                 let named = Segment {
                     index: ingredient.ingredient_index().as_u32(),
                     name: ingredient.debug_name(),
@@ -913,7 +912,7 @@ mod persistence {
                         untouched,
                         verified_when_the_rest_held = verified,
                         durable,
-                        touched_by = ingredient.as_persist().touched_by().as_deref().unwrap_or("-"),
+                        touched_by = ingredient.touched_by().as_deref().unwrap_or("-"),
                         "an ingredient is saved from what it holds, and not copied whole"
                     );
                 }
@@ -1057,7 +1056,7 @@ mod persistence {
             zalsa.runtime_mut().deserialize_from(&mut header.runtime);
             // What the ingredients hold now is what the state holds.
             for ingredient in zalsa.ingredients() {
-                ingredient.as_persist().mark_restored();
+                ingredient.mark_restored();
             }
         }
 

@@ -1527,10 +1527,6 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn as_persist(&self) -> &dyn crate::ingredient::PersistIngredient {
-        self
-    }
-
     #[cfg(feature = "persistence")]
     fn as_layered(&self) -> Option<&dyn crate::ingredient::LayeredIngredient> {
         Some(self)
@@ -2647,7 +2643,6 @@ mod persistence {
                 }
                 own.insert(
                     if dependency
-                        .as_persist()
                         .watermarked(zalsa, edge.key().key_index())
                     {
                         QueryEdge::watermark()
@@ -2705,7 +2700,6 @@ mod persistence {
                 // the watermark, for an input that rarely changes).
                 own.insert(
                     if dependency
-                        .as_persist()
                         .watermarked(zalsa, edge.key().key_index())
                     {
                         QueryEdge::watermark()

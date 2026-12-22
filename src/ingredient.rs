@@ -175,7 +175,7 @@ impl<'a, L: Jars> LinkedZalsa<'a, L> {
 
     #[cfg(feature = "persistence")]
     pub(crate) fn shared_memo_ids(&self) -> Vec<Id> {
-        self.ingredient.as_persist().shared_memo_ids(self.zalsa)
+        self.ingredient.shared_memo_ids(self.zalsa)
     }
 
     /// Deletes the stale entry of the ingredient, if it is one that a query makes: said as `false` if it is not.
@@ -190,20 +190,18 @@ impl<'a, L: Jars> LinkedZalsa<'a, L> {
 
     #[cfg(feature = "persistence")]
     pub(crate) fn key_is_there(&self, input: Id) -> bool {
-        self.ingredient.as_persist().key_is_there(self.zalsa, input)
+        self.ingredient.key_is_there(self.zalsa, input)
     }
 
     #[cfg(feature = "persistence")]
     pub(crate) fn prepare_memo_key(&self, input: Id) -> bool {
         self.ingredient
-            .as_persist()
             .prepare_memo_key(self.zalsa, input)
     }
 
     #[cfg(feature = "persistence")]
     pub(crate) fn tracked_output_stamps(&self, id: Id) -> Option<Box<[Revision]>> {
         self.ingredient
-            .as_persist()
             .tracked_output_stamps(self.zalsa, id)
     }
 }
@@ -300,19 +298,16 @@ impl<'a> Linked<'a> {
 
     pub fn verify_persisted(&self, part: usize, parts: usize) {
         self.ingredient
-            .as_persist()
             .verify_persisted(self.db, part, parts);
     }
 
     pub fn verify_persisted_by_closure(&self) {
         self.ingredient
-            .as_persist()
             .verify_persisted_by_closure(self.db);
     }
 
     pub fn verify_persisted_key(&self, input: Id) {
         self.ingredient
-            .as_persist()
             .verify_persisted_key(self.db, input);
     }
 }
@@ -328,7 +323,16 @@ pub trait PageOwner {
     fn columns(&self) -> &crate::table::column::StructColumns;
 }
 
-pub trait Ingredient: Any + fmt::Debug + Send + Sync {
+#[cfg(feature = "persistence")]
+use self::PersistIngredient as PersistBase;
+
+/// What every ingredient is, without `persistence`: nothing more.
+#[cfg(not(feature = "persistence"))]
+pub trait PersistBase {}
+#[cfg(not(feature = "persistence"))]
+impl<T> PersistBase for T {}
+
+pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
     /// Gives this ingredient to `visitor`, by the method of its kind (see [`Visitor`]): the ingredient says what it is, so a visitor is
     /// never given a capability that the ingredient does not have, and nothing is asked of it at run time.
     fn accept<Db: Database, V: crate::storage_layout::Visitor<Db>>(&self, visitor: V) -> V::Out
@@ -680,10 +684,6 @@ pub trait Ingredient: Any + fmt::Debug + Send + Sync {
         ))
     }
 
-    /// This ingredient's persistence interface. An ingredient that persists nothing implements
-    /// [`PersistIngredient`] with its defaults.
-    #[cfg(feature = "persistence")]
-    fn as_persist(&self) -> &dyn PersistIngredient;
     /// Validate and retain an interned dependency during exclusive certification.
     /// Unlike passive inspection, successful validation keeps the identity live this revision.
     /// Other ingredient kinds conservatively decline validation.
@@ -789,9 +789,9 @@ pub trait LayeredIngredient: Ingredient {
 
 /// What an ingredient does for persistence: saving and restoring it, verifying what was
 /// restored, and spilling persisted values. Reached from an [`Ingredient`] through
-/// [`Ingredient::as_persist`], so that core code says where it reaches into persistence.
+/// [`Ingredient`], so that core code says where it reaches into persistence.
 #[cfg(feature = "persistence")]
-pub trait PersistIngredient: Ingredient {
+pub trait PersistIngredient {
     /// Enumerate keys whose slots support shared memo traversal. Other keys are
     /// left to ordinary verification, which validates their creating queries.
     #[doc(hidden)]

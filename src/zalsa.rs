@@ -606,7 +606,6 @@ impl<L: Jars> Zalsa<L> {
             .zip(staged.store.ingredients_vec.iter_mut())
         {
             source
-                .as_persist()
                 .copy_restore_configuration(&mut **target);
         }
         staged
@@ -628,7 +627,7 @@ impl<L: Jars> Zalsa<L> {
             .unwrap_or_else(|p| p.into_inner())
             .clear();
         for ingredient in self.ingredients() {
-            ingredient.as_persist().mark_restored();
+            ingredient.mark_restored();
         }
         staged
     }
