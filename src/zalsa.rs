@@ -1777,23 +1777,18 @@ impl ErasedJar {
     }
 }
 
-/// A database whose storage has the jar `J`: what constructors and queries say they need in a bound on the database. The index is what the
-/// storage says; the proof that goes with it, which says whose storage it is, is [`Session::registered`](crate::Session), because a lifetime
-/// does not tell storages apart and the session's brand does.
-///
-/// For now every database is one, by the lookup behind this, which is made here and not at each use. Narrowing it is how
-/// `jar_not_registered` becomes a compile error: a database that names its jars implements this for those jars and no others.
+/// A database whose storage has the jar `J`: what constructors and queries say they need in a bound on the database. A database that names
+/// its jars implements this for those jars and no others, so a jar that is not registered is a bound that is not met, not a failure at run
+/// time. The index and the ingredients are what the database's layout says, and are not looked up. The proof that goes with them, which
+/// says whose storage it is, is [`Session::registered`](crate::Session), because a lifetime does not tell storages apart and the session's
+/// brand does.
 #[doc(hidden)]
-pub trait StoresJar<J: Jar> {
+pub trait StoresJar<J: Jar<Self>>: Database {
     /// The index of the first ingredient of the jar in this database's storage.
-    fn jar_index(&self) -> IngredientIndex;
-}
+    const FIRST: IngredientIndex;
 
-impl<Db: ?Sized + Database, J: Jar> StoresJar<J> for Db {
-    #[inline]
-    fn jar_index(&self) -> IngredientIndex {
-        self.zalsa().lookup_jar_by_type::<J>()
-    }
+    /// The ingredients of the jar in `zalsa`.
+    fn jar(zalsa: &Zalsa<Self::Jars>) -> &J::Ingredients;
 }
 
 /// A salsa ingredient that can be registered in the database.

@@ -100,25 +100,24 @@ impl<C: Configuration> Default for JarImpl<C> {
     }
 }
 
-impl<C: Configuration> Jar for JarImpl<C> {
-    type Deps = ();
-    type Ingredients = (IngredientImpl<C>, Vec<FieldIngredientImpl<C>>);
+impl<Db: crate::Database, C: Configuration> Jar<Db> for JarImpl<C> {
+    type Deps = (Box<JarImpl<C>>,);
+    type Ingredients = crate::storage_layout::Pair<IngredientImpl<C>, crate::storage_layout::Fields<FieldIngredientImpl<C>>>;
 
-    fn dependencies(_registrar: &mut crate::zalsa::Registrar) {}
-
-    fn create_ingredients(
-        registrar: &mut crate::zalsa::Registrar,
+    fn create_ingredients<W: crate::storage_layout::Wires<Self::Deps>>(
         struct_index: crate::zalsa::IngredientIndex,
-        _deps: (),
+        wiring: &W,
     ) -> Self::Ingredients {
+        let mut columns = None;
+        wiring.each(&mut |wired| columns = Some(wired.columns()));
         let struct_ingredient: IngredientImpl<C> =
-            IngredientImpl::new(struct_index, registrar.columns_for(struct_index));
+            IngredientImpl::new(struct_index, columns.unwrap_or_default());
 
-        let field_ingredients = (0..C::FIELD_DEBUG_NAMES.len())
-            .map(|field_index| <FieldIngredientImpl<C>>::new(struct_index, field_index))
-            .collect();
+        let field_ingredients = crate::storage_layout::Fields::new(|field_index| {
+            <FieldIngredientImpl<C>>::new(struct_index, field_index as usize)
+        });
 
-        (struct_ingredient, field_ingredients)
+        crate::storage_layout::Pair(struct_ingredient, field_ingredients)
     }
 }
 

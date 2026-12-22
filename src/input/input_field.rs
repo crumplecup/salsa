@@ -28,6 +28,10 @@ pub struct FieldIngredientImpl<C: Configuration> {
     phantom: PhantomData<fn() -> Value<C>>,
 }
 
+impl<C: Configuration> crate::storage_layout::Counted for FieldIngredientImpl<C> {
+    const COUNT: u32 = C::FIELD_DEBUG_NAMES.len() as u32;
+}
+
 impl<C> FieldIngredientImpl<C>
 where
     C: Configuration,
@@ -101,7 +105,7 @@ where
         input: Id,
         revision: Revision,
     ) -> VerifyResult {
-        let zalsa = at.zalsa();
+        let zalsa = db.zalsa();
         let value = self.owner(zalsa).data(zalsa, input);
         VerifyResult::changed_if(value.revisions[self.field_index] > revision)
     }

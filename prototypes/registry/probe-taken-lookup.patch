@@ -1,0 +1,45 @@
+diff --git a/src/zalsa.rs b/src/zalsa.rs
+index fdc5c3b9..35538a2c 100644
+--- a/src/zalsa.rs
++++ b/src/zalsa.rs
+@@ -216,6 +216,8 @@ impl CurrentRevision {
+     }
+ }
+ 
++pub static PROBE_TAKEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
++
+ pub struct Zalsa {
+     views_of: Views,
+ 
+@@ -591,6 +593,7 @@ impl Zalsa {
+     /// Returns the ingredient at the given index, or panics if it is out-of-bounds.
+     #[inline]
+     pub fn lookup_ingredient(&self, index: IngredientIndex) -> &dyn Ingredient {
++        assert_ne!(PROBE_TAKEN.load(std::sync::atomic::Ordering::Relaxed), index.as_u32(), "PROBE: lookup_ingredient of the taken ingredient");
+         self.store.ingredients_vec[index.as_u32() as usize].as_ref()
+     }
+ 
+@@ -936,6 +939,7 @@ impl Zalsa {
+         &mut self,
+         index: IngredientIndex,
+     ) -> (&mut dyn Ingredient, &mut Runtime) {
++        assert_ne!(PROBE_TAKEN.load(std::sync::atomic::Ordering::Relaxed), index.as_u32(), "PROBE: lookup_ingredient_mut of the taken ingredient");
+         let index = index.as_u32() as usize;
+         let ingredient = self
+             .store
+@@ -949,6 +953,7 @@ impl Zalsa {
+     #[doc(hidden)]
+     #[cfg(feature = "persistence")]
+     pub(crate) fn take_ingredient(&mut self, index: IngredientIndex) -> Box<dyn Ingredient> {
++        PROBE_TAKEN.store(index.as_u32(), std::sync::atomic::Ordering::Relaxed);
+         self.store.ingredients_vec.remove(index.as_u32() as usize)
+     }
+ 
+@@ -960,6 +965,7 @@ impl Zalsa {
+         index: IngredientIndex,
+         ingredient: Box<dyn Ingredient>,
+     ) {
++        PROBE_TAKEN.store(u32::MAX, std::sync::atomic::Ordering::Relaxed);
+         self.store
+             .ingredients_vec
+             .insert(index.as_u32() as usize, ingredient);

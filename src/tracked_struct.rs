@@ -161,29 +161,27 @@ impl<C: Configuration> Default for JarImpl<C> {
     }
 }
 
-impl<C: Configuration> Jar for JarImpl<C> {
-    type Deps = ();
-    type Ingredients = (IngredientImpl<C>, Vec<FieldIngredientImpl<C>>);
+impl<Db: crate::Database, C: Configuration> Jar<Db> for JarImpl<C> {
+    type Deps = (Box<JarImpl<C>>,);
+    type Ingredients = crate::storage_layout::Pair<IngredientImpl<C>, crate::storage_layout::Fields<FieldIngredientImpl<C>>>;
 
-    fn dependencies(_registrar: &mut crate::zalsa::Registrar) {}
-
-    fn create_ingredients(
-        registrar: &mut crate::zalsa::Registrar,
+    fn create_ingredients<W: crate::storage_layout::Wires<Self::Deps>>(
         struct_index: crate::zalsa::IngredientIndex,
-        _deps: (),
+        wiring: &W,
     ) -> Self::Ingredients {
-        let struct_ingredient =
-            <IngredientImpl<C>>::new(struct_index, registrar.columns_for(struct_index));
+        let mut columns = None;
+        wiring.each(&mut |wired| columns = Some(wired.columns()));
+        let struct_ingredient = <IngredientImpl<C>>::new(struct_index, columns.unwrap_or_default());
 
-        let tracked_field_ingredients = C::TRACKED_FIELD_INDICES
-            .iter()
-            .copied()
-            .map(|tracked_index| {
-                <FieldIngredientImpl<C>>::new(tracked_index, struct_index.successor(tracked_index))
-            })
-            .collect();
+        let tracked_field_ingredients = crate::storage_layout::Fields::new(|position| {
+            let tracked_index = C::TRACKED_FIELD_INDICES
+                .get(position as usize)
+                .copied()
+                .unwrap_or_default();
+            <FieldIngredientImpl<C>>::new(tracked_index, struct_index.successor(tracked_index))
+        });
 
-        (struct_ingredient, tracked_field_ingredients)
+        crate::storage_layout::Pair(struct_ingredient, tracked_field_ingredients)
     }
 }
 

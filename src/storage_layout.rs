@@ -23,6 +23,11 @@ pub trait Visitor<Db: Database>: Sized {
     fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a>
     where
         Self: 'a;
+
+    /// The answer for a slot that holds no ingredient: what an ingredient that cannot do the operation answers.
+    fn absent<'a>(&mut self) -> Self::Out<'a>
+    where
+        Self: 'a;
 }
 
 /// [`Visitor`], for an operation that changes the ingredient.
@@ -32,6 +37,9 @@ pub trait VisitorMut<Db: Database>: Sized {
 
     /// The operation, given the ingredient as the type it is.
     fn ingredient<I: Ingredient<Db>>(&mut self, ingredient: &mut I) -> Self::Out;
+
+    /// The answer for a slot that holds no ingredient.
+    fn absent(&mut self) -> Self::Out;
 }
 
 /// A database that has jars: the one place that says which, as a type.
@@ -43,17 +51,11 @@ pub trait HasJars {
 /// What a jar makes: one ingredient, or a pair of those (nested for more). The slots of the set are one for each ingredient, so a dispatch on a
 /// slot cannot miss.
 pub trait IngredientSet<Db: Database>: Send + Sync + 'static {
-    /// The type of the first ingredient, which is the one at the jar's index.
-    type First: Ingredient<Db>;
-
     /// One variant for each ingredient of the set.
     type Slot: Copy + 'static;
 
     /// How many ingredients the set has.
     const COUNT: u32;
-
-    /// The first ingredient.
-    fn first(&self) -> &Self::First;
 
     /// The slot of the `local`th ingredient of the set, or `None` past the last.
     fn admit(local: u32) -> Option<Self::Slot>;
@@ -75,13 +77,8 @@ pub trait IngredientSet<Db: Database>: Send + Sync + 'static {
 }
 
 impl<Db: Database, I: Ingredient<Db>> IngredientSet<Db> for I {
-    type First = I;
     type Slot = ();
     const COUNT: u32 = 1;
-
-    fn first(&self) -> &I {
-        self
-    }
 
     fn admit(local: u32) -> Option<()> {
         (local == 0).then_some(())
@@ -108,6 +105,31 @@ impl<Db: Database, I: Ingredient<Db>> IngredientSet<Db> for I {
     }
 }
 
+/// A set that has a first ingredient: the one at the jar's index.
+pub trait Headed<Db: Database>: IngredientSet<Db> {
+    /// The type of the first ingredient.
+    type Head: Ingredient<Db>;
+
+    /// The first ingredient.
+    fn head(&self) -> &Self::Head;
+}
+
+impl<Db: Database, I: Ingredient<Db>> Headed<Db> for I {
+    type Head = I;
+
+    fn head(&self) -> &I {
+        self
+    }
+}
+
+impl<Db: Database, A: Headed<Db>, B: IngredientSet<Db>> Headed<Db> for Pair<A, B> {
+    type Head = A::Head;
+
+    fn head(&self) -> &A::Head {
+        self.0.head()
+    }
+}
+
 /// The slot of one of two sets.
 #[derive(Clone, Copy)]
 pub enum Either<A, B> {
@@ -121,13 +143,8 @@ pub enum Either<A, B> {
 pub struct Pair<A, B>(pub A, pub B);
 
 impl<Db: Database, A: IngredientSet<Db>, B: IngredientSet<Db>> IngredientSet<Db> for Pair<A, B> {
-    type First = A::First;
     type Slot = Either<A::Slot, B::Slot>;
     const COUNT: u32 = A::COUNT + B::COUNT;
-
-    fn first(&self) -> &A::First {
-        self.0.first()
-    }
 
     fn admit(local: u32) -> Option<Self::Slot> {
         if local < A::COUNT {
@@ -233,5 +250,147 @@ impl<T> Absent for Option<T> {
 impl<T> Absent for Vec<T> {
     fn absent() -> Self {
         Vec::new()
+    }
+}
+
+/// What a struct of a database has to say to the jars that are of it: where its ingredients start, and the cell its ingredient reads the
+/// columns of its queries from. The cell is the same whichever of the struct and a function is made first, so there is no order, and a
+/// jar cannot be made for a struct that the database does not have, because the database would not have a [`Wire`] of it.
+pub struct Wired {
+    index: IngredientIndex,
+    columns: crate::table::column::StructColumns,
+    pending: std::sync::Mutex<Vec<crate::sync::Arc<dyn crate::table::column::ErasedColumn>>>,
+}
+
+impl Wired {
+    /// The wiring of the struct whose first ingredient is at `index`.
+    pub fn new(index: IngredientIndex) -> Self {
+        Self {
+            index,
+            columns: Default::default(),
+            pending: Default::default(),
+        }
+    }
+
+    /// The index of the struct's ingredient.
+    pub fn index(&self) -> IngredientIndex {
+        self.index
+    }
+
+    /// The cell the struct's ingredient is made with.
+    pub fn columns(&self) -> crate::table::column::StructColumns {
+        self.columns.shared()
+    }
+
+    /// Gives the struct a column of a function that is of it.
+    pub fn register_column(&self, column: crate::sync::Arc<dyn crate::table::column::ErasedColumn>) {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(column);
+    }
+
+    /// Ends the wiring: the columns of the struct are given to it once, and shared with every page of it.
+    pub fn freeze(self) {
+        let pending = self
+            .pending
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.columns.freeze(pending);
+    }
+}
+
+/// A database that has the struct jar `S`, and so has its wiring.
+pub trait Wire<S: ?Sized> {
+    /// The wiring of `S`.
+    fn wire(&self) -> &Wired;
+}
+
+/// The wiring of every jar in `D`, a tuple of struct jars: a jar names the struct jars it is of as its `Deps`, and is made only from
+/// a wiring that has all of them.
+pub trait Wires<D> {
+    /// Gives each wiring of `D`, in order.
+    fn each<'a>(&'a self, each: &mut impl FnMut(&'a Wired));
+}
+
+impl<W> Wires<()> for W {
+    fn each<'a>(&'a self, _: &mut impl FnMut(&'a Wired)) {}
+}
+
+macro_rules! wires_tuple {
+    ($($s:ident),+) => {
+        impl<W, $($s: ?Sized),+> Wires<($(Box<$s>,)+)> for W
+        where
+            $(W: Wire<$s>),+
+        {
+            fn each<'a>(&'a self, each: &mut impl FnMut(&'a Wired)) {
+                $(each(<W as Wire<$s>>::wire(self));)+
+            }
+        }
+    };
+}
+wires_tuple!(A);
+wires_tuple!(A, B);
+wires_tuple!(A, B, C);
+wires_tuple!(A, B, C, D);
+
+use crate::zalsa::IngredientIndex;
+
+/// How many ingredients a field ingredient's struct has of it.
+pub trait Counted {
+    /// The count.
+    const COUNT: u32;
+}
+
+/// The ingredients of the fields of a struct: as many as [`Counted::COUNT`], all of one type.
+pub struct Fields<I>(Box<[I]>);
+
+impl<I: Counted> Fields<I> {
+    /// The field ingredients, made by `make` for each of their positions.
+    pub fn new(make: impl FnMut(u32) -> I) -> Self {
+        Self((0..I::COUNT).map(make).collect())
+    }
+}
+
+/// A position among the field ingredients of a struct: one that there is one at.
+#[derive(Clone, Copy)]
+pub struct FieldSlot(u32);
+
+impl<Db: Database, I: Ingredient<Db> + Counted> IngredientSet<Db> for Fields<I> {
+    type Slot = FieldSlot;
+    const COUNT: u32 = I::COUNT;
+
+    fn admit(local: u32) -> Option<FieldSlot> {
+        (local < I::COUNT).then_some(FieldSlot(local))
+    }
+
+    fn local(slot: FieldSlot) -> u32 {
+        slot.0
+    }
+
+    fn visit<'a, V: Visitor<Db> + 'a>(&'a self, slot: FieldSlot, visitor: &mut V) -> V::Out<'a> {
+        match self.0.get(slot.0 as usize) {
+            Some(ingredient) => visitor.ingredient(ingredient),
+            None => visitor.absent(),
+        }
+    }
+
+    fn visit_mut<V: VisitorMut<Db>>(&mut self, slot: FieldSlot, visitor: &mut V) -> V::Out {
+        match self.0.get_mut(slot.0 as usize) {
+            Some(ingredient) => visitor.ingredient(ingredient),
+            None => visitor.absent(),
+        }
+    }
+
+    fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>)) {
+        for ingredient in &self.0 {
+            each(visitor.ingredient(ingredient));
+        }
+    }
+
+    fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
+        for ingredient in &mut self.0 {
+            each(visitor.ingredient(ingredient));
+        }
     }
 }

@@ -2,7 +2,6 @@ use crate::storage_layout::Jars;
 use std::any::{Any, TypeId};
 use std::fmt;
 
-#[cfg(feature = "persistence")]
 use crate::Database;
 use crate::function::{VerifyResult};
 use crate::hash::{FxHashSet, FxIndexSet};
@@ -14,31 +13,27 @@ use crate::{DatabaseKeyIndex, Id, Revision};
 /// A "jar" is a group of ingredients that are added atomically.
 ///
 /// Each type implementing jar can be added to the database at most once.
-pub trait Jar: Any {
-    /// What the jar needs of the jars it depends on: the indices that it was given of them.
+pub trait Jar<Db: Database>: Any {
+    /// The struct jars this jar is wired to: a tuple of `Box<S>` for each (the box only makes the tuple's types the struct jars' own), which
+    /// the database's wiring has to have all of.
     type Deps;
 
-    /// Adds the jars that this one depends on, if they are not in, and says what the jar needs of them. This runs before the jar takes
-    /// its index, so what it adds is before it.
-    fn dependencies(registrar: &mut crate::zalsa::Registrar) -> Self::Deps;
-
-    /// The ingredients of the jar, as the types they are: nothing is erased until the registry holds them.
-    type Ingredients: IngredientSet;
+    /// The ingredients of the jar, as the types they are.
+    type Ingredients: crate::storage_layout::Headed<Db>;
 
     /// Create the ingredients given the index of the first one.
     ///
-    /// All subsequent ingredients will be assigned contiguous indices.
-    fn create_ingredients(
-        registrar: &mut crate::zalsa::Registrar,
+    /// All subsequent ingredients are assigned contiguous indices.
+    fn create_ingredients<W: crate::storage_layout::Wires<Self::Deps>>(
         first_index: IngredientIndex,
-        deps: Self::Deps,
+        wiring: &W,
     ) -> Self::Ingredients;
 }
 
 /// The jar of a tracked function: made only by the macro of tracked functions, so a door that wants a function (the registration of
 /// ownership) takes `J: TrackedFnJar` and a jar of anything else is refused by the compiler, instead of by a check of the ingredient
 /// at run time.
-pub trait TrackedFnJar: Jar {}
+pub trait TrackedFnJar<Db: Database>: Jar<Db> {}
 
 pub struct Location {
     pub file: &'static str,

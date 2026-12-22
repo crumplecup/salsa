@@ -825,16 +825,13 @@ impl HasJar for RowsHasJar {
     const KIND: JarKind = JarKind::Rows;
 }
 
-impl Jar for RowsJar {
+impl<Db: crate::Database> Jar<Db> for RowsJar {
     type Deps = ();
     type Ingredients = RowsIngredient;
 
-    fn dependencies(_registrar: &mut crate::zalsa::Registrar) {}
-
-    fn create_ingredients(
-        _registrar: &mut crate::zalsa::Registrar,
+        fn create_ingredients<W: crate::storage_layout::Wires<Self::Deps>>(
         first_index: IngredientIndex,
-        _deps: (),
+        _wiring: &W,
     ) -> RowsIngredient {
         RowsIngredient {
             index: first_index,

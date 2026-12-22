@@ -42,16 +42,13 @@ impl HasJar for KeyedHasJar {
     const KIND: JarKind = JarKind::Struct;
 }
 
-impl Jar for KeyedJar {
+impl<Db: crate::Database> Jar<Db> for KeyedJar {
     type Deps = ();
     type Ingredients = KeyedIngredient;
 
-    fn dependencies(_registrar: &mut crate::zalsa::Registrar) {}
-
-    fn create_ingredients(
-        _registrar: &mut crate::zalsa::Registrar,
+        fn create_ingredients<W: crate::storage_layout::Wires<Self::Deps>>(
         first_index: IngredientIndex,
-        _deps: (),
+        _wiring: &W,
     ) -> KeyedIngredient {
         KeyedIngredient::new(first_index)
     }

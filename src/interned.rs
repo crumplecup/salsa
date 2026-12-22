@@ -430,18 +430,17 @@ impl<C: Configuration> Default for JarImpl<C> {
     }
 }
 
-impl<C: Configuration> Jar for JarImpl<C> {
-    type Deps = ();
+impl<Db: crate::Database, C: Configuration> Jar<Db> for JarImpl<C> {
+    type Deps = (Box<JarImpl<C>>,);
     type Ingredients = IngredientImpl<C>;
 
-    fn dependencies(_registrar: &mut crate::zalsa::Registrar) {}
-
-    fn create_ingredients(
-        registrar: &mut crate::zalsa::Registrar,
+    fn create_ingredients<W: crate::storage_layout::Wires<Self::Deps>>(
         first_index: IngredientIndex,
-        _deps: (),
+        wiring: &W,
     ) -> IngredientImpl<C> {
-        IngredientImpl::<C>::new(first_index, registrar.columns_for(first_index))
+        let mut columns = None;
+        wiring.each(&mut |wired| columns = Some(wired.columns()));
+        IngredientImpl::<C>::new(first_index, columns.unwrap_or_default())
     }
 }
 
@@ -1433,7 +1432,7 @@ where
         input: Id,
         _revision: Revision,
     ) -> VerifyResult {
-        Self::validate_interned_key(crate::ingredient_cache::Bound::of_own(at, self), input)
+        Self::validate_interned_key(crate::ingredient_cache::Bound::of_own(db, self), input)
     }
 
     fn debug_name(&self) -> &'static str {

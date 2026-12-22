@@ -2,6 +2,7 @@ pub use imp::IngredientCache;
 
 use crate::storage_layout::Jars;
 use crate::zalsa::Zalsa;
+use crate::Database;
 
 /// An ingredient with the storage it was found in: the ingredient is one of that storage's own.
 ///
@@ -24,11 +25,11 @@ impl<I: ?Sized, L: Jars> Clone for Bound<'_, I, L> {
 impl<I: ?Sized, L: Jars> Copy for Bound<'_, I, L> {}
 
 /// A proof, made by the lookup that found an ingredient in a storage, that a storage is the one the ingredient is in.
-pub(crate) trait OwnStorage<'z>: Copy {
-    fn own_storage<L: Jars>(self) -> &'z Zalsa<L>;
+pub(crate) trait OwnStorage<'z, L: Jars>: Copy {
+    fn own_storage(self) -> &'z Zalsa<L>;
 }
 
-impl<'z, L: Jars> OwnStorage<'z> for crate::ingredient::OwnZalsa<'z, L> {
+impl<'z, L: Jars> OwnStorage<'z, L> for crate::ingredient::OwnZalsa<'z, L> {
     #[inline(always)]
     fn own_storage(self) -> &'z Zalsa<L> {
         self.zalsa()
@@ -43,7 +44,7 @@ impl<'z, Db: Database> OwnStorage<'z, Db::Jars> for &'z Db {
 }
 
 #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
-impl<'z, L: Jars> OwnStorage<'z> for crate::zalsa::IngredientInspection<'z, L> {
+impl<'z, L: Jars> OwnStorage<'z, L> for crate::zalsa::IngredientInspection<'z, L> {
     #[inline(always)]
     fn own_storage(self) -> &'z Zalsa<L> {
         self.storage()
@@ -54,7 +55,7 @@ impl<'z, I: ?Sized, L: Jars> Bound<'z, I, L> {
     /// The ingredient that a method was called on, with the storage it was given as the one the ingredient was found in (`own`: an
     /// [`OwnStorage`], which only the lookups that find an ingredient in a storage make): the pair is the one the call gave.
     #[inline(always)]
-    pub(crate) fn of_own(own: impl OwnStorage<'z>, ingredient: &'z I) -> Self {
+    pub(crate) fn of_own(own: impl OwnStorage<'z, L>, ingredient: &'z I) -> Self {
         Self {
             zalsa: own.own_storage(),
             ingredient,

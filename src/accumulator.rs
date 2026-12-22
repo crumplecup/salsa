@@ -113,16 +113,13 @@ impl<A: Accumulator> Default for JarImpl<A> {
     }
 }
 
-impl<A: Accumulator> Jar for JarImpl<A> {
+impl<Db: crate::Database, A: Accumulator> Jar<Db> for JarImpl<A> {
     type Deps = ();
     type Ingredients = IngredientImpl<A>;
 
-    fn dependencies(_registrar: &mut crate::zalsa::Registrar) {}
-
-    fn create_ingredients(
-        _registrar: &mut crate::zalsa::Registrar,
+        fn create_ingredients<W: crate::storage_layout::Wires<Self::Deps>>(
         first_index: IngredientIndex,
-        _deps: (),
+        _wiring: &W,
     ) -> IngredientImpl<A> {
         <IngredientImpl<A>>::new(first_index)
     }

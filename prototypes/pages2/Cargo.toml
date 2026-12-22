@@ -1,0 +1,10 @@
+[package]
+name = "pages2"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+boxcar = "=0.2.14"
+[profile.release]
+debug = 1
+codegen-units = 1
+[workspace]

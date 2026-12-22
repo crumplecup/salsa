@@ -31,6 +31,10 @@ where
     phantom: PhantomData<fn() -> Value<C>>,
 }
 
+impl<C: Configuration> crate::storage_layout::Counted for FieldIngredientImpl<C> {
+    const COUNT: u32 = C::TRACKED_FIELD_INDICES.len() as u32;
+}
+
 impl<C> FieldIngredientImpl<C>
 where
     C: Configuration,
@@ -95,7 +99,7 @@ where
         input: Id,
         revision: crate::Revision,
     ) -> VerifyResult {
-        let zalsa = at.zalsa();
+        let zalsa = db.zalsa();
         let metadata = super::SlotMetadata::<C>::new(zalsa.table(), input);
         VerifyResult::changed_if(
             !metadata.is_present(input) || metadata.revisions[self.field_index].load() > revision,

@@ -19,7 +19,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use crate::Cancelled;
 use crate::function::{Configuration, IngredientImpl};
 use crate::id::AsId;
-use crate::ingredient::{IngredientSet, Jar};
+use crate::ingredient::Jar;
+use crate::storage_layout::Headed;
 use crate::ingredient_cache::Bound;
 use crate::input;
 use crate::nonce::Nonce;
@@ -27,6 +28,7 @@ use crate::salsa_struct::{Detachable, SalsaStructInDb, SlotStruct};
 use crate::table::column::SlotGuard;
 use crate::zalsa::{IngredientIndex, StorageNonce, StoresJar, Zalsa};
 use crate::zalsa_local::ZalsaLocal;
+use crate::storage_layout::HasJars;
 use crate::{Database, Id};
 
 /// Invariant in `'b`: it can be neither shortened nor lengthened, so it is exactly one session's.
@@ -38,21 +40,21 @@ struct Brand<'b>(PhantomData<fn(&'b ()) -> &'b ()>);
 /// apart). Holding one, nothing looks the jar or its ingredient up again: that lookup is where "the jar was not registered" is a
 /// failure, and it is made once, by whoever makes the proof.
 #[doc(hidden)]
-pub struct Registered<'s, 'b, J: Jar> {
-    first: &'s <J::Ingredients as IngredientSet>::First,
+pub struct Registered<'s, 'b, J: Jar<Db>, Db: Database> {
+    first: &'s <J::Ingredients as Headed<Db>>::Head,
     index: IngredientIndex,
     _brand: Brand<'b>,
 }
 
-impl<J: Jar> Clone for Registered<'_, '_, J> {
+impl<J: Jar<Db>, Db: Database> Clone for Registered<'_, '_, J, Db> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<J: Jar> Copy for Registered<'_, '_, J> {}
+impl<J: Jar<Db>, Db: Database> Copy for Registered<'_, '_, J, Db> {}
 
-impl<'s, J: Jar> Registered<'s, '_, J> {
+impl<'s, J: Jar<Db>, Db: Database> Registered<'s, '_, J, Db> {
     /// The index of the jar's first ingredient.
     #[inline(always)]
     pub fn index(self) -> IngredientIndex {
@@ -61,7 +63,7 @@ impl<'s, J: Jar> Registered<'s, '_, J> {
 
     /// The jar's first ingredient.
     #[inline(always)]
-    pub fn first(self) -> &'s <J::Ingredients as IngredientSet>::First {
+    pub fn first(self) -> &'s <J::Ingredients as Headed<Db>>::Head {
         self.first
     }
 }
@@ -650,21 +652,17 @@ impl<'s, 'b, L: Jars> Movement<'s, 'b, L> {
     }
 }
 
-impl<'s, 'b, Db: ?Sized + Database, L: Jars> Session<'s, 'b, Db, L> {
+impl<'s, 'b, Db: Database, L: Jars> Session<'s, 'b, Db, L> {
     /// The proof that this session's storage has the jar `J`, for a database that says it does (`StoresJar`).
     #[doc(hidden)]
     #[inline]
-    pub fn registered<J: Jar>(&self) -> Registered<'s, 'b, J>
+    pub fn registered<J: Jar<Db>>(&self) -> Registered<'s, 'b, J, Db>
     where
-        Db: StoresJar<J>,
+        Db: StoresJar<J> + HasJars<Jars = L>,
     {
-        let index = self.db.jar_index();
         Registered {
-            first: self
-                .zalsa
-                .lookup_ingredient(index)
-                .assert_type::<<J::Ingredients as IngredientSet>::First>(),
-            index,
+            first: <J::Ingredients as Headed<Db>>::head(<Db as StoresJar<J>>::jar(self.zalsa)),
+            index: <Db as StoresJar<J>>::FIRST,
             _brand: self._brand,
         }
     }
@@ -853,7 +851,7 @@ impl<'s, 'b, Db: ?Sized + Database, L: Jars> Session<'s, 'b, Db, L> {
     #[inline]
     pub fn create_input<C>(
         &self,
-        registered: Registered<'s, 'b, input::JarImpl<C>>,
+        registered: Registered<'s, 'b, input::JarImpl<C>, Db>,
         fields: C::Fields,
         revisions: C::Revisions,
         durabilities: C::Durabilities,

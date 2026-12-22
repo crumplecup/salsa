@@ -54,6 +54,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.debug_name()
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <&'static str as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _o: ::std::marker::PhantomData }),
@@ -74,6 +75,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.inspect_ids(self._inspection)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Vec<Id> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _inspection, _o: ::std::marker::PhantomData }),
@@ -94,6 +96,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.inspect_slot_matches(self._slots, self._id)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _slots, _id, _o: ::std::marker::PhantomData }),
@@ -115,6 +118,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.is_accumulator()
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _o: ::std::marker::PhantomData }),
@@ -135,6 +139,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.maybe_changed_after(self.db, self.input, self.revision)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <VerifyResult as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { db, input, revision, _o: ::std::marker::PhantomData }),
@@ -155,6 +160,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.fingerprint(self._db, self._input)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Option<u64> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _db, _input, _o: ::std::marker::PhantomData }),
@@ -175,6 +181,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.is_tracked_struct()
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _o: ::std::marker::PhantomData }),
@@ -195,6 +202,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.keys_are_slots()
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _o: ::std::marker::PhantomData }),
@@ -215,6 +223,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.set_dormant(self._zalsa, self._id)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _zalsa, _id, _o: ::std::marker::PhantomData }),
@@ -235,6 +244,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.is_dormant(self._zalsa, self._id)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _zalsa, _id, _o: ::std::marker::PhantomData }),
@@ -255,6 +265,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.struct_fields_changed_after(self._inspection, self._id, self._revision)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _inspection, _id, _revision, _o: ::std::marker::PhantomData }),
@@ -275,6 +286,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.is_function()
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _o: ::std::marker::PhantomData }),
@@ -295,6 +307,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.accumulator_summary_changed()
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _o: ::std::marker::PhantomData }),
@@ -315,6 +328,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.memo(self._zalsa, self._input)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Option<crate::function::ErasedMemo<'a>> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _zalsa, _input, _o: ::std::marker::PhantomData }),
@@ -335,6 +349,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.mark_validated_output(self._zalsa, self._executor, self._output_key)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _zalsa, _executor, _output_key, _o: ::std::marker::PhantomData }),
@@ -355,6 +370,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.accumulated_revisions(self._db, self._key_index)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Option<&'a crate::zalsa_local::QueryRevisions> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _db, _key_index, _o: ::std::marker::PhantomData }),
@@ -375,6 +391,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.inspected_memo(self._inspection, self._input)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Option<crate::function::ErasedMemo<'a>> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _inspection, _input, _o: ::std::marker::PhantomData }),
@@ -395,6 +412,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.sync_table()
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Option<&'a crate::function::SyncTable> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _o: ::std::marker::PhantomData }),
@@ -415,6 +433,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.peek_claim(self._zalsa, self._key, self._reentrant)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Option<crate::function::ClaimResult<'a, <Db as crate::storage_layout::HasJars>::Jars, ()>> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _zalsa, _key, _reentrant, _o: ::std::marker::PhantomData }),
@@ -435,6 +454,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.mark_as_transfer_target(self._zalsa, self._key)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Option<crate::function::SyncOwner> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _zalsa, _key, _o: ::std::marker::PhantomData }),
@@ -455,6 +475,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.take_erased(self._guard)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Option<Box<dyn crate::table::memo::Memo>> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _guard, _o: ::std::marker::PhantomData }),
@@ -475,6 +496,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.record_replaced_memos(self._access, self._on)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _access, _on, _o: ::std::marker::PhantomData }),
@@ -495,6 +517,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.layer_slots(self._access, self._created, self._emptied)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <(Option<crate::zalsa::OwnedSlots>, Vec<Id>) as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _access, _created, _emptied, _o: ::std::marker::PhantomData }),
@@ -515,6 +538,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.empty_slots(self._access, self._ids)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Option<crate::zalsa::OwnedSlots> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _access, _ids, _o: ::std::marker::PhantomData }),
@@ -535,6 +559,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.take_created_memo_keys()
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Vec<Id> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _o: ::std::marker::PhantomData }),
@@ -555,6 +580,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.provisional_status(self._zalsa, self._input)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Option<crate::cycle::ProvisionalStatus<'a>> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _zalsa, _input, _o: ::std::marker::PhantomData }),
@@ -575,6 +601,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.delete_stale(self._zalsa, self._executor, self._stale_key)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _zalsa, _executor, _stale_key, _o: ::std::marker::PhantomData }),
@@ -595,6 +622,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.collect_minimum_serialized_edges(self._reader, self._edge, self._serialized_edges, self._flattener)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _reader, _edge, _serialized_edges, _flattener, _o: ::std::marker::PhantomData }),
@@ -615,6 +643,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.flatten_cycle_head_dependencies(self._zalsa, self._id, self._flattened_input_outputs, self._seen)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _zalsa, _id, _flattened_input_outputs, _seen, _o: ::std::marker::PhantomData }),
@@ -639,6 +668,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.owned_columns()
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Option<&'a crate::table::column::StructColumns> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _o: ::std::marker::PhantomData }),
@@ -659,6 +689,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.push_empty_page(self._table)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _table, _o: ::std::marker::PhantomData }),
@@ -679,6 +710,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.fmt_index(self.index, self.fmt)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <fmt::Result as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { index, fmt, _o: ::std::marker::PhantomData }),
@@ -705,6 +737,10 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.accumulated_in(self.db, self.key_index)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <(
+        Option<&'a crate::accumulator::accumulated_map::AccumulatedMap>,
+        crate::accumulator::accumulated_map::InputAccumulatedValues,
+    ) as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { db, key_index, _o: ::std::marker::PhantomData }),
@@ -734,6 +770,10 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.accumulated(self.db, self.key_index)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <(
+        Option<&'a crate::accumulator::accumulated_map::AccumulatedMap>,
+        crate::accumulator::accumulated_map::InputAccumulatedValues,
+    ) as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { db, key_index, _o: ::std::marker::PhantomData }),
@@ -757,6 +797,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.memory_usage(self._inspection)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Option<Vec<crate::database::SlotInfo>> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _inspection, _o: ::std::marker::PhantomData }),
@@ -777,6 +818,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.is_persistable()
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _o: ::std::marker::PhantomData }),
@@ -797,6 +839,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.slot_count(self._zalsa)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Option<u64> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _zalsa, _o: ::std::marker::PhantomData }),
@@ -817,6 +860,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.live_struct_ids(self._zalsa)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Vec<Id> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _zalsa, _o: ::std::marker::PhantomData }),
@@ -837,6 +881,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.existence(self._zalsa, self._id)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <crate::Existence as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _zalsa, _id, _o: ::std::marker::PhantomData }),
@@ -857,6 +902,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.values_in_memory(self._inspection, self._inputs)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <u64 as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _inspection, _inputs, _o: ::std::marker::PhantomData }),
@@ -877,6 +923,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.trace_values(self._inspection, self._tracer)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _inspection, _tracer, _o: ::std::marker::PhantomData }),
@@ -897,6 +944,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.drop_value_in_memory(self._access, self._include_persisted)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _access, _include_persisted, _o: ::std::marker::PhantomData }),
@@ -917,6 +965,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.retire_owned_value(self._access, self._batch, self._report)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Result<(), crate::ownership::RetireError> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _access, _batch, _report, _o: ::std::marker::PhantomData }),
@@ -937,6 +986,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.invalidate_memo(self._access)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _access, _o: ::std::marker::PhantomData }),
@@ -957,6 +1007,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.touch_memos()
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _o: ::std::marker::PhantomData }),
@@ -977,6 +1028,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.should_serialize(self._zalsa)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _zalsa, _o: ::std::marker::PhantomData }),
@@ -997,6 +1049,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.serialize(self._inspection, self._f)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _inspection, _f, _o: ::std::marker::PhantomData }),
@@ -1017,6 +1070,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.validate_interned(self._inspection, self._id)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _inspection, _id, _o: ::std::marker::PhantomData }),
@@ -1037,6 +1091,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.answers_without_a_revision()
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _o: ::std::marker::PhantomData }),
@@ -1057,6 +1112,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.field_changed_at(self._zalsa, self._id)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Option<Revision> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _zalsa, _id, _o: ::std::marker::PhantomData }),
@@ -1077,6 +1133,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.keep_fields_with(self._cloner)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _cloner, _o: ::std::marker::PhantomData }),
@@ -1097,6 +1154,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.keeps_fields()
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _o: ::std::marker::PhantomData }),
@@ -1117,6 +1175,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.record_kept_fields()
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _o: ::std::marker::PhantomData }),
@@ -1137,6 +1196,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.take_kept_fields()
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Option<crate::zalsa::OwnedFields> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _o: ::std::marker::PhantomData }),
@@ -1157,6 +1217,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.age_kept(self._now)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <u64 as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _now, _o: ::std::marker::PhantomData }),
@@ -1177,6 +1238,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.kept_idle_since(self._into)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _into, _o: ::std::marker::PhantomData }),
@@ -1197,6 +1259,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.keep_variants(self._db, self._pass)
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <(u64, u64) as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _db, _pass, _o: ::std::marker::PhantomData }),
@@ -1217,6 +1280,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.take_pending_variants()
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <Vec<(Id, crate::variants::Read)> as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _o: ::std::marker::PhantomData }),
@@ -1237,6 +1301,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.drain_kept()
             }
+            fn absent<'a>(&mut self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
             Some(slot) => self.jars.visit::<Db, _>(slot, &mut Op::<Db> { _o: ::std::marker::PhantomData }),
