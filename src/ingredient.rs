@@ -82,6 +82,11 @@ pub trait PersistBase<Db: Database> {}
 impl<Db: Database, T> PersistBase<Db> for T {}
 
 pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + Sync {
+    /// What a layer holds of the fields of this ingredient's structs: `()` for an ingredient that has none to keep.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    type Kept: KeptFieldSet<Db> + Default;
+
     fn debug_name(&self) -> &'static str;
     fn location(&self) -> &'static Location;
     fn jar_kind(&self) -> JarKind;
@@ -616,9 +621,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[cfg(feature = "persistence")]
     /// What was kept since the layer began, which stops being kept.
     #[doc(hidden)]
-    fn take_kept_fields(&self) -> Option<crate::zalsa::OwnedFields<Db>> {
-        None
-    }
+    fn take_kept_fields(&self) -> Self::Kept;
 
     #[cfg(feature = "persistence")]
     /// Mark each kept result that has not been of use since the last time as idle since `now`: how many were marked.
@@ -657,7 +660,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
 /// it says the handles that the fields hold, and puts them back, itself: nothing asks an ingredient, or recovers a type, to do either.
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
-pub trait KeptFieldSet<Db: Database>: Send {
+pub trait KeptFieldSet<Db>: Send {
     /// Says every handle that the fields hold to `tracer`.
     #[doc(hidden)]
     fn trace_fields(&self, tracer: &mut dyn crate::Tracer);
@@ -665,7 +668,57 @@ pub trait KeptFieldSet<Db: Database>: Send {
     /// Exchange what the structs hold with what the set holds of them: the same whichever way it goes. The set is only ever offered the
     /// table of the storage that made it, as a layer is only put back into that storage.
     #[doc(hidden)]
-    fn exchange(&mut self, access: crate::zalsa::TrackedFieldMutation<'_, Db>);
+    fn exchange(&mut self, access: &mut crate::zalsa::TrackedFieldMutation<'_, Db>)
+    where
+        Db: Database;
+}
+
+/// What an ingredient that keeps no fields holds of them.
+#[cfg(feature = "persistence")]
+impl<Db> KeptFieldSet<Db> for () {
+    fn trace_fields(&self, _tracer: &mut dyn crate::Tracer) {}
+
+    fn exchange(&mut self, _access: &mut crate::zalsa::TrackedFieldMutation<'_, Db>)
+    where
+        Db: Database,
+    {
+    }
+}
+
+/// An ingredient's set, when it has kept anything.
+#[cfg(feature = "persistence")]
+impl<Db, T: KeptFieldSet<Db>> KeptFieldSet<Db> for Option<T> {
+    fn trace_fields(&self, tracer: &mut dyn crate::Tracer) {
+        if let Some(set) = self {
+            set.trace_fields(tracer);
+        }
+    }
+
+    fn exchange(&mut self, access: &mut crate::zalsa::TrackedFieldMutation<'_, Db>)
+    where
+        Db: Database,
+    {
+        if let Some(set) = self {
+            set.exchange(access);
+        }
+    }
+}
+
+/// The sets of two parts of the layout, the first before the second.
+#[cfg(feature = "persistence")]
+impl<Db, A: KeptFieldSet<Db>, B: KeptFieldSet<Db>> KeptFieldSet<Db> for (A, B) {
+    fn trace_fields(&self, tracer: &mut dyn crate::Tracer) {
+        self.0.trace_fields(tracer);
+        self.1.trace_fields(tracer);
+    }
+
+    fn exchange(&mut self, access: &mut crate::zalsa::TrackedFieldMutation<'_, Db>)
+    where
+        Db: Database,
+    {
+        self.0.exchange(access);
+        self.1.exchange(access);
+    }
 }
 
 /// What an ingredient does for persistence: saving and restoring it, verifying what was

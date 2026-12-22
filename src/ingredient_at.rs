@@ -2682,42 +2682,6 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn take_kept_fields(&self) -> Option<crate::zalsa::OwnedFields<Db>> {
-        // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _o: Marker<'o, Db>,
-        }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
-            type Out<'a>
-                = Option<crate::zalsa::OwnedFields<Db>>
-            where
-                Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                ingredient.take_kept_fields()
-            }
-            fn absent<'a>(self) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                <Option<crate::zalsa::OwnedFields<Db>> as Absent>::absent()
-            }
-        }
-        match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
-                self.jars,
-                slot,
-                Op {
-                    _o: ::std::marker::PhantomData,
-                },
-            ),
-            None => <Option<crate::zalsa::OwnedFields<Db>> as Absent>::absent(),
-        }
-    }
-
-    #[cfg(feature = "persistence")]
     pub(crate) fn age_kept(&self, _now: u64) -> u64 {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {

@@ -279,7 +279,8 @@ struct KeptFields<C: Configuration> {
 
 /// What a layer holds of the structs of one tracked struct ingredient: the fields of each, as they were.
 #[cfg(feature = "persistence")]
-struct KeptSet<C: Configuration, Db> {
+#[doc(hidden)]
+pub struct KeptSet<C: Configuration, Db> {
     /// The ingredient that made it: the structs it holds the fields of are the structs of this ingredient, of type `C`.
     ingredient_index: IngredientIndex,
     /// The mark of that ingredient, so that putting fields back is a change to it.
@@ -301,7 +302,10 @@ where
         }
     }
 
-    fn exchange(&mut self, mut access: crate::zalsa::TrackedFieldMutation<'_, Db>) {
+    fn exchange(&mut self, access: &mut crate::zalsa::TrackedFieldMutation<'_, Db>)
+    where
+        Db: Database,
+    {
         // The storage is the one that made this set (a layer is put back only into it), and it is held exclusively.
         let (zalsa, mut exclusive) = access.parts();
         let table = zalsa.table();
@@ -1420,6 +1424,9 @@ impl<C, Db: Database + crate::zalsa::StoresJar<JarImpl<C>>> Ingredient<Db> for I
 where
     C: Configuration,
 {
+    #[cfg(feature = "persistence")]
+    type Kept = Option<KeptSet<C, Db>>;
+
     fn entry_keys(&self, zalsa: crate::ingredient::OwnZalsa<'_, Db>) -> Vec<DatabaseKeyIndex> {
         Self::entries(crate::ingredient_cache::Bound::of_own(zalsa, self))
             .map(|entry| entry.key())
@@ -1677,7 +1684,7 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn take_kept_fields(&self) -> Option<crate::zalsa::OwnedFields<Db>> {
+    fn take_kept_fields(&self) -> Self::Kept {
         self.keeping
             .store(false, std::sync::atomic::Ordering::Release);
         let kept: Vec<(Id, KeptFields<C>)> = std::mem::take(
@@ -1691,12 +1698,12 @@ where
         if kept.is_empty() {
             None
         } else {
-            Some(Box::new(KeptSet::<C, Db> {
+            Some(KeptSet::<C, Db> {
                 ingredient_index: self.ingredient_index,
                 touched: std::sync::Arc::clone(&self.touched),
                 entries: kept,
                 database: PhantomData,
-            }))
+            })
         }
     }
 }

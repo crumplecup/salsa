@@ -1294,6 +1294,12 @@ impl<C, Db: Database> Ingredient<Db> for IngredientImpl<C>
 where
     C: Configuration,
 {
+    #[cfg(feature = "persistence")]
+    type Kept = ();
+
+    #[cfg(feature = "persistence")]
+    fn take_kept_fields(&self) {}
+
     fn entry_keys(&self, zalsa: crate::ingredient::OwnZalsa<'_, Db>) -> Vec<DatabaseKeyIndex> {
         Self::entries(crate::ingredient_cache::Bound::of_own(zalsa, self))
             .map(|entry| entry.key())

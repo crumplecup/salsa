@@ -50,9 +50,11 @@ pub trait MemoSlotSet<Db>: Send {
 #[cfg(feature = "persistence")]
 pub(crate) type OwnedSlots<Db> = Box<dyn MemoSlotSet<Db>>;
 
-/// What a layer holds of the fields of one ingredient's tracked structs, erased so that layers can hold those of every ingredient.
+/// What a layer holds of the fields of the tracked structs of the database: a place for each ingredient that keeps some, in the shape of the
+/// jars.
 #[cfg(feature = "persistence")]
-pub(crate) type OwnedFields<Db> = Box<dyn crate::ingredient::KeptFieldSet<Db>>;
+pub(crate) type OwnedFields<Db> =
+    <<Db as crate::storage_layout::HasJars>::Jars as crate::storage_layout::Jars<Db>>::Kept;
 
 /// A borrow of the database's memo storage that excludes query execution and storage mutation.
 ///
@@ -897,7 +899,8 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
 
     #[cfg(feature = "persistence")]
     pub(crate) fn exchange_fields(&mut self, entries: &mut OwnedFields<Db>) {
-        entries.exchange(TrackedFieldMutation {
+        use crate::ingredient::KeptFieldSet as _;
+        entries.exchange(&mut TrackedFieldMutation {
             zalsa: &mut *self.zalsa,
         });
     }
@@ -940,9 +943,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
             for slots in &layer.entries {
                 slots.trace(tracer);
             }
-            for fields in &layer.fields {
-                fields.trace_fields(tracer);
-            }
+            crate::ingredient::KeptFieldSet::trace_fields(&layer.fields, tracer);
         }
     }
 

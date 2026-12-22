@@ -165,6 +165,12 @@ impl<A: Accumulator> IngredientImpl<A> {
 }
 
 impl<A: Accumulator, Db: Database> Ingredient<Db> for IngredientImpl<A> {
+    #[cfg(feature = "persistence")]
+    type Kept = ();
+
+    #[cfg(feature = "persistence")]
+    fn take_kept_fields(&self) {}
+
     fn location(&self) -> &'static crate::ingredient::Location {
         &const {
             crate::ingredient::Location {

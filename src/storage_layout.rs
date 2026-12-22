@@ -97,6 +97,14 @@ pub trait IngredientSet<Db: Database>: Send + Sync + 'static {
     /// How many ingredients the set has.
     const COUNT: u32;
 
+    /// What a layer holds of the fields of the structs of the set: that of each ingredient, in the shape of the set.
+    #[cfg(feature = "persistence")]
+    type Kept: crate::ingredient::KeptFieldSet<Db> + Default;
+
+    /// What was kept since the layer began, which stops being kept.
+    #[cfg(feature = "persistence")]
+    fn take_kept(&self) -> Self::Kept;
+
     /// The slot of the `local`th ingredient of the set, or `None` past the last.
     fn admit(local: u32) -> Option<Self::Slot>;
 
@@ -126,6 +134,14 @@ pub trait IngredientSet<Db: Database>: Send + Sync + 'static {
 impl<Db: Database, I: Ingredient<Db>> IngredientSet<Db> for I {
     type Slot = ();
     const COUNT: u32 = 1;
+
+    #[cfg(feature = "persistence")]
+    type Kept = I::Kept;
+
+    #[cfg(feature = "persistence")]
+    fn take_kept(&self) -> Self::Kept {
+        self.take_kept_fields()
+    }
 
     fn admit(local: u32) -> Option<()> {
         (local == 0).then_some(())
@@ -216,6 +232,14 @@ impl<Db: Database, A: IngredientSet<Db>, B: IngredientSet<Db>> IngredientSet<Db>
     type Slot = Either<A::Slot, B::Slot>;
     const COUNT: u32 = A::COUNT + B::COUNT;
 
+    #[cfg(feature = "persistence")]
+    type Kept = (A::Kept, B::Kept);
+
+    #[cfg(feature = "persistence")]
+    fn take_kept(&self) -> Self::Kept {
+        (self.0.take_kept(), self.1.take_kept())
+    }
+
     fn admit(local: u32) -> Option<Self::Slot> {
         if local < A::COUNT {
             A::admit(local).map(Either::First)
@@ -276,6 +300,14 @@ pub trait Jars<Db>: Send + Sync + Sized + 'static {
 
     /// How many ingredients the database has.
     const COUNT: u32;
+
+    /// What a layer holds of the fields of the structs of the database: one place for each ingredient that keeps some.
+    #[cfg(feature = "persistence")]
+    type Kept: crate::ingredient::KeptFieldSet<Db> + Default;
+
+    /// What was kept since the layer began, which stops being kept.
+    #[cfg(feature = "persistence")]
+    fn take_kept(&self) -> Self::Kept;
 
     /// The ingredients every database has.
     fn universal(&self) -> &Universal;
@@ -485,6 +517,14 @@ impl<Db: Database, N: Nested<Db> + Construct<Db>> Jars<Db> for Layout<N> {
     type Slot = <N as IngredientSet<Db>>::Slot;
     const COUNT: u32 = <N as IngredientSet<Db>>::COUNT;
 
+    #[cfg(feature = "persistence")]
+    type Kept = <N as IngredientSet<Db>>::Kept;
+
+    #[cfg(feature = "persistence")]
+    fn take_kept(&self) -> Self::Kept {
+        self.0.take_kept()
+    }
+
     fn universal(&self) -> &Universal {
         self.0.universal()
     }
@@ -553,6 +593,12 @@ pub struct FieldSlot(u32);
 impl<Db: Database, I: Ingredient<Db> + Counted> IngredientSet<Db> for Fields<I> {
     type Slot = FieldSlot;
     const COUNT: u32 = I::COUNT;
+
+    #[cfg(feature = "persistence")]
+    type Kept = ();
+
+    #[cfg(feature = "persistence")]
+    fn take_kept(&self) {}
 
     fn admit(local: u32) -> Option<FieldSlot> {
         (local < I::COUNT).then_some(FieldSlot(local))
@@ -680,6 +726,13 @@ impl Universal {
 
 impl<Db: Database> IngredientSet<Db> for Universal {
     type Slot = UniversalSlot;
+
+    #[cfg(feature = "persistence")]
+    type Kept = ();
+
+    #[cfg(feature = "persistence")]
+    fn take_kept(&self) {}
+
     #[cfg(feature = "persistence")]
     const COUNT: u32 = 2;
     #[cfg(not(feature = "persistence"))]
@@ -755,6 +808,12 @@ pub struct Empty(Universal);
 impl<Db> Jars<Db> for Empty {
     type Slot = UniversalSlot;
     const COUNT: u32 = Universal::COUNT;
+
+    #[cfg(feature = "persistence")]
+    type Kept = ();
+
+    #[cfg(feature = "persistence")]
+    fn take_kept(&self) {}
 
     fn build() -> Self
     where

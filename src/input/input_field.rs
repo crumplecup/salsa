@@ -63,6 +63,12 @@ where
     C: Configuration,
 {
     #[cfg(feature = "persistence")]
+    type Kept = ();
+
+    #[cfg(feature = "persistence")]
+    fn take_kept_fields(&self) {}
+
+    #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
         &self,
         reader: &crate::zalsa::MemoReader<'_, Db>,

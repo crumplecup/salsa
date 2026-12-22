@@ -1318,11 +1318,7 @@ impl<Db: Database> Zalsa<Db> {
             self.ingredient_at(index).drain_kept();
         }
         // And what the flip wrote in the structs whose fields are put back, after what was found out of date by them is.
-        let kept: Vec<OwnedFields<Db>> = self
-            .ingredients()
-            .filter_map(|ingredient| ingredient.take_kept_fields())
-            .collect();
-        layer.fields = kept;
+        layer.fields = <<Db as crate::storage_layout::HasJars>::Jars as crate::storage_layout::Jars<Db>>::take_kept(&self.store.ingredients_vec);
         self.exchange_fields(&mut layer.fields);
         self.make_layer_stale(&layer.stale);
         self.hold_layer(layer)
@@ -1342,11 +1338,8 @@ impl<Db: Database> Zalsa<Db> {
 
     /// Exchange what the structs hold with what a layer holds of them.
     #[cfg(feature = "persistence")]
-    fn exchange_fields(&mut self, fields: &mut [OwnedFields<Db>]) {
-        let mut access = self.exclusive_memos();
-        for entries in fields {
-            access.exchange_fields(entries);
-        }
+    fn exchange_fields(&mut self, fields: &mut OwnedFields<Db>) {
+        self.exclusive_memos().exchange_fields(fields);
     }
 
     /// Invalidate makers after restoring the layer's fields. Their old output identities remain
@@ -1737,7 +1730,7 @@ where
 /// dropped is not held, and nothing of it is kept alive.
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
-pub struct MemoLayer<Db> {
+pub struct MemoLayer<Db: crate::storage_layout::HasJars> {
     /// Absent only for an empty, default-constructed layer.
     storage: Option<crate::nonce::Nonce<StorageNonce>>,
     body: std::sync::Arc<std::sync::Mutex<LayerBody<Db>>>,
@@ -1760,24 +1753,24 @@ impl<Db: Database> Default for LayerBody<Db> {
         Self {
             entries: Vec::new(),
             stale: Vec::new(),
-            fields: Vec::new(),
+            fields: Default::default(),
         }
     }
 }
 
 #[cfg(feature = "persistence")]
-pub(crate) struct LayerBody<Db> {
+pub(crate) struct LayerBody<Db: crate::storage_layout::HasJars> {
     entries: Vec<OwnedSlots<Db>>,
     /// The memos that made tracked structs and that the flip ran again: made out of date at each swap, and not swapped.
     stale: Vec<(IngredientIndex, Vec<Id>)>,
     /// What the other state's structs hold, for the structs whose fields are swapped.
-    fields: Vec<OwnedFields<Db>>,
+    fields: OwnedFields<Db>,
 }
 
 /// A memo layer cannot be restored into a different database storage.
 /// The rejected layer remains available for restoration into its original storage.
 #[cfg(feature = "persistence")]
-pub struct MemoLayerSwapError<Db> {
+pub struct MemoLayerSwapError<Db: crate::storage_layout::HasJars> {
     layer: MemoLayer<Db>,
     location: &'static std::panic::Location<'static>,
 }

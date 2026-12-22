@@ -307,6 +307,12 @@ pub fn changed_at<Db: Database>(db: &Db, key: Id) -> Revision {
 
 impl<Db: Database> Ingredient<Db> for KeyedIngredient {
     #[cfg(feature = "persistence")]
+    type Kept = ();
+
+    #[cfg(feature = "persistence")]
+    fn take_kept_fields(&self) {}
+
+    #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
         &self,
         reader: &crate::zalsa::MemoReader<'_, Db>,
