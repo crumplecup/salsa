@@ -1,0 +1,9 @@
+label	mode	instructions_per_op
+24143cba	tracked_fetch	156.0
+24143cba	tracked_field	93.0
+24143cba	interned_fetch	153.0
+24143cba	interned_field	51.0
+e7dba6a0	tracked_fetch	158.0
+e7dba6a0	tracked_field	87.0
+e7dba6a0	interned_fetch	153.0
+e7dba6a0	interned_field	51.0

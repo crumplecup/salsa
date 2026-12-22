@@ -111,6 +111,10 @@ name = "fetch_path"
 harness = false
 
 [[bench]]
+name = "struct_path"
+harness = false
+
+[[bench]]
 name = "claim_path"
 harness = false
 

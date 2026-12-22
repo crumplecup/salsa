@@ -1,0 +1,135 @@
+//! What a cached fetch of a query keyed by a tracked or interned struct costs, and what a field read of one costs.
+//!
+//! A plain `main`, as `fetch_path` is, for callgrind: the mode is the first argument (`tracked_fetch`, `tracked_field`,
+//! `interned_fetch`, `interned_field`) and the number of rounds is the second (default 1); the difference between two numbers of
+//! rounds is the cost of the rounds in the difference. `fetch_*` and `field_*` are the functions to `--toggle-collect`.
+
+use std::hint::black_box;
+
+const COUNT: usize = 256;
+
+trait Needs:
+    salsa::Database
+    + salsa::Has<Seed>
+    + salsa::Has<Made<'static>>
+    + salsa::Has<Name<'static>>
+    + salsa::Has<make>
+    + salsa::Has<read_made>
+    + salsa::Has<read_name>
+{
+}
+
+#[salsa::db(jars(Seed, Made<'static>, Name<'static>, make, read_made, read_name))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
+#[salsa::input]
+struct Seed {
+    #[returns(copy)]
+    value: usize,
+}
+
+#[salsa::tracked]
+struct Made<'db> {
+    #[tracked]
+    #[returns(copy)]
+    value: usize,
+}
+
+#[salsa::interned]
+struct Name<'db> {
+    #[returns(copy)]
+    value: usize,
+}
+
+#[salsa::tracked(returns(clone))]
+#[inline(never)]
+fn make<'db>(db: &'db impl Needs, seed: Seed) -> Vec<Made<'db>> {
+    (0..COUNT).map(|i| Made::new(db, seed.value(db) + i)).collect()
+}
+
+#[salsa::tracked(returns(copy))]
+#[inline(never)]
+fn read_made<'db>(db: &'db impl Needs, made: Made<'db>) -> usize {
+    made.value(db) + 1
+}
+
+#[salsa::tracked(returns(copy))]
+#[inline(never)]
+fn read_name<'db>(db: &'db impl Needs, name: Name<'db>) -> usize {
+    name.value(db) + 1
+}
+
+#[inline(never)]
+fn fetch_tracked(db: &TestDb, made: &[Made<'_>], rounds: usize) -> usize {
+    let mut sum = 0;
+    for _ in 0..rounds {
+        for &m in made {
+            sum += read_made(black_box(db), black_box(m));
+        }
+    }
+    sum
+}
+
+#[inline(never)]
+fn field_tracked(db: &TestDb, made: &[Made<'_>], rounds: usize) -> usize {
+    let mut sum = 0;
+    for _ in 0..rounds {
+        for &m in made {
+            sum += black_box(m).value(black_box(db));
+        }
+    }
+    sum
+}
+
+#[inline(never)]
+fn fetch_interned(db: &TestDb, names: &[Name<'_>], rounds: usize) -> usize {
+    let mut sum = 0;
+    for _ in 0..rounds {
+        for &n in names {
+            sum += read_name(black_box(db), black_box(n));
+        }
+    }
+    sum
+}
+
+#[inline(never)]
+fn field_interned(db: &TestDb, names: &[Name<'_>], rounds: usize) -> usize {
+    let mut sum = 0;
+    for _ in 0..rounds {
+        for &n in names {
+            sum += black_box(n).value(black_box(db));
+        }
+    }
+    sum
+}
+
+fn main() {
+    let mut args = std::env::args().skip(1);
+    let mode = args.next().unwrap_or_else(|| "tracked_fetch".into());
+    let rounds: usize = args.next().and_then(|it| it.parse().ok()).unwrap_or(1);
+    let db = TestDb::default();
+    let seed = Seed::new(&db, 0);
+    let made = make(&db, seed);
+    let names: Vec<Name<'_>> = (0..COUNT).map(|i| Name::new(&db, i)).collect();
+    // The memos are made once, so that every fetch that is counted is of a memo.
+    let warm: usize = made.iter().map(|&m| read_made(&db, m)).sum();
+    let warm_names: usize = names.iter().map(|&n| read_name(&db, n)).sum();
+    let expected: usize = (0..COUNT).map(|i| i + 1).sum();
+    assert_eq!(warm, expected);
+    assert_eq!(warm_names, expected);
+    let sum = match mode.as_str() {
+        "tracked_fetch" => fetch_tracked(&db, &made, rounds),
+        "tracked_field" => field_tracked(&db, &made, rounds) + rounds * COUNT,
+        "interned_fetch" => fetch_interned(&db, &names, rounds),
+        "interned_field" => field_interned(&db, &names, rounds) + rounds * COUNT,
+        other => panic!("unknown mode {other}"),
+    };
+    assert_eq!(black_box(sum), expected * rounds);
+}
