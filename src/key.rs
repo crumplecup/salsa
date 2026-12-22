@@ -54,6 +54,14 @@ impl<K: crate::zalsa::Kind> DatabaseKeyIndex<K> {
         self.key_index
     }
 
+    /// The key printed as the name of its ingredient and the id, `query(Id(0))`: for diagnostics, where the index alone says nothing.
+    pub(crate) fn named<Db: crate::Database>(
+        self,
+        zalsa: &crate::zalsa::Zalsa<Db>,
+    ) -> crate::event::Named<'_, Db> {
+        crate::event::Named(zalsa, self.erase())
+    }
+
     /// Forgets the kind: free.
     #[inline(always)]
     pub(crate) const fn erase(self) -> DatabaseKeyIndex {

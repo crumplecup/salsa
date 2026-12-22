@@ -896,7 +896,8 @@ where
             );
             tracing::debug!(
                 "{database_key_index:?}: execute: \
-                I am a cycle head, comparing last provisional value with new value"
+                I am a cycle head, comparing last provisional value with new value",
+                database_key_index = database_key_index.named(zalsa)
             );
 
             // For FallbackImmediate, the value always converges immediately (we use the
@@ -967,7 +968,8 @@ where
 
         tracing::debug!(
             "{database_key_index:?}: execute_maybe_iterate: result.revisions = {revisions:#?}",
-            revisions = &completed_query.revisions
+            revisions = &completed_query.revisions,
+            database_key_index = database_key_index.named(zalsa)
         );
 
         (new_value, completed_query)
@@ -1264,7 +1266,10 @@ fn try_complete_query<'db, Db: Database>(
             IterationStamp::default()
         } else {
             iteration.increment_iteration().unwrap_or_else(|| {
-                tracing::warn!("{database_key_index:?}: execute: too many cycle iterations");
+                tracing::warn!(
+                    "{database_key_index:?}: execute: too many cycle iterations",
+                    database_key_index = database_key_index.named(zalsa)
+                );
                 panic!("{database_key_index:?}: execute: too many cycle iterations")
             })
         };
@@ -1573,7 +1578,10 @@ fn complete_cycle_participant<Db: Database>(
 
     let database_key_index = active_query.database_key_index;
     let iteration = iteration.increment_iteration().unwrap_or_else(|| {
-        tracing::warn!("{database_key_index:?}: execute: too many cycle iterations");
+        tracing::warn!(
+            "{database_key_index:?}: execute: too many cycle iterations",
+            database_key_index = database_key_index.named(zalsa)
+        );
         panic!("{database_key_index:?}: execute: too many cycle iterations")
     });
 
@@ -1656,7 +1664,10 @@ fn try_complete_cycle_head<Db: Database>(
                 .is_none_or(|memo| memo.header().cycle_converged());
 
             if !converged {
-                tracing::debug!("inner cycle {database_key_index:?} has not converged",);
+                tracing::debug!(
+                    "inner cycle {database_key_index:?} has not converged",
+                    database_key_index = database_key_index.named(zalsa)
+                );
             }
 
             converged

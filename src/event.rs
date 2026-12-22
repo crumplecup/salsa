@@ -152,7 +152,10 @@ pub struct EventKindDebug<'a, Db: crate::Database> {
 }
 
 /// A key printed as the name of its ingredient and the id.
-struct Named<'a, Db: crate::Database>(&'a crate::zalsa::Zalsa<Db>, DatabaseKeyIndex);
+pub(crate) struct Named<'a, Db: crate::Database>(
+    pub(crate) &'a crate::zalsa::Zalsa<Db>,
+    pub(crate) DatabaseKeyIndex,
+);
 
 impl<Db: crate::Database> std::fmt::Debug for Named<'_, Db> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

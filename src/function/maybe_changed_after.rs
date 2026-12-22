@@ -139,7 +139,7 @@ where
         loop {
             crate::tracing::debug!(
                 "{database_key_index:?}: maybe_changed_after(revision = {revision:?})",
-                database_key_index = this.database_key_index(id)
+                database_key_index = this.database_key_index(id).named(zalsa)
             );
 
             // Check if we have a verified version: this is the hot path.
@@ -216,6 +216,7 @@ where
                 }
                 ClaimResult::Cycle { .. } => {
                     return ColdResult::Verified(maybe_changed_after_cold_cycle(
+                        zalsa,
                         zalsa_local,
                         database_key_index,
                         cycle_recovery_strategy,
@@ -235,6 +236,7 @@ where
                 "{database_key_index:?}: maybe_changed_after_cold, successful claim, \
                     revision = {revision:?}, old_memo = {old_memo:#?}",
                 old_memo = old_header.tracing_debug(old_memo.has_value()),
+                database_key_index = database_key_index.named(zalsa)
             );
 
             if old_header.verify_memo(
@@ -399,7 +401,8 @@ impl MemoHeader {
         #[cfg(feature = "detailed-trace")]
         crate::tracing::debug!(
             "{database_key_index:?}: shallow_verify_memo(memo = {memo:#?})",
-            memo = self.tracing_debug(has_value)
+            memo = self.tracing_debug(has_value),
+            database_key_index = database_key_index.named(zalsa)
         );
         let verified_at = self.verified_at.load();
         let revision_now = zalsa.current_revision();
@@ -439,6 +442,7 @@ impl MemoHeader {
             last_changed,
             verified_at,
             last_changed <= verified_at,
+            database_key_index = database_key_index.named(zalsa)
         );
         if last_changed <= verified_at {
             // No input of the suitable durability has changed since last verified.
@@ -493,6 +497,7 @@ impl MemoHeader {
         crate::tracing::trace!(
             "{database_key_index:?}: validate_may_be_provisional(memo = {memo:#?})",
             memo = self.tracing_debug(has_value),
+            database_key_index = database_key_index.named(zalsa)
         );
 
         let verified_at = self.verified_at.load();
@@ -558,7 +563,8 @@ impl MemoHeader {
                 #[cfg(feature = "detailed-trace")]
                 crate::tracing::debug!(
                     "{database_key_index:?}: deep_verify_memo(old_memo = {old_memo:#?})",
-                    old_memo = self.tracing_debug(has_value)
+                    old_memo = self.tracing_debug(has_value),
+                    database_key_index = database_key_index.named(zalsa)
                 );
 
                 let is_provisional = self.may_be_provisional();
@@ -656,7 +662,8 @@ impl MemoHeader {
     }
 }
 
-fn maybe_changed_after_cold_cycle(
+fn maybe_changed_after_cold_cycle<Db: Database>(
+    zalsa: &Zalsa<Db>,
     zalsa_local: &ZalsaLocal,
     database_key_index: DatabaseKeyIndex,
     cycle_recovery_strategy: CycleRecoveryStrategy,
@@ -678,6 +685,7 @@ fn maybe_changed_after_cold_cycle(
         CycleRecoveryStrategy::FallbackImmediate | CycleRecoveryStrategy::Fixpoint => {
             crate::tracing::debug!(
                 "hit cycle at {database_key_index:?} in `maybe_changed_after`,  returning changed",
+                database_key_index = database_key_index.named(zalsa)
             );
 
             VerifyResult::changed()
@@ -793,7 +801,10 @@ fn validate_provisional<Db: Database>(
     memo_verified_at: Revision,
     cycle_heads: &CycleHeads,
 ) -> bool {
-    crate::tracing::trace!("{database_key_index:?}: validate_provisional({database_key_index:?})",);
+    crate::tracing::trace!(
+        "{database_key_index:?}: validate_provisional({database_key_index:?})",
+        database_key_index = database_key_index.named(zalsa)
+    );
 
     // Test if our cycle heads (with the same revision) are now finalized.
     for cycle_head in cycle_heads {
