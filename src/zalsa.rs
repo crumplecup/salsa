@@ -323,6 +323,10 @@ pub(crate) struct Store<Db: crate::storage_layout::HasJars> {
 
     #[cfg(feature = "persistence")]
     pub(crate) owner_index: std::sync::Arc<crate::ownership::OwnerIndex>,
+
+    /// The memos that decoding installed, whose inputs are not checked yet.
+    #[cfg(feature = "persistence")]
+    decoded_memos: Vec<DecodedMemo>,
 }
 
 /// The "plumbing interface" to the Salsa database. Stores all the ingredients and other data.
@@ -342,16 +346,24 @@ impl CurrentRevision {
 /// What decoding one ingredient may use of its storage: the guarantees of the decode, each a piece of the storage that the decode
 /// holds and nothing else of it.
 ///
-/// The ingredient being decoded is not here: it is the [`Lease`](crate::registry::Lease) that [`Zalsa::decoding`] gives beside this.
-/// The other ingredients are read through [`Others`], where the held one is a `match` arm and not a lookup that can fail. The rest of the
-/// storage is not here at all, so decoding cannot reach it, and cannot look up the ingredient it holds.
+/// The ingredient being decoded is not here: it is held exclusively beside this by [`Zalsa::decode_ingredient`]. The other ingredients
+/// are not here either: what a memo says of the input it reads is checked against that input once the decode is over and the hold is
+/// let go (see [`Zalsa::check_decoded_memos`]). The rest of the storage is not here at all, so decoding cannot reach it.
 #[doc(hidden)]
 #[cfg(feature = "persistence")]
 pub struct Decoding<'z> {
     table: &'z mut Table,
     restored_dependency_sets: &'z mut Vec<std::sync::Arc<crate::flatten::RestoredSet>>,
     owner_index: &'z std::sync::Arc<crate::ownership::OwnerIndex>,
-    others: crate::registry::Others<'z>,
+    decoded_memos: &'z mut Vec<DecodedMemo>,
+}
+
+/// A memo that was installed, whose input is still to be checked against the ingredient it names.
+#[cfg(feature = "persistence")]
+pub(crate) struct DecodedMemo {
+    query: IngredientIndex,
+    input: IngredientIndex,
+    id: Id,
 }
 
 #[cfg(feature = "persistence")]
@@ -367,7 +379,7 @@ impl Decoding<'_> {
     }
 
     /// Install a decoded memo of `ingredient`, the one that is held. Validate both the serialized input mapping and the slot generation
-    /// before publication.
+    /// before publication; what the input ingredient says of the slot is checked when the decode ends.
     pub(crate) fn restore_memo<C: crate::function::Configuration>(
         &mut self,
         ingredient: &crate::function::IngredientImpl<C>,
@@ -376,7 +388,6 @@ impl Decoding<'_> {
         memo: crate::function::Memo<C>,
     ) -> Result<(), crate::RestoreStateError> {
         use crate::ingredient::Ingredient;
-        use crate::registry::Pick;
 
         let query = ingredient.ingredient_index();
         let invalid_key = || crate::RestoreStateError::InvalidMemoKey {
@@ -385,19 +396,12 @@ impl Decoding<'_> {
             key: id,
         };
         let input = IngredientIndex::admit(input).ok_or_else(invalid_key)?;
-        // The key of a memo is of an input that is not the query itself: the held index is a `match` arm.
-        let Pick::Other(other) = self.others.classify(input) else {
-            return Err(invalid_key());
-        };
-        let Some(input_ingredient) = self.others.try_get(other) else {
-            return Err(invalid_key());
-        };
-        if !self
-            .table
-            .initialized_owner(id)
-            .is_some_and(|(owner, columns)| owner == input && columns.has_query(query))
-            || !input_ingredient
-                .inspect_slot_matches(exclusive::SlotsStable::of_exclusive(self.table), id)
+        // The key of a memo is of an input that is not the query itself.
+        if input == query
+            || !self
+                .table
+                .initialized_owner(id)
+                .is_some_and(|(owner, columns)| owner == input && columns.has_query(query))
         {
             return Err(invalid_key());
         }
@@ -405,6 +409,7 @@ impl Decoding<'_> {
         let (_, mut guard) = self.table.ingredient_and_guard_mut(id);
         use crate::table::memo::HasColumn;
         drop(ingredient.column().replace(&mut guard, Box::new(memo)));
+        self.decoded_memos.push(DecodedMemo { query, input, id });
         Ok(())
     }
 }
@@ -431,7 +436,7 @@ pub struct Zalsa<Db: crate::storage_layout::HasJars> {
     /// The layers that are held outside this storage: what each holds is a root of a collection, and it is said while it is held. A layer
     /// that is dropped is not here for long: its entry is dead, and is removed the next time a layer is registered.
     #[cfg(feature = "persistence")]
-    held_layers: Vec<std::sync::Weak<std::sync::Mutex<LayerBody>>>,
+    held_layers: Vec<std::sync::Weak<std::sync::Mutex<LayerBody<Db>>>>,
 
     /// The ingredients and the table that they keep pointers into, which only move together.
     pub(crate) store: Store<Db>,
@@ -444,7 +449,11 @@ pub struct Zalsa<Db: crate::storage_layout::HasJars> {
     event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync>>,
 
     #[cfg(feature = "persistence")]
-    pub(crate) ownership_resolvers: crate::ownership::Resolvers,
+    pub(crate) ownership_resolvers: crate::ownership::Resolvers<Db>,
+
+    /// What says a number for what a key of each kind holds now (see `PersistenceExt::describe_keys`).
+    #[cfg(feature = "persistence")]
+    pub(crate) describers: crate::keyed::Describers<Db>,
 
     /// The queries whose value has a saved fingerprint, with the query that is the fingerprint: a
     /// memo that read the first is saved as depending on the second instead of on everything the
@@ -522,6 +531,8 @@ impl<Db: Database> Zalsa<Db> {
                 set_answers: Default::default(),
                 #[cfg(feature = "persistence")]
                 owner_index: Default::default(),
+                #[cfg(feature = "persistence")]
+                decoded_memos: Vec::new(),
             },
             scratch_epoch: 0,
             #[cfg(feature = "persistence")]
@@ -534,6 +545,8 @@ impl<Db: Database> Zalsa<Db> {
             event_callback,
             #[cfg(feature = "persistence")]
             ownership_resolvers: Default::default(),
+            #[cfg(feature = "persistence")]
+            describers: Default::default(),
             #[cfg(feature = "persistence")]
             cutoffs: std::sync::RwLock::new(Vec::new()),
             #[cfg(feature = "persistence")]
@@ -762,7 +775,7 @@ impl<Db: Database> Zalsa<Db> {
         self.ingredient_at(key.ingredient_index())
             .keys_are_slots()
             && self
-                .lookup_ingredient(self.ingredient_index(key.key_index()))
+                .ingredient_at(self.ingredient_index(key.key_index()))
                 .is_tracked_struct()
     }
 
@@ -849,7 +862,7 @@ impl<Db: Database> Zalsa<Db> {
     /// What a save decided of the things it met (see `rows::known`) is of the save: it is dropped when the guard is. It
     /// is the addresses of things that are remembered, which are the things' for as long as the database is held for the save.
     #[cfg(feature = "persistence")]
-    pub(crate) fn save_ends(&self) -> SaveEnds<'_> {
+    pub(crate) fn save_ends(&self) -> SaveEnds<'_, Db> {
         SaveEnds(self)
     }
 
@@ -943,7 +956,7 @@ impl<Db: Database> Zalsa<Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn admit_ingredient(&self, number: u32) -> Option<IngredientIndex> {
         let index = IngredientIndex::admit(number)?;
-        ((number as usize) < self.store.ingredients_vec.len()).then_some(index)
+        (number < <Db::Jars as crate::storage_layout::Jars>::COUNT).then_some(index)
     }
 
     /// Makes the pages that a saved state says it had, in their order, before any slot is written: the owner of each is an ingredient
@@ -958,7 +971,7 @@ impl<Db: Database> Zalsa<Db> {
                 count: owners.len(),
             });
         }
-        let count = self.store.ingredients_vec.len();
+        let count = <Db::Jars as crate::storage_layout::Jars>::COUNT as usize;
         let table = self.table();
         for (page, &owner) in owners.iter().enumerate() {
             let Some(index) = self.admit_ingredient(owner) else {
@@ -989,28 +1002,54 @@ impl<Db: Database> Zalsa<Db> {
             .collect()
     }
 
-    /// Exchanges the borrow of the storage for the guarantees of decoding the ingredient at `index`: an exclusive hold of that
-    /// ingredient, and what the decode may use of the rest. Nothing is taken out of the registry, so no position moves, and the borrows
-    /// ending is what puts everything back.
+    /// Decodes the ingredient at `index` from `deserializer`: the ingredient is held exclusively, beside what its decode may use of the
+    /// rest of the storage. Then the inputs of the memos it installed are checked against the ingredients they name.
     ///
-    /// # Panics
-    ///
-    /// If `index` names no ingredient: restore checks an index from outside before it asks (`restore_ingredient_index`).
+    /// The outer error is a memo whose input is not what it says; the inner one is the decode failing.
     #[cfg(feature = "persistence")]
-    pub(crate) fn decoding(
+    pub(crate) fn decode_ingredient<'de, D: serde::Deserializer<'de>>(
         &mut self,
         index: IngredientIndex,
-    ) -> (crate::registry::Lease<'_>, Decoding<'_>) {
-        let (lease, others) = self.store.ingredients_vec.split(index);
-        (
-            lease,
-            Decoding {
-                table: self.store.runtime.table_mut(),
-                restored_dependency_sets: &mut self.store.restored_dependency_sets,
-                owner_index: &self.store.owner_index,
-                others,
-            },
-        )
+        deserializer: D,
+    ) -> Result<Result<(), D::Error>, crate::RestoreStateError> {
+        let decoding = Decoding {
+            table: self.store.runtime.table_mut(),
+            restored_dependency_sets: &mut self.store.restored_dependency_sets,
+            owner_index: &self.store.owner_index,
+            decoded_memos: &mut self.store.decoded_memos,
+        };
+        let decode = Decode {
+            decoding,
+            deserializer: Some(deserializer),
+            de: std::marker::PhantomData,
+        };
+        let result = match <Db::Jars as crate::storage_layout::Jars>::admit(index) {
+            Some(slot) => self.store.ingredients_vec.dispatch_mut::<Db, _>(slot, decode),
+            None => crate::storage_layout::DispatchMut::<Db>::absent(decode),
+        };
+        self.check_decoded_memos()?;
+        Ok(result)
+    }
+
+    /// What the inputs of the memos installed by the decodes since the last check say of their slots: they must be of the
+    /// ingredients that the memos name.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn check_decoded_memos(&mut self) -> Result<(), crate::RestoreStateError> {
+        let decoded = std::mem::take(&mut self.store.decoded_memos);
+        let exclusive = self.exclusive_memos();
+        let inspection = exclusive.inspection();
+        for DecodedMemo { query, input, id } in decoded {
+            let matches = inspection.storage().has_ingredient(input)
+                && inspection.ingredient(input).inspect_slot_matches(id);
+            if !matches {
+                return Err(crate::RestoreStateError::InvalidMemoKey {
+                    query: query.as_u32(),
+                    input: input.as_u32(),
+                    key: id,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// This storage's current revision, as the proof that a table asks for.
@@ -1163,7 +1202,7 @@ impl<Db: Database> Zalsa<Db> {
     pub fn struct_slots(&self, only: &[&str]) -> Vec<(&'static str, u64)> {
         self.ingredients()
             .filter(|ingredient| only.contains(&ingredient.debug_name()))
-            .filter_map(|ingredient| Some((ingredient.debug_name(), ingredient.slot_count(self)?)))
+            .filter_map(|ingredient| Some((ingredient.debug_name(), ingredient.slot_count()?)))
             .collect()
     }
 
@@ -1189,11 +1228,11 @@ impl<Db: Database> Zalsa<Db> {
     /// what was in the slots (the flipped state's) as a layer to swap in again.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    pub fn end_memo_layer(&mut self) -> MemoLayer {
+    pub fn end_memo_layer(&mut self) -> MemoLayer<Db> {
         let started = self.layer_started;
         self.layer_recording = false;
         let mut tainted = FxHashMap::default();
-        let mut planned: Vec<OwnedSlots> = Vec::new();
+        let mut planned: Vec<OwnedSlots<Db>> = Vec::new();
         let mut layer = LayerBody::default();
         let mut memos = self.exclusive_memos();
         for (index, _) in memos.functions() {
@@ -1271,7 +1310,7 @@ impl<Db: Database> Zalsa<Db> {
 
     /// A layer that holds `body`, held by the caller and said by this storage's root walk for as long as it is.
     #[cfg(feature = "persistence")]
-    fn hold_layer(&mut self, body: LayerBody) -> MemoLayer {
+    fn hold_layer(&mut self, body: LayerBody<Db>) -> MemoLayer<Db> {
         self.held_layers.retain(|held| held.strong_count() > 0);
         let body = std::sync::Arc::new(std::sync::Mutex::new(body));
         self.held_layers.push(std::sync::Arc::downgrade(&body));
@@ -1305,7 +1344,7 @@ impl<Db: Database> Zalsa<Db> {
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
     #[track_caller]
-    pub fn swap_memo_layer(&mut self, layer: MemoLayer) -> MemoLayer {
+    pub fn swap_memo_layer(&mut self, layer: MemoLayer<Db>) -> MemoLayer<Db> {
         self.try_swap_memo_layer(layer)
             .unwrap_or_else(|error| std::panic::panic_any(error))
     }
@@ -1317,8 +1356,8 @@ impl<Db: Database> Zalsa<Db> {
     #[track_caller]
     pub fn try_swap_memo_layer(
         &mut self,
-        layer: MemoLayer,
-    ) -> Result<MemoLayer, MemoLayerSwapError> {
+        layer: MemoLayer<Db>,
+    ) -> Result<MemoLayer<Db>, MemoLayerSwapError<Db>> {
         if layer.storage.is_some_and(|storage| storage != self.nonce()) {
             return Err(MemoLayerSwapError {
                 layer,
@@ -1684,18 +1723,37 @@ pub(crate) unsafe fn transmute_data_mut_ptr<T: ?Sized, U>(t: &mut T) -> &mut U {
 /// dropped is not held, and nothing of it is kept alive.
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
-#[derive(Default)]
-pub struct MemoLayer {
+pub struct MemoLayer<Db> {
     /// Absent only for an empty, default-constructed layer.
     storage: Option<crate::nonce::Nonce<StorageNonce>>,
-    body: std::sync::Arc<std::sync::Mutex<LayerBody>>,
+    body: std::sync::Arc<std::sync::Mutex<LayerBody<Db>>>,
 }
 
 /// What a layer holds.
 #[cfg(feature = "persistence")]
-#[derive(Default)]
-pub(crate) struct LayerBody {
-    entries: Vec<OwnedSlots>,
+impl<Db: Database> Default for MemoLayer<Db> {
+    fn default() -> Self {
+        Self {
+            storage: None,
+            body: Default::default(),
+        }
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<Db: Database> Default for LayerBody<Db> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            stale: Vec::new(),
+            fields: Vec::new(),
+        }
+    }
+}
+
+#[cfg(feature = "persistence")]
+pub(crate) struct LayerBody<Db> {
+    entries: Vec<OwnedSlots<Db>>,
     /// The memos that made tracked structs and that the flip ran again: made out of date at each swap, and not swapped.
     stale: Vec<(IngredientIndex, Vec<Id>)>,
     /// What the other state's structs hold, for the structs whose fields are swapped.
@@ -1705,27 +1763,36 @@ pub(crate) struct LayerBody {
 /// A memo layer cannot be restored into a different database storage.
 /// The rejected layer remains available for restoration into its original storage.
 #[cfg(feature = "persistence")]
-#[derive(Debug)]
-pub struct MemoLayerSwapError {
-    layer: MemoLayer,
+pub struct MemoLayerSwapError<Db> {
+    layer: MemoLayer<Db>,
     location: &'static std::panic::Location<'static>,
 }
 
 #[cfg(feature = "persistence")]
-impl MemoLayerSwapError {
+impl<Db: Database> std::fmt::Debug for MemoLayerSwapError<Db> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MemoLayerSwapError")
+            .field("layer", &self.layer)
+            .field("location", &self.location)
+            .finish()
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<Db: Database> MemoLayerSwapError<Db> {
     /// The caller that attempted the swap, including through `#[track_caller]` helpers.
     pub fn location(&self) -> &'static std::panic::Location<'static> {
         self.location
     }
 
     /// Recover the layer without losing its retained allocations.
-    pub fn into_layer(self) -> MemoLayer {
+    pub fn into_layer(self) -> MemoLayer<Db> {
         self.layer
     }
 }
 
 #[cfg(feature = "persistence")]
-impl std::fmt::Display for MemoLayerSwapError {
+impl<Db: Database> std::fmt::Display for MemoLayerSwapError<Db> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
@@ -1736,10 +1803,10 @@ impl std::fmt::Display for MemoLayerSwapError {
 }
 
 #[cfg(feature = "persistence")]
-impl std::error::Error for MemoLayerSwapError {}
+impl<Db: Database> std::error::Error for MemoLayerSwapError<Db> {}
 
 #[cfg(feature = "persistence")]
-impl std::fmt::Debug for MemoLayer {
+impl<Db: Database> std::fmt::Debug for MemoLayer<Db> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("MemoLayer")
@@ -1758,7 +1825,7 @@ impl std::fmt::Debug for MemoLayer {
 }
 
 #[cfg(feature = "persistence")]
-impl MemoLayer {
+impl<Db: Database> MemoLayer<Db> {
     /// How many memos the layer holds.
     #[doc(hidden)]
     #[must_use]
@@ -1773,24 +1840,24 @@ impl MemoLayer {
         self.len() == 0
     }
 
-    fn body(&self) -> std::sync::MutexGuard<'_, LayerBody> {
+    fn body(&self) -> std::sync::MutexGuard<'_, LayerBody<Db>> {
         self.body
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// What the layer holds, which it no longer does: it is put back in a storage, which holds what it gave back in a layer of its own.
-    fn into_body(self) -> LayerBody {
+    fn into_body(self) -> LayerBody<Db> {
         std::mem::take(&mut *self.body())
     }
 }
 
 /// What ends a save: the things it decided of what it met are forgotten (see `Zalsa::save_ends`).
 #[cfg(feature = "persistence")]
-pub(crate) struct SaveEnds<'a>(&'a Zalsa<Db>);
+pub(crate) struct SaveEnds<'a, Db: Database>(&'a Zalsa<Db>);
 
 #[cfg(feature = "persistence")]
-impl Drop for SaveEnds<'_> {
+impl<Db: Database> Drop for SaveEnds<'_, Db> {
     fn drop(&mut self) {
         crate::rows::RowsIngredient::table_of(self.0).forget_decided();
     }
@@ -1806,11 +1873,17 @@ struct IsAccumulator;
 impl<Db: Database> crate::storage_layout::Visitor<Db> for IsAccumulator {
     type Out<'a> = bool;
 
-    fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> bool {
+    fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> bool
+    where
+        Self: 'a,
+    {
         ingredient.is_accumulator()
     }
 
-    fn absent<'a>(&mut self) -> bool {
+    fn absent<'a>(&mut self) -> bool
+    where
+        Self: 'a,
+    {
         false
     }
 }
@@ -1847,11 +1920,17 @@ struct StructOwner;
 impl<Db: Database> crate::storage_layout::Visitor<Db> for StructOwner {
     type Out<'a> = Option<(IngredientIndex, &'a crate::table::column::StructColumns)>;
 
-    fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a> {
+    fn ingredient<'a, I: Ingredient<Db>>(&mut self, ingredient: &'a I) -> Self::Out<'a>
+    where
+        Self: 'a,
+    {
         Some((ingredient.ingredient_index(), ingredient.owned_columns()?))
     }
 
-    fn absent<'a>(&mut self) -> Self::Out<'a> {
+    fn absent<'a>(&mut self) -> Self::Out<'a>
+    where
+        Self: 'a,
+    {
         None
     }
 }
@@ -1870,5 +1949,37 @@ impl<Db: Database> crate::storage_layout::VisitorMut<Db> for DrainDeferredMemos 
 
     fn absent(&mut self) -> usize {
         0
+    }
+}
+
+/// Decodes the ingredient it is given, from the deserializer it holds.
+#[cfg(feature = "persistence")]
+struct Decode<'z, 'de, D> {
+    decoding: Decoding<'z>,
+    deserializer: Option<D>,
+    de: std::marker::PhantomData<fn(&'de ())>,
+}
+
+#[cfg(feature = "persistence")]
+impl<'de, Db: Database, D: serde::Deserializer<'de>> crate::storage_layout::DispatchMut<Db>
+    for Decode<'_, 'de, D>
+{
+    type Out = Result<(), D::Error>;
+
+    fn ingredient<I: Ingredient<Db>>(mut self, ingredient: &mut I) -> Self::Out {
+        let Some(deserializer) = self.deserializer.take() else {
+            return Err(serde::de::Error::custom("an ingredient is decoded once"));
+        };
+        let decoding = Decoding {
+            table: &mut *self.decoding.table,
+            restored_dependency_sets: &mut *self.decoding.restored_dependency_sets,
+            owner_index: self.decoding.owner_index,
+            decoded_memos: &mut *self.decoding.decoded_memos,
+        };
+        crate::restore::deserialize_ingredient(ingredient, decoding, deserializer)
+    }
+
+    fn absent(self) -> Self::Out {
+        Err(serde::de::Error::custom("the storage has no ingredient at this index"))
     }
 }

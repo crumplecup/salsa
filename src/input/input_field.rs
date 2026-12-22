@@ -68,7 +68,7 @@ where
     #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
         &self,
-        reader: &crate::zalsa::MemoReader<'_>,
+        reader: &crate::zalsa::MemoReader<'_, Db>,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
         flattener: &mut crate::flatten::EdgeFlattener,
@@ -90,7 +90,7 @@ where
 
     #[cfg(feature = "persistence")]
     fn fingerprint(&self, db: &Db, input: Id) -> Option<u64> {
-        let zalsa = db.storage();
+        let zalsa = db.zalsa();
         self.owner(zalsa).fingerprint_of(zalsa, input)
     }
 
@@ -152,9 +152,9 @@ where
     C: Configuration,
 {
     #[cfg(feature = "persistence")]
-    fn collect_edges(
+    fn collect_edges<Db: Database>(
         &self,
-        reader: &crate::zalsa::MemoReader<'_>,
+        reader: &crate::zalsa::MemoReader<'_, Db>,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
         _flattener: &mut crate::flatten::EdgeFlattener,

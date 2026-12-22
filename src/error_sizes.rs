@@ -10,6 +10,7 @@
 
 #![cfg(feature = "persistence")]
 
+use crate::storage_layout::Jars;
 use crate::layout::{size_at_most, size_is};
 use std::mem::size_of;
 
@@ -57,7 +58,7 @@ held_to!(
     // Returned by opening and reading a file.
     crate::container::ContainerError => 64,
     // Returned by swapping a layer of memos and by retiring an owner: operations of a whole storage.
-    crate::MemoLayerSwapError => 88,
+    crate::MemoLayerSwapError<crate::DatabaseImpl<crate::storage_layout::Empty>> => 88,
     crate::OwnerRetirementError => 72,
 );
 

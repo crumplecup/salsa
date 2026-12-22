@@ -4,6 +4,8 @@
 //! A stage is a type that is made by the one before, so that a memo is not written before the memos are looked at and put in
 //! order.
 
+use crate::Database;
+use crate::storage_layout::Jars;
 use super::memo::MemoHeader;
 use super::persistence::{Flat, entry_key, flat_of, kept_origin};
 use crate::IngredientIndex;
@@ -29,9 +31,9 @@ pub(super) struct Facts {
 }
 
 /// The memos of an ingredient being looked at, one at a time as they are met: what is kept of each is what the stages after it ask.
-pub(super) struct Looking<'a> {
+pub(super) struct Looking<'a, Db: Database> {
     zalsa: &'a Zalsa<Db>,
-    reader: &'a MemoReader<'a>,
+    reader: &'a MemoReader<'a, Db>,
     name: &'static str,
     ingredient: IngredientIndex,
     shares: bool,
@@ -66,9 +68,9 @@ pub(super) struct Looking<'a> {
     shown: u32,
 }
 
-impl<'a> Looking<'a> {
+impl<'a, Db: Database> Looking<'a, Db> {
     pub(super) fn new(
-        reader: &'a MemoReader<'a>,
+        reader: &'a MemoReader<'a, Db>,
         name: &'static str,
         ingredient: IngredientIndex,
         restored_sets: Option<SavedSets>,
@@ -559,10 +561,10 @@ impl Writer {
     }
 
     /// The origin the memo whose header is `header` is saved with.
-    pub(super) fn origin(
+    pub(super) fn origin<Db: Database>(
         &mut self,
         zalsa: &Zalsa<Db>,
-        reader: &MemoReader<'_>,
+        reader: &MemoReader<'_, Db>,
         flattener: &mut EdgeFlattener,
         header: &MemoHeader,
         clean: bool,
@@ -678,7 +680,7 @@ pub(super) struct VariantParts {
 }
 
 /// The parts of a kept result that are `read` and its header, and do not depend on its value or the query's type.
-pub(super) fn variant_parts(
+pub(super) fn variant_parts<Db: Database>(
     zalsa: &Zalsa<Db>,
     read: &crate::variants::Read,
     header: &MemoHeader,
@@ -818,7 +820,7 @@ pub(super) fn write_held<M: serde::ser::SerializeMap>(
 }
 
 /// A kept memo as writing the kept results sees it: its header, and its encoding as it is saved.
-pub(super) trait VariantMemo: super::delete::Headed {
+pub(super) trait VariantMemo<Db: Database>: super::delete::Headed {
     fn encode(
         &self,
         zalsa: &Zalsa<Db>,
@@ -829,8 +831,8 @@ pub(super) trait VariantMemo: super::delete::Headed {
 }
 
 /// One kept result as it is written: what it read and its memo if it is in memory, and the bytes it has saved, which are made when it has none.
-pub(super) struct KeptRef<'a> {
-    pub(super) held: Option<(&'a crate::variants::Read, &'a dyn VariantMemo)>,
+pub(super) struct KeptRef<'a, Db: Database> {
+    pub(super) held: Option<(&'a crate::variants::Read, &'a dyn VariantMemo<Db>)>,
     pub(super) saved: &'a mut Option<Arc<[u8]>>,
     pub(super) idle_since: Option<u64>,
 }
@@ -846,12 +848,12 @@ impl serde::Serialize for AsBytes<'_> {
 
 /// The kept results (see `crate::variants`), an entry for each key and in the order of the keys, so that they are cut and taken from the last state as the
 /// memos are. Each result is the bytes it has, and is encoded only when it has none. Gives how many are kept in memory only.
-pub(super) fn write_kept<M: serde::ser::SerializeMap>(
+pub(super) fn write_kept<M: serde::ser::SerializeMap, Db: Database>(
     map: &mut M,
     errors: Option<&crate::save::SaveContext>,
     name: &'static str,
     zalsa: &Zalsa<Db>,
-    kept: &mut [(crate::Id, Vec<KeptRef<'_>>)],
+    kept: &mut [(crate::Id, Vec<KeptRef<'_, Db>>)],
 ) -> Result<u64, M::Error> {
     kept.sort_unstable_by_key(|(id, _)| id.as_bits());
     let mut native_only_variants = 0u64;

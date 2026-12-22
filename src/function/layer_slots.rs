@@ -5,6 +5,8 @@
 //! again: the layer holds sets of every query as `dyn MemoSlotSet`, and what is erased is the type of the set and not a type that has to
 //! be recovered. A memo of another query is not an entry of it, as none can be given to it.
 
+use crate::Database;
+use crate::storage_layout::Jars;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rustc_hash::FxHashMap;
@@ -55,7 +57,7 @@ impl<C: Configuration> MemoSlots<C> {
     }
 }
 
-impl<C: Configuration> MemoSlotSet for MemoSlots<C> {
+impl<C: Configuration> MemoSlotSet<C::DbView> for MemoSlots<C> {
     fn ingredient_index(&self) -> IngredientIndex {
         self.ingredient
     }
@@ -72,7 +74,7 @@ impl<C: Configuration> MemoSlotSet for MemoSlots<C> {
         }
     }
 
-    fn swap(&mut self, memos: &mut ExclusiveMemos<'_>) {
+    fn swap(&mut self, memos: &mut ExclusiveMemos<'_, C::DbView>) {
         for (id, slot) in std::mem::take(&mut self.entries) {
             let key = DatabaseKeyIndex::new(self.ingredient, id);
             match slot {

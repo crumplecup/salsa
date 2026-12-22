@@ -217,7 +217,7 @@ pub(crate) struct CertifyView<'db> {
 
 #[cfg(feature = "persistence")]
 impl<'db> CertifyView<'db> {
-    pub(crate) fn new(memo: ErasedMemo<'db>, zalsa: &Zalsa<Db>) -> Self {
+    pub(crate) fn new<Db: Database>(memo: ErasedMemo<'db>, zalsa: &Zalsa<Db>) -> Self {
         let header = memo.header();
         // A memo that is provisional, or was part of a cycle, is not shown unchanged by what it read.
         let settled = !header.may_be_provisional() && header.revisions.cycle_heads().is_empty();
@@ -258,7 +258,7 @@ impl<'db> CertifyView<'db> {
     }
 
     /// Say that the memo is valid in the current revision, as a shallow verification does: verified now, and what it output validated.
-    pub(crate) fn mark(
+    pub(crate) fn mark<Db: Database>(
         &self,
         zalsa: &Zalsa<Db>,
         key: DatabaseKeyIndex,
@@ -622,7 +622,7 @@ impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>, C::DbView> {
     /// allocation: see `publish_memo`.
     #[cfg(feature = "persistence")]
     #[inline]
-    fn insert_memo_at(
+    fn insert_memo_at<Db: Database>(
         self,
         key: DatabaseKeyIndex,
         mut memo: memo::Memo<C>,
@@ -631,7 +631,7 @@ impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>, C::DbView> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
         memo.header.revisions.shrink_tracked_struct_ids();
-        let (new, replaced) = memo::publish_typed::<C>(
+        let (new, replaced) = memo::publish_typed::<C, _>(
             zalsa,
             slot,
             memo,
@@ -706,7 +706,7 @@ impl<C: Configuration> IngredientImpl<C> {
     #[cfg(feature = "persistence")]
     fn take_replaced_struct_makers(
         &self,
-        own: crate::zalsa::OwnReclamation<'_, '_>,
+        own: crate::zalsa::OwnReclamation<'_, '_, C::DbView>,
     ) -> (layer_slots::Taken<C>, Vec<Id>) {
         let access = own.access();
         let of = replaced::Of {
@@ -741,7 +741,7 @@ where
     #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
         &self,
-        reader: &crate::zalsa::MemoReader<'_>,
+        reader: &crate::zalsa::MemoReader<'_, C::DbView>,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
         flattener: &mut crate::flatten::EdgeFlattener,
@@ -786,7 +786,7 @@ where
 
     #[cfg(feature = "persistence")]
     fn fingerprint(&self, db: &C::DbView, input: Id) -> Option<u64> {
-        let zalsa = db.storage();
+        let zalsa = db.zalsa();
         zalsa.memo_key_input(self.database_key_index(input))?;
         if !C::PERSIST {
             return None;
@@ -929,7 +929,7 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn record_replaced_memos(&self, access: crate::zalsa::OwnReclamation<'_, '_>, on: bool) {
+    fn record_replaced_memos(&self, access: crate::zalsa::OwnReclamation<'_, '_, C::DbView>, on: bool) {
         if on {
             self.deleted_entries.erased().start_recording();
         } else {
@@ -945,10 +945,10 @@ where
     #[cfg(feature = "persistence")]
     fn layer_slots(
         &self,
-        access: crate::zalsa::OwnReclamation<'_, '_>,
+        access: crate::zalsa::OwnReclamation<'_, '_, C::DbView>,
         created: &crate::hash::FxHashSet<Id>,
         emptied: Vec<Id>,
-    ) -> (Option<crate::zalsa::OwnedSlots>, Vec<Id>) {
+    ) -> (Option<crate::zalsa::OwnedSlots<C::DbView>>, Vec<Id>) {
         self.layers
             .recording
             .store(false, std::sync::atomic::Ordering::Release);
@@ -981,9 +981,9 @@ where
     #[cfg(feature = "persistence")]
     fn empty_slots(
         &self,
-        _access: crate::zalsa::OwnReclamation<'_, '_>,
+        _access: crate::zalsa::OwnReclamation<'_, '_, C::DbView>,
         ids: Vec<Id>,
-    ) -> Option<crate::zalsa::OwnedSlots> {
+    ) -> Option<crate::zalsa::OwnedSlots<C::DbView>> {
         let mut slots = layer_slots::MemoSlots::new(
             self.index.erase(),
             self.kept_inbox.clone(),
@@ -1330,7 +1330,7 @@ where
     #[cfg(feature = "persistence")]
     fn collect_edges(
         &self,
-        reader: &crate::zalsa::MemoReader<'_>,
+        reader: &crate::zalsa::MemoReader<'_, C::DbView>,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
         flattener: &mut EdgeFlattener,
@@ -1512,7 +1512,7 @@ where
         persistence::verify_by_closure(self, own);
     }
     fn verify_persisted(&self, db: &C::DbView, part: usize, parts: usize) {
-        let zalsa = db.storage();
+        let zalsa = db.zalsa();
         if !C::PERSIST {
             return;
         }
@@ -1585,7 +1585,7 @@ where
         }
     }
     fn verify_persisted_key(&self, db: &C::DbView, input: Id) {
-        let zalsa = db.storage();
+        let zalsa = db.zalsa();
         let Some(input_ingredient) = zalsa.memo_key_input(self.database_key_index(input)) else {
             return;
         };
@@ -1779,6 +1779,7 @@ where
 mod save;
 #[cfg(feature = "persistence")]
 mod persistence {
+    use crate::Database;
     use super::{Configuration, IngredientImpl, Memo};
     use crate::Id;
     use crate::flatten::{EdgeFlattener, LeafSet, Runs};
@@ -1819,7 +1820,7 @@ mod persistence {
         text
     }
 
-    pub(super) struct SerializeIngredient<'db, C>
+    pub(super) struct SerializeIngredient<'db, C, Db: Database>
     where
         C: Configuration,
     {
@@ -1837,9 +1838,9 @@ mod persistence {
     }
 
     /// The dependencies of a query, flattened down to the base inputs.
-    pub(super) fn flat_of(
+    pub(super) fn flat_of<Db: Database>(
         zalsa: &Zalsa<Db>,
-        reader: &crate::zalsa::MemoReader<'_>,
+        reader: &crate::zalsa::MemoReader<'_, Db>,
         header: &super::memo::MemoHeader,
         flattener: &mut EdgeFlattener,
     ) -> Flat {
@@ -1864,7 +1865,7 @@ mod persistence {
         }
     }
 
-    impl<C> serde::Serialize for SerializeIngredient<'_, C>
+    impl<C, Db: Database> serde::Serialize for SerializeIngredient<'_, C, Db>
     where
         C: Configuration,
     {
@@ -2072,14 +2073,14 @@ mod persistence {
 
             // The kept results (see `crate::variants`), an entry for each key and in the order of the keys, so that they are cut and taken from the last state as the
             // memos are. Each result is the bytes it has, and is encoded only when it has none.
-            let mut results: Vec<(Id, Vec<super::save::KeptRef<'_>>)> = kept
+            let mut results: Vec<(Id, Vec<super::save::KeptRef<'_, Db>>)> = kept
                 .iter_mut()
                 .map(|(&id, of_key)| {
                     let refs = of_key
                         .iter_mut()
                         .map(|result| super::save::KeptRef {
                             held: result.held.as_ref().map(|(read, memo)| {
-                                (read, memo.as_ref() as &dyn super::save::VariantMemo)
+                                (read, memo.as_ref() as &dyn super::save::VariantMemo<C::DbView>)
                             }),
                             saved: &mut result.saved,
                             idle_since: result.idle_since,
@@ -2140,10 +2141,10 @@ mod persistence {
         }
     }
 
-    impl<C: Configuration> super::save::VariantMemo for Memo<C> {
+    impl<C: Configuration> super::save::VariantMemo<C::DbView> for Memo<C> {
         fn encode(
             &self,
-            zalsa: &Zalsa<Db>,
+            zalsa: &Zalsa<C::DbView>,
             errors: Option<&crate::save::SaveContext>,
             read: &crate::variants::Read,
             parts: super::save::VariantParts,
@@ -2325,7 +2326,7 @@ mod persistence {
     /// The origin a memo is saved with when it is as the last state had it: the sets it refers to are the positions in the table that
     /// the last state had, which its edges say, and the rest of its edges are the persisted ones it had (a watermark where the
     /// input rarely changes). `None` if an edge is something else, which a restored memo has not, and is flattened as any is.
-    pub(super) fn kept_origin(
+    pub(super) fn kept_origin<Db: Database>(
         zalsa: &Zalsa<Db>,
         header: &super::memo::MemoHeader,
         saved: crate::flatten::SavedSets,
@@ -2352,7 +2353,7 @@ mod persistence {
                 }
                 own.insert(
                     if dependency
-                        .watermarked(zalsa, edge.key().key_index())
+                        .watermarked( edge.key().key_index())
                     {
                         QueryEdge::watermark()
                     } else {
@@ -2373,8 +2374,8 @@ mod persistence {
     /// reach, and the edges of its own.
     ///
     /// The reader supplies protected memo access throughout the traversal.
-    fn flatten_memo(
-        reader: &crate::zalsa::MemoReader<'_>,
+    fn flatten_memo<Db: Database>(
+        reader: &crate::zalsa::MemoReader<'_, Db>,
         edges: crate::zalsa_local::QueryEdges<'_>,
         flattener: &mut EdgeFlattener,
         _preserve_contributors: bool,
@@ -2409,7 +2410,7 @@ mod persistence {
                 // the watermark, for an input that rarely changes).
                 own.insert(
                     if dependency
-                        .watermarked(zalsa, edge.key().key_index())
+                        .watermarked( edge.key().key_index())
                     {
                         QueryEdge::watermark()
                     } else {

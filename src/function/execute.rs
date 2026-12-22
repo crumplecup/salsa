@@ -166,7 +166,7 @@ struct KeptView<'a> {
 
 /// What the search is for, and what it is told of the query that asks.
 #[cfg(feature = "persistence")]
-struct Search<'a, 'db> {
+struct Search<'a, 'db, Db: Database> {
     zalsa: &'a Zalsa<Db>,
     db: &'a Db,
     claim: &'a ClaimGuard<'db, Db>,
@@ -192,7 +192,7 @@ struct Searched {
 #[cfg(feature = "persistence")]
 #[cold]
 #[inline(never)]
-fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Searched {
+fn search_kept<Db: Database>(search: &Search<'_, '_, Db>, kept: &[Option<KeptView<'_>>]) -> Searched {
     let Search {
         zalsa,
         db,
@@ -379,7 +379,7 @@ fn search_kept(search: &Search<'_, '_>, kept: &[Option<KeptView<'_>>]) -> Search
                         if !crate::function::accumulator_graph::AccumulatorGraph::validate_key(db, key) {
                             return false;
                         }
-                        let Some(child) = function.memo(zalsa, key.key_index()) else {
+                        let Some(child) = function.memo( key.key_index()) else {
                             return false;
                         };
                         let header = child.header();
@@ -458,7 +458,7 @@ where
     /// that is being computed or looked at, which is what a result whose reads lead back to it comes to.
     #[cfg(feature = "persistence")]
     pub(super) fn give_back_into_empty_slot<'db>(
-        bound: Bound<'db, Self>,
+        bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
         id: crate::Id,
     ) {
@@ -488,7 +488,7 @@ where
             return;
         };
         if this.get_memo_from_table_for(zalsa, id).is_none() {
-            Self::matching_variant::<true>(bound, db, &claim, None, &slot);
+            Self::matching_variant::<true, _>(bound, db, &claim, None, &slot);
         }
     }
 
@@ -497,7 +497,7 @@ where
     #[cfg(feature = "persistence")]
     #[inline]
     pub(super) fn matching_variant<'db, const NEEDS_VALUE: bool>(
-        bound: Bound<'db, Self>,
+        bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
         claim: &ClaimGuard<'db, C::DbView>,
         opt_old_memo: Option<&'db Memo<C>>,
@@ -519,7 +519,7 @@ where
     #[cold]
     #[inline(never)]
     fn find_matching_variant<'db>(
-        bound: Bound<'db, Self>,
+        bound: Bound<'db, Self, C::DbView>,
         db: &'db C::DbView,
         claim: &ClaimGuard<'db, C::DbView>,
         opt_old_memo: Option<&'db Memo<C>>,
@@ -643,7 +643,7 @@ where
     /// and `execute` blocked on a cycle head running on another thread. In this case,
     /// the memo is potentially outdated and needs to be refetched.
     #[inline(never)]
-    pub(super) fn execute(
+    pub(super) fn execute<Db: Database>(
         self,
         db: &'db C::DbView,
         mut claim_guard: ClaimGuard<'db, C::DbView>,
@@ -660,7 +660,7 @@ where
         // A kept result whose dependencies all hold what they held is the answer, and is not computed again.
         #[cfg(feature = "persistence")]
         if let Some(memo) =
-            IngredientImpl::matching_variant::<true>(self, db, &claim_guard, opt_old_memo, slot)
+            IngredientImpl::matching_variant::<true, _>(self, db, &claim_guard, opt_old_memo, slot)
         {
             return Some(memo);
         }

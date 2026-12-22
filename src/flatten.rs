@@ -1122,8 +1122,8 @@ impl EdgeFlattener {
 /// fingerprint has not been asked for this argument (it has no memo), or the memo being flattened
 /// is the fingerprint itself, which has to go through the query it fingerprints.
 #[cfg(feature = "persistence")]
-pub(crate) fn cutoff_edge(
-    reader: &MemoReader<'_>,
+pub(crate) fn cutoff_edge<Db: Database>(
+    reader: &MemoReader<'_, Db>,
     owner: Option<crate::IngredientIndex>,
     edge: QueryEdge,
 ) -> Option<QueryEdge> {
@@ -1149,8 +1149,8 @@ pub(crate) fn cutoff_edge(
 /// The persisted edges the function memo at `edge` reaches, or `None` if there is no memo
 /// (or it is being walked: see the module's note on groups).
 #[cfg(feature = "persistence")]
-pub(crate) fn leaves_of(
-    reader: &MemoReader<'_>,
+pub(crate) fn leaves_of<Db: Database>(
+    reader: &MemoReader<'_, Db>,
     edge: QueryEdge,
     flattener: &mut EdgeFlattener,
 ) -> Option<(LeafSet, Closure)> {
@@ -1723,7 +1723,7 @@ pub(crate) fn edge_unchanged<Db: Database>(
     }
     matches!(
         edge.key()
-            .maybe_changed_after(crate::key::DbAndStorage::new(db), since),
+            .maybe_changed_after(db, since),
         crate::function::VerifyResult::Unchanged { .. }
     )
 }
@@ -1888,7 +1888,7 @@ pub(crate) fn set_changed_after<Db: Database>(
             if edge.kind() == crate::zalsa_local::QueryEdgeKind::Input
                 && matches!(
                     edge.key()
-                        .maybe_changed_after(crate::key::DbAndStorage::new(db), since),
+                        .maybe_changed_after(db, since),
                     crate::function::VerifyResult::Changed
                 )
             {
@@ -1914,25 +1914,25 @@ pub(crate) fn set_changed_after<Db: Database>(
 /// at a higher one (and, whether or not that is under the watermark, are edges of their own or
 /// summarized), so these are the ones a tool added.
 #[cfg(feature = "persistence")]
-pub(crate) fn is_low_crate_data(zalsa: &Zalsa<Db>, edge: QueryEdge) -> bool {
+pub(crate) fn is_low_crate_data<Db: Database>(zalsa: &Zalsa<Db>, edge: QueryEdge) -> bool {
     if edge.is_summary() {
         return false;
     }
     let ingredient = zalsa.ingredient_at(edge.key().ingredient_index());
     ingredient.debug_name() == "data"
         && ingredient
-            .is_lowest_durability(zalsa, edge.key().key_index())
+            .is_lowest_durability( edge.key().key_index())
 }
 
 /// The chain of queries from the memo whose edges are `edges` down to the first crate `data`
 /// input of the lowest durability it depends on, as text for an event.
 #[cfg(feature = "persistence")]
-pub(crate) fn explain_low_crate_data(
-    reader: &MemoReader<'_>,
+pub(crate) fn explain_low_crate_data<Db: Database>(
+    reader: &MemoReader<'_, Db>,
     edges: crate::zalsa_local::QueryEdges<'_>,
 ) -> Option<String> {
-    fn walk(
-        reader: &MemoReader<'_>,
+    fn walk<Db: Database>(
+        reader: &MemoReader<'_, Db>,
         edges: crate::zalsa_local::QueryEdges<'_>,
         seen: &mut std::collections::HashSet<QueryEdge>,
         path: &mut Vec<String>,

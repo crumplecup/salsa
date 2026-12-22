@@ -62,13 +62,13 @@ impl<M> Logged<M> {
 
     /// The memo as the box it was made as, through the exclusive reclamation of the storage that has the ingredient whose log it came out
     /// of: there is no other storage to give, and nothing to compare (see [`Expired::of_own_log`]).
-    pub(super) fn reclaim(self, access: crate::zalsa::OwnReclamation<'_, '_>) -> Box<M> {
+    pub(super) fn reclaim<Db: Database>(self, access: crate::zalsa::OwnReclamation<'_, '_, Db>) -> Box<M> {
         let expired = Expired::of_own_log(access);
         let allocation = Retiring(self.0.into_raw().cast());
         expired.reclaim(allocation)
     }
 
-    pub(super) fn release(self, access: crate::zalsa::OwnReclamation<'_, '_>) {
+    pub(super) fn release<Db: Database>(self, access: crate::zalsa::OwnReclamation<'_, '_, Db>) {
         drop(self.reclaim(access));
     }
 }
@@ -209,7 +209,7 @@ type Published = Option<(
 #[cfg(feature = "persistence")]
 impl Expired {
     /// A published allocation has none after an exclusive revision boundary in its storage.
-    fn by_revision(published: Published, zalsa: &crate::zalsa::Zalsa) -> Option<Self> {
+    fn by_revision<Db: Database>(published: Published, zalsa: &crate::zalsa::Zalsa<Db>) -> Option<Self> {
         published
             .is_none_or(|(storage, revision)| {
                 storage == zalsa.nonce() && revision < zalsa.current_revision()
@@ -222,7 +222,7 @@ impl Expired {
     /// [`Bound::retain_replaced_in_layers`], which is the `Bound` ingredient's, in the storage that the `Bound` says it is in, and that
     /// storage is the one `access` is of, as an ingredient is in one storage for as long as it is. So there is no publishing storage to
     /// compare with the one reclaiming.
-    fn of_own_log(_access: crate::zalsa::OwnReclamation<'_, '_>) -> Self {
+    fn of_own_log<Db: Database>(_access: crate::zalsa::OwnReclamation<'_, '_, Db>) -> Self {
         Self(())
     }
 
@@ -566,12 +566,12 @@ impl<T> SharedBox<T> {
     /// A fresh allocation is unique. A published one becomes unique only after
     /// an exclusive revision boundary in the storage that published it.
     #[cfg(feature = "persistence")]
-    pub(super) fn can_reclaim(&self, zalsa: &crate::zalsa::Zalsa) -> bool {
+    pub(super) fn can_reclaim<Db: Database>(&self, zalsa: &crate::zalsa::Zalsa<Db>) -> bool {
         Expired::by_revision(self.publication, zalsa).is_some()
     }
 
     #[cfg(feature = "persistence")]
-    pub(super) fn try_into_box(self, zalsa: &crate::zalsa::Zalsa) -> Result<Box<T>, Self> {
+    pub(super) fn try_into_box<Db: Database>(self, zalsa: &crate::zalsa::Zalsa<Db>) -> Result<Box<T>, Self> {
         match Expired::by_revision(self.publication, zalsa) {
             Some(expired) => Ok(expired.reclaim(Retiring(self.into_raw()))),
             None => Err(self),

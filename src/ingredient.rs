@@ -246,7 +246,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// Start or stop keeping the memos that running a query again replaces (see `Zalsa::record_memo_layer`).
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn record_replaced_memos(&self, _access: crate::zalsa::OwnReclamation<'_, '_>, _on: bool) {}
+    fn record_replaced_memos(&self, _access: crate::zalsa::OwnReclamation<'_, '_, Db>, _on: bool) {}
 
     /// The memos replaced while recording, as they were, the first of each key (recording stops), and those of the keys in `emptied`, as a set of
     /// the memos of this query.
@@ -254,10 +254,10 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     fn layer_slots(
         &self,
-        _access: crate::zalsa::OwnReclamation<'_, '_>,
+        _access: crate::zalsa::OwnReclamation<'_, '_, Db>,
         _created: &crate::hash::FxHashSet<Id>,
         _emptied: Vec<Id>,
-    ) -> (Option<crate::zalsa::OwnedSlots>, Vec<Id>) {
+    ) -> (Option<crate::zalsa::OwnedSlots<Db>>, Vec<Id>) {
         (None, Vec::new())
     }
 
@@ -266,9 +266,9 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     fn empty_slots(
         &self,
-        _access: crate::zalsa::OwnReclamation<'_, '_>,
+        _access: crate::zalsa::OwnReclamation<'_, '_, Db>,
         _ids: Vec<Id>,
-    ) -> Option<crate::zalsa::OwnedSlots> {
+    ) -> Option<crate::zalsa::OwnedSlots<Db>> {
         None
     }
 
@@ -314,7 +314,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     fn collect_minimum_serialized_edges(
         &self,
-        _reader: &crate::zalsa::MemoReader<'_>,
+        _reader: &crate::zalsa::MemoReader<'_, Db>,
         _edge: QueryEdge,
         _serialized_edges: &mut FxIndexSet<QueryEdge>,
         _flattener: &mut crate::flatten::EdgeFlattener,
@@ -694,7 +694,7 @@ pub trait PersistIngredient<Db: Database> {
     #[doc(hidden)]
     fn tracked_output_fingerprint(
         &self,
-        _output: crate::function::outputs::OwnOutput<'_>,
+        _output: crate::function::outputs::OwnOutput<'_, Db>,
     ) -> Option<u64> {
         None
     }

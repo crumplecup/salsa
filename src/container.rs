@@ -29,6 +29,7 @@
 //! What was not restored is not in the database, and so is not in what is saved from it: a save
 //! after a restore that left chunks out writes the ingredients that changed without them.
 
+use crate::storage_layout::Jars;
 use std::{
     fs::File,
     io::{self, BufWriter, Read as _, Seek as _, SeekFrom, Write as _},
@@ -444,7 +445,7 @@ impl SavedFile {
     /// which are restored; every other chunk is.
     ///
     /// Nothing is changed unless all of it restores.
-    pub fn restore(
+    pub fn restore<Db: Database>(
         &self,
         db: &mut Db,
         wanted: &dyn Fn(&ChunkInfo<'_>) -> bool,
@@ -782,7 +783,7 @@ impl Writer {
 /// copied from it and not encoded again. It must be that file, as the database restored it.
 ///
 /// The file is written beside `path` and moved to it when it is whole, so `path` may be `last`.
-pub fn save(
+pub fn save<Db: Database>(
     db: &mut Db,
     host: &[u8],
     last: Option<&SavedFile>,

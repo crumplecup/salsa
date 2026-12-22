@@ -91,13 +91,7 @@ where
             // Filtering them out before the `visited` lookup keeps all the other ingredients
             // (interned, input and tracked structs) out of the set, which is the hottest
             // part of this traversal.
-            #[cfg(feature = "persistence")]
             if !ingredient.is_function() {
-                continue;
-            }
-            #[cfg(not(feature = "persistence"))]
-            let function = ingredient;
-            if !function.is_function() {
                 continue;
             }
 

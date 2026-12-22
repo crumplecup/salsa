@@ -4,10 +4,10 @@
 //! A link identifies the exact function and full generational input ID. A publication
 //! token prevents deferred destruction of a replaced memo from removing its successor.
 
+use crate::storage_layout::Jars;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use crate::database::AsDynDatabase;
 use crate::hash::FxHashMap;
 use crate::ingredient::TrackedFnJar;
 use crate::zalsa::Zalsa;
@@ -46,14 +46,12 @@ impl QueryOwnership {
     }
 }
 
-type Resolver = Box<dyn Fn(&dyn Database, Id) -> QueryOwnership + Send + Sync>;
+type Resolver<Db> = Box<dyn Fn(&Db, Id) -> QueryOwnership + Send + Sync>;
 
 /// Why an argument resolver was not registered. What the registration is given is checked by the compiler where it can be (the jar is
-/// that of a tracked function: [`TrackedFnJar`]); what is left is state of the database, which is said here.
+/// that of a tracked function: [`TrackedFnJar`]); what is left is state of the database, which is said here. (That the query is one of this database is checked too: `StoresJar`.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OwnershipRegistrationError {
-    /// The query is not one of this database: its jar was not registered in it.
-    QueryNotRegistered,
     /// The query has a resolver already.
     AlreadyRegistered,
 }
@@ -61,7 +59,6 @@ pub enum OwnershipRegistrationError {
 impl std::fmt::Display for OwnershipRegistrationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::QueryNotRegistered => "the query is not registered in this database",
             Self::AlreadyRegistered => "the query has an ownership resolver already",
         })
     }
@@ -72,31 +69,20 @@ impl std::error::Error for OwnershipRegistrationError {}
 /// Register an argument resolver against a generated tracked-function jar type.
 ///
 /// Register once, before this query executes (also after restoring a database).
-/// `View` is normally the query's database trait, which a query that takes it registers when it first runs; a resolver whose view is not
-/// registered when it is asked declares nothing ([`QueryOwnership::Unclassified`]), and the payload is preserved.
 /// Registration is a cache policy change, not a semantic input edit.
 /// Resolvers may read argument and location records, but must not run analysis.
-pub fn register_query_ownership<Query: TrackedFnJar, View: Database + ?Sized>(
-    db: &mut impl Database,
-    resolver: fn(&View, Id) -> QueryOwnership,
+pub fn register_query_ownership<Query: TrackedFnJar<Db>, Db: Database + crate::zalsa::StoresJar<Query>>(
+    db: &mut Db,
+    resolver: fn(&Db, Id) -> QueryOwnership,
 ) -> Result<(), OwnershipRegistrationError> {
     let zalsa = db.zalsa_mut();
-    let ingredient = zalsa
-        .try_lookup_jar_by_type::<Query>()
-        .ok_or(OwnershipRegistrationError::QueryNotRegistered)?;
+    let ingredient = <Db as crate::zalsa::StoresJar<Query>>::FIRST;
     if zalsa.ownership_resolvers.contains_key(&ingredient) {
         return Err(OwnershipRegistrationError::AlreadyRegistered);
     }
-    // The view is looked for when the resolver runs, not now: a view is registered by the first use of a query that takes it, which may
-    // be after this registration.
-    zalsa.ownership_resolvers.insert(
-        ingredient,
-        Box::new(move |db, id| match crate::views::try_view::<View>(db) {
-            Some(view) => resolver(view, id),
-            // Without the view there is no declaration, and what is not declared is preserved, never treated as shared.
-            None => QueryOwnership::Unclassified,
-        }),
-    );
+    zalsa
+        .ownership_resolvers
+        .insert(ingredient, Box::new(resolver));
     Ok(())
 }
 
@@ -334,7 +320,7 @@ impl Drop for MemoOwnership {
 /// Resolvers are registered through `&mut` access to the database, so none is added while a query
 /// runs, and a database that registered none pays one check.
 #[inline]
-pub(crate) fn resolve_ownership<Db: AsDynDatabase + ?Sized>(
+pub(crate) fn resolve_ownership<Db: Database>(
     db: &Db,
     zalsa: &Zalsa<Db>,
     key: DatabaseKeyIndex,
@@ -345,7 +331,7 @@ pub(crate) fn resolve_ownership<Db: AsDynDatabase + ?Sized>(
     resolve_registered_ownership(db, zalsa, key)
 }
 
-fn resolve_registered_ownership(
+fn resolve_registered_ownership<Db: Database>(
     db: &Db,
     zalsa: &Zalsa<Db>,
     key: DatabaseKeyIndex,
@@ -372,7 +358,7 @@ pub fn activate_owner_roots(db: &mut impl Database, roots: &[Id]) {
 }
 
 /// Whether an argument identity is a registered context root (live or completed).
-pub fn is_owner_root(db: &Db, root: Id) -> bool {
+pub fn is_owner_root<Db: Database>(db: &Db, root: Id) -> bool {
     db.zalsa().store.owner_index.contains(root)
 }
 
@@ -381,7 +367,7 @@ pub fn owner_index_stats(db: &mut impl Database) -> OwnerIndexStats {
     db.zalsa_mut_for_inspection().store.owner_index.stats()
 }
 
-pub(crate) type Resolvers = FxHashMap<IngredientIndex, Resolver>;
+pub(crate) type Resolvers<Db> = FxHashMap<IngredientIndex, Resolver<Db>>;
 
 /// Work and release counts for one exclusive owner-retirement boundary.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

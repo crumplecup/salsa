@@ -7,6 +7,7 @@
 //! can also retain a native producer's contribution header when its argument
 //! identity and accumulated payloads are persistent.
 
+use crate::storage_layout::Jars;
 use crate::function::memo::MemoHeader;
 use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
 use crate::zalsa::Zalsa;
@@ -120,7 +121,7 @@ pub(crate) struct CapturedContributors {
 
 /// Whether a query the memo with this origin reads is one that is not saved, which is a query
 /// [`AccumulatorGraph::snapshot_inputs`] reads through: what it makes of any other input is the input itself.
-pub(crate) fn reads_unsaved_query(zalsa: &Zalsa<Db>, origin: QueryOriginRef<'_>) -> bool {
+pub(crate) fn reads_unsaved_query<Db: Database>(zalsa: &Zalsa<Db>, origin: QueryOriginRef<'_>) -> bool {
     origin.inputs().any(|key| {
         let ingredient = zalsa.ingredient_at(key.ingredient_index());
         ingredient.is_function() && !ingredient.is_persistable()
@@ -130,7 +131,7 @@ pub(crate) fn reads_unsaved_query(zalsa: &Zalsa<Db>, origin: QueryOriginRef<'_>)
 impl AccumulatorGraph {
     /// A native producer's identity must survive independently of its return
     /// value. Its side outputs can then be saved in the original memo slot.
-    pub(crate) fn can_save_producer(
+    pub(crate) fn can_save_producer<Db: Database>(
         zalsa: &Zalsa<Db>,
         key: DatabaseKeyIndex,
         header: &MemoHeader,
@@ -162,7 +163,7 @@ impl AccumulatorGraph {
     }
 
     /// Validate a native query key without requiring an argument codec.
-    pub(crate) fn validate_key(db: &Db, key: DatabaseKeyIndex) -> bool {
+    pub(crate) fn validate_key<Db: Database>(db: &Db, key: DatabaseKeyIndex) -> bool {
         let zalsa = db.zalsa();
         let Some(input) = zalsa.table().initialized_ingredient_index(key.key_index()) else {
             return false;
@@ -172,7 +173,7 @@ impl AccumulatorGraph {
 
     /// Borrow a current contribution header after validating its argument identity.
     /// The database supplies the ingredient, registry and revision-protected reader.
-    pub(crate) fn current_header(db: &Db, key: DatabaseKeyIndex) -> Option<&MemoHeader> {
+    pub(crate) fn current_header<Db: Database>(db: &Db, key: DatabaseKeyIndex) -> Option<&MemoHeader> {
         let zalsa = db.zalsa();
         zalsa.memo_key_input(key)?;
         if !Self::validate_key(db, key) {
@@ -184,27 +185,27 @@ impl AccumulatorGraph {
             return None;
         }
         if !function
-            .memo(zalsa, key.key_index())?
+            .memo( key.key_index())?
             .header()
             .is_verified_at(zalsa.current_revision())
         {
             crate::function::maybe_changed_after::running_nothing(|| {
                 key.maybe_changed_after(
-                    crate::key::DbAndStorage::new(db),
+                    db,
                     zalsa.current_revision(),
                 );
             });
         }
-        let header = function.memo(zalsa, key.key_index())?.header();
+        let header = function.memo( key.key_index())?.header();
         header
             .is_verified_at(zalsa.current_revision())
             .then_some(header)
     }
 
     /// Snapshot ordered inputs through the save's protected memo reader.
-    pub(crate) fn snapshot_inputs(
+    pub(crate) fn snapshot_inputs<Db: Database>(
         &mut self,
-        reader: &crate::zalsa::MemoReader<'_>,
+        reader: &crate::zalsa::MemoReader<'_, Db>,
         header: &MemoHeader,
     ) -> Option<Arc<[QueryEdge]>> {
         self.inputs(
@@ -218,7 +219,7 @@ impl AccumulatorGraph {
     /// Capture a variant's contributor links while its dependencies are current.
     /// The cache belongs only to this traversal: fingerprinting or later query
     /// execution may replace the live forwarding memos.
-    pub(crate) fn capture_current(
+    pub(crate) fn capture_current<Db: Database>(
         db: &Db,
         header: &MemoHeader,
         pass: &crate::variants::KeepPass,
@@ -268,7 +269,7 @@ impl AccumulatorGraph {
         })
     }
 
-    fn inputs<'db>(
+    fn inputs<'db, Db: Database>(
         &mut self,
         zalsa: &Zalsa<Db>,
         origin: QueryOriginRef<'_>,
@@ -302,7 +303,7 @@ impl AccumulatorGraph {
 
     /// Check restored sets before publishing a memo as current. Value sets can
     /// validate scalar results, but cannot reconstruct the contributor order.
-    pub(crate) fn restored_order_is_complete(
+    pub(crate) fn restored_order_is_complete<Db: Database>(
         &mut self,
         zalsa: &Zalsa<Db>,
         origin: QueryOriginRef<'_>,
@@ -314,7 +315,7 @@ impl AccumulatorGraph {
         self.inputs_cover_sets(zalsa, origin, &inputs).is_some()
     }
 
-    fn inputs_cover_sets(
+    fn inputs_cover_sets<Db: Database>(
         &mut self,
         zalsa: &Zalsa<Db>,
         origin: QueryOriginRef<'_>,
@@ -347,9 +348,9 @@ impl AccumulatorGraph {
     }
 
     /// Resolve transparent forwarding queries through the traversal's protected reader.
-    pub(crate) fn transparent_inputs(
+    pub(crate) fn transparent_inputs<Db: Database>(
         &mut self,
-        reader: &crate::zalsa::MemoReader<'_>,
+        reader: &crate::zalsa::MemoReader<'_, Db>,
         key: DatabaseKeyIndex,
     ) -> Option<Arc<[QueryEdge]>> {
         let zalsa = reader.storage();
@@ -367,7 +368,7 @@ impl AccumulatorGraph {
             .then_some(inputs)
     }
 
-    fn transparent_inputs_with<'db>(
+    fn transparent_inputs_with<'db, Db: Database>(
         &mut self,
         zalsa: &Zalsa<Db>,
         key: DatabaseKeyIndex,

@@ -21,6 +21,8 @@
 //! certification could not show unchanged. Call it again after running what is known to change (a query that reads the written input and
 //! backdates), and what read that query is shown unchanged in turn.
 
+use crate::Database;
+use crate::storage_layout::Jars;
 use crate::Revision;
 use crate::hash::FxHashMap;
 use crate::key::DatabaseKeyIndex;
@@ -131,7 +133,7 @@ enum Blocker {
     Ingredient(crate::zalsa::IngredientIndex, bool),
 }
 
-struct Pass<'z> {
+struct Pass<'z, Db: Database> {
     zalsa: &'z Zalsa<Db>,
     inspection: &'z MemoInspection<'z, Db>,
     now: Revision,
@@ -160,7 +162,7 @@ struct Pass<'z> {
 }
 
 /// Show every memo that can be shown valid without running anything, and mark it verified in the current revision.
-pub(crate) fn certify(zalsa: &mut Zalsa<Db>) -> CertifyReport {
+pub(crate) fn certify<Db: Database>(zalsa: &mut Zalsa<Db>) -> CertifyReport {
     let started = Instant::now();
     let guard = zalsa.exclusive_memos();
     let inspection = guard.inspection();
@@ -230,7 +232,7 @@ pub(crate) fn certify(zalsa: &mut Zalsa<Db>) -> CertifyReport {
     pass.report
 }
 
-impl Pass<'_> {
+impl<Db: Database> Pass<'_, Db> {
     /// The revision the memo of `key` last changed in, if it is valid in the current revision, shown so here if it was not already.
     /// `None` if it is not a query, has no memo, or could not be shown valid.
     fn settle(&mut self, key: DatabaseKeyIndex) -> Option<Valid> {
@@ -443,7 +445,7 @@ impl Pass<'_> {
             Kind::Record => self
                 .zalsa
                 .ingredient_at(target.ingredient_index())
-                .field_changed_at(self.zalsa, target.key_index())
+                .field_changed_at( target.key_index())
                 .map(Valid::value),
         }
     }

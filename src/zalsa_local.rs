@@ -759,7 +759,7 @@ impl QueryRevisions {
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     #[cold]
     #[inline(never)]
-    fn accumulator_summary_now_differs(&self, zalsa: &Zalsa<Db>, key: DatabaseKeyIndex) {
+    fn accumulator_summary_now_differs<Db: Database>(&self, zalsa: &Zalsa<Db>, key: DatabaseKeyIndex) {
         self.flags.fetch_or(4, Ordering::Release);
         zalsa
             .ingredient_at(key.ingredient_index())
@@ -837,7 +837,7 @@ impl QueryRevisions {
     }
 
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
-    pub(crate) fn invalidate_contribution_snapshot(&self, zalsa: &Zalsa<Db>, key: DatabaseKeyIndex) {
+    pub(crate) fn invalidate_contribution_snapshot<Db: Database>(&self, zalsa: &Zalsa<Db>, key: DatabaseKeyIndex) {
         self.flags.fetch_or(8 | 4, Ordering::Release);
         zalsa
             .ingredient_at(key.ingredient_index())

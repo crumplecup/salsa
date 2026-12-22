@@ -5,6 +5,8 @@
 //! [`crate::ingredient::Ingredient::fingerprint`]), and the memo is given back, when its query would otherwise run, if each holds that still. A match is exact or nothing: what has
 //! no number, or reads something that has none, is run.
 
+use crate::Database;
+use crate::storage_layout::Jars;
 use crate::key::DatabaseKeyIndex;
 use crate::sync::Arc;
 
@@ -203,7 +205,7 @@ pub(crate) struct TrackedOutputs {
 
 #[cfg(feature = "persistence")]
 impl TrackedOutputs {
-    pub(crate) fn capture(claim: &crate::function::ClaimGuard<'_, Db>) -> Option<Self> {
+    pub(crate) fn capture<Db: Database>(claim: &crate::function::ClaimGuard<'_, Db>) -> Option<Self> {
         let outputs = crate::function::outputs::ClaimedOutputs::new(claim)?;
         if !outputs.is_current() {
             return None;
@@ -242,7 +244,7 @@ impl TrackedOutputs {
         })
     }
 
-    pub(crate) fn matches(&self, claim: &crate::function::ClaimGuard<'_, Db>) -> bool {
+    pub(crate) fn matches<Db: Database>(&self, claim: &crate::function::ClaimGuard<'_, Db>) -> bool {
         let Some(outputs) = crate::function::outputs::ClaimedOutputs::new(claim) else {
             return false;
         };
@@ -442,9 +444,9 @@ impl Read {
     /// before its queries, then retain the remaining value edges for future
     /// revisions. Tracked structs held by the result remain fingerprint checks.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
-    pub(crate) fn contributor_edges(
+    pub(crate) fn contributor_edges<Db: Database>(
         &self,
-        zalsa: &crate::zalsa::Zalsa,
+        zalsa: &crate::zalsa::Zalsa<Db>,
     ) -> Option<Box<[crate::zalsa_local::QueryEdge]>> {
         use crate::zalsa_local::QueryEdge;
         let mut edges = crate::hash::FxIndexSet::default();

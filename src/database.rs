@@ -136,7 +136,7 @@ pub trait Database: Send + ZalsaDatabase {
     /// **WARNING:** Cancels other database handles if any exist, like a write.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn end_memo_layer(&mut self) -> crate::zalsa::MemoLayer {
+    fn end_memo_layer(&mut self) -> crate::zalsa::MemoLayer<Self> {
         self.zalsa_mut().end_memo_layer()
     }
 
@@ -159,7 +159,7 @@ pub trait Database: Send + ZalsaDatabase {
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
     #[track_caller]
-    fn swap_memo_layer(&mut self, layer: crate::zalsa::MemoLayer) -> crate::zalsa::MemoLayer {
+    fn swap_memo_layer(&mut self, layer: crate::zalsa::MemoLayer<Self>) -> crate::zalsa::MemoLayer<Self> {
         self.zalsa_mut().swap_memo_layer(layer)
     }
 
@@ -171,8 +171,8 @@ pub trait Database: Send + ZalsaDatabase {
     #[track_caller]
     fn try_swap_memo_layer(
         &mut self,
-        layer: crate::MemoLayer,
-    ) -> Result<crate::MemoLayer, crate::MemoLayerSwapError> {
+        layer: crate::MemoLayer<Self>,
+    ) -> Result<crate::MemoLayer<Self>, crate::MemoLayerSwapError<Self>> {
         self.zalsa_mut().try_swap_memo_layer(layer)
     }
 
@@ -227,7 +227,7 @@ pub trait Database: Send + ZalsaDatabase {
         let zalsa = self.zalsa();
         zalsa
             .ingredient_at(zalsa.ingredient_index(id))
-            .existence(zalsa, id)
+            .existence( id)
     }
 
     /// Return exact input keys with a value in one of the named queries, verified
@@ -374,7 +374,7 @@ pub trait Database: Send + ZalsaDatabase {
     ///
     /// As [`Self::trigger_cancellation`] can deadlock, so can this, if a snapshot of this database is
     /// owned by the current thread.
-    fn exclusive(&mut self) -> Exclusive<'_> {
+    fn exclusive(&mut self) -> Exclusive<'_, Self> {
         let zalsa = self.zalsa_mut();
         zalsa.end_scratch_epoch();
         Exclusive {
@@ -480,16 +480,15 @@ mod persistence {
         /// Say how to tell what a key of a kind holds now (see `salsa::keyed::read_of`): `describe` gives a number for what the key, read under a scope, holds in the
         /// values in force, the same for the same, and a number for a key nothing holds too; `None` for what it cannot tell. A result that read keys no one describes
         /// is not kept (see [`Self::keep_variants`](crate::Database#method.keep_variants)). It reads what it reads without being depended on.
-        fn describe_keys<View: ?Sized + std::any::Any>(
+        fn describe_keys(
             &mut self,
             kind: u32,
-            describe: fn(&View, crate::Id, crate::Id) -> Option<u64>,
-        ) {
-            let describer: std::sync::Arc<crate::keyed::Describer> =
-                std::sync::Arc::new(move |db: &Db, scope, key| {
-                    let view = crate::views::try_view::<View>(db)?;
-                    describe(view, scope, key)
-                });
+            describe: fn(&Self, crate::Id, crate::Id) -> Option<u64>,
+        ) where
+            Self: Sized,
+        {
+            let describer: std::sync::Arc<crate::keyed::Describer<Self>> =
+                std::sync::Arc::new(move |db: &Self, scope, key| describe(db, scope, key));
             crate::keyed::KeyedIngredient::describe(self.zalsa(), kind, describer);
         }
 
@@ -625,7 +624,7 @@ mod persistence {
                 .filter(|ingredient| ingredient.is_persistable())
             {
                 ingredient
-                    .unverified_persisted(zalsa, &mut found);
+                    .unverified_persisted( &mut found);
             }
             found
         }
@@ -732,7 +731,7 @@ mod persistence {
             let _blobs = crate::blob::Writing::enter(true);
             inspection
                 .ingredients()
-                .filter(|ingredient| ingredient.ingredient_ref().should_serialize(zalsa))
+                .filter(|ingredient| ingredient.ingredient_ref().should_serialize())
                 .map(|ingredient| {
                     let name = ingredient.ingredient_ref().debug_name();
                     let saved = SerializeIngredient(ingredient, None);
@@ -797,8 +796,8 @@ mod persistence {
             if crate::tracing::diag_enabled!(INFO, target: "salsa::persistence") {
                 let not_verified: Vec<&'static str> = zalsa
                     .ingredients()
-                    .filter(|ingredient| ingredient.should_serialize(zalsa))
-                    .filter(|ingredient| !ingredient.all_verified_now(zalsa))
+                    .filter(|ingredient| ingredient.should_serialize())
+                    .filter(|ingredient| !ingredient.all_verified_now())
                     .map(|ingredient| ingredient.debug_name())
                     .collect();
                 crate::tracing::diag!(INFO, target: "salsa::persistence",
@@ -809,7 +808,7 @@ mod persistence {
             }
             let mut ingredients = inspection
                 .ingredients()
-                .filter(|ingredient| ingredient.ingredient_ref().should_serialize(zalsa))
+                .filter(|ingredient| ingredient.ingredient_ref().should_serialize())
                 .collect::<Vec<_>>();
             // Structs before the tracked functions whose memos refer to them.
             ingredients.sort_by_key(|ingredient| ingredient.ingredient_ref().jar_kind());
@@ -853,7 +852,7 @@ mod persistence {
                 let durable = durabilities_held || !ingredient.is_function();
                 // Whether every memo is verified is a visit of every memo: it is looked at when the rest says the ingredient may be copied.
                 let verified =
-                    untouched && durable && ingredient.all_verified_now(zalsa);
+                    untouched && durable && ingredient.all_verified_now();
                 let named = Segment {
                     index: ingredient.ingredient_index().as_u32(),
                     name: ingredient.debug_name(),
@@ -886,7 +885,6 @@ mod persistence {
         /// one that saved it did, and this is how that is checked.
         fn ingredient_layout(&mut self) -> Vec<(u32, &'static str, &'static str)> {
             let zalsa = self.zalsa_mut();
-            let zalsa: &Zalsa<Db> = zalsa;
             zalsa
                 .ingredients()
                 .map(|ingredient| {
@@ -922,10 +920,10 @@ mod persistence {
             let index = restore_ingredient_index(zalsa, index)?;
             zalsa.invalidate_memo_layers();
             let started = std::time::Instant::now();
-            let (mut ingredient, decoding) = zalsa.decoding(index);
-            let result =
-                DeserializeIngredient(ingredient.ingredient(), decoding).deserialize(deserializer);
-            let name = ingredient.ingredient().debug_name();
+            let result = zalsa
+                .decode_ingredient(index, deserializer)
+                .map_err(crate::restore::state_error)?;
+            let name = zalsa.ingredient_at(index).debug_name();
             crate::tracing::event!(
                 DEBUG,
                 ingredient = name,
@@ -974,7 +972,7 @@ mod persistence {
         fn begin_restore(
             &mut self,
             header: SegmentHeader,
-        ) -> Result<RestoreTransaction<'_>, crate::RestoreError> {
+        ) -> Result<RestoreTransaction<'_, Self>, crate::RestoreError> {
             use crate::RestoreStateError;
             let errors = crate::restore::RestoreContext::enter();
             let indices = header
@@ -1187,14 +1185,14 @@ mod persistence {
     /// this handle, failing a segment, or unwinding before commit leaves the database unchanged.
     /// A failed transaction cannot be reused or committed.
     #[must_use = "restore segments and commit, or drop to abort"]
-    pub struct RestoreTransaction<'db> {
+    pub struct RestoreTransaction<'db, Db: Database> {
         db: &'db mut Db,
-        staged: Option<Zalsa>,
+        staged: Option<Zalsa<Db>>,
         header: SegmentHeader,
         next: usize,
     }
 
-    impl RestoreTransaction<'_> {
+    impl<Db: Database> RestoreTransaction<'_, Db> {
         /// Decode the next segment, retaining its concrete errors and this caller.
         #[track_caller]
         pub fn restore_segment<'de, D>(
@@ -1232,9 +1230,9 @@ mod persistence {
             );
             let _blobs = crate::blob::Reading::enter(self.header._format.blobs());
             let index = IngredientIndex::from_stored(index); // validated by begin_restore
-            let (mut ingredient, decoding) = staged.decoding(index);
-            let result =
-                DeserializeIngredient(ingredient.ingredient(), decoding).deserialize(deserializer);
+            let result = staged
+                .decode_ingredient(index, deserializer)
+                .map_err(crate::restore::state_error)?;
             errors.finish(result)?;
             #[cfg(feature = "accumulator")]
             staged
@@ -1282,14 +1280,14 @@ mod persistence {
 
     #[derive(serde::Serialize)]
     #[serde(rename = "Database")]
-    pub struct SerializeDatabase<'db> {
+    pub struct SerializeDatabase<'db, Db: Database> {
         format: WrittenFormat,
         runtime: &'db Runtime,
         pages: Vec<u32>,
-        ingredients: SerializeIngredients<'db>,
+        ingredients: SerializeIngredients<'db, Db>,
     }
 
-    impl<'db> SerializeDatabase<'db> {
+    impl<'db, Db: Database> SerializeDatabase<'db, Db> {
         /// Acquires exclusive storage access for the lifetime of the serializer.
         fn new(db: &'db mut Db) -> Self {
             Self::with_errors(db, None)
@@ -1309,9 +1307,9 @@ mod persistence {
         }
     }
 
-    struct SerializeIngredients<'db>(crate::zalsa::MemoInspection<'db, Db>, Option<&'db SaveContext>);
+    struct SerializeIngredients<'db, Db: Database>(crate::zalsa::MemoInspection<'db, Db>, Option<&'db SaveContext>);
 
-    impl serde::Serialize for SerializeIngredients<'_> {
+    impl<Db: Database> serde::Serialize for SerializeIngredients<'_, Db> {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
         where
             S: serde::Serializer,
@@ -1324,7 +1322,7 @@ mod persistence {
 
             let mut ingredients = inspection
                 .ingredients()
-                .filter(|ingredient| ingredient.ingredient_ref().should_serialize(zalsa))
+                .filter(|ingredient| ingredient.ingredient_ref().should_serialize())
                 .collect::<Vec<_>>();
 
             // Ensure structs are serialized before tracked functions, as deserializing a
@@ -1343,9 +1341,9 @@ mod persistence {
         }
     }
 
-    struct SerializeIngredient<'db>(crate::zalsa::Inspected<'db>, Option<&'db SaveContext>);
+    struct SerializeIngredient<'db, Db: Database>(crate::zalsa::Inspected<'db, Db>, Option<&'db SaveContext>);
 
-    impl serde::Serialize for SerializeIngredient<'_> {
+    impl<Db: Database> serde::Serialize for SerializeIngredient<'_, Db> {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
         where
             S: serde::Serializer,
@@ -1379,9 +1377,9 @@ mod persistence {
         Ingredients,
     }
 
-    pub struct DeserializeDatabase<'db>(pub &'db mut Zalsa);
+    pub struct DeserializeDatabase<'db, Db: Database>(pub &'db mut Zalsa<Db>);
 
-    impl<'de> de::DeserializeSeed<'de> for DeserializeDatabase<'_> {
+    impl<'de, Db: Database> de::DeserializeSeed<'de> for DeserializeDatabase<'_, Db> {
         type Value = ();
 
         fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
@@ -1398,7 +1396,7 @@ mod persistence {
         }
     }
 
-    impl<'de> serde::de::Visitor<'de> for DeserializeDatabase<'_> {
+    impl<'de, Db: Database> serde::de::Visitor<'de> for DeserializeDatabase<'_, Db> {
         type Value = ();
 
         fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
@@ -1508,7 +1506,7 @@ mod persistence {
         }
     }
 
-    fn restore_ingredient_index<E: de::Error>(
+    fn restore_ingredient_index<E: de::Error, Db: Database>(
         zalsa: &Zalsa<Db>,
         index: u32,
     ) -> Result<IngredientIndex, E> {
@@ -1520,9 +1518,9 @@ mod persistence {
         })
     }
 
-    struct DeserializeIngredients<'db>(&'db mut Zalsa);
+    struct DeserializeIngredients<'db, Db: Database>(&'db mut Zalsa<Db>);
 
-    impl<'de> serde::de::Visitor<'de> for DeserializeIngredients<'_> {
+    impl<'de, Db: Database> serde::de::Visitor<'de> for DeserializeIngredients<'_, Db> {
         type Value = ();
 
         fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
@@ -1562,10 +1560,8 @@ mod persistence {
                 // Deserialize the ingredient, and say how long it took: which ingredient a restore
                 // waits for is not otherwise visible.
                 let started = std::time::Instant::now();
-                let (mut ingredient, decoding) = zalsa.decoding(index);
-                let result = access
-                    .next_value_seed(DeserializeIngredient(ingredient.ingredient(), decoding));
-                let name = ingredient.ingredient().debug_name();
+                let result = access.next_value_seed(DeserializeIngredient { zalsa: &mut *zalsa, index });
+                let name = zalsa.ingredient_at(index).debug_name();
                 crate::tracing::event!(
                     DEBUG,
                     ingredient = name,
@@ -1581,7 +1577,7 @@ mod persistence {
         }
     }
 
-    impl<'de> serde::de::DeserializeSeed<'de> for DeserializeIngredients<'_> {
+    impl<'de, Db: Database> serde::de::DeserializeSeed<'de> for DeserializeIngredients<'_, Db> {
         type Value = ();
 
         fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
@@ -1592,16 +1588,22 @@ mod persistence {
         }
     }
 
-    struct DeserializeIngredient<'db>(&'db mut dyn Ingredient, crate::zalsa::Decoding<'db>);
+    /// The decode of the ingredient at `index`, as what a map is read into.
+    struct DeserializeIngredient<'db, Db: Database> {
+        zalsa: &'db mut Zalsa<Db>,
+        index: IngredientIndex,
+    }
 
-    impl<'de> serde::de::DeserializeSeed<'de> for DeserializeIngredient<'_> {
+    impl<'de, Db: Database> serde::de::DeserializeSeed<'de> for DeserializeIngredient<'_, Db> {
         type Value = ();
 
         fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
         where
             D: serde::Deserializer<'de>,
         {
-            crate::restore::deserialize_ingredient(self.0, self.1, deserializer)
+            self.zalsa
+                .decode_ingredient(self.index, deserializer)
+                .map_err(crate::restore::state_error)?
         }
     }
 }
@@ -1947,16 +1949,16 @@ mod memory_usage {
 /// db.synthetic_write(salsa::Durability::LOW);
 /// drop(proof);
 /// ```
-pub struct Exclusive<'db> {
+pub struct Exclusive<'db, Db: Database> {
     /// The borrow the proof is of, which the walker reads through.
     #[cfg(feature = "persistence")]
-    zalsa: &'db mut crate::zalsa::Zalsa,
+    zalsa: &'db mut crate::zalsa::Zalsa<Db>,
     /// Without persistence there is no walker, so the proof is the borrow and nothing more.
     #[cfg(not(feature = "persistence"))]
     _borrow: std::marker::PhantomData<&'db mut ()>,
 }
 
-impl std::fmt::Debug for Exclusive<'_> {
+impl<Db: Database> std::fmt::Debug for Exclusive<'_, Db> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("Exclusive").finish()
     }
@@ -1986,7 +1988,7 @@ impl Drop for Exists {
     }
 }
 
-impl Exclusive<'_> {
+impl<Db: Database> Exclusive<'_, Db> {
     /// Says to `tracer` every handle that the database keeps, as [`Database::trace_handles`] does, and
     /// nothing else can run or change what it says while it does: this is the proof of that.
     ///

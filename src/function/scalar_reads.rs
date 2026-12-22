@@ -3,6 +3,7 @@
 //! A result that read a query that is not saved read what that query read, and so on down to what is saved. Those reads are the same
 //! for every result that read the query, so they are worked out once for the pass and shared, as a node, by the results.
 
+use crate::storage_layout::Jars;
 use std::sync::Arc;
 
 use crate::hash::{FxHashMap, FxHashSet};
@@ -45,7 +46,7 @@ struct Open {
 impl ReadTable {
     /// What was read by `edges`, in the order it is to be read, with a node for each query that is not saved. `None` if something that was read
     /// can never be kept: a mark of where an earlier read ended, or a query that is its own reader.
-    pub(crate) fn items(
+    pub(crate) fn items<Db: Database>(
         &self,
         db: &Db,
         pass: &KeepPass,
@@ -146,7 +147,7 @@ impl ReadTable {
 
     /// Says how each edge was read, in the order they are read: a restored set is the edges it holds, queries before fields as the
     /// verification of a restored set does.
-    fn scan(
+    fn scan<Db: Database>(
         nodes: &Nodes,
         zalsa: &Zalsa<Db>,
         db: &Db,
@@ -190,7 +191,7 @@ impl ReadTable {
             } else if let Some(Some(node)) = nodes.get(&(key, through_contributors)) {
                 items.push(Raw::Item(ReadItem::Below(key, Arc::clone(node))));
             } else if let Some(below) = ingredient
-                .unsaved_reads(zalsa, key.key_index())
+                .unsaved_reads( key.key_index())
             {
                 // Captured graphs retain native output owners. Their
                 // outputs are refreshed through that producer, rather

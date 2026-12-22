@@ -2,6 +2,8 @@
 //!
 //! Nothing of it depends on the types of a query: a memo has its header whatever its type, so that is compiled once.
 
+use crate::Database;
+use crate::storage_layout::Jars;
 use crate::Id;
 use crate::function::layers::Layers;
 use crate::function::memo;
@@ -23,8 +25,8 @@ pub(super) struct Of<'a> {
 /// `Zalsa::end_memo_layer`). When it is not, what only the flip's memo made is held, for the run that makes the state's own again.
 ///
 /// `kept` is the header of the replaced memo, which does not depend on its type: this is compiled once.
-pub(super) fn put_back(
-    access: &MemoReclamation<'_>,
+pub(super) fn put_back<Db: Database>(
+    access: &MemoReclamation<'_, Db>,
     of: &Of<'_>,
     id: Id,
     kept: &memo::MemoHeader,

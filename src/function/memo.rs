@@ -205,7 +205,7 @@ impl<'db, C: Configuration> ErasedSlot<'db> for TypedSlot<'db, Memo<C>, C::Struc
 /// cache holds with a few dozen queries.
 #[cfg(feature = "persistence")]
 #[inline(never)]
-pub(super) fn verified(zalsa: &Zalsa<Db>, header: &MemoHeader, key: DatabaseKeyIndex) -> bool {
+pub(super) fn verified<Db: Database>(zalsa: &Zalsa<Db>, header: &MemoHeader, key: DatabaseKeyIndex) -> bool {
     verify_header(zalsa, header, key)
 }
 
@@ -282,7 +282,7 @@ fn published(
 /// memo is valid for as long.
 #[cfg(feature = "persistence")]
 #[inline(always)]
-pub(super) fn publish_typed<'db, C: Configuration>(
+pub(super) fn publish_typed<'db, C: Configuration, Db: Database>(
     zalsa: &'db Zalsa<Db>,
     slot: &crate::table::memo::TypedSlot<'db, Memo<C>, C::StructShape>,
     memo: Memo<C>,
@@ -329,7 +329,7 @@ pub(super) fn publish_typed<'db, C: Configuration>(
 /// Whether `header` is the header of a current answer, which is then as recent as can be said.
 #[cfg(feature = "persistence")]
 #[inline(always)]
-fn verify_header(zalsa: &Zalsa<Db>, header: &MemoHeader, key: DatabaseKeyIndex) -> bool {
+fn verify_header<Db: Database>(zalsa: &Zalsa<Db>, header: &MemoHeader, key: DatabaseKeyIndex) -> bool {
     let update = header.shallow_verify_memo(
         zalsa,
         #[cfg(feature = "detailed-trace")]
@@ -353,7 +353,7 @@ fn verify_header(zalsa: &Zalsa<Db>, header: &MemoHeader, key: DatabaseKeyIndex) 
 /// on the type of the query.
 #[cfg(feature = "persistence")]
 #[inline(never)]
-pub(super) fn verified_and_read(
+pub(super) fn verified_and_read<Db: Database>(
     zalsa: &Zalsa<Db>,
     zalsa_local: &crate::zalsa_local::ZalsaLocal,
     header: &MemoHeader,
@@ -494,7 +494,7 @@ impl MemoHeader {
     /// Say the memo is valid at the current revision, which something other than walking what it
     /// reads has shown (see [`crate::flatten::Closure`]).
     #[cfg(feature = "persistence")]
-    pub(crate) fn mark_verified_now(&self, zalsa: &Zalsa<Db>) {
+    pub(crate) fn mark_verified_now<Db: Database>(&self, zalsa: &Zalsa<Db>) {
         self.verified_at.store(zalsa.current_revision());
     }
 
@@ -610,7 +610,7 @@ impl<C: Configuration> Memo<C> {
 
     /// Whether this is the memo a restored state held, as it was restored (see [`Spilled::from_state`]).
     #[cfg(feature = "persistence")]
-    pub(super) fn bytes_hold_at(&self, zalsa: &Zalsa<Db>) -> bool {
+    pub(super) fn bytes_hold_at<Db: Database>(&self, zalsa: &Zalsa<Db>) -> bool {
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
         if self.header.revisions.accumulator_summary_changed() {
             return false;
@@ -626,7 +626,7 @@ impl<C: Configuration> Memo<C> {
     /// a write of a lower durability than its own is the second, and is saved as it was, and not as of an older revision, so that
     /// the bytes of it are the last file's.
     #[cfg(feature = "persistence")]
-    pub(super) fn counts_as_current(&self, zalsa: &Zalsa<Db>) -> bool {
+    pub(super) fn counts_as_current<Db: Database>(&self, zalsa: &Zalsa<Db>) -> bool {
         let verified_at = self.header.verified_at.load();
         verified_at == zalsa.current_revision()
             || (!self.header.may_be_provisional()
@@ -640,7 +640,7 @@ impl<C: Configuration> Memo<C> {
 
     /// What a save asks of this memo's value, for the stages of a save that look at nothing else of its type.
     #[cfg(feature = "persistence")]
-    pub(super) fn save_facts(&self, zalsa: &Zalsa<Db>) -> super::save::Facts {
+    pub(super) fn save_facts<Db: Database>(&self, zalsa: &Zalsa<Db>) -> super::save::Facts {
         super::save::Facts {
             from_state: self.is_from_state(),
             holds_decoded: self.holds_decoded(),
@@ -970,6 +970,7 @@ impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
 
 #[cfg(feature = "persistence")]
 pub(crate) mod persistence {
+    use crate::Database;
     use crate::function::Configuration;
     use crate::function::memo::{Memo, MemoHeader};
     use crate::revision::Revision;
@@ -1013,9 +1014,9 @@ pub(crate) mod persistence {
 
     impl<C: Configuration> Memo<C> {
         /// [`MemoHeader::accumulator_replay_for_save`].
-        pub(crate) fn accumulator_replay_for_save(
+        pub(crate) fn accumulator_replay_for_save<Db: Database>(
             &self,
-            reader: &crate::zalsa::MemoReader<'_>,
+            reader: &crate::zalsa::MemoReader<'_, Db>,
             flattener: &mut crate::flatten::EdgeFlattener,
         ) -> Option<AccumulatorReplay> {
             self.header.accumulator_replay_for_save(reader, flattener)
@@ -1059,9 +1060,9 @@ pub(crate) mod persistence {
         /// persisted contributors beside the flattened value dependency sets.
         /// Variants capture those links separately while their inputs are current.
         ///
-        pub(crate) fn accumulator_replay_for_save(
+        pub(crate) fn accumulator_replay_for_save<Db: Database>(
             &self,
-            reader: &crate::zalsa::MemoReader<'_>,
+            reader: &crate::zalsa::MemoReader<'_, Db>,
             _flattener: &mut crate::flatten::EdgeFlattener,
         ) -> Option<AccumulatorReplay> {
             let replay = self.accumulator_replay_reason(reader.storage());
@@ -1081,9 +1082,9 @@ pub(crate) mod persistence {
         /// independently of subsequently replaced forwarding memos. Native
         /// variants retain their own payloads even without a codec; snapshots
         /// omit those variants rather than saving partial contributions.
-        pub(crate) fn accumulator_replay_for_variant(
+        pub(crate) fn accumulator_replay_for_variant<Db: Database>(
             &self,
-            zalsa: &crate::zalsa::Zalsa,
+            zalsa: &crate::zalsa::Zalsa<Db>,
             _read: &crate::variants::Read,
         ) -> Option<AccumulatorReplay> {
             #[cfg(feature = "accumulator")]
@@ -1114,9 +1115,9 @@ pub(crate) mod persistence {
         /// preserve their contributor links (see `accumulator_replay_for_save`).
         /// Persisted query links and the input summary let native accumulated
         /// reads refresh any children needing replay.
-        pub(crate) fn accumulator_replay_reason(
+        pub(crate) fn accumulator_replay_reason<Db: Database>(
             &self,
-            zalsa: &crate::zalsa::Zalsa,
+            zalsa: &crate::zalsa::Zalsa<Db>,
         ) -> Option<AccumulatorReplay> {
             #[cfg(feature = "accumulator")]
             if zalsa.has_accumulators() {

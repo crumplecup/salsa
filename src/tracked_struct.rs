@@ -948,7 +948,7 @@ where
 
     /// A number for what the fields hold, for [`crate::variants`].
     #[cfg(feature = "persistence")]
-    fn fingerprint_of(zalsa: &Zalsa<Db>, id: Id) -> Option<u64> {
+    fn fingerprint_of<Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> Option<u64> {
         if !C::PERSIST {
             return None;
         }
@@ -1334,7 +1334,7 @@ where
     /// Whether the slot of `input` holds the struct the id is of: its generation, if it does and the struct is there.
     #[cfg(feature = "persistence")]
     fn fingerprint(&self, db: &Db, input: Id) -> Option<u64> {
-        let zalsa = db.storage();
+        let zalsa = db.zalsa();
         SlotMetadata::<C>::new(zalsa.table(), input)
             .is_present(input)
             .then_some(u64::from(input.generation()))
@@ -1622,7 +1622,7 @@ where
     }
     fn tracked_output_fingerprint(
         &self,
-        output: crate::function::outputs::OwnOutput<'_>,
+        output: crate::function::outputs::OwnOutput<'_, Db>,
     ) -> Option<u64> {
         let zalsa = output.storage();
         let id = output.id();
@@ -2355,6 +2355,7 @@ mod slot_lifecycle_tests {
 
 #[cfg(feature = "persistence")]
 mod persistence {
+    use crate::Database;
     use std::fmt;
 
     use serde::ser::{SerializeMap, SerializeStruct};
@@ -2364,7 +2365,7 @@ mod persistence {
     use crate::revision::OptionalAtomicRevision;
     use crate::{Durability, Id};
 
-    pub(super) struct SerializeIngredient<'db, C>
+    pub(super) struct SerializeIngredient<'db, C, Db: Database>
     where
         C: Configuration,
     {
@@ -2372,7 +2373,7 @@ mod persistence {
         pub ingredient: &'db IngredientImpl<C>,
     }
 
-    impl<C> serde::Serialize for SerializeIngredient<'_, C>
+    impl<C, Db: Database> serde::Serialize for SerializeIngredient<'_, C, Db>
     where
         C: Configuration,
     {

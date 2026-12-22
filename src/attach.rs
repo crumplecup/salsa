@@ -2,6 +2,7 @@
 //!
 //! No database is kept here, so nothing is erased: what a caller needs of the database it is given, and the thread's own state is all that
 //! is looked up here. A debug print of a name, which has no database to be given, says the name's indices and not the ingredient's.
+use crate::storage_layout::Jars;
 use std::cell::Cell;
 use std::ptr::NonNull;
 
@@ -20,6 +21,13 @@ crate::sync::thread_local! {
 crate::sync::thread_local! {
     /// The thread-local state salsa requires for a given thread
     static ATTACHED: Attached = const { Attached::new() }
+}
+
+#[cfg(feature = "persistence")]
+std::thread_local! {
+    /// The rows of the storage this thread is attached to (see [`attached_rows`]), made when the attachment is.
+    static ATTACHED_ROWS: std::cell::RefCell<Option<std::sync::Arc<crate::rows::RowTable>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// State that is specific to a single execution thread.
@@ -117,6 +125,10 @@ impl Attached {
             local: NonNull::from(local),
             nonce: db.zalsa().nonce(),
         }));
+        #[cfg(feature = "persistence")]
+        ATTACHED_ROWS.with(|rows| {
+            rows.replace(Some(crate::rows::RowsIngredient::table_of(db.zalsa())));
+        });
         Some(RootGuard(local))
     }
 
@@ -125,11 +137,15 @@ impl Attached {
         struct DbGuard<'s> {
             attached: &'s Attached,
             prev: Option<Handle>,
+            #[cfg(feature = "persistence")]
+            prev_rows: Option<std::sync::Arc<crate::rows::RowTable>>,
         }
 
         impl Drop for DbGuard<'_> {
             #[inline]
             fn drop(&mut self) {
+                #[cfg(feature = "persistence")]
+                ATTACHED_ROWS.with(|rows| rows.replace(self.prev_rows.take()));
                 if let Some(current) = self.attached.database.replace(self.prev) {
                     // SAFETY: The database is borrowed for the duration of this scope.
                     unsafe { current.local.as_ref().uncancel() };
@@ -149,6 +165,10 @@ impl Attached {
         let _guard = DbGuard {
             attached: self,
             prev: self.database.replace(Some(handle)),
+            #[cfg(feature = "persistence")]
+            prev_rows: ATTACHED_ROWS.with(|rows| {
+                rows.replace(Some(crate::rows::RowsIngredient::table_of(db.zalsa())))
+            }),
         };
         op()
     }
@@ -254,4 +274,10 @@ pub fn attached_nonce() -> Option<Nonce<StorageNonce>> {
         #[inline]
         |a| a.database.get().map(|handle| handle.nonce),
     )
+}
+
+/// The rows of the storage that is attached to this thread, if one is: where a value that is decoded when it is read finds the rows it names.
+#[cfg(feature = "persistence")]
+pub(crate) fn attached_rows() -> Option<std::sync::Arc<crate::rows::RowTable>> {
+    ATTACHED_ROWS.with(|rows| rows.borrow().clone())
 }

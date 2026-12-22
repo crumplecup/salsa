@@ -151,7 +151,7 @@ impl<C: Configuration> IngredientImpl<C> {
 
     /// A number for what the fields hold, for [`crate::variants`].
     #[cfg(feature = "persistence")]
-    pub(super) fn fingerprint_of(&self, zalsa: &Zalsa<Db>, id: Id) -> Option<u64> {
+    pub(super) fn fingerprint_of<Db: Database>(&self, zalsa: &Zalsa<Db>, id: Id) -> Option<u64> {
         if !C::PERSIST {
             return None;
         }
@@ -642,6 +642,7 @@ where
 
 #[cfg(feature = "persistence")]
 mod persistence {
+    use crate::Database;
     use std::fmt;
 
     use serde::ser::{SerializeMap, SerializeStruct};
@@ -651,7 +652,7 @@ mod persistence {
     use crate::Id;
     use crate::input::singleton::SingletonChoice;
 
-    pub(super) struct SerializeIngredient<'db, C>
+    pub(super) struct SerializeIngredient<'db, C, Db: Database>
     where
         C: Configuration,
     {
@@ -659,7 +660,7 @@ mod persistence {
         pub _ingredient: &'db IngredientImpl<C>,
     }
 
-    impl<C> serde::Serialize for SerializeIngredient<'_, C>
+    impl<C, Db: Database> serde::Serialize for SerializeIngredient<'_, C, Db>
     where
         C: Configuration,
     {

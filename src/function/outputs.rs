@@ -5,18 +5,20 @@
 //! calling the erased tracked-struct implementation. No field reference escapes
 //! this module, and these reads do not lock fields against fallback execution.
 
+use crate::Database;
+use crate::storage_layout::Jars;
 use crate::function::{ClaimGuard, MemoHeader};
 use crate::ingredient::Ingredient;
 use crate::{Id, Revision};
 
 use crate::tracked_struct::Identity;
 
-pub(crate) struct ClaimedOutputs<'claim> {
+pub(crate) struct ClaimedOutputs<'claim, Db: Database> {
     claim: &'claim ClaimGuard<'claim, Db>,
     header: &'claim MemoHeader,
 }
 
-impl<'claim> ClaimedOutputs<'claim> {
+impl<'claim, Db: Database> ClaimedOutputs<'claim, Db> {
     pub(crate) fn new(claim: &'claim ClaimGuard<'_, Db>) -> Option<Self> {
         let zalsa = claim.zalsa();
         let key = claim.database_key_index();
@@ -25,7 +27,7 @@ impl<'claim> ClaimedOutputs<'claim> {
         if !claim.belongs_to(function.sync_table()?) {
             return None;
         }
-        let header = function.memo(zalsa, key.key_index())?.header();
+        let header = function.memo( key.key_index())?.header();
         Some(Self { claim, header })
     }
 
@@ -42,7 +44,7 @@ impl<'claim> ClaimedOutputs<'claim> {
         self.header.origin().outputs().next().is_some()
     }
 
-    pub(crate) fn get(&self, index: usize) -> Option<ClaimedOutput<'_>> {
+    pub(crate) fn get(&self, index: usize) -> Option<ClaimedOutput<'_, Db>> {
         let &(identity, id) = self.identities().get(index)?;
         let zalsa = self.claim.zalsa();
         if zalsa.table().initialized_ingredient_index(id)? != identity.ingredient_index() {
@@ -66,9 +68,9 @@ impl<'claim> ClaimedOutputs<'claim> {
 /// A live output slot belonging to the claimed query's current memo.
 /// Its constructor is private to the membership check above.
 #[doc(hidden)]
-pub struct ClaimedOutput<'claim> {
+pub struct ClaimedOutput<'claim, Db: Database> {
     claim: &'claim ClaimGuard<'claim, Db>,
-    ingredient: &'claim dyn Ingredient,
+    ingredient: &'claim dyn Ingredient<Db>,
     id: Id,
     stamps: Box<[Revision]>,
 }
@@ -77,13 +79,13 @@ pub struct ClaimedOutput<'claim> {
 /// ingredient. [`ClaimedOutput::fingerprint`] is the only place that makes one, and it calls the ingredient the output was found
 /// in, so the ingredient that receives it is the output's own and there is nothing to compare.
 #[doc(hidden)]
-pub struct OwnOutput<'claim> {
+pub struct OwnOutput<'claim, Db: Database> {
     claim: &'claim ClaimGuard<'claim, Db>,
     id: Id,
 }
 
-impl OwnOutput<'_> {
-    pub(crate) fn storage(&self) -> &crate::zalsa::Zalsa {
+impl<Db: Database> OwnOutput<'_, Db> {
+    pub(crate) fn storage(&self) -> &crate::zalsa::Zalsa<Db> {
         self.claim.zalsa()
     }
 
@@ -92,7 +94,7 @@ impl OwnOutput<'_> {
     }
 }
 
-impl ClaimedOutput<'_> {
+impl<Db: Database> ClaimedOutput<'_, Db> {
     pub(crate) fn stamps(&self) -> &[Revision] {
         &self.stamps
     }

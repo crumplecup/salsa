@@ -8,6 +8,7 @@
 //! reads is what the nodes of its graph read, less the fields of structs that the graph made: that is worked out from the nodes when a
 //! snapshot is checked, and not copied into each snapshot as it is made.
 
+use crate::storage_layout::Jars;
 use std::sync::Arc;
 
 use crate::accumulator::accumulated_map::AccumulatedMap;
@@ -225,7 +226,7 @@ type Nodes = FxHashMap<DatabaseKeyIndex, Option<Arc<Node>>>;
 
 impl SnapshotTable {
     /// Reads the memo of `key`, or takes the graph of a snapshot it already holds that still matches.
-    fn scan(
+    fn scan<Db: Database>(
         &self,
         db: &Db,
         pass: &crate::variants::KeepPass,
@@ -352,7 +353,7 @@ impl SnapshotTable {
 
     /// Makes sure `root` and everything it reads have nodes in the table, or that the table says they cannot. Walks with its own stack:
     /// a chain of results as long as a program has queries must not be as deep as the stack.
-    fn resolve(
+    fn resolve<Db: Database>(
         &self,
         nodes: &mut Nodes,
         db: &Db,
@@ -425,7 +426,7 @@ impl SnapshotTable {
         None
     }
 
-    fn capture(
+    fn capture<Db: Database>(
         &self,
         db: &Db,
         pass: &crate::variants::KeepPass,
@@ -458,7 +459,7 @@ impl SnapshotTable {
 }
 
 impl ContributionSnapshot {
-    pub(crate) fn capture(
+    pub(crate) fn capture<Db: Database>(
         db: &Db,
         root: DatabaseKeyIndex,
         header: &MemoHeader,
@@ -475,7 +476,7 @@ impl ContributionSnapshot {
     }
 
     /// What the graph reads: the values its nodes read, less the fields of structs that its nodes made, each once.
-    pub(crate) fn reads(&self, zalsa: &Zalsa<Db>) -> Vec<Read> {
+    pub(crate) fn reads<Db: Database>(&self, zalsa: &Zalsa<Db>) -> Vec<Read> {
         let nodes = Node::walk(&self.root);
         let owned: FxHashSet<Id> = nodes
             .iter()
@@ -519,12 +520,12 @@ impl ContributionSnapshot {
         self.root.below.persistable
     }
 
-    pub(crate) fn matches(&self, db: &Db) -> bool {
+    pub(crate) fn matches<Db: Database>(&self, db: &Db) -> bool {
         self.matches_in(db, &crate::variants::KeepPass::begin())
     }
 
     /// As [`Self::matches`], taking the numbers of what it read from the pass that has them.
-    pub(crate) fn matches_in(&self, db: &Db, pass: &crate::variants::KeepPass) -> bool {
+    pub(crate) fn matches_in<Db: Database>(&self, db: &Db, pass: &crate::variants::KeepPass) -> bool {
         self.native_keys()
             .iter()
             .all(|&key| AccumulatorGraph::validate_key(db, key))

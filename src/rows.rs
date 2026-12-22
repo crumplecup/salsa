@@ -30,6 +30,7 @@
 //! and restored after the memos that name them), saved as pages: runs of rows with numbers one after another. A save that made
 //! rows adds a page to the file and leaves the pages of the last save where they are.
 
+use crate::storage_layout::Jars;
 use crate::Database;
 use parking_lot::RwLock;
 use std::cell::RefCell;
@@ -514,8 +515,7 @@ impl Scope {
     /// Rows may be read, from the table of the database that is attached to this thread (a query is being run): the scope a value
     /// that was saved is decoded in. `None` where no database is attached, and a row that the value names is then not found.
     pub(crate) fn reading_attached() -> Option<Self> {
-        let table =
-            crate::attach::with_attached_database(|db| RowsIngredient::table_of(db.zalsa()))?;
+        let table = crate::attach::attached_rows()?;
         Some(Self::reading(&table))
     }
 
@@ -854,7 +854,7 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
     #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
         &self,
-        reader: &crate::zalsa::MemoReader<'_>,
+        reader: &crate::zalsa::MemoReader<'_, Db>,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
         flattener: &mut crate::flatten::EdgeFlattener,
@@ -915,7 +915,7 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
     fn should_serialize(&self, zalsa: &Zalsa<Db>) -> bool {
         self.table.len() > 0
             || zalsa.ingredients().any(|ingredient| {
-                ingredient.jar_kind() == JarKind::TrackedFn && ingredient.should_serialize(zalsa)
+                ingredient.jar_kind() == JarKind::TrackedFn && ingredient.should_serialize()
             })
     }
 
@@ -961,9 +961,9 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
 }
 
 impl RowsIngredient {
-    fn collect_edges(
+    fn collect_edges<Db: Database>(
         &self,
-        _reader: &crate::zalsa::MemoReader<'_>,
+        _reader: &crate::zalsa::MemoReader<'_, Db>,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
         _flattener: &mut crate::flatten::EdgeFlattener,
@@ -971,7 +971,7 @@ impl RowsIngredient {
         serialized_edges.insert(edge);
     }
 
-    fn flatten_cycle_head(
+    fn flatten_cycle_head<Db: Database>(
         &self,
         _zalsa: &Zalsa<Db>,
         _id: Id,

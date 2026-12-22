@@ -5,6 +5,8 @@
 //! moved back into the result afterwards. No error is cloned, boxed, or formatted
 //! to recover it, and borrowed deserializers and errors remain supported.
 
+use crate::Database;
+use crate::storage_layout::Jars;
 use std::cell::RefCell;
 use std::fmt;
 
@@ -241,8 +243,13 @@ impl<'de, A: VariantAccess<'de>> VariantAccess<'de> for Capture<'_, A, A::Error>
     }
 }
 
-pub(crate) fn deserialize_ingredient<'de, D: de::Deserializer<'de>>(
-    ingredient: &mut dyn crate::ingredient::Ingredient,
+pub(crate) fn deserialize_ingredient<
+    'de,
+    D: de::Deserializer<'de>,
+    Db: Database,
+    I: crate::ingredient::Ingredient<Db>,
+>(
+    ingredient: &mut I,
     decoding: crate::zalsa::Decoding<'_>,
     deserializer: D,
 ) -> Result<(), D::Error> {

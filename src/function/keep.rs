@@ -3,10 +3,13 @@
 //! What is kept does not depend on the query's types: the generic side of a query tells [`keep_variants`] what it has through [`KeepSource`] and
 //! [`KeptMemo`], and what is decided about each result is compiled once, not once for each query.
 
+use crate::Database;
+use crate::zalsa::ZalsaDatabase;
+use crate::storage_layout::Jars;
 use crate::Id;
 use crate::function::layers::Layers;
 use crate::function::memo::MemoHeader;
-use crate::function::sync::{ClaimResult, Reentrancy};
+use crate::function::sync::{ClaimGuard, ClaimResult, Reentrancy};
 #[cfg(feature = "accumulator")]
 use crate::function::{accumulator_graph, contribution_snapshot};
 use crate::ingredient_cache::Bound;
@@ -24,7 +27,7 @@ pub(super) trait KeptMemo {
 }
 
 /// A query as keeping sees it.
-pub(super) trait KeepSource {
+pub(super) trait KeepSource<Db: Database> {
     fn persists(&self) -> bool;
     fn name(&self) -> &'static str;
     #[cfg(feature = "accumulator")]
@@ -41,15 +44,13 @@ pub(super) trait KeepSource {
         key: Id,
         reentrant: Reentrancy,
     ) -> Option<ClaimResult<'db, ClaimGuard<'db, Db>>>;
-    /// Whether the database can be asked about this query at all.
-    fn has_view(&self, database: &Db) -> bool;
     /// Verify, running nothing, that the result of `id` is the answer to the values in force.
     fn verify(&self, database: &Db, id: Id);
     fn memo<'z>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> Option<&'z dyn KeptMemo>;
 }
 
-pub(super) fn keep_variants(
-    source: &dyn KeepSource,
+pub(super) fn keep_variants<Db: Database>(
+    source: &dyn KeepSource<Db>,
     own: &Db,
     pass: &crate::variants::KeepPass,
 ) -> (u64, u64) {
@@ -57,7 +58,7 @@ pub(super) fn keep_variants(
     // Only what the accumulators of a query are saved with is asked of the query by its index.
     #[cfg(feature = "accumulator")]
     let index = source.index();
-    let database = own.database();
+    let database = own;
     let zalsa = database.zalsa();
     if !layers.recording.load(std::sync::atomic::Ordering::Acquire) {
         return (0, 0);
@@ -74,11 +75,8 @@ pub(super) fn keep_variants(
     let mut keys = source.recorded_keys();
     keys.sort_unstable();
     keys.dedup();
-    // A query nothing has asked for yet has no view to be asked through, and no key.
+    // A query nothing has asked for yet has no key.
     if keys.is_empty() {
-        return (0, 0);
-    }
-    if !source.has_view(own) {
         return (0, 0);
     }
     for id in keys {
@@ -337,7 +335,7 @@ impl<C: super::Configuration> KeptMemo for super::memo::Memo<C> {
     }
 }
 
-impl<C: super::Configuration> KeepSource for super::IngredientImpl<C> {
+impl<C: super::Configuration> KeepSource<C::DbView> for super::IngredientImpl<C> {
     fn persists(&self) -> bool {
         C::PERSIST
     }

@@ -3,6 +3,8 @@
 //! The ingredient of every query holds one of these. Nothing here is generic, so its code is
 //! compiled once instead of once per query, and does not sit among the hot functions of each.
 
+use crate::Database;
+use crate::storage_layout::Jars;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -86,7 +88,7 @@ impl Layers {
     }
 
     /// The held structs of `id` that are still there.
-    pub(super) fn held_of_key(&self, zalsa: &Zalsa<Db>, id: Id) -> Vec<(Identity, Id)> {
+    pub(super) fn held_of_key<Db: Database>(&self, zalsa: &Zalsa<Db>, id: Id) -> Vec<(Identity, Id)> {
         let held = self
             .cold
             .held
@@ -98,7 +100,7 @@ impl Layers {
         let there = |made: Id| {
             zalsa
                 .ingredient_at(zalsa.ingredient_index(made))
-                .existence(zalsa, made)
+                .existence( made)
                 == crate::Existence::Exists
         };
         of_key
@@ -111,7 +113,7 @@ impl Layers {
     /// Starts a run of `id` from the identities of its held structs that are still there.
     #[cold]
     #[inline(never)]
-    pub(super) fn seed_held_of_key(
+    pub(super) fn seed_held_of_key<Db: Database>(
         &self,
         zalsa: &Zalsa<Db>,
         id: Id,
@@ -127,7 +129,7 @@ impl Layers {
     /// or a struct is held: none while a flip is recorded, which holds them, and not the held ones after.
     #[cold]
     #[inline(never)]
-    pub(super) fn hold_stale(
+    pub(super) fn hold_stale<Db: Database>(
         &self,
         touched: &Touched,
         zalsa: &Zalsa<Db>,

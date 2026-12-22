@@ -347,7 +347,7 @@ where
     /// the only writer of a slot's id, for as long as it is held. Only the owned id is read: no
     /// field is borrowed and no key lifetime is extended.
     #[cfg(feature = "persistence")]
-    fn inspected<'a>(
+    fn inspected<'a, Db: Database>(
         inspection: &'a crate::zalsa::MemoInspection<'_, Db>,
     ) -> impl Iterator<Item = (Id, Inspected<'a, C>)> + 'a {
         inspection
@@ -1354,7 +1354,7 @@ where
     #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
         &self,
-        reader: &crate::zalsa::MemoReader<'_>,
+        reader: &crate::zalsa::MemoReader<'_, Db>,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
         flattener: &mut crate::flatten::EdgeFlattener,
@@ -1532,9 +1532,9 @@ where
     C: Configuration,
 {
     #[cfg(feature = "persistence")]
-    fn collect_edges(
+    fn collect_edges<Db: Database>(
         &self,
-        _reader: &crate::zalsa::MemoReader<'_>,
+        _reader: &crate::zalsa::MemoReader<'_, Db>,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
         _flattener: &mut crate::flatten::EdgeFlattener,
@@ -2001,6 +2001,7 @@ impl<T: Clone> Lookup<Vec<T>> for Cow<'_, [T]> {
 
 #[cfg(feature = "persistence")]
 mod persistence {
+    use crate::Database;
     use std::cell::UnsafeCell;
     use std::fmt;
     use std::hash::BuildHasher;
@@ -2012,7 +2013,7 @@ mod persistence {
     use super::{AtomicDurability, AtomicRevision, Configuration, IngredientImpl, LruEntry, Value};
     use crate::{Durability, Revision};
 
-    pub(super) struct SerializeIngredient<'db, C>
+    pub(super) struct SerializeIngredient<'db, C, Db: Database>
     where
         C: Configuration,
     {
@@ -2020,7 +2021,7 @@ mod persistence {
         pub ingredient: &'db IngredientImpl<C>,
     }
 
-    impl<C> serde::Serialize for SerializeIngredient<'_, C>
+    impl<C, Db: Database> serde::Serialize for SerializeIngredient<'_, C, Db>
     where
         C: Configuration,
     {

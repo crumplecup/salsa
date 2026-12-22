@@ -11,6 +11,7 @@
 //! when its map is made with no map before it to say it against, [`touch_all`] says that every key of that scope
 //! changed, and no key of another does.
 
+use crate::storage_layout::Jars;
 use std::fmt;
 
 use crate::function::VerifyResult;
@@ -77,9 +78,6 @@ pub struct KeyedIngredient {
     /// Whether a key was touched, or a floor raised, since the state this was restored from was restored (or ever,
     /// if it was not restored): what a save of it would hold is then not what that state holds.
     changed_since_restore: std::sync::atomic::AtomicBool,
-    /// For each kind of key, what says a number for what a key holds now (see `Database::describe_keys`).
-    #[cfg(feature = "persistence")]
-    describers: std::sync::RwLock<FxHashMap<u32, std::sync::Arc<Describer>>>,
 }
 
 thread_local! {
@@ -132,7 +130,11 @@ fn say_describer_ran(query: &'static str) {
 
 /// A number for what a key, read under a scope, holds now: for a key that nothing holds too.
 #[cfg(feature = "persistence")]
-pub(crate) type Describer = dyn Fn(&dyn Database, Id, Id) -> Option<u64> + Send + Sync;
+pub(crate) type Describer<Db> = dyn Fn(&Db, Id, Id) -> Option<u64> + Send + Sync;
+
+/// For each kind of key, what says a number for what a key holds now (see `PersistenceExt::describe_keys`).
+#[cfg(feature = "persistence")]
+pub(crate) type Describers<Db> = std::sync::RwLock<FxHashMap<u32, std::sync::Arc<Describer<Db>>>>;
 
 /// One entry of what is saved.
 #[cfg(feature = "persistence")]
@@ -153,14 +155,12 @@ impl KeyedIngredient {
             index,
             table: std::sync::RwLock::new(Table::default()),
             changed_since_restore: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(feature = "persistence")]
-            describers: Default::default(),
         }
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn describe(zalsa: &Zalsa<Db>, kind: u32, describer: std::sync::Arc<Describer>) {
-        Self::of(zalsa)
+    pub(crate) fn describe<Db: Database>(zalsa: &Zalsa<Db>, kind: u32, describer: std::sync::Arc<Describer<Db>>) {
+        zalsa
             .describers
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -169,12 +169,13 @@ impl KeyedIngredient {
 
     /// A number for what `key` holds now, as the owner of its kind says it: `None` when no owner does.
     #[cfg(feature = "persistence")]
-    fn holds(&self, db: &Db, key: Id) -> Option<u64> {
+    fn holds<Db: Database>(&self, db: &Db, key: Id) -> Option<u64> {
         let (scope, kind) = {
             let table = self.table();
             (*table.scope_of.get(&key)?, *table.kind_of.get(&key)?)
         };
-        let describer = self
+        let describer = db
+            .zalsa()
             .describers
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -239,7 +240,7 @@ impl KeyedIngredient {
 
 /// [`read`], saying what kind of key it is: the owner of the kind says what such a key holds (see `Database::describe_keys`), so that a result that read it can be kept by
 /// what it held. A key is not a slot of the database and need not be one: its kind is not found from it.
-pub fn read_of(db: &Db, kind: u32, scope: Id, key: Id, durability: Durability) {
+pub fn read_of<Db: Database>(db: &Db, kind: u32, scope: Id, key: Id, durability: Durability) {
     let ingredient = KeyedIngredient::of(db.zalsa());
     let said = ingredient.table().kind_of.get(&key) == Some(&kind);
     if !said {
@@ -258,7 +259,7 @@ pub fn read_of(db: &Db, kind: u32, scope: Id, key: Id, durability: Durability) {
 
 /// Say that the running query read `key` under `scope`, whether it is there or not, and that what it read has the
 /// `durability` of what holds it.
-pub fn read(db: &Db, scope: Id, key: Id, durability: Durability) {
+pub fn read<Db: Database>(db: &Db, scope: Id, key: Id, durability: Durability) {
     READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (zalsa, zalsa_local) = db.zalsas();
     let ingredient = KeyedIngredient::of(zalsa);
@@ -274,7 +275,7 @@ pub fn read(db: &Db, scope: Id, key: Id, durability: Durability) {
 /// query read would not be recorded either.
 ///
 /// It also says the lowest durability of the fields read, which is the durability of what the reader depends on.
-pub fn unrecorded<R>(db: &Db, read: impl FnOnce() -> R) -> (R, Durability) {
+pub fn unrecorded<R, Db: Database>(db: &Db, read: impl FnOnce() -> R) -> (R, Durability) {
     let zalsa_local = db.zalsa_local();
     let scope = zalsa_local.unrecorded_scope();
     let read = read();
@@ -284,7 +285,7 @@ pub fn unrecorded<R>(db: &Db, read: impl FnOnce() -> R) -> (R, Durability) {
 }
 
 /// Say that `key` changed in the current revision: it was added, removed or given another value.
-pub fn touch(db: &Db, key: Id) {
+pub fn touch<Db: Database>(db: &Db, key: Id) {
     TOUCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let zalsa = db.zalsa();
     KeyedIngredient::of(zalsa).touch(key, zalsa.current_revision());
@@ -293,13 +294,13 @@ pub fn touch(db: &Db, key: Id) {
 /// Say that every key read under `scope` changed in the current revision, because what changed is not known: there is
 /// no map to say it against, as for a crate made for the first time or after a restore. No key of another scope
 /// changed.
-pub fn touch_all(db: &Db, scope: Id) {
+pub fn touch_all<Db: Database>(db: &Db, scope: Id) {
     let zalsa = db.zalsa();
     KeyedIngredient::of(zalsa).raise_floor(scope, zalsa.current_revision());
 }
 
 /// The revision `key` last changed in, as a reader of it would find it.
-pub fn changed_at(db: &Db, key: Id) -> Revision {
+pub fn changed_at<Db: Database>(db: &Db, key: Id) -> Revision {
     KeyedIngredient::of(db.zalsa()).changed_at(key)
 }
 
@@ -307,7 +308,7 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
     #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
         &self,
-        reader: &crate::zalsa::MemoReader<'_>,
+        reader: &crate::zalsa::MemoReader<'_, Db>,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
         flattener: &mut crate::flatten::EdgeFlattener,
@@ -329,7 +330,7 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
 
     #[cfg(feature = "persistence")]
     fn fingerprint(&self, db: &Db, input: Id) -> Option<u64> {
-        self.holds(db.database(), input)
+        self.holds(db, input)
     }
 
     fn location(&self) -> &'static Location {
@@ -468,9 +469,9 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
 
 impl KeyedIngredient {
     #[cfg(feature = "persistence")]
-    fn collect_edges(
+    fn collect_edges<Db: Database>(
         &self,
-        _reader: &crate::zalsa::MemoReader<'_>,
+        _reader: &crate::zalsa::MemoReader<'_, Db>,
         edge: QueryEdge,
         serialized_edges: &mut FxIndexSet<QueryEdge>,
         _flattener: &mut crate::flatten::EdgeFlattener,
@@ -478,7 +479,7 @@ impl KeyedIngredient {
         serialized_edges.insert(edge);
     }
 
-    fn flatten_cycle_head(
+    fn flatten_cycle_head<Db: Database>(
         &self,
         _zalsa: &Zalsa<Db>,
         id: Id,
@@ -500,16 +501,7 @@ impl<Db: Database> crate::ingredient::PersistIngredient<Db> for KeyedIngredient 
         self.changed_since_restore
             .store(false, std::sync::atomic::Ordering::Release);
     }
-    fn copy_restore_configuration(&self, target: &mut Self) {
-        *target
-            .describers
-            .get_mut()
-            .unwrap_or_else(|p| p.into_inner()) = self
-            .describers
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-    }
+    fn copy_restore_configuration(&self, _target: &mut Self) {}
 }
 
 impl fmt::Debug for KeyedIngredient {

@@ -64,7 +64,7 @@ where
 
     /// What a fetch does once it knows the slot.
     #[inline(always)]
-    fn read_slot(
+    fn read_slot<Db: Database>(
         self,
         db: &'db C::DbView,
         zalsa_local: &'db ZalsaLocal,
@@ -97,7 +97,7 @@ where
                 // not by looking again.
                 None => {
                     crate::statistics::note_fetch_cold(this.index.erase());
-                    let memo = self.refresh_memo_cold::<true>(db, zalsa_local, id);
+                    let memo = self.refresh_memo_cold::<true, _>(db, zalsa_local, id);
                     this.eviction.record_use(id);
                     memo.header.record_read(zalsa_local, key);
                     memo
@@ -181,7 +181,7 @@ where
         {
             return memo;
         }
-        this.refresh_memo_cold::<NEEDS_VALUE>(db, zalsa_local, id)
+        this.refresh_memo_cold::<NEEDS_VALUE, _>(db, zalsa_local, id)
     }
 
     #[cfg(feature = "persistence")]
@@ -244,7 +244,7 @@ where
     C: Configuration,
 {
     #[cold]
-    fn refresh_memo_cold<const NEEDS_VALUE: bool>(
+    fn refresh_memo_cold<const NEEDS_VALUE: bool, Db: Database>(
         self,
         db: &'db C::DbView,
         zalsa_local: &'db ZalsaLocal,
@@ -255,7 +255,7 @@ where
         let this = self.ingredient();
         let zalsa = self.zalsa();
         loop {
-            if let Some(memo) = self.fetch_cold::<NEEDS_VALUE>(zalsa_local, db, id, slot) {
+            if let Some(memo) = self.fetch_cold::<NEEDS_VALUE, _>(zalsa_local, db, id, slot) {
                 return memo;
             }
 
@@ -266,7 +266,7 @@ where
         }
     }
 
-    fn fetch_cold<const NEEDS_VALUE: bool>(
+    fn fetch_cold<const NEEDS_VALUE: bool, Db: Database>(
         self,
         zalsa_local: &'db ZalsaLocal,
         db: &'db C::DbView,
@@ -312,7 +312,7 @@ where
 
         #[cfg(all(feature = "persistence", feature = "accumulator"))]
         if !NEEDS_VALUE
-            && let Some(memo) = IngredientImpl::matching_variant::<false>(
+            && let Some(memo) = IngredientImpl::matching_variant::<false, _>(
                 self,
                 db,
                 &claim_guard,

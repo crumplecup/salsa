@@ -30,6 +30,36 @@ pub trait Visitor<Db: Database>: Sized {
         Self: 'a;
 }
 
+/// What is done once to the ingredient a slot is of, taking what it needs with it: the operation is consumed by it.
+pub trait Dispatch<Db: Database>: Sized {
+    /// What the dispatch gives back: it can borrow from the ingredient it was given.
+    type Out<'a>
+    where
+        Self: 'a;
+
+    /// The operation, given the ingredient as the type it is.
+    fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
+    where
+        Self: 'a;
+
+    /// The answer for a slot that holds no ingredient: what an ingredient that cannot do the operation answers.
+    fn absent<'a>(self) -> Self::Out<'a>
+    where
+        Self: 'a;
+}
+
+/// [`Dispatch`], for an operation that changes the ingredient.
+pub trait DispatchMut<Db: Database>: Sized {
+    /// What the dispatch gives back.
+    type Out;
+
+    /// The operation, given the ingredient as the type it is.
+    fn ingredient<I: Ingredient<Db>>(self, ingredient: &mut I) -> Self::Out;
+
+    /// The answer for a slot that holds no ingredient.
+    fn absent(self) -> Self::Out;
+}
+
 /// [`Visitor`], for an operation that changes the ingredient.
 pub trait VisitorMut<Db: Database>: Sized {
     /// What the visit gives back.
@@ -70,10 +100,10 @@ pub trait IngredientSet<Db: Database>: Send + Sync + 'static {
     fn local(slot: Self::Slot) -> u32;
 
     /// Gives the ingredient at `slot` to `visitor`.
-    fn visit<'a, V: Visitor<Db> + 'a>(&'a self, slot: Self::Slot, visitor: &mut V) -> V::Out<'a>;
+    fn dispatch<'a, V: Dispatch<Db> + 'a>(&'a self, slot: Self::Slot, visitor: V) -> V::Out<'a>;
 
     /// Gives the ingredient at `slot` to `visitor`, to change.
-    fn visit_mut<V: VisitorMut<Db>>(&mut self, slot: Self::Slot, visitor: &mut V) -> V::Out;
+    fn dispatch_mut<V: DispatchMut<Db>>(&mut self, slot: Self::Slot, visitor: V) -> V::Out;
 
     /// Gives every ingredient, in the order of their indices, to `visitor`.
     fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>));
@@ -97,11 +127,11 @@ impl<Db: Database, I: Ingredient<Db>> IngredientSet<Db> for I {
         0
     }
 
-    fn visit<'a, V: Visitor<Db> + 'a>(&'a self, (): (), visitor: &mut V) -> V::Out<'a> {
+    fn dispatch<'a, V: Dispatch<Db> + 'a>(&'a self, (): (), visitor: V) -> V::Out<'a> {
         visitor.ingredient(self)
     }
 
-    fn visit_mut<V: VisitorMut<Db>>(&mut self, (): (), visitor: &mut V) -> V::Out {
+    fn dispatch_mut<V: DispatchMut<Db>>(&mut self, (): (), visitor: V) -> V::Out {
         visitor.ingredient(self)
     }
 
@@ -174,17 +204,17 @@ impl<Db: Database, A: IngredientSet<Db>, B: IngredientSet<Db>> IngredientSet<Db>
         }
     }
 
-    fn visit<'a, V: Visitor<Db> + 'a>(&'a self, slot: Self::Slot, visitor: &mut V) -> V::Out<'a> {
+    fn dispatch<'a, V: Dispatch<Db> + 'a>(&'a self, slot: Self::Slot, visitor: V) -> V::Out<'a> {
         match slot {
-            Either::First(a) => self.0.visit(a, visitor),
-            Either::Second(b) => self.1.visit(b, visitor),
+            Either::First(a) => self.0.dispatch(a, visitor),
+            Either::Second(b) => self.1.dispatch(b, visitor),
         }
     }
 
-    fn visit_mut<V: VisitorMut<Db>>(&mut self, slot: Self::Slot, visitor: &mut V) -> V::Out {
+    fn dispatch_mut<V: DispatchMut<Db>>(&mut self, slot: Self::Slot, visitor: V) -> V::Out {
         match slot {
-            Either::First(a) => self.0.visit_mut(a, visitor),
-            Either::Second(b) => self.1.visit_mut(b, visitor),
+            Either::First(a) => self.0.dispatch_mut(a, visitor),
+            Either::Second(b) => self.1.dispatch_mut(b, visitor),
         }
     }
 
@@ -228,10 +258,10 @@ pub trait Jars: Send + Sync + Sized + 'static {
     fn index_of(slot: Self::Slot) -> IngredientIndex;
 
     /// Gives the ingredient at `slot` to `visitor`.
-    fn visit<'a, Db: Database + HasJars<Jars = Self>, V: Visitor<Db> + 'a>(&'a self, slot: Self::Slot, visitor: &mut V) -> V::Out<'a>;
+    fn dispatch<'a, Db: Database + HasJars<Jars = Self>, V: Dispatch<Db> + 'a>(&'a self, slot: Self::Slot, visitor: V) -> V::Out<'a>;
 
     /// Gives the ingredient at `slot` to `visitor`, to change.
-    fn visit_mut<Db: Database + HasJars<Jars = Self>, V: VisitorMut<Db>>(&mut self, slot: Self::Slot, visitor: &mut V) -> V::Out;
+    fn dispatch_mut<Db: Database + HasJars<Jars = Self>, V: DispatchMut<Db>>(&mut self, slot: Self::Slot, visitor: V) -> V::Out;
 
     /// Gives every ingredient, in the order of their indices, to `visitor`.
     fn visit_each<'a, Db: Database + HasJars<Jars = Self>, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>));
@@ -408,14 +438,14 @@ impl<Db: Database, I: Ingredient<Db> + Counted> IngredientSet<Db> for Fields<I> 
         slot.0
     }
 
-    fn visit<'a, V: Visitor<Db> + 'a>(&'a self, slot: FieldSlot, visitor: &mut V) -> V::Out<'a> {
+    fn dispatch<'a, V: Dispatch<Db> + 'a>(&'a self, slot: FieldSlot, visitor: V) -> V::Out<'a> {
         match self.0.get(slot.0 as usize) {
             Some(ingredient) => visitor.ingredient(ingredient),
             None => visitor.absent(),
         }
     }
 
-    fn visit_mut<V: VisitorMut<Db>>(&mut self, slot: FieldSlot, visitor: &mut V) -> V::Out {
+    fn dispatch_mut<V: DispatchMut<Db>>(&mut self, slot: FieldSlot, visitor: V) -> V::Out {
         match self.0.get_mut(slot.0 as usize) {
             Some(ingredient) => visitor.ingredient(ingredient),
             None => visitor.absent(),
@@ -512,7 +542,7 @@ impl<Db: Database> IngredientSet<Db> for Universal {
         }
     }
 
-    fn visit<'a, V: Visitor<Db> + 'a>(&'a self, slot: UniversalSlot, visitor: &mut V) -> V::Out<'a> {
+    fn dispatch<'a, V: Dispatch<Db> + 'a>(&'a self, slot: UniversalSlot, visitor: V) -> V::Out<'a> {
         let _ = &visitor;
         match slot {
             #[cfg(feature = "persistence")]
@@ -522,7 +552,7 @@ impl<Db: Database> IngredientSet<Db> for Universal {
         }
     }
 
-    fn visit_mut<V: VisitorMut<Db>>(&mut self, slot: UniversalSlot, visitor: &mut V) -> V::Out {
+    fn dispatch_mut<V: DispatchMut<Db>>(&mut self, slot: UniversalSlot, visitor: V) -> V::Out {
         let _ = &visitor;
         match slot {
             #[cfg(feature = "persistence")]
@@ -587,12 +617,12 @@ impl Jars for Empty {
         IngredientIndex::from_stored(<Universal as IngredientSet<crate::DatabaseImpl<Empty>>>::local(slot))
     }
 
-    fn visit<'a, Db: Database + HasJars<Jars = Self>, V: Visitor<Db> + 'a>(&'a self, slot: Self::Slot, visitor: &mut V) -> V::Out<'a> {
-        <Universal as IngredientSet<Db>>::visit(&self.0, slot, visitor)
+    fn dispatch<'a, Db: Database + HasJars<Jars = Self>, V: Dispatch<Db> + 'a>(&'a self, slot: Self::Slot, visitor: V) -> V::Out<'a> {
+        <Universal as IngredientSet<Db>>::dispatch(&self.0, slot, visitor)
     }
 
-    fn visit_mut<Db: Database + HasJars<Jars = Self>, V: VisitorMut<Db>>(&mut self, slot: Self::Slot, visitor: &mut V) -> V::Out {
-        <Universal as IngredientSet<Db>>::visit_mut(&mut self.0, slot, visitor)
+    fn dispatch_mut<Db: Database + HasJars<Jars = Self>, V: DispatchMut<Db>>(&mut self, slot: Self::Slot, visitor: V) -> V::Out {
+        <Universal as IngredientSet<Db>>::dispatch_mut(&mut self.0, slot, visitor)
     }
 
     fn visit_each<'a, Db: Database + HasJars<Jars = Self>, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>)) {

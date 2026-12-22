@@ -26,7 +26,7 @@ use super::Zalsa;
 /// the set puts its memos back and says the handles they hold itself: nothing recovers a type from it, and there is no memo of another
 /// query that it could be given.
 #[cfg(feature = "persistence")]
-pub(crate) trait MemoSlotSet: Send {
+pub(crate) trait MemoSlotSet<Db>: Send {
     /// The query whose memos these are.
     fn ingredient_index(&self) -> IngredientIndex;
 
@@ -38,7 +38,9 @@ pub(crate) trait MemoSlotSet: Send {
 
     /// Puts each entry in its slot (an entry with no memo empties it), and keeps what was there in its place. An entry whose key is no
     /// longer a slot of a live struct is dropped.
-    fn swap(&mut self, memos: &mut ExclusiveMemos<'_>);
+    fn swap(&mut self, memos: &mut ExclusiveMemos<'_, Db>)
+    where
+        Db: Database;
 
     /// Takes the memos of the keys of `reads` out of the entries, to be kept as results of what the keys say they read; those keys are
     /// taken out of `reads`.
@@ -47,7 +49,7 @@ pub(crate) trait MemoSlotSet: Send {
 
 /// A [`MemoSlotSet`], erased so that layers can hold those of every query.
 #[cfg(feature = "persistence")]
-pub(crate) type OwnedSlots = Box<dyn MemoSlotSet>;
+pub(crate) type OwnedSlots<Db> = Box<dyn MemoSlotSet<Db>>;
 
 /// What a layer holds of the fields of one ingredient's tracked structs, erased so that layers can hold those of every ingredient.
 #[cfg(feature = "persistence")]
@@ -95,12 +97,6 @@ pub struct SlotsStable<'table> {
 
 #[cfg(feature = "persistence")]
 impl<'table> SlotsStable<'table> {
-    /// The table, which the caller holds exclusively: nothing else can reuse a slot while that borrow lasts.
-    #[inline]
-    pub(crate) fn of_exclusive(table: &'table mut crate::table::Table) -> Self {
-        Self { table }
-    }
-
     /// The table, in which no slot is reused while `self` lives.
     #[inline]
     pub(crate) fn table(self) -> &'table crate::table::Table {
@@ -109,7 +105,7 @@ impl<'table> SlotsStable<'table> {
 }
 
 #[cfg(feature = "persistence")]
-impl<'storage> MemoInspection<'storage, Db> {
+impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     /// The table of the inspected storage, as the guarantee that no slot of it is reused: the inspection excludes slot reuse, the only
     /// writer of a slot's id.
     #[inline]
@@ -238,7 +234,7 @@ impl<'a, Db: Database> Inspected<'a, Db> {
     /// The query this ingredient is, if it is one.
     #[cfg(feature = "persistence")]
     #[inline]
-    pub(crate) fn as_function(&self) -> Option<InspectedFunction<'a>> {
+    pub(crate) fn as_function(&self) -> Option<InspectedFunction<'a, Db>> {
         self.ingredient.is_function().then_some(InspectedFunction {
             function: self.ingredient,
             inspection: self.inspection,
@@ -254,13 +250,13 @@ impl<'a, Db: Database> Inspected<'a, Db> {
 
 /// A query of an inspected storage with the inspection made for it.
 #[cfg(feature = "persistence")]
-pub(crate) struct InspectedFunction<'a> {
-    function: &'a dyn crate::ingredient::Ingredient,
+pub(crate) struct InspectedFunction<'a, Db: Database> {
+    function: crate::ingredient_at::IngredientAt<'a, Db>,
     inspection: IngredientInspection<'a, Db>,
 }
 
 #[cfg(feature = "persistence")]
-impl<'a> InspectedFunction<'a> {
+impl<'a, Db: Database> InspectedFunction<'a, Db> {
     pub(crate) fn inspected_memo(&self, input: Id) -> Option<ErasedMemo<'a>> {
         self.function.inspected_memo(self.inspection, input)
     }
@@ -270,33 +266,41 @@ impl<'a> InspectedFunction<'a> {
 /// whose published references cannot remain live. Unlike inspection, constructing
 /// this proof excludes every memo reference borrowed from the guard itself.
 #[cfg(feature = "persistence")]
-pub(crate) struct MemoReclamation<'guard> {
+pub(crate) struct MemoReclamation<'guard, Db: Database> {
     zalsa: &'guard Zalsa<Db>,
 }
 
 /// A reclamation of the storage the ingredient it is given to was found in: only [`ReclaimingFunction`] makes one.
 #[cfg(feature = "persistence")]
-#[derive(Clone, Copy)]
-pub(crate) struct OwnReclamation<'a, 'guard> {
-    access: &'a MemoReclamation<'guard>,
+pub(crate) struct OwnReclamation<'a, 'guard, Db: Database> {
+    access: &'a MemoReclamation<'guard, Db>,
 }
 
+impl<'a, 'guard, Db: Database> Clone for OwnReclamation<'a, 'guard, Db> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<'a, 'guard, Db: Database> Copy for OwnReclamation<'a, 'guard, Db> {}
+
 #[cfg(feature = "persistence")]
-impl<'a, 'guard> OwnReclamation<'a, 'guard> {
-    pub(crate) fn access(self) -> &'a MemoReclamation<'guard> {
+impl<'a, 'guard, Db: Database> OwnReclamation<'a, 'guard, Db> {
+    pub(crate) fn access(self) -> &'a MemoReclamation<'guard, Db> {
         self.access
     }
 }
 
 /// A function ingredient with the reclamation of the storage it is found in.
 #[cfg(feature = "persistence")]
-pub(crate) struct ReclaimingFunction<'a, 'guard> {
-    function: &'a dyn crate::ingredient::Ingredient,
-    access: OwnReclamation<'a, 'guard>,
+pub(crate) struct ReclaimingFunction<'a, 'guard, Db: Database> {
+    function: crate::ingredient_at::IngredientAt<'a, Db>,
+    access: OwnReclamation<'a, 'guard, Db>,
 }
 
 #[cfg(feature = "persistence")]
-impl ReclaimingFunction<'_, '_> {
+impl<Db: Database> ReclaimingFunction<'_, '_, Db> {
     pub(crate) fn record_replaced_memos(&self, on: bool) {
         self.function.record_replaced_memos(self.access, on);
     }
@@ -307,18 +311,18 @@ impl ReclaimingFunction<'_, '_> {
         &self,
         created: &crate::hash::FxHashSet<Id>,
         emptied: Vec<Id>,
-    ) -> (Option<OwnedSlots>, Vec<Id>) {
+    ) -> (Option<OwnedSlots<Db>>, Vec<Id>) {
         self.function.layer_slots(self.access, created, emptied)
     }
 
     /// A set of empty entries for the slots of `ids`, which swapping makes the set of what they held.
-    pub(crate) fn empty_slots(&self, ids: Vec<Id>) -> OwnedSlots {
+    pub(crate) fn empty_slots(&self, ids: Vec<Id>) -> OwnedSlots<Db> {
         self.function.empty_slots(self.access, ids)
     }
 }
 
 #[cfg(feature = "persistence")]
-impl<'guard> MemoReclamation<'guard> {
+impl<'guard, Db: Database> MemoReclamation<'guard, Db> {
     /// The reclamation of this storage as the own one of an ingredient that is in it, for a test of what that proves.
     #[cfg(test)]
     pub(crate) fn own_for_test(&self) -> OwnReclamation<'_, 'guard> {
@@ -329,7 +333,7 @@ impl<'guard> MemoReclamation<'guard> {
     pub(crate) fn function(
         &self,
         index: IngredientIndex,
-    ) -> Option<ReclaimingFunction<'_, 'guard>> {
+    ) -> Option<ReclaimingFunction<'_, 'guard, Db>> {
         let function = self.zalsa.ingredient_at(index);
         function.is_function().then_some(ReclaimingFunction {
             function,
@@ -347,19 +351,19 @@ impl<'guard> MemoReclamation<'guard> {
 /// verification validates keys and uses ordinary revision-protected memo access.
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
-pub struct MemoReader<'db> {
-    mode: MemoReadMode<'db>,
+pub struct MemoReader<'db, Db: Database> {
+    mode: MemoReadMode<'db, Db>,
 }
 
 #[cfg(feature = "persistence")]
-enum MemoReadMode<'db> {
+enum MemoReadMode<'db, Db: Database> {
     Snapshot(&'db MemoInspection<'db, Db>),
     #[cfg(feature = "persistence")]
-    Current(&'db dyn crate::Database),
+    Current(&'db Db),
 }
 
 #[cfg(feature = "persistence")]
-impl<'db> MemoReader<'db> {
+impl<'db, Db: Database> MemoReader<'db, Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn snapshot(inspection: &'db MemoInspection<'db, Db>) -> Self {
         Self {
@@ -368,7 +372,7 @@ impl<'db> MemoReader<'db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn current(db: &'db dyn crate::Database) -> Self {
+    pub(crate) fn current(db: &'db Db) -> Self {
         Self {
             mode: MemoReadMode::Current(db),
         }
@@ -400,7 +404,7 @@ impl<'db> MemoReader<'db> {
                 }
                 // Ordinary access retains replaced allocations and locks the slot for this
                 // revision. It is safe even when another reader computes a replacement.
-                function.memo(zalsa, key.key_index())
+                function.memo( key.key_index())
             }
         }
     }
@@ -454,7 +458,7 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
 
     /// The ingredient at `index`: found in this storage, so it is its own.
     #[cfg(feature = "persistence")]
-    pub(crate) fn ingredient(&self, index: crate::IngredientIndex) -> Inspected<'storage> {
+    pub(crate) fn ingredient(&self, index: crate::IngredientIndex) -> Inspected<'storage, Db> {
         self.inspected(self.zalsa.ingredient_at(index))
     }
 
@@ -605,9 +609,9 @@ pub struct ExclusiveMemo<'guard> {
 /// the independent ownership index, so it cannot obtain an alias through storage.
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
-pub struct MemoMutation<'guard> {
+pub struct MemoMutation<'guard, Db: Database> {
     guard: crate::table::column::SlotGuardMut<'guard>,
-    ingredient: &'guard dyn crate::ingredient::Ingredient,
+    ingredient: crate::ingredient_at::Placed<'guard, Db>,
     #[cfg(feature = "persistence")]
     owner_index: &'guard std::sync::Arc<crate::ownership::OwnerIndex>,
     #[cfg(feature = "persistence")]
@@ -643,7 +647,7 @@ impl TrackedFieldMutation<'_> {
 }
 
 #[cfg(feature = "persistence")]
-impl<'guard> MemoMutation<'guard> {
+impl<'guard, Db: Database> MemoMutation<'guard, Db> {
     /// Puts `memo` in the slot of the column, which is of type `M` as the column is, and gives back the memo that was there. `published`
     /// is called with the memo that is in the slot, and the one it displaced.
     pub(crate) fn replace<M: Memo, Sh: crate::table::column::Shape>(
@@ -718,7 +722,7 @@ impl<'guard> MemoMutation<'guard> {
     }
 
     /// The ingredient, and the slot for it to mutate: the only place that makes an [`OwnMemo`].
-    fn split(self) -> (&'guard dyn crate::ingredient::Ingredient, OwnMemo<'guard>) {
+    fn split(self) -> (crate::ingredient_at::Placed<'guard, Db>, OwnMemo<'guard>) {
         let Self {
             guard,
             ingredient,
@@ -788,8 +792,8 @@ impl OwnMemo<'_> {
 /// Holds the exclusive guard through preparation, flushing, and payload release.
 /// Prepared batches and flush tokens never escape this transaction, so neither
 /// another storage nor a later memo allocation can consume them.
-pub(crate) struct SpillTransaction<'guard, 'storage, 'store> {
-    memos: &'guard mut ExclusiveMemos<'storage>,
+pub(crate) struct SpillTransaction<'guard, 'storage, 'store, Db: Database> {
+    memos: &'guard mut ExclusiveMemos<'storage, Db>,
     batch: Option<crate::spill::SpillBatch<'store>>,
     failure: Option<crate::SpillWriteError>,
 }
@@ -801,7 +805,7 @@ pub(crate) struct SpillCommit {
 }
 
 #[cfg(feature = "persistence")]
-impl SpillTransaction<'_, '_, '_> {
+impl<Db: Database> SpillTransaction<'_, '_, '_, Db> {
     pub(crate) fn prepare_all(&mut self, inputs: Option<&crate::hash::FxHashSet<Id>>) {
         let Some(batch) = self.batch.as_mut() else {
             return;
@@ -882,7 +886,7 @@ impl ExclusiveMemo<'_> {
 
 impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     #[cfg(feature = "persistence")]
-    pub(crate) fn reclamation(&mut self) -> MemoReclamation<'_> {
+    pub(crate) fn reclamation(&mut self) -> MemoReclamation<'_, Db> {
         MemoReclamation { zalsa: self.zalsa }
     }
 
@@ -959,7 +963,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn mutation(&mut self, key: DatabaseKeyIndex) -> Option<MemoMutation<'_>> {
+    pub(crate) fn mutation(&mut self, key: DatabaseKeyIndex) -> Option<MemoMutation<'_, Db>> {
         if !self.is_memo_slot(key) {
             return None;
         }
@@ -978,7 +982,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
                 },
             ..
         } = &mut *self.zalsa;
-        let ingredient = &*ingredients_vec[key.ingredient_index().as_u32() as usize];
+        let ingredient = crate::ingredient_at::Placed::new(&*ingredients_vec, key.ingredient_index());
         let (_, guard) = runtime
             .table_mut()
             .ingredient_and_guard_mut(key.key_index());
@@ -1007,7 +1011,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
         &'guard mut self,
         store: Option<&'store dyn crate::SpillStore>,
         ignore_encode_errors: bool,
-    ) -> SpillTransaction<'guard, 'storage, 'store> {
+    ) -> SpillTransaction<'guard, 'storage, 'store, Db> {
         SpillTransaction {
             memos: self,
             batch: store.map(|store| crate::spill::SpillBatch::new(store, ignore_encode_errors)),
@@ -1104,7 +1108,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
         index: IngredientIndex,
         created: &crate::hash::FxHashSet<Id>,
         emptied: Vec<Id>,
-    ) -> (Option<OwnedSlots>, Vec<Id>) {
+    ) -> (Option<OwnedSlots<Db>>, Vec<Id>) {
         let access = self.reclamation();
         let Some(function) = access.function(index) else {
             return (None, Vec::new());
@@ -1118,7 +1122,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
         &mut self,
         index: IngredientIndex,
         ids: Vec<Id>,
-    ) -> Option<OwnedSlots> {
+    ) -> Option<OwnedSlots<Db>> {
         let access = self.reclamation();
         Some(access.function(index)?.empty_slots(ids))
     }
@@ -1196,11 +1200,10 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
             let ingredient = self.zalsa.ingredient_at(key.ingredient_index());
             // An input's or a tracked struct's field changed when its record says it did; what else is not a query
             // (an interned value) is never written.
-            let _ = ingredient;
-            if !_.is_function() {
+            if !ingredient.is_function() {
                 return Look::Answer(
                     ingredient
-                        .field_changed_at(self.zalsa, key.key_index())
+                        .field_changed_at( key.key_index())
                         .is_some_and(|changed| changed > revision),
                 );
             }
