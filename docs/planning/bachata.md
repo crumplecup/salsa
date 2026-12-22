@@ -864,7 +864,26 @@ The interned LRU list is linked by id (no intrusive collections), and `Scratch` 
 `jars(..)`): each kind is a typed field of the handle's storage, reached through `HasScratch<S>`; the one unsafe left is the lifetime
 shortening in `ScratchCell::with` (a 33.8-instruction reach against 37.8 for the erased table).
 
-Still erased: the proc-macros (unaudited). The persistence codec is concrete: `Ingredient::serialize`/`deserialize` take the caller's serializer or deserializer (no `erased_serde`, no `restore/deserializer.rs`), and `save_segments` takes a `SegmentSink` (`ingredient_sizes` a `Measure`). Typed now: the event sink (`events(Sink)`), `KeptFieldSet`, `keep_fields_with`, layer memo slots (a nest of the jars), the keep and save passes, struct columns (by query index; each query takes its own memo), the tracer (a generic parameter), the replaced-memo log and publication (`SharedBox<T>` in the query's own queue; `OwnedMemo` and its vtable are gone), and `ErasedMemo` (a header and a flag). The ingredient nest is balanced. Gone since: the storage extension map (`TypeId` to `Arc<dyn Any>`), the `dyn ErasedSlot` of the cold `maybe_changed_after`, the boxed ownership resolver (a `fn` pointer now). Left on purpose, each with its reason: `rows.rs` keeps a table and scratch by `TypeId` in a thread-local, because the derived `Serialize`/`Deserialize` of a value is given no database to hold them (serde has no channel for one but a thread-local); the accumulated map is a sparse, per-memo map of accumulator types, and a typed one would be a slot per accumulator in every memo; `SpillStore` is one process-wide `Arc<dyn SpillStore>`, and making it the database's would put a `Zalsa` into `Memo::value`, which has none (a hot-path signature change, to be costed when it is done).
+Still erased: the proc-macros (unaudited). The persistence codec is concrete: `Ingredient::serialize`/`deserialize` take the caller's serializer or deserializer (no `erased_serde`, no `restore/deserializer.rs`), and `save_segments` takes a `SegmentSink` (`ingredient_sizes` a `Measure`). Typed now: the event sink (`events(Sink)`), `KeptFieldSet`, `keep_fields_with`, layer memo slots (a nest of the jars), the keep and save passes, struct columns (by query index; each query takes its own memo), the tracer (a generic parameter), the replaced-memo log and publication (`SharedBox<T>` in the query's own queue; `OwnedMemo` and its vtable are gone), and `ErasedMemo` (a header and a flag). The ingredient nest is balanced. Gone since: the storage extension map (`TypeId` to `Arc<dyn Any>`), the `dyn ErasedSlot` of the cold `maybe_changed_after`, the boxed ownership resolver (a `fn` pointer now). Left on purpose, each with its reason: `rows.rs` keeps a table and scratch by `TypeId` in a thread-local, because the derived `Serialize`/`Deserialize` of a value is given no database to hold them (serde has no channel for one but a thread-local); the accumulated map is not left on purpose: it is next (see "The accumulated map" below); `SpillStore` is one process-wide `Arc<dyn SpillStore>`, and making it the database's would put a `Zalsa` into `Memo::value`, which has none (a hot-path signature change, to be costed when it is done).
+
+### The accumulated map (2026-12-22): pillar 3, the last erased per-memo store
+
+Today a memo's accumulated values are `HashMap<IngredientIndex, Box<dyn AnyAccumulated>>` inside `QueryRevisionsExtra`, and every read is
+a hash lookup and a `downcast().unwrap()` (the three "typed map" panics of the census), with a `SavedAccumulated` downcast special case for
+a restored map that is not yet read. The type is known at every access (`accumulate::<A>`, `values::<A>`), so this is pillar 3 ("the value
+has the type the column says") for the one store the column work did not reach.
+
+The design is a token, not a slot per accumulator in every memo (that reading was wrong): each ingredient says what it contributes to a
+memo as an associated type, `()` for everything but an accumulator, whose cell is `Option<Box<Accumulated<A>>>` (live values, or saved
+bytes until read). The jar nest combines them as `Slots` does, so a non-accumulator is zero bytes, an accumulator is 8 bytes, and only in the
+memos that already pay for the boxed `QueryRevisionsExtra`. A read or write projects to the cell through the `StoresJar` path that `Has<A>`
+already proves, as a field offset. Saving walks the nest in jar order, which is ascending ingredient index.
+
+Where it sits: not a blocker for anything above it (nothing reads the map but the accumulated reads, the contribution snapshot and the
+memo's save and restore), and nothing above waits for it. It is placed before wave 3 because the cost is a `Db` parameter on `ZalsaLocal`,
+`ActiveQuery`, `QueryRevisions`, `MemoHeader` and `ContributionSnapshot`, and pillar 5 (`Origin<'a>` in `zalsa_local`, 30 unsafe) and the
+typed output edge (which changes the packed edge in `QueryRevisions`) edit those same types: the parameter is paid once, first, not threaded
+through twice. Measured by `struct_path` (no accumulators: cells are zero-sized, expect no change) and an accumulator-heavy bench.
 
 ### Done so far
 
