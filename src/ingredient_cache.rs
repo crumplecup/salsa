@@ -68,6 +68,21 @@ impl<'z, I, Db: Database> Bound<'z, I, Db> {
 }
 
 impl<'z, I: ?Sized, Db: Database> Bound<'z, I, Db> {
+    /// An ingredient of the jar `J` in `zalsa`, found by `part` in the ingredients of the jar, with the storage it was found in.
+    #[inline(always)]
+    pub fn of_jar_part<J: crate::ingredient::Jar<Db>>(
+        zalsa: &'z Zalsa<Db>,
+        part: impl FnOnce(&'z J::Ingredients) -> &'z I,
+    ) -> Self
+    where
+        Db: crate::zalsa::StoresJar<J>,
+    {
+        Self {
+            zalsa,
+            ingredient: part(<Db as crate::zalsa::StoresJar<J>>::jar(zalsa)),
+        }
+    }
+
     /// The ingredient that a method was called on, with the storage it was given as the one the ingredient was found in (`own`: an
     /// [`OwnStorage`], which only the lookups that find an ingredient in a storage make): the pair is the one the call gave.
     #[inline(always)]

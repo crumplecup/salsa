@@ -400,6 +400,10 @@ impl<C: Configuration> IngredientImpl<C> {
 }
 
 impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
+    fn entry_keys(&self, _zalsa: crate::ingredient::OwnZalsa<'_, Db>) -> Vec<DatabaseKeyIndex> {
+        self.entries().map(|entry| entry.key()).collect()
+    }
+
     #[cfg(feature = "persistence")]
     fn inspect_ids(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>) -> Vec<Id> {
         self.entries().map(|entry| entry.key.key_index()).collect()

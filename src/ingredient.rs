@@ -14,6 +14,10 @@ use crate::{DatabaseKeyIndex, Id, Revision};
 ///
 /// Each type implementing jar can be added to the database at most once.
 pub trait Jar<Db: Database>: Any {
+    /// Where the struct that this jar is of has its ingredient, among the ingredients of the jar: the first, unless the jar makes an
+    /// ingredient of its own struct after the one of its function.
+    const STRUCT_AT: u32 = 0;
+
     /// The struct jars this jar is wired to: a tuple of `Box<S>` for each (the box only makes the tuple's types the struct jars' own), which
     /// the database's wiring has to have all of.
     type Deps;
@@ -132,6 +136,10 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         false
     }
 
+    /// The keys of the live structs of this ingredient, for a struct ingredient; none for any other.
+    fn entry_keys(&self, _zalsa: OwnZalsa<'_, Db>) -> Vec<DatabaseKeyIndex> {
+        Vec::new()
+    }
     #[cfg(feature = "persistence")]
     /// Whether the ids this ingredient is read by are slots of the table, as the ids of the fields of a struct are:
     /// not for a keyed dependency, whose keys stand for something outside the database.

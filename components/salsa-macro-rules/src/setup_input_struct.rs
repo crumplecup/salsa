@@ -236,12 +236,6 @@ macro_rules! setup_input_struct {
                 fn indices() -> $zalsa::IngredientIndices {
                     <$Db as $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>>::FIRST.into()
                 }
-
-                fn entries(
-                    zalsa: &$zalsa::Zalsa<$Db>
-                ) -> impl Iterator<Item = $zalsa::DatabaseKeyIndex> + '_ {
-                    <$Configuration>::ingredient_(zalsa).entries().map(|entry| entry.key())
-                }
             }
 
             impl $zalsa::Detachable for $Struct {

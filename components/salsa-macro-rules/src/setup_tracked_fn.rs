@@ -96,18 +96,21 @@ macro_rules! setup_tracked_fn {
             $zalsa:ident,
             $Configuration:ident,
             $InternedData:ident,
-            $FN_CACHE:ident,
-            $INTERN_CACHE:ident,
+            $FnConfiguration:ident,
+            $DB:ident,
             $inner:ident,
         ]
     ) => {
         // Suppress this clippy lint because we sometimes require `'db` where the ordinary Rust rules would not.
         #[allow(clippy::needless_lifetimes)]
         $(#[$attr])*
-        $vis fn $fn_name<$db_lt>(
-            $db: &$db_lt dyn $Db,
+        $vis fn $fn_name<$db_lt, $DB>(
+            $db: &$db_lt $DB,
             $($input_id: $input_ty,)*
-        ) -> ::salsa::plumbing::return_mode_ty!(($return_mode, __), $db_lt, $output_ty) {
+        ) -> ::salsa::plumbing::return_mode_ty!(($return_mode, __), $db_lt, $output_ty)
+        where
+            $DB: $Db + ::salsa::plumbing::StoresJar<$fn_name>,
+        {
             use ::salsa::plumbing as $zalsa;
 
             $zalsa::macro_if! { $track_sites =>
@@ -159,21 +162,18 @@ macro_rules! setup_tracked_fn {
         const _: () = {
             use ::salsa::plumbing as $zalsa;
 
-            // As visible as the jar, which names it in the types of its ingredients.
+            // As visible as the jar, which names it in the types of its ingredients. It is the configuration of what interns the
+            // arguments of the function, which is what no database is a parameter of.
             #[doc(hidden)]
             $vis struct $Configuration;
 
-            $zalsa::register_jar! {
-                $zalsa::ErasedJar::erase::<$fn_name>()
-            }
+            // The configuration of the function, of the database it is run in: as visible as the jar.
+            #[doc(hidden)]
+            $vis struct $FnConfiguration<$DB>(::std::marker::PhantomData<fn() -> $DB>);
 
-            impl $zalsa::HasJar for $fn_name {
+            impl<$DB: $Db> $zalsa::HasJar<$DB> for $fn_name {
                 type Jar = $fn_name;
-                const KIND: $zalsa::JarKind = $zalsa::JarKind::TrackedFn;
             }
-
-            static $FN_CACHE: $zalsa::IngredientCache<$zalsa::function::IngredientImpl<$Configuration>> =
-                $zalsa::IngredientCache::new();
 
             $zalsa::macro_if! {
                 if $needs_interner {
@@ -191,26 +191,10 @@ macro_rules! setup_tracked_fn {
                         ::std::marker::PhantomData<fn() -> &$db_lt ()>,
                     );
 
-                    static $INTERN_CACHE: $zalsa::IngredientCache<$zalsa::interned::IngredientImpl<$Configuration>> =
-                        $zalsa::IngredientCache::new();
-
                     impl $zalsa::SalsaStructInDb for $InternedData<'_> {
                         const LEAF_TYPE_IDS: &'static [$zalsa::TypeId] = &[$zalsa::TypeId::of::<$InternedData>()];
 
-                        fn lookup_ingredient_index(aux: &$zalsa::Zalsa) -> $zalsa::IngredientIndices {
-                            $zalsa::IngredientIndices::empty()
-                        }
-
-                        fn register(_: &mut $zalsa::Registrar) -> $zalsa::IngredientIndices {
-                            $zalsa::IngredientIndices::empty()
-                        }
-
-                        fn entries(
-                            zalsa: &$zalsa::Zalsa
-                        ) -> impl Iterator<Item = $zalsa::DatabaseKeyIndex> + '_ {
-                            let ingredient_index = zalsa.lookup_jar_by_type::<$fn_name>().successor(0);
-                            $zalsa::interned::IngredientImpl::entries(<$Configuration>::intern_ingredient_bound_(zalsa)).map(|entry| entry.key())
-                        }
+                        type Deps = ::std::boxed::Box<$fn_name>;
 
                         #[inline]
                         fn cast(id: $zalsa::Id, type_id: ::core::any::TypeId) -> Option<Self> {
@@ -225,19 +209,19 @@ macro_rules! setup_tracked_fn {
 
 
                         #[inline]
-                        fn guard_if_of(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Option<$zalsa::SlotGuard<'_, Self::Shape>> {
+                        fn guard_if_of<$DB: $zalsa::Database>(zalsa: &$zalsa::Zalsa<$DB>, id: $zalsa::Id) -> $zalsa::Option<$zalsa::SlotGuard<'_, Self::Shape>> {
                             zalsa.guard_if_of::<$zalsa::interned::Value<$Configuration>>(id)
                         }
 
                         #[inline]
-                        fn guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
+                        fn guard<$DB: $zalsa::Database>(zalsa: &$zalsa::Zalsa<$DB>, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
                             zalsa.guard::<$zalsa::interned::Value<$Configuration>>(id)
                         }
 
                         type Fate = $zalsa::Immortal;
 
                         #[inline]
-                        fn try_guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
+                        fn try_guard<$DB: $zalsa::Database>(zalsa: &$zalsa::Zalsa<$DB>, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
                             zalsa.try_guard::<$zalsa::interned::Value<$Configuration>>(id)
                         }
                     }
@@ -338,57 +322,6 @@ macro_rules! setup_tracked_fn {
                 }
             }
 
-            impl $Configuration {
-                fn fn_ingredient(db: &dyn $Db) -> &$zalsa::function::IngredientImpl<$Configuration> {
-                    let zalsa = db.zalsa();
-                    Self::fn_ingredient_(db, zalsa).ingredient()
-                }
-
-                #[inline]
-                fn fn_ingredient_<'z>(db: &dyn $Db, zalsa: &'z $zalsa::Zalsa) -> $zalsa::Bound<'z, $zalsa::function::IngredientImpl<$Configuration>> {
-                    // The ingredient at offset 0 in `$fn_name` is said to have type
-                    // `function::IngredientImpl<$Configuration>`, which the cache looks at before it
-                    // keeps it.
-                    let ingredient = $FN_CACHE.get_or_create::<$fn_name, 0>(zalsa);
-                    ingredient.get_or_init(|| <dyn $Db as $Db>::zalsa_register_downcaster(db));
-                    ingredient
-                }
-
-                pub fn fn_ingredient_mut(db: &mut dyn $Db) -> &mut $zalsa::function::IngredientImpl<Self> {
-                    let view = <dyn $Db as $Db>::zalsa_register_downcaster(db);
-                    let zalsa_mut = db.zalsa_mut();
-                    let (ingredient, _) = zalsa_mut.lookup_jar_ingredient_mut::<$fn_name>();
-                    let ingredient = ingredient.assert_type_mut::<$zalsa::function::IngredientImpl<Self>>();
-                    ingredient.get_or_init(|| view);
-                    ingredient
-                }
-
-                $zalsa::macro_if! { $needs_interner =>
-                    fn intern_ingredient(
-                        zalsa: &$zalsa::Zalsa,
-                    ) -> &$zalsa::interned::IngredientImpl<$Configuration> {
-                        Self::intern_ingredient_(zalsa)
-                    }
-
-                    #[inline]
-                    fn intern_ingredient_<'z>(
-                        zalsa: &'z $zalsa::Zalsa
-                    ) -> &'z $zalsa::interned::IngredientImpl<$Configuration> {
-                        Self::intern_ingredient_bound_(zalsa).ingredient()
-                    }
-
-                    #[inline]
-                    fn intern_ingredient_bound_<'z>(
-                        zalsa: &'z $zalsa::Zalsa
-                    ) -> $zalsa::Bound<'z, $zalsa::interned::IngredientImpl<$Configuration>> {
-                        // When an interner is needed, the ingredient at offset 1 in `$fn_name` is
-                        // said to have type `interned::IngredientImpl<$Configuration>`, which the
-                        // cache looks at before it keeps it.
-                        $INTERN_CACHE.get_or_create::<$fn_name, 1>(zalsa)
-                    }
-                }
-            }
-
             $zalsa::macro_if! {
                 if $needs_interner {
                     // There is no `in_query` for a query with arguments to intern: what it gives back would have to live
@@ -397,15 +330,18 @@ macro_rules! setup_tracked_fn {
                         /// The query for arguments that a session interns: they are interned in the
                         /// session's own storage, so the key they make is of it, which its type says.
                         #[allow(clippy::needless_lifetimes)]
-                        pub fn in_session<$db_lt, '__salsa_b>(
-                            session: &$zalsa::Session<$db_lt, '__salsa_b, dyn $Db>,
+                        pub fn in_session<$db_lt, '__salsa_b, $DB>(
+                            session: &$zalsa::Session<$db_lt, '__salsa_b, $DB>,
                             $($input_id: $input_ty,)*
-                        ) -> $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty) {
+                        ) -> $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty)
+                        where
+                            $DB: $Db + $zalsa::StoresJar<$fn_name>,
+                        {
                             let key = session.intern::<$Configuration, _>(
-                                $Configuration::intern_ingredient_,
+                                $fn_name::intern_ingredient_::<$DB>,
                                 ($($input_id),*),
                             );
-                            let result = session.fetch::<$Configuration>($Configuration::fn_ingredient_, key);
+                            let result = session.fetch::<$FnConfiguration<$DB>>($fn_name::fn_ingredient_::<$DB>, key);
                             $zalsa::return_mode_expression!(($return_mode, __), $output_ty, result,)
                         }
                     }
@@ -414,12 +350,15 @@ macro_rules! setup_tracked_fn {
                         /// The query for a key that a session has adopted: it is of the session's
                         /// database, which its type says, so the database is not asked.
                         #[allow(clippy::needless_lifetimes)]
-                        pub fn in_session<$db_lt, '__salsa_b>(
-                            session: &$zalsa::Session<$db_lt, '__salsa_b, dyn $Db>,
+                        pub fn in_session<$db_lt, '__salsa_b, $DB>(
+                            session: &$zalsa::Session<$db_lt, '__salsa_b, $DB>,
                             $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*
-                        ) -> $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty) {
-                            let result = session.fetch::<$Configuration>(
-                                $Configuration::fn_ingredient_,
+                        ) -> $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty)
+                        where
+                            $DB: $Db + $zalsa::StoresJar<$fn_name>,
+                        {
+                            let result = session.fetch::<$FnConfiguration<$DB>>(
+                                $fn_name::fn_ingredient_::<$DB>,
                                 $($input_id),*
                             );
                             $zalsa::return_mode_expression!(($return_mode, __), $output_ty, result,)
@@ -427,12 +366,15 @@ macro_rules! setup_tracked_fn {
 
                         /// The same, read by the query that is running, and held: see [`Seared`].
                         #[allow(clippy::needless_lifetimes)]
-                        pub fn in_query<$db_lt, '__salsa_b>(
-                            query: &$zalsa::Query<$db_lt, '__salsa_b, dyn $Db>,
+                        pub fn in_query<$db_lt, '__salsa_b, $DB>(
+                            query: &$zalsa::Query<$db_lt, '__salsa_b, $DB>,
                             $($input_id: $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty>,)*
-                        ) -> $zalsa::Seared<$db_lt, '__salsa_b, $output_ty> {
-                            query.read::<$Configuration>(
-                                $Configuration::fn_ingredient_,
+                        ) -> $zalsa::Seared<$db_lt, '__salsa_b, $output_ty>
+                        where
+                            $DB: $Db + $zalsa::StoresJar<$fn_name>,
+                        {
+                            query.read::<$FnConfiguration<$DB>>(
+                                $fn_name::fn_ingredient_::<$DB>,
                                 $($input_id),*
                             )
                         }
@@ -443,26 +385,24 @@ macro_rules! setup_tracked_fn {
             $zalsa::macro_if! { $expose =>
                 $zalsa::macro_if! {
                     if $track_sites {
-                impl $zalsa::TrackedFn for __SalsaFn {
-                    type Db = dyn $Db;
+                impl<$DB: $Db + $zalsa::StoresJar<$fn_name>> $zalsa::TrackedFn<$DB> for __SalsaFn {
                     type Input<$db_lt> = ($($input_ty,)*);
                     type Returned<$db_lt> = $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty);
 
                     #[inline(always)]
                     #[track_caller]
-                    fn call<$db_lt>(&self, db: &$db_lt dyn $Db, input: Self::Input<$db_lt>) -> Self::Returned<$db_lt> {
+                    fn call<$db_lt>(&self, db: &$db_lt $DB, input: Self::Input<$db_lt>) -> Self::Returned<$db_lt> {
                         let ($($input_id,)*) = input;
                         $fn_name(db, $($input_id),*)
                     }
                 }
                     } else {
-                impl $zalsa::TrackedFn for __SalsaFn {
-                    type Db = dyn $Db;
+                impl<$DB: $Db + $zalsa::StoresJar<$fn_name>> $zalsa::TrackedFn<$DB> for __SalsaFn {
                     type Input<$db_lt> = ($($input_ty,)*);
                     type Returned<$db_lt> = $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty);
 
                     #[inline(always)]
-                    fn call<$db_lt>(&self, db: &$db_lt dyn $Db, input: Self::Input<$db_lt>) -> Self::Returned<$db_lt> {
+                    fn call<$db_lt>(&self, db: &$db_lt $DB, input: Self::Input<$db_lt>) -> Self::Returned<$db_lt> {
                         let ($($input_id,)*) = input;
                         $fn_name(db, $($input_id),*)
                     }
@@ -473,26 +413,26 @@ macro_rules! setup_tracked_fn {
                 $zalsa::macro_if! {
                     if $needs_interner {
                     } else {
-                        impl $zalsa::KeyedFn for __SalsaFn {
-                            type Key<$db_lt> = <$Configuration as $zalsa::function::Configuration>::SalsaStruct<$db_lt>;
-                            type Output<$db_lt> = <$Configuration as $zalsa::function::Configuration>::Output<$db_lt>;
+                        impl<$DB: $Db + $zalsa::StoresJar<$fn_name>> $zalsa::KeyedFn<$DB> for __SalsaFn {
+                            type Key<$db_lt> = <$FnConfiguration<$DB> as $zalsa::function::Configuration>::SalsaStruct<$db_lt>;
+                            type Output<$db_lt> = <$FnConfiguration<$DB> as $zalsa::function::Configuration>::Output<$db_lt>;
 
                             #[inline(always)]
                             fn fetch<'__salsa_s, '__salsa_b>(
                                 &self,
-                                session: &$zalsa::Session<'__salsa_s, '__salsa_b, dyn $Db>,
+                                session: &$zalsa::Session<'__salsa_s, '__salsa_b, $DB>,
                                 key: $zalsa::Branded<'__salsa_s, '__salsa_b, Self::Key<'__salsa_s>>,
                             ) -> &'__salsa_s Self::Output<'__salsa_s> {
-                                session.fetch::<$Configuration>($Configuration::fn_ingredient_, key)
+                                session.fetch::<$FnConfiguration<$DB>>($fn_name::fn_ingredient_::<$DB>, key)
                             }
 
                             #[inline(always)]
                             fn read<'__salsa_s, '__salsa_b>(
                                 &self,
-                                query: &$zalsa::Query<'__salsa_s, '__salsa_b, dyn $Db>,
+                                query: &$zalsa::Query<'__salsa_s, '__salsa_b, $DB>,
                                 key: $zalsa::Branded<'__salsa_s, '__salsa_b, Self::Key<'__salsa_s>>,
                             ) -> $zalsa::Seared<'__salsa_s, '__salsa_b, Self::Output<'__salsa_s>> {
-                                query.read::<$Configuration>($Configuration::fn_ingredient_, key)
+                                query.read::<$FnConfiguration<$DB>>($fn_name::fn_ingredient_::<$DB>, key)
                             }
                         }
                     }
@@ -501,7 +441,7 @@ macro_rules! setup_tracked_fn {
 
             $($assert_output_is_salsa_value_or_static)*
 
-            impl $zalsa::function::Configuration for $Configuration {
+            impl<$DB: $Db> $zalsa::function::Configuration for $FnConfiguration<$DB> {
                 const LOCATION: $zalsa::Location = $zalsa::Location {
                     file: file!(),
                     line: line!(),
@@ -509,7 +449,7 @@ macro_rules! setup_tracked_fn {
                 const DEBUG_NAME: &'static str = concat!($(stringify!($self_ty), "::", )? stringify!($fn_name));
                 const PERSIST: bool = $persist;
 
-                type DbView = dyn $Db;
+                type DbView = $DB;
 
                 type SalsaStruct<$db_lt> = $InternedData<$db_lt>;
 
@@ -560,7 +500,7 @@ macro_rules! setup_tracked_fn {
                 }
 
                 fn recover_from_cycle<$db_lt>(
-                    db: &$db_lt dyn $Db,
+                    db: &$db_lt $DB,
                     cycle: &::salsa::Cycle,
                     last_provisional_value: &Self::Output<$db_lt>,
                     value: Self::Output<$db_lt>,
@@ -569,10 +509,10 @@ macro_rules! setup_tracked_fn {
                     $($cycle_recovery_fn)*(db, cycle, last_provisional_value, value, $($input_id),*)
                 }
 
-                fn id_to_input<$db_lt>(zalsa: &$db_lt $zalsa::Zalsa, key: ::salsa::Id) -> Self::Input<$db_lt> {
+                fn id_to_input<$db_lt, __SalsaDb: $zalsa::Database>(zalsa: &$db_lt $zalsa::Zalsa<__SalsaDb>, key: ::salsa::Id) -> Self::Input<$db_lt> {
                     $zalsa::macro_if! {
                         if $needs_interner {
-                            $Configuration::intern_ingredient_(zalsa).data(zalsa, key).clone()
+                            $zalsa::interned::IngredientImpl::<$Configuration>::fields_by_id(zalsa, key).clone()
                         } else {
                             $zalsa::FromIdWithDb::from_id(key, zalsa)
                         }
@@ -607,63 +547,54 @@ macro_rules! setup_tracked_fn {
                 }
             }
 
-            impl $zalsa::TrackedFnJar for $fn_name {}
+            impl<$DB: $Db> $zalsa::TrackedFnJar<$DB> for $fn_name {}
 
-            impl $zalsa::Jar for $fn_name {
-                // The indices of the structs this function is over: they are added before it if they are not in, so there is no order that
-                // the jars must be given in.
-                type Deps = $zalsa::IngredientIndices;
+            impl<$DB: $Db> $zalsa::Jar<$DB> for $fn_name {
+                // Where the struct the function is over has its ingredient: after the function's own, if the function interns its arguments.
+                const STRUCT_AT: u32 = $zalsa::macro_if! { if $needs_interner { 1 } else { 0 } };
 
-                type Ingredients = $zalsa::macro_if! {
+                // The structs this function is over: its own jar, if it interns its arguments, and otherwise the jars of its struct, which
+                // the database has to have all of.
+                type Deps = $zalsa::macro_if! {
                     if $needs_interner {
-                        (
-                            $zalsa::function::IngredientImpl<$Configuration>,
-                            $zalsa::interned::IngredientImpl<$Configuration>,
-                        )
+                        ::std::boxed::Box<$fn_name>
                     } else {
-                        $zalsa::function::IngredientImpl<$Configuration>
+                        <$InternedData<'static> as $zalsa::SalsaStructInDb>::Deps
                     }
                 };
 
-                fn dependencies(registrar: &mut $zalsa::Registrar) -> Self::Deps {
-                    $zalsa::macro_if! {
-                        if $needs_interner {
-                            $zalsa::IngredientIndices::empty()
-                        } else {
-                            <$InternedData as $zalsa::SalsaStructInDb>::register(registrar)
-                        }
+                type Ingredients = $zalsa::macro_if! {
+                    if $needs_interner {
+                        $zalsa::Pair<
+                            $zalsa::function::IngredientImpl<$FnConfiguration<$DB>>,
+                            $zalsa::interned::IngredientImpl<$Configuration>,
+                        >
+                    } else {
+                        $zalsa::function::IngredientImpl<$FnConfiguration<$DB>>
                     }
-                }
+                };
 
-                fn create_ingredients(
-                    registrar: &mut $zalsa::Registrar,
+                fn create_ingredients<W: $zalsa::Wires<Self::Deps>>(
                     first_index: $zalsa::IngredientIndex,
-                    deps: Self::Deps,
+                    wiring: &W,
                 ) -> Self::Ingredients {
-                    let struct_index: $zalsa::IngredientIndices = $zalsa::macro_if! {
-                        if $needs_interner {
-                            first_index.successor(0).into()
-                        } else {
-                            deps
-                        }
-                    };
-
                     $zalsa::macro_if! { $needs_interner =>
+                        let mut columns = ::std::option::Option::None;
+                        wiring.each(&mut |wired| columns = ::std::option::Option::Some(wired.columns()));
                         let intern_ingredient = <$zalsa::interned::IngredientImpl<$Configuration>>::new(
                             first_index.successor(0),
-                            registrar.columns_for(first_index.successor(0)),
+                            columns.unwrap_or_default(),
                         );
                     }
 
-                    let fn_ingredient = <$zalsa::function::IngredientImpl<$Configuration>>::new(
-                        registrar,
+                    let fn_ingredient = <$zalsa::function::IngredientImpl<$FnConfiguration<$DB>>>::new::<Self::Deps, W>(
+                        wiring,
                         first_index,
-                        struct_index,
                         $capacity,
                     );
                     $zalsa::macro_if! {
                         if $needs_interner {
-                            (fn_ingredient, intern_ingredient)
+                            $zalsa::Pair(fn_ingredient, intern_ingredient)
                         } else {
                             fn_ingredient
                         }
@@ -677,21 +608,24 @@ macro_rules! setup_tracked_fn {
                     /// `AccumulatorReadError` if saved payloads cannot be read.
                     /// Use `try_accumulated` to handle these errors as a `Result`.
                     #[track_caller]
-                    pub fn accumulated<$db_lt, A: ::salsa::Accumulator>(
-                        $db: &$db_lt dyn $Db,
+                    pub fn accumulated<$db_lt, $DB, A: ::salsa::Accumulator>(
+                        $db: &$db_lt $DB,
                         $($input_id: $interned_input_ty,)*
-                    ) -> Vec<&$db_lt A> {
+                    ) -> Vec<&$db_lt A>
+                    where
+                        $DB: $Db + $zalsa::StoresJar<$fn_name> + $zalsa::StoresJar<$zalsa::accumulator::JarImpl<A>>,
+                    {
                         use ::salsa::plumbing as $zalsa;
                         let key = $zalsa::macro_if! {
                             if $needs_interner {{
                                 let (zalsa, zalsa_local) = $db.zalsas();
-                                $Configuration::intern_ingredient(zalsa).intern_id(zalsa, zalsa_local, ($($input_id),*))
+                                $fn_name::intern_ingredient_(zalsa).intern_id(zalsa, zalsa_local, ($($input_id),*))
                             }} else {
                                 $zalsa::AsId::as_id(&($($input_id),*))
                             }
                         };
 
-                        $Configuration::fn_ingredient_($db, $db.zalsa()).accumulated_by::<A>($db, key)
+                        $fn_name::fn_ingredient_($db, $db.zalsa()).accumulated_by::<A>($db, key)
                     }
 
                     /// Reads accumulated values, returning errors from persisted
@@ -700,32 +634,38 @@ macro_rules! setup_tracked_fn {
                     /// Errors record this call site; `#[track_caller]` helpers
                     /// can forward the location of their own callers.
                     #[track_caller]
-                    pub fn try_accumulated<$db_lt, A: ::salsa::Accumulator>(
-                        $db: &$db_lt dyn $Db,
+                    pub fn try_accumulated<$db_lt, $DB, A: ::salsa::Accumulator>(
+                        $db: &$db_lt $DB,
                         $($input_id: $interned_input_ty,)*
-                    ) -> ::std::result::Result<Vec<&$db_lt A>, ::salsa::AccumulatorReadError> {
+                    ) -> ::std::result::Result<Vec<&$db_lt A>, ::salsa::AccumulatorReadError>
+                    where
+                        $DB: $Db + $zalsa::StoresJar<$fn_name> + $zalsa::StoresJar<$zalsa::accumulator::JarImpl<A>>,
+                    {
                         use ::salsa::plumbing as $zalsa;
                         let key = $zalsa::macro_if! {
                             if $needs_interner {{
                                 let (zalsa, zalsa_local) = $db.zalsas();
-                                $Configuration::intern_ingredient(zalsa).intern_id(zalsa, zalsa_local, ($($input_id),*))
+                                $fn_name::intern_ingredient_(zalsa).intern_id(zalsa, zalsa_local, ($($input_id),*))
                             }} else {
                                 $zalsa::AsId::as_id(&($($input_id),*))
                             }
                         };
 
-                        $Configuration::fn_ingredient_($db, $db.zalsa()).try_accumulated_by::<A>($db, key)
+                        $fn_name::fn_ingredient_($db, $db.zalsa()).try_accumulated_by::<A>($db, key)
                     }
                 }
 
                 $zalsa::macro_if! { $is_specifiable =>
-                    pub fn specify<$db_lt>(
-                        $db: &$db_lt dyn $Db,
+                    pub fn specify<$db_lt, $DB>(
+                        $db: &$db_lt $DB,
                         $($input_id: $interned_input_ty,)*
                         value: $output_ty,
-                    ) {
+                    )
+                    where
+                        $DB: $Db + $zalsa::StoresJar<$fn_name>,
+                    {
                         let key = $zalsa::AsId::as_id(&($($input_id),*));
-                        $Configuration::fn_ingredient_($db, $db.zalsa()).specify_and_record(
+                        $fn_name::fn_ingredient_($db, $db.zalsa()).specify_and_record(
                             $db,
                             key,
                             value,
@@ -736,13 +676,16 @@ macro_rules! setup_tracked_fn {
                 $zalsa::macro_if! { $is_specifiable =>
                     /// As `specify`, for a struct that the running query made: `query` is the proof that one is running, and `made`
                     /// that it made the struct, so neither is looked for, and a struct that it did not make is not accepted.
-                    pub fn specify_in<$db_lt, '__salsa_b>(
-                        query: &$zalsa::Query<$db_lt, '__salsa_b, dyn $Db>,
+                    pub fn specify_in<$db_lt, '__salsa_b, $DB>(
+                        query: &$zalsa::Query<$db_lt, '__salsa_b, $DB>,
                         $($input_id: $zalsa::Made<$db_lt, '__salsa_b, $interned_input_ty>,)*
                         value: $output_ty,
-                    ) {
+                    )
+                    where
+                        $DB: $Db + $zalsa::StoresJar<$fn_name>,
+                    {
                         let key = $zalsa::AsId::as_id(&($($input_id.id()),*));
-                        $Configuration::fn_ingredient_(query.db(), query.zalsa()).specify_made(query, key, value)
+                        $fn_name::fn_ingredient_(query.db(), query.zalsa()).specify_made(query, key, value)
                     }
                 }
 
@@ -753,30 +696,52 @@ macro_rules! setup_tracked_fn {
                     /// cancellation. If you invoke it while a snapshot exists, it
                     /// will block until that snapshot is dropped -- if that snapshot
                     /// is owned by the current thread, this could trigger deadlock.
-                    fn $setter(db: &mut dyn $Db, value: usize) {
-                        $Configuration::fn_ingredient_mut(db).set_capacity(value);
+                    fn $setter<$DB>(db: &mut $DB, value: usize)
+                    where
+                        $DB: $Db + $zalsa::StoresJar<$fn_name>,
+                    {
+                        $fn_name::fn_ingredient_mut(db).set_capacity(value);
                     }
                 )?
 
                 $zalsa::macro_if! { $needs_interner =>
                     #[inline]
-                    fn intern_ingredient_(
-                        zalsa: &$zalsa::Zalsa,
-                    ) -> &$zalsa::interned::IngredientImpl<$Configuration> {
-                        $Configuration::intern_ingredient_(zalsa)
+                    fn intern_ingredient_<'z, $DB>(
+                        zalsa: &'z $zalsa::Zalsa<$DB>,
+                    ) -> &'z $zalsa::interned::IngredientImpl<$Configuration>
+                    where
+                        $DB: $Db + $zalsa::StoresJar<$fn_name>,
+                    {
+                        Self::intern_ingredient_bound_(zalsa).ingredient()
                     }
 
                     #[inline]
-                    fn intern_ingredient_bound_(
-                        zalsa: &$zalsa::Zalsa,
-                    ) -> $zalsa::Bound<'_, $zalsa::interned::IngredientImpl<$Configuration>> {
-                        $Configuration::intern_ingredient_bound_(zalsa)
+                    fn intern_ingredient_bound_<'z, $DB>(
+                        zalsa: &'z $zalsa::Zalsa<$DB>,
+                    ) -> $zalsa::Bound<'z, $zalsa::interned::IngredientImpl<$Configuration>, $DB>
+                    where
+                        $DB: $Db + $zalsa::StoresJar<$fn_name>,
+                    {
+                        $zalsa::Bound::of_jar_part::<$fn_name>(zalsa, |jar| &jar.1)
                     }
                 }
 
                 #[inline]
-                fn fn_ingredient_<'z>(db: &dyn $Db, zalsa: &'z $zalsa::Zalsa) -> $zalsa::Bound<'z, $zalsa::function::IngredientImpl<$Configuration>> {
-                    $Configuration::fn_ingredient_(db, zalsa)
+                fn fn_ingredient_<'z, $DB>(_db: &$DB, zalsa: &'z $zalsa::Zalsa<$DB>) -> $zalsa::Bound<'z, $zalsa::function::IngredientImpl<$FnConfiguration<$DB>>, $DB>
+                where
+                    $DB: $Db + $zalsa::StoresJar<$fn_name>,
+                {
+                    $zalsa::Bound::of_jar::<$fn_name>(zalsa)
+                }
+
+                fn fn_ingredient_mut<$DB>(db: &mut $DB) -> &mut $zalsa::function::IngredientImpl<$FnConfiguration<$DB>>
+                where
+                    $DB: $Db + $zalsa::StoresJar<$fn_name>,
+                {
+                    let jar = db.zalsa_mut().jar_mut::<$fn_name>();
+                    $zalsa::macro_if! {
+                        if $needs_interner { &mut jar.0 } else { jar }
+                    }
                 }
             }
         };

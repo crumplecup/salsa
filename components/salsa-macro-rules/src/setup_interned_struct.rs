@@ -349,12 +349,6 @@ macro_rules! setup_interned_struct {
                 fn indices() -> $zalsa::IngredientIndices {
                     <$Db as $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>>::FIRST.into()
                 }
-
-                fn entries(
-                    zalsa: &$zalsa::Zalsa<$Db>
-                ) -> impl Iterator<Item = $zalsa::DatabaseKeyIndex> + '_ {
-                    $zalsa_struct::IngredientImpl::entries(<$Configuration>::ingredient_bound(zalsa)).map(|entry| entry.key())
-                }
             }
 
             $zalsa::macro_if! { $persist =>

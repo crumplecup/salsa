@@ -1476,10 +1476,6 @@ mod _memory_usage {
         fn indices() -> crate::memo_ingredient_indices::IngredientIndices {
             crate::memo_ingredient_indices::IngredientIndices::empty()
         }
-
-        fn entries(_: &Zalsa<Db>) -> impl Iterator<Item = crate::DatabaseKeyIndex> + '_ {
-            std::iter::empty()
-        }
     }
 
     struct DummyConfiguration;

@@ -80,7 +80,7 @@ pub trait Configuration: Any {
     /// The "salsa struct type" that this function is associated with.
     /// This can be just `salsa::Id` for functions that intern their arguments
     /// and are not clearly associated with any one salsa struct.
-    type SalsaStruct<'db>: SalsaStructInDb<Shape = Self::StructShape> + crate::salsa_struct::InDb<Self::DbView>;
+    type SalsaStruct<'db>: SalsaStructInDb<Shape = Self::StructShape>;
 
     /// The shape of the slots of the salsa struct (see [`SalsaStructInDb::Shape`]), which the column of the memos and the
     /// guards that read it are of.
@@ -306,6 +306,9 @@ pub struct IngredientImpl<C: Configuration> {
 
     sync_table: SyncTable,
 
+    /// The indices of the ingredients of the structs this function is over.
+    struct_indices: Box<[IngredientIndex]>,
+
     /// A downcaster to `C::DbView`.
     ///
     /// # Safety
@@ -491,6 +494,7 @@ where
         let function_index = IngredientIndex::of_function_made_with(index);
         let mut struct_indices = Vec::new();
         wiring.each(&mut |wired| struct_indices.push(wired.index()));
+        let struct_indices: Box<[IngredientIndex]> = struct_indices.into();
         let column = crate::sync::Arc::new(crate::table::column::Column::new(
             index,
             struct_indices.iter().copied(),
@@ -498,6 +502,7 @@ where
         wiring.each(&mut |wired| wired.register_column(column.clone()));
         Self {
             index: function_index,
+            struct_indices,
             column,
             eviction: C::Eviction::new(eviction_capacity),
             #[cfg(feature = "persistence")]
@@ -516,6 +521,13 @@ where
             contribution_reads: OnceLock::new(),
             sync_table: SyncTable::new(function_index),
         }
+    }
+
+    /// The keys of the structs this function is over that are live: what a memo of this function may be of.
+    fn struct_entries<'z>(&'z self, zalsa: &'z Zalsa<C::DbView>) -> impl Iterator<Item = DatabaseKeyIndex> + 'z {
+        self.struct_indices
+            .iter()
+            .flat_map(move |index| zalsa.ingredient_at(*index).entry_keys())
     }
 
     #[inline]
@@ -1193,7 +1205,7 @@ where
                 {
                     return true;
                 }
-                return <C::SalsaStruct<'_> as crate::salsa_struct::InDb<C::DbView>>::entries(zalsa).any(|entry| {
+                return self.struct_entries(zalsa).any(|entry| {
                     self.get_memo_from_table_for(zalsa, entry.key_index())
                         .is_some_and(|memo| {
                             self.should_serialize_contributions(zalsa, entry.key_index(), memo)
@@ -1216,7 +1228,7 @@ where
         }
 
         // We only serialize the query if there are any memos associated with it.
-        for entry in <C::SalsaStruct<'_> as crate::salsa_struct::InDb<C::DbView>>::entries(zalsa) {
+        for entry in self.struct_entries(zalsa) {
             let memo = self.get_memo_from_table_for(zalsa, entry.key_index());
 
             if memo.is_some_and(|memo| memo.should_serialize()) {
@@ -1534,7 +1546,7 @@ where
         let own = db;
         let started = std::time::Instant::now();
         let (mut memos, mut current, mut unchanged, mut changed) = (0u64, 0u64, 0u64, 0u64);
-        for entry in <C::SalsaStruct<'_> as crate::salsa_struct::InDb<C::DbView>>::entries(zalsa) {
+        for entry in self.struct_entries(zalsa) {
             let Some(memo) = self.get_memo_from_table_for(zalsa, entry.key_index()) else {
                 continue;
             };
@@ -1590,7 +1602,7 @@ where
             return;
         }
         let current = zalsa.current_revision();
-        for entry in <C::SalsaStruct<'_> as crate::salsa_struct::InDb<C::DbView>>::entries(zalsa) {
+        for entry in self.struct_entries(zalsa) {
             if self
                 .get_memo_from_table_for(zalsa, entry.key_index())
                 .is_some_and(|memo| memo.should_serialize() && !memo.header.is_verified_at(current))
@@ -1623,7 +1635,7 @@ where
             return true;
         }
         let current = zalsa.current_revision();
-        for entry in <C::SalsaStruct<'_> as crate::salsa_struct::InDb<C::DbView>>::entries(zalsa) {
+        for entry in self.struct_entries(zalsa) {
             let memo = self.get_memo_from_table_for(zalsa, entry.key_index());
             if let Some(memo) = memo
                 && memo.should_serialize()
@@ -1915,7 +1927,7 @@ mod persistence {
                 ingredient.restored_sets,
             );
             let mut met: Vec<&Memo<C>> = Vec::new();
-            for entry in <C::SalsaStruct<'_> as crate::salsa_struct::InDb<C::DbView>>::entries(zalsa) {
+            for entry in ingredient.struct_entries(zalsa) {
                 let Some(memo) = memo_of(&entry) else {
                     continue;
                 };

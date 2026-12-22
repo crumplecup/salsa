@@ -838,7 +838,7 @@ where
     }
 
     #[inline]
-    fn fields_by_id<Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> &C::Fields<'_> {
+    pub fn fields_by_id<Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> &C::Fields<'_> {
         Self::resolve(zalsa, id).fields()
     }
 
@@ -1351,6 +1351,12 @@ impl<C, Db: Database> Ingredient<Db> for IngredientImpl<C>
 where
     C: Configuration,
 {
+    fn entry_keys(&self, zalsa: crate::ingredient::OwnZalsa<'_, Db>) -> Vec<DatabaseKeyIndex> {
+        Self::entries(crate::ingredient_cache::Bound::of_own(zalsa, self))
+            .map(|entry| entry.key())
+            .collect()
+    }
+
     #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
         &self,

@@ -141,8 +141,8 @@ impl Macro {
         let zalsa = self.hygiene.ident("zalsa");
         let Configuration = self.hygiene.scoped_ident(fn_name, "Configuration");
         let InternedData = self.hygiene.scoped_ident(fn_name, "InternedData");
-        let FN_CACHE = self.hygiene.scoped_ident(fn_name, "FN_CACHE");
-        let INTERN_CACHE = self.hygiene.scoped_ident(fn_name, "INTERN_CACHE");
+        let FnConfiguration = self.hygiene.scoped_ident(fn_name, "FnConfiguration");
+        let DB = self.hygiene.scoped_ident(fn_name, "DB");
         let inner = &inner_fn.sig.ident;
 
         let function_type = function_type(&item);
@@ -281,8 +281,8 @@ impl Macro {
                     #zalsa,
                     #Configuration,
                     #InternedData,
-                    #FN_CACHE,
-                    #INTERN_CACHE,
+                    #FnConfiguration,
+                    #DB,
                     #inner,
                 ]
             }],
@@ -442,7 +442,7 @@ pub fn check_db_argument<'arg>(
             }
 
             let tykind_error_msg =
-                "must have type `&dyn Db`, where `Db` is some Salsa Database trait";
+                "must have type `&impl Db`, where `Db` is some Salsa Database trait";
 
             let syn::Type::Reference(ref_type) = &*typed.ty else {
                 return Err(syn::Error::new(typed.ty.span(), tykind_error_msg));
@@ -462,7 +462,7 @@ pub fn check_db_argument<'arg>(
                     return Err(m.span());
                 }
 
-                let syn::Type::TraitObject(d) = &*ref_type.elem else {
+                let syn::Type::ImplTrait(d) = &*ref_type.elem else {
                     return Err(ref_type.span());
                 };
 

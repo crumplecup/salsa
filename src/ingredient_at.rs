@@ -89,6 +89,27 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
         Self { zalsa, jars: zalsa.jars(), index, slot: placed.slot, placed }
     }
 
+    
+    #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
+    pub(crate) fn entry_keys(&self) -> Vec<DatabaseKeyIndex> {
+        // The operation: what the visit does with the ingredient it is given.
+        struct Op<'o, 'p0, Db: Database> {
+            _zalsa: OwnZalsa<'p0, Db>,
+            _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
+        }
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
+            type Out<'a> = Vec<DatabaseKeyIndex> where Self: 'a;
+            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
+                ingredient.entry_keys(self._zalsa)
+            }
+            fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Vec<DatabaseKeyIndex> as Absent>::absent() }
+        }
+        match self.slot {
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _o: ::std::marker::PhantomData }),
+            None => <Vec<DatabaseKeyIndex> as Absent>::absent(),
+        }
+    }
+
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
     pub(crate) fn set_dormant(&self, _id: Id) -> () {

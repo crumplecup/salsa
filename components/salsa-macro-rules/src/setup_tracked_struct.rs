@@ -152,13 +152,8 @@ macro_rules! setup_tracked_struct {
             }
             let _ = _assert_fields_are_salsa_values;
 
-            impl<$db_lt> $zalsa::HasJar for $Struct<$db_lt> {
+            impl<$db_lt, $Db: $zalsa::Database> $zalsa::HasJar<$Db> for $Struct<$db_lt> {
                 type Jar = $zalsa_struct::JarImpl<$Configuration>;
-                const KIND: $zalsa::JarKind = $zalsa::JarKind::Struct;
-            }
-
-            $zalsa::register_jar! {
-                $zalsa::ErasedJar::erase::<$Struct<'static>>()
             }
 
             impl $zalsa_struct::Configuration for $Configuration {
@@ -275,21 +270,25 @@ macro_rules! setup_tracked_struct {
             }
 
             impl $Configuration {
-                pub fn ingredient(db: &dyn $zalsa::Database) -> &$zalsa_struct::IngredientImpl<Self> {
+                pub fn ingredient<$Db>(db: &$Db) -> &$zalsa_struct::IngredientImpl<Self>
+                where
+                    $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
+                {
                     Self::ingredient_(db.zalsa())
                 }
 
-                fn ingredient_(zalsa: &$zalsa::Zalsa) -> &$zalsa_struct::IngredientImpl<Self> {
+                fn ingredient_<$Db>(zalsa: &$zalsa::Zalsa<$Db>) -> &$zalsa_struct::IngredientImpl<Self>
+                where
+                    $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
+                {
                     Self::ingredient_bound(zalsa).ingredient()
                 }
 
-                pub fn ingredient_bound(zalsa: &$zalsa::Zalsa) -> $zalsa::Bound<'_, $zalsa_struct::IngredientImpl<Self>> {
-                    static CACHE: $zalsa::IngredientCache<$zalsa_struct::IngredientImpl<$Configuration>> =
-                        $zalsa::IngredientCache::new();
-
-                    // The ingredient at offset 0 in `JarImpl<$Configuration>` is said to have type
-                    // `IngredientImpl<$Configuration>`, which the cache looks at before it keeps it.
-                    CACHE.get_or_create::<$zalsa_struct::JarImpl<$Configuration>, 0>(zalsa)
+                pub fn ingredient_bound<$Db>(zalsa: &$zalsa::Zalsa<$Db>) -> $zalsa::Bound<'_, $zalsa_struct::IngredientImpl<Self>, $Db>
+                where
+                    $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
+                {
+                    $zalsa::Bound::of_jar::<$zalsa_struct::JarImpl<$Configuration>>(zalsa)
                 }
             }
 
@@ -310,20 +309,7 @@ macro_rules! setup_tracked_struct {
             impl $zalsa::SalsaStructInDb for $Struct<'_> {
                 const LEAF_TYPE_IDS: &'static [$zalsa::TypeId] = &[$zalsa::TypeId::of::<$Struct<'static>>()];
 
-                fn lookup_ingredient_index(aux: &$zalsa::Zalsa) -> $zalsa::IngredientIndices {
-                    aux.lookup_jar_by_type::<$zalsa_struct::JarImpl<$Configuration>>().into()
-                }
-
-                fn register(registrar: &mut $zalsa::Registrar) -> $zalsa::IngredientIndices {
-                    registrar.insert_jar($zalsa::ErasedJar::erase::<Self>()).into()
-                }
-
-                fn entries(
-                    zalsa: &$zalsa::Zalsa
-                ) -> impl Iterator<Item = $zalsa::DatabaseKeyIndex> + '_ {
-                    let ingredient_index = zalsa.lookup_jar_by_type::<$zalsa_struct::JarImpl<$Configuration>>();
-                    $zalsa_struct::IngredientImpl::entries(<$Configuration>::ingredient_bound(zalsa)).map(|entry| entry.key())
-                }
+                type Deps = ::std::boxed::Box<$zalsa_struct::JarImpl<$Configuration>>;
 
                 #[inline]
                 fn cast(id: $zalsa::Id, type_id: $zalsa::TypeId) -> $zalsa::Option<Self> {
@@ -338,29 +324,40 @@ macro_rules! setup_tracked_struct {
 
 
                 #[inline]
-                fn guard_if_of(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Option<$zalsa::SlotGuard<'_, Self::Shape>> {
+                fn guard_if_of<$Db: $zalsa::Database>(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::Option<$zalsa::SlotGuard<'_, Self::Shape>> {
                     zalsa.guard_if_of::<$zalsa_struct::Value<$Configuration>>(id)
                 }
 
                 #[inline]
-                fn guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
+                fn guard<$Db: $zalsa::Database>(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::SlotGuard<'_, Self::Shape> {
                     zalsa.guard::<$zalsa_struct::Value<$Configuration>>(id)
                 }
 
                 type Fate = $zalsa::Mortal;
 
                 #[inline]
-                fn try_guard(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
+                fn try_guard<$Db: $zalsa::Database>(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::Result<$zalsa::SlotGuard<'_, Self::Shape>, $zalsa::Gone> {
                     zalsa.try_guard::<$zalsa_struct::Value<$Configuration>>(id)
                 }
             }
 
             impl $zalsa::SlotStruct for $Struct<'_> {
                 type Resolved<'s> = $zalsa_struct::Resolved<'s, $Configuration>;
+            }
 
+            impl<$Db: $zalsa::Database> $zalsa::ResolveIn<$Db> for $Struct<'_> {
                 #[inline]
-                fn resolve(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> Self::Resolved<'_> {
+                fn resolve(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> Self::Resolved<'_> {
                     $zalsa_struct::IngredientImpl::<$Configuration>::resolve(zalsa, id)
+                }
+            }
+
+            impl<$Db> $zalsa::InDb<$Db> for $Struct<'_>
+            where
+                $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
+            {
+                fn indices() -> $zalsa::IngredientIndices {
+                    <$Db as $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>>::FIRST.into()
                 }
             }
 
@@ -369,8 +366,11 @@ macro_rules! setup_tracked_struct {
                 type At<'db> = $Struct<'db>;
             }
 
-            impl $zalsa::TrackedStructInDb for $Struct<'_> {
-                fn database_key_index(zalsa: &$zalsa::Zalsa, id: $zalsa::Id) -> $zalsa::DatabaseKeyIndex {
+            impl<$Db> $zalsa::TrackedStructInDb<$Db> for $Struct<'_>
+            where
+                $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
+            {
+                fn database_key_index(zalsa: &$zalsa::Zalsa<$Db>, id: $zalsa::Id) -> $zalsa::DatabaseKeyIndex {
                     $Configuration::ingredient_(zalsa).database_key_index(id)
                 }
             }
@@ -400,7 +400,9 @@ macro_rules! setup_tracked_struct {
             $zalsa::macro_if! { $generate_debug_impl =>
                 impl ::std::fmt::Debug for $Struct<'_> {
                     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-                        Self::default_debug_fmt(*self, f)
+                        f.debug_struct(stringify!($Struct))
+                            .field("[salsa id]", &$zalsa::AsId::as_id(self))
+                            .finish()
                     }
                 }
             }
@@ -418,8 +420,7 @@ macro_rules! setup_tracked_struct {
             impl<$db_lt> $Struct<$db_lt> {
                 pub fn $new_fn<$Db>(db: &$db_lt $Db, $($field_id: $field_ty),*) -> Self
                 where
-                    // FIXME(rust-lang/rust#65991): The `db` argument *should* have the type `dyn Database`
-                    $Db: ?Sized + $zalsa::Database,
+                    $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                 {
                     let (zalsa, zalsa_local) = db.zalsas();
                     $Configuration::ingredient_bound(zalsa).new_struct(
@@ -436,7 +437,7 @@ macro_rules! setup_tracked_struct {
                     $($field_id: $field_ty),*
                 ) -> $zalsa::Made<$db_lt, 'b, Self>
                 where
-                    $Db: ?Sized + $zalsa::Database,
+                    $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                 {
                     let this = $Configuration::ingredient_bound(query.zalsa()).new_struct(
                         query.zalsa_local(),
@@ -454,7 +455,7 @@ macro_rules! setup_tracked_struct {
                         session: &$zalsa::Session<$db_lt, 'b, $Db>,
                     ) -> $crate::return_mode_ty!($tracked_option, $db_lt, $tracked_ty)
                     where
-                        $Db: ?Sized + $zalsa::Database,
+                        $Db: $zalsa::Database,
                     {
                         let fields = $zalsa_struct::IngredientImpl::<$Configuration>::tracked_field_in(
                             session.zalsa_local(),
@@ -479,7 +480,7 @@ macro_rules! setup_tracked_struct {
                         _session: &$zalsa::Session<$db_lt, 'b, $Db>,
                     ) -> $crate::return_mode_ty!($untracked_option, $db_lt, $untracked_ty)
                     where
-                        $Db: ?Sized + $zalsa::Database,
+                        $Db: $zalsa::Database,
                     {
                         let fields = $zalsa_struct::IngredientImpl::<$Configuration>::untracked_field_in(slot.resolved());
                         $crate::return_mode_expression!(
@@ -494,8 +495,7 @@ macro_rules! setup_tracked_struct {
                     $(#[$tracked_field_attr])*
                     $tracked_getter_vis fn $tracked_getter_id<$Db>(self, db: &$db_lt $Db) -> $crate::return_mode_ty!($tracked_option, $db_lt, $tracked_ty)
                     where
-                        // FIXME(rust-lang/rust#65991): The `db` argument *should* have the type `dyn Database`
-                        $Db: ?Sized + $zalsa::Database,
+                        $Db: $zalsa::Database,
                     {
                         let (zalsa, zalsa_local) = db.zalsas();
                         let fields = $zalsa_struct::IngredientImpl::<$Configuration>::tracked_field(zalsa, zalsa_local, self, $relative_tracked_index);
@@ -511,8 +511,7 @@ macro_rules! setup_tracked_struct {
                     $(#[$untracked_field_attr])*
                     $untracked_getter_vis fn $untracked_getter_id<$Db>(self, db: &$db_lt $Db) -> $crate::return_mode_ty!($untracked_option, $db_lt, $untracked_ty)
                     where
-                        // FIXME(rust-lang/rust#65991): The `db` argument *should* have the type `dyn Database`
-                        $Db: ?Sized + $zalsa::Database,
+                        $Db: $zalsa::Database,
                     {
                         let zalsa = db.zalsa();
                         let fields = $zalsa_struct::IngredientImpl::<$Configuration>::untracked_field(zalsa, self);
@@ -527,29 +526,31 @@ macro_rules! setup_tracked_struct {
 
             #[allow(unused_lifetimes)]
             impl<'_db> $Struct<'_db> {
-                /// Default debug formatting for this struct (may be useful if you define your own `Debug` impl)
-                pub fn default_debug_fmt(this: Self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result
+                /// Debug formatting for this struct with the values of its fields, which are read from `db`.
+                pub fn default_debug_fmt<$Db>(this: Self, db: &$Db, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result
                 where
-                    // `zalsa::with_attached_database` has a local lifetime for the database
-                    // so we need this function to be higher-ranked over the db lifetime
-                    // Thus the actual lifetime of `Self` does not matter here so we discard
+                    $Db: $zalsa::Database,
+                    // The actual lifetime of `Self` does not matter here so we discard
                     // it with the `'_db` lifetime name as we cannot shadow lifetimes.
                     $(for<$db_lt> $field_ty: ::std::fmt::Debug),*
                 {
-                    $zalsa::with_attached_database(|db| {
-                        let zalsa = db.zalsa();
-                        let fields = $zalsa_struct::IngredientImpl::<$Configuration>::leak_fields(zalsa, this);
-                        let mut f = f.debug_struct(stringify!($Struct));
-                        let f = f.field("[salsa id]", &$zalsa::AsId::as_id(&this));
-                        $(
-                            let f = f.field(stringify!($field_id), &fields.$field_index);
-                        )*
-                        f.finish()
-                    }).unwrap_or_else(|| {
-                        f.debug_struct(stringify!($Struct))
-                            .field("[salsa id]", &$zalsa::AsId::as_id(&this))
-                            .finish()
-                    })
+                    let zalsa = db.zalsa();
+                    let fields = $zalsa_struct::IngredientImpl::<$Configuration>::leak_fields(zalsa, this);
+                    let mut f = f.debug_struct(stringify!($Struct));
+                    let f = f.field("[salsa id]", &$zalsa::AsId::as_id(&this));
+                    $(
+                        let f = f.field(stringify!($field_id), &fields.$field_index);
+                    )*
+                    f.finish()
+                }
+
+                /// This struct with the values of its fields, which are read from `db`, as something that is `Debug`.
+                pub fn debug<$Db>(self, db: &'_db $Db) -> impl ::std::fmt::Debug + '_db
+                where
+                    $Db: $zalsa::Database,
+                    $(for<$db_lt> $field_ty: ::std::fmt::Debug),*
+                {
+                    $zalsa::DebugWith::new(move |f| Self::default_debug_fmt(self, db, f))
                 }
             }
         };

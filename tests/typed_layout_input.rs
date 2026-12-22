@@ -10,17 +10,17 @@ struct Name<'db> {
     text: String,
 }
 
-#[salsa::db(jars(Input, Name<'static>))]
+#[salsa::db(jars(Input, Name<'static>, double, sum, answer))]
 #[derive(Default, Clone)]
-struct Db {
+struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
-impl salsa::Database for Db {}
+impl salsa::Database for TestDb {}
 
 #[test]
 fn reads_what_was_set() {
-    let mut db = Db::default();
+    let mut db = TestDb::default();
     let input = Input::new(&db, 1);
     assert_eq!(*input.x(&db), 1);
     input.set_x(&mut db).to(2);
@@ -29,9 +29,40 @@ fn reads_what_was_set() {
 
 #[test]
 fn interns_equal_values_to_one() {
-    let db = Db::default();
+    let db = TestDb::default();
     let a = Name::new(&db, "a".to_string());
     let b = Name::new(&db, "a".to_string());
     assert_eq!(a, b);
     assert_eq!(a.text(&db), "a");
+}
+
+trait Db: salsa::Database + salsa::Has<Input> {}
+impl<T: salsa::Database + salsa::Has<Input>> Db for T {}
+
+#[salsa::tracked]
+fn double<'db>(db: &'db impl Db, input: Input) -> u32 {
+    *input.x(db) * 2
+}
+
+#[salsa::tracked]
+fn sum<'db>(db: &'db impl Db, a: Input, b: Input) -> u32 {
+    *a.x(db) + *b.x(db)
+}
+
+#[salsa::tracked]
+fn answer<'db>(_db: &'db impl Db) -> u32 {
+    42
+}
+
+#[test]
+fn queries_recompute_after_writes() {
+    let mut db = TestDb::default();
+    let a = Input::new(&db, 1);
+    let b = Input::new(&db, 2);
+    assert_eq!(*double(&db, a), 2);
+    assert_eq!(*sum(&db, a, b), 3);
+    assert_eq!(*answer(&db), 42);
+    a.set_x(&mut db).to(10);
+    assert_eq!(*double(&db, a), 20);
+    assert_eq!(*sum(&db, a, b), 12);
 }

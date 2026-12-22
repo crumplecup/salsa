@@ -86,9 +86,6 @@ pub trait ResolveIn<Db: Database>: SlotStruct {
 pub trait InDb<Db: Database>: SalsaStructInDb {
     /// The indices of the ingredients of the struct.
     fn indices() -> IngredientIndices;
-
-    /// Returns the IDs of any instances of this struct in the database.
-    fn entries(zalsa: &Zalsa<Db>) -> impl Iterator<Item = DatabaseKeyIndex> + '_;
 }
 
 /// A salsa struct that can be named with no session and no borrow, as a [`Detached`](crate::Detached)

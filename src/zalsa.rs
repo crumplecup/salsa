@@ -1728,6 +1728,17 @@ pub trait HasJar<Db: Database> {
     type Jar: Jar<Db>;
 }
 
+/// A database that has the salsa struct or tracked function `S`: what a query that uses `S` needs of its database, said as one bound.
+pub trait Has<S: HasJar<Self>>: Database + StoresJar<<S as HasJar<Self>>::Jar> {}
+
+impl<Db, S> Has<S> for Db
+where
+    Db: Database,
+    S: HasJar<Db>,
+    Db: StoresJar<<S as HasJar<Db>>::Jar>,
+{
+}
+
 /// Given a wide pointer `T`, extracts the data pointer (typed as `U`).
 ///
 /// # Safety

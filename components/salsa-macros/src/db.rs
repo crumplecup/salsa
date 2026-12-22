@@ -65,21 +65,17 @@ impl DbMacro {
                     #input
                 })
             }
-            syn::Item::Trait(mut input) => {
-                self.add_salsa_view_method(&mut input)?;
-                Ok(quote! {
-                    #input
-                })
-            }
-            syn::Item::Impl(mut input) => {
-                self.add_salsa_view_method_impl(&mut input)?;
-                Ok(quote! {
-                    #input
-                })
-            }
+            syn::Item::Trait(input) => Err(syn::Error::new_spanned(
+                input,
+                "`db` applies to the database struct only: a trait that a query is generic over needs no attribute",
+            )),
+            syn::Item::Impl(input) => Err(syn::Error::new_spanned(
+                input,
+                "`db` applies to the database struct only: an impl of a trait needs no attribute",
+            )),
             _ => Err(syn::Error::new_spanned(
                 input,
-                "`db` must be applied to a struct, trait, or impl",
+                "`db` must be applied to a struct",
             )),
         }
     }
@@ -238,7 +234,7 @@ impl DbMacro {
                 fn construct() -> Self {
                     let universal = #zalsa::Universal::new(#zalsa::IngredientIndex::at(0));
                     let wirings = Wirings {
-                        #(#wired: #zalsa::Wired::new(#zalsa::IngredientIndex::at(#first)),)*
+                        #(#wired: #zalsa::Wired::new(#zalsa::IngredientIndex::at(#first + <#jar as #zalsa::Jar<#db>>::STRUCT_AT)),)*
                     };
                     #(let #made = <#jar as #zalsa::Jar<#db>>::create_ingredients(
                         #zalsa::IngredientIndex::at(#first),
@@ -255,47 +251,5 @@ impl DbMacro {
 
             #(#stores)*
         }
-    }
-
-    fn add_salsa_view_method(&self, input: &mut syn::ItemTrait) -> syn::Result<()> {
-        let trait_name = &input.ident;
-        input.items.push(parse_quote! {
-            #[doc(hidden)]
-            fn zalsa_register_downcaster(&self) -> salsa::plumbing::DatabaseDownCaster<dyn #trait_name>;
-        });
-
-        let comment = format!(" downcast `Self` to a [`dyn {trait_name}`]");
-        input.items.push(parse_quote! {
-            #[doc = #comment]
-            #[doc(hidden)]
-            fn downcast(&self) -> &dyn #trait_name where Self: Sized;
-        });
-        Ok(())
-    }
-
-    fn add_salsa_view_method_impl(&self, input: &mut syn::ItemImpl) -> syn::Result<()> {
-        let Some((TraitPath, _)) = &input.trait_ else {
-            return Err(syn::Error::new_spanned(
-                &input.self_ty,
-                "impl must be on a trait",
-            ));
-        };
-
-        input.items.push(parse_quote! {
-            #[cold]
-            #[inline(never)]
-            #[doc(hidden)]
-            fn zalsa_register_downcaster(&self) -> salsa::plumbing::DatabaseDownCaster<dyn #TraitPath> {
-                salsa::plumbing::views(self).add::<dyn #TraitPath>(|db| db)
-            }
-        });
-        input.items.push(parse_quote! {
-            #[doc(hidden)]
-            #[inline(always)]
-            fn downcast(&self) -> &dyn #TraitPath where Self: Sized {
-                self
-            }
-        });
-        Ok(())
     }
 }

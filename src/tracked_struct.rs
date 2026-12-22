@@ -185,9 +185,9 @@ impl<Db: crate::Database, C: Configuration> Jar<Db> for JarImpl<C> {
     }
 }
 
-pub trait TrackedStructInDb: SalsaStructInDb {
+pub trait TrackedStructInDb<Db: Database>: SalsaStructInDb {
     /// Converts the identifier for this tracked struct into a `DatabaseKeyIndex`.
-    fn database_key_index<Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> DatabaseKeyIndex;
+    fn database_key_index(zalsa: &Zalsa<Db>, id: Id) -> DatabaseKeyIndex;
 }
 
 /// How the values of a struct's fields are copied, for a struct whose fields a layer puts back.
@@ -1279,6 +1279,12 @@ impl<C, Db: Database> Ingredient<Db> for IngredientImpl<C>
 where
     C: Configuration,
 {
+    fn entry_keys(&self, zalsa: crate::ingredient::OwnZalsa<'_, Db>) -> Vec<DatabaseKeyIndex> {
+        Self::entries(crate::ingredient_cache::Bound::of_own(zalsa, self))
+            .map(|entry| entry.key())
+            .collect()
+    }
+
     #[cfg(feature = "persistence")]
     fn inspect_ids(&self, inspection: crate::zalsa::IngredientInspection<'_, Db>) -> Vec<Id> {
         Self::entries(crate::ingredient_cache::Bound::of_own(inspection, self))

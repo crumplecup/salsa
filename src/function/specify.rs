@@ -23,7 +23,7 @@ where
     /// Used for explicit calls to `specify`, but not needed for pre-declared tracked struct fields.
     pub fn specify_and_record(self, db: &'db C::DbView, key: Id, value: C::Output<'db>)
     where
-        C::Input<'db>: TrackedStructInDb,
+        C::Input<'db>: TrackedStructInDb<C::DbView>,
     {
         let zalsa = self.zalsa();
         let (_, zalsa_local) = db.zalsas();
@@ -57,7 +57,7 @@ where
         key: Id,
         value: C::Output<'db>,
     ) where
-        C::Input<'db>: TrackedStructInDb,
+        C::Input<'db>: TrackedStructInDb<C::DbView>,
     {
         let zalsa = query.zalsa();
         let zalsa_local = query.zalsa_local();
