@@ -707,6 +707,25 @@ field must be last, so the drop order has to be restored explicitly (the ingredi
 becomes `Store<L>` with the same `L` on both sides; `Registry`'s `split`/`Lease`/`Others` are the exclusive-hold protocol and become methods of
 `IngredientList`.
 
+Typed storage, the plan (2026-12-21; supersedes the "view over the registrar" lean, which kept the runtime registrar as the source of truth and so
+moved a check to run time). The index of an ingredient is a type-level fact for a database that names its jars; the dynamic registrar is for `inventory` only.
+- Stage 0, scale (done, `prototypes/jarset/deep.rs`, 600 jars): a nested `Cons` list compiles in 14 s wall but needs `recursion_limit = 2048` in
+  the *user's* crate (default 128 overflows at ~128 jars; RA is past that), which a library cannot ask. So the list is a flat struct the macro
+  writes, one `impl HasJar<J> for Jars` per jar (no recursion), the position a const beside the field.
+- Stage 1, the list as a type: `jars(..)` is the declared order and an index is the position; a jar's `Needs` are bounds (`Jars: HasJar<Dep>`),
+  so a missing dependency is a compile error (today's "jar not registered" panic) and no dedup or sort exists. With `Vec<I>` known at compile time
+  (working assumption) a jar's count is a const and offsets are sums. Only the list mints `Placed<J>`, so `shown_to_be`, `assert_type_unchecked` and the
+  registrar's index `assert_eq!` have nothing to check.
+- Stage 2, typed storage: `Storage<Db>` owns a sized list of the jars' ingredients, built in order with const indices; `Zalsa<L>` is generic
+  (thin pointers, no `dyn` view as the foundation); generated `get(i)`/`get_mut(i)`/visitor serve the data-keyed sites (verify, reset, persistence,
+  cycles); restore's exclusive hold is a generated `match` arm. Open: the registrar's side channels (requiring-reset becomes a const flag per
+  ingredient type; struct columns: the function jar is built after its struct jar and is given it).
+- Stage 3, consumers: `Registered` from `HasJar`, the input field `owner()` a field projection; measure `field_access` (target: the +11.7 gone),
+  `door`, input `maybe_changed_after`.
+- Stage 4, generic over the database: tracked fns and struct constructors/getters take `Db: HasJar<..>` (macro-written); the view and upcast
+  machinery goes. Stage 5: `inventory` keeps the dynamic registrar through the blanket impl; RA names `type RaJars`; then the registrar and
+  `IngredientCache` are deleted. Stage 6: tracked/interned onto typed pages, tokens carry guards, `table.rs` unsafe (45) goes, Miri once at the end.
+
 The rip-out list (2026-12-21, direction from the user: the type-safe architecture replaces the erasure solutions built on the unsafe core,
 it does not wrap them). Counted lines mentioning `unsafe` / `dyn` / `TypeId`, and what replaces each:
 - `table.rs` 45 / 0 / 32 (`Page` as `NonNull<()>` + `SlotVTable` of function pointers + `view_as`): ingredient-owned typed pages (`OnceLock` slots),
