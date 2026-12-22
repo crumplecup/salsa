@@ -528,7 +528,7 @@ where
                 if value.lru.last_interned_at.load() < current_revision {
                     value.lru.last_interned_at.store(current_revision);
 
-                    zalsa.event(&|| {
+                    zalsa.event(|| {
                         Event::new(EventKind::DidValidateInternedValue {
                             key: index,
                             revision: current_revision,
@@ -666,7 +666,7 @@ where
 
             drop(old_fields);
 
-            zalsa.event(&|| {
+            zalsa.event(|| {
                 Event::new(EventKind::DidReuseInternedValue {
                     key: index,
                     revision: current_revision,
@@ -749,7 +749,7 @@ where
         // across revisions.
         report_tracked_read_if_reusable::<C>(zalsa_local, index, current_revision, durability);
 
-        zalsa.event(&|| {
+        zalsa.event(|| {
             Event::new(EventKind::DidInternValue {
                 key: index,
                 revision: current_revision,
@@ -773,7 +773,7 @@ where
             .discard_slot(&mut guard, |ingredient_index, memo| {
                 let executor = DatabaseKeyIndex::new(ingredient_index, id);
 
-                zalsa.event(&|| Event::new(EventKind::DidDiscard { key: executor }));
+                zalsa.event(|| Event::new(EventKind::DidDiscard { key: executor }));
 
                 if let Some(header) = memo.header() {
                     header.remove_outputs(zalsa, executor);

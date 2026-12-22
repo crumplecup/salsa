@@ -1,5 +1,4 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use salsa::{Database, Setter, Storage};
@@ -8,22 +7,31 @@ trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<read> {}
 
 impl Needs for TestDatabase {}
 
-#[salsa::db(jars(Input, read))]
+#[salsa::db(jars(Input, read), events(PanicOnCancel))]
 struct TestDatabase {
     storage: Storage<Self>,
 }
 
+/// Panics the first time that the cancellation flag is set.
+struct PanicOnCancel(AtomicBool);
+
+impl<Db> salsa::EventSink<Db> for PanicOnCancel {
+    fn event(&self, _zalsa: &salsa::plumbing::Zalsa<Db>, event: salsa::Event)
+    where
+        Db: Database,
+    {
+        if matches!(event.kind, salsa::EventKind::DidSetCancellationFlag)
+            && !self.0.swap(true, Ordering::Relaxed)
+        {
+            panic!("event callback panic");
+        }
+    }
+}
+
 impl Default for TestDatabase {
     fn default() -> Self {
-        let did_panic = Arc::new(AtomicBool::new(false));
         Self {
-            storage: Storage::new(Some(Box::new(move |_zalsa, event| {
-                if matches!(event.kind, salsa::EventKind::DidSetCancellationFlag)
-                    && !did_panic.swap(true, Ordering::Relaxed)
-                {
-                    panic!("event callback panic");
-                }
-            }))),
+            storage: Storage::new(PanicOnCancel(AtomicBool::new(false))),
         }
     }
 }

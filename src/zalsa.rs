@@ -448,7 +448,8 @@ pub struct Zalsa<Db: crate::storage_layout::HasJars> {
     /// (see [`crate::zalsa_local::Scratch`]) is of one count.
     scratch_epoch: u64,
 
-    event_callback: Option<crate::storage::EventCallback<Db>>,
+    /// Where the events of this storage go: absent in the storage that a restore stages, which is never a database's.
+    events: Option<<Db as crate::storage_layout::HasJars>::Events>,
 
     #[cfg(feature = "persistence")]
     pub(crate) ownership_resolvers: crate::ownership::Resolvers<Db>,
@@ -503,8 +504,12 @@ impl<Db: Database> Zalsa<Db> {
         self.ingredient_at(index.erase())
     }
 
-    pub(crate) fn new(event_callback: Option<crate::storage::EventCallback<Db>>) -> Self {
-        let this = Self::with_jars(event_callback, <Db::Jars as Jars<Db>>::build());
+    pub(crate) fn new(events: <Db as crate::storage_layout::HasJars>::Events) -> Self {
+        Self::with_events(Some(events))
+    }
+
+    fn with_events(events: Option<<Db as crate::storage_layout::HasJars>::Events>) -> Self {
+        let this = Self::with_jars(events, <Db::Jars as Jars<Db>>::build());
         #[cfg(feature = "statistics")]
         for at in 0..<Db::Jars as Jars<Db>>::COUNT {
             let index = IngredientIndex::at(at);
@@ -514,7 +519,7 @@ impl<Db: Database> Zalsa<Db> {
     }
 
     fn with_jars(
-        event_callback: Option<crate::storage::EventCallback<Db>>,
+        events: Option<<Db as crate::storage_layout::HasJars>::Events>,
         jars: Db::Jars,
     ) -> Self {
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
@@ -550,7 +555,7 @@ impl<Db: Database> Zalsa<Db> {
             layer_recording: false,
             #[cfg(feature = "persistence")]
             held_layers: Vec::new(),
-            event_callback,
+            events,
             #[cfg(feature = "persistence")]
             ownership_resolvers: Default::default(),
             #[cfg(feature = "persistence")]
@@ -569,7 +574,7 @@ impl<Db: Database> Zalsa<Db> {
     /// Build empty storage with the same ingredient layout and host policies.
     #[cfg(feature = "persistence")]
     pub(crate) fn stage_restore(&self) -> Self {
-        let mut staged = Self::new(None);
+        let mut staged = Self::with_events(None);
         self.store.ingredients_vec.zip_each_mut(
             &mut staged.store.ingredients_vec,
             &mut CopyRestoreConfiguration,
@@ -954,7 +959,7 @@ impl<Db: Database> Zalsa<Db> {
     /// invocation.
     #[inline]
     pub(crate) fn unwind_if_revision_cancelled(&self, zalsa_local: &ZalsaLocal) {
-        self.event(&|| crate::Event::new(crate::EventKind::WillCheckCancellation));
+        self.event(|| crate::Event::new(crate::EventKind::WillCheckCancellation));
         if zalsa_local.should_trigger_local_cancellation() {
             zalsa_local.unwind_cancelled();
         }
@@ -1644,22 +1649,20 @@ impl<Db: Database> Zalsa<Db> {
     }
 
     #[inline(always)]
-    pub fn event(&self, event: &dyn Fn() -> crate::Event) {
-        if let Some(callback) = &self.event_callback {
-            Self::event_cold(self, callback, event);
+    pub fn event(&self, event: impl FnOnce() -> crate::Event) {
+        if <<Db as crate::storage_layout::HasJars>::Events as crate::event::EventSink<Db>>::ENABLED
+        {
+            self.event_cold(event);
         }
     }
 
-    // Avoid inlining, as events are typically only enabled for debugging purposes. It is given the callback that the caller found, so
-    // there is nothing to look for again.
+    // Avoid inlining, as events are typically only enabled for debugging purposes.
     #[cold]
     #[inline(never)]
-    fn event_cold(
-        &self,
-        callback: &(dyn Fn(&Zalsa<Db>, crate::Event) + Send + Sync),
-        event: &dyn Fn() -> crate::Event,
-    ) {
-        callback(self, event());
+    fn event_cold(&self, event: impl FnOnce() -> crate::Event) {
+        if let Some(events) = &self.events {
+            crate::event::EventSink::event(events, self, event());
+        }
     }
 }
 

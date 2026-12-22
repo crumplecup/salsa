@@ -1170,7 +1170,7 @@ where
     ) {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         Self::delete_what_was_deferred(bound);
-        zalsa.event(&|| {
+        zalsa.event(|| {
             Event::new(crate::EventKind::DidDiscard {
                 key: this.database_key_index(id),
             })

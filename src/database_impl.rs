@@ -1,5 +1,3 @@
-use tracing::Level;
-
 use crate::storage::HasStorage;
 use crate::storage_layout::Jars;
 use crate::{Database, Storage};
@@ -21,16 +19,7 @@ impl<L: Jars<Self>> Clone for DatabaseImpl<L> {
 impl<L: Jars<Self>> Default for DatabaseImpl<L> {
     fn default() -> Self {
         Self {
-            // Default behavior: trace events at DEBUG when detailed tracing is enabled.
-            storage: Storage::new(
-                if cfg!(feature = "detailed-trace") && tracing::enabled!(Level::DEBUG) {
-                    Some(Box::new(|zalsa, event| {
-                        crate::tracing::debug!("salsa_event({:?})", event.kind.debug(zalsa))
-                    }))
-                } else {
-                    None
-                },
-            ),
+            storage: Storage::new(crate::event::TraceEvents),
         }
     }
 }
@@ -52,6 +41,7 @@ impl<L: Jars<Self>> Database for DatabaseImpl<L> {}
 impl<L: Jars<Self>> crate::storage_layout::HasJars for DatabaseImpl<L> {
     type Jars = L;
     type Scratches = ();
+    type Events = crate::event::TraceEvents;
 }
 
 // SAFETY: The `storage` and `storage_mut` fields return a reference to the same storage field owned by `self`.

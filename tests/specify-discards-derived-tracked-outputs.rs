@@ -15,11 +15,34 @@ trait Needs:
 
 impl Needs for EventDatabase {}
 
-#[salsa::db(jars(Owner<'static>, Input, Child<'static>, overridable, specify_over_derived_memo))]
+#[salsa::db(jars(Owner<'static>, Input, Child<'static>, overridable, specify_over_derived_memo), events(Discards))]
 struct EventDatabase {
     storage: Storage<Self>,
     will_discard: Arc<AtomicUsize>,
     did_discard: Arc<AtomicUsize>,
+}
+
+/// Counts the discards of stale outputs.
+struct Discards {
+    will: Arc<AtomicUsize>,
+    did: Arc<AtomicUsize>,
+}
+
+impl<Db> salsa::EventSink<Db> for Discards {
+    fn event(&self, _zalsa: &salsa::plumbing::Zalsa<Db>, event: salsa::Event)
+    where
+        Db: Database,
+    {
+        match event.kind {
+            EventKind::WillDiscardStaleOutput { .. } => {
+                self.will.fetch_add(1, Ordering::Relaxed);
+            }
+            EventKind::DidDiscard { .. } => {
+                self.did.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Default for EventDatabase {
@@ -27,19 +50,10 @@ impl Default for EventDatabase {
         let will_discard = Arc::new(AtomicUsize::new(0));
         let did_discard = Arc::new(AtomicUsize::new(0));
         Self {
-            storage: Storage::new(Some(Box::new({
-                let will_discard = Arc::clone(&will_discard);
-                let did_discard = Arc::clone(&did_discard);
-                move |_zalsa, event| match event.kind {
-                    EventKind::WillDiscardStaleOutput { .. } => {
-                        will_discard.fetch_add(1, Ordering::Relaxed);
-                    }
-                    EventKind::DidDiscard { .. } => {
-                        did_discard.fetch_add(1, Ordering::Relaxed);
-                    }
-                    _ => {}
-                }
-            }))),
+            storage: Storage::new(Discards {
+                will: Arc::clone(&will_discard),
+                did: Arc::clone(&did_discard),
+            }),
             will_discard,
             did_discard,
         }

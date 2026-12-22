@@ -136,7 +136,7 @@ impl Running<'_> {
             thread_id,
         } = *self.0;
 
-        zalsa.event(&|| {
+        zalsa.event(|| {
             Event::new(EventKind::WillBlockOn {
                 // The thread that is blocked on runs, so it has an id; the current thread is only what an id that is gone is given.
                 other_thread_id: other_id

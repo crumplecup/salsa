@@ -86,6 +86,9 @@ pub trait HasJars: Sized {
     /// The scratch of the kinds that the database names: one [`ScratchCell`](crate::plumbing::ScratchCell) of each, as fields. A handle
     /// has its own, made empty with the handle.
     type Scratches: Default;
+
+    /// What the database does with the events of its storage: a value of it is given when the storage is made.
+    type Events: crate::event::EventSink<Self>;
 }
 
 /// What a jar makes: one ingredient, or a pair of those (nested for more). The slots of the set are one for each ingredient, so a dispatch on a

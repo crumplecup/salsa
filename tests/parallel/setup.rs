@@ -12,13 +12,43 @@ pub(crate) trait KnobsDatabase: Database {
     fn wait_for(&self, stage: usize);
 }
 
+/// The sink of the knobs database: it signals the stages that the events mark.
+pub(crate) struct Signals {
+    pub(crate) signal: crate::sync::Arc<crate::signal::Signal>,
+    pub(crate) on_will_block: crate::sync::Arc<crate::sync::atomic::AtomicUsize>,
+    pub(crate) on_did_cancel: crate::sync::Arc<crate::sync::atomic::AtomicUsize>,
+}
+
+impl<Db> salsa::EventSink<Db> for Signals {
+    fn event(&self, _zalsa: &salsa::plumbing::Zalsa<Db>, event: salsa::Event)
+    where
+        Db: Database,
+    {
+        match event.kind {
+            salsa::EventKind::WillBlockOn { .. } => {
+                self.signal.signal(
+                    self.on_will_block
+                        .load(crate::sync::atomic::Ordering::Acquire),
+                );
+            }
+            salsa::EventKind::DidSetCancellationFlag => {
+                self.signal.signal(
+                    self.on_did_cancel
+                        .load(crate::sync::atomic::Ordering::Acquire),
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Defines the database of a test: a test names what it uses, so the database is made in the test that uses them.
 macro_rules! knobs {
     (jars($($jars:tt)*)) => {
     /// A database containing various "knobs" that can be used to customize how the queries
     /// behave on one specific thread. Note that this state is
     /// intentionally thread-local (apart from `signal`).
-    #[salsa::db(jars($($jars)*))]
+    #[salsa::db(jars($($jars)*), events($crate::setup::Signals))]
             struct Knobs {
         storage: salsa::Storage<Self>,
 
@@ -66,20 +96,11 @@ macro_rules! knobs {
             let signal_on_did_cancel = $crate::sync::Arc::new($crate::sync::atomic::AtomicUsize::new(0));
 
             Self {
-                storage: salsa::Storage::new(Some(Box::new({
-                    let signal = signal.clone();
-                    let signal_on_will_block = signal_on_will_block.clone();
-                    let signal_on_did_cancel = signal_on_did_cancel.clone();
-                    move |_zalsa, event| match event.kind {
-                        salsa::EventKind::WillBlockOn { .. } => {
-                            signal.signal(signal_on_will_block.load($crate::sync::atomic::Ordering::Acquire));
-                        }
-                        salsa::EventKind::DidSetCancellationFlag => {
-                            signal.signal(signal_on_did_cancel.load($crate::sync::atomic::Ordering::Acquire));
-                        }
-                        _ => {}
-                    }
-                }))),
+                storage: salsa::Storage::new($crate::setup::Signals {
+                    signal: signal.clone(),
+                    on_will_block: signal_on_will_block.clone(),
+                    on_did_cancel: signal_on_did_cancel.clone(),
+                }),
                 signal,
                 signal_on_will_block,
                 signal_on_did_cancel,

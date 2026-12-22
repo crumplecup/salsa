@@ -680,7 +680,7 @@ where
         }
         crate::statistics::note_execution(database_key_index.ingredient_index());
 
-        zalsa.event(&|| {
+        zalsa.event(|| {
             Event::new(EventKind::WillExecute {
                 database_key: database_key_index,
             })
@@ -1692,7 +1692,7 @@ fn try_complete_cycle_head<Db: Database>(
             .revisions
             .set_verified_final(true, std::sync::atomic::Ordering::Relaxed);
 
-        zalsa.event(&|| {
+        zalsa.event(|| {
             Event::new(EventKind::DidFinalizeCycle {
                 database_key: me.erase(),
                 iteration: max_iteration.iteration(),
@@ -1708,7 +1708,7 @@ fn try_complete_cycle_head<Db: Database>(
         panic!("{me:?}: execute: too many cycle iterations")
     });
 
-    zalsa.event(&|| {
+    zalsa.event(|| {
         Event::new(EventKind::WillIterateCycle {
             database_key: me.erase(),
             iteration: iteration.iteration(),
@@ -1838,8 +1838,9 @@ mod variant_search_tests {
 
     #[test]
     fn validation_unwinding_returns_published_memos_without_freeing_them() {
-        let zalsa =
-            crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
+        let zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(
+            crate::event::TraceEvents,
+        );
         let owner = SharedBox::published(Box::new(String::from("published value")), &zalsa);
         let pointer = owner.pointer();
         // SAFETY: The retained map keeps this allocation alive until after the last read below.

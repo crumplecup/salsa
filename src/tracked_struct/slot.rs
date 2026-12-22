@@ -275,7 +275,7 @@ impl<'db, C: Configuration, Db: Database> WriteSlot<'db, C, Db> {
         let mut guard = zalsa.table().exclusive_guard(self);
         columns.discard_slot(&mut guard, |ingredient_index, memo| {
             let executor = crate::DatabaseKeyIndex::new(ingredient_index, id);
-            zalsa.event(&|| crate::Event::new(crate::EventKind::DidDiscard { key: executor }));
+            zalsa.event(|| crate::Event::new(crate::EventKind::DidDiscard { key: executor }));
             if let Some(header) = memo.header() {
                 header.remove_outputs(zalsa, executor);
             }

@@ -22,7 +22,7 @@ impl<'db, C: Configuration> ValidatedSlot<'db, C> {
         let slot = Self::retain(bound, id, Some(id))?;
         // Retention is established before invoking user-provided event handlers.
         // No shard lock needs to be held while those handlers run.
-        bound.zalsa().event(&|| {
+        bound.zalsa().event(|| {
             Event::new(EventKind::DidValidateInternedValue {
                 key: bound.database_key_index(id),
                 revision: bound.zalsa().current_revision(),

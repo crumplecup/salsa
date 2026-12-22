@@ -107,7 +107,22 @@ trait Db: salsa::Database {
     fn input(&self, path: PathBuf) -> Result<File>;
 }
 
-#[salsa::db(jars(File, Diagnostic, ParsedFile<'static>, compile, parse, sum))]
+/// Logs the queries that run.
+struct LogExecutions(Arc<Mutex<Vec<String>>>);
+
+impl<Db> salsa::EventSink<Db> for LogExecutions {
+    fn event(&self, _zalsa: &salsa::plumbing::Zalsa<Db>, event: salsa::Event)
+    where
+        Db: salsa::Database,
+    {
+        // don't log boring events
+        if let salsa::EventKind::WillExecute { .. } = event.kind {
+            self.0.lock().unwrap().push(format!("{event:?}"));
+        }
+    }
+}
+
+#[salsa::db(jars(File, Diagnostic, ParsedFile<'static>, compile, parse, sum), events(LogExecutions))]
 #[derive(Clone)]
 struct LazyInputDatabase {
     storage: Storage<Self>,
@@ -120,15 +135,7 @@ impl LazyInputDatabase {
     fn new(tx: Sender<DebounceEventResult>) -> Self {
         let logs: Arc<Mutex<Vec<String>>> = Default::default();
         Self {
-            storage: Storage::new(Some(Box::new({
-                let logs = logs.clone();
-                move |_zalsa, event| {
-                    // don't log boring events
-                    if let salsa::EventKind::WillExecute { .. } = event.kind {
-                        logs.lock().unwrap().push(format!("{event:?}"));
-                    }
-                }
-            }))),
+            storage: Storage::new(LogExecutions(logs.clone())),
             logs,
             files: DashMap::new(),
             file_watcher: Arc::new(Mutex::new(

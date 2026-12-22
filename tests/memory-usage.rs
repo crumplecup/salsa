@@ -649,7 +649,21 @@ mod cancellation {
 
     use super::{MyInput, input_to_length};
 
-    #[salsa::db(jars(super::MyInput, super::MyTracked<'static>, super::MyInterned<'static>, super::input_to_interned, super::input_to_tracked, super::maybe_input_to_tracked, super::tracked_field_length, super::interned_field_length, super::input_to_string, super::input_to_string_get_size, super::input_to_length, super::cycle_input_to_length, super::input_to_tracked_tuple))]
+    /// Says that the cancellation flag was set.
+    struct Cancelled(mpsc::Sender<()>);
+
+    impl<Db> salsa::EventSink<Db> for Cancelled {
+        fn event(&self, _zalsa: &salsa::plumbing::Zalsa<Db>, event: salsa::Event)
+        where
+            Db: salsa::Database,
+        {
+            if matches!(event.kind, salsa::EventKind::DidSetCancellationFlag) {
+                self.0.send(()).unwrap();
+            }
+        }
+    }
+
+    #[salsa::db(jars(super::MyInput, super::MyTracked<'static>, super::MyInterned<'static>, super::input_to_interned, super::input_to_tracked, super::maybe_input_to_tracked, super::tracked_field_length, super::interned_field_length, super::input_to_string, super::input_to_string_get_size, super::input_to_length, super::cycle_input_to_length, super::input_to_tracked_tuple), events(Cancelled))]
     #[derive(Clone)]
     struct TestDatabase {
         storage: salsa::Storage<Self>,
@@ -667,11 +681,7 @@ mod cancellation {
     fn memory_usage_waits_for_snapshots() {
         let (cancelled_tx, cancelled_rx) = mpsc::channel();
         let mut db = TestDatabase {
-            storage: salsa::Storage::new(Some(Box::new(move |_zalsa, event| {
-                if matches!(event.kind, salsa::EventKind::DidSetCancellationFlag) {
-                    cancelled_tx.send(()).unwrap();
-                }
-            }))),
+            storage: salsa::Storage::new(Cancelled(cancelled_tx)),
         };
         let input = MyInput::new(&db, "value".to_owned());
         assert_eq!(input_to_length(&db, input), 5);

@@ -21,6 +21,55 @@ impl Logger {
     }
 }
 
+/// The sink of a database that logs every salsa event.
+pub struct LogEvents(pub Logger);
+
+impl<Db> salsa::EventSink<Db> for LogEvents {
+    fn event(&self, zalsa: &salsa::plumbing::Zalsa<Db>, event: salsa::Event)
+    where
+        Db: Database,
+    {
+        self.0.push_log(format!("{:?}", event.kind.debug(zalsa)));
+    }
+}
+
+/// The sink of a database that logs the discards of stale outputs.
+pub struct LogDiscards(pub Logger);
+
+impl<Db> salsa::EventSink<Db> for LogDiscards {
+    fn event(&self, zalsa: &salsa::plumbing::Zalsa<Db>, event: salsa::Event)
+    where
+        Db: Database,
+    {
+        if let salsa::EventKind::WillDiscardStaleOutput { .. }
+        | salsa::EventKind::DidDiscard { .. } = event.kind
+        {
+            self.0
+                .push_log(format!("salsa_event({:?})", event.kind.debug(zalsa)));
+        }
+    }
+}
+
+/// The sink of a database that logs executions and validations.
+pub struct LogExecutions(pub Logger);
+
+impl<Db> salsa::EventSink<Db> for LogExecutions {
+    fn event(&self, zalsa: &salsa::plumbing::Zalsa<Db>, event: salsa::Event)
+    where
+        Db: Database,
+    {
+        if let salsa::EventKind::WillExecute { .. }
+        | salsa::EventKind::WillIterateCycle { .. }
+        | salsa::EventKind::DidFinalizeCycle { .. }
+        | salsa::EventKind::DidValidateInternedValue { .. }
+        | salsa::EventKind::DidValidateMemoizedValue { .. } = event.kind
+        {
+            self.0
+                .push_log(format!("salsa_event({:?})", event.kind.debug(zalsa)));
+        }
+    }
+}
+
 /// Trait implemented by databases that lets them log events.
 pub trait HasLogger {
     /// Return a reference to the logger from the database.
@@ -84,7 +133,7 @@ pub(crate) use logger_database;
 macro_rules! event_logger_database {
     (jars($($jars:tt)*)) => {
     /// Database that provides logging and logs salsa events.
-    #[salsa::db(jars($($jars)*))]
+    #[salsa::db(jars($($jars)*), events($crate::common::LogEvents))]
     #[derive(Clone)]
     pub(crate) struct EventLoggerDatabase {
         storage: salsa::Storage<Self>,
@@ -95,10 +144,7 @@ macro_rules! event_logger_database {
         fn default() -> Self {
             let logger = $crate::common::Logger::default();
             Self {
-                storage: salsa::Storage::new(Some(Box::new({
-                    let logger = logger.clone();
-                    move |zalsa, event| logger.push_log(format!("{:?}", event.kind.debug(zalsa)))
-                }))),
+                storage: salsa::Storage::new($crate::common::LogEvents(logger.clone())),
                 logger,
             }
         }
@@ -117,7 +163,7 @@ pub(crate) use event_logger_database;
 
 macro_rules! discard_logger_database {
     (jars($($jars:tt)*)) => {
-    #[salsa::db(jars($($jars)*))]
+    #[salsa::db(jars($($jars)*), events($crate::common::LogDiscards))]
     #[derive(Clone)]
     pub(crate) struct DiscardLoggerDatabase {
         storage: salsa::Storage<Self>,
@@ -128,16 +174,7 @@ macro_rules! discard_logger_database {
         fn default() -> Self {
             let logger = $crate::common::Logger::default();
             Self {
-                storage: salsa::Storage::new(Some(Box::new({
-                    let logger = logger.clone();
-                    move |zalsa, event| match event.kind {
-                        salsa::EventKind::WillDiscardStaleOutput { .. }
-                        | salsa::EventKind::DidDiscard { .. } => {
-                            logger.push_log(format!("salsa_event({:?})", event.kind.debug(zalsa)));
-                        }
-                        _ => {}
-                    }
-                }))),
+                storage: salsa::Storage::new($crate::common::LogDiscards(logger.clone())),
                 logger,
             }
         }
@@ -156,7 +193,7 @@ pub(crate) use discard_logger_database;
 
 macro_rules! execute_validate_logger_database {
     (jars($($jars:tt)*)) => {
-    #[salsa::db(jars($($jars)*))]
+    #[salsa::db(jars($($jars)*), events($crate::common::LogExecutions))]
     #[derive(Clone)]
     pub(crate) struct ExecuteValidateLoggerDatabase {
         storage: salsa::Storage<Self>,
@@ -167,19 +204,7 @@ macro_rules! execute_validate_logger_database {
         fn default() -> Self {
             let logger = $crate::common::Logger::default();
             Self {
-                storage: salsa::Storage::new(Some(Box::new({
-                    let logger = logger.clone();
-                    move |zalsa, event| match event.kind {
-                        salsa::EventKind::WillExecute { .. }
-                        | salsa::EventKind::WillIterateCycle { .. }
-                        | salsa::EventKind::DidFinalizeCycle { .. }
-                        | salsa::EventKind::DidValidateInternedValue { .. }
-                        | salsa::EventKind::DidValidateMemoizedValue { .. } => {
-                            logger.push_log(format!("salsa_event({:?})", event.kind.debug(zalsa)));
-                        }
-                        _ => {}
-                    }
-                }))),
+                storage: salsa::Storage::new($crate::common::LogExecutions(logger.clone())),
                 logger,
             }
         }

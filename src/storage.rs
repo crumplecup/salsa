@@ -34,20 +34,19 @@ impl<Db: HasStorage> Clone for StorageHandle<Db> {
     }
 }
 
-impl<Db: HasStorage> Default for StorageHandle<Db> {
+impl<Db: HasStorage> Default for StorageHandle<Db>
+where
+    <Db as crate::storage_layout::HasJars>::Events: Default,
+{
     fn default() -> Self {
-        Self::new(None)
+        Self::new(Default::default())
     }
 }
 
-/// What is given to be told of salsa events: the state of the database, which knows the names of its ingredients (see
-/// [`EventKind::debug`](crate::EventKind::debug)), and the event.
-pub type EventCallback<Db> = Box<dyn Fn(&Zalsa<Db>, crate::Event) + Send + Sync + 'static>;
-
 impl<Db: HasStorage> StorageHandle<Db> {
-    pub fn new(event_callback: Option<EventCallback<Db>>) -> Self {
+    pub fn new(events: <Db as crate::storage_layout::HasJars>::Events) -> Self {
         Self {
-            zalsa_impl: Arc::new(Zalsa::new(event_callback)),
+            zalsa_impl: Arc::new(Zalsa::new(events)),
             coordinate: CoordinateDrop(Arc::new(Coordinate {
                 clones: Mutex::new(1),
                 cvar: Default::default(),
@@ -108,19 +107,23 @@ struct Coordinate {
 // inconsistent state.
 impl RefUnwindSafe for Coordinate {}
 
-impl<Db: HasStorage> Default for Storage<Db> {
+impl<Db: HasStorage> Default for Storage<Db>
+where
+    <Db as crate::storage_layout::HasJars>::Events: Default,
+{
     fn default() -> Self {
-        Self::new(None)
+        Self::new(Default::default())
     }
 }
 
 impl<Db: HasStorage> Storage<Db> {
     /// Create a new database storage.
     ///
-    /// The `event_callback` function is invoked by the salsa runtime at various points during execution.
-    pub fn new(event_callback: Option<EventCallback<Db>>) -> Self {
+    /// The `events` sink is called by the salsa runtime at various points during execution: its type is the one that the database names
+    /// in `events(..)`, and `salsa::NoEvents` if it names none.
+    pub fn new(events: <Db as crate::storage_layout::HasJars>::Events) -> Self {
         Self {
-            handle: StorageHandle::new(event_callback),
+            handle: StorageHandle::new(events),
             zalsa_local: ZalsaLocal::new(),
             scratches: Default::default(),
         }
@@ -133,7 +136,10 @@ impl<Db: HasStorage> Storage<Db> {
     }
 
     /// Returns a builder for database storage.
-    pub fn builder() -> StorageBuilder<Db> {
+    pub fn builder() -> StorageBuilder<Db>
+    where
+        <Db as crate::storage_layout::HasJars>::Events: Default,
+    {
         StorageBuilder::default()
     }
 
@@ -182,7 +188,7 @@ impl<Db: HasStorage> Storage<Db> {
 
             self.handle
                 .zalsa_impl
-                .event(&|| Event::new(EventKind::DidSetCancellationFlag));
+                .event(|| Event::new(EventKind::DidSetCancellationFlag));
 
             let mut clones = self.handle.coordinate.clones.lock();
             while *clones != 1 {
@@ -208,32 +214,33 @@ impl<Db: HasStorage> Storage<Db> {
 ///
 /// This type can be created with the [`Storage::builder`] function.
 pub struct StorageBuilder<Db: crate::storage_layout::HasJars> {
-    event_callback: Option<EventCallback<Db>>,
-    _db: PhantomData<Db>,
+    events: <Db as crate::storage_layout::HasJars>::Events,
 }
 
-impl<Db: crate::storage_layout::HasJars> Default for StorageBuilder<Db> {
+impl<Db: crate::storage_layout::HasJars> Default for StorageBuilder<Db>
+where
+    <Db as crate::storage_layout::HasJars>::Events: Default,
+{
     fn default() -> Self {
         Self {
-            event_callback: None,
-            _db: PhantomData,
+            events: Default::default(),
         }
     }
 }
 
 impl<Db: HasStorage> StorageBuilder<Db> {
-    /// Set a callback for salsa events.
+    /// Set the sink of salsa events.
     ///
-    /// The `event_callback` function will be invoked by the salsa runtime at various points during execution.
-    pub fn event_callback(mut self, callback: EventCallback<Db>) -> Self {
-        self.event_callback = Some(callback);
+    /// It will be called by the salsa runtime at various points during execution.
+    pub fn events(mut self, events: <Db as crate::storage_layout::HasJars>::Events) -> Self {
+        self.events = events;
         self
     }
 
     /// Construct the [`Storage`] using the provided builder options.
     pub fn build(self) -> Storage<Db> {
         Storage {
-            handle: StorageHandle::new(self.event_callback),
+            handle: StorageHandle::new(self.events),
             zalsa_local: ZalsaLocal::new(),
             scratches: Default::default(),
         }

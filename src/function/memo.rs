@@ -548,7 +548,7 @@ impl MemoHeader {
         zalsa: &Zalsa<Db>,
         database_key_index: DatabaseKeyIndex,
     ) {
-        zalsa.event(&|| {
+        zalsa.event(|| {
             Event::new(EventKind::DidValidateMemoizedValue {
                 database_key: database_key_index,
             })

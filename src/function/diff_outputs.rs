@@ -54,7 +54,7 @@ fn report_stale_output<Db: Database>(
     key: DatabaseKeyIndex,
     output: DatabaseKeyIndex,
 ) {
-    zalsa.event(&|| {
+    zalsa.event(|| {
         Event::new(EventKind::WillDiscardStaleOutput {
             execute_key: key,
             output_key: output,

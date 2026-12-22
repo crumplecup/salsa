@@ -24,7 +24,7 @@ trait Needs:
 
 impl Needs for TestDb {}
 
-#[salsa::db(jars(Input, Value<'static>, intern, payload, shared_payload))]
+#[salsa::db(jars(Input, Value<'static>, intern, payload, shared_payload), events(OnDiscard))]
 #[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -66,11 +66,7 @@ fn reuse_publishes_durability_after_memo_cleanup() {
 #[test]
 fn panic_during_memo_cleanup_leaves_slot_reusable() {
     let panic_once = AtomicBool::new(true);
-    let mut db = database(move || {
-        if panic_once.swap(false, Ordering::Relaxed) {
-            panic!("memo cleanup panic");
-        }
-    });
+    let mut db = database(OnDiscard::PanicOnce(panic_once));
     let input = Input::new(&db, 0);
     let old = intern(&db, input);
     let old_id = old.as_id();
@@ -92,10 +88,9 @@ fn panic_during_memo_cleanup_leaves_slot_reusable() {
 fn assert_unpublished_during_cleanup(non_reusable: bool) {
     let (entered_send, entered_receive) = bounded(1);
     let (resume_send, resume_receive) = bounded::<()>(0);
-    let mut db = database(move || {
-        let _ = entered_send.send(());
-        // Dropping the sender also releases a writer that arrives after the test times out.
-        let _ = resume_receive.recv();
+    let mut db = database(OnDiscard::Gate {
+        entered: entered_send,
+        resume: resume_receive,
     });
     let input = Input::new(&db, 0);
     let old = intern(&db, input);
@@ -138,13 +133,43 @@ fn assert_unpublished_during_cleanup(non_reusable: bool) {
     assert_eq!(new_id, old_id.next_generation().unwrap());
 }
 
-fn database(on_discard: impl Fn() + Send + Sync + 'static) -> TestDb {
-    TestDb {
-        storage: salsa::Storage::new(Some(Box::new(move |_zalsa, event| {
-            if matches!(event.kind, salsa::EventKind::DidDiscard { .. }) {
-                on_discard();
+/// What the database does when a value is discarded.
+enum OnDiscard {
+    /// Panics the first time.
+    PanicOnce(AtomicBool),
+    /// Says that it was reached, and waits to be let go.
+    Gate {
+        entered: crossbeam_channel::Sender<()>,
+        resume: crossbeam_channel::Receiver<()>,
+    },
+}
+
+impl<Db> salsa::EventSink<Db> for OnDiscard {
+    fn event(&self, _zalsa: &salsa::plumbing::Zalsa<Db>, event: salsa::Event)
+    where
+        Db: Database,
+    {
+        if !matches!(event.kind, salsa::EventKind::DidDiscard { .. }) {
+            return;
+        }
+        match self {
+            OnDiscard::PanicOnce(once) => {
+                if once.swap(false, Ordering::Relaxed) {
+                    panic!("memo cleanup panic");
+                }
             }
-        }))),
+            OnDiscard::Gate { entered, resume } => {
+                let _ = entered.send(());
+                // Dropping the sender also releases a writer that arrives after the test times out.
+                let _ = resume.recv();
+            }
+        }
+    }
+}
+
+fn database(on_discard: OnDiscard) -> TestDb {
+    TestDb {
+        storage: salsa::Storage::new(on_discard),
     }
 }
 

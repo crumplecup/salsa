@@ -32,7 +32,36 @@ struct Unused<'db> {
     value: u32,
 }
 
-#[salsa::db(jars(Source, Unused<'static>, saved, transient, composite))]
+/// Says that the cancellation flag was set.
+struct Cancelled(std::sync::mpsc::Sender<()>);
+
+impl<Db> salsa::EventSink<Db> for Cancelled {
+    fn event(&self, _zalsa: &salsa::plumbing::Zalsa<Db>, event: salsa::Event)
+    where
+        Db: salsa::Database,
+    {
+        if matches!(event.kind, salsa::EventKind::DidSetCancellationFlag) {
+            self.0.send(()).unwrap();
+        }
+    }
+}
+
+/// The sink of the databases that do not say what they see.
+#[derive(Default)]
+struct Quiet(Option<Cancelled>);
+
+impl<Db> salsa::EventSink<Db> for Quiet {
+    fn event(&self, zalsa: &salsa::plumbing::Zalsa<Db>, event: salsa::Event)
+    where
+        Db: salsa::Database,
+    {
+        if let Some(cancelled) = &self.0 {
+            salsa::EventSink::<Db>::event(cancelled, zalsa, event);
+        }
+    }
+}
+
+#[salsa::db(jars(Source, Unused<'static>, saved, transient, composite), events(Quiet))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
@@ -188,11 +217,7 @@ fn repeated_storage_inspection_preserves_current_cached_values() {
 fn storage_inspection_cancels_another_handle_before_reading_memos() {
     let (cancelled, wait_for_cancellation) = std::sync::mpsc::channel();
     let mut db = Db {
-        storage: Storage::new(Some(Box::new(move |_zalsa, event| {
-            if matches!(event.kind, salsa::EventKind::DidSetCancellationFlag) {
-                cancelled.send(()).unwrap();
-            }
-        }))),
+        storage: Storage::new(Quiet(Some(Cancelled(cancelled)))),
     };
     let source = Source::new(&db, 7);
     saved(&db, source);

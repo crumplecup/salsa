@@ -253,3 +253,47 @@ impl<Db: crate::Database> std::fmt::Debug for EventKindDebug<'_, Db> {
         }
     }
 }
+
+/// What a database does with the events of its storage: the type is named on the database (`#[salsa::db(.., events(Sink))]`), a handle
+/// is made with a value of it, and the storage calls it. A database that names none has [`NoEvents`], which is never called, so the code
+/// that says what happened is not run.
+pub trait EventSink<Db>: Send + Sync + 'static {
+    /// Whether the sink is called. A sink that is not is never asked, and the events that would be made for it are not.
+    const ENABLED: bool = true;
+
+    /// Takes an event of `zalsa`, the state of the storage that made it.
+    fn event(&self, zalsa: &crate::zalsa::Zalsa<Db>, event: Event)
+    where
+        Db: crate::Database;
+}
+
+/// The sink of a database that takes no events.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct NoEvents;
+
+impl<Db> EventSink<Db> for NoEvents {
+    const ENABLED: bool = false;
+
+    fn event(&self, _zalsa: &crate::zalsa::Zalsa<Db>, _event: Event)
+    where
+        Db: crate::Database,
+    {
+    }
+}
+
+/// The sink of [`DatabaseImpl`](crate::DatabaseImpl): the events are traced at `DEBUG` when the `detailed-trace` feature is on.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct TraceEvents;
+
+impl<Db> EventSink<Db> for TraceEvents {
+    const ENABLED: bool = cfg!(feature = "detailed-trace");
+
+    fn event(&self, zalsa: &crate::zalsa::Zalsa<Db>, event: Event)
+    where
+        Db: crate::Database,
+    {
+        if cfg!(feature = "detailed-trace") && tracing::enabled!(tracing::Level::DEBUG) {
+            crate::tracing::debug!("salsa_event({:?})", event.kind.debug(zalsa));
+        }
+    }
+}

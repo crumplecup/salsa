@@ -2,7 +2,32 @@
 use std::sync::{Arc, Mutex};
 
 // ANCHOR: db_struct
-#[salsa::db(jars(crate::ir::SourceProgram, crate::ir::VariableId<'static>, crate::ir::FunctionId<'static>, crate::ir::Program<'static>, crate::ir::Function<'static>, crate::ir::Span<'static>, crate::ir::Diagnostic, crate::compile::compile, crate::parser::parse_statements, crate::type_check::type_check_program, crate::type_check::type_check_function, crate::type_check::find_function))]
+/// The events of the database in tests: they are printed, and the executions are logged when logging is on.
+#[cfg(test)]
+#[derive(Default)]
+pub struct Events(Arc<Mutex<Option<Vec<String>>>>);
+
+#[cfg(test)]
+impl<Db> salsa::EventSink<Db> for Events {
+    fn event(&self, _zalsa: &salsa::plumbing::Zalsa<Db>, event: salsa::Event)
+    where
+        Db: salsa::Database,
+    {
+        eprintln!("Event: {event:?}");
+        // Log interesting events, if logging is enabled
+        if let Some(logs) = &mut *self.0.lock().unwrap() {
+            // only log interesting events
+            if let salsa::EventKind::WillExecute { .. } = event.kind {
+                logs.push(format!("Event: {event:?}"));
+            }
+        }
+    }
+}
+
+#[cfg(not(test))]
+type Events = salsa::NoEvents;
+
+#[salsa::db(jars(crate::ir::SourceProgram, crate::ir::VariableId<'static>, crate::ir::FunctionId<'static>, crate::ir::Program<'static>, crate::ir::Function<'static>, crate::ir::Span<'static>, crate::ir::Diagnostic, crate::compile::compile, crate::parser::parse_statements, crate::type_check::type_check_program, crate::type_check::type_check_function, crate::type_check::find_function), events(Events))]
 #[derive(Clone)]
 #[cfg_attr(not(test), derive(Default))]
 pub struct CalcDatabaseImpl {
@@ -18,19 +43,7 @@ impl Default for CalcDatabaseImpl {
     fn default() -> Self {
         let logs = <Arc<Mutex<Option<Vec<String>>>>>::default();
         Self {
-            storage: salsa::Storage::new(Some(Box::new({
-                let logs = logs.clone();
-                move |_zalsa, event| {
-                    eprintln!("Event: {event:?}");
-                    // Log interesting events, if logging is enabled
-                    if let Some(logs) = &mut *logs.lock().unwrap() {
-                        // only log interesting events
-                        if let salsa::EventKind::WillExecute { .. } = event.kind {
-                            logs.push(format!("Event: {event:?}"));
-                        }
-                    }
-                }
-            }))),
+            storage: salsa::Storage::new(Events(logs.clone())),
             logs,
         }
     }

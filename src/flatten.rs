@@ -2235,7 +2235,9 @@ mod restoration_tests {
     #[test]
     fn restore_replaces_cached_verdicts_even_at_the_same_revision_and_storage_address() {
         crate::in_execution(|| {
-            let mut storage = Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
+            let mut storage = Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(
+                crate::event::TraceEvents,
+            );
             let revision = storage.current_revision();
             {
                 let cache = storage.store.set_answers.get_mut().unwrap();

@@ -66,11 +66,25 @@ fn observed(db: &impl Needs) -> u32 {
     *maker(db).value(db)
 }
 
-#[salsa::db(jars(Setting, Key<'static>, Cell<'static>, ReusableKey<'static>, payload, maker, observed, mixed_value, reusable_key, key_number, read_reusable_number, paired_value, untracked_value, assigned_value, assigned_cell, persisted_reusable_number, native_double, persisted_double, native_cell_value, persisted_cell_value, persisted_tracked_value))]
+#[salsa::db(jars(Setting, Key<'static>, Cell<'static>, ReusableKey<'static>, payload, maker, observed, mixed_value, reusable_key, key_number, read_reusable_number, paired_value, untracked_value, assigned_value, assigned_cell, persisted_reusable_number, native_double, persisted_double, native_cell_value, persisted_cell_value, persisted_tracked_value), events(Executions))]
 #[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
     executions: Arc<Mutex<Vec<DatabaseKeyIndex>>>,
+}
+
+/// Records the keys that are executed.
+struct Executions(Arc<Mutex<Vec<DatabaseKeyIndex>>>);
+
+impl<Db> salsa::EventSink<Db> for Executions {
+    fn event(&self, _zalsa: &salsa::plumbing::Zalsa<Db>, event: salsa::Event)
+    where
+        Db: Database,
+    {
+        if let EventKind::WillExecute { database_key } = event.kind {
+            self.0.lock().unwrap().push(database_key);
+        }
+    }
 }
 
 impl Default for Db {
@@ -78,11 +92,7 @@ impl Default for Db {
         let executions = Arc::new(Mutex::new(Vec::new()));
         let record = executions.clone();
         Self {
-            storage: Storage::new(Some(Box::new(move |_zalsa, event| {
-                if let EventKind::WillExecute { database_key } = event.kind {
-                    record.lock().unwrap().push(database_key);
-                }
-            }))),
+            storage: Storage::new(Executions(record)),
             executions,
         }
     }

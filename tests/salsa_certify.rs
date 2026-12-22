@@ -159,7 +159,35 @@ fn made<'db>(db: &'db impl Needs, slot: Slot<'db>) -> Made<'db> {
 #[derive(Clone, Default)]
 struct Ran(Arc<Mutex<Vec<String>>>);
 
-#[salsa::db(jars(Cell, World, Library, Slot<'static>, Expiring<'static>, Made<'static>, transient, kept, made))]
+/// Says which queries run and counts the interned slots that are reused.
+struct Watch {
+    ran: Ran,
+    reused: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl<Db> salsa::EventSink<Db> for Watch {
+    fn event(&self, _zalsa: &salsa::plumbing::Zalsa<Db>, event: salsa::Event)
+    where
+        Db: salsa::Database,
+    {
+        match event.kind {
+            salsa::EventKind::WillExecute { database_key } => {
+                self.ran
+                    .0
+                    .lock()
+                    .expect("a lock")
+                    .push(format!("{database_key:?}"));
+            }
+            salsa::EventKind::DidReuseInternedValue { .. } => {
+                self.reused
+                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[salsa::db(jars(Cell, World, Library, Slot<'static>, Expiring<'static>, Made<'static>, transient, kept, made), events(Watch))]
 #[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
@@ -178,21 +206,11 @@ struct Subject {
 impl Subject {
     /// An empty database that says what it runs and which interned slots it reuses.
     fn empty(ran: &Ran, reused: &Arc<std::sync::atomic::AtomicU64>) -> Db {
-        let log = ran.clone();
-        let reuse = Arc::clone(reused);
         Db {
-            storage: Storage::new(Some(Box::new(move |_zalsa, event| match event.kind {
-                salsa::EventKind::WillExecute { database_key } => {
-                    log.0
-                        .lock()
-                        .expect("a lock")
-                        .push(format!("{database_key:?}"));
-                }
-                salsa::EventKind::DidReuseInternedValue { .. } => {
-                    reuse.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                }
-                _ => {}
-            }))),
+            storage: Storage::new(Watch {
+                ran: ran.clone(),
+                reused: Arc::clone(reused),
+            }),
         }
     }
 

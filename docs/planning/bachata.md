@@ -864,7 +864,7 @@ The interned LRU list is linked by id (no intrusive collections), and `Scratch` 
 `jars(..)`): each kind is a typed field of the handle's storage, reached through `HasScratch<S>`; the one unsafe left is the lifetime
 shortening in `ScratchCell::with` (a 33.8-instruction reach against 37.8 for the erased table).
 
-Still erased: `KeptFieldSet` (`Box<dyn>`), the event callback, `&mut dyn Tracer`, `erased_serde`, and the proc-macros (unaudited).
+Still erased: `&mut dyn Tracer`, `erased_serde`, `MemoSlotSet`/`KeepSource`/`VariantMemo`, and the proc-macros (unaudited). The event callback is now a typed sink named on the database (`events(Sink)`), and `KeptFieldSet` and `keep_fields_with` are typed.
 
 ### Done so far
 

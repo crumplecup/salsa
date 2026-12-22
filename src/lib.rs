@@ -437,7 +437,7 @@ pub use self::database::{Database, Exclusive, ScratchExt, Sole};
 pub use self::database::{RestoreTransaction, Segment, SegmentHeader, SegmentKind};
 pub use self::database_impl::DatabaseImpl;
 pub use self::durability::Durability;
-pub use self::event::{Event, EventKind};
+pub use self::event::{Event, EventKind, EventSink, NoEvents, TraceEvents};
 pub use self::existence::Existence;
 pub(crate) use self::existence::Gone;
 pub use self::id::Id;
@@ -522,6 +522,7 @@ pub mod plumbing {
     pub use crate::erasure::{
         Erasure, Erasures, Family, InternedFieldsOf, OutputOf, TrackedFieldsOf,
     };
+    pub use crate::event::NoEvents;
     pub use crate::existence::Gone;
     pub use crate::id::{AsId, FromId, FromIdWithDb, Id};
     #[cfg(feature = "persistence")]

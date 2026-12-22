@@ -86,7 +86,7 @@ trait HasOptionInput {
 
 trait Db: HasOptionInput + salsa::Database {}
 
-#[salsa::db(jars(Output<'static>, InputValue, StableInput, read_value, query_a, query_b, query_c, query_d))]
+#[salsa::db(jars(Output<'static>, InputValue, StableInput, read_value, query_a, query_b, query_c, query_d), events(Logs))]
 #[derive(Clone)]
 struct Database {
     storage: salsa::Storage<Self>,
@@ -100,23 +100,26 @@ impl HasLogger for Database {
     }
 }
 
+/// Logs every event but the check for cancellation.
+struct Logs(Logger);
+
+impl<Db> salsa::EventSink<Db> for Logs {
+    fn event(&self, zalsa: &salsa::plumbing::Zalsa<Db>, event: salsa::Event)
+    where
+        Db: salsa::Database,
+    {
+        if !matches!(event.kind, salsa::EventKind::WillCheckCancellation) {
+            self.0
+                .push_log(format!("salsa_event({:?})", event.kind.debug(zalsa)));
+        }
+    }
+}
+
 impl Default for Database {
     fn default() -> Self {
         let logger = Logger::default();
         Self {
-            storage: Storage::new(Some(Box::new({
-                let logger = logger.clone();
-                move |zalsa, event| match event.kind {
-                    salsa::EventKind::WillExecute { .. }
-                    | salsa::EventKind::DidValidateMemoizedValue { .. } => {
-                        logger.push_log(format!("salsa_event({:?})", event.kind.debug(zalsa)));
-                    }
-                    salsa::EventKind::WillCheckCancellation => {}
-                    _ => {
-                        logger.push_log(format!("salsa_event({:?})", event.kind.debug(zalsa)));
-                    }
-                }
-            }))),
+            storage: Storage::new(Logs(logger.clone())),
             logger,
             input: Default::default(),
         }
