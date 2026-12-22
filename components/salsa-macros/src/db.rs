@@ -1,5 +1,6 @@
 use proc_macro2::TokenStream;
-use syn::parse::Nothing;
+use syn::parse::{Parse, ParseStream};
+use syn::punctuated::Punctuated;
 
 use crate::hygiene::Hygiene;
 use crate::token_stream_with_error;
@@ -15,18 +16,42 @@ pub(crate) fn db(
     args: proc_macro::TokenStream,
     input: proc_macro::TokenStream,
 ) -> proc_macro::TokenStream {
-    let _nothing = syn::parse_macro_input!(args as Nothing);
+    let jars = syn::parse_macro_input!(args as Jars);
     let hygiene = Hygiene::from1(&input);
     let item = parse_macro_input!(input as syn::Item);
-    let db_macro = DbMacro { hygiene };
+    let db_macro = DbMacro { hygiene, jars: jars.0 };
     match db_macro.try_db(item) {
         Ok(v) => crate::debug::dump_tokens("db", v).into(),
         Err(e) => token_stream_with_error(input, e),
     }
 }
 
+/// The arguments of the attribute on a database struct: `jars(A, B, ..)`, the salsa structs, tracked functions and accumulators it has,
+/// in the order of their indices. A struct with a lifetime is written with `'static`.
+struct Jars(Vec<syn::Type>);
+
+impl Parse for Jars {
+    fn parse(input: ParseStream) -> syn::Result<Self> {
+        if input.is_empty() {
+            return Ok(Jars(Vec::new()));
+        }
+        let keyword: syn::Ident = input.parse()?;
+        if keyword != "jars" {
+            return Err(syn::Error::new_spanned(
+                keyword,
+                "expected `jars(..)`, the salsa structs and tracked functions the database has",
+            ));
+        }
+        let content;
+        syn::parenthesized!(content in input);
+        let types = Punctuated::<syn::Type, syn::Token![,]>::parse_terminated(&content)?;
+        Ok(Jars(types.into_iter().collect()))
+    }
+}
+
 struct DbMacro {
     hygiene: Hygiene,
+    jars: Vec<syn::Type>,
 }
 
 #[allow(non_snake_case)]
@@ -84,6 +109,7 @@ impl DbMacro {
         let storage = self.find_storage_field(input)?;
         let db = &input.ident;
         let zalsa = self.hygiene.ident("zalsa");
+        let layout = self.layout(db, &zalsa);
 
         Ok(quote! {
             #[allow(clippy::all)]
@@ -102,8 +128,133 @@ impl DbMacro {
                         &mut self.#storage
                     }
                 }
+
+                #layout
             };
         })
+    }
+
+    /// The layout of the database: the ingredients of each jar it names, nested after the universal ones, with the places of the jars as
+    /// constants, so that finding the ingredients of a jar is a field projection and a jar that is not named is not found.
+    fn layout(&self, db: &syn::Ident, zalsa: &syn::Ident) -> TokenStream {
+        let count = self.jars.len();
+        let jar: Vec<syn::Ident> = (0..count).map(|k| format_ident!("Jar{k}")).collect();
+        let ing: Vec<syn::Ident> = (0..count).map(|k| format_ident!("Ingredients{k}")).collect();
+        let first: Vec<syn::Ident> = (0..count).map(|k| format_ident!("FIRST{k}")).collect();
+        let wired: Vec<syn::Ident> = (0..count).map(|k| format_ident!("wired{k}")).collect();
+        let made: Vec<syn::Ident> = (0..count).map(|k| format_ident!("made{k}")).collect();
+        let ty = &self.jars;
+
+        // The nest, folded from the right: `Pair<I0, Pair<I1, I2>>`.
+        let mut tail: Option<TokenStream> = None;
+        let mut value: Option<TokenStream> = None;
+        for k in (0..count).rev() {
+            let (i, m) = (&ing[k], &made[k]);
+            tail = Some(match tail {
+                None => quote!(#i),
+                Some(rest) => quote!(#zalsa::Pair<#i, #rest>),
+            });
+            value = Some(match value {
+                None => quote!(#m),
+                Some(rest) => quote!(#zalsa::Pair(#m, #rest)),
+            });
+        }
+        let (nest, nested) = match (tail, value) {
+            (Some(tail), Some(value)) => (
+                quote!(#zalsa::Pair<#zalsa::Universal, #tail>),
+                quote!(#zalsa::Pair(universal, #value)),
+            ),
+            _ => (quote!(#zalsa::Universal), quote!(universal)),
+        };
+
+        let firsts = (0..count).map(|k| {
+            let name = &first[k];
+            let before = (0..k).map(|j| {
+                let i = &ing[j];
+                quote!(+ <#i as #zalsa::IngredientSet<#db>>::COUNT)
+            });
+            quote!(const #name: u32 = #zalsa::Universal::COUNT #(#before)*;)
+        });
+
+        let stores = (0..count).map(|k| {
+            let (j, i, f) = (&jar[k], &ing[k], &first[k]);
+            let mut path = quote!(.0);
+            for _ in 0..=k {
+                path = quote!(#path .1);
+            }
+            if k + 1 < count {
+                path = quote!(#path .0);
+            }
+            let path_mut = path.clone();
+            quote! {
+                impl #zalsa::StoresJar<#j> for #db {
+                    const FIRST: #zalsa::IngredientIndex = #zalsa::IngredientIndex::at(#f);
+
+                    #[inline(always)]
+                    fn jar_in(jars: &#zalsa::Layout<Nest>) -> &#i {
+                        &jars #path
+                    }
+
+                    #[inline(always)]
+                    fn jar_in_mut(jars: &mut #zalsa::Layout<Nest>) -> &mut #i {
+                        &mut jars #path_mut
+                    }
+                }
+            }
+        });
+
+        let wires = (0..count).map(|k| {
+            let (j, w) = (&jar[k], &wired[k]);
+            quote! {
+                impl #zalsa::Wire<#j> for Wirings {
+                    fn wire(&self) -> &#zalsa::Wired {
+                        &self.#w
+                    }
+                }
+            }
+        });
+
+        quote! {
+            #(type #jar = <#ty as #zalsa::HasJar<#db>>::Jar;)*
+            #(type #ing = <#jar as #zalsa::Jar<#db>>::Ingredients;)*
+            #(#firsts)*
+
+            type Nest = #nest;
+
+            /// What each jar of the database is wired to: the cell that the ingredients of a struct and of the functions of it share.
+            struct Wirings {
+                #(#wired: #zalsa::Wired,)*
+            }
+
+            #(#wires)*
+
+            impl Wirings {
+                fn freeze(self) {
+                    #(self.#wired.freeze();)*
+                }
+            }
+
+            impl #zalsa::Construct<#db> for Nest {
+                fn construct() -> Self {
+                    let universal = #zalsa::Universal::new(#zalsa::IngredientIndex::at(0));
+                    let wirings = Wirings {
+                        #(#wired: #zalsa::Wired::new(#zalsa::IngredientIndex::at(#first)),)*
+                    };
+                    #(let #made = <#jar as #zalsa::Jar<#db>>::create_ingredients(
+                        #zalsa::IngredientIndex::at(#first),
+                        &wirings,
+                    );)*
+                    wirings.freeze();
+                    #nested
+                }
+            }
+
+            impl #zalsa::HasJars for #db {
+                type Jars = #zalsa::Layout<Nest>;
+            }
+
+            #(#stores)*
+        }
     }
 
     fn add_salsa_view_method(&self, input: &mut syn::ItemTrait) -> syn::Result<()> {

@@ -411,11 +411,74 @@ wires_tuple!(A, B, C, D);
 wires_tuple!(A, B, C, D, E);
 wires_tuple!(A, B, C, D, E, F);
 
-/// A database that has everything the salsa struct `S` is: for a struct, its jar, and for a supertype, the jars of all of its variants. What a
-/// query over `S` needs of the database to know where its structs are.
-pub trait Locate<S: ?Sized>: Database {
-    /// The indices of the ingredients of `S`.
-    fn indices() -> crate::memo_ingredient_indices::IngredientIndices;
+/// The layout of a database that names jars: the universal ingredients, then the ingredients of each jar, as nested pairs the database's
+/// macro writes. The ingredients of a jar are at a place in the nest that is a type-level fact, so finding them is a field projection.
+pub struct Layout<N>(pub N);
+
+/// What makes the nested ingredients of a database: the ingredients of each jar, in order, made from the wiring they share. Written by
+/// `#[salsa::db(jars(..))]`, which is the one place that names the jars.
+pub trait Construct<Db>: Sized {
+    /// The ingredients, with none of them used yet.
+    fn construct() -> Self;
+}
+
+/// Nested ingredients that start with the universal ones.
+pub trait Nested<Db: Database>: IngredientSet<Db> {
+    /// The ingredients every database has.
+    fn universal(&self) -> &Universal;
+}
+
+impl<Db: Database> Nested<Db> for Universal {
+    fn universal(&self) -> &Universal {
+        self
+    }
+}
+
+impl<Db: Database, B: IngredientSet<Db>> Nested<Db> for Pair<Universal, B> {
+    fn universal(&self) -> &Universal {
+        &self.0
+    }
+}
+
+impl<Db: Database, N: Nested<Db> + Construct<Db>> Jars<Db> for Layout<N> {
+    type Slot = <N as IngredientSet<Db>>::Slot;
+    const COUNT: u32 = <N as IngredientSet<Db>>::COUNT;
+
+    fn universal(&self) -> &Universal {
+        self.0.universal()
+    }
+
+    fn build() -> Self {
+        Layout(N::construct())
+    }
+
+    fn zip_each_mut<V: ZipVisitor<Db>>(&self, target: &mut Self, visitor: &mut V) {
+        self.0.zip_each_mut(&mut target.0, visitor);
+    }
+
+    fn admit(index: IngredientIndex) -> Option<Self::Slot> {
+        <N as IngredientSet<Db>>::admit(index.as_u32())
+    }
+
+    fn index_of(slot: Self::Slot) -> IngredientIndex {
+        IngredientIndex::from_stored(<N as IngredientSet<Db>>::local(slot))
+    }
+
+    fn dispatch<'a, V: Dispatch<Db> + 'a>(&'a self, slot: Self::Slot, visitor: V) -> V::Out<'a> {
+        self.0.dispatch(slot, visitor)
+    }
+
+    fn dispatch_mut<V: DispatchMut<Db>>(&mut self, slot: Self::Slot, visitor: V) -> V::Out {
+        self.0.dispatch_mut(slot, visitor)
+    }
+
+    fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>)) {
+        self.0.visit_each(visitor, each);
+    }
+
+    fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
+        self.0.visit_each_mut(visitor, each);
+    }
 }
 
 /// How many ingredients a field ingredient's struct has of it.

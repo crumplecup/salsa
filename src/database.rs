@@ -548,10 +548,10 @@ mod persistence {
         /// `S`.
         fn keep_fields_over_layers<S, F: Clone + 'static>(&mut self) -> bool
         where
-            Self: crate::storage_layout::Locate<S>,
+            S: crate::salsa_struct::InDb<Self>,
         {
             let zalsa = self.zalsa_mut();
-            let indices: Vec<_> = <Self as crate::storage_layout::Locate<S>>::indices()
+            let indices: Vec<_> = <S as crate::salsa_struct::InDb<Self>>::indices()
                 .iter()
                 .collect();
             indices.into_iter().all(|index| {

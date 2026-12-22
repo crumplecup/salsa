@@ -1470,7 +1470,14 @@ mod _memory_usage {
             unimplemented!()
         }
 
-        fn entries<Db: Database>(_: &Zalsa<Db>) -> impl Iterator<Item = crate::DatabaseKeyIndex> + '_ {
+    }
+
+    impl<Db: Database> crate::salsa_struct::InDb<Db> for DummyStruct {
+        fn indices() -> crate::memo_ingredient_indices::IngredientIndices {
+            crate::memo_ingredient_indices::IngredientIndices::empty()
+        }
+
+        fn entries(_: &Zalsa<Db>) -> impl Iterator<Item = crate::DatabaseKeyIndex> + '_ {
             std::iter::empty()
         }
     }

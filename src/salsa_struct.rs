@@ -72,8 +72,23 @@ impl FateOf for CanBeGone<true> {
 pub trait SlotStruct: SalsaStructInDb + crate::id::AsId {
     type Resolved<'s>: Copy;
 
+}
+
+/// A slot struct of a database that has its jar: where its slot is found, which is what a database that lacks the jar cannot say.
+pub trait ResolveIn<Db: Database>: SlotStruct {
     /// Finds the slot of `id`, which panics as a read of the struct would if it is not one.
-    fn resolve<Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> Self::Resolved<'_>;
+    fn resolve(zalsa: &Zalsa<Db>, id: Id) -> Self::Resolved<'_>;
+}
+
+/// A salsa struct of a database that has everything the struct is: for a struct, its jar, and for a supertype, the jars of all of its
+/// variants. Written by the macros as an impl that is bounded by the jars it needs, so a query over the struct needs of its database what
+/// the struct needs, and a database that lacks a jar fails to compile where the struct is used.
+pub trait InDb<Db: Database>: SalsaStructInDb {
+    /// The indices of the ingredients of the struct.
+    fn indices() -> IngredientIndices;
+
+    /// Returns the IDs of any instances of this struct in the database.
+    fn entries(zalsa: &Zalsa<Db>) -> impl Iterator<Item = DatabaseKeyIndex> + '_;
 }
 
 /// A salsa struct that can be named with no session and no borrow, as a [`Detached`](crate::Detached)
@@ -100,9 +115,6 @@ pub trait SalsaStructInDb: Sized {
     /// What a jar that is of this struct is wired to: the struct's own jar, boxed, or the wiring of each of the variants of a supertype
     /// (see [`crate::storage_layout::Wires`]).
     type Deps;
-
-    /// Returns the IDs of any instances of this struct in the database.
-    fn entries<Db: Database>(zalsa: &Zalsa<Db>) -> impl Iterator<Item = DatabaseKeyIndex> + '_;
 
     /// Plumbing to support nested salsa supertypes.
     ///

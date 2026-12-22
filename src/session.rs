@@ -24,7 +24,7 @@ use crate::storage_layout::Headed;
 use crate::ingredient_cache::Bound;
 use crate::input;
 use crate::nonce::Nonce;
-use crate::salsa_struct::{Detachable, SalsaStructInDb, SlotStruct};
+use crate::salsa_struct::{Detachable, ResolveIn, SalsaStructInDb, SlotStruct};
 use crate::table::column::SlotGuard;
 use crate::zalsa::{IngredientIndex, StorageNonce, StoresJar, Zalsa};
 use crate::zalsa_local::ZalsaLocal;
@@ -278,7 +278,7 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
     /// where a tracked struct is made. A struct that was made anywhere else is not given to it.
     #[doc(hidden)]
     #[inline]
-    pub fn made<S: SlotStruct>(&self, made: S) -> Made<'s, 'b, S> {
+    pub fn made<S: SlotStruct + ResolveIn<Db>>(&self, made: S) -> Made<'s, 'b, S> {
         Made(self.session.adopt_made_slot(made))
     }
 
@@ -596,11 +596,11 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
 
     /// [`Self::adopt`] for a struct whose slot is kept too, as [`Session::adopt_slot`].
     #[inline]
-    pub fn adopt_slot<S: SlotStruct>(&self, key: S) -> Result<Slotted<'s, 'b, S>, UnknownStruct> {
+    pub fn adopt_slot<S: SlotStruct + ResolveIn<Db>>(&self, key: S) -> Result<Slotted<'s, 'b, S>, UnknownStruct> {
         let id = key.as_id();
         Ok(Slotted {
             key: self.adopt(key)?,
-            resolved: S::resolve(self.zalsa, id),
+            resolved: <S as ResolveIn<Db>>::resolve(self.zalsa, id),
         })
     }
 
@@ -817,11 +817,11 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     /// writes where the struct is made. A struct that was made anywhere else goes through [`Self::adopt_slot`].
     #[doc(hidden)]
     #[inline]
-    pub fn adopt_made_slot<S: SlotStruct>(&self, made: S) -> Slotted<'s, 'b, S> {
+    pub fn adopt_made_slot<S: SlotStruct + ResolveIn<Db>>(&self, made: S) -> Slotted<'s, 'b, S> {
         let id = made.as_id();
         Slotted {
             key: self.adopt_known(id),
-            resolved: S::resolve(self.zalsa, id),
+            resolved: <S as ResolveIn<Db>>::resolve(self.zalsa, id),
         }
     }
 
@@ -834,14 +834,14 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     ) -> Slotted<'s, 'b, C::Struct<'s>>
     where
         C: crate::interned::Configuration,
-        C::Struct<'s>: SlotStruct,
+        C::Struct<'s>: SlotStruct + ResolveIn<Db>,
         Key: std::hash::Hash + crate::interned::Lookup<C::Fields<'s>>,
         C::Fields<'s>: crate::interned::HashEqLike<Key>,
     {
         let id = ingredient(self.zalsa).intern_id(self.zalsa, self.zalsa_local, key);
         Slotted {
             key: self.adopt_known(id),
-            resolved: <C::Struct<'s> as SlotStruct>::resolve(self.zalsa, id),
+            resolved: <C::Struct<'s> as ResolveIn<Db>>::resolve(self.zalsa, id),
         }
     }
 
@@ -900,11 +900,11 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
 
     /// [`Self::adopt`] for a struct whose slot is kept too, which what is read of it is read from.
     #[inline]
-    pub fn adopt_slot<S: SlotStruct>(&self, key: S) -> Result<Slotted<'s, 'b, S>, UnknownStruct> {
+    pub fn adopt_slot<S: SlotStruct + ResolveIn<Db>>(&self, key: S) -> Result<Slotted<'s, 'b, S>, UnknownStruct> {
         let id = key.as_id();
         Ok(Slotted {
             key: self.adopt(key)?,
-            resolved: S::resolve(self.zalsa, id),
+            resolved: <S as ResolveIn<Db>>::resolve(self.zalsa, id),
         })
     }
 
@@ -931,10 +931,10 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     /// The slot of a struct that was admitted already, by this session or by the movement it is a
     /// player of: it is not looked up again to see that it is of the storage, which it says it is.
     #[inline]
-    pub fn slotted<S: SlotStruct>(&self, key: Branded<'s, 'b, S>) -> Slotted<'s, 'b, S> {
+    pub fn slotted<S: SlotStruct + ResolveIn<Db>>(&self, key: Branded<'s, 'b, S>) -> Slotted<'s, 'b, S> {
         Slotted {
             key,
-            resolved: S::resolve(self.zalsa, key.id),
+            resolved: <S as ResolveIn<Db>>::resolve(self.zalsa, key.id),
         }
     }
 

@@ -266,6 +266,13 @@ impl IngredientIndex {
         Self(v & Self::MAX_INDEX, std::marker::PhantomData)
     }
 
+    /// The index at a place of the layout of a database: its macro computes the place from the jars it names, as a constant.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub const fn at(place: u32) -> Self {
+        Self::from_stored(place)
+    }
+
     pub fn successor(self, index: usize) -> Self {
         IngredientIndex(self.0 + 1 + index as u32, std::marker::PhantomData)
     }
@@ -646,6 +653,26 @@ impl<Db: Database> Zalsa<Db> {
         &mut self.store.runtime
     }
 
+    /// The ingredients of the jar `J` to change, and the runtime, as a new revision begins: what a write to an input is made with.
+    #[doc(hidden)]
+    pub fn jar_and_runtime_mut<J: Jar<Db>>(&mut self) -> (&mut J::Ingredients, &mut Runtime)
+    where
+        Db: Database + StoresJar<J>,
+    {
+        self.new_revision();
+        let store = &mut self.store;
+        (<Db as StoresJar<J>>::jar_in_mut(&mut store.ingredients_vec), &mut store.runtime)
+    }
+
+    /// The ingredients of the jar `J` to change.
+    #[doc(hidden)]
+    pub fn jar_mut<J: Jar<Db>>(&mut self) -> &mut J::Ingredients
+    where
+        Db: Database + StoresJar<J>,
+    {
+        <Db as StoresJar<J>>::jar_in_mut(&mut self.store.ingredients_vec)
+    }
+
     /// Returns the [`Table`] used to store the value of salsa structs
     #[inline]
     pub fn table(&self) -> &Table {
@@ -900,7 +927,7 @@ impl<Db: Database> Zalsa<Db> {
 
     /// The ingredients of this storage, as the type the database says.
     #[inline]
-    pub(crate) fn jars(&self) -> &Db::Jars {
+    pub fn jars(&self) -> &Db::Jars {
         &self.store.ingredients_vec
     }
 
@@ -1680,8 +1707,17 @@ pub trait StoresJar<J: Jar<Self>>: Database {
     /// The index of the first ingredient of the jar in this database's storage.
     const FIRST: IngredientIndex;
 
+    /// The ingredients of the jar in `jars`.
+    fn jar_in(jars: &Self::Jars) -> &J::Ingredients;
+
+    /// The ingredients of the jar in `jars`, to change.
+    fn jar_in_mut(jars: &mut Self::Jars) -> &mut J::Ingredients;
+
     /// The ingredients of the jar in `zalsa`.
-    fn jar(zalsa: &Zalsa<Self>) -> &J::Ingredients;
+    #[inline(always)]
+    fn jar(zalsa: &Zalsa<Self>) -> &J::Ingredients {
+        Self::jar_in(zalsa.jars())
+    }
 }
 
 /// A salsa ingredient that a database can name in its `jars(..)`: the jar it is made by, for that database.

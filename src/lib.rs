@@ -534,7 +534,7 @@ pub mod plumbing {
     pub use crate::revision::{AtomicRevision, Revision};
     pub use crate::runtime::{Runtime, Stamp, stamp};
     pub use crate::salsa_struct::{
-        CanBeGone, Detachable, Fate, FateOf, Immortal, Mortal, SalsaStructInDb, SlotStruct,
+        CanBeGone, Detachable, Fate, FateOf, Immortal, InDb, Mortal, ResolveIn, SalsaStructInDb, SlotStruct,
         assert_supertype_no_overlap,
     };
     pub use crate::salsa_value::Retained;
@@ -547,6 +547,9 @@ pub mod plumbing {
         Branded, KeyedFn, Made, Query, Registered, Seared, Session, Slotted, TrackedFn,
     };
     pub use crate::storage::{HasStorage, Storage};
+    pub use crate::storage_layout::{
+        Construct, HasJars, Headed, IngredientSet, Layout, Pair, Universal, Wire, Wired, Wires,
+    };
     pub use crate::table::column::{Many, One, Shape, SlotGuard};
     pub use crate::trace::dispatch::{Dispatch as TraceDispatch, Fallback as TraceFallback};
     pub use crate::trace::{Trace, Tracer};

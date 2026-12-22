@@ -80,7 +80,7 @@ pub trait Configuration: Any {
     /// The "salsa struct type" that this function is associated with.
     /// This can be just `salsa::Id` for functions that intern their arguments
     /// and are not clearly associated with any one salsa struct.
-    type SalsaStruct<'db>: SalsaStructInDb<Shape = Self::StructShape>;
+    type SalsaStruct<'db>: SalsaStructInDb<Shape = Self::StructShape> + crate::salsa_struct::InDb<Self::DbView>;
 
     /// The shape of the slots of the salsa struct (see [`SalsaStructInDb::Shape`]), which the column of the memos and the
     /// guards that read it are of.
@@ -1193,7 +1193,7 @@ where
                 {
                     return true;
                 }
-                return <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa).any(|entry| {
+                return <C::SalsaStruct<'_> as crate::salsa_struct::InDb<C::DbView>>::entries(zalsa).any(|entry| {
                     self.get_memo_from_table_for(zalsa, entry.key_index())
                         .is_some_and(|memo| {
                             self.should_serialize_contributions(zalsa, entry.key_index(), memo)
@@ -1216,7 +1216,7 @@ where
         }
 
         // We only serialize the query if there are any memos associated with it.
-        for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
+        for entry in <C::SalsaStruct<'_> as crate::salsa_struct::InDb<C::DbView>>::entries(zalsa) {
             let memo = self.get_memo_from_table_for(zalsa, entry.key_index());
 
             if memo.is_some_and(|memo| memo.should_serialize()) {
@@ -1534,7 +1534,7 @@ where
         let own = db;
         let started = std::time::Instant::now();
         let (mut memos, mut current, mut unchanged, mut changed) = (0u64, 0u64, 0u64, 0u64);
-        for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
+        for entry in <C::SalsaStruct<'_> as crate::salsa_struct::InDb<C::DbView>>::entries(zalsa) {
             let Some(memo) = self.get_memo_from_table_for(zalsa, entry.key_index()) else {
                 continue;
             };
@@ -1590,7 +1590,7 @@ where
             return;
         }
         let current = zalsa.current_revision();
-        for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
+        for entry in <C::SalsaStruct<'_> as crate::salsa_struct::InDb<C::DbView>>::entries(zalsa) {
             if self
                 .get_memo_from_table_for(zalsa, entry.key_index())
                 .is_some_and(|memo| memo.should_serialize() && !memo.header.is_verified_at(current))
@@ -1623,7 +1623,7 @@ where
             return true;
         }
         let current = zalsa.current_revision();
-        for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
+        for entry in <C::SalsaStruct<'_> as crate::salsa_struct::InDb<C::DbView>>::entries(zalsa) {
             let memo = self.get_memo_from_table_for(zalsa, entry.key_index());
             if let Some(memo) = memo
                 && memo.should_serialize()
@@ -1915,7 +1915,7 @@ mod persistence {
                 ingredient.restored_sets,
             );
             let mut met: Vec<&Memo<C>> = Vec::new();
-            for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
+            for entry in <C::SalsaStruct<'_> as crate::salsa_struct::InDb<C::DbView>>::entries(zalsa) {
                 let Some(memo) = memo_of(&entry) else {
                     continue;
                 };
