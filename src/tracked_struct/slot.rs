@@ -273,13 +273,7 @@ impl<'db, C: Configuration, Db: Database> WriteSlot<'db, C, Db> {
         // The guard is the claim on the slot's memos, which the write guard of the slot is.
         let columns = &self.ingredient.columns;
         let mut guard = zalsa.table().exclusive_guard(self);
-        columns.discard_slot(&mut guard, |ingredient_index, memo| {
-            let executor = crate::DatabaseKeyIndex::new(ingredient_index, id);
-            zalsa.event(|| crate::Event::new(crate::EventKind::DidDiscard { key: executor }));
-            if let Some(header) = memo.header() {
-                header.remove_outputs(zalsa, executor);
-            }
-        });
+        columns.discard_slot(zalsa, &mut guard, id);
     }
 
     pub fn publish(self) -> Id {

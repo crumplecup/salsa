@@ -1,5 +1,6 @@
 pub(crate) use maybe_changed_after::VerifyResult;
 pub(crate) use memo::ErasedMemo;
+#[cfg(feature = "persistence")]
 pub(crate) use memo::MemoHeader;
 pub(crate) use sync::{ClaimGuard, ClaimResult, Reentrancy, SyncGuard, SyncOwner, SyncTable};
 
@@ -432,10 +433,9 @@ where
         wiring.each(&mut |wired| struct_indices.push(wired.index()));
         let struct_indices: Box<[IngredientIndex]> = struct_indices.into();
         let column = crate::sync::Arc::new(crate::table::column::Column::new(
-            index,
             struct_indices.iter().copied(),
         ));
-        wiring.each(&mut |wired| wired.register_column(column.clone()));
+        wiring.each(&mut |wired| wired.register_column(index));
         Self {
             index: function_index,
             struct_indices,
@@ -991,14 +991,33 @@ where
             .mark_as_transfer_target(key, slot.claim_cell())
     }
 
-    #[cfg(feature = "persistence")]
-    fn take_erased(
+    fn take_memo_outputs(
         &self,
         guard: &mut crate::table::column::SlotGuardMut<'_>,
-    ) -> Option<Box<dyn crate::table::memo::Memo>> {
-        self.column
-            .take(guard)
-            .map(|memo| memo as Box<dyn crate::table::memo::Memo>)
+    ) -> Option<crate::table::column::StaleOutputs> {
+        let memo = self.column.take(guard)?;
+        Some(memo.header.stale_outputs())
+    }
+
+    #[cfg(feature = "persistence")]
+    fn trace_memo(
+        &self,
+        guard: &crate::table::column::SlotGuard<'_, crate::table::column::Erased>,
+        tracer: &mut dyn crate::Tracer,
+    ) {
+        use crate::table::memo::Memo as _;
+        if let Some(memo) = self.column.get_checked(guard) {
+            memo.trace_value(tracer);
+        }
+    }
+
+    #[cfg(feature = "salsa_unstable")]
+    fn memo_memory_usage(
+        &self,
+        guard: &crate::table::column::SlotGuard<'_, crate::table::column::Erased>,
+    ) -> Option<crate::database::MemoInfo> {
+        use crate::table::memo::Memo as _;
+        Some(self.column.get_checked(guard)?.memory_usage())
     }
 
     #[cfg(feature = "persistence")]

@@ -1652,11 +1652,10 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
     }
 
-    #[cfg(feature = "persistence")]
-    pub(crate) fn take_erased(
+    pub(crate) fn take_memo_outputs(
         &self,
         _guard: &mut crate::table::column::SlotGuardMut<'_>,
-    ) -> Option<Box<dyn crate::table::memo::Memo>> {
+    ) -> Option<crate::table::column::StaleOutputs> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, Db: Database> {
             _guard: &'o mut crate::table::column::SlotGuardMut<'p0>,
@@ -1664,20 +1663,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
         impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a>
-                = Option<Box<dyn crate::table::memo::Memo>>
+                = Option<crate::table::column::StaleOutputs>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
             where
                 Self: 'a,
             {
-                ingredient.take_erased(self._guard)
+                ingredient.take_memo_outputs(self._guard)
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
                 Self: 'a,
             {
-                <Option<Box<dyn crate::table::memo::Memo>> as Absent>::absent()
+                <Option<crate::table::column::StaleOutputs> as Absent>::absent()
             }
         }
         match self.slot {
@@ -1689,7 +1688,92 @@ impl<'z, Db: Database> Placed<'z, Db> {
                     _o: ::std::marker::PhantomData,
                 },
             ),
-            None => <Option<Box<dyn crate::table::memo::Memo>> as Absent>::absent(),
+            None => <Option<crate::table::column::StaleOutputs> as Absent>::absent(),
+        }
+    }
+
+    #[cfg(feature = "persistence")]
+    pub(crate) fn trace_memo(
+        &self,
+        _guard: &crate::table::column::SlotGuard<'_, crate::table::column::Erased>,
+        _tracer: &mut dyn crate::Tracer,
+    ) {
+        // The operation: what the visit does with the ingredient it is given.
+        struct Op<'o, 'p0, Db: Database> {
+            _guard: &'o crate::table::column::SlotGuard<'p0, crate::table::column::Erased>,
+            _tracer: &'o mut dyn crate::Tracer,
+            _o: Marker<'o, Db>,
+        }
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
+            type Out<'a>
+                = ()
+            where
+                Self: 'a;
+            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                ingredient.trace_memo(self._guard, self._tracer)
+            }
+            fn absent<'a>(self) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                <() as Absent>::absent()
+            }
+        }
+        match self.slot {
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
+                self.jars,
+                slot,
+                Op {
+                    _guard,
+                    _tracer,
+                    _o: ::std::marker::PhantomData,
+                },
+            ),
+            None => <() as Absent>::absent(),
+        }
+    }
+
+    #[cfg(feature = "salsa_unstable")]
+    pub(crate) fn memo_memory_usage(
+        &self,
+        _guard: &crate::table::column::SlotGuard<'_, crate::table::column::Erased>,
+    ) -> Option<crate::database::MemoInfo> {
+        // The operation: what the visit does with the ingredient it is given.
+        struct Op<'o, 'p0, Db: Database> {
+            _guard: &'o crate::table::column::SlotGuard<'p0, crate::table::column::Erased>,
+            _o: Marker<'o, Db>,
+        }
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
+            type Out<'a>
+                = Option<crate::database::MemoInfo>
+            where
+                Self: 'a;
+            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                ingredient.memo_memory_usage(self._guard)
+            }
+            fn absent<'a>(self) -> Self::Out<'a>
+            where
+                Self: 'a,
+            {
+                <Option<crate::database::MemoInfo> as Absent>::absent()
+            }
+        }
+        match self.slot {
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
+                self.jars,
+                slot,
+                Op {
+                    _guard,
+                    _o: ::std::marker::PhantomData,
+                },
+            ),
+            None => <Option<crate::database::MemoInfo> as Absent>::absent(),
         }
     }
 

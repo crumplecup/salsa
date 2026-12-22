@@ -1387,7 +1387,7 @@ impl<Db: Database> Zalsa<Db> {
     pub fn forget_memos_for_inputs(&mut self, inputs: &[Id]) -> u64 {
         let mut planned = Vec::new();
         for &key in inputs {
-            for ingredient in self.table().columns_of(key).queries() {
+            for &ingredient in self.table().columns_of(key).queries() {
                 if self.ingredient_at(ingredient).is_function() {
                     planned.push(DatabaseKeyIndex::new(ingredient, key));
                 }
@@ -1455,10 +1455,8 @@ impl<Db: Database> Zalsa<Db> {
             }
         }
         // What a memo made goes with it, as when the query runs again without making it.
-        for (executor, memo) in &taken {
-            if let Some(header) = memo.header() {
-                header.remove_outputs(self, *executor);
-            }
+        for (executor, outputs) in &taken {
+            outputs.remove(self, *executor);
         }
         taken.len() as u64
     }

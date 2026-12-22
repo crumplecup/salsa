@@ -769,16 +769,7 @@ where
     ) {
         let id = exclusion.slot();
         let mut guard = zalsa.table().exclusive_guard(exclusion);
-        self.columns
-            .discard_slot(&mut guard, |ingredient_index, memo| {
-                let executor = DatabaseKeyIndex::new(ingredient_index, id);
-
-                zalsa.event(|| Event::new(EventKind::DidDiscard { key: executor }));
-
-                if let Some(header) = memo.header() {
-                    header.remove_outputs(zalsa, executor);
-                }
-            });
+        self.columns.discard_slot(zalsa, &mut guard, id);
     }
 
     /// Returns the database key index for an interned value with the given id.
@@ -1353,6 +1344,7 @@ where
             C::trace_fields(value.fields(), tracer);
             // The memos of queries that are asked of this value are in its slot: found here, once, and not by each query.
             self.columns.trace_slot(
+                inspection.zalsa(),
                 &crate::table::Table::inspected_guard(&inspection, id),
                 tracer,
             );

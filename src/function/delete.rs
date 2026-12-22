@@ -835,10 +835,6 @@ mod tests {
             false
         }
 
-        fn header(&self) -> Option<&crate::function::MemoHeader> {
-            None
-        }
-
         #[cfg(feature = "salsa_unstable")]
         fn memory_usage(&self) -> crate::database::MemoInfo {
             unimplemented!("a memo of a test")

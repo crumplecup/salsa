@@ -2,8 +2,8 @@
 //!
 //! The set is made by the ingredient of the query, which knows the type of its memos, and holds the column of them (an [`Arc`] of the
 //! same one the ingredient has), so the set puts its memos back, takes them out and says the handles that they hold with no type to find
-//! again: the layer holds sets of every query as `dyn MemoSlotSet`, and what is erased is the type of the set and not a type that has to
-//! be recovered. A memo of another query is not an entry of it, as none can be given to it.
+//! again. The layer holds the sets of every query as a nest that has the shape of the jars (see [`MemoSlotSet`]), so none is erased. A memo
+//! of another query is not an entry of it, as none can be given to it.
 
 use std::sync::{Arc, Mutex, PoisonError};
 

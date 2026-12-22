@@ -1458,6 +1458,7 @@ where
             let value = self.value(entry.zalsa.table(), id);
             C::trace_fields(value.fields_in(&inspection), tracer);
             self.columns.trace_slot(
+                inspection.zalsa(),
                 &crate::table::Table::inspected_guard(&inspection, id),
                 tracer,
             );

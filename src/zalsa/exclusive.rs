@@ -200,6 +200,14 @@ impl<'table> SlotsStable<'table> {
 
 #[cfg(feature = "persistence")]
 impl<'storage, Db: Database> MemoInspection<'storage, Db> {
+    /// The inspected storage.
+    pub(crate) fn zalsa(&self) -> &'storage Zalsa<Db> {
+        self.zalsa
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     /// The table of the inspected storage, as the guarantee that no slot of it is reused: the inspection excludes slot reuse, the only
     /// writer of a slot's id.
     #[inline]
@@ -572,8 +580,10 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     #[cfg(feature = "salsa_unstable")]
     pub(crate) fn memo_memory_usage(&self, slot: Id) -> Vec<crate::database::MemoInfo> {
         // The inspection keeps the storage exclusively borrowed, so no memo can be replaced or freed while it is measured.
-        crate::table::Table::inspected_columns(self, slot)
-            .memory_usage_of_slot(&crate::table::Table::inspected_guard(self, slot))
+        crate::table::Table::inspected_columns(self, slot).memory_usage_of_slot(
+            self.zalsa,
+            &crate::table::Table::inspected_guard(self, slot),
+        )
     }
 
     #[cfg(feature = "persistence")]
@@ -772,9 +782,9 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
         old
     }
 
-    /// Takes the memo of the query of this mutation out of its slot, as what every memo is.
-    pub(crate) fn take_erased(mut self) -> Option<Box<dyn Memo>> {
-        self.ingredient.take_erased(&mut self.guard)
+    /// Takes the memo of the query of this mutation out of its slot and drops it, and says what it made.
+    pub(crate) fn take_outputs(mut self) -> Option<crate::table::column::StaleOutputs> {
+        self.ingredient.take_memo_outputs(&mut self.guard)
     }
 
     /// Takes the memo out of the slot of the column, which is of type `M` as the column is.
@@ -1160,7 +1170,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
 
     #[cfg(feature = "persistence")]
     pub(super) fn functions_for_input(&self, key: Id) -> Vec<IngredientIndex> {
-        self.zalsa.table().columns_of(key).queries().collect()
+        self.zalsa.table().columns_of(key).queries().to_vec()
     }
 
     #[cfg(feature = "persistence")]
@@ -1257,8 +1267,11 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     /// Transfer ownership out of a slot. This does not invalidate dependents or delete outputs;
     /// the caller chooses the lifecycle policy (a layer swap or forgetting in a new revision).
     #[cfg(feature = "persistence")]
-    pub(super) fn take(&mut self, key: DatabaseKeyIndex) -> Option<Box<dyn Memo>> {
-        self.mutation(key)?.take_erased()
+    pub(super) fn take(
+        &mut self,
+        key: DatabaseKeyIndex,
+    ) -> Option<crate::table::column::StaleOutputs> {
+        self.mutation(key)?.take_outputs()
     }
 
     /// Whether the memo at `root` read, directly or through the memos it read, something that changed after

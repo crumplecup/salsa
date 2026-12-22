@@ -255,13 +255,32 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         None
     }
 
-    /// Takes the memo of this query out of the slot that `guard` holds, as what every memo is.
-    #[cfg(feature = "persistence")]
+    /// Takes the memo of this query out of the slot that `guard` holds, and drops it as the type it is: what it made is what is given.
     #[doc(hidden)]
-    fn take_erased(
+    fn take_memo_outputs(
         &self,
         _guard: &mut crate::table::column::SlotGuardMut<'_>,
-    ) -> Option<Box<dyn crate::table::memo::Memo>> {
+    ) -> Option<crate::table::column::StaleOutputs> {
+        None
+    }
+
+    /// Says every handle that the memo of this query in the slot that `guard` holds holds, if there is one.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn trace_memo(
+        &self,
+        _guard: &crate::table::column::SlotGuard<'_, crate::table::column::Erased>,
+        _tracer: &mut dyn crate::Tracer,
+    ) {
+    }
+
+    /// The memory usage of the memo of this query in the slot that `guard` holds, if there is one.
+    #[cfg(feature = "salsa_unstable")]
+    #[doc(hidden)]
+    fn memo_memory_usage(
+        &self,
+        _guard: &crate::table::column::SlotGuard<'_, crate::table::column::Erased>,
+    ) -> Option<crate::database::MemoInfo> {
         None
     }
 

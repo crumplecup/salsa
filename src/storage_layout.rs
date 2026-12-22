@@ -433,7 +433,7 @@ impl<T> Absent for Vec<T> {
 pub struct Wired {
     index: IngredientIndex,
     columns: crate::table::column::StructColumns,
-    pending: std::sync::Mutex<Vec<crate::sync::Arc<dyn crate::table::column::ErasedColumn>>>,
+    pending: std::sync::Mutex<Vec<IngredientIndex>>,
 }
 
 impl Wired {
@@ -456,15 +456,12 @@ impl Wired {
         self.columns.shared()
     }
 
-    /// Gives the struct a column of a function that is of it.
-    pub fn register_column(
-        &self,
-        column: crate::sync::Arc<dyn crate::table::column::ErasedColumn>,
-    ) {
+    /// Gives the struct a function that is of it, which has a column of memos in its slots.
+    pub fn register_column(&self, query: IngredientIndex) {
         self.pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(column);
+            .push(query);
     }
 
     /// Ends the wiring: the columns of the struct are given to it once, and shared with every page of it.

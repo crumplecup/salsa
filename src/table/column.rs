@@ -2,8 +2,8 @@
 //!
 //! A query owns a [`Column<M>`] of its own type of memo, and a column is addressed by the position of a struct slot that a
 //! [`SlotGuard`] carries. Nothing in the column is erased: a memo is read, published, replaced and taken as the `M` it is, so there is
-//! no type to recover and none to check. What has to act on every column of a struct without knowing `M` (tearing down a struct,
-//! saying what a memo holds) goes through [`ErasedColumn`], which each column implements for itself.
+//! no type to recover and none to check. What has to act on every column of a struct (tearing down a struct, saying what a memo holds) is
+//! done by the ingredient of each query of the struct, which [`StructColumns`] knows by index and the storage reaches by it.
 //!
 //! A column is a directory per struct ingredient that the query is of, keyed by the number of a page among the pages of that
 //! ingredient ([`StructColumns::next_local`]), so a column costs memory for the pages of the structs it has memos in, and no other.
@@ -328,7 +328,6 @@ impl<M> Dir<M> {
 
 /// The memos of one query, as the type they are, for the slots of structs of the shape `Sh`.
 pub(crate) struct Column<M, Sh: Shape> {
-    ingredient: IngredientIndex,
     dirs: Sh::Dirs<M>,
 }
 
@@ -347,20 +346,16 @@ impl<M> Displaced<M> {
 }
 
 impl<M: Memo, Sh: Shape> Column<M, Sh> {
-    /// The column of the memos of `ingredient`, which is of the structs `structs`.
+    /// The column of the memos of a query that is of the structs `structs`.
     ///
     /// # Panics
     ///
     /// If the shape is of one struct and `structs` are not one.
-    pub(crate) fn new(
-        ingredient: IngredientIndex,
-        structs: impl IntoIterator<Item = IngredientIndex>,
-    ) -> Self {
+    pub(crate) fn new(structs: impl IntoIterator<Item = IngredientIndex>) -> Self {
         let mut structs: Vec<IngredientIndex> = structs.into_iter().collect();
         structs.sort_unstable();
         structs.dedup();
         Self {
-            ingredient,
             dirs: Sh::dirs(&structs),
         }
     }
@@ -468,35 +463,6 @@ impl<M: Memo, Sh: Shape> Column<M, Sh> {
     }
 }
 
-/// What acts on a column without its memo type: the struct that a memo is of being torn down.
-#[doc(hidden)]
-pub trait ErasedColumn: Send + Sync {
-    /// The query whose memos these are.
-    fn ingredient(&self) -> IngredientIndex;
-
-    /// Take the memo of the guarded slot out, to discard it.
-    fn take_erased(&self, guard: &mut SlotGuardMut<'_>) -> Option<Box<dyn Memo>>;
-
-    /// The memo of the guarded slot, as what every memo is.
-    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
-    fn get_dyn<'db>(&'db self, guard: &SlotGuard<'db, Erased>) -> Option<&'db dyn Memo>;
-}
-
-impl<M: Memo, Sh: Shape> ErasedColumn for Column<M, Sh> {
-    fn ingredient(&self) -> IngredientIndex {
-        self.ingredient
-    }
-
-    fn take_erased(&self, guard: &mut SlotGuardMut<'_>) -> Option<Box<dyn Memo>> {
-        Some(self.take(guard)? as Box<dyn Memo>)
-    }
-
-    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
-    fn get_dyn<'db>(&'db self, guard: &SlotGuard<'db, Erased>) -> Option<&'db dyn Memo> {
-        Some(self.get_checked(guard)? as &dyn Memo)
-    }
-}
-
 /// What a struct ingredient knows of its memos: the columns of the queries that are of it, and how many pages it has had, which
 /// is what numbers them among its own. Its pages hold a share of it, and which one is shared is what says whose slot a page holds
 /// a struct ingredient of this storage and not another with the same index.
@@ -506,7 +472,7 @@ pub struct StructColumns {
 
 struct Shared {
     next_local: AtomicU32,
-    columns: OnceLock<Box<[Arc<dyn ErasedColumn>]>>,
+    queries: OnceLock<Box<[IngredientIndex]>>,
 }
 
 impl Default for StructColumns {
@@ -515,20 +481,20 @@ impl Default for StructColumns {
         Self {
             shared: Arc::new(Shared {
                 next_local: AtomicU32::new(0),
-                columns: OnceLock::new(),
+                queries: OnceLock::new(),
             }),
         }
     }
 }
 
 impl StructColumns {
-    /// The columns of the queries of the struct, which are given once, when the storage is made: the registrar that gathered them is
-    /// the only one that has them to give, and it gives them as it ends, before there is a storage to have pages. What a second giving
-    /// would be is not asked: the first one stands.
-    pub(crate) fn freeze(&self, columns: Vec<Arc<dyn ErasedColumn>>) {
+    /// The queries of the struct, which are given once, when the storage is made: the registrar that gathered them is the only one that
+    /// has them to give, and it gives them as it ends, before there is a storage to have pages. What a second giving would be is not
+    /// asked: the first one stands.
+    pub(crate) fn freeze(&self, queries: Vec<IngredientIndex>) {
         self.shared
-            .columns
-            .get_or_init(|| columns.into_boxed_slice());
+            .queries
+            .get_or_init(|| queries.into_boxed_slice());
     }
 
     pub(crate) fn shared(&self) -> Self {
@@ -542,61 +508,89 @@ impl StructColumns {
         self.shared.next_local.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// The columns of the queries of the struct.
-    pub(crate) fn columns(&self) -> &[Arc<dyn ErasedColumn>] {
-        self.shared.columns.get().map_or(&[], |columns| &**columns)
-    }
-
     /// The queries that have memos in the slots of the struct, in the order they were registered.
-    #[cfg(feature = "persistence")]
-    pub(crate) fn queries(&self) -> impl Iterator<Item = IngredientIndex> + '_ {
-        self.columns().iter().map(|column| column.ingredient())
+    pub(crate) fn queries(&self) -> &[IngredientIndex] {
+        self.shared.queries.get().map_or(&[], |queries| &**queries)
     }
 
     /// Whether `query` has memos in the slots of the struct.
     #[cfg(feature = "persistence")]
     pub(crate) fn has_query(&self, query: IngredientIndex) -> bool {
-        self.queries().any(|queried| queried == query)
+        self.queries().contains(&query)
     }
 
-    /// Discard the memos of the slot that nothing else holds: each is taken out, in the order of the queries, and given with its query.
-    pub(crate) fn discard_slot(
+    /// Discard the memos of the slot of `id` that nothing else holds: each is taken out, in the order of the queries, and then what each
+    /// made is removed.
+    pub(crate) fn discard_slot<Db: crate::Database>(
         &self,
+        zalsa: &crate::zalsa::Zalsa<Db>,
         guard: &mut SlotGuardMut<'_>,
-        mut f: impl FnMut(IngredientIndex, Box<dyn Memo>),
+        id: crate::Id,
     ) {
-        // Every memo is taken out first, so that if `f` panics for one the others are dropped with the list while unwinding, and none is
-        // left in the slot for a reuse that is not going to find it so.
-        let taken: smallvec::SmallVec<[(IngredientIndex, Box<dyn Memo>); 4]> = self
-            .columns()
+        // Every memo is taken out first, so that if what is done for one panics the others are already gone, and none is left in the slot
+        // for a reuse that is not going to find it so.
+        let taken: smallvec::SmallVec<[(IngredientIndex, StaleOutputs); 4]> = self
+            .queries()
             .iter()
-            .filter_map(|column| Some((column.ingredient(), column.take_erased(guard)?)))
+            .filter_map(|&query| {
+                Some((query, zalsa.ingredient_at(query).take_memo_outputs(guard)?))
+            })
             .collect();
-        for (ingredient, memo) in taken {
-            f(ingredient, memo);
+        for (query, outputs) in taken {
+            let executor = crate::DatabaseKeyIndex::new(query, id);
+            zalsa.event(|| crate::Event::new(crate::EventKind::DidDiscard { key: executor }));
+            outputs.remove(zalsa, executor);
         }
     }
 
     /// Says every handle that each memo of the guarded slot holds.
     #[cfg(feature = "persistence")]
-    pub(crate) fn trace_slot(&self, guard: &SlotGuard<'_, Erased>, tracer: &mut dyn crate::Tracer) {
-        for column in self.columns() {
-            if let Some(memo) = column.get_dyn(guard) {
-                memo.trace_value(tracer);
-            }
+    pub(crate) fn trace_slot<Db: crate::Database>(
+        &self,
+        zalsa: &crate::zalsa::Zalsa<Db>,
+        guard: &SlotGuard<'_, Erased>,
+        tracer: &mut dyn crate::Tracer,
+    ) {
+        for &query in self.queries() {
+            zalsa.ingredient_at(query).trace_memo(guard, tracer);
         }
     }
 
     /// The memory usage of each memo of the guarded slot.
     #[cfg(feature = "salsa_unstable")]
-    pub(crate) fn memory_usage_of_slot(
+    pub(crate) fn memory_usage_of_slot<Db: crate::Database>(
         &self,
+        zalsa: &crate::zalsa::Zalsa<Db>,
         guard: &SlotGuard<'_, Erased>,
     ) -> Vec<crate::database::MemoInfo> {
-        self.columns()
+        self.queries()
             .iter()
-            .filter_map(|column| Some(column.get_dyn(guard)?.memory_usage()))
+            .filter_map(|&query| zalsa.ingredient_at(query).memo_memory_usage(guard))
             .collect()
+    }
+}
+
+/// What the memo of a query that was taken out of a slot made: the keys of the tracked structs, which are removed when the slot is
+/// discarded, or the memo forgotten. It is owned, so that the memo is dropped, as the type it is, where its type is known.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct StaleOutputs(smallvec::SmallVec<[crate::DatabaseKeyIndex; 2]>);
+
+impl StaleOutputs {
+    /// What a memo made, as its header says.
+    pub(crate) fn new(made: impl Iterator<Item = crate::DatabaseKeyIndex>) -> Self {
+        Self(made.collect())
+    }
+
+    /// Removes what the memo of `executor` made, as [`MemoHeader::remove_outputs`](crate::function::MemoHeader) does.
+    pub(crate) fn remove<Db: crate::Database>(
+        &self,
+        zalsa: &crate::zalsa::Zalsa<Db>,
+        executor: crate::DatabaseKeyIndex,
+    ) {
+        for key in &self.0 {
+            key.delete_stale_struct(zalsa, executor);
+        }
     }
 }
 
@@ -623,9 +617,6 @@ mod tests {
         fn has_value(&self) -> bool {
             true
         }
-        fn header(&self) -> Option<&crate::function::MemoHeader> {
-            None
-        }
         #[cfg(feature = "salsa_unstable")]
         fn memory_usage(&self) -> MemoInfo {
             unreachable!()
@@ -651,10 +642,7 @@ mod tests {
     fn a_column_gives_back_what_was_published_where_it_was() {
         crate::in_execution(|| {
             let drops = Arc::new(AtomicUsize::new(0));
-            let column = Column::<Probe, One<Probe>>::new(
-                IngredientIndex::new(9),
-                [IngredientIndex::new(1)],
-            );
+            let column = Column::<Probe, One<Probe>>::new([IngredientIndex::new(1)]);
             let (a, b) = (
                 SlotGuard::new(pos(1, 0, 5)),
                 SlotGuard::new(pos(1, 40, 127)),
@@ -683,10 +671,7 @@ mod tests {
     fn a_displaced_memo_is_given_not_freed_and_replace_gives_it_back_owned() {
         crate::in_execution(|| {
             let drops = Arc::new(AtomicUsize::new(0));
-            let column = Column::<Probe, One<Probe>>::new(
-                IngredientIndex::new(9),
-                [IngredientIndex::new(1)],
-            );
+            let column = Column::<Probe, One<Probe>>::new([IngredientIndex::new(1)]);
             let guard = SlotGuard::new(pos(1, 2, 3));
             column.publish(&guard, probe(1, &drops));
             let (new, displaced) = column.publish(&guard, probe(2, &drops));
@@ -717,24 +702,22 @@ mod tests {
     }
 
     #[test]
-    fn a_column_of_an_enum_has_a_directory_for_each_struct_and_tears_down_erased() {
+    fn a_column_of_an_enum_has_a_directory_for_each_struct_and_tears_down() {
         crate::in_execution(|| {
             let drops = Arc::new(AtomicUsize::new(0));
-            let column = Arc::new(Column::<Probe, Many>::new(
-                IngredientIndex::new(9),
-                [IngredientIndex::new(2), IngredientIndex::new(1)],
-            ));
+            let column = Arc::new(Column::<Probe, Many>::new([
+                IngredientIndex::new(2),
+                IngredientIndex::new(1),
+            ]));
             let (one, two) = (SlotGuard::new(pos(1, 0, 0)), SlotGuard::new(pos(2, 0, 0)));
             column.publish(&one, probe(10, &drops));
             column.publish(&two, probe(20, &drops));
             assert_eq!(column.get(&one).map(|m| m.value), Some(10));
             assert_eq!(column.get(&two).map(|m| m.value), Some(20));
 
-            let erased: Arc<dyn ErasedColumn> = column.clone();
-            assert_eq!(erased.ingredient(), IngredientIndex::new(9));
             let mut exclusive = SlotGuardMut::new(pos(2, 0, 0));
-            assert!(erased.take_erased(&mut exclusive).is_some());
-            assert!(erased.take_erased(&mut exclusive).is_none());
+            assert!(column.take(&mut exclusive).is_some());
+            assert!(column.take(&mut exclusive).is_none());
             assert_eq!(drops.load(Ordering::Relaxed), 1);
         });
     }
@@ -748,7 +731,7 @@ mod tests {
                 (0, 1, 2)
             );
             assert_eq!(b.next_local(), 0);
-            assert!(a.columns().is_empty());
+            assert!(a.queries().is_empty());
         });
     }
 }

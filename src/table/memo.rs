@@ -9,10 +9,6 @@ use crate::zalsa::Zalsa;
 pub trait Memo: Any + Send + Sync {
     fn has_value(&self) -> bool;
 
-    /// What this memo records of the query that made it, if it is the memo of a query: what removes the outputs that were created when it
-    /// ran (tracked structs and specified queries).
-    fn header(&self) -> Option<&crate::function::MemoHeader>;
-
     /// Returns memory usage information about the memoized value.
     #[cfg(feature = "salsa_unstable")]
     fn memory_usage(&self) -> crate::database::MemoInfo;
