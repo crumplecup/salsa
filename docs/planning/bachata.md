@@ -608,6 +608,18 @@ Typed storage, what a placement proof can and cannot do on today's registry (202
 So the next step is the typed list itself at the lowest layer (`Store`), with `Registered` the key into it; `IngredientAt` waits in the tree
 (uncommitted: it has no consumer yet, and dead code is not committed) until then.
 
+Typed storage, where the erasure actually is (2026-12-21, counted): 103 sites read `Zalsa::lookup_ingredient*`. Six know the type they want
+(the three in `ingredient_cache.rs`, `rows.rs`, `keyed.rs`, `accumulator.rs`: `assert_type::<Self>` or the unchecked downcast): the typed list's
+projection removes those and the `unsafe` under them. The other ~97 find the ingredient from data: the `ingredient_index()` of a dependency
+edge, a memo key, a cycle head, an output (`flatten.rs`, `function/*`, `certify.rs`, `exclusive.rs`, `statistics.rs`, `database.rs`). That is where
+`dyn Ingredient` and its `Option`/`expect` kind checks live (`as_function().expect("the key of a memo is of a function ingredient")`,
+`as_layered`, `as_page_owner`, `is_tracked_struct`), and a typed list does not touch it by itself: a heterogeneous edge list is erased until the key
+says what it is. So the design for those is closed-world dispatch: with the jar set a type, a key's ingredient is one of a known list, dispatch is a
+generated `match` over it (no vtable, no `Box`), and each arm knows its concrete kind, so the kind checks have nothing to check and the
+panics behind them go. Inventory cannot do this (the set is the linker's), so the engine is generic over the list, with the linked registry as
+one implementation and a named tuple as the other. Order: the six static sites first (they own the `unsafe`), then the kinds as arms (functions,
+structs, accumulators) so `as_function` and friends become arm facts, then the walks.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
