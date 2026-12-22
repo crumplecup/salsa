@@ -29,6 +29,7 @@
 //! What was not restored is not in the database, and so is not in what is saved from it: a save
 //! after a restore that left chunks out writes the ingredients that changed without them.
 
+use crate::PersistenceExt;
 use crate::storage_layout::Jars;
 use std::{
     fs::File,
@@ -458,7 +459,7 @@ impl SavedFile {
         self.read(self.index.header, &mut header_bytes)?;
         let header: SegmentHeader = rmp_serde::from_slice(&header_bytes)
             .map_err(|error| format_error(format!("the header is damaged: {error}")))?;
-        let mut transaction = <dyn Database>::begin_restore(db, header)?;
+        let mut transaction = db.begin_restore(header)?;
         let mut stats = RestoreStats {
             start_micros: micros(started),
             ..RestoreStats::default()

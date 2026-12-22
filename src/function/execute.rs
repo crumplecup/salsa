@@ -233,7 +233,7 @@ fn search_kept<Db: Database>(search: &Search<'_, '_, Db>, kept: &[Option<KeptVie
                     .iter()
                     .map(|(key, _)| key)
                     .chain(read.native_keys().iter())
-                    .find(|key| zalsa.try_lookup_ingredient(key.ingredient_index()).is_none())
+                    .find(|key| !zalsa.has_ingredient(key.ingredient_index()))
                 {
                     crate::tracing::diag!(WARN, target: "salsa::variants",
                         query = query_name,
@@ -488,7 +488,7 @@ where
             return;
         };
         if this.get_memo_from_table_for(zalsa, id).is_none() {
-            Self::matching_variant::<true, _>(bound, db, &claim, None, &slot);
+            Self::matching_variant::<true>(bound, db, &claim, None, &slot);
         }
     }
 
@@ -643,7 +643,7 @@ where
     /// and `execute` blocked on a cycle head running on another thread. In this case,
     /// the memo is potentially outdated and needs to be refetched.
     #[inline(never)]
-    pub(super) fn execute<Db: Database>(
+    pub(super) fn execute(
         self,
         db: &'db C::DbView,
         mut claim_guard: ClaimGuard<'db, C::DbView>,
@@ -660,7 +660,7 @@ where
         // A kept result whose dependencies all hold what they held is the answer, and is not computed again.
         #[cfg(feature = "persistence")]
         if let Some(memo) =
-            IngredientImpl::matching_variant::<true, _>(self, db, &claim_guard, opt_old_memo, slot)
+            IngredientImpl::matching_variant::<true>(self, db, &claim_guard, opt_old_memo, slot)
         {
             return Some(memo);
         }

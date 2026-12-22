@@ -4,6 +4,7 @@ pub(crate) use memo::MemoHeader;
 pub(crate) use sync::{ClaimGuard, ClaimResult, Reentrancy, SyncGuard, SyncOwner, SyncTable};
 
 use crate::Database;
+use crate::zalsa::ZalsaDatabase;
 use crate::storage_layout::Jars;
 use std::any::Any;
 use std::fmt;
@@ -622,7 +623,7 @@ impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>, C::DbView> {
     /// allocation: see `publish_memo`.
     #[cfg(feature = "persistence")]
     #[inline]
-    fn insert_memo_at<Db: Database>(
+    fn insert_memo_at(
         self,
         key: DatabaseKeyIndex,
         mut memo: memo::Memo<C>,
@@ -859,7 +860,7 @@ where
     #[allow(private_interfaces)]
     fn accumulated_revisions<'db>(
         &'db self,
-        db: &C::DbView,
+        db: &'db C::DbView,
         key_index: Id,
     ) -> Option<&'db crate::zalsa_local::QueryRevisions> {
         let view = db;
@@ -1060,7 +1061,7 @@ where
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     fn accumulated_in<'db>(
         &'db self,
-        db: &C::DbView,
+        db: &'db C::DbView,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
@@ -1502,7 +1503,7 @@ where
         // Flattened value dependencies cannot update accumulator summaries. Use
         // native verification without running queries when accumulators are enabled.
         #[cfg(feature = "accumulator")]
-        if own.storage().has_accumulators() {
+        if own.zalsa().has_accumulators() {
             crate::tracing::diag!(DEBUG, target: "salsa::persistence", ingredient = C::DEBUG_NAME, strategy = "native_accumulators", "verification preserves the accumulator contributor graph");
             crate::function::maybe_changed_after::running_nothing(|| {
                 crate::ingredient::PersistIngredient::verify_persisted(self, own, 0, 1);
@@ -1867,7 +1868,7 @@ mod persistence {
 
     impl<C, Db: Database> serde::Serialize for SerializeIngredient<'_, C, Db>
     where
-        C: Configuration,
+        C: Configuration<DbView = Db>,
     {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
         where
@@ -2469,7 +2470,7 @@ mod persistence {
     /// verify: none of the inputs in their sets, and none of the queries between, changed after
     /// they were verified, and what they read could all be seen. It is the walk the save does to
     /// flatten, once, in place of a walk through everything each memo reads for every memo.
-    pub(super) fn verify_by_closure<C: Configuration, Db: Database>(
+    pub(super) fn verify_by_closure<C: Configuration<DbView = Db>, Db: Database>(
         ingredient: &IngredientImpl<C>,
         database: &Db,
     ) {

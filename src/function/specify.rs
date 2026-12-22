@@ -1,5 +1,5 @@
-#[cfg(feature = "accumulator")]
 use crate::Database;
+#[cfg(feature = "accumulator")]
 use crate::accumulator::accumulated_map::InputAccumulatedValues;
 use crate::storage_layout::Jars;
 use crate::active_query::CompletedQuery;

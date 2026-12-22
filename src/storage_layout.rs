@@ -289,9 +289,9 @@ impl Absent for u64 {
         0
     }
 }
-impl Absent for (u64, u64) {
+impl<A: Absent, B: Absent> Absent for (A, B) {
     fn absent() -> Self {
-        (0, 0)
+        (A::absent(), B::absent())
     }
 }
 impl Absent for usize {
@@ -662,9 +662,10 @@ impl Absent for crate::Revision {
         crate::Revision::start()
     }
 }
-impl Absent for (Option<&crate::accumulator::accumulated_map::AccumulatedMap>, crate::accumulator::accumulated_map::InputAccumulatedValues) {
+#[cfg(feature = "accumulator")]
+impl Absent for crate::accumulator::accumulated_map::InputAccumulatedValues {
     fn absent() -> Self {
-        (None, crate::accumulator::accumulated_map::InputAccumulatedValues::Empty)
+        crate::accumulator::accumulated_map::InputAccumulatedValues::Empty
     }
 }
 impl Absent for crate::zalsa::JarKind {

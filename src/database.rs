@@ -546,14 +546,14 @@ mod persistence {
         /// in them is kept in the layer, and what they held before, with when each was last written, is put back. A struct whose fields a layer does not put back is
         /// written back by running again the query that made it, which dates a field with a value it may never have changed from. Returns whether `F` is the fields of
         /// `S`.
-        fn keep_fields_over_layers<
-            S: crate::salsa_struct::SalsaStructInDb,
-            F: Clone + 'static,
-        >(
-            &mut self,
-        ) -> bool {
+        fn keep_fields_over_layers<S, F: Clone + 'static>(&mut self) -> bool
+        where
+            Self: crate::storage_layout::Locate<S>,
+        {
             let zalsa = self.zalsa_mut();
-            let indices: Vec<_> = S::lookup_ingredient_index(zalsa).iter().collect();
+            let indices: Vec<_> = <Self as crate::storage_layout::Locate<S>>::indices()
+                .iter()
+                .collect();
             indices.into_iter().all(|index| {
                 zalsa
                     .ingredient_at(index)
@@ -1232,7 +1232,7 @@ mod persistence {
             let index = IngredientIndex::from_stored(index); // validated by begin_restore
             let result = staged
                 .decode_ingredient(index, deserializer)
-                .map_err(crate::restore::state_error)?;
+                .map_err(|error| errors.state(error))?;
             errors.finish(result)?;
             #[cfg(feature = "accumulator")]
             staged
@@ -1279,7 +1279,7 @@ mod persistence {
     }
 
     #[derive(serde::Serialize)]
-    #[serde(rename = "Database")]
+    #[serde(rename = "Database", bound = "")]
     pub struct SerializeDatabase<'db, Db: Database> {
         format: WrittenFormat,
         runtime: &'db Runtime,
@@ -1955,7 +1955,7 @@ pub struct Exclusive<'db, Db: Database> {
     zalsa: &'db mut crate::zalsa::Zalsa<Db>,
     /// Without persistence there is no walker, so the proof is the borrow and nothing more.
     #[cfg(not(feature = "persistence"))]
-    _borrow: std::marker::PhantomData<&'db mut ()>,
+    _borrow: std::marker::PhantomData<(&'db mut (), fn() -> Db)>,
 }
 
 impl<Db: Database> std::fmt::Debug for Exclusive<'_, Db> {

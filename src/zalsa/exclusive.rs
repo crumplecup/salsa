@@ -173,6 +173,18 @@ impl<'a, Db: Database> Inspected<'a, Db> {
 
     #[cfg(feature = "persistence")]
     #[inline]
+    pub(crate) fn is_function(&self) -> bool {
+        self.ingredient.is_function()
+    }
+
+    #[cfg(feature = "persistence")]
+    #[inline]
+    pub(crate) fn inspected_memo(&self, id: Id) -> Option<ErasedMemo<'a>> {
+        self.ingredient.inspected_memo(self.inspection, id)
+    }
+
+    #[cfg(feature = "persistence")]
+    #[inline]
     pub(crate) fn trace_values(&self, tracer: &mut dyn crate::Tracer) {
         self.ingredient.trace_values(self.inspection, tracer);
     }
@@ -276,6 +288,7 @@ pub(crate) struct OwnReclamation<'a, 'guard, Db: Database> {
     access: &'a MemoReclamation<'guard, Db>,
 }
 
+#[cfg(feature = "persistence")]
 impl<'a, 'guard, Db: Database> Clone for OwnReclamation<'a, 'guard, Db> {
     #[inline(always)]
     fn clone(&self) -> Self {
@@ -283,6 +296,7 @@ impl<'a, 'guard, Db: Database> Clone for OwnReclamation<'a, 'guard, Db> {
     }
 }
 
+#[cfg(feature = "persistence")]
 impl<'a, 'guard, Db: Database> Copy for OwnReclamation<'a, 'guard, Db> {}
 
 #[cfg(feature = "persistence")]
@@ -316,7 +330,7 @@ impl<Db: Database> ReclaimingFunction<'_, '_, Db> {
     }
 
     /// A set of empty entries for the slots of `ids`, which swapping makes the set of what they held.
-    pub(crate) fn empty_slots(&self, ids: Vec<Id>) -> OwnedSlots<Db> {
+    pub(crate) fn empty_slots(&self, ids: Vec<Id>) -> Option<OwnedSlots<Db>> {
         self.function.empty_slots(self.access, ids)
     }
 }
@@ -411,7 +425,7 @@ impl<'db, Db: Database> MemoReader<'db, Db> {
 
     /// As [`Self::get`], for the memo of `ingredient` at `id`: read as the `Memo<C>` that it is, which nothing has to say again, and
     /// without finding the ingredient by its index and asking it through its trait.
-    pub(crate) fn get_of<C: crate::function::Configuration>(
+    pub(crate) fn get_of<C: crate::function::Configuration<DbView = Db>>(
         &self,
         ingredient: &'db crate::function::IngredientImpl<C>,
         id: Id,
@@ -442,6 +456,7 @@ impl<'db, Db: Database> MemoReader<'db, Db> {
             MemoReadMode::Current(db) => db
                 .zalsa()
                 .struct_owners()
+                .into_iter()
                 .filter(|(_, columns)| columns.has_query(query))
                 .flat_map(|(input, _)| {
                     db.zalsa().ingredient_at(input).shared_memo_ids()
@@ -493,7 +508,7 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     pub(crate) fn get(&self, key: DatabaseKeyIndex) -> Option<ErasedMemo<'storage>> {
         self.is_memo_slot(key).then_some(())?;
         let function = self.ingredient(key.ingredient_index());
-        function.inspected_memo(self.inspection(), key.key_index())
+        function.inspected_memo(key.key_index())
     }
 
     /// Whether `key` is the slot of a struct that the query of `key` is of, which is a struct of the storage that is as `key` says.
@@ -1124,7 +1139,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
         ids: Vec<Id>,
     ) -> Option<OwnedSlots<Db>> {
         let access = self.reclamation();
-        Some(access.function(index)?.empty_slots(ids))
+        access.function(index)?.empty_slots(ids)
     }
 
     #[cfg(feature = "persistence")]

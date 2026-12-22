@@ -70,7 +70,7 @@ impl<'claim, Db: Database> ClaimedOutputs<'claim, Db> {
 #[doc(hidden)]
 pub struct ClaimedOutput<'claim, Db: Database> {
     claim: &'claim ClaimGuard<'claim, Db>,
-    ingredient: &'claim dyn Ingredient<Db>,
+    ingredient: crate::ingredient_at::IngredientAt<'claim, Db>,
     id: Id,
     stamps: Box<[Revision]>,
 }

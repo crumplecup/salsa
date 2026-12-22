@@ -152,7 +152,7 @@ where
     C: Configuration,
 {
     #[cfg(feature = "persistence")]
-    fn collect_edges<Db: Database>(
+    fn collect_edges<Db: Database + crate::zalsa::StoresJar<super::JarImpl<C>>>(
         &self,
         reader: &crate::zalsa::MemoReader<'_, Db>,
         edge: QueryEdge,

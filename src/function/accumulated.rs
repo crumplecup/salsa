@@ -140,8 +140,8 @@ where
             #[cfg(feature = "persistence")]
             let origin = revisions.accumulator_origin();
             #[cfg(not(feature = "persistence"))]
-            let Some(origin) = function
-                .memo( k.key_index())
+            let Some(origin) = ingredient
+                .memo(k.key_index())
                 .map(|memo| memo.header().revisions.accumulator_origin())
             else {
                 continue;

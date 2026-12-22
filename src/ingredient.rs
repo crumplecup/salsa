@@ -189,7 +189,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     fn accumulated_revisions<'db>(
         &'db self,
-        _db: &Db,
+        _db: &'db Db,
         _key_index: Id,
     ) -> Option<&'db crate::zalsa_local::QueryRevisions> {
         None
@@ -383,7 +383,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
-        self.accumulated(db.at, key_index)
+        self.accumulated(db, key_index)
     }
 
     /// What values were accumulated during the creation of the value at `key_index`
@@ -786,7 +786,9 @@ pub trait PersistIngredient<Db: Database> {
         inspection: crate::zalsa::IngredientInspection<'db, Db>,
         _errors: &'db crate::save::SaveContext,
         f: &mut dyn FnMut(&dyn erased_serde::Serialize),
-    ) {
+    ) where
+        Self: Ingredient<Db>,
+    {
         self.serialize(inspection, f);
     }
     /// Copy host configuration into a fresh ingredient with the same type and index.

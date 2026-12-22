@@ -648,7 +648,7 @@ impl<T: crate::table::memo::Memo> OwnedVTableOf<T> {
 impl<T: Headed + crate::table::memo::Memo> OwnedVTableOf<T> {
     const VTABLE: OwnedVTable = OwnedVTable {
         free: |expired, allocation| expired.free(allocation.of_own_vtable::<T>()),
-        header: |memo| memo.of_own_vtable::<T>().header(),
+        header: |memo| Headed::header(memo.of_own_vtable::<T>()),
         trace: |memo, tracer| memo.of_own_vtable::<T>().trace_handles(tracer),
     };
 }

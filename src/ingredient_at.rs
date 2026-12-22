@@ -93,11 +93,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
     pub(crate) fn set_dormant(&self, _id: Id) -> () {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _zalsa: OwnZalsa<'o, Db>, _id: Id,
+        struct Op<'o, 'p0, Db: Database> {
+            _zalsa: OwnZalsa<'p0, Db>, _id: Id,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = () where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.set_dormant(self._zalsa, self._id)
@@ -105,7 +105,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _id, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _id, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -126,7 +126,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: self.zalsa, _id, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _id, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -147,7 +147,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<crate::function::ErasedMemo<'a>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
             None => <Option<crate::function::ErasedMemo<'z>> as Absent>::absent(),
         }
     }
@@ -168,7 +168,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: self.zalsa, _executor, _output_key, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _executor, _output_key, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -189,7 +189,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<crate::function::ClaimResult<'a, ()>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: self.zalsa, _key, _reentrant, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _key, _reentrant, _o: ::std::marker::PhantomData }),
             None => <Option<crate::function::ClaimResult<'z, ()>> as Absent>::absent(),
         }
     }
@@ -210,7 +210,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<crate::function::SyncOwner> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: self.zalsa, _key, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _key, _o: ::std::marker::PhantomData }),
             None => <Option<crate::function::SyncOwner> as Absent>::absent(),
         }
     }
@@ -231,7 +231,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<crate::cycle::ProvisionalStatus<'a>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
             None => <Option<crate::cycle::ProvisionalStatus<'z>> as Absent>::absent(),
         }
     }
@@ -240,11 +240,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
     pub(crate) fn delete_stale(&self, _executor: DatabaseKeyIndex, _stale_key: Id) -> bool {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _zalsa: OwnZalsa<'o, Db>, _executor: DatabaseKeyIndex, _stale_key: Id,
+        struct Op<'o, 'p0, Db: Database> {
+            _zalsa: OwnZalsa<'p0, Db>, _executor: DatabaseKeyIndex, _stale_key: Id,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.delete_stale(self._zalsa, self._executor, self._stale_key)
@@ -252,14 +252,14 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _executor, _stale_key, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _executor, _stale_key, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
 
     
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn flatten_cycle_head_dependencies(&self, _id: Id, _flattened_input_outputs: &'z mut FxIndexSet<QueryEdge>, _seen: &'z mut FxHashSet<DatabaseKeyIndex>) -> bool {
+    pub(crate) fn flatten_cycle_head_dependencies(&self, _id: Id, _flattened_input_outputs: &mut FxIndexSet<QueryEdge>, _seen: &mut FxHashSet<DatabaseKeyIndex>) -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>, _id: Id, _flattened_input_outputs: &'o mut FxIndexSet<QueryEdge>, _seen: &'o mut FxHashSet<DatabaseKeyIndex>,
@@ -273,7 +273,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: self.zalsa, _id, _flattened_input_outputs, _seen, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _id, _flattened_input_outputs, _seen, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -298,7 +298,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<u64> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: self.zalsa, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _o: ::std::marker::PhantomData }),
             None => <Option<u64> as Absent>::absent(),
         }
     }
@@ -307,11 +307,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
     pub(crate) fn live_struct_ids(&self) -> Vec<Id> {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _zalsa: OwnZalsa<'o, Db>,
+        struct Op<'o, 'p0, Db: Database> {
+            _zalsa: OwnZalsa<'p0, Db>,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Vec<Id> where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.live_struct_ids(self._zalsa)
@@ -319,7 +319,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Vec<Id> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _o: ::std::marker::PhantomData }),
             None => <Vec<Id> as Absent>::absent(),
         }
     }
@@ -340,7 +340,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <crate::Existence as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: self.zalsa, _id, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _id, _o: ::std::marker::PhantomData }),
             None => <crate::Existence as Absent>::absent(),
         }
     }
@@ -361,7 +361,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: self.zalsa, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -382,7 +382,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<Revision> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: self.zalsa, _id, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _id, _o: ::std::marker::PhantomData }),
             None => <Option<Revision> as Absent>::absent(),
         }
     }
@@ -391,11 +391,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
     pub(crate) fn shared_memo_ids(&self) -> Vec<Id> {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _zalsa: OwnZalsa<'o, Db>,
+        struct Op<'o, 'p0, Db: Database> {
+            _zalsa: OwnZalsa<'p0, Db>,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Vec<Id> where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.shared_memo_ids(self._zalsa)
@@ -403,7 +403,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Vec<Id> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _o: ::std::marker::PhantomData }),
             None => <Vec<Id> as Absent>::absent(),
         }
     }
@@ -424,14 +424,14 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<Vec<crate::zalsa_local::QueryEdge>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
             None => <Option<Vec<crate::zalsa_local::QueryEdge>> as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn unverified_persisted(&self, _into: &'z mut Vec<crate::DatabaseKeyIndex>) -> () {
+    pub(crate) fn unverified_persisted(&self, _into: &mut Vec<crate::DatabaseKeyIndex>) -> () {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _zalsa: &'o Zalsa<Db>, _into: &'o mut Vec<crate::DatabaseKeyIndex>,
@@ -445,7 +445,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: self.zalsa, _into, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _into, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -454,11 +454,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
     pub(crate) fn key_is_there(&self, _input: Id) -> bool {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _zalsa: OwnZalsa<'o, Db>, _input: Id,
+        struct Op<'o, 'p0, Db: Database> {
+            _zalsa: OwnZalsa<'p0, Db>, _input: Id,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.key_is_there(self._zalsa, self._input)
@@ -466,7 +466,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _input, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -475,11 +475,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
     pub(crate) fn prepare_memo_key(&self, input: Id) -> bool {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            zalsa: OwnZalsa<'o, Db>, input: Id,
+        struct Op<'o, 'p0, Db: Database> {
+            zalsa: OwnZalsa<'p0, Db>, input: Id,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.prepare_memo_key(self.zalsa, self.input)
@@ -487,7 +487,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), input, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), input, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -496,11 +496,11 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
     pub(crate) fn tracked_output_stamps(&self, _id: Id) -> Option<Box<[Revision]>> {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _zalsa: OwnZalsa<'o, Db>, _id: Id,
+        struct Op<'o, 'p0, Db: Database> {
+            _zalsa: OwnZalsa<'p0, Db>, _id: Id,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Option<Box<[Revision]>> where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.tracked_output_stamps(self._zalsa, self._id)
@@ -508,7 +508,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<Box<[Revision]>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _id, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: crate::ingredient::OwnZalsa::new(self.zalsa), _id, _o: ::std::marker::PhantomData }),
             None => <Option<Box<[Revision]>> as Absent>::absent(),
         }
     }
@@ -529,7 +529,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -550,7 +550,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _input, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -571,7 +571,7 @@ impl<'z, Db: Database> IngredientAt<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _zalsa: self.zalsa, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _zalsa: self.zalsa, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -594,7 +594,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <&'static str as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <&'static str as Absent>::absent(),
         }
     }
@@ -615,7 +615,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <&'static Location as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <&'static Location as Absent>::absent(),
         }
     }
@@ -636,20 +636,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <JarKind as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <JarKind as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn inspect_ids(&self, _inspection: crate::zalsa::IngredientInspection<'z, Db>) -> Vec<Id> {
+    pub(crate) fn inspect_ids(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>) -> Vec<Id> {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _inspection: crate::zalsa::IngredientInspection<'o, Db>,
+        struct Op<'o, 'p0, Db: Database> {
+            _inspection: crate::zalsa::IngredientInspection<'p0, Db>,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Vec<Id> where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.inspect_ids(self._inspection)
@@ -657,20 +657,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Vec<Id> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _inspection, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _o: ::std::marker::PhantomData }),
             None => <Vec<Id> as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn inspect_slot_matches(&self, _slots: crate::zalsa::SlotsStable<'z>, _id: Id) -> bool {
+    pub(crate) fn inspect_slot_matches(&self, _slots: crate::zalsa::SlotsStable<'_>, _id: Id) -> bool {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _slots: crate::zalsa::SlotsStable<'o>, _id: Id,
+        struct Op<'o, 'p0, Db: Database> {
+            _slots: crate::zalsa::SlotsStable<'p0>, _id: Id,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.inspect_slot_matches(self._slots, self._id)
@@ -678,7 +678,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _slots, _id, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _slots, _id, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -700,14 +700,14 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
 
     
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn maybe_changed_after(&self, db: &'z Db, input: Id, revision: Revision) -> VerifyResult {
+    pub(crate) fn maybe_changed_after(&self, db: &Db, input: Id, revision: Revision) -> VerifyResult {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             db: &'o Db, input: Id, revision: Revision,
@@ -721,14 +721,14 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <VerifyResult as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { db, input, revision, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { db, input, revision, _o: ::std::marker::PhantomData }),
             None => <VerifyResult as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn fingerprint(&self, _db: &'z Db, _input: Id) -> Option<u64> {
+    pub(crate) fn fingerprint(&self, _db: &Db, _input: Id) -> Option<u64> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db, _input: Id,
@@ -742,7 +742,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<u64> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _db, _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _db, _input, _o: ::std::marker::PhantomData }),
             None => <Option<u64> as Absent>::absent(),
         }
     }
@@ -763,7 +763,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -784,20 +784,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn struct_fields_changed_after(&self, _inspection: crate::zalsa::IngredientInspection<'z, Db>, _id: Id, _revision: Revision) -> bool {
+    pub(crate) fn struct_fields_changed_after(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>, _id: Id, _revision: Revision) -> bool {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _inspection: crate::zalsa::IngredientInspection<'o, Db>, _id: Id, _revision: Revision,
+        struct Op<'o, 'p0, Db: Database> {
+            _inspection: crate::zalsa::IngredientInspection<'p0, Db>, _id: Id, _revision: Revision,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.struct_fields_changed_after(self._inspection, self._id, self._revision)
@@ -805,7 +805,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _inspection, _id, _revision, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _id, _revision, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -826,7 +826,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -847,7 +847,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -868,7 +868,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<&'a crate::zalsa_local::QueryRevisions> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _db, _key_index, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _db, _key_index, _o: ::std::marker::PhantomData }),
             None => <Option<&'z crate::zalsa_local::QueryRevisions> as Absent>::absent(),
         }
     }
@@ -877,11 +877,11 @@ impl<'z, Db: Database> Placed<'z, Db> {
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
     pub(crate) fn inspected_memo(&self, _inspection: crate::zalsa::IngredientInspection<'z, Db>, _input: Id) -> Option<crate::function::ErasedMemo<'z>> {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _inspection: crate::zalsa::IngredientInspection<'o, Db>, _input: Id,
+        struct Op<'o, 'p0, Db: Database> {
+            _inspection: crate::zalsa::IngredientInspection<'p0, Db>, _input: Id,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Option<crate::function::ErasedMemo<'a>> where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.inspected_memo(self._inspection, self._input)
@@ -889,7 +889,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<crate::function::ErasedMemo<'a>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _inspection, _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _input, _o: ::std::marker::PhantomData }),
             None => <Option<crate::function::ErasedMemo<'z>> as Absent>::absent(),
         }
     }
@@ -910,20 +910,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<&'a crate::function::SyncTable> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <Option<&'z crate::function::SyncTable> as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn take_erased(&self, _guard: &'z mut crate::table::column::SlotGuardMut<'z>) -> Option<Box<dyn crate::table::memo::Memo>> {
+    pub(crate) fn take_erased(&self, _guard: &mut crate::table::column::SlotGuardMut<'_>) -> Option<Box<dyn crate::table::memo::Memo>> {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _guard: &'o mut crate::table::column::SlotGuardMut<'o>,
+        struct Op<'o, 'p0, Db: Database> {
+            _guard: &'o mut crate::table::column::SlotGuardMut<'p0>,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Option<Box<dyn crate::table::memo::Memo>> where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.take_erased(self._guard)
@@ -931,20 +931,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<Box<dyn crate::table::memo::Memo>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _guard, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _guard, _o: ::std::marker::PhantomData }),
             None => <Option<Box<dyn crate::table::memo::Memo>> as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn record_replaced_memos(&self, _access: crate::zalsa::OwnReclamation<'z, 'z, Db>, _on: bool) -> () {
+    pub(crate) fn record_replaced_memos(&self, _access: crate::zalsa::OwnReclamation<'_, '_, Db>, _on: bool) -> () {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _access: crate::zalsa::OwnReclamation<'o, 'o, Db>, _on: bool,
+        struct Op<'o, 'p0, 'p1, Db: Database> {
+            _access: crate::zalsa::OwnReclamation<'p0, 'p1, Db>, _on: bool,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, 'p1, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, Db> {
             type Out<'a> = () where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.record_replaced_memos(self._access, self._on)
@@ -952,20 +952,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _access, _on, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _access, _on, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn layer_slots(&self, _access: crate::zalsa::OwnReclamation<'z, 'z, Db>, _created: &'z crate::hash::FxHashSet<Id>, _emptied: Vec<Id>) -> (Option<crate::zalsa::OwnedSlots<Db>>, Vec<Id>) {
+    pub(crate) fn layer_slots(&self, _access: crate::zalsa::OwnReclamation<'_, '_, Db>, _created: &crate::hash::FxHashSet<Id>, _emptied: Vec<Id>) -> (Option<crate::zalsa::OwnedSlots<Db>>, Vec<Id>) {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _access: crate::zalsa::OwnReclamation<'o, 'o, Db>, _created: &'o crate::hash::FxHashSet<Id>, _emptied: Vec<Id>,
+        struct Op<'o, 'p0, 'p1, Db: Database> {
+            _access: crate::zalsa::OwnReclamation<'p0, 'p1, Db>, _created: &'o crate::hash::FxHashSet<Id>, _emptied: Vec<Id>,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, 'p1, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, Db> {
             type Out<'a> = (Option<crate::zalsa::OwnedSlots<Db>>, Vec<Id>) where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.layer_slots(self._access, self._created, self._emptied)
@@ -973,20 +973,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <(Option<crate::zalsa::OwnedSlots<Db>>, Vec<Id>) as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _access, _created, _emptied, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _access, _created, _emptied, _o: ::std::marker::PhantomData }),
             None => <(Option<crate::zalsa::OwnedSlots<Db>>, Vec<Id>) as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn empty_slots(&self, _access: crate::zalsa::OwnReclamation<'z, 'z, Db>, _ids: Vec<Id>) -> Option<crate::zalsa::OwnedSlots<Db>> {
+    pub(crate) fn empty_slots(&self, _access: crate::zalsa::OwnReclamation<'_, '_, Db>, _ids: Vec<Id>) -> Option<crate::zalsa::OwnedSlots<Db>> {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _access: crate::zalsa::OwnReclamation<'o, 'o, Db>, _ids: Vec<Id>,
+        struct Op<'o, 'p0, 'p1, Db: Database> {
+            _access: crate::zalsa::OwnReclamation<'p0, 'p1, Db>, _ids: Vec<Id>,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, 'p1, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, Db> {
             type Out<'a> = Option<crate::zalsa::OwnedSlots<Db>> where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.empty_slots(self._access, self._ids)
@@ -994,7 +994,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<crate::zalsa::OwnedSlots<Db>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _access, _ids, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _access, _ids, _o: ::std::marker::PhantomData }),
             None => <Option<crate::zalsa::OwnedSlots<Db>> as Absent>::absent(),
         }
     }
@@ -1015,20 +1015,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Vec<Id> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <Vec<Id> as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn collect_minimum_serialized_edges(&self, _reader: &'z crate::zalsa::MemoReader<'z, Db>, _edge: QueryEdge, _serialized_edges: &'z mut FxIndexSet<QueryEdge>, _flattener: &'z mut crate::flatten::EdgeFlattener) -> bool {
+    pub(crate) fn collect_minimum_serialized_edges(&self, _reader: &crate::zalsa::MemoReader<'_, Db>, _edge: QueryEdge, _serialized_edges: &mut FxIndexSet<QueryEdge>, _flattener: &mut crate::flatten::EdgeFlattener) -> bool {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _reader: &'o crate::zalsa::MemoReader<'o, Db>, _edge: QueryEdge, _serialized_edges: &'o mut FxIndexSet<QueryEdge>, _flattener: &'o mut crate::flatten::EdgeFlattener,
+        struct Op<'o, 'p0, Db: Database> {
+            _reader: &'o crate::zalsa::MemoReader<'p0, Db>, _edge: QueryEdge, _serialized_edges: &'o mut FxIndexSet<QueryEdge>, _flattener: &'o mut crate::flatten::EdgeFlattener,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.collect_minimum_serialized_edges(self._reader, self._edge, self._serialized_edges, self._flattener)
@@ -1036,7 +1036,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _reader, _edge, _serialized_edges, _flattener, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _reader, _edge, _serialized_edges, _flattener, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1057,14 +1057,14 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<&'a crate::table::column::StructColumns> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <Option<&'z crate::table::column::StructColumns> as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn push_empty_page(&self, _table: &'z crate::table::Table) -> bool {
+    pub(crate) fn push_empty_page(&self, _table: &crate::table::Table) -> bool {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _table: &'o crate::table::Table,
@@ -1078,20 +1078,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _table, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _table, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
 
     
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn fmt_index(&self, index: Id, fmt: &'z mut fmt::Formatter<'z>) -> fmt::Result {
+    pub(crate) fn fmt_index(&self, index: Id, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            index: Id, fmt: &'o mut fmt::Formatter<'o>,
+        struct Op<'o, 'p0, Db: Database> {
+            index: Id, fmt: &'o mut fmt::Formatter<'p0>,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = fmt::Result where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.fmt_index(self.index, self.fmt)
@@ -1099,7 +1099,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <fmt::Result as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { index, fmt, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { index, fmt, _o: ::std::marker::PhantomData }),
             None => <fmt::Result as Absent>::absent(),
         }
     }
@@ -1129,7 +1129,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
     ) as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { db, key_index, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { db, key_index, _o: ::std::marker::PhantomData }),
             None => <(
         Option<&'z crate::accumulator::accumulated_map::AccumulatedMap>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
@@ -1162,7 +1162,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
     ) as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { db, key_index, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { db, key_index, _o: ::std::marker::PhantomData }),
             None => <(
         Option<&'z crate::accumulator::accumulated_map::AccumulatedMap>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
@@ -1172,13 +1172,13 @@ impl<'z, Db: Database> Placed<'z, Db> {
 
     #[cfg(feature = "salsa_unstable")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn memory_usage(&self, _inspection: crate::zalsa::IngredientInspection<'z, Db>) -> Option<Vec<crate::database::SlotInfo>> {
+    pub(crate) fn memory_usage(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>) -> Option<Vec<crate::database::SlotInfo>> {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _inspection: crate::zalsa::IngredientInspection<'o, Db>,
+        struct Op<'o, 'p0, Db: Database> {
+            _inspection: crate::zalsa::IngredientInspection<'p0, Db>,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Option<Vec<crate::database::SlotInfo>> where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.memory_usage(self._inspection)
@@ -1186,7 +1186,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<Vec<crate::database::SlotInfo>> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _inspection, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _o: ::std::marker::PhantomData }),
             None => <Option<Vec<crate::database::SlotInfo>> as Absent>::absent(),
         }
     }
@@ -1207,20 +1207,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn values_in_memory(&self, _inspection: crate::zalsa::IngredientInspection<'z, Db>, _inputs: Option<&'z FxHashSet<Id>>) -> u64 {
+    pub(crate) fn values_in_memory(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>, _inputs: Option<&FxHashSet<Id>>) -> u64 {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _inspection: crate::zalsa::IngredientInspection<'o, Db>, _inputs: Option<&'o FxHashSet<Id>>,
+        struct Op<'o, 'p0, 'p1, Db: Database> {
+            _inspection: crate::zalsa::IngredientInspection<'p0, Db>, _inputs: Option<&'p1 FxHashSet<Id>>,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, 'p1, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, Db> {
             type Out<'a> = u64 where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.values_in_memory(self._inspection, self._inputs)
@@ -1228,20 +1228,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <u64 as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _inspection, _inputs, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _inputs, _o: ::std::marker::PhantomData }),
             None => <u64 as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn trace_values(&self, _inspection: crate::zalsa::IngredientInspection<'z, Db>, _tracer: &'z mut dyn crate::Tracer) -> () {
+    pub(crate) fn trace_values(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>, _tracer: &mut dyn crate::Tracer) -> () {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _inspection: crate::zalsa::IngredientInspection<'o, Db>, _tracer: &'o mut dyn crate::Tracer,
+        struct Op<'o, 'p0, Db: Database> {
+            _inspection: crate::zalsa::IngredientInspection<'p0, Db>, _tracer: &'o mut dyn crate::Tracer,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = () where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.trace_values(self._inspection, self._tracer)
@@ -1249,20 +1249,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _inspection, _tracer, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _tracer, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn drop_value_in_memory(&self, _access: crate::zalsa::OwnMemo<'z>, _include_persisted: bool) -> bool {
+    pub(crate) fn drop_value_in_memory(&self, _access: crate::zalsa::OwnMemo<'_>, _include_persisted: bool) -> bool {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _access: crate::zalsa::OwnMemo<'o>, _include_persisted: bool,
+        struct Op<'o, 'p0, Db: Database> {
+            _access: crate::zalsa::OwnMemo<'p0>, _include_persisted: bool,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.drop_value_in_memory(self._access, self._include_persisted)
@@ -1270,20 +1270,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _access, _include_persisted, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _access, _include_persisted, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn retire_owned_value(&self, _access: crate::zalsa::OwnMemo<'z>, _batch: Option<&'z mut crate::spill::SpillBatch<'z>>, _report: &'z mut crate::OwnerRetirementReport) -> Result<(), crate::ownership::RetireError> {
+    pub(crate) fn retire_owned_value(&self, _access: crate::zalsa::OwnMemo<'_>, _batch: Option<&mut crate::spill::SpillBatch<'_>>, _report: &mut crate::OwnerRetirementReport) -> Result<(), crate::ownership::RetireError> {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _access: crate::zalsa::OwnMemo<'o>, _batch: Option<&'o mut crate::spill::SpillBatch<'o>>, _report: &'o mut crate::OwnerRetirementReport,
+        struct Op<'o, 'p0, 'p1, 'p2, Db: Database> {
+            _access: crate::zalsa::OwnMemo<'p0>, _batch: Option<&'p2 mut crate::spill::SpillBatch<'p1>>, _report: &'o mut crate::OwnerRetirementReport,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, 'p1, 'p2, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, 'p2, Db> {
             type Out<'a> = Result<(), crate::ownership::RetireError> where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.retire_owned_value(self._access, self._batch, self._report)
@@ -1291,20 +1291,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Result<(), crate::ownership::RetireError> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _access, _batch, _report, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _access, _batch, _report, _o: ::std::marker::PhantomData }),
             None => <Result<(), crate::ownership::RetireError> as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn invalidate_memo(&self, _access: crate::zalsa::OwnMemo<'z>) -> () {
+    pub(crate) fn invalidate_memo(&self, _access: crate::zalsa::OwnMemo<'_>) -> () {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _access: crate::zalsa::OwnMemo<'o>,
+        struct Op<'o, 'p0, Db: Database> {
+            _access: crate::zalsa::OwnMemo<'p0>,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = () where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.invalidate_memo(self._access)
@@ -1312,7 +1312,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _access, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _access, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -1333,20 +1333,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn serialize(&self, _inspection: crate::zalsa::IngredientInspection<'z, Db>, _f: &'z mut dyn FnMut(&'z dyn erased_serde::Serialize)) -> () {
+    pub(crate) fn serialize(&self, _inspection: crate::zalsa::IngredientInspection<'z, Db>, _f: &mut dyn FnMut(&dyn erased_serde::Serialize)) -> () {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _inspection: crate::zalsa::IngredientInspection<'o, Db>, _f: &'o mut dyn FnMut(&'o dyn erased_serde::Serialize),
+        struct Op<'o, 'p0, Db: Database> {
+            _inspection: crate::zalsa::IngredientInspection<'p0, Db>, _f: &'o mut dyn FnMut(&dyn erased_serde::Serialize),
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = () where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.serialize(self._inspection, self._f)
@@ -1354,20 +1354,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _inspection, _f, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _f, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn validate_interned(&self, _inspection: crate::zalsa::IngredientInspection<'z, Db>, _id: Id) -> bool {
+    pub(crate) fn validate_interned(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>, _id: Id) -> bool {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _inspection: crate::zalsa::IngredientInspection<'o, Db>, _id: Id,
+        struct Op<'o, 'p0, Db: Database> {
+            _inspection: crate::zalsa::IngredientInspection<'p0, Db>, _id: Id,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.validate_interned(self._inspection, self._id)
@@ -1375,7 +1375,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _inspection, _id, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _id, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1396,7 +1396,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1417,7 +1417,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _cloner, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _cloner, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1438,7 +1438,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1459,7 +1459,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -1480,7 +1480,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<crate::zalsa::OwnedFields> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <Option<crate::zalsa::OwnedFields> as Absent>::absent(),
         }
     }
@@ -1501,14 +1501,14 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <u64 as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _now, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _now, _o: ::std::marker::PhantomData }),
             None => <u64 as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn kept_idle_since(&self, _into: &'z mut Vec<Option<u64>>) -> () {
+    pub(crate) fn kept_idle_since(&self, _into: &mut Vec<Option<u64>>) -> () {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _into: &'o mut Vec<Option<u64>>,
@@ -1522,14 +1522,14 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _into, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _into, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn keep_variants(&self, _db: &'z Db, _pass: &'z crate::variants::KeepPass) -> (u64, u64) {
+    pub(crate) fn keep_variants(&self, _db: &Db, _pass: &crate::variants::KeepPass) -> (u64, u64) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db, _pass: &'o crate::variants::KeepPass,
@@ -1543,7 +1543,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <(u64, u64) as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _db, _pass, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _db, _pass, _o: ::std::marker::PhantomData }),
             None => <(u64, u64) as Absent>::absent(),
         }
     }
@@ -1564,7 +1564,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Vec<(Id, crate::variants::Read)> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <Vec<(Id, crate::variants::Read)> as Absent>::absent(),
         }
     }
@@ -1585,14 +1585,14 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn verify_persisted_key(&self, _db: &'z Db, _input: Id) -> () {
+    pub(crate) fn verify_persisted_key(&self, _db: &Db, _input: Id) -> () {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db, _input: Id,
@@ -1606,20 +1606,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _db, _input, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _db, _input, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn tracked_output_fingerprint(&self, _output: crate::function::outputs::OwnOutput<'z, Db>) -> Option<u64> {
+    pub(crate) fn tracked_output_fingerprint(&self, _output: crate::function::outputs::OwnOutput<'_, Db>) -> Option<u64> {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _output: crate::function::outputs::OwnOutput<'o, Db>,
+        struct Op<'o, 'p0, Db: Database> {
+            _output: crate::function::outputs::OwnOutput<'p0, Db>,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Option<u64> where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.tracked_output_fingerprint(self._output)
@@ -1627,20 +1627,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<u64> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _output, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _output, _o: ::std::marker::PhantomData }),
             None => <Option<u64> as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn spill_persisted(&self, _inspection: crate::zalsa::IngredientInspection<'z, Db>, _batch: &'z mut crate::spill::SpillBatch<'z>, _inputs: Option<&'z FxHashSet<Id>>) -> Result<(), crate::SpillWriteError> {
+    pub(crate) fn spill_persisted(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>, _batch: &mut crate::spill::SpillBatch<'_>, _inputs: Option<&FxHashSet<Id>>) -> Result<(), crate::SpillWriteError> {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _inspection: crate::zalsa::IngredientInspection<'o, Db>, _batch: &'o mut crate::spill::SpillBatch<'o>, _inputs: Option<&'o FxHashSet<Id>>,
+        struct Op<'o, 'p0, 'p1, 'p2, Db: Database> {
+            _inspection: crate::zalsa::IngredientInspection<'p0, Db>, _batch: &'o mut crate::spill::SpillBatch<'p1>, _inputs: Option<&'p2 FxHashSet<Id>>,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, 'p1, 'p2, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, 'p2, Db> {
             type Out<'a> = Result<(), crate::SpillWriteError> where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.spill_persisted(self._inspection, self._batch, self._inputs)
@@ -1648,20 +1648,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Result<(), crate::SpillWriteError> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _inspection, _batch, _inputs, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _batch, _inputs, _o: ::std::marker::PhantomData }),
             None => <Result<(), crate::SpillWriteError> as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn commit_spill(&self, _access: crate::zalsa::OwnMemo<'z>, _flushed: &'z mut crate::spill::FlushedSpills, _counters: &'z crate::spill::SpillCounters) -> bool {
+    pub(crate) fn commit_spill(&self, _access: crate::zalsa::OwnMemo<'_>, _flushed: &mut crate::spill::FlushedSpills, _counters: &crate::spill::SpillCounters) -> bool {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _access: crate::zalsa::OwnMemo<'o>, _flushed: &'o mut crate::spill::FlushedSpills, _counters: &'o crate::spill::SpillCounters,
+        struct Op<'o, 'p0, Db: Database> {
+            _access: crate::zalsa::OwnMemo<'p0>, _flushed: &'o mut crate::spill::FlushedSpills, _counters: &'o crate::spill::SpillCounters,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = bool where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.commit_spill(self._access, self._flushed, self._counters)
@@ -1669,14 +1669,14 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _access, _flushed, _counters, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _access, _flushed, _counters, _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn verify_persisted(&self, _db: &'z Db, _part: usize, _parts: usize) -> () {
+    pub(crate) fn verify_persisted(&self, _db: &Db, _part: usize, _parts: usize) -> () {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db, _part: usize, _parts: usize,
@@ -1690,14 +1690,14 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _db, _part, _parts, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _db, _part, _parts, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn verify_persisted_by_closure(&self, _db: &'z Db) -> () {
+    pub(crate) fn verify_persisted_by_closure(&self, _db: &Db) -> () {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, Db: Database> {
             _db: &'o Db,
@@ -1711,7 +1711,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _db, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _db, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -1732,7 +1732,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1753,7 +1753,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<String> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <Option<String> as Absent>::absent(),
         }
     }
@@ -1774,7 +1774,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
@@ -1782,13 +1782,13 @@ impl<'z, Db: Database> Placed<'z, Db> {
     #[cfg(feature = "persistence")]
     #[cfg(feature = "accumulator")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn restored_accumulator_replays(&self, _inspection: crate::zalsa::IngredientInspection<'z, Db>) -> Vec<Id> {
+    pub(crate) fn restored_accumulator_replays(&self, _inspection: crate::zalsa::IngredientInspection<'_, Db>) -> Vec<Id> {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            _inspection: crate::zalsa::IngredientInspection<'o, Db>,
+        struct Op<'o, 'p0, Db: Database> {
+            _inspection: crate::zalsa::IngredientInspection<'p0, Db>,
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = Vec<Id> where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.restored_accumulator_replays(self._inspection)
@@ -1796,7 +1796,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Vec<Id> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _inspection, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _inspection, _o: ::std::marker::PhantomData }),
             None => <Vec<Id> as Absent>::absent(),
         }
     }
@@ -1817,7 +1817,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <bool as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <bool as Absent>::absent(),
         }
     }
@@ -1838,20 +1838,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <Option<String> as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { _o: ::std::marker::PhantomData }),
             None => <Option<String> as Absent>::absent(),
         }
     }
 
     #[cfg(feature = "persistence")]
     #[allow(clippy::needless_lifetimes, clippy::too_many_arguments)]
-    pub(crate) fn serialize_with_errors(&self, inspection: crate::zalsa::IngredientInspection<'z, Db>, _errors: &'z crate::save::SaveContext, f: &'z mut dyn FnMut(&'z dyn erased_serde::Serialize)) -> () {
+    pub(crate) fn serialize_with_errors(&self, inspection: crate::zalsa::IngredientInspection<'z, Db>, _errors: &'z crate::save::SaveContext, f: &mut dyn FnMut(&dyn erased_serde::Serialize)) -> () {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, Db: Database> {
-            inspection: crate::zalsa::IngredientInspection<'o, Db>, _errors: &'o crate::save::SaveContext, f: &'o mut dyn FnMut(&'o dyn erased_serde::Serialize),
+        struct Op<'o, 'p0, Db: Database> {
+            inspection: crate::zalsa::IngredientInspection<'p0, Db>, _errors: &'o crate::save::SaveContext, f: &'o mut dyn FnMut(&dyn erased_serde::Serialize),
             _o: ::std::marker::PhantomData<(&'o (), fn() -> Db)>,
         }
-        impl<'o, Db: Database> Dispatch<Db> for Op<'o, Db> {
+        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
             type Out<'a> = () where Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a> where Self: 'a {
                 ingredient.serialize_with_errors(self.inspection, self._errors, self.f)
@@ -1859,7 +1859,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             fn absent<'a>(self) -> Self::Out<'a> where Self: 'a { <() as Absent>::absent() }
         }
         match self.slot {
-            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op::<Db> { inspection, _errors, f, _o: ::std::marker::PhantomData }),
+            Some(slot) => self.jars.dispatch::<Db, _>(slot, Op { inspection, _errors, f, _o: ::std::marker::PhantomData }),
             None => <() as Absent>::absent(),
         }
     }
