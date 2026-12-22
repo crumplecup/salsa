@@ -36,8 +36,8 @@ fn interns_equal_values_to_one() {
     assert_eq!(a.text(&db), "a");
 }
 
-trait Db: salsa::Database + salsa::Has<Input> + salsa::Has<Out<'static>> {}
-impl<T: salsa::Database + salsa::Has<Input> + salsa::Has<Out<'static>>> Db for T {}
+trait Db: salsa::Database + salsa::Has<Input> + salsa::Has<Out<'static>> + salsa::Has<double> {}
+impl Db for TestDb {}
 
 #[salsa::tracked]
 fn double<'db>(db: &'db impl Db, input: Input) -> u32 {
@@ -74,7 +74,7 @@ struct Out<'db> {
 
 #[salsa::tracked]
 fn make_out<'db>(db: &'db impl Db, input: Input) -> Out<'db> {
-    Out::new(db, *input.x(db) + 1)
+    Out::new(db, *double(db, input) + 1)
 }
 
 #[test]
