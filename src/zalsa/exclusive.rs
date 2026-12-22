@@ -313,7 +313,7 @@ impl<Db: Database> ReclaimingFunction<'_, '_, Db> {
 #[cfg(feature = "persistence")]
 impl<'guard, Db: Database> MemoReclamation<'guard, Db> {
     /// The reclamation of this storage as the own one of an ingredient that is in it, for a test of what that proves.
-    #[cfg(test)]
+    #[cfg(all(test, not(shuttle)))]
     pub(crate) fn own_for_test(&self) -> OwnReclamation<'_, 'guard, Db> {
         OwnReclamation { access: self }
     }
