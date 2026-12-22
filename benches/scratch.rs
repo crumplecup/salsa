@@ -9,7 +9,7 @@ use std::hint::black_box;
 
 use salsa::ScratchExt;
 
-#[salsa::db(jars())]
+#[salsa::db(jars(), scratch(Cache))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,

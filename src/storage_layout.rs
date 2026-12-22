@@ -82,6 +82,10 @@ pub trait ZipVisitor<Db: Database>: Sized {
 pub trait HasJars: Sized {
     /// The jars of this database: the type that holds its ingredients.
     type Jars: Jars<Self>;
+
+    /// The scratch of the kinds that the database names: one [`ScratchCell`](crate::plumbing::ScratchCell) of each, as fields. A handle
+    /// has its own, made empty with the handle.
+    type Scratches: Default;
 }
 
 /// What a jar makes: one ingredient, or a pair of those (nested for more). The slots of the set are one for each ingredient, so a dispatch on a

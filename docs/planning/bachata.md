@@ -860,8 +860,11 @@ callgrind, one codegen unit): tracked fetch 158 -> 164, tracked field 87 -> 89, 
 of an existing value 186 -> 226. The rise is the three-level page walk that replaces a pointer; it is cost moved from an unsafe cast to a
 lookup, and is accepted as such.
 
-Still erased, by size of the unsafe it holds: `Scratch` (`Box<dyn Any>` with a lifetime-lengthening cast, `zalsa_local.rs`), the interned LRU
-list (intrusive links), `KeptFieldSet` (`Box<dyn>`), the event callback, `&mut dyn Tracer`, `erased_serde`, and the proc-macros (unaudited).
+The interned LRU list is linked by id (no intrusive collections), and `Scratch` is a closed list on the database (`scratch(..)` next to
+`jars(..)`): each kind is a typed field of the handle's storage, reached through `HasScratch<S>`; the one unsafe left is the lifetime
+shortening in `ScratchCell::with` (a 33.8-instruction reach against 37.8 for the erased table).
+
+Still erased: `KeptFieldSet` (`Box<dyn>`), the event callback, `&mut dyn Tracer`, `erased_serde`, and the proc-macros (unaudited).
 
 ### Done so far
 

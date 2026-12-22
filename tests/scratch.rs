@@ -2,9 +2,9 @@
 
 use salsa::{Database, Durability, ScratchExt};
 
-trait Needs: salsa::Database {}
+trait Needs: salsa::Database + salsa::HasScratch<Counter> + salsa::HasScratch<Other> {}
 
-#[salsa::db(jars())]
+#[salsa::db(jars(), scratch(Counter, Other))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -15,6 +15,12 @@ impl salsa::Database for TestDb {}
 impl Needs for TestDb {}
 
 struct Counter;
+
+struct Other;
+
+impl salsa::Scratch for Other {
+    type At<'db> = u32;
+}
 
 impl salsa::Scratch for Counter {
     type At<'db> = Vec<&'db str>;
@@ -52,10 +58,6 @@ fn made_anew_when_the_database_is_exclusive() {
 
 #[test]
 fn another_kind_can_be_used_inside() {
-    struct Other;
-    impl salsa::Scratch for Other {
-        type At<'db> = u32;
-    }
     let db = TestDb::default();
     let db = &db;
     let n = db.with_scratch::<Counter, _>(|seen| {

@@ -1871,17 +1871,18 @@ mod memory_usage {
 
 /// What a database keeps for the length of a revision.
 pub trait ScratchExt: crate::Database {
-    /// Runs `f` with this handle's [`Scratch`] of kind `S`, for the borrow of the database that `self` is.
+    /// Runs `f` with this handle's [`Scratch`] of kind `S`, for the borrow of the database that `self` is. The database names `S` in
+    /// `#[salsa::db(.., scratch(S))]`.
     ///
     /// It is the same value on each call until the database is reached by mutable access (a new
     /// revision, or [`Database::exclusive`]), and a fresh one after, so what `S` holds of the database
     /// cannot outlive what it refers to.
-    fn with_scratch<'db, S: crate::Scratch, R>(
-        &'db self,
-        f: impl FnOnce(&mut S::At<'db>) -> R,
-    ) -> R {
-        crate::zalsa::ZalsaDatabase::zalsa_local(self)
-            .with_scratch::<S, R, Self>(crate::zalsa::ZalsaDatabase::zalsa(self), f)
+    fn with_scratch<'db, S: crate::Scratch, R>(&'db self, f: impl FnOnce(&mut S::At<'db>) -> R) -> R
+    where
+        Self: crate::scratch::HasScratch<S>,
+    {
+        crate::scratch::HasScratch::<S>::scratch_cell(self)
+            .with(crate::zalsa::ZalsaDatabase::zalsa(self).scratch_epoch(), f)
     }
 }
 

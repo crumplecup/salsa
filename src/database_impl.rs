@@ -51,6 +51,7 @@ impl<L: Jars<Self>> Database for DatabaseImpl<L> {}
 // SAFETY: The `storage` and `storage_mut` fields return a reference to the same storage field owned by `self`.
 impl<L: Jars<Self>> crate::storage_layout::HasJars for DatabaseImpl<L> {
     type Jars = L;
+    type Scratches = ();
 }
 
 // SAFETY: The `storage` and `storage_mut` fields return a reference to the same storage field owned by `self`.

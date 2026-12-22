@@ -20,7 +20,8 @@ pub(crate) fn db(
     let item = parse_macro_input!(input as syn::Item);
     let db_macro = DbMacro {
         hygiene,
-        entries: jars.0,
+        entries: jars.entries,
+        scratch: jars.scratch,
     };
     match db_macro.try_db(item) {
         Ok(v) => crate::debug::dump_tokens("db", v).into(),
@@ -31,7 +32,13 @@ pub(crate) fn db(
 /// The arguments of the attribute on a database struct: `jars(A, B, ..)`, the salsa structs, tracked functions and accumulators it has,
 /// in the order of their indices. A struct with a lifetime is written with `'static`. A jar may be given a `#[cfg(..)]`, and the database
 /// then has the layout for each way the conditions of the jars can be.
-struct Jars(Vec<JarEntry>);
+///
+/// `scratch(X, Y, ..)` names the kinds of [`Scratch`](salsa::Scratch) that a handle of the database keeps: each is a typed place in the
+/// storage of the handle, and a kind that is not named is not there to be asked for.
+struct Jars {
+    entries: Vec<JarEntry>,
+    scratch: Vec<syn::Type>,
+}
 
 struct JarEntry {
     /// The condition of a `#[cfg(condition)]` on the jar.
@@ -41,45 +48,57 @@ struct JarEntry {
 
 impl Parse for Jars {
     fn parse(input: ParseStream) -> syn::Result<Self> {
-        if input.is_empty() {
-            return Ok(Jars(Vec::new()));
-        }
-        let keyword: syn::Ident = input.parse()?;
-        if keyword != "jars" {
-            return Err(syn::Error::new_spanned(
-                keyword,
-                "expected `jars(..)`, the salsa structs and tracked functions the database has",
-            ));
-        }
-        let content;
-        syn::parenthesized!(content in input);
         let mut entries = Vec::new();
-        while !content.is_empty() {
-            let attrs = content.call(syn::Attribute::parse_outer)?;
-            let mut cfg = None;
-            for attr in attrs {
-                if !attr.path().is_ident("cfg") || cfg.is_some() {
-                    return Err(syn::Error::new_spanned(
-                        attr,
-                        "a jar may have one `#[cfg(..)]` and no other attribute",
-                    ));
+        let mut scratch = Vec::new();
+        let (mut seen_jars, mut seen_scratch) = (false, false);
+        while !input.is_empty() {
+            let keyword: syn::Ident = input.parse()?;
+            let content;
+            syn::parenthesized!(content in input);
+            if keyword == "jars" && !seen_jars {
+                seen_jars = true;
+                while !content.is_empty() {
+                    let attrs = content.call(syn::Attribute::parse_outer)?;
+                    let mut cfg = None;
+                    for attr in attrs {
+                        if !attr.path().is_ident("cfg") || cfg.is_some() {
+                            return Err(syn::Error::new_spanned(
+                                attr,
+                                "a jar may have one `#[cfg(..)]` and no other attribute",
+                            ));
+                        }
+                        cfg = Some(attr.parse_args::<TokenStream>()?);
+                    }
+                    let ty: syn::Type = content.parse()?;
+                    entries.push(JarEntry { cfg, ty });
+                    if content.is_empty() {
+                        break;
+                    }
+                    content.parse::<syn::Token![,]>()?;
                 }
-                cfg = Some(attr.parse_args::<TokenStream>()?);
+            } else if keyword == "scratch" && !seen_scratch {
+                seen_scratch = true;
+                let kinds = content.parse_terminated(syn::Type::parse, syn::Token![,])?;
+                scratch.extend(kinds);
+            } else {
+                return Err(syn::Error::new_spanned(
+                    keyword,
+                    "expected `jars(..)`, the salsa structs and tracked functions the database has, and `scratch(..)`, the kinds of scratch its handles keep, each once",
+                ));
             }
-            let ty: syn::Type = content.parse()?;
-            entries.push(JarEntry { cfg, ty });
-            if content.is_empty() {
+            if input.is_empty() {
                 break;
             }
-            content.parse::<syn::Token![,]>()?;
+            input.parse::<syn::Token![,]>()?;
         }
-        Ok(Jars(entries))
+        Ok(Jars { entries, scratch })
     }
 }
 
 struct DbMacro {
     hygiene: Hygiene,
     entries: Vec<JarEntry>,
+    scratch: Vec<syn::Type>,
 }
 
 #[allow(non_snake_case)]
@@ -214,6 +233,10 @@ impl DbMacro {
         let wired: Vec<syn::Ident> = (0..count).map(|k| format_ident!("wired{k}")).collect();
         let made: Vec<syn::Ident> = (0..count).map(|k| format_ident!("made{k}")).collect();
         let ty = jars;
+        let scratch_ty = &self.scratch;
+        let scratch_field: Vec<syn::Ident> = (0..scratch_ty.len())
+            .map(|k| format_ident!("scratch{k}"))
+            .collect();
 
         // The nest, folded from the right: `Pair<I0, Pair<I1, I2>>`.
         let mut tail: Option<TokenStream> = None;
@@ -319,8 +342,24 @@ impl DbMacro {
                 }
             }
 
+            /// The places of the kinds of scratch that the database names, one field for each.
+            #[derive(Default)]
+            pub struct Scratches {
+                #(#scratch_field: #zalsa::ScratchCell<#scratch_ty>,)*
+            }
+
+            #(
+                impl #zalsa::HasScratch<#scratch_ty> for #db {
+                    #[inline(always)]
+                    fn scratch_cell(&self) -> &#zalsa::ScratchCell<#scratch_ty> {
+                        &#zalsa::HasStorage::storage(self).scratches().#scratch_field
+                    }
+                }
+            )*
+
             impl #zalsa::HasJars for #db {
                 type Jars = #zalsa::Layout<Nest>;
+                type Scratches = Scratches;
             }
 
             #(#stores)*

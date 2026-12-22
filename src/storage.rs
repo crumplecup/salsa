@@ -60,6 +60,7 @@ impl<Db: HasStorage> StorageHandle<Db> {
         Storage {
             handle: self,
             zalsa_local: ZalsaLocal::new(),
+            scratches: Default::default(),
         }
     }
 }
@@ -82,6 +83,11 @@ pub struct Storage<Db: HasStorage> {
 
     /// Per-thread state
     zalsa_local: zalsa_local::ZalsaLocal,
+
+    /// What this handle keeps for a stretch of the database, by kind (see [`Scratch`](crate::Scratch)).
+    ///
+    /// Boxed so that a database that holds its own storage has no size that depends on a type that is found through the database.
+    scratches: Box<<Db as crate::storage_layout::HasJars>::Scratches>,
 }
 
 impl<Db: HasStorage> Drop for Storage<Db> {
@@ -116,7 +122,14 @@ impl<Db: HasStorage> Storage<Db> {
         Self {
             handle: StorageHandle::new(event_callback),
             zalsa_local: ZalsaLocal::new(),
+            scratches: Default::default(),
         }
+    }
+
+    /// The scratch of this handle.
+    #[inline(always)]
+    pub fn scratches(&self) -> &<Db as crate::storage_layout::HasJars>::Scratches {
+        &self.scratches
     }
 
     /// Returns a builder for database storage.
@@ -134,6 +147,7 @@ impl<Db: HasStorage> Storage<Db> {
         let Self {
             handle,
             zalsa_local,
+            scratches,
         } = &mut self;
         // Avoid rust's annoying destructure prevention rules for `Drop` types
         // SAFETY: We forget `Self` afterwards to discard the original copy, and the destructure
@@ -142,6 +156,8 @@ impl<Db: HasStorage> Storage<Db> {
         // SAFETY: We forget `Self` afterwards to discard the original copy, and the destructure
         // above makes sure we won't forget to take into account newly added fields.
         unsafe { std::ptr::drop_in_place(zalsa_local) };
+        // SAFETY: As for `zalsa_local`.
+        unsafe { std::ptr::drop_in_place(scratches) };
         std::mem::forget::<Self>(self);
         handle
     }
@@ -219,6 +235,7 @@ impl<Db: HasStorage> StorageBuilder<Db> {
         Storage {
             handle: StorageHandle::new(self.event_callback),
             zalsa_local: ZalsaLocal::new(),
+            scratches: Default::default(),
         }
     }
 }
@@ -253,6 +270,7 @@ unsafe impl<T: HasStorage> ZalsaDatabase for T {
         // Page numbers cached by the old runtime must never be used with its replacement.
         // Clear them before dropping old user values, whose destructors may panic.
         storage.zalsa_local = ZalsaLocal::new();
+        *storage.scratches = Default::default();
         drop(previous);
     }
 
@@ -267,6 +285,7 @@ impl<Db: HasStorage> Clone for Storage<Db> {
         Self {
             handle: self.handle.clone(),
             zalsa_local: ZalsaLocal::new(),
+            scratches: Default::default(),
         }
     }
 }

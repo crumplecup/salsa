@@ -356,6 +356,7 @@ pub mod rows;
 mod runtime;
 mod salsa_struct;
 mod salsa_value;
+mod scratch;
 mod session;
 #[cfg(feature = "persistence")]
 mod set_table;
@@ -462,6 +463,7 @@ pub use self::runtime::Runtime;
 pub use self::salsa_value::{Retained, SalsaValue};
 #[cfg(feature = "persistence")]
 pub use self::save::{SaveError, SaveErrorKind};
+pub use self::scratch::{HasScratch, Scratch};
 pub use self::session::{
     AttachError, Branded, Detached, Made, Movement, NoQueryRunning, OtherStorage, Query, Seared,
     Session, Slotted, UnknownStruct, with_movement, with_query, with_session,
@@ -473,7 +475,7 @@ pub use self::variants::{KeptResults, kept_results};
 pub use self::zalsa::IngredientIndex;
 #[cfg(feature = "persistence")]
 pub use self::zalsa::{MemoLayer, MemoLayerSwapError};
-pub use self::zalsa_local::{CancellationToken, Scratch};
+pub use self::zalsa_local::CancellationToken;
 pub use crate::attach::{attach, attach_allow_change, attached_nonce, with_attached_local};
 pub use crate::interned::{HashEqLike, Lookup};
 
@@ -545,6 +547,7 @@ pub mod plumbing {
     };
     #[cfg(feature = "persistence")]
     pub use crate::save::SaveContext;
+    pub use crate::scratch::{HasScratch, ScratchCell};
     pub use crate::session::{
         Branded, KeyedFn, Made, Query, Registered, Seared, Session, Slotted, TrackedFn,
     };

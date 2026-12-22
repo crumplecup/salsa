@@ -26,7 +26,7 @@ trait Needs:
 {
 }
 
-#[salsa::db(jars(Seed, Made<'static>, Name<'static>, make, make_names, read_made, read_name))]
+#[salsa::db(jars(Seed, Made<'static>, Name<'static>, make, make_names, read_made, read_name), scratch(Kept))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -177,6 +177,28 @@ fn lru_bump(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
     sum
 }
 
+struct Kept;
+
+impl salsa::Scratch for Kept {
+    type At<'db> = Vec<usize>;
+}
+
+/// What a handle's scratch costs to reach, when it is there: the solver's cache is reached by this once per query.
+#[inline(never)]
+fn scratch_reach(db: &TestDb, rounds: usize) -> usize {
+    use salsa::ScratchExt;
+    let mut sum = 0;
+    for _ in 0..rounds {
+        for _ in 0..COUNT {
+            sum += black_box(db).with_scratch::<Kept, _>(|kept| {
+                kept.push(1);
+                kept.len().min(1)
+            });
+        }
+    }
+    sum
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_else(|| "tracked_fetch".into());
@@ -198,6 +220,7 @@ fn main() {
         "interned_fetch" => fetch_interned(&db, &names, rounds),
         "interned_field" => field_interned(&db, &names, rounds) + rounds * COUNT,
         "intern_hit" => intern_hit(&db, rounds),
+        "scratch" => scratch_reach(&db, rounds),
         "lru_bump" => {
             drop(made);
             drop(names);
