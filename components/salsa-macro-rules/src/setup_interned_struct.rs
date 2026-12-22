@@ -502,7 +502,7 @@ macro_rules! setup_interned_struct {
                         }
 
                         /// This struct with the values of its fields, which are read from `db`, as something that is `Debug`.
-                        pub fn debug<'db, $Db>(self, db: &'db $Db) -> impl ::std::fmt::Debug + 'db
+                        pub fn debug<'__salsa_d, $Db>(self, db: &'__salsa_d $Db) -> impl ::std::fmt::Debug + '__salsa_d
                         where
                             $Db: $zalsa::Database,
                             $(for<$db_lt> $field_ty: ::std::fmt::Debug),*

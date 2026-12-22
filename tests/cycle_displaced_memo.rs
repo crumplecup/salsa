@@ -46,7 +46,7 @@ fn displaced_memo_cannot_expose_unvalidated_interned_memos() {
     payload(&db, value);
 }
 
-fn displaced_memo() -> (salsa::TestDb, Input) {
+fn displaced_memo() -> (TestDb, Input) {
     let mut db = TestDb::default();
     let input = Input::new(&db, false);
     outer(&db, input);

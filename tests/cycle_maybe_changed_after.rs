@@ -2,7 +2,7 @@
 //! Tests for incremental validation for queries involved in a cycle.
 mod common;
 
-use crate::EventLoggerDatabase;
+use EventLoggerDatabase;
 use salsa::{Database, Durability, Setter};
 
 trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Output<'static>> + salsa::Has<ClassLiteral<'static>> + salsa::Has<Scope<'static>> + salsa::Has<query_c> + salsa::Has<query_d> {}

@@ -1,7 +1,7 @@
 
 //! A nested cycle where the inner cycle (`query_b`) stops depending on the outer cycle (`query_a`) after one iteration.
 
-use crate::common::{ExecuteValidateLoggerDatabase, LogDatabase};
+use common::LogDatabase;
 use expect_test::expect;
 
 mod common;

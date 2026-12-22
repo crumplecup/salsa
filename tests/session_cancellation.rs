@@ -29,7 +29,7 @@ fn double(db: &impl Needs, cell: Cell) -> u32 {
 }
 
 /// A database whose handle was asked to cancel, so that the next query it runs unwinds.
-fn cancelled_db() -> (salsa::TestDb, Cell) {
+fn cancelled_db() -> (TestDb, Cell) {
     let db = TestDb::default();
     let cell = Cell::new(&db, 4);
     db.cancellation_token().cancel();

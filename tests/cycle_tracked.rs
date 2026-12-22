@@ -1,7 +1,7 @@
 
 mod common;
 
-use crate::common::{EventLoggerDatabase, LogDatabase};
+use common::LogDatabase;
 use expect_test::expect;
 use salsa::{Database, Setter};
 

@@ -91,10 +91,10 @@ fn the_test() {
         tracing::debug!("Starting new run");
 
         // This is a bit silly but it works around https://github.com/awslabs/shuttle/issues/192
-        static INITIALIZE: sync::Mutex<Option<(salsa::TestDb, Input)>> =
+        static INITIALIZE: sync::Mutex<Option<(TestDb, Input)>> =
             sync::Mutex::new(None);
 
-        fn get_db(f: impl FnOnce(&salsa::TestDb, Input)) -> (salsa::TestDb, Input) {
+        fn get_db(f: impl FnOnce(&TestDb, Input)) -> (TestDb, Input) {
             let mut shared = INITIALIZE.lock().unwrap();
 
             if let Some((db, input)) = shared.as_ref() {

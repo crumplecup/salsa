@@ -13,9 +13,13 @@
 //! ```
 
 use crate::sync::thread;
-use crate::{Knobs, KnobsDatabase};
+use crate::{KnobsDatabase};
 
 trait Needs: salsa::Database + KnobsDatabase + salsa::Has<query_a> + salsa::Has<query_b> {}
+
+crate::setup::knobs!(jars(query_a, query_b));
+
+impl Needs for Knobs {}
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)]
 struct CycleValue(u32);

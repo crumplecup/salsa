@@ -26,9 +26,9 @@ use std::panic::{self, AssertUnwindSafe};
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-trait Needs: salsa::Database {}
+trait Needs: salsa::Database + salsa::Has<StaticClassLiteral_implicit_attribute_inner> + salsa::Has<analyze_non_terminal_call_range> {}
 
-#[salsa::db(jars())]
+#[salsa::db(jars(StaticClassLiteral_implicit_attribute_inner, analyze_non_terminal_call_range))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,

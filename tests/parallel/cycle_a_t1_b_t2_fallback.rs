@@ -15,6 +15,10 @@ use crate::KnobsDatabase;
 
 trait Needs: salsa::Database + KnobsDatabase + salsa::Has<query_a> + salsa::Has<query_b> {}
 
+crate::setup::knobs!(jars(query_a, query_b));
+
+impl Needs for Knobs {}
+
 const FALLBACK_A: u32 = 0b01;
 const FALLBACK_B: u32 = 0b10;
 const OFFSET_A: u32 = 0b0100;
@@ -53,7 +57,6 @@ fn cycle_result_b(_db: &impl Needs, _id: salsa::Id) -> u32 {
 
 #[test_log::test]
 fn the_test() {
-    use crate::Knobs;
     use crate::sync::thread;
 
     crate::sync::check(|| {

@@ -84,7 +84,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Executions {
     }
 }
 
-fn said_by_running(db: &salsa::TestDb, cell: Cell) -> Vec<Said> {
+fn said_by_running(db: &TestDb, cell: Cell) -> Vec<Said> {
     use tracing_subscriber::layer::SubscriberExt;
     let executions = Executions::default();
     let subscriber = tracing_subscriber::registry().with(executions.clone());

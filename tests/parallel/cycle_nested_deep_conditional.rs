@@ -12,9 +12,13 @@
 //! * `d` and `a` in the first few iterations
 //! * `d`, `b` and `e` in the last iterations
 use crate::sync::thread;
-use crate::{Knobs, KnobsDatabase};
+use crate::{KnobsDatabase};
 
 trait Needs: salsa::Database + KnobsDatabase + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> + salsa::Has<query_d> + salsa::Has<query_e> {}
+
+crate::setup::knobs!(jars(query_a, query_b, query_c, query_d, query_e));
+
+impl Needs for Knobs {}
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)]
 struct CycleValue(u32);

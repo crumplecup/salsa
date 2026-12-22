@@ -1,7 +1,11 @@
 use crate::sync::thread;
-use crate::{Knobs, KnobsDatabase};
+use crate::{KnobsDatabase};
 
 trait Needs: salsa::Database + KnobsDatabase + salsa::Has<Input> + salsa::Has<query_a> + salsa::Has<query_b> {}
+
+crate::setup::knobs!(jars(Input, query_a, query_b));
+
+impl Needs for Knobs {}
 
 #[salsa::input]
 struct Input {

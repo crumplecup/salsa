@@ -7,9 +7,13 @@
 //! The trick is that the call from Thread T2 comes before B has reached a fixed point.
 //! We want to be sure that C sees the final value (and blocks until it is complete).
 use crate::sync::thread;
-use crate::{Knobs, KnobsDatabase};
+use crate::{KnobsDatabase};
 
 trait Needs: salsa::Database + KnobsDatabase + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> {}
+
+crate::setup::knobs!(jars(query_a, query_b, query_c));
+
+impl Needs for Knobs {}
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)]
 struct CycleValue(u32);

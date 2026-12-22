@@ -1,7 +1,7 @@
 
 //! A nested cycle where the inner cycle (`query_c`) never converges but `query_a` only depends on it in the first iteration.
 
-use crate::common::{ExecuteValidateLoggerDatabase, LogDatabase};
+use common::LogDatabase;
 use expect_test::expect;
 
 mod common;

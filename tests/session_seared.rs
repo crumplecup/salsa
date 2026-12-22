@@ -93,8 +93,8 @@ fn many_triples(db: &impl Needs, cell: Cell) -> u32 {
     use salsa::plumbing::KeyedFn;
     salsa::with_query(db, |query| {
         let key = query.adopt(cell).unwrap();
-        let tripled = Cell::__salsa_fn_tripled().read(query, key);
-        let quadrupled = Cell::__salsa_fn_quadrupled().read(query, key);
+        let tripled = Cell_tripled::handle().read(query, key);
+        let quadrupled = Cell_quadrupled::handle().read(query, key);
         (0..100).map(|_| *tripled + *quadrupled).sum()
     })
     .unwrap()
@@ -125,7 +125,7 @@ fn what_a_method_gives_out_calls_it_as_the_method_is_called() {
     let dyn_db: &impl Needs = &db;
     let cell = Cell::new(&db, 5);
 
-    assert_eq!(Cell::__salsa_fn_scaled().call(dyn_db, (cell, 7)), 35);
+    assert_eq!(Cell_scaled::handle().call(dyn_db, (cell, 7)), 35);
     assert_eq!(cell.scaled(dyn_db, 7), 35);
-    assert_eq!(Cell::__salsa_fn_tripled().call(dyn_db, (cell,)), 15);
+    assert_eq!(Cell_tripled::handle().call(dyn_db, (cell,)), 15);
 }

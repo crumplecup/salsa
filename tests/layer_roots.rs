@@ -54,7 +54,7 @@ impl Tracer for Roots {
     }
 }
 
-fn roots(db: &mut salsa::TestDb) -> BTreeSet<usize> {
+fn roots(db: &mut TestDb) -> BTreeSet<usize> {
     let mut roots = Roots::default();
     db.exclusive().trace_handles(&mut roots);
     roots.0
@@ -65,7 +65,7 @@ fn set(addresses: impl IntoIterator<Item = usize>) -> BTreeSet<usize> {
 }
 
 /// A database that has read 100, then flipped to read 200 and flipped back, which leaves the layer of the flip.
-fn flipped() -> (salsa::TestDb, Input, salsa::MemoLayer) {
+fn flipped() -> (TestDb, Input, salsa::MemoLayer) {
     let mut db = TestDb::default();
     let input = Input::new(&db, 100);
     assert_eq!(borrowed(&db, input).0, 100);
@@ -149,7 +149,7 @@ fn holder_of<'db>(db: &'db impl Needs, input: Input) -> Holder<'db> {
     Holder::new(db, Token(*input.value(db), PhantomData))
 }
 
-fn database_that_keeps_fields() -> (salsa::TestDb, Input) {
+fn database_that_keeps_fields() -> (TestDb, Input) {
     let mut db = TestDb::default();
     let input = Input::new(&db, 100);
     assert!(salsa::PersistenceExt::keep_fields_over_layers::<
