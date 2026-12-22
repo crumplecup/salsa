@@ -209,12 +209,6 @@ where
     /// This is immutable after construction and may be read to locate the protecting shard lock.
     shard: u16,
 
-    /// The interned fields for this value.
-    ///
-    /// These are valid for read-only access as long as the lock is held
-    /// or the value has been validated in the current revision.
-    fields: UnsafeCell<C::Fields<'static>>,
-
     /// The minimum durability of all inputs consumed by the creator query.
     ///
     /// Durability determines whether the value is added to the LRU list, but the LRU scan does
@@ -229,6 +223,12 @@ where
     /// the fields or the durability are written, which is all that is saved besides a stamp every save writes alike.
     #[cfg(feature = "persistence")]
     changed: std::sync::atomic::AtomicBool,
+
+    /// The interned fields for this value.
+    ///
+    /// These are valid for read-only access as long as the lock is held
+    /// or the value has been validated in the current revision.
+    fields: UnsafeCell<C::Fields<'static>>,
 }
 
 /// Type-erased state stored in the intrusive LRU list.
@@ -258,8 +258,22 @@ struct LruEntry {
 }
 
 impl<C: Configuration> Value<C> {
-    /// The entry is at the start of the value, which is what makes the address of one the address of the other.
-    const LRU_IS_FIRST: () = assert!(std::mem::offset_of!(Value<C>, lru) == 0);
+    /// The entry is at the start of the value, which is what makes the address of one the address of the other, and the value is
+    /// the entry, the small fields in the eight bytes after it, and the fields: `repr(C)` keeps the order that is written, so a
+    /// field that is out of place here costs every value of every configuration padding (an earlier order cost 24 bytes each).
+    const LRU_IS_FIRST: () = {
+        assert!(std::mem::offset_of!(Value<C>, lru) == 0);
+        let align = if std::mem::align_of::<C::Fields<'static>>() > 8 {
+            std::mem::align_of::<C::Fields<'static>>()
+        } else {
+            8
+        };
+        let head = (std::mem::size_of::<LruEntry>() + 8).next_multiple_of(align);
+        assert!(
+            std::mem::size_of::<Self>()
+                <= head + std::mem::size_of::<C::Fields<'static>>().next_multiple_of(align)
+        );
+    };
 }
 
 impl LruEntry {
