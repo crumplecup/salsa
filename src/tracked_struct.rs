@@ -1276,7 +1276,7 @@ where
     }
 }
 
-impl<C> Ingredient for IngredientImpl<C>
+impl<C, Db: Database> Ingredient<Db> for IngredientImpl<C>
 where
     C: Configuration,
 {
@@ -1357,7 +1357,7 @@ where
         }
     }
 
-    fn is_dormant<L: Jars>(&self, zalsa: &Zalsa<L>, id: Id) -> bool {
+    fn is_dormant(&self, zalsa: &Zalsa<Db::Jars>, id: Id) -> bool {
         SlotMetadata::<C>::new(zalsa.table(), id).is_dormant(id)
     }
 
@@ -1384,9 +1384,9 @@ where
         (0..C::TRACKED_FIELD_INDICES.len()).any(|index| data.revisions[index].load() > revision)
     }
 
-    fn maybe_changed_after<L: Jars>(
+    fn maybe_changed_after(
         &self,
-        _at: crate::key::Resident<'_, L>,
+        _at: crate::key::Resident<'_, Db::Jars>,
         _input: Id,
         _revision: Revision,
     ) -> VerifyResult {
@@ -1401,9 +1401,9 @@ where
         VerifyResult::changed()
     }
 
-    fn delete_stale<L: Jars>(
+    fn delete_stale(
         &self,
-        zalsa: crate::ingredient::OwnZalsa<'_, L>,
+        zalsa: crate::ingredient::OwnZalsa<'_, Db::Jars>,
         executor: DatabaseKeyIndex,
         stale_key: crate::Id,
     ) -> bool {
@@ -1432,9 +1432,9 @@ where
 
     /// Returns memory usage information about any tracked structs.
     #[cfg(feature = "salsa_unstable")]
-    fn memory_usage<L: Jars>(
+    fn memory_usage(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_, L>,
+        inspection: crate::zalsa::IngredientInspection<'_, Db::Jars>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
         let memory_usage = Self::entries(crate::ingredient_cache::Bound::of_own(inspection, self))
             .map(|entry| {
@@ -1452,7 +1452,7 @@ where
         Some(memory_usage)
     }
 
-    fn existence<L: Jars>(&self, zalsa: &Zalsa<L>, id: Id) -> crate::Existence {
+    fn existence(&self, zalsa: &Zalsa<Db::Jars>, id: Id) -> crate::Existence {
         SlotMetadata::<C>::new(zalsa.table(), id).existence(id)
     }
 
@@ -1472,7 +1472,7 @@ where
         C::PERSIST
     }
 
-    fn should_serialize<L: Jars>(&self, zalsa: &Zalsa<L>) -> bool {
+    fn should_serialize(&self, zalsa: &Zalsa<Db::Jars>) -> bool {
         C::PERSIST
             && zalsa
                 .table()
@@ -1589,7 +1589,7 @@ where
 
 
 #[cfg(feature = "persistence")]
-impl<C> crate::ingredient::PersistIngredient for IngredientImpl<C>
+impl<C, Db: Database> crate::ingredient::PersistIngredient<Db> for IngredientImpl<C>
 where
     C: Configuration,
 {

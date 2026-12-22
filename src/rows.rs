@@ -869,7 +869,7 @@ impl fmt::Debug for RowsIngredient {
     }
 }
 
-impl Ingredient for RowsIngredient {
+impl<Db: Database> Ingredient<Db> for RowsIngredient {
     #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
         &self,
@@ -882,9 +882,9 @@ impl Ingredient for RowsIngredient {
         true
     }
 
-    fn flatten_cycle_head_dependencies<L: Jars>(
+    fn flatten_cycle_head_dependencies(
         &self,
-        zalsa: &Zalsa<L>,
+        zalsa: &Zalsa<Db::Jars>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -908,7 +908,7 @@ impl Ingredient for RowsIngredient {
 
     fn maybe_changed_after(
         &self,
-        _at: crate::key::Resident<'_>,
+        _db: &Db,
         _input: Id,
         _revision: Revision,
     ) -> VerifyResult {
@@ -1000,7 +1000,7 @@ impl RowsIngredient {
     }
 }
 
-impl crate::ingredient::PersistIngredient for RowsIngredient {
+impl<Db: Database> crate::ingredient::PersistIngredient<Db> for RowsIngredient {
     /// Nothing is pending: what the table holds is what a file has.
     fn unchanged_since_restore(&self) -> bool {
         !self.table.has_pending()

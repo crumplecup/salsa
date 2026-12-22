@@ -47,7 +47,7 @@ where
     }
 }
 
-impl<C> Ingredient for FieldIngredientImpl<C>
+impl<C, Db: Database> Ingredient<Db> for FieldIngredientImpl<C>
 where
     C: Configuration,
 {
@@ -63,9 +63,9 @@ where
         true
     }
 
-    fn flatten_cycle_head_dependencies<L: Jars>(
+    fn flatten_cycle_head_dependencies(
         &self,
-        zalsa: &Zalsa<L>,
+        zalsa: &Zalsa<Db::Jars>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -88,9 +88,9 @@ where
         self.ingredient_index
     }
 
-    fn maybe_changed_after<L: Jars>(
+    fn maybe_changed_after(
         &self,
-        at: crate::key::Resident<'_, L>,
+        at: crate::key::Resident<'_, Db::Jars>,
         input: Id,
         revision: crate::Revision,
     ) -> VerifyResult {
@@ -124,13 +124,13 @@ where
         C::PERSIST
     }
 
-    fn should_serialize<L: Jars>(&self, _zalsa: &Zalsa<L>) -> bool {
+    fn should_serialize(&self, _zalsa: &Zalsa<Db::Jars>) -> bool {
         // However, they are never serialized directly.
         false
     }
 
     #[cfg(feature = "persistence")]
-    fn field_changed_at<L: Jars>(&self, zalsa: &crate::zalsa::Zalsa<L>, id: Id) -> Option<crate::Revision> {
+    fn field_changed_at(&self, zalsa: &crate::zalsa::Zalsa<Db::Jars>, id: Id) -> Option<crate::Revision> {
         let metadata = super::SlotMetadata::<C>::new(zalsa.table(), id);
         metadata
             .is_present(id)
@@ -169,7 +169,7 @@ where
 }
 
 #[cfg(feature = "persistence")]
-impl<C> crate::ingredient::PersistIngredient for FieldIngredientImpl<C> where C: Configuration {}
+impl<C, Db: Database> crate::ingredient::PersistIngredient<Db> for FieldIngredientImpl<C> where C: Configuration {}
 
 impl<C> std::fmt::Debug for FieldIngredientImpl<C>
 where

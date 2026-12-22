@@ -1345,7 +1345,7 @@ where
     }
 }
 
-impl<C> Ingredient for IngredientImpl<C>
+impl<C, Db: Database> Ingredient<Db> for IngredientImpl<C>
 where
     C: Configuration,
 {
@@ -1361,9 +1361,9 @@ where
         true
     }
 
-    fn flatten_cycle_head_dependencies<L: Jars>(
+    fn flatten_cycle_head_dependencies(
         &self,
-        zalsa: &Zalsa<L>,
+        zalsa: &Zalsa<Db::Jars>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -1426,9 +1426,9 @@ where
         self.ingredient_index
     }
 
-    fn maybe_changed_after<L: Jars>(
+    fn maybe_changed_after(
         &self,
-        at: crate::key::Resident<'_, L>,
+        at: crate::key::Resident<'_, Db::Jars>,
         input: Id,
         _revision: Revision,
     ) -> VerifyResult {
@@ -1456,9 +1456,9 @@ where
 
     /// Returns memory usage information about any interned values.
     #[cfg(all(not(shuttle), feature = "salsa_unstable"))]
-    fn memory_usage<L: Jars>(
+    fn memory_usage(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_, L>,
+        inspection: crate::zalsa::IngredientInspection<'_, Db::Jars>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
         let memory_usage = inspection
             .storage()
@@ -1479,7 +1479,7 @@ where
         C::PERSIST
     }
 
-    fn should_serialize<L: Jars>(&self, zalsa: &Zalsa<L>) -> bool {
+    fn should_serialize(&self, zalsa: &Zalsa<Db::Jars>) -> bool {
         C::PERSIST && zalsa.table().slots_of::<Value<C>>().next().is_some()
     }
 
@@ -1561,7 +1561,7 @@ where
 }
 
 #[cfg(feature = "persistence")]
-impl<C> crate::ingredient::PersistIngredient for IngredientImpl<C>
+impl<C, Db: Database> crate::ingredient::PersistIngredient<Db> for IngredientImpl<C>
 where
     C: Configuration,
 {

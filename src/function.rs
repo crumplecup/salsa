@@ -763,7 +763,7 @@ impl<C: Configuration> IngredientImpl<C> {
     }
 }
 
-impl<C> Ingredient for IngredientImpl<C>
+impl<C, Db: Database> Ingredient<Db> for IngredientImpl<C>
 where
     C: Configuration,
 {
@@ -779,9 +779,9 @@ where
         true
     }
 
-    fn flatten_cycle_head_dependencies<L: Jars>(
+    fn flatten_cycle_head_dependencies(
         &self,
-        zalsa: &Zalsa<L>,
+        zalsa: &Zalsa<Db::Jars>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -859,9 +859,9 @@ where
         self.index.erase()
     }
 
-    fn maybe_changed_after<L: Jars>(
+    fn maybe_changed_after(
         &self,
-        at: crate::key::Resident<'_, L>,
+        at: crate::key::Resident<'_, Db::Jars>,
         input: Id,
         revision: Revision,
     ) -> VerifyResult {
@@ -878,7 +878,7 @@ where
         self.touched.touch();
     }
 
-    fn memo<'db, L: Jars>(&'db self, zalsa: &'db Zalsa<L>, input: Id) -> Option<ErasedMemo<'db>> {
+    fn memo<'db>(&'db self, zalsa: &'db Zalsa<Db::Jars>, input: Id) -> Option<ErasedMemo<'db>> {
         self.memo_of(zalsa, input).map(ErasedMemo::of)
     }
 
@@ -903,7 +903,7 @@ where
         )
     }
 
-    fn mark_validated_output<L: Jars>(&self, zalsa: &Zalsa<L>, executor: DatabaseKeyIndex, output_key: Id) {
+    fn mark_validated_output(&self, zalsa: &Zalsa<Db::Jars>, executor: DatabaseKeyIndex, output_key: Id) {
         let database_key_index = self.database_key_index(output_key);
         let memo_slot = self.memo_slot(zalsa, output_key).ok();
         specify::validate_specified_value(
@@ -929,12 +929,12 @@ where
         Some(&self.sync_table)
     }
 
-    fn peek_claim<'db, L: Jars>(
+    fn peek_claim<'db>(
         &'db self,
-        zalsa: &'db Zalsa<L>,
+        zalsa: &'db Zalsa<Db::Jars>,
         key: Id,
         reentrant: Reentrancy,
-    ) -> Option<ClaimResult<'db, L, ()>> {
+    ) -> Option<ClaimResult<'db, Db::Jars, ()>> {
         Some(match self.memo_slot(zalsa, key) {
             Ok(slot) => self
                 .sync_table
@@ -944,7 +944,7 @@ where
         })
     }
 
-    fn mark_as_transfer_target<'db, L: Jars>(&'db self, zalsa: &'db Zalsa<L>, key: Id) -> Option<SyncOwner> {
+    fn mark_as_transfer_target<'db>(&'db self, zalsa: &'db Zalsa<Db::Jars>, key: Id) -> Option<SyncOwner> {
         let slot = self.memo_slot(zalsa, key).ok()?;
         self.sync_table
             .mark_as_transfer_target(key, slot.claim_cell())
@@ -1047,9 +1047,9 @@ where
     /// Otherwise, the value is still provisional or the provisional memo has been poisoned. It
     /// also returns the iteration in which this memo was created (always 0 except for cycle
     /// heads).
-    fn provisional_status<'db, L: Jars>(
+    fn provisional_status<'db>(
         &'db self,
-        zalsa: &'db Zalsa<L>,
+        zalsa: &'db Zalsa<Db::Jars>,
         input: Id,
     ) -> Option<ProvisionalStatus<'db>> {
         let memo = self.get_memo_from_table_for(zalsa, input)?;
@@ -1105,9 +1105,9 @@ where
     }
 
     #[cfg(feature = "accumulator")]
-    fn accumulated<'db, L: Jars>(
+    fn accumulated<'db>(
         &'db self,
-        at: crate::key::Resident<'db, L>,
+        at: crate::key::Resident<'db, Db::Jars>,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
@@ -1225,7 +1225,7 @@ where
             .unwrap_or(Ok(()))
     }
 
-    fn should_serialize<L: Jars>(&self, zalsa: &Zalsa<L>) -> bool {
+    fn should_serialize(&self, zalsa: &Zalsa<Db::Jars>) -> bool {
         if !C::PERSIST {
             #[cfg(all(feature = "persistence", feature = "accumulator"))]
             if zalsa.has_accumulators() {
@@ -1443,7 +1443,7 @@ where
 
 
 #[cfg(feature = "persistence")]
-impl<C> crate::ingredient::PersistIngredient for IngredientImpl<C>
+impl<C, Db: Database> crate::ingredient::PersistIngredient<Db> for IngredientImpl<C>
 where
     C: Configuration,
 {

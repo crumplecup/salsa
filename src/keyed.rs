@@ -327,7 +327,7 @@ pub fn changed_at(db: &Db, key: Id) -> Revision {
     KeyedIngredient::of(db.zalsa()).changed_at(key)
 }
 
-impl Ingredient for KeyedIngredient {
+impl<Db: Database> Ingredient<Db> for KeyedIngredient {
     #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
         &self,
@@ -340,9 +340,9 @@ impl Ingredient for KeyedIngredient {
         true
     }
 
-    fn flatten_cycle_head_dependencies<L: Jars>(
+    fn flatten_cycle_head_dependencies(
         &self,
-        zalsa: &Zalsa<L>,
+        zalsa: &Zalsa<Db::Jars>,
         id: Id,
         flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -371,7 +371,7 @@ impl Ingredient for KeyedIngredient {
 
     fn maybe_changed_after(
         &self,
-        _at: crate::key::Resident<'_>,
+        _db: &Db,
         input: Id,
         revision: Revision,
     ) -> VerifyResult {
@@ -514,7 +514,7 @@ impl KeyedIngredient {
 }
 
 #[cfg(feature = "persistence")]
-impl crate::ingredient::PersistIngredient for KeyedIngredient {
+impl<Db: Database> crate::ingredient::PersistIngredient<Db> for KeyedIngredient {
     fn unchanged_since_restore(&self) -> bool {
         !self
             .changed_since_restore

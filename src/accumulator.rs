@@ -166,7 +166,7 @@ impl<A: Accumulator> IngredientImpl<A> {
     }
 }
 
-impl<A: Accumulator> Ingredient for IngredientImpl<A> {
+impl<A: Accumulator, Db: Database> Ingredient<Db> for IngredientImpl<A> {
     fn location(&self) -> &'static crate::ingredient::Location {
         &const {
             crate::ingredient::Location {
@@ -180,9 +180,9 @@ impl<A: Accumulator> Ingredient for IngredientImpl<A> {
         self.index
     }
 
-    fn maybe_changed_after<L: Jars>(
+    fn maybe_changed_after(
         &self,
-        _at: crate::key::Resident<'_, L>,
+        _at: crate::key::Resident<'_, Db::Jars>,
         _input: Id,
         _revision: Revision,
     ) -> VerifyResult {
@@ -212,7 +212,7 @@ impl<A: Accumulator> Ingredient for IngredientImpl<A> {
 }
 
 #[cfg(feature = "persistence")]
-impl<A: Accumulator> crate::ingredient::PersistIngredient for IngredientImpl<A> {}
+impl<A: Accumulator, Db: Database> crate::ingredient::PersistIngredient<Db> for IngredientImpl<A> {}
 
 impl<A> std::fmt::Debug for IngredientImpl<A>
 where

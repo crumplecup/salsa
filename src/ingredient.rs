@@ -306,16 +306,18 @@ impl<'a> Linked<'a> {
     }
 }
 
+/// What every ingredient is that is persisted: with `persistence`, a [`PersistIngredient`]; without it, nothing more.
 #[cfg(feature = "persistence")]
-use self::PersistIngredient as PersistBase;
+pub trait PersistBase<Db: Database>: PersistIngredient<Db> {}
+#[cfg(feature = "persistence")]
+impl<Db: Database, T: PersistIngredient<Db>> PersistBase<Db> for T {}
 
-/// What every ingredient is, without `persistence`: nothing more.
 #[cfg(not(feature = "persistence"))]
-pub trait PersistBase {}
+pub trait PersistBase<Db: Database> {}
 #[cfg(not(feature = "persistence"))]
-impl<T> PersistBase for T {}
+impl<Db: Database, T> PersistBase<Db> for T {}
 
-pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
+pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + Sync {
     /// Gives this ingredient to `visitor`, by the method of its kind (see [`Visitor`]): the ingredient says what it is, so a visitor is
     /// never given a capability that the ingredient does not have, and nothing is asked of it at run time.
     fn accept<Db: Database, V: crate::storage_layout::Visitor<Db>>(&self, visitor: V) -> V::Out
@@ -356,9 +358,9 @@ pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
     /// `at` is the database with its storage, given to this ingredient by the lookup that found it in that storage and to no
     /// other ingredient, so the ingredient is of that storage, and sees the database as the view it was registered with by the
     /// cast it keeps from it.
-    fn maybe_changed_after<L: Jars>(
+    fn maybe_changed_after(
         &self,
-        at: crate::key::Resident<'_, L>,
+        at: crate::key::Resident<'_, Db::Jars>,
         input: Id,
         revision: Revision,
     ) -> VerifyResult;
@@ -393,7 +395,7 @@ pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
 
     /// Whether the struct of `id` is marked so.
     #[doc(hidden)]
-    fn is_dormant<L: Jars>(&self, _zalsa: &Zalsa<L>, _id: Id) -> bool {
+    fn is_dormant(&self, _zalsa: &Zalsa<Db::Jars>, _id: Id) -> bool {
         false
     }
 
@@ -422,13 +424,13 @@ pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
     fn accumulator_summary_changed(&self) {}
 
     #[doc(hidden)]
-    fn memo<'db, L: Jars>(&'db self, _zalsa: &'db Zalsa<L>, _input: Id) -> Option<crate::function::ErasedMemo<'db>> {
+    fn memo<'db>(&'db self, _zalsa: &'db Zalsa<Db::Jars>, _input: Id) -> Option<crate::function::ErasedMemo<'db>> {
         None
     }
 
     /// The value specified for `output_key` is valid in the current revision, as the query `executor` that specified it was found green.
     #[doc(hidden)]
-    fn mark_validated_output<L: Jars>(&self, _zalsa: &Zalsa<L>, _executor: DatabaseKeyIndex, _output_key: Id) {}
+    fn mark_validated_output(&self, _zalsa: &Zalsa<Db::Jars>, _executor: DatabaseKeyIndex, _output_key: Id) {}
 
     /// Refresh and borrow the revisions of the memo at `key_index` through its owning database, for the values that accumulated in it.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
@@ -460,20 +462,20 @@ pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
 
     /// As `SyncTable::peek_claim` for the query at `key`, whose cell is found by its slot: the key of a struct that is gone is not claimed.
     #[doc(hidden)]
-    fn peek_claim<'db, L: Jars>(
+    fn peek_claim<'db>(
         &'db self,
-        _zalsa: &'db Zalsa<L>,
+        _zalsa: &'db Zalsa<Db::Jars>,
         _key: Id,
         _reentrant: crate::function::Reentrancy,
-    ) -> Option<crate::function::ClaimResult<'db, L, ()>> {
+    ) -> Option<crate::function::ClaimResult<'db, Db::Jars, ()>> {
         None
     }
 
     /// As `SyncTable::mark_as_transfer_target` for the query at `key`.
     #[doc(hidden)]
-    fn mark_as_transfer_target<'db, L: Jars>(
+    fn mark_as_transfer_target<'db>(
         &'db self,
-        _zalsa: &'db Zalsa<L>,
+        _zalsa: &'db Zalsa<Db::Jars>,
         _key: Id,
     ) -> Option<crate::function::SyncOwner> {
         None
@@ -528,9 +530,9 @@ pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
     /// Returns information about the current provisional status of `input`: a provisional value, a poisoned provisional memo, or finalized and
     /// in which iteration. `None` if `input` doesn't exist.
     #[doc(hidden)]
-    fn provisional_status<'db, L: Jars>(
+    fn provisional_status<'db>(
         &'db self,
-        _zalsa: &'db Zalsa<L>,
+        _zalsa: &'db Zalsa<Db::Jars>,
         _input: Id,
     ) -> Option<crate::function::ProvisionalStatus<'db>> {
         None
@@ -540,9 +542,9 @@ pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
     /// the stale value so others cannot read it, and says it did. Nothing else is deleted that way (what a query specifies stays, stale, until
     /// it is read again), so for every other ingredient this is a no-op that the compiler sees.
     #[doc(hidden)]
-    fn delete_stale<L: Jars>(
+    fn delete_stale(
         &self,
-        _zalsa: OwnZalsa<'_, L>,
+        _zalsa: OwnZalsa<'_, Db::Jars>,
         _executor: DatabaseKeyIndex,
         _stale_key: Id,
     ) -> bool {
@@ -575,9 +577,9 @@ pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
     ///
     /// See `cycle_dependency_order_different_entry_queries` and `cycle_left_recursive_query`. Says whether it did, as above.
     #[doc(hidden)]
-    fn flatten_cycle_head_dependencies<L: Jars>(
+    fn flatten_cycle_head_dependencies(
         &self,
-        _zalsa: &Zalsa<L>,
+        _zalsa: &Zalsa<Db::Jars>,
         _id: Id,
         _flattened_input_outputs: &mut FxIndexSet<QueryEdge>,
         _seen: &mut FxHashSet<DatabaseKeyIndex>,
@@ -639,9 +641,9 @@ pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
     /// The database comes with its storage, which only this crate makes, so it is not a database that
     /// can be of a type that this ingredient has no view of.
     #[cfg(feature = "accumulator")]
-    fn accumulated<'db, L: Jars>(
+    fn accumulated<'db>(
         &'db self,
-        at: crate::key::Resident<'db, L>,
+        at: crate::key::Resident<'db, Db::Jars>,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
@@ -660,9 +662,9 @@ pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
     /// The inspection proves that the storage is exclusively borrowed: no query execution or
     /// mutation can overlap the traversal.
     #[cfg(feature = "salsa_unstable")]
-    fn memory_usage<L: Jars>(
+    fn memory_usage(
         &self,
-        _inspection: crate::zalsa::IngredientInspection<'_, L>,
+        _inspection: crate::zalsa::IngredientInspection<'_, Db::Jars>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
         None
     }
@@ -687,7 +689,7 @@ pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
     }
 
     /// What became of `id`, an id of this ingredient. Only a tracked struct is ever deleted.
-    fn existence<L: Jars>(&self, _zalsa: &Zalsa<L>, _id: Id) -> crate::Existence {
+    fn existence(&self, _zalsa: &Zalsa<Db::Jars>, _id: Id) -> crate::Existence {
         crate::Existence::Exists
     }
 
@@ -749,7 +751,7 @@ pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
     /// Set up a tracked function from the views the database has registered, so that a memo that
     /// depends on it can be verified before anything has called it. Does nothing for the others,
     /// and for a function whose view has not been registered.
-    fn init_view_caster<L: Jars>(&self, _zalsa: OwnZalsa<'_, L>) {}
+    fn init_view_caster(&self, _zalsa: OwnZalsa<'_, Db::Jars>) {}
 
     #[cfg(feature = "persistence")]
     /// Require replay while retaining the memo's payload and output identities.
@@ -763,7 +765,7 @@ pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
     ///
     /// If this returns `false`, the ingredient will not be serialized, even if `is_persistable`
     /// returns `true`.
-    fn should_serialize<L: Jars>(&self, _zalsa: &Zalsa<L>) -> bool {
+    fn should_serialize(&self, _zalsa: &Zalsa<Db::Jars>) -> bool {
         false
     }
 
@@ -814,7 +816,7 @@ pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
     }
     /// The revision the field `id` of this ingredient last changed in, for an input's or a tracked struct's field,
     /// and `None` for what is not one. Read from the field's record: nothing runs and nothing is read as a query.
-    fn field_changed_at<L: Jars>(&self, _zalsa: &Zalsa<L>, _id: Id) -> Option<Revision> {
+    fn field_changed_at(&self, _zalsa: &Zalsa<Db::Jars>, _id: Id) -> Option<Revision> {
         None
     }
 
@@ -898,7 +900,7 @@ pub trait KeptFieldSet: Send {
 /// restored, and spilling persisted values. Reached from an [`Ingredient`] through
 /// [`Ingredient`], so that core code says where it reaches into persistence.
 #[cfg(feature = "persistence")]
-pub trait PersistIngredient {
+pub trait PersistIngredient<Db: Database> {
     /// Enumerate keys whose slots support shared memo traversal. Other keys are
     /// left to ordinary verification, which validates their creating queries.
     #[doc(hidden)]

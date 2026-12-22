@@ -399,7 +399,7 @@ impl<C: Configuration> IngredientImpl<C> {
     }
 }
 
-impl<C: Configuration> Ingredient for IngredientImpl<C> {
+impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
     #[cfg(feature = "persistence")]
     fn inspect_ids(&self, _inspection: crate::zalsa::IngredientInspection<'_>) -> Vec<Id> {
         self.entries().map(|entry| entry.key.key_index()).collect()
@@ -431,9 +431,9 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
         self.ingredient_index
     }
 
-    fn maybe_changed_after<L: Jars>(
+    fn maybe_changed_after(
         &self,
-        _at: crate::key::Resident<'_, L>,
+        _at: crate::key::Resident<'_, Db::Jars>,
         _input: Id,
         _revision: Revision,
     ) -> VerifyResult {
@@ -469,9 +469,9 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
 
     /// Returns memory usage information about any inputs.
     #[cfg(feature = "salsa_unstable")]
-    fn memory_usage<L: Jars>(
+    fn memory_usage(
         &self,
-        inspection: crate::zalsa::IngredientInspection<'_, L>,
+        inspection: crate::zalsa::IngredientInspection<'_, Db::Jars>,
     ) -> Option<Vec<crate::database::SlotInfo>> {
         let memory_usage = self
             .entries()
@@ -485,7 +485,7 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
         C::PERSIST
     }
 
-    fn should_serialize<L: Jars>(&self, _zalsa: &Zalsa<L>) -> bool {
+    fn should_serialize(&self, _zalsa: &Zalsa<Db::Jars>) -> bool {
         C::PERSIST && self.entries().next().is_some()
     }
 
@@ -520,7 +520,7 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
 }
 
 #[cfg(feature = "persistence")]
-impl<C: Configuration> crate::ingredient::PersistIngredient for IngredientImpl<C> {
+impl<C: Configuration, Db: Database> crate::ingredient::PersistIngredient<Db> for IngredientImpl<C> {
     fn shared_memo_ids(&self, _zalsa: crate::ingredient::OwnZalsa<'_>) -> Vec<Id> {
         self.entries().map(|entry| entry.key.key_index()).collect()
     }
