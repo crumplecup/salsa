@@ -172,7 +172,7 @@ impl Write for BrokenWriter {
 }
 
 #[test]
-fn output_errors_keep_the_original_io_source_through_erased_serde() {
+fn output_errors_keep_the_original_io_source_through_the_codec() {
     let mut db = new_db();
     let expected = save(&mut db).unwrap();
     // Fail both in the header and deep in an ingredient, beyond erased Serde.
@@ -224,18 +224,7 @@ fn output_errors_keep_the_original_io_source_through_erased_serde() {
 fn segmented_callback_errors_preserve_foreign_sources_and_caller() {
     #[track_caller]
     fn helper(db: &mut Db, header_fails: bool) -> SaveError {
-        salsa::PersistenceExt::try_save_segments(
-            db,
-            |_| {
-                if header_fails {
-                    Err(io::Error::from_raw_os_error(13))
-                } else {
-                    Ok(())
-                }
-            },
-            |_, _| Err(io::Error::from_raw_os_error(28)),
-        )
-        .unwrap_err()
+        salsa::PersistenceExt::try_save_segments(db, &mut Failing { header_fails }).unwrap_err()
     }
 
     let mut db = new_db();
@@ -256,15 +245,17 @@ fn segmented_callbacks_accept_boxed_errors_and_reports() {
     let mut db = new_db();
     let source: Box<dyn Error + Send + Sync> = Box::new(io::Error::from_raw_os_error(13));
     let line = line!() + 1;
-    let error = salsa::PersistenceExt::try_save_segments(&mut db, |_| Err(source), |_, _| Ok(()))
+    let error = salsa::PersistenceExt::try_save_segments(&mut db, &mut HeaderFails(Some(source)))
         .unwrap_err();
     assert_eq!(error.location().line(), line);
     let source = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
     assert_eq!(source.raw_os_error(), Some(13));
 
     let source = eyre::Report::new(io::Error::from_raw_os_error(28)).wrap_err("writing snapshot");
-    let error =
-        salsa::PersistenceExt::try_save_segments(&mut db, |_| Err::<(), _>(source), |_, _| Ok(()));
+    let error = salsa::PersistenceExt::try_save_segments(
+        &mut db,
+        &mut HeaderFails::<eyre::Report>(Some(source)),
+    );
     let report = eyre::Report::new(error.unwrap_err());
     assert!(format!("{report:?}").contains("writing snapshot"));
     assert!(
@@ -291,32 +282,92 @@ fn successful_typed_saves_match_legacy_encodings() {
 
     let mut legacy = Vec::new();
     let mut legacy_segments = Vec::new();
-    salsa::PersistenceExt::save_segments::<rmp_serde::encode::Error>(
+    salsa::PersistenceExt::save_segments(
         &mut db,
-        |header| {
-            legacy.push(rmp_serde::to_vec(header)?);
-            Ok(())
-        },
-        |_, part| {
-            legacy_segments.push(rmp_serde::to_vec(part)?);
-            Ok(())
+        &mut Collect {
+            headers: &mut legacy,
+            parts: &mut legacy_segments,
         },
     )
     .unwrap();
     let mut typed = Vec::new();
     let mut segments = Vec::new();
-    salsa::PersistenceExt::try_save_segments::<rmp_serde::encode::Error>(
+    salsa::PersistenceExt::try_save_segments(
         &mut db,
-        |header| {
-            typed.push(rmp_serde::to_vec(header)?);
-            Ok(())
-        },
-        |_, part| {
-            segments.push(rmp_serde::to_vec(part)?);
-            Ok(())
+        &mut Collect {
+            headers: &mut typed,
+            parts: &mut segments,
         },
     )
     .unwrap();
     assert_eq!(typed, legacy);
     assert_eq!(legacy_segments, segments);
+}
+
+/// Fails with the header or with the first ingredient, as it is told to.
+struct Failing {
+    header_fails: bool,
+}
+
+impl salsa::SegmentSink for Failing {
+    type Error = io::Error;
+
+    fn header<T: serde::Serialize>(&mut self, _: &T) -> Result<(), Self::Error> {
+        if self.header_fails {
+            Err(io::Error::from_raw_os_error(13))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        _: salsa::Segment,
+        _: &T,
+    ) -> Result<(), Self::Error> {
+        Err(io::Error::from_raw_os_error(28))
+    }
+}
+
+/// Fails with its error when it is given the header.
+struct HeaderFails<E>(Option<E>);
+
+impl<E> salsa::SegmentSink for HeaderFails<E> {
+    type Error = E;
+
+    fn header<T: serde::Serialize>(&mut self, _: &T) -> Result<(), Self::Error> {
+        self.0.take().map_or(Ok(()), Err)
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        _: salsa::Segment,
+        _: &T,
+    ) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+/// Collects the header and each ingredient as MessagePack.
+struct Collect<'a> {
+    headers: &'a mut Vec<Vec<u8>>,
+    parts: &'a mut Vec<Vec<u8>>,
+}
+
+impl salsa::SegmentSink for Collect<'_> {
+    type Error = rmp_serde::encode::Error;
+
+    fn header<T: serde::Serialize>(&mut self, header: &T) -> Result<(), Self::Error> {
+        self.headers.push(rmp_serde::to_vec(header)?);
+        Ok(())
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        _: salsa::Segment,
+        part: &T,
+    ) -> Result<(), Self::Error> {
+        self.parts.push(rmp_serde::to_vec(part)?);
+        Ok(())
+    }
 }

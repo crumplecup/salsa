@@ -103,13 +103,10 @@ fn save(db: &mut Db) -> Saved {
     let mut segments = Vec::new();
     salsa::PersistenceExt::save_segments(
         db,
-        |part| {
-            header = serde_json::to_string(part)?;
-            Ok::<(), serde_json::Error>(())
-        },
-        |segment, part| {
-            segments.push((segment, serde_json::to_string(part)?));
-            Ok(())
+        &mut JsonSink {
+            header: &mut header,
+            segments: &mut segments,
+            key: |segment| segment,
         },
     )
     .expect("the database is saved");
@@ -274,4 +271,30 @@ fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
         "the one that ran again holds its value: {seen:?}"
     );
     assert_eq!(seen.get("not_clean_other").copied(), Some(0), "{seen:?}");
+}
+
+/// Collects the header and each ingredient as JSON text.
+struct JsonSink<'a, K> {
+    header: &'a mut String,
+    segments: &'a mut Vec<(K, String)>,
+    key: fn(salsa::Segment) -> K,
+}
+
+impl<K> salsa::SegmentSink for JsonSink<'_, K> {
+    type Error = serde_json::Error;
+
+    fn header<T: serde::Serialize>(&mut self, part: &T) -> Result<(), Self::Error> {
+        *self.header = serde_json::to_string(part)?;
+        Ok(())
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: salsa::Segment,
+        part: &T,
+    ) -> Result<(), Self::Error> {
+        self.segments
+            .push(((self.key)(segment), serde_json::to_string(part)?));
+        Ok(())
+    }
 }

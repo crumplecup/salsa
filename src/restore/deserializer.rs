@@ -1,8 +1,8 @@
-//! Retain concrete format errors while crossing erased-serde's Display-only bridge.
+//! Retain concrete format errors that Salsa's own visitors would turn into text.
 //!
-//! Every visitor/access boundary keeps its original error locally until the erased
-//! visitor returns. Only a transport error crosses that bridge; the original is
-//! moved back into the result afterwards. No error is cloned, boxed, or formatted
+//! Every visitor/access boundary keeps its original error locally until the visitor
+//! returns. Only a transport error crosses it (whatever the visitor made of the error);
+//! the original is moved back into the result afterwards. No error is cloned, boxed, or formatted
 //! to recover it, and borrowed deserializers and errors remain supported.
 
 use crate::Database;
@@ -253,11 +253,7 @@ pub(crate) fn deserialize_ingredient<
     deserializer: D,
 ) -> Result<(), D::Error> {
     let error = RefCell::new(None);
-    let deserializer = Capture::new(deserializer, &error);
-    let deserializer = &mut <dyn erased_serde::Deserializer>::erase(deserializer);
-    let result = ingredient
-        .deserialize(decoding, deserializer)
-        .map_err(de::Error::custom);
+    let result = ingredient.deserialize(decoding, Capture::new(deserializer, &error));
     finish(result, error)
 }
 
@@ -272,8 +268,7 @@ mod tests {
         decoder: D,
     ) -> Result<T, D::Error> {
         let error = RefCell::new(None);
-        let mut erased = <dyn erased_serde::Deserializer>::erase(Capture::new(decoder, &error));
-        let result = erased_serde::deserialize(&mut erased).map_err(de::Error::custom);
+        let result = T::deserialize(Capture::new(decoder, &error));
         finish(result, error)
     }
 

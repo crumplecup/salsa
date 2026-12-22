@@ -325,15 +325,10 @@ fn save_segmented(db: &mut TestDb) -> Segments {
     db.verify_persisted_memos();
     let mut header = Vec::new();
     let mut segments = Vec::new();
-    db.save_segments::<rmp_serde::encode::Error>(
-        |part| rmp_serde::encode::write(&mut header, part),
-        |segment, part| {
-            let mut bytes = Vec::new();
-            rmp_serde::encode::write(&mut bytes, part)?;
-            segments.push((segment.index, bytes));
-            Ok(())
-        },
-    )
+    db.save_segments(&mut BytesSink {
+        header: &mut header,
+        segments: &mut segments,
+    })
     .expect("the database saves");
     Segments { header, segments }
 }
@@ -349,4 +344,29 @@ fn restore_segmented_into(db: &mut TestDb, saved: &Segments) {
             .expect("the segment restores");
     }
     restore.commit().expect("the snapshot commits");
+}
+
+/// Collects the header and each ingredient as the bytes MessagePack writes.
+struct BytesSink<'a> {
+    header: &'a mut Vec<u8>,
+    segments: &'a mut Vec<(u32, Vec<u8>)>,
+}
+
+impl salsa::SegmentSink for BytesSink<'_> {
+    type Error = rmp_serde::encode::Error;
+
+    fn header<T: serde::Serialize>(&mut self, part: &T) -> Result<(), Self::Error> {
+        rmp_serde::encode::write(self.header, part)
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: salsa::Segment,
+        part: &T,
+    ) -> Result<(), Self::Error> {
+        let mut bytes = Vec::new();
+        rmp_serde::encode::write(&mut bytes, part)?;
+        self.segments.push((segment.index, bytes));
+        Ok(())
+    }
 }

@@ -139,15 +139,13 @@ fn segments_saved_by_other_serializers_than_the_header_restore_as_the_header_say
                 let (mut db, _) = populated();
                 let mut header = Vec::new();
                 let mut segments = Vec::new();
-                salsa::PersistenceExt::save_segments::<rmp_serde::encode::Error>(
+                salsa::PersistenceExt::save_segments(
                     &mut db,
-                    |part| {
-                        header = write(part, header_as)?;
-                        Ok(())
-                    },
-                    |segment, part| {
-                        segments.push((segment.index, write(part, segments_as)?));
-                        Ok(())
+                    &mut FormatSink {
+                        header: &mut header,
+                        segments: &mut segments,
+                        header_as,
+                        segments_as,
                     },
                 )
                 .expect("the state is saved");
@@ -174,5 +172,32 @@ fn segments_saved_by_other_serializers_than_the_header_restore_as_the_header_say
                 );
             }
         }
+    }
+}
+
+/// Writes the header and the ingredients with serializers that are, or are not, for people to read.
+struct FormatSink<'a> {
+    header: &'a mut Vec<u8>,
+    segments: &'a mut Vec<(u32, Vec<u8>)>,
+    header_as: Readable,
+    segments_as: Readable,
+}
+
+impl salsa::SegmentSink for FormatSink<'_> {
+    type Error = rmp_serde::encode::Error;
+
+    fn header<T: serde::Serialize>(&mut self, part: &T) -> Result<(), Self::Error> {
+        *self.header = write(part, self.header_as)?;
+        Ok(())
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: salsa::Segment,
+        part: &T,
+    ) -> Result<(), Self::Error> {
+        self.segments
+            .push((segment.index, write(part, self.segments_as)?));
+        Ok(())
     }
 }

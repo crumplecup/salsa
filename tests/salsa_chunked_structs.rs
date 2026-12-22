@@ -89,13 +89,10 @@ fn save(db: &mut Db) -> Saved {
     let mut segments = Vec::new();
     salsa::PersistenceExt::save_segments(
         db,
-        |part| {
-            header = serde_json::to_string(part)?;
-            Ok::<(), serde_json::Error>(())
-        },
-        |segment, part| {
-            segments.push((segment, serde_json::to_string(part)?));
-            Ok(())
+        &mut JsonSink {
+            header: &mut header,
+            segments: &mut segments,
+            key: |segment| segment,
         },
     )
     .expect("the database is saved");
@@ -180,4 +177,30 @@ fn a_run_of_structs_that_is_a_chunk_of_the_last_state_and_unchanged_is_not_encod
             .map(|(key, _)| key.as_str())
             .collect::<Vec<_>>()
     );
+}
+
+/// Collects the header and each ingredient as JSON text.
+struct JsonSink<'a, K> {
+    header: &'a mut String,
+    segments: &'a mut Vec<(K, String)>,
+    key: fn(salsa::Segment) -> K,
+}
+
+impl<K> salsa::SegmentSink for JsonSink<'_, K> {
+    type Error = serde_json::Error;
+
+    fn header<T: serde::Serialize>(&mut self, part: &T) -> Result<(), Self::Error> {
+        *self.header = serde_json::to_string(part)?;
+        Ok(())
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: salsa::Segment,
+        part: &T,
+    ) -> Result<(), Self::Error> {
+        self.segments
+            .push(((self.key)(segment), serde_json::to_string(part)?));
+        Ok(())
+    }
 }

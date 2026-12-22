@@ -864,7 +864,7 @@ The interned LRU list is linked by id (no intrusive collections), and `Scratch` 
 `jars(..)`): each kind is a typed field of the handle's storage, reached through `HasScratch<S>`; the one unsafe left is the lifetime
 shortening in `ScratchCell::with` (a 33.8-instruction reach against 37.8 for the erased table).
 
-Still erased: `erased_serde` (persistence codec) and the proc-macros (unaudited). Typed now: the event sink (`events(Sink)`), `KeptFieldSet`, `keep_fields_with`, layer memo slots (a nest of the jars), the keep and save passes, struct columns (by query index; each query takes its own memo), the tracer (a generic parameter), the replaced-memo log and publication (`SharedBox<T>` in the query's own queue; `OwnedMemo` and its vtable are gone), and `ErasedMemo` (a header and a flag). The ingredient nest is balanced.
+Still erased: the proc-macros (unaudited). The persistence codec is concrete: `Ingredient::serialize`/`deserialize` take the caller's serializer or deserializer (no `erased_serde`, no `restore/deserializer.rs`), and `save_segments` takes a `SegmentSink` (`ingredient_sizes` a `Measure`). Typed now: the event sink (`events(Sink)`), `KeptFieldSet`, `keep_fields_with`, layer memo slots (a nest of the jars), the keep and save passes, struct columns (by query index; each query takes its own memo), the tracer (a generic parameter), the replaced-memo log and publication (`SharedBox<T>` in the query's own queue; `OwnedMemo` and its vtable are gone), and `ErasedMemo` (a header and a flag). The ingredient nest is balanced.
 
 ### Done so far
 

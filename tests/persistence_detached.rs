@@ -80,17 +80,11 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
 
     let mut header = Vec::new();
     let mut segments = Vec::new();
-    salsa::PersistenceExt::save_segments::<rmp_serde::encode::Error>(
+    salsa::PersistenceExt::save_segments(
         &mut db,
-        |part| {
-            rmp_serde::encode::write(&mut header, part)?;
-            Ok(())
-        },
-        |segment, part| {
-            let mut bytes = Vec::new();
-            rmp_serde::encode::write(&mut bytes, part)?;
-            segments.push((segment.index, bytes));
-            Ok(())
+        &mut BytesSink {
+            header: &mut header,
+            segments: &mut segments,
         },
     )
     .unwrap();
@@ -129,4 +123,29 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
 fn a_detached_handle_is_not_read_where_there_is_no_storage() {
     let error = serde_json::from_str::<Detached<Number>>("1").unwrap_err();
     assert!(error.to_string().contains("detached handle"), "{error}");
+}
+
+/// Collects the header and each ingredient as the bytes MessagePack writes.
+struct BytesSink<'a> {
+    header: &'a mut Vec<u8>,
+    segments: &'a mut Vec<(u32, Vec<u8>)>,
+}
+
+impl salsa::SegmentSink for BytesSink<'_> {
+    type Error = rmp_serde::encode::Error;
+
+    fn header<T: serde::Serialize>(&mut self, part: &T) -> Result<(), Self::Error> {
+        rmp_serde::encode::write(self.header, part)
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: salsa::Segment,
+        part: &T,
+    ) -> Result<(), Self::Error> {
+        let mut bytes = Vec::new();
+        rmp_serde::encode::write(&mut bytes, part)?;
+        self.segments.push((segment.index, bytes));
+        Ok(())
+    }
 }

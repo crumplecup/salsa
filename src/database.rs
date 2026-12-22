@@ -689,10 +689,7 @@ mod persistence {
         /// name of the ingredient and what `encoded_size` says of what is saved of it. This
         /// encodes the whole database once more, so it is for finding out where the size of a
         /// saved database is, not for every save.
-        fn ingredient_sizes(
-            &mut self,
-            encoded_size: &dyn Fn(&dyn erased_serde::Serialize) -> usize,
-        ) -> Vec<(&'static str, usize)> {
+        fn ingredient_sizes(&mut self, measure: &impl Measure) -> Vec<(&'static str, usize)> {
             let zalsa = self.zalsa_mut();
             let inspection = zalsa.exclusive_memos().into_inspection();
             let zalsa = inspection.storage();
@@ -706,7 +703,7 @@ mod persistence {
                 .map(|ingredient| {
                     let name = ingredient.ingredient_ref().debug_name();
                     let saved = SerializeIngredient(ingredient, None);
-                    (name, encoded_size(&saved))
+                    (name, measure.size(&saved))
                 })
                 .collect()
         }
@@ -724,12 +721,8 @@ mod persistence {
         /// deserializes; `segment` is given each ingredient with what names it.
         ///
         /// Cancels other workers and waits for their database handles to be dropped.
-        fn save_segments<E>(
-            &mut self,
-            header: impl FnOnce(&dyn erased_serde::Serialize) -> Result<(), E>,
-            segment: impl FnMut(Segment, &dyn erased_serde::Serialize) -> Result<(), E>,
-        ) -> Result<(), E> {
-            self.save_segments_with_errors(None, header, segment)
+        fn save_segments<K: SegmentSink>(&mut self, sink: &mut K) -> Result<(), K::Error> {
+            self.save_segments_with_errors(None, sink)
         }
 
         /// Save segments while retaining inner codec and callback errors and this call site.
@@ -737,25 +730,23 @@ mod persistence {
         /// Like `save_segments`, callbacks serialize synchronously. On error,
         /// output already written by earlier callbacks remains the caller's responsibility.
         #[track_caller]
-        fn try_save_segments<E>(
+        fn try_save_segments<K: SegmentSink>(
             &mut self,
-            header: impl FnOnce(&dyn erased_serde::Serialize) -> Result<(), E>,
-            segment: impl FnMut(Segment, &dyn erased_serde::Serialize) -> Result<(), E>,
+            sink: &mut K,
         ) -> Result<(), crate::SaveError>
         where
-            E: Into<Box<dyn std::error::Error + Send + Sync>>,
+            K::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
         {
             let errors = SaveContext::new();
-            let result = self.save_segments_with_errors(Some(&errors), header, segment);
+            let result = self.save_segments_with_errors(Some(&errors), sink);
             errors.finish(result)
         }
 
-        fn save_segments_with_errors<E>(
+        fn save_segments_with_errors<K: SegmentSink>(
             &mut self,
             errors: Option<&SaveContext>,
-            header: impl FnOnce(&dyn erased_serde::Serialize) -> Result<(), E>,
-            mut segment: impl FnMut(Segment, &dyn erased_serde::Serialize) -> Result<(), E>,
-        ) -> Result<(), E> {
+            sink: &mut K,
+        ) -> Result<(), K::Error> {
             let zalsa = self.zalsa_mut();
             let inspection = zalsa.exclusive_memos().into_inspection();
             let zalsa = inspection.storage();
@@ -784,7 +775,7 @@ mod persistence {
             // Structs before the tracked functions whose memos refer to them.
             ingredients.sort_by_key(|ingredient| ingredient.ingredient_ref().jar_kind());
             let format = RecordedFormat::default();
-            header(&SerializeHeader {
+            sink.header(&SerializeHeader {
                 format: &format,
                 runtime: zalsa.runtime(),
                 pages: zalsa.page_owners(),
@@ -840,7 +831,7 @@ mod persistence {
                         "an ingredient is saved from what it holds, and not copied whole"
                     );
                 }
-                segment(named, &SerializeIngredient(inspected, errors))?;
+                sink.segment(named, &SerializeIngredient(inspected, errors))?;
             }
             Ok(())
         }
@@ -1099,6 +1090,27 @@ mod persistence {
         }
     }
 
+    /// Where [`PersistenceExt::save_segments`] puts what it saves: the header, then each ingredient, each
+    /// given as a value to serialize. Each is serialized by the method that is given it, with the
+    /// serializer of the caller's choice, so that no serializer is erased.
+    pub trait SegmentSink {
+        /// What a method fails with.
+        type Error;
+        /// Take the header: what [`SegmentHeader`] deserializes.
+        fn header<T: serde::Serialize>(&mut self, header: &T) -> Result<(), Self::Error>;
+        /// Take an ingredient, named by `segment`.
+        fn segment<T: serde::Serialize>(
+            &mut self,
+            segment: Segment,
+            part: &T,
+        ) -> Result<(), Self::Error>;
+    }
+
+    /// How large a value is in the encoding of the caller's choice, for [`PersistenceExt::ingredient_sizes`].
+    pub trait Measure {
+        fn size<T: serde::Serialize>(&self, part: &T) -> usize;
+    }
+
     /// Names an ingredient written by [`Database::save_segments`](crate::Database#method.save_segments): its index in the database, which
     /// a restore needs, and its name, which says what it is.
     #[derive(Clone, Copy, Debug)]
@@ -1316,23 +1328,10 @@ mod persistence {
         where
             S: serde::Serializer,
         {
-            let mut result = None;
-            let mut serializer = Some(serializer);
-
-            let mut callback = |serialize: &dyn erased_serde::Serialize| {
-                let serializer = serializer.take().expect(
-                    "`Ingredient::serialize` must invoke the serialization callback only once",
-                );
-                result = Some(erased_serde::serialize(serialize, serializer))
-            };
-
-            if let Some(errors) = self.1 {
-                self.0.serialize_with_errors(errors, &mut callback);
-            } else {
-                self.0.serialize(&mut callback);
+            match self.1 {
+                Some(errors) => self.0.serialize_with_errors(errors, serializer),
+                None => self.0.serialize(serializer),
             }
-
-            result.expect("`Ingredient::serialize` must invoke the serialization callback")
         }
     }
 
@@ -1580,7 +1579,9 @@ mod persistence {
 }
 
 #[cfg(feature = "persistence")]
-pub use persistence::{RestoreTransaction, Segment, SegmentHeader, SegmentKind};
+pub use persistence::{
+    Measure, RestoreTransaction, Segment, SegmentHeader, SegmentKind, SegmentSink,
+};
 
 #[cfg(feature = "salsa_unstable")]
 pub use memory_usage::{IngredientInfo, PageInfo};

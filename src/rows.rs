@@ -923,25 +923,28 @@ impl<Db: Database> Ingredient<Db> for RowsIngredient {
             })
     }
 
-    fn serialize<'db>(
+    fn serialize<'db, S: serde::Serializer>(
         &'db self,
         inspection: crate::zalsa::IngredientInspection<'db, Db>,
-        f: &mut dyn FnMut(&dyn erased_serde::Serialize),
-    ) {
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
         let (pages, promoted) = self.table.pages_to_save();
         let plan = inspection.storage().chunk_plan_of(self.index);
-        f(&SerializeRows {
-            pages,
-            promoted,
-            plan,
-        });
+        serde::Serialize::serialize(
+            &SerializeRows {
+                pages,
+                promoted,
+                plan,
+            },
+            serializer,
+        )
     }
 
-    fn deserialize(
+    fn deserialize<'de, D: serde::Deserializer<'de>>(
         &mut self,
         _zalsa: crate::zalsa::Decoding<'_>,
-        deserializer: &mut dyn erased_serde::Deserializer,
-    ) -> Result<(), erased_serde::Error> {
+        deserializer: D,
+    ) -> Result<(), D::Error> {
         let mut pages = Vec::new();
         serde::de::DeserializeSeed::deserialize(
             DeserializeRows { pages: &mut pages },

@@ -378,16 +378,9 @@ fn saving_spilled_memos_retains_store_sources_and_the_save_caller() {
 fn segment_callbacks_cannot_swallow_a_retained_spill_failure() {
     let mut fixture = Fixture::new();
     fixture.mode(Mode::WrappedIo);
+    let db = &mut fixture.db;
     let line = line!() + 1;
-    let error = salsa::PersistenceExt::try_save_segments::<io::Error>(
-        &mut fixture.db,
-        |_| Ok(()),
-        |_, value| {
-            let _ = serde_json::to_vec(value);
-            Ok(())
-        },
-    )
-    .unwrap_err();
+    let error = salsa::PersistenceExt::try_save_segments(db, &mut Discard).unwrap_err();
     assert_eq!(error.kind(), SaveErrorKind::Spill { query: "memo" });
     assert_eq!(error.location().line(), line);
     let report = eyre::Report::new(error);
@@ -395,4 +388,24 @@ fn segment_callbacks_cannot_swallow_a_retained_spill_failure() {
     assert!(report.chain().any(|error| error.is::<io::Error>()));
     fixture.mode(Mode::Normal);
     assert!(save(&mut fixture.db).is_ok());
+}
+
+/// Serializes each ingredient and throws what it makes away, ignoring any failure.
+struct Discard;
+
+impl salsa::SegmentSink for Discard {
+    type Error = io::Error;
+
+    fn header<T: serde::Serialize>(&mut self, _: &T) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        _: salsa::Segment,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        let _ = serde_json::to_vec(value);
+        Ok(())
+    }
 }

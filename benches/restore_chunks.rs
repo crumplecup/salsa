@@ -381,19 +381,11 @@ impl Saved {
         let mut header = Vec::new();
         let mut segments = Vec::new();
         let mut memos = None;
-        db.save_segments::<rmp_serde::encode::Error>(
-            |part| rmp_serde::encode::write(&mut header, part),
-            |segment, part| {
-                let mut bytes = Vec::new();
-                rmp_serde::encode::write(&mut bytes, part)?;
-                if segment.name == "total" {
-                    memos = Some((segments.len(), segment.index, bytes));
-                } else {
-                    segments.push((segment.index, bytes));
-                }
-                Ok(())
-            },
-        )
+        db.save_segments(&mut MemoSink {
+            header: &mut header,
+            segments: &mut segments,
+            memos: &mut memos,
+        })
         .expect("the database saves");
         let (position, index, memo_bytes) = memos.expect("the memos are saved");
         segments.insert(position, (index, Vec::new()));
@@ -564,5 +556,35 @@ fn skip(bytes: &[u8], at: usize) -> usize {
         0xde => many(at + 3, 2 * be(at + 1, 2)),
         0xdf => many(at + 5, 2 * be(at + 1, 4)),
         byte => panic!("unsupported MessagePack type {byte:#x}"),
+    }
+}
+
+/// Collects the header and each ingredient as MessagePack, and sets the memos of `total` apart.
+struct MemoSink<'a> {
+    header: &'a mut Vec<u8>,
+    segments: &'a mut Vec<(u32, Vec<u8>)>,
+    memos: &'a mut Option<(usize, u32, Vec<u8>)>,
+}
+
+impl salsa::SegmentSink for MemoSink<'_> {
+    type Error = rmp_serde::encode::Error;
+
+    fn header<T: serde::Serialize>(&mut self, part: &T) -> Result<(), Self::Error> {
+        rmp_serde::encode::write(self.header, part)
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: salsa::Segment,
+        part: &T,
+    ) -> Result<(), Self::Error> {
+        let mut bytes = Vec::new();
+        rmp_serde::encode::write(&mut bytes, part)?;
+        if segment.name == "total" {
+            *self.memos = Some((self.segments.len(), segment.index, bytes));
+        } else {
+            self.segments.push((segment.index, bytes));
+        }
+        Ok(())
     }
 }

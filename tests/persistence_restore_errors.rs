@@ -115,28 +115,12 @@ impl Snapshot {
         let mut header = Value::Null;
         let mut segments = Vec::new();
         let mut query = None;
-        salsa::PersistenceExt::save_segments::<serde_json::Error>(
+        salsa::PersistenceExt::save_segments(
             &mut db,
-            |value| {
-                header = serde_json::to_value(value)?;
-                Ok(())
-            },
-            |segment, value| {
-                let Value::Object(mut fields) = serde_json::to_value(value)? else {
-                    unreachable!()
-                };
-                let mut ordered = Vec::new();
-                for name in ["universe", "sets"] {
-                    if let Some(value) = fields.remove(name) {
-                        ordered.push((name.to_owned(), value));
-                    }
-                }
-                ordered.extend(fields);
-                if segment.name == "read" {
-                    query = Some(segment.index);
-                }
-                segments.push((segment.index, Ingredient(ordered)));
-                Ok(())
+            &mut OrderedSink {
+                header: &mut header,
+                segments: &mut segments,
+                query: &mut query,
             },
         )
         .unwrap();
@@ -692,15 +676,11 @@ fn binary_snapshot() -> BinarySnapshot {
     let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     let mut header = Value::Null;
     let mut segments = Vec::new();
-    salsa::PersistenceExt::save_segments::<rmp_serde::encode::Error>(
+    salsa::PersistenceExt::save_segments(
         &mut db,
-        |value| {
-            header = serde_json::to_value(value).unwrap();
-            Ok(())
-        },
-        |segment, value| {
-            segments.push((segment.index, rmp_serde::to_vec(value)?));
-            Ok(())
+        &mut BinarySink {
+            header: &mut header,
+            segments: &mut segments,
         },
     )
     .unwrap();
@@ -1085,4 +1065,67 @@ fn saved_slots_that_are_not_in_the_order_of_allocation_are_errors_and_not_panics
             allocated: salsa::Id::from_bits(saved.parse().unwrap()),
         },
     );
+}
+
+/// Collects the header as a JSON value and each ingredient with its fields in the order a restore needs.
+struct OrderedSink<'a> {
+    header: &'a mut Value,
+    segments: &'a mut Vec<(u32, Ingredient)>,
+    query: &'a mut Option<u32>,
+}
+
+impl salsa::SegmentSink for OrderedSink<'_> {
+    type Error = serde_json::Error;
+
+    fn header<T: serde::Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+        *self.header = serde_json::to_value(value)?;
+        Ok(())
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: salsa::Segment,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        let Value::Object(mut fields) = serde_json::to_value(value)? else {
+            unreachable!()
+        };
+        let mut ordered = Vec::new();
+        for name in ["universe", "sets"] {
+            if let Some(value) = fields.remove(name) {
+                ordered.push((name.to_owned(), value));
+            }
+        }
+        ordered.extend(fields);
+        if segment.name == "read" {
+            *self.query = Some(segment.index);
+        }
+        self.segments.push((segment.index, Ingredient(ordered)));
+        Ok(())
+    }
+}
+
+/// Collects the header as a JSON value and each ingredient as MessagePack.
+struct BinarySink<'a> {
+    header: &'a mut Value,
+    segments: &'a mut Vec<(u32, Vec<u8>)>,
+}
+
+impl salsa::SegmentSink for BinarySink<'_> {
+    type Error = rmp_serde::encode::Error;
+
+    fn header<T: serde::Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+        *self.header = serde_json::to_value(value).unwrap();
+        Ok(())
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: salsa::Segment,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        self.segments
+            .push((segment.index, rmp_serde::to_vec(value)?));
+        Ok(())
+    }
 }

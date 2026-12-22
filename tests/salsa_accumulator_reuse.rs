@@ -431,15 +431,11 @@ fn native_roundtrip(db: &mut Db, format: usize) -> Db {
     }
     let mut header = String::new();
     let mut parts = Vec::new();
-    salsa::PersistenceExt::try_save_segments::<serde_json::Error>(
+    salsa::PersistenceExt::try_save_segments(
         db,
-        |value| {
-            header = serde_json::to_string(value)?;
-            Ok(())
-        },
-        |segment, value| {
-            parts.push((segment, serde_json::to_string(value)?));
-            Ok(())
+        &mut JsonSink {
+            header: &mut header,
+            parts: &mut parts,
         },
     )
     .unwrap();
@@ -1678,5 +1674,29 @@ fn historical_diagnostics_without_codecs_reuse_live_and_replay_after_restart() {
         } else {
             assert_executed(&db, &[]);
         }
+    }
+}
+
+/// Collects the header and each ingredient as JSON text.
+struct JsonSink<'a> {
+    header: &'a mut String,
+    parts: &'a mut Vec<(salsa::Segment, String)>,
+}
+
+impl salsa::SegmentSink for JsonSink<'_> {
+    type Error = serde_json::Error;
+
+    fn header<T: serde::Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+        *self.header = serde_json::to_string(value)?;
+        Ok(())
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: salsa::Segment,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        self.parts.push((segment, serde_json::to_string(value)?));
+        Ok(())
     }
 }

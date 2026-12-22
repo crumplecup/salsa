@@ -382,11 +382,11 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
     }
 
     #[cfg(feature = "persistence")]
-    fn serialize<'db>(
+    fn serialize<'db, S: serde::Serializer>(
         &'db self,
         _inspection: crate::zalsa::IngredientInspection<'db, Db>,
-        f: &mut dyn FnMut(&dyn erased_serde::Serialize),
-    ) {
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
         // A map, as every ingredient is, sorted by its keys so that a state saved again is the same whatever order the
         // table is in: `k:` and the bits of a key for a key, `f:` and the bits of a scope for its floor.
         let saved: std::collections::BTreeMap<String, Entry> = {
@@ -418,18 +418,18 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
             });
             keys.chain(floors).collect()
         };
-        f(&saved);
+        serde::Serialize::serialize(&saved, serializer)
     }
 
     #[cfg(feature = "persistence")]
-    fn deserialize(
+    fn deserialize<'de, D: serde::Deserializer<'de>>(
         &mut self,
         _zalsa: crate::zalsa::Decoding<'_>,
-        deserializer: &mut dyn erased_serde::Deserializer,
-    ) -> Result<(), erased_serde::Error> {
+        deserializer: D,
+    ) -> Result<(), D::Error> {
         use serde::de::Error as _;
         let saved: std::collections::BTreeMap<String, Entry> =
-            erased_serde::deserialize(deserializer)?;
+            serde::Deserialize::deserialize(deserializer)?;
         let table = self
             .table
             .get_mut()
@@ -438,7 +438,7 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
         for (name, entry) in saved {
             let bits = |text: &str| {
                 u64::from_str_radix(text, 16)
-                    .map_err(|_| erased_serde::Error::custom(format!("a keyed entry named {name}")))
+                    .map_err(|_| D::Error::custom(format!("a keyed entry named {name}")))
             };
             if let Some(key) = name.strip_prefix("k:") {
                 let key = crate::restore::restored_id(bits(key)?)?;

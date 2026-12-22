@@ -565,43 +565,41 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         false
     }
 
-    /// Serialize the ingredient.
+    /// Serialize the ingredient with `serializer`.
     ///
-    /// This function should invoke the provided callback with a reference to an object implementing [`erased_serde::Serialize`].
-    ///
-    /// The inspection retains exclusive storage access until the callback returns.
-    // See <https://github.com/dtolnay/erased-serde/issues/113> for why this callback signature is necessary, instead
-    // of providing an `erased_serde::Serializer` directly.
+    /// The inspection retains exclusive storage access until this returns.
     #[cfg(feature = "persistence")]
-    fn serialize<'db>(
+    fn serialize<'db, S: serde::Serializer>(
         &'db self,
         _inspection: crate::zalsa::IngredientInspection<'db, Db>,
-        _f: &mut dyn FnMut(&dyn erased_serde::Serialize),
-    ) {
-        unimplemented!("called `serialize` on ingredient where `should_serialize` returns `false`")
+        _serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom(
+            "this ingredient saves nothing (`should_serialize` is `false`), so there is nothing to serialize",
+        ))
     }
 
     /// Serialize with an explicit context retaining inner codec errors.
     ///
-    /// The inspection retains exclusive storage access throughout the callback.
+    /// The inspection retains exclusive storage access throughout.
     #[cfg(feature = "persistence")]
-    fn serialize_with_errors<'db>(
+    fn serialize_with_errors<'db, S: serde::Serializer>(
         &'db self,
         inspection: crate::zalsa::IngredientInspection<'db, Db>,
         _errors: &'db crate::save::SaveContext,
-        f: &mut dyn FnMut(&dyn erased_serde::Serialize),
-    ) {
-        self.serialize(inspection, f);
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        self.serialize(inspection, serializer)
     }
 
-    /// Deserialize the ingredient.
+    /// Deserialize the ingredient from `deserializer`.
     #[cfg(feature = "persistence")]
-    fn deserialize(
+    fn deserialize<'de, D: serde::Deserializer<'de>>(
         &mut self,
         _zalsa: crate::zalsa::Decoding<'_>,
-        _deserializer: &mut dyn erased_serde::Deserializer,
-    ) -> Result<(), erased_serde::Error> {
-        Err(<erased_serde::Error as serde::de::Error>::custom(
+        _deserializer: D,
+    ) -> Result<(), D::Error> {
+        Err(serde::de::Error::custom(
             "this ingredient saves nothing (`should_serialize` is `false`), so there is nothing to deserialize into it",
         ))
     }

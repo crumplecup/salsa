@@ -72,20 +72,12 @@ fn save(db: &mut Db) -> Saved {
     let mut header = Vec::new();
     let mut segments = Vec::new();
     let mut unchanged = Vec::new();
-    salsa::PersistenceExt::save_segments::<rmp_serde::encode::Error>(
+    salsa::PersistenceExt::save_segments(
         db,
-        |part| {
-            rmp_serde::encode::write(&mut header, part)?;
-            Ok(())
-        },
-        |segment, part| {
-            let mut bytes = Vec::new();
-            rmp_serde::encode::write(&mut bytes, part)?;
-            segments.push((segment.index, bytes));
-            if segment.unchanged {
-                unchanged.push(segment.name);
-            }
-            Ok(())
+        &mut UnchangedSink {
+            header: &mut header,
+            segments: &mut segments,
+            unchanged: &mut unchanged,
         },
     )
     .expect("a save to memory");
@@ -266,4 +258,33 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
         reads,
         "the reader ran again in the process after"
     );
+}
+
+/// Collects the header and each ingredient as the bytes MessagePack writes, and the names of those that said they were unchanged.
+struct UnchangedSink<'a> {
+    header: &'a mut Vec<u8>,
+    segments: &'a mut Vec<(u32, Vec<u8>)>,
+    unchanged: &'a mut Vec<&'static str>,
+}
+
+impl salsa::SegmentSink for UnchangedSink<'_> {
+    type Error = rmp_serde::encode::Error;
+
+    fn header<T: serde::Serialize>(&mut self, part: &T) -> Result<(), Self::Error> {
+        rmp_serde::encode::write(self.header, part)
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: salsa::Segment,
+        part: &T,
+    ) -> Result<(), Self::Error> {
+        let mut bytes = Vec::new();
+        rmp_serde::encode::write(&mut bytes, part)?;
+        self.segments.push((segment.index, bytes));
+        if segment.unchanged {
+            self.unchanged.push(segment.name);
+        }
+        Ok(())
+    }
 }

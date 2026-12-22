@@ -110,17 +110,11 @@ fn save(db: &mut Db) -> Saved {
     salsa::PersistenceExt::verify_persisted_memos_without_running_part(db, 0, 1);
     let mut header = Vec::new();
     let mut segments = Vec::new();
-    salsa::PersistenceExt::save_segments::<rmp_serde::encode::Error>(
+    salsa::PersistenceExt::save_segments(
         db,
-        |part| {
-            rmp_serde::encode::write(&mut header, part)?;
-            Ok(())
-        },
-        |segment, part| {
-            let mut bytes = Vec::new();
-            rmp_serde::encode::write(&mut bytes, part)?;
-            segments.push((segment.index, bytes));
-            Ok(())
+        &mut BytesSink {
+            header: &mut header,
+            segments: &mut segments,
         },
     )
     .expect("a save to memory");
@@ -1426,4 +1420,29 @@ fn what_a_flip_computed_of_an_input_is_kept() {
         0,
         "the flip's result of an input was not kept"
     );
+}
+
+/// Collects the header and each ingredient as the bytes MessagePack writes.
+struct BytesSink<'a> {
+    header: &'a mut Vec<u8>,
+    segments: &'a mut Vec<(u32, Vec<u8>)>,
+}
+
+impl salsa::SegmentSink for BytesSink<'_> {
+    type Error = rmp_serde::encode::Error;
+
+    fn header<T: serde::Serialize>(&mut self, part: &T) -> Result<(), Self::Error> {
+        rmp_serde::encode::write(self.header, part)
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: salsa::Segment,
+        part: &T,
+    ) -> Result<(), Self::Error> {
+        let mut bytes = Vec::new();
+        rmp_serde::encode::write(&mut bytes, part)?;
+        self.segments.push((segment.index, bytes));
+        Ok(())
+    }
 }

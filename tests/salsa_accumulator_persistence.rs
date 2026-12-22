@@ -818,12 +818,7 @@ fn typed_saves_preserve_accumulator_codec_errors_in_live_and_retained_memos() {
     #[track_caller]
     fn attempt(db: &mut Db, segmented: bool) -> salsa::SaveError {
         if segmented {
-            salsa::PersistenceExt::try_save_segments::<rmp_serde::encode::Error>(
-                db,
-                |part| rmp_serde::to_vec(part).map(|_| ()),
-                |_, part| rmp_serde::to_vec(part).map(|_| ()),
-            )
-            .unwrap_err()
+            salsa::PersistenceExt::try_save_segments(db, &mut Encode).unwrap_err()
         } else {
             salsa::PersistenceExt::try_serialize(db, &mut serde_json::Serializer::new(Vec::new()))
                 .unwrap_err()
@@ -3225,15 +3220,11 @@ fn segmented_snapshots_restore_accumulators_without_replay() {
     root(&db);
     let mut header = Vec::new();
     let mut segments = Vec::new();
-    salsa::PersistenceExt::save_segments::<rmp_serde::encode::Error>(
+    salsa::PersistenceExt::save_segments(
         &mut db,
-        |part| {
-            header = rmp_serde::to_vec(part)?;
-            Ok(())
-        },
-        |segment, part| {
-            segments.push((segment.index, rmp_serde::to_vec(part)?));
-            Ok(())
+        &mut MsgpackSink {
+            header: &mut header,
+            segments: &mut segments,
         },
     )
     .unwrap();
@@ -3317,15 +3308,11 @@ fn atomic_segmented_restores_preserve_native_diagnostics_without_replay() {
     root(&source);
     let mut header = Vec::new();
     let mut segments = Vec::new();
-    salsa::PersistenceExt::save_segments::<rmp_serde::encode::Error>(
+    salsa::PersistenceExt::save_segments(
         &mut source,
-        |value| {
-            header = rmp_serde::to_vec(value)?;
-            Ok(())
-        },
-        |segment, value| {
-            segments.push((segment.index, rmp_serde::to_vec(value)?));
-            Ok(())
+        &mut MsgpackSink {
+            header: &mut header,
+            segments: &mut segments,
         },
     )
     .unwrap();
@@ -3403,15 +3390,11 @@ impl SegmentSnapshot {
         salsa::PersistenceExt::verify_persisted_memos(db);
         let mut header = String::new();
         let mut parts = Vec::new();
-        salsa::PersistenceExt::try_save_segments::<serde_json::Error>(
+        salsa::PersistenceExt::try_save_segments(
             db,
-            |value| {
-                header = serde_json::to_string(value)?;
-                Ok(())
-            },
-            |segment, value| {
-                parts.push((segment, serde_json::to_string(value)?));
-                Ok(())
+            &mut JsonSink {
+                header: &mut header,
+                parts: &mut parts,
             },
         )
         .unwrap();
@@ -3719,17 +3702,7 @@ fn historical_snapshot_encoding_preserves_typed_errors_and_call_sites() {
     fn attempt(db: &mut Db) -> salsa::SaveError {
         // Isolate the parent segment: the failing payload is owned by its
         // historical graph, not by the native creator's live/retained memos.
-        salsa::PersistenceExt::try_save_segments::<serde_json::Error>(
-            db,
-            |_| Ok(()),
-            |segment, part| {
-                if segment.name == "diagnostic_history_root" {
-                    serde_json::to_vec(part)?;
-                }
-                Ok(())
-            },
-        )
-        .unwrap_err()
+        salsa::PersistenceExt::try_save_segments(db, &mut EncodeRoot).unwrap_err()
     }
     for adopted in [false, true] {
         let mut db = diagnostic_history();
@@ -3801,5 +3774,95 @@ fn historical_snapshot_decoding_preserves_typed_errors_and_call_sites() {
             1
         );
         assert!(restored.executed.lock().unwrap().is_empty());
+    }
+}
+
+/// Serializes the header and each ingredient to MessagePack, to find out whether it can be.
+struct Encode;
+
+impl salsa::SegmentSink for Encode {
+    type Error = rmp_serde::encode::Error;
+
+    fn header<T: serde::Serialize>(&mut self, part: &T) -> Result<(), Self::Error> {
+        rmp_serde::to_vec(part).map(|_| ())
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        _: salsa::Segment,
+        part: &T,
+    ) -> Result<(), Self::Error> {
+        rmp_serde::to_vec(part).map(|_| ())
+    }
+}
+
+/// Collects the header and each ingredient as MessagePack.
+struct MsgpackSink<'a> {
+    header: &'a mut Vec<u8>,
+    segments: &'a mut Vec<(u32, Vec<u8>)>,
+}
+
+impl salsa::SegmentSink for MsgpackSink<'_> {
+    type Error = rmp_serde::encode::Error;
+
+    fn header<T: serde::Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+        *self.header = rmp_serde::to_vec(value)?;
+        Ok(())
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: salsa::Segment,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        self.segments
+            .push((segment.index, rmp_serde::to_vec(value)?));
+        Ok(())
+    }
+}
+
+/// Collects the header and each ingredient as JSON text.
+struct JsonSink<'a> {
+    header: &'a mut String,
+    parts: &'a mut Vec<(salsa::Segment, String)>,
+}
+
+impl salsa::SegmentSink for JsonSink<'_> {
+    type Error = serde_json::Error;
+
+    fn header<T: serde::Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
+        *self.header = serde_json::to_string(value)?;
+        Ok(())
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: salsa::Segment,
+        value: &T,
+    ) -> Result<(), Self::Error> {
+        self.parts.push((segment, serde_json::to_string(value)?));
+        Ok(())
+    }
+}
+
+/// Serializes only the ingredient of the history root, which is the one that fails.
+struct EncodeRoot;
+
+impl salsa::SegmentSink for EncodeRoot {
+    type Error = serde_json::Error;
+
+    fn header<T: serde::Serialize>(&mut self, _: &T) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: salsa::Segment,
+        part: &T,
+    ) -> Result<(), Self::Error> {
+        if segment.name == "diagnostic_history_root" {
+            serde_json::to_vec(part)?;
+        }
+        Ok(())
     }
 }

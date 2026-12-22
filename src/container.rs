@@ -830,67 +830,17 @@ pub fn save<Db: Database>(
     let mut last_done: Option<std::time::Instant> = None;
     let mut header = Vec::new();
     let mut segments: Vec<SegmentIndex> = Vec::new();
-    db.save_segments::<ContainerError>(
-        |part| Ok(rmp_serde::encode::write(&mut header, part)?),
-        |segment, part| {
-            stats.segments += 1;
-            let started = std::time::Instant::now();
-            match last_done {
-                None => phases.before_first = micros(saving),
-                Some(done) => {
-                    phases.between +=
-                        u64::try_from((started - done).as_micros()).unwrap_or(u64::MAX)
-                }
-            }
-            let (reused_before, chunks_before, chunks_reused_before) =
-                (stats.bytes_reused, stats.chunks, stats.chunks_reused);
-            let old =
-                last.and_then(|file| Some((file, file.segment(segment.index, segment.name)?)));
-            if segment.unchanged
-                && let Some((file, old)) = old
-            {
-                let chunks = old
-                    .chunks
-                    .iter()
-                    .map(|chunk| writer.copy(file, chunk))
-                    .collect::<io::Result<Vec<_>>>()?;
-                stats.segments_copied += 1;
-                stats.chunks += chunks.len() as u64;
-                stats.chunks_reused += chunks.len() as u64;
-                stats.bytes_reused += chunks.iter().map(|chunk| chunk.span.len).sum::<u64>();
-                let made = SegmentIndex {
-                    chunks,
-                    ..old.clone()
-                };
-                stats.ingredients.push(IngredientSave {
-                    copied: true,
-                    ..made.summary(
-                        stats.bytes_reused - reused_before,
-                        stats.chunks - chunks_before,
-                        stats.chunks_reused - chunks_reused_before,
-                        u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
-                    )
-                });
-                segments.push(made);
-                phases.ingredients += micros(started);
-                last_done = Some(std::time::Instant::now());
-                return Ok(());
-            }
-            let mut bytes = Vec::new();
-            rmp_serde::encode::write(&mut bytes, part)?;
-            let made = writer.write_segment(segment, &bytes, old, &mut stats)?;
-            stats.ingredients.push(made.summary(
-                stats.bytes_reused - reused_before,
-                stats.chunks - chunks_before,
-                stats.chunks_reused - chunks_reused_before,
-                u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
-            ));
-            segments.push(made);
-            phases.ingredients += micros(started);
-            last_done = Some(std::time::Instant::now());
-            Ok(())
-        },
-    )?;
+    let mut sink = ContainerSink {
+        header: &mut header,
+        segments: &mut segments,
+        stats: &mut stats,
+        phases: &mut phases,
+        last_done: &mut last_done,
+        writer: &mut writer,
+        last,
+        saving,
+    };
+    db.save_segments(&mut sink)?;
     phases.after_last = micros(last_done.unwrap_or(saving));
     let finishing = std::time::Instant::now();
     let header = writer.write(&header)?;
@@ -915,6 +865,103 @@ pub fn save<Db: Database>(
     phases.total = micros(save_started);
     stats.phases = phases;
     Ok(stats)
+}
+
+fn micros_since(since: std::time::Instant) -> u64 {
+    u64::try_from(since.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
+/// What [`save`] collects the saved database into: the header in memory, and each ingredient in the file.
+struct ContainerSink<'a> {
+    header: &'a mut Vec<u8>,
+    segments: &'a mut Vec<SegmentIndex>,
+    stats: &'a mut SaveStats,
+    phases: &'a mut SavePhases,
+    /// When the last ingredient was done, to say what the database does after it and between each.
+    last_done: &'a mut Option<std::time::Instant>,
+    writer: &'a mut Writer,
+    last: Option<&'a SavedFile>,
+    saving: std::time::Instant,
+}
+
+impl crate::SegmentSink for ContainerSink<'_> {
+    type Error = ContainerError;
+
+    fn header<T: serde::Serialize>(&mut self, part: &T) -> Result<(), ContainerError> {
+        Ok(rmp_serde::encode::write(self.header, part)?)
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: crate::Segment,
+        part: &T,
+    ) -> Result<(), ContainerError> {
+        let Self {
+            segments,
+            stats,
+            phases,
+            last_done,
+            writer,
+            last,
+            saving,
+            ..
+        } = self;
+        let (last, saving) = (*last, *saving);
+        stats.segments += 1;
+        let started = std::time::Instant::now();
+        match last_done {
+            None => phases.before_first = micros_since(saving),
+            Some(done) => {
+                phases.between += u64::try_from((started - *done).as_micros()).unwrap_or(u64::MAX)
+            }
+        }
+        let (reused_before, chunks_before, chunks_reused_before) =
+            (stats.bytes_reused, stats.chunks, stats.chunks_reused);
+        let old = last.and_then(|file| Some((file, file.segment(segment.index, segment.name)?)));
+        if segment.unchanged
+            && let Some((file, old)) = old
+        {
+            let chunks = old
+                .chunks
+                .iter()
+                .map(|chunk| writer.copy(file, chunk))
+                .collect::<io::Result<Vec<_>>>()?;
+            stats.segments_copied += 1;
+            stats.chunks += chunks.len() as u64;
+            stats.chunks_reused += chunks.len() as u64;
+            stats.bytes_reused += chunks.iter().map(|chunk| chunk.span.len).sum::<u64>();
+            let made = SegmentIndex {
+                chunks,
+                ..old.clone()
+            };
+            stats.ingredients.push(IngredientSave {
+                copied: true,
+                ..made.summary(
+                    stats.bytes_reused - reused_before,
+                    stats.chunks - chunks_before,
+                    stats.chunks_reused - chunks_reused_before,
+                    u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+                )
+            });
+            segments.push(made);
+            phases.ingredients += micros_since(started);
+            **last_done = Some(std::time::Instant::now());
+            return Ok(());
+        }
+        let mut bytes = Vec::new();
+        rmp_serde::encode::write(&mut bytes, part)?;
+        let made = writer.write_segment(segment, &bytes, old, stats)?;
+        stats.ingredients.push(made.summary(
+            stats.bytes_reused - reused_before,
+            stats.chunks - chunks_before,
+            stats.chunks_reused - chunks_reused_before,
+            u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+        ));
+        segments.push(made);
+        phases.ingredients += micros_since(started);
+        **last_done = Some(std::time::Instant::now());
+        Ok(())
+    }
 }
 
 /// Moves the file that is whole to `path`, which is replaced if it is there.

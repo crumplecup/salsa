@@ -47,3 +47,7 @@ discard-balanced-nest	discard	2876.6
 discard-sequential-balanced	discard	2662.6
 rerun-persistence-erased-owner	rerun	2975.4
 rerun-persistence-shared-box	rerun	2927.2
+persistence-save_segments-test-erased-codec	instr_total	117203156
+persistence-save_segments-test-generic-codec	instr_total	116627707
+persistence-bench-text-bytes-erased-codec	text	3620626
+persistence-bench-text-bytes-generic-codec	text	3576478

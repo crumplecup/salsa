@@ -77,17 +77,11 @@ fn save(db: &mut Db) -> Saved {
     salsa::PersistenceExt::verify_persisted_memos(db);
     let mut header = Vec::new();
     let mut segments = Vec::new();
-    salsa::PersistenceExt::save_segments::<rmp_serde::encode::Error>(
+    salsa::PersistenceExt::save_segments(
         db,
-        |part| {
-            rmp_serde::encode::write(&mut header, part)?;
-            Ok(())
-        },
-        |segment, part| {
-            let mut bytes = Vec::new();
-            rmp_serde::encode::write(&mut bytes, part)?;
-            segments.push((segment.index, segment.name, segment.unchanged, bytes));
-            Ok(())
+        &mut NamedSink {
+            header: &mut header,
+            segments: &mut segments,
         },
     )
     .expect("a save to memory");
@@ -231,4 +225,30 @@ fn a_save_after_a_save_says_unchanged_what_nothing_was_done_in_since_the_first()
     );
     assert!(unchanged(&second, "Key"), "the keys were found, not made");
     assert_unchanged_means_same_bytes(&first, &second);
+}
+
+/// Collects the header and each ingredient as the bytes MessagePack writes, with what it said of itself.
+struct NamedSink<'a> {
+    header: &'a mut Vec<u8>,
+    segments: &'a mut Vec<(u32, &'static str, bool, Vec<u8>)>,
+}
+
+impl salsa::SegmentSink for NamedSink<'_> {
+    type Error = rmp_serde::encode::Error;
+
+    fn header<T: serde::Serialize>(&mut self, part: &T) -> Result<(), Self::Error> {
+        rmp_serde::encode::write(self.header, part)
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: salsa::Segment,
+        part: &T,
+    ) -> Result<(), Self::Error> {
+        let mut bytes = Vec::new();
+        rmp_serde::encode::write(&mut bytes, part)?;
+        self.segments
+            .push((segment.index, segment.name, segment.unchanged, bytes));
+        Ok(())
+    }
 }

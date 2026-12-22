@@ -515,23 +515,26 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
     }
 
     #[cfg(feature = "persistence")]
-    fn serialize<'db>(
+    fn serialize<'db, S: serde::Serializer>(
         &'db self,
         inspection: crate::zalsa::IngredientInspection<'db, Db>,
-        f: &mut dyn FnMut(&dyn erased_serde::Serialize),
-    ) {
-        f(&persistence::SerializeIngredient {
-            inspection,
-            _ingredient: self,
-        })
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(
+            &persistence::SerializeIngredient {
+                inspection,
+                _ingredient: self,
+            },
+            serializer,
+        )
     }
 
     #[cfg(feature = "persistence")]
-    fn deserialize(
+    fn deserialize<'de, D: serde::Deserializer<'de>>(
         &mut self,
         zalsa: crate::zalsa::Decoding<'_>,
-        deserializer: &mut dyn erased_serde::Deserializer,
-    ) -> Result<(), erased_serde::Error> {
+        deserializer: D,
+    ) -> Result<(), D::Error> {
         let deserialize = persistence::DeserializeIngredient {
             zalsa,
             ingredient: self,

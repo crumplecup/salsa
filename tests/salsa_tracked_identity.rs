@@ -159,9 +159,7 @@ fn the_size_of_a_saved_database_is_told_by_ingredient() {
     let mut db = Db::default();
     Source::new(&db, 5);
     mentions(&db);
-    let sizes = salsa::PersistenceExt::ingredient_sizes(&mut db, &|part| {
-        serde_json::to_vec(part).map_or(0, |encoded| encoded.len())
-    });
+    let sizes = salsa::PersistenceExt::ingredient_sizes(&mut db, &JsonSize);
     let size_of = |name: &str| {
         sizes
             .iter()
@@ -178,4 +176,13 @@ fn the_size_of_a_saved_database_is_told_by_ingredient() {
         sizes.iter().all(|(_, bytes)| *bytes > 0),
         "everything saved has a size"
     );
+}
+
+/// A value's size as JSON.
+struct JsonSize;
+
+impl salsa::Measure for JsonSize {
+    fn size<T: serde::Serialize>(&self, part: &T) -> usize {
+        serde_json::to_vec(part).map_or(0, |encoded| encoded.len())
+    }
 }

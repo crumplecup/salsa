@@ -2532,93 +2532,87 @@ impl<'z, Db: Database> Placed<'z, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn serialize(
+    pub(crate) fn serialize<S: serde::Serializer>(
         &self,
-        _inspection: crate::zalsa::IngredientInspection<'z, Db>,
-        _f: &mut dyn FnMut(&dyn erased_serde::Serialize),
-    ) {
+        inspection: crate::zalsa::IngredientInspection<'z, Db>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, 'p0, Db: Database> {
-            _inspection: crate::zalsa::IngredientInspection<'p0, Db>,
-            _f: &'o mut dyn FnMut(&dyn erased_serde::Serialize),
-            _o: Marker<'o, Db>,
+        struct Op<'p0, Db: Database, S> {
+            inspection: crate::zalsa::IngredientInspection<'p0, Db>,
+            serializer: S,
         }
-        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
+        impl<'p0, Db: Database, S: serde::Serializer> Dispatch<Db> for Op<'p0, Db, S> {
             type Out<'a>
-                = ()
+                = Result<S::Ok, S::Error>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
             where
                 Self: 'a,
             {
-                ingredient.serialize(self._inspection, self._f)
+                ingredient.serialize(self.inspection, self.serializer)
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
                 Self: 'a,
             {
-                <() as Absent>::absent()
+                Err(serde::ser::Error::custom(
+                    "the storage has no ingredient at this index",
+                ))
             }
         }
+        let op = Op {
+            inspection,
+            serializer,
+        };
         match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
-                self.jars,
-                slot,
-                Op {
-                    _inspection,
-                    _f,
-                    _o: ::std::marker::PhantomData,
-                },
-            ),
-            None => <() as Absent>::absent(),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, op),
+            None => <Op<'_, Db, S> as Dispatch<Db>>::absent(op),
         }
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn serialize_with_errors(
+    pub(crate) fn serialize_with_errors<S: serde::Serializer>(
         &self,
         inspection: crate::zalsa::IngredientInspection<'z, Db>,
-        _errors: &'z crate::save::SaveContext,
-        f: &mut dyn FnMut(&dyn erased_serde::Serialize),
-    ) {
+        errors: &'z crate::save::SaveContext,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, 'p0, Db: Database> {
+        struct Op<'o, 'p0, Db: Database, S> {
             inspection: crate::zalsa::IngredientInspection<'p0, Db>,
-            _errors: &'o crate::save::SaveContext,
-            f: &'o mut dyn FnMut(&dyn erased_serde::Serialize),
-            _o: Marker<'o, Db>,
+            errors: &'o crate::save::SaveContext,
+            serializer: S,
         }
-        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
+        impl<'o, 'p0, Db: Database, S: serde::Serializer> Dispatch<Db> for Op<'o, 'p0, Db, S> {
             type Out<'a>
-                = ()
+                = Result<S::Ok, S::Error>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
             where
                 Self: 'a,
             {
-                ingredient.serialize_with_errors(self.inspection, self._errors, self.f)
+                ingredient.serialize_with_errors(self.inspection, self.errors, self.serializer)
             }
             fn absent<'a>(self) -> Self::Out<'a>
             where
                 Self: 'a,
             {
-                <() as Absent>::absent()
+                Err(serde::ser::Error::custom(
+                    "the storage has no ingredient at this index",
+                ))
             }
         }
+        let op = Op {
+            inspection,
+            errors,
+            serializer,
+        };
         match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
-                self.jars,
-                slot,
-                Op {
-                    inspection,
-                    _errors,
-                    f,
-                    _o: ::std::marker::PhantomData,
-                },
-            ),
-            None => <() as Absent>::absent(),
+            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(self.jars, slot, op),
+            None => <Op<'_, '_, Db, S> as Dispatch<Db>>::absent(op),
         }
     }
 

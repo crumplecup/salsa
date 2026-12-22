@@ -87,17 +87,11 @@ fn a_segmented_state_whose_pages_interleave_restores_without_holes() {
     let numbers = populate(&db);
     let mut header = Vec::new();
     let mut segments = Vec::new();
-    salsa::PersistenceExt::save_segments::<rmp_serde::encode::Error>(
+    salsa::PersistenceExt::save_segments(
         &mut db,
-        |part| {
-            rmp_serde::encode::write(&mut header, part)?;
-            Ok(())
-        },
-        |segment, part| {
-            let mut bytes = Vec::new();
-            rmp_serde::encode::write(&mut bytes, part)?;
-            segments.push((segment.index, bytes));
-            Ok(())
+        &mut BytesSink {
+            header: &mut header,
+            segments: &mut segments,
         },
     )
     .unwrap();
@@ -132,4 +126,29 @@ fn a_state_that_says_an_ingredient_that_does_not_exist_owns_a_page_is_refused() 
     .unwrap_err();
     let text = format!("{:?}", eyre::Report::new(error));
     assert!(text.contains("9999"), "{text}");
+}
+
+/// Collects the header and each ingredient as the bytes MessagePack writes.
+struct BytesSink<'a> {
+    header: &'a mut Vec<u8>,
+    segments: &'a mut Vec<(u32, Vec<u8>)>,
+}
+
+impl salsa::SegmentSink for BytesSink<'_> {
+    type Error = rmp_serde::encode::Error;
+
+    fn header<T: serde::Serialize>(&mut self, part: &T) -> Result<(), Self::Error> {
+        rmp_serde::encode::write(self.header, part)
+    }
+
+    fn segment<T: serde::Serialize>(
+        &mut self,
+        segment: salsa::Segment,
+        part: &T,
+    ) -> Result<(), Self::Error> {
+        let mut bytes = Vec::new();
+        rmp_serde::encode::write(&mut bytes, part)?;
+        self.segments.push((segment.index, bytes));
+        Ok(())
+    }
 }
