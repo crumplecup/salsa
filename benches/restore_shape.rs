@@ -27,12 +27,25 @@
 //!
 //! Database-owning benchmarks use single-iteration samples to avoid batching multiple databases.
 
+use salsa::PersistenceExt;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::fmt;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use salsa::Database;
+
+trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<Forest> + salsa::Has<total> {}
+
+#[salsa::db(jars(Node, Forest, total))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 const TREES: usize = 512;
 const SAMPLES: u32 = 10;
@@ -126,7 +139,7 @@ const CASES: [Case; 24] = cases();
 fn main() {
     for shape in SHAPES {
         let snapshot = snapshot(shape);
-        let mut db = salsa::DatabaseImpl::default();
+        let mut db = TestDb::default();
         let restoring = counting(|| restore(&mut db, &snapshot));
         let reading = counting(|| {
             black_box(read_trees(&db, TREES, false));
@@ -150,7 +163,7 @@ fn main() {
 #[divan::bench(args = SHAPES, sample_count = SAMPLES, sample_size = 1)]
 fn scratch(bencher: divan::Bencher, shape: &Shape) {
     bencher
-        .with_inputs(salsa::DatabaseImpl::default)
+        .with_inputs(TestDb::default)
         .bench_local_refs(|db| {
             let ran = RAN.load(Ordering::Relaxed);
             black_box(timed_scratch(db, *shape));
@@ -164,7 +177,7 @@ fn restore_read(bencher: divan::Bencher, case: &Case) {
     let snapshot = snapshot(case.shape);
     let trees = TREES * case.read / 1000;
     bencher
-        .with_inputs(salsa::DatabaseImpl::default)
+        .with_inputs(TestDb::default)
         .bench_local_refs(|db| {
             let ran = RAN.load(Ordering::Relaxed);
             black_box(timed_restored(db, &snapshot, trees, case.spread));
@@ -190,7 +203,7 @@ struct Forest {
 static RAN: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn total(db: &dyn Database, node: Node) -> usize {
+fn total(db: &impl Needs, node: Node) -> usize {
     RAN.fetch_add(1, Ordering::Relaxed);
     node.children(db)
         .iter()
@@ -205,8 +218,8 @@ fn nodes(shape: Shape) -> usize {
         .sum()
 }
 
-fn build(db: &mut salsa::DatabaseImpl, shape: Shape) {
-    fn grow(db: &mut salsa::DatabaseImpl, shape: Shape, level: usize, next: &mut usize) -> Node {
+fn build(db: &mut TestDb, shape: Shape) {
+    fn grow(db: &mut TestDb, shape: Shape, level: usize, next: &mut usize) -> Node {
         let children = if level == shape.depth {
             Vec::new()
         } else {
@@ -223,7 +236,7 @@ fn build(db: &mut salsa::DatabaseImpl, shape: Shape) {
 }
 
 /// The totals of `count` trees: the first ones, or ones spread evenly.
-fn read_trees(db: &dyn Database, count: usize, spread: bool) -> usize {
+fn read_trees(db: &impl Needs, count: usize, spread: bool) -> usize {
     let roots = Forest::get(db).roots(db);
     let stride = if spread && count > 0 {
         TREES / count
@@ -237,16 +250,16 @@ fn read_trees(db: &dyn Database, count: usize, spread: bool) -> usize {
 
 /// A database that computed everything, as the bytes that restore it.
 fn snapshot(shape: Shape) -> Vec<u8> {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     build(&mut db, shape);
     black_box(read_trees(&db, TREES, false));
-    let db: &mut dyn Database = &mut db;
+    let db = &mut db;
     rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
 }
 
 /// What `scratch` times, in a function of its own so that a profiler can pick it out from what is built around it.
 #[inline(never)]
-fn timed_scratch(db: &mut salsa::DatabaseImpl, shape: Shape) -> usize {
+fn timed_scratch(db: &mut TestDb, shape: Shape) -> usize {
     build(db, shape);
     read_trees(db, TREES, false)
 }
@@ -254,7 +267,7 @@ fn timed_scratch(db: &mut salsa::DatabaseImpl, shape: Shape) -> usize {
 /// What `restore_read` times.
 #[inline(never)]
 fn timed_restored(
-    db: &mut salsa::DatabaseImpl,
+    db: &mut TestDb,
     snapshot: &[u8],
     trees: usize,
     spread: bool,
@@ -264,8 +277,8 @@ fn timed_restored(
 }
 
 #[inline(never)]
-fn restore(db: &mut salsa::DatabaseImpl, snapshot: &[u8]) {
-    <dyn Database>::deserialize(db, &mut rmp_serde::Deserializer::from_read_ref(snapshot))
+fn restore(db: &mut TestDb, snapshot: &[u8]) {
+    salsa::PersistenceExt::deserialize(db, &mut rmp_serde::Deserializer::from_read_ref(snapshot))
         .expect("the snapshot restores");
 }
 

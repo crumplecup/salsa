@@ -6,7 +6,19 @@
 use std::fmt::Write;
 use std::hint::black_box;
 
-use salsa::{Database, DatabaseImpl};
+use salsa::{Database, };
+
+trait Needs: salsa::Database + salsa::Has<File> + salsa::Has<Name<'static>> + salsa::Has<Project> + salsa::Has<ModuleName<'static>> + salsa::Has<Scope<'static>> + salsa::Has<Definition<'static>> + salsa::Has<Symbol<'static>> + salsa::Has<resolve_module> + salsa::Has<module_scope> + salsa::Has<resolve_symbol> + salsa::Has<inferred_type> {}
+
+#[salsa::db(jars(File, Name<'static>, Project, ModuleName<'static>, Scope<'static>, Definition<'static>, Symbol<'static>, resolve_module, module_scope, resolve_symbol, inferred_type))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 fn main() {
     divan::main();
@@ -14,7 +26,7 @@ fn main() {
 
 #[divan::bench]
 fn interleaved_query_and_field_reads_same_revision(bencher: divan::Bencher) {
-    let db = DatabaseImpl::default();
+    let db = TestDb::default();
     let modules: Vec<_> = (0..32).map(|i| format!("module{i}")).collect();
     let mut names: Vec<_> = (0..32).map(|i| format!("var{i}")).collect();
 
@@ -37,7 +49,7 @@ fn interleaved_query_and_field_reads_same_revision(bencher: divan::Bencher) {
     bencher.bench_local(|| inspect_symbols(&db, project, &modules, &names));
 }
 
-fn inspect_symbols(db: &dyn Database, project: Project, modules: &[String], names: &[String]) {
+fn inspect_symbols(db: &impl Needs, project: Project, modules: &[String], names: &[String]) {
     for module in modules {
         let file = resolve_module(db, project, ModuleName::new(db, module.as_str()));
         let scope = module_scope(db, file);
@@ -82,7 +94,7 @@ struct ModuleName<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn resolve_module<'db>(db: &'db dyn Database, project: Project, module: ModuleName<'db>) -> File {
+fn resolve_module<'db>(db: &'db impl Needs, project: Project, module: ModuleName<'db>) -> File {
     let name = module.text(db).as_str();
     *project
         .files(db)
@@ -113,7 +125,7 @@ struct Definition<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn module_scope(db: &dyn Database, file: File) -> Scope<'_> {
+fn module_scope(db: &impl Needs, file: File) -> Scope<'_> {
     let definitions = file
         .source(db)
         .lines()
@@ -135,7 +147,7 @@ struct Symbol<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn resolve_symbol<'db>(db: &'db dyn Database, symbol: Symbol<'db>) -> Definition<'db> {
+fn resolve_symbol<'db>(db: &'db impl Needs, symbol: Symbol<'db>) -> Definition<'db> {
     let name = symbol.name(db);
     *symbol
         .scope(db)
@@ -146,7 +158,7 @@ fn resolve_symbol<'db>(db: &'db dyn Database, symbol: Symbol<'db>) -> Definition
 }
 
 #[salsa::tracked(returns(copy))]
-fn inferred_type<'db>(db: &'db dyn Database, definition: Definition<'db>) -> Name<'db> {
+fn inferred_type<'db>(db: &'db impl Needs, definition: Definition<'db>) -> Name<'db> {
     let ty = if definition.literal(db).starts_with('"') {
         "str"
     } else {

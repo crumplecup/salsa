@@ -14,10 +14,23 @@
 //! Database-owning benchmarks use single-iteration samples to avoid batching
 //! multiple databases, and 20 samples to keep their setup cost bounded.
 
+use salsa::PersistenceExt;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Setter};
+
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Sheet> + salsa::Has<Style> + salsa::Has<render> + salsa::Has<summary> {}
+
+#[salsa::db(jars(Cell, Sheet, Style, render, summary))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 const CELLS: &[usize] = &[256, 2_048];
 
@@ -91,9 +104,9 @@ fn save_restored_unread(bencher: divan::Bencher, cells: usize) {
 fn restore(bencher: divan::Bencher, cells: usize) {
     let saved = save_whole(&mut computed(cells));
     bencher
-        .with_inputs(salsa::DatabaseImpl::default)
+        .with_inputs(TestDb::default)
         .bench_local_refs(|db| {
-            <dyn Database>::try_deserialize(
+            salsa::PersistenceExt::try_deserialize(
                 db,
                 &mut rmp_serde::Deserializer::new(black_box(saved.as_slice())),
             )
@@ -111,7 +124,7 @@ fn restore(bencher: divan::Bencher, cells: usize) {
 fn restore_segments(bencher: divan::Bencher, cells: usize) {
     let saved = save_segmented(&mut computed(cells));
     bencher
-        .with_inputs(salsa::DatabaseImpl::default)
+        .with_inputs(TestDb::default)
         .bench_local_refs(|db| restore_segmented_into(db, black_box(&saved)));
 }
 
@@ -171,7 +184,7 @@ fn verify_after_restore(bencher: divan::Bencher, cells: usize) {
         .with_inputs(|| restore_whole(&saved))
         .bench_local_refs(|db| {
             let rendered = RENDERED.load(Ordering::Relaxed);
-            <dyn Database>::verify_persisted_memos(black_box(db));
+            salsa::PersistenceExt::verify_persisted_memos(black_box(db));
             assert_eq!(RENDERED.load(Ordering::Relaxed), rendered);
         });
 }
@@ -190,7 +203,7 @@ fn verify_after_edit(bencher: divan::Bencher, cells: usize) {
         .with_inputs(|| restored_with_edit(&saved))
         .bench_local_refs(|db| {
             let rendered = RENDERED.load(Ordering::Relaxed);
-            <dyn Database>::verify_persisted_memos(black_box(db));
+            salsa::PersistenceExt::verify_persisted_memos(black_box(db));
             assert_eq!(RENDERED.load(Ordering::Relaxed), rendered + 1);
         });
 }
@@ -212,7 +225,7 @@ fn verify_by_closure_after_edit(bencher: divan::Bencher, cells: usize) {
         .with_inputs(|| restored_with_edit(&saved))
         .bench_local_refs(|db| {
             let rendered = RENDERED.load(Ordering::Relaxed);
-            let db: &dyn Database = black_box(db);
+            let db = black_box(db);
             db.verify_persisted_memos_by_closure_part(0, 1);
             db.verify_persisted_memos();
             assert_eq!(RENDERED.load(Ordering::Relaxed), rendered + 1);
@@ -245,14 +258,14 @@ static RENDERED: AtomicUsize = AtomicUsize::new(0);
 /// A value large enough that encoding and decoding it is a measurable part of
 /// saving and reading.
 #[salsa::tracked(returns(ref), persist)]
-fn render(db: &dyn Database, cell: Cell) -> String {
+fn render(db: &impl Needs, cell: Cell) -> String {
     RENDERED.fetch_add(1, Ordering::Relaxed);
     let width = Style::get(db).width(db);
     format!("{:>width$}", cell.value(db))
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn summary(db: &dyn Database) -> usize {
+fn summary(db: &impl Needs) -> usize {
     Sheet::get(db)
         .cells(db)
         .iter()
@@ -260,8 +273,8 @@ fn summary(db: &dyn Database) -> usize {
         .sum()
 }
 
-fn computed(cells: usize) -> salsa::DatabaseImpl {
-    let db = salsa::DatabaseImpl::default();
+fn computed(cells: usize) -> TestDb {
+    let db = TestDb::default();
     Style::new(&db, 32);
     let cells = (0..cells).map(|value| Cell::new(&db, value)).collect();
     Sheet::new(&db, cells);
@@ -269,7 +282,7 @@ fn computed(cells: usize) -> salsa::DatabaseImpl {
     db
 }
 
-fn read_all(db: &dyn Database) -> usize {
+fn read_all(db: &impl Needs) -> usize {
     Sheet::get(db)
         .cells(db)
         .iter()
@@ -277,22 +290,22 @@ fn read_all(db: &dyn Database) -> usize {
         .sum()
 }
 
-fn restored_with_edit(saved: &[u8]) -> salsa::DatabaseImpl {
+fn restored_with_edit(saved: &[u8]) -> TestDb {
     let mut db = restore_whole(saved);
     let cell = Sheet::get(&db).cells(&db)[0];
     cell.set_value(&mut db).to(usize::MAX);
     db
 }
 
-fn save_whole(db: &mut salsa::DatabaseImpl) -> Vec<u8> {
-    let db: &mut dyn Database = db;
+fn save_whole(db: &mut TestDb) -> Vec<u8> {
+    let db = db;
     db.verify_persisted_memos();
     rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
 }
 
-fn restore_whole(saved: &[u8]) -> salsa::DatabaseImpl {
-    let mut db = salsa::DatabaseImpl::default();
-    <dyn Database>::try_deserialize(&mut db, &mut rmp_serde::Deserializer::new(saved))
+fn restore_whole(saved: &[u8]) -> TestDb {
+    let mut db = TestDb::default();
+    salsa::PersistenceExt::try_deserialize(&mut db, &mut rmp_serde::Deserializer::new(saved))
         .expect("the snapshot restores");
     db
 }
@@ -303,8 +316,8 @@ struct Segments {
     segments: Vec<(u32, Vec<u8>)>,
 }
 
-fn save_segmented(db: &mut salsa::DatabaseImpl) -> Segments {
-    let db: &mut dyn Database = db;
+fn save_segmented(db: &mut TestDb) -> Segments {
+    let db = db;
     db.verify_persisted_memos();
     let mut header = Vec::new();
     let mut segments = Vec::new();
@@ -321,10 +334,10 @@ fn save_segmented(db: &mut salsa::DatabaseImpl) -> Segments {
     Segments { header, segments }
 }
 
-fn restore_segmented_into(db: &mut salsa::DatabaseImpl, saved: &Segments) {
+fn restore_segmented_into(db: &mut TestDb, saved: &Segments) {
     let header: salsa::SegmentHeader =
         rmp_serde::from_slice(&saved.header).expect("the header restores");
-    let mut restore = <dyn Database>::begin_restore(db, header).expect("the manifest is valid");
+    let mut restore = salsa::PersistenceExt::begin_restore(db, header).expect("the manifest is valid");
     for (index, bytes) in &saved.segments {
         restore
             .restore_segment(*index, &mut rmp_serde::Deserializer::new(bytes.as_slice()))

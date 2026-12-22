@@ -15,6 +15,18 @@ use std::sync::{Arc, Mutex};
 
 use salsa::{Database, SpillKey, SpillStore};
 
+trait Needs: salsa::Database + salsa::Has<Item> + salsa::Has<described> {}
+
+#[salsa::db(jars(Item, described))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 const KEYS: &[usize] = &[256, 2_048];
 
 fn main() {
@@ -115,7 +127,7 @@ static DESCRIBED: AtomicUsize = AtomicUsize::new(0);
 /// A value large enough that encoding and decoding it is a measurable part of
 /// spilling and reading back.
 #[salsa::tracked(returns(ref), persist)]
-fn described(db: &dyn Database, item: Item) -> String {
+fn described(db: &impl Needs, item: Item) -> String {
     DESCRIBED.fetch_add(1, Ordering::Relaxed);
     format!("{:>32}", item.value(db))
 }
@@ -136,14 +148,14 @@ impl SpillStore for MemoryStore {
     }
 }
 
-fn computed(keys: usize) -> (salsa::DatabaseImpl, Vec<Item>) {
-    let db = salsa::DatabaseImpl::default();
+fn computed(keys: usize) -> (TestDb, Vec<Item>) {
+    let db = TestDb::default();
     let items: Vec<_> = (0..keys).map(|value| Item::new(&db, value)).collect();
     read_all(&db, &items);
     (db, items)
 }
 
-fn read_all(db: &dyn Database, items: &[Item]) -> usize {
+fn read_all(db: &impl Needs, items: &[Item]) -> usize {
     items
         .iter()
         .map(|&item| described(db, black_box(item)).len())

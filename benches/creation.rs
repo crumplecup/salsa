@@ -2,6 +2,18 @@ use std::hint::black_box;
 
 use salsa::Setter;
 
+trait Needs: salsa::Database + salsa::Has<WarmupInput> + salsa::Has<InputValue> + salsa::Has<InternInput> + salsa::Has<InternedValue<'static>> + salsa::Has<TrackedInput> + salsa::Has<TrackedValue<'static>> + salsa::Has<warmup_query> + salsa::Has<create_tracked> + salsa::Has<create_repeated> + salsa::Has<intern_distinct_values> + salsa::Has<intern_same_value> {}
+
+#[salsa::db(jars(WarmupInput, InputValue, InternInput, InternedValue<'static>, TrackedInput, TrackedValue<'static>, warmup_query, create_tracked, create_repeated, intern_distinct_values, intern_same_value))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 const MANY: usize = 256;
 const TRACKED_FEW: usize = 32;
 
@@ -14,7 +26,7 @@ fn main() {
 fn input_create_many(bencher: divan::Bencher, inputs: usize) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             warm_db(&db);
             db
         })
@@ -31,7 +43,7 @@ fn input_create_many(bencher: divan::Bencher, inputs: usize) {
 fn intern_distinct_many(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             warm_db(&db);
             let input = InternInput::new(black_box(&db), black_box(MANY), black_box(1));
             (db, input)
@@ -47,7 +59,7 @@ fn intern_distinct_many(bencher: divan::Bencher) {
 fn intern_same_many(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             warm_db(&db);
             let warm_input = InternInput::new(black_box(&db), black_box(MANY), black_box(1));
             let sum = intern_same_value(black_box(&db), black_box(warm_input));
@@ -77,11 +89,11 @@ fn tracked_create_repeated(bencher: divan::Bencher) {
 
 fn bench_tracked_create(
     bencher: divan::Bencher,
-    create: fn(&dyn salsa::Database, TrackedInput) -> usize,
+    create: fn(&TestDb, TrackedInput) -> usize,
 ) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             warm_db(&db);
             let input = TrackedInput::new(black_box(&db), black_box(MANY), black_box(1));
             (db, input)
@@ -106,11 +118,11 @@ fn tracked_reuse_repeated(bencher: divan::Bencher) {
 
 fn bench_tracked_reuse(
     bencher: divan::Bencher,
-    create: fn(&dyn salsa::Database, TrackedInput) -> usize,
+    create: fn(&TestDb, TrackedInput) -> usize,
 ) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             warm_db(&db);
             let input = TrackedInput::new(black_box(&db), black_box(MANY), black_box(1));
             let sum = create(black_box(&db), black_box(input));
@@ -129,7 +141,7 @@ fn bench_tracked_reuse(
 fn tracked_reuse_few(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             warm_db(&db);
             let input = TrackedInput::new(black_box(&db), black_box(MANY), black_box(1));
             let sum = create_tracked(black_box(&db), black_box(input));
@@ -145,7 +157,7 @@ fn tracked_reuse_few(bencher: divan::Bencher) {
         });
 }
 
-fn warm_db(db: &salsa::DatabaseImpl) {
+fn warm_db(db: &TestDb) {
     let input = WarmupInput::new(black_box(db), black_box(13));
     let value = warmup_query(black_box(db), black_box(input));
     assert_eq!(black_box(value), 13);
@@ -159,7 +171,7 @@ struct WarmupInput {
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn warmup_query(db: &dyn salsa::Database, input: WarmupInput) -> usize {
+fn warmup_query(db: &impl Needs, input: WarmupInput) -> usize {
     input.value(db)
 }
 
@@ -202,18 +214,18 @@ struct TrackedValue<'db> {
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn create_tracked(db: &dyn salsa::Database, input: TrackedInput) -> usize {
+fn create_tracked(db: &impl Needs, input: TrackedInput) -> usize {
     create_tracked_with(db, input, |index| index)
 }
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn create_repeated(db: &dyn salsa::Database, input: TrackedInput) -> usize {
+fn create_repeated(db: &impl Needs, input: TrackedInput) -> usize {
     create_tracked_with(db, input, |_| 0)
 }
 
 fn create_tracked_with(
-    db: &dyn salsa::Database,
+    db: &impl Needs,
     input: TrackedInput,
     key: impl Fn(usize) -> usize,
 ) -> usize {
@@ -232,7 +244,7 @@ fn create_tracked_with(
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn intern_distinct_values(db: &dyn salsa::Database, input: InternInput) -> usize {
+fn intern_distinct_values(db: &impl Needs, input: InternInput) -> usize {
     let count = input.count(db);
     let value = input.value(db);
     let mut sum = 0;
@@ -248,7 +260,7 @@ fn intern_distinct_values(db: &dyn salsa::Database, input: InternInput) -> usize
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn intern_same_value(db: &dyn salsa::Database, input: InternInput) -> usize {
+fn intern_same_value(db: &impl Needs, input: InternInput) -> usize {
     let count = input.count(db);
     let value = input.value(db);
     let mut sum = 0;

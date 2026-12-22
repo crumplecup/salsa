@@ -29,11 +29,24 @@
 //!
 //! Database-owning benchmarks use single-iteration samples to avoid batching multiple databases.
 
+use salsa::PersistenceExt;
 use std::fmt;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Setter};
+
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Row> + salsa::Has<Sheet> + salsa::Has<Settings> + salsa::Has<render> + salsa::Has<row_sum> {}
+
+#[salsa::db(jars(Cell, Row, Sheet, Settings, render, row_sum))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 const ROWS: usize = 2_000;
 const WIDTH: usize = 8;
@@ -110,7 +123,7 @@ const CASES: &[Case] = &[
 #[divan::bench(args = WORKS, sample_count = SAMPLES, sample_size = 1)]
 fn scratch(bencher: divan::Bencher, work: usize) {
     bencher
-        .with_inputs(salsa::DatabaseImpl::default)
+        .with_inputs(TestDb::default)
         .bench_local_refs(|db| {
             let ran = RENDERED.load(Ordering::Relaxed);
             let sum = timed_scratch(db, work, ROWS);
@@ -123,7 +136,7 @@ fn scratch(bencher: divan::Bencher, work: usize) {
 #[divan::bench(args = WORKS, sample_count = SAMPLES, sample_size = 1)]
 fn scratch_partial(bencher: divan::Bencher, work: usize) {
     bencher
-        .with_inputs(salsa::DatabaseImpl::default)
+        .with_inputs(TestDb::default)
         .bench_local_refs(|db| {
             let ran = RENDERED.load(Ordering::Relaxed);
             let sum = timed_scratch(db, work, ROWS / 10);
@@ -137,7 +150,7 @@ fn scratch_partial(bencher: divan::Bencher, work: usize) {
 fn restore_unchanged(bencher: divan::Bencher, work: usize) {
     let snapshot = snapshot(work);
     bencher
-        .with_inputs(salsa::DatabaseImpl::default)
+        .with_inputs(TestDb::default)
         .bench_local_refs(|db| {
             let ran = RENDERED.load(Ordering::Relaxed);
             let sum = timed_restored(db, &snapshot, ROWS);
@@ -151,7 +164,7 @@ fn restore_unchanged(bencher: divan::Bencher, work: usize) {
 fn restore_partial(bencher: divan::Bencher, work: usize) {
     let snapshot = snapshot(work);
     bencher
-        .with_inputs(salsa::DatabaseImpl::default)
+        .with_inputs(TestDb::default)
         .bench_local_refs(|db| {
             let ran = RENDERED.load(Ordering::Relaxed);
             let sum = timed_restored(db, &snapshot, ROWS / 10);
@@ -165,7 +178,7 @@ fn restore_partial(bencher: divan::Bencher, work: usize) {
 fn restore_then_edit(bencher: divan::Bencher, case: &Case) {
     let snapshot = snapshot(case.work);
     bencher
-        .with_inputs(salsa::DatabaseImpl::default)
+        .with_inputs(TestDb::default)
         .bench_local_refs(|db| {
             let ran = RENDERED.load(Ordering::Relaxed);
             let (sum, edited) = timed_restored_edit(db, &snapshot, case.changed);
@@ -179,7 +192,7 @@ fn restore_then_edit(bencher: divan::Bencher, case: &Case) {
 fn live_incremental(bencher: divan::Bencher, case: &Case) {
     bencher
         .with_inputs(|| {
-            let mut db = salsa::DatabaseImpl::default();
+            let mut db = TestDb::default();
             build_and_read(&mut db, case.work, ROWS);
             db
         })
@@ -196,7 +209,7 @@ fn live_incremental(bencher: divan::Bencher, case: &Case) {
 fn save_all(bencher: divan::Bencher, work: usize) {
     bencher
         .with_inputs(|| {
-            let mut db = salsa::DatabaseImpl::default();
+            let mut db = TestDb::default();
             build_and_read(&mut db, work, ROWS);
             db
         })
@@ -212,7 +225,7 @@ const SCALES: &[usize] = &[2_000, 10_000, 40_000];
 #[divan::bench(args = SCALES, sample_count = 5, sample_size = 1)]
 fn scale_scratch(bencher: divan::Bencher, rows: usize) {
     bencher
-        .with_inputs(salsa::DatabaseImpl::default)
+        .with_inputs(TestDb::default)
         .bench_local_refs(|db| {
             black_box(build_and_read_rows(db, 0, rows, rows));
         });
@@ -221,12 +234,12 @@ fn scale_scratch(bencher: divan::Bencher, rows: usize) {
 /// Restoring, as the database grows, with the same free queries: what it costs a memo to be restored.
 #[divan::bench(args = SCALES, sample_count = 5, sample_size = 1)]
 fn scale_restore(bencher: divan::Bencher, rows: usize) {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     build_and_read_rows(&mut db, 0, rows, rows);
     let snapshot = save(&mut db);
     drop(db);
     bencher
-        .with_inputs(salsa::DatabaseImpl::default)
+        .with_inputs(TestDb::default)
         .bench_local_refs(|db| {
             restore(db, &snapshot);
             black_box(read_rows(db, rows));
@@ -265,7 +278,7 @@ struct Settings {
 static RENDERED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn render(db: &dyn Database, cell: Cell) -> usize {
+fn render(db: &impl Needs, cell: Cell) -> usize {
     RENDERED.fetch_add(1, Ordering::Relaxed);
     let mut hash = cell.value(db) as u64;
     for step in 0..Settings::get(db).work(db) as u64 {
@@ -275,7 +288,7 @@ fn render(db: &dyn Database, cell: Cell) -> usize {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn row_sum(db: &dyn Database, row: Row) -> usize {
+fn row_sum(db: &impl Needs, row: Row) -> usize {
     let first = row.first(db);
     Sheet::get(db).cells(db)[first..first + WIDTH]
         .iter()
@@ -284,13 +297,13 @@ fn row_sum(db: &dyn Database, row: Row) -> usize {
 }
 
 /// The inputs of a new database, and the answers of the first `rows` rows.
-fn build_and_read(db: &mut salsa::DatabaseImpl, work: usize, rows: usize) -> usize {
+fn build_and_read(db: &mut TestDb, work: usize, rows: usize) -> usize {
     build_and_read_rows(db, work, ROWS, rows)
 }
 
 /// A sheet of `total` rows, and the answers of the first `read` of them.
 fn build_and_read_rows(
-    db: &mut salsa::DatabaseImpl,
+    db: &mut TestDb,
     work: usize,
     total: usize,
     read: usize,
@@ -304,7 +317,7 @@ fn build_and_read_rows(
     read_rows(db, read)
 }
 
-fn read_rows(db: &dyn Database, rows: usize) -> usize {
+fn read_rows(db: &impl Needs, rows: usize) -> usize {
     let sheet = Sheet::get(db);
     (0..rows)
         .map(|row| row_sum(db, black_box(sheet.rows(db)[row])))
@@ -312,7 +325,7 @@ fn read_rows(db: &dyn Database, rows: usize) -> usize {
 }
 
 /// Changes `changed` of every thousand cells, spread evenly, and says how many.
-fn edit(db: &mut salsa::DatabaseImpl, changed: usize) -> usize {
+fn edit(db: &mut TestDb, changed: usize) -> usize {
     let cells = Sheet::get(db).cells(db).clone();
     let stride = 1000 / changed;
     let mut edited = 0;
@@ -326,25 +339,25 @@ fn edit(db: &mut salsa::DatabaseImpl, changed: usize) -> usize {
 
 /// A database that computed everything, as the bytes that restore it.
 fn snapshot(work: usize) -> Vec<u8> {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     build_and_read(&mut db, work, ROWS);
     save(&mut db)
 }
 
-fn save(db: &mut salsa::DatabaseImpl) -> Vec<u8> {
-    let db: &mut dyn Database = db;
+fn save(db: &mut TestDb) -> Vec<u8> {
+    let db = db;
     rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
 }
 
 /// What `scratch` times, in a function of its own so that a profiler can pick it out from what is built around it.
 #[inline(never)]
-fn timed_scratch(db: &mut salsa::DatabaseImpl, work: usize, rows: usize) -> usize {
+fn timed_scratch(db: &mut TestDb, work: usize, rows: usize) -> usize {
     build_and_read(db, work, rows)
 }
 
 /// What `restore_unchanged` and `restore_partial` time.
 #[inline(never)]
-fn timed_restored(db: &mut salsa::DatabaseImpl, snapshot: &[u8], rows: usize) -> usize {
+fn timed_restored(db: &mut TestDb, snapshot: &[u8], rows: usize) -> usize {
     restore(db, snapshot);
     read_rows(db, rows)
 }
@@ -352,7 +365,7 @@ fn timed_restored(db: &mut salsa::DatabaseImpl, snapshot: &[u8], rows: usize) ->
 /// What `restore_then_edit` times: the restore, the edit, and reading everything.
 #[inline(never)]
 fn timed_restored_edit(
-    db: &mut salsa::DatabaseImpl,
+    db: &mut TestDb,
     snapshot: &[u8],
     changed: usize,
 ) -> (usize, usize) {
@@ -369,13 +382,13 @@ fn timed_restored_edit(
 
 /// What `live_incremental` times: the edit and reading everything.
 #[inline(never)]
-fn timed_edit(db: &mut salsa::DatabaseImpl, changed: usize) -> (usize, usize) {
+fn timed_edit(db: &mut TestDb, changed: usize) -> (usize, usize) {
     let edited = edit(db, changed);
     (read_rows(db, ROWS), edited)
 }
 
 #[inline(never)]
-fn restore(db: &mut salsa::DatabaseImpl, snapshot: &[u8]) {
-    <dyn Database>::deserialize(db, &mut rmp_serde::Deserializer::from_read_ref(snapshot))
+fn restore(db: &mut TestDb, snapshot: &[u8]) {
+    salsa::PersistenceExt::deserialize(db, &mut rmp_serde::Deserializer::from_read_ref(snapshot))
         .expect("the snapshot restores");
 }

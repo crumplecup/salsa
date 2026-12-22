@@ -18,9 +18,22 @@
 //!
 //! Database-owning benchmarks use single-iteration samples to avoid batching multiple databases.
 
+use salsa::PersistenceExt;
 use std::hint::black_box;
 
 use salsa::{Database, Setter};
+
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Row> + salsa::Has<Sheet> + salsa::Has<Unrelated> + salsa::Has<render> + salsa::Has<row_sum> {}
+
+#[salsa::db(jars(Cell, Row, Sheet, Unrelated, render, row_sum))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 const ROWS: &[usize] = &[2_000, 20_000];
 const WIDTH: usize = 8;
@@ -50,8 +63,8 @@ fn restored(bencher: divan::Bencher, rows: usize) {
     let saved = save(&mut computed(rows, false));
     bencher
         .with_inputs(|| {
-            let mut db = salsa::DatabaseImpl::default();
-            <dyn Database>::try_deserialize(&mut db, &mut rmp_serde::Deserializer::new(&saved[..]))
+            let mut db = TestDb::default();
+            salsa::PersistenceExt::try_deserialize(&mut db, &mut rmp_serde::Deserializer::new(&saved[..]))
                 .expect("the snapshot restores");
             // What is read once is decoded, and verified.
             read_rows(&db, rows);
@@ -89,12 +102,12 @@ struct Unrelated {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn render(db: &dyn Database, cell: Cell) -> usize {
+fn render(db: &impl Needs, cell: Cell) -> usize {
     cell.value(db) * 3
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn row_sum(db: &dyn Database, row: Row) -> usize {
+fn row_sum(db: &impl Needs, row: Row) -> usize {
     let first = row.first(db);
     Sheet::get(db).cells(db)[first..first + WIDTH]
         .iter()
@@ -102,8 +115,8 @@ fn row_sum(db: &dyn Database, row: Row) -> usize {
         .sum()
 }
 
-fn computed(rows: usize, shuffled: bool) -> salsa::DatabaseImpl {
-    let db = salsa::DatabaseImpl::default();
+fn computed(rows: usize, shuffled: bool) -> TestDb {
+    let db = TestDb::default();
     Unrelated::new(&db, 0);
     let cells = (0..rows * WIDTH)
         .map(|value| Cell::new(&db, value))
@@ -130,7 +143,7 @@ fn computed(rows: usize, shuffled: bool) -> salsa::DatabaseImpl {
     db
 }
 
-fn read_rows(db: &dyn Database, rows: usize) -> usize {
+fn read_rows(db: &impl Needs, rows: usize) -> usize {
     let sheet = Sheet::get(db);
     (0..rows)
         .map(|row| row_sum(db, black_box(sheet.rows(db)[row])))
@@ -138,15 +151,15 @@ fn read_rows(db: &dyn Database, rows: usize) -> usize {
 }
 
 /// Change what nothing reads and read every row, which verifies each query by its memos.
-fn passes(db: &mut salsa::DatabaseImpl, rows: usize) {
+fn passes(db: &mut TestDb, rows: usize) {
     for version in 1..=PASSES {
         Unrelated::get(db).set_version(db).to(version);
         black_box(read_rows(db, rows));
     }
 }
 
-fn save(db: &mut salsa::DatabaseImpl) -> Vec<u8> {
-    let db: &mut dyn Database = db;
+fn save(db: &mut TestDb) -> Vec<u8> {
+    let db = db;
     db.verify_persisted_memos();
     rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
 }

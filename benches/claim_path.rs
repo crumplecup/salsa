@@ -9,6 +9,18 @@ use std::hint::black_box;
 
 use salsa::Setter;
 
+trait Needs: salsa::Database + salsa::Has<Round> + salsa::Has<Cell> + salsa::Has<root> {}
+
+#[salsa::db(jars(Round, Cell, root))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 const ROOTS: usize = 256;
 
 #[salsa::input]
@@ -25,12 +37,12 @@ struct Cell {
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn root(db: &dyn salsa::Database, round: Round, input: Cell) -> usize {
+fn root(db: &impl Needs, round: Round, input: Cell) -> usize {
     round.value(db) + input.value(db)
 }
 
 #[inline(never)]
-fn rerun(db: &mut salsa::DatabaseImpl, round: Round, cells: &[Cell], rounds: usize) -> usize {
+fn rerun(db: &mut TestDb, round: Round, cells: &[Cell], rounds: usize) -> usize {
     let mut sum = 0;
     for r in 0..rounds {
         round.set_value(db).to(r + 1);
@@ -46,7 +58,7 @@ fn main() {
         .nth(1)
         .and_then(|it| it.parse().ok())
         .unwrap_or(1);
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     let round = Round::new(&db, 0);
     let cells: Vec<Cell> = (0..ROOTS).map(|i| Cell::new(&db, i)).collect();
     for &cell in &cells {

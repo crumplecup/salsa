@@ -11,6 +11,18 @@ use std::hint::black_box;
 
 use salsa::Setter;
 
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Tick> + salsa::Has<Cells> + salsa::Has<middle> + salsa::Has<top> {}
+
+#[salsa::db(jars(Cell, Tick, Cells, middle, top))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 const MIDDLE: usize = 256;
 
 #[salsa::input]
@@ -33,18 +45,18 @@ struct Cells {
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn middle(db: &dyn salsa::Database, cell: Cell) -> usize {
+fn middle(db: &impl Needs, cell: Cell) -> usize {
     cell.value(db) + 1
 }
 
 #[salsa::tracked(returns(copy))]
 #[inline(never)]
-fn top(db: &dyn salsa::Database, cells: Cells) -> usize {
+fn top(db: &impl Needs, cells: Cells) -> usize {
     cells.list(db).iter().map(|&cell| middle(db, cell)).sum()
 }
 
 #[inline(never)]
-fn verify_rounds(db: &mut salsa::DatabaseImpl, tick: Tick, cells: Cells, rounds: usize) -> usize {
+fn verify_rounds(db: &mut TestDb, tick: Tick, cells: Cells, rounds: usize) -> usize {
     let mut sum = 0;
     for round in 0..rounds {
         tick.set_value(db).to(round + 1);
@@ -58,7 +70,7 @@ fn main() {
         .nth(1)
         .and_then(|it| it.parse().ok())
         .unwrap_or(1);
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     let list: Vec<Cell> = (0..MIDDLE).map(|value| Cell::new(&db, value)).collect();
     let cells = Cells::new(&db, list);
     let tick = Tick::new(&db, 0);

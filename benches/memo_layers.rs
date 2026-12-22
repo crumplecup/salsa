@@ -19,6 +19,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, MemoLayer, Setter};
 
+trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<Item> + salsa::Has<scaled> + salsa::Has<report> {}
+
+#[salsa::db(jars(Setting, Item, scaled, report))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 const KEYS: &[usize] = &[256, 2_048];
 
 const BASE: usize = 1;
@@ -110,7 +122,7 @@ struct Item {
 }
 
 #[salsa::tracked(returns(copy))]
-fn scaled(db: &dyn Database, item: Item) -> usize {
+fn scaled(db: &impl Needs, item: Item) -> usize {
     item.value(db) * Setting::get(db).value(db)
 }
 
@@ -119,7 +131,7 @@ static REPORTED: AtomicUsize = AtomicUsize::new(0);
 
 /// The expensive work downstream of the setting, which a layer spares.
 #[salsa::tracked(returns(ref))]
-fn report(db: &dyn Database, item: Item) -> String {
+fn report(db: &impl Needs, item: Item) -> String {
     REPORTED.fetch_add(1, Ordering::Relaxed);
     render(scaled(db, item))
 }
@@ -128,8 +140,8 @@ fn render(scaled: usize) -> String {
     (0..16).map(|line| format!("{line}: {scaled}\n")).collect()
 }
 
-fn computed(keys: usize) -> (salsa::DatabaseImpl, Setting, Vec<Item>) {
-    let db = salsa::DatabaseImpl::default();
+fn computed(keys: usize) -> (TestDb, Setting, Vec<Item>) {
+    let db = TestDb::default();
     let setting = Setting::new(&db, BASE);
     // Start at one: an item scaled to zero by either setting would be reused anyway.
     let items: Vec<_> = (1..=keys).map(|value| Item::new(&db, value)).collect();
@@ -137,7 +149,7 @@ fn computed(keys: usize) -> (salsa::DatabaseImpl, Setting, Vec<Item>) {
     (db, setting, items)
 }
 
-fn read_all(db: &dyn Database, items: &[Item]) -> usize {
+fn read_all(db: &impl Needs, items: &[Item]) -> usize {
     items
         .iter()
         .map(|&item| report(db, black_box(item)).len())
@@ -148,14 +160,14 @@ fn expected(keys: usize, setting: usize) -> usize {
     (1..=keys).map(|value| render(value * setting).len()).sum()
 }
 
-fn record_flip(db: &mut salsa::DatabaseImpl, setting: Setting, items: &[Item]) -> MemoLayer {
-    <dyn Database>::record_memo_layer(db);
+fn record_flip(db: &mut TestDb, setting: Setting, items: &[Item]) -> MemoLayer<TestDb> {
+    salsa::Database::record_memo_layer(db);
     setting.set_value(db).to(FLIPPED);
     assert_eq!(read_all(db, items), expected(items.len(), FLIPPED));
     setting.set_value(db).to(BASE);
-    <dyn Database>::end_memo_layer(db)
+    salsa::Database::end_memo_layer(db)
 }
 
-fn swap(db: &mut salsa::DatabaseImpl, layer: MemoLayer) -> MemoLayer {
-    <dyn Database>::swap_memo_layer(db, black_box(layer))
+fn swap(db: &mut TestDb, layer: MemoLayer<TestDb>) -> MemoLayer<TestDb> {
+    salsa::Database::swap_memo_layer(db, black_box(layer))
 }

@@ -20,11 +20,24 @@
 //!
 //! Database-owning benchmarks use single-iteration samples to avoid batching multiple databases.
 
+use salsa::PersistenceExt;
 use std::fmt;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Setter};
+
+trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<Forest> + salsa::Has<leaf_saved> + salsa::Has<leaf_left> + salsa::Has<total_saved> + salsa::Has<total_left> {}
+
+#[salsa::db(jars(Node, Forest, leaf_saved, leaf_left, total_saved, total_left))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 const TREES: usize = 512;
 const WIDTH: usize = 63;
@@ -138,7 +151,7 @@ fn main() {
 #[divan::bench(args = BUILDS, sample_count = SAMPLES, sample_size = 1)]
 fn scratch(bencher: divan::Bencher, leaves: &Leaves) {
     bencher
-        .with_inputs(salsa::DatabaseImpl::default)
+        .with_inputs(TestDb::default)
         .bench_local_refs(|db| {
             black_box(compute(db, *leaves));
         });
@@ -148,7 +161,7 @@ fn scratch(bencher: divan::Bencher, leaves: &Leaves) {
 fn scratch_work(bencher: divan::Bencher, work: &Rounds) {
     WORK.store(work.0, Ordering::Relaxed);
     bencher
-        .with_inputs(salsa::DatabaseImpl::default)
+        .with_inputs(TestDb::default)
         .bench_local_refs(|db| {
             black_box(compute(db, Leaves::Left));
         });
@@ -159,7 +172,7 @@ fn scratch_work(bencher: divan::Bencher, work: &Rounds) {
 fn restore_read(bencher: divan::Bencher, leaves: &Leaves) {
     let snapshot = snapshot(*leaves);
     bencher
-        .with_inputs(salsa::DatabaseImpl::default)
+        .with_inputs(TestDb::default)
         .bench_local_refs(|db| {
             let ran = RAN.load(Ordering::Relaxed);
             restore(db, &snapshot);
@@ -172,7 +185,7 @@ fn restore_read(bencher: divan::Bencher, leaves: &Leaves) {
 fn restore_edit(bencher: divan::Bencher, case: &Case) {
     let snapshot = snapshot(case.leaves);
     bencher
-        .with_inputs(salsa::DatabaseImpl::default)
+        .with_inputs(TestDb::default)
         .bench_local_refs(|db| {
             restore(db, &snapshot);
             // Upstream salsa needs the functions called once before a restored database is edited.
@@ -209,19 +222,19 @@ struct Forest {
 static RAN: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn leaf_saved(db: &dyn Database, node: Node) -> usize {
+fn leaf_saved(db: &impl Needs, node: Node) -> usize {
     RAN.fetch_add(1, Ordering::Relaxed);
     mix(node.value(db))
 }
 
 #[salsa::tracked(returns(copy))]
-fn leaf_left(db: &dyn Database, node: Node) -> usize {
+fn leaf_left(db: &impl Needs, node: Node) -> usize {
     RAN.fetch_add(1, Ordering::Relaxed);
     mix(node.value(db))
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn total_saved(db: &dyn Database, node: Node) -> usize {
+fn total_saved(db: &impl Needs, node: Node) -> usize {
     RAN.fetch_add(1, Ordering::Relaxed);
     node.children(db)
         .iter()
@@ -230,7 +243,7 @@ fn total_saved(db: &dyn Database, node: Node) -> usize {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn total_left(db: &dyn Database, node: Node) -> usize {
+fn total_left(db: &impl Needs, node: Node) -> usize {
     RAN.fetch_add(1, Ordering::Relaxed);
     node.children(db)
         .iter()
@@ -241,19 +254,19 @@ fn total_left(db: &dyn Database, node: Node) -> usize {
 /// Builds the forest and reads every root: what `scratch` measures, in a function of its own so that a
 /// profiler can pick it out from the snapshots `main` makes.
 #[inline(never)]
-fn compute(db: &mut salsa::DatabaseImpl, leaves: Leaves) -> usize {
+fn compute(db: &mut TestDb, leaves: Leaves) -> usize {
     build(db);
     read_trees(db, leaves)
 }
 
 /// Reads every root of a restored database, in a function of its own for the same reason.
 #[inline(never)]
-fn read_restored(db: &dyn Database, leaves: Leaves) -> usize {
+fn read_restored(db: &impl Needs, leaves: Leaves) -> usize {
     read_trees(db, leaves)
 }
 
 #[inline(never)]
-fn build(db: &mut salsa::DatabaseImpl) {
+fn build(db: &mut TestDb) {
     let mut next = 0;
     let roots = (0..TREES)
         .map(|_| {
@@ -271,7 +284,7 @@ fn build(db: &mut salsa::DatabaseImpl) {
 }
 
 #[inline(never)]
-fn read_trees(db: &dyn Database, leaves: Leaves) -> usize {
+fn read_trees(db: &impl Needs, leaves: Leaves) -> usize {
     Forest::get(db)
         .roots(db)
         .iter()
@@ -283,7 +296,7 @@ fn read_trees(db: &dyn Database, leaves: Leaves) -> usize {
 }
 
 /// Changes the first leaf of `changed` of every thousand trees, spread evenly, and says how many.
-fn edit(db: &mut salsa::DatabaseImpl, changed: usize) -> usize {
+fn edit(db: &mut TestDb, changed: usize) -> usize {
     let roots = Forest::get(db).roots(db).clone();
     let stride = 1000 / changed;
     let mut edited = 0;
@@ -297,15 +310,15 @@ fn edit(db: &mut salsa::DatabaseImpl, changed: usize) -> usize {
 }
 
 fn snapshot(leaves: Leaves) -> Vec<u8> {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     build(&mut db);
     black_box(read_trees(&db, leaves));
-    let db: &mut dyn Database = &mut db;
+    let db = &mut db;
     rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
 }
 
 #[inline(never)]
-fn restore(db: &mut salsa::DatabaseImpl, snapshot: &[u8]) {
-    <dyn Database>::deserialize(db, &mut rmp_serde::Deserializer::from_read_ref(snapshot))
+fn restore(db: &mut TestDb, snapshot: &[u8]) {
+    salsa::PersistenceExt::deserialize(db, &mut rmp_serde::Deserializer::from_read_ref(snapshot))
         .expect("the snapshot restores");
 }

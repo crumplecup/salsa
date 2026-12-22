@@ -28,11 +28,24 @@
 //!
 //! Database-owning benchmarks use single-iteration samples to avoid batching multiple databases.
 
+use salsa::PersistenceExt;
 use std::fmt;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::Database;
+
+trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<Forest> + salsa::Has<total> {}
+
+#[salsa::db(jars(Node, Forest, total))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 const TREES: usize = 512;
 const SAMPLES: u32 = 10;
@@ -211,7 +224,7 @@ fn main() {
 fn whole(bencher: divan::Bencher, shape: &Shape) {
     let saved = Saved::new(*shape, Creation::Together);
     bencher
-        .with_inputs(|| (salsa::DatabaseImpl::default(), saved.everything()))
+        .with_inputs(|| (TestDb::default(), saved.everything()))
         .bench_local_refs(|(db, segments)| {
             let ran = RAN.load(Ordering::Relaxed);
             restore(db, &saved.header, segments);
@@ -226,7 +239,7 @@ fn restore_read(bencher: divan::Bencher, case: &Case) {
     let saved = Saved::new(case.shape, case.creation);
     let trees = TREES * case.read / 1000;
     bencher
-        .with_inputs(|| (salsa::DatabaseImpl::default(), saved.segments_for(case)))
+        .with_inputs(|| (TestDb::default(), saved.segments_for(case)))
         .bench_local_refs(|(db, segments)| {
             let ran = RAN.load(Ordering::Relaxed);
             restore(db, &saved.header, segments);
@@ -241,7 +254,7 @@ fn restore_missing(bencher: divan::Bencher, case: &Case) {
     let saved = Saved::new(case.shape, case.creation);
     let trees = TREES * case.read / 1000;
     bencher
-        .with_inputs(|| (salsa::DatabaseImpl::default(), saved.segments_for(case)))
+        .with_inputs(|| (TestDb::default(), saved.segments_for(case)))
         .bench_local_refs(|(db, segments)| {
             restore(db, &saved.header, segments);
             black_box(read_trees(db, trees));
@@ -266,7 +279,7 @@ struct Forest {
 static RAN: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn total(db: &dyn Database, node: Node) -> usize {
+fn total(db: &impl Needs, node: Node) -> usize {
     RAN.fetch_add(1, Ordering::Relaxed);
     node.children(db)
         .iter()
@@ -293,7 +306,7 @@ fn plan(shape: Shape) -> Vec<Vec<usize>> {
 }
 
 /// Makes the forest, and says what each node of each tree is called.
-fn build(db: &mut salsa::DatabaseImpl, shape: Shape, creation: Creation) -> Vec<Vec<u64>> {
+fn build(db: &mut TestDb, shape: Shape, creation: Creation) -> Vec<Vec<u64>> {
     use salsa::plumbing::AsId;
     let plan = plan(shape);
     let order: Vec<(usize, usize)> = match creation {
@@ -318,7 +331,7 @@ fn build(db: &mut salsa::DatabaseImpl, shape: Shape, creation: Creation) -> Vec<
         .collect()
 }
 
-fn read_trees(db: &dyn Database, count: usize) -> usize {
+fn read_trees(db: &impl Needs, count: usize) -> usize {
     let roots = Forest::get(db).roots(db);
     (0..count)
         .map(|tree| total(db, black_box(roots[tree])))
@@ -326,9 +339,9 @@ fn read_trees(db: &dyn Database, count: usize) -> usize {
 }
 
 #[inline(never)]
-fn restore(db: &mut salsa::DatabaseImpl, header: &[u8], segments: &[(u32, Vec<u8>)]) {
+fn restore(db: &mut TestDb, header: &[u8], segments: &[(u32, Vec<u8>)]) {
     let header: salsa::SegmentHeader = rmp_serde::from_slice(header).expect("the header restores");
-    let mut restore = <dyn Database>::begin_restore(db, header).expect("the manifest is valid");
+    let mut restore = salsa::PersistenceExt::begin_restore(db, header).expect("the manifest is valid");
     for (index, bytes) in segments {
         restore
             .restore_segment(*index, &mut rmp_serde::Deserializer::new(bytes.as_slice()))
@@ -356,7 +369,7 @@ struct Saved {
 
 impl Saved {
     fn new(shape: Shape, creation: Creation) -> Self {
-        let mut db = salsa::DatabaseImpl::default();
+        let mut db = TestDb::default();
         let nodes = build(&mut db, shape, creation);
         let tree_by_id: std::collections::HashMap<u64, usize> = nodes
             .iter()
@@ -364,7 +377,7 @@ impl Saved {
             .flat_map(|(tree, ids)| ids.iter().map(move |&id| (id, tree)))
             .collect();
         black_box(read_trees(&db, TREES));
-        let db: &mut dyn Database = &mut db;
+        let db = &mut db;
         db.verify_persisted_memos();
         let mut header = Vec::new();
         let mut segments = Vec::new();

@@ -1,3 +1,4 @@
+#![recursion_limit = "2048"]
 //! Query paths across many distinct query types.
 //!
 //! The other benchmarks use a handful of tracked functions, so everything they run fits in the
@@ -41,11 +42,11 @@ struct Config {
 /// Reads the first `Config::types` functions, which are cached unless they are the first to run, so
 /// that what a parent does is the fetches that a query makes while it runs.
 #[salsa::tracked(returns(copy))]
-fn parent(db: &dyn Database, cell: Cell) -> u32 {
+fn parent(db: &impl Needs, cell: Cell) -> u32 {
     let config = Config::get(db);
     let _ = config.stamp(db);
     let types = config.types(db);
-    QUERIES[..types]
+    queries(db)[..types]
         .iter()
         .fold(0_u32, |sum, query| sum.wrapping_add(query(db, cell)))
 }
@@ -61,17 +62,19 @@ macro_rules! wide {
     ($($name:ident = $n:literal,)*) => {
         $(
             #[salsa::tracked(returns(copy))]
-            fn $name(db: &dyn Database, cell: Cell) -> u32 {
+            fn $name(db: &impl Needs, cell: Cell) -> u32 {
                 cell.value(db).wrapping_add($n)
             }
         )*
 
         /// Every tracked function, which are all different types.
-        const QUERIES: &[fn(&dyn Database, Cell) -> u32] = &[$($name),*];
+        fn queries<Db: Needs>(_db: &Db) -> &'static [fn(&Db, Cell) -> u32] {
+            &[$($name),*]
+        }
 
         /// The same, as a session runs them.
         const QUERIES_IN: &[for<'s, 'b> fn(
-            &salsa::Session<'s, 'b, dyn Database>,
+            &salsa::Session<'s, 'b, TestDb>,
             salsa::Branded<'s, 'b, Cell>,
         ) -> u32] = &[$($name::in_session),*];
     };
@@ -211,17 +214,17 @@ wide! {
 const TYPES: &[usize] = &[8, 32, 128];
 
 /// Runs the first `types` functions for every cell.
-fn run_all(db: &dyn Database, cells: &[Cell], types: usize) -> u32 {
+fn run_all(db: &TestDb, cells: &[Cell], types: usize) -> u32 {
     let mut sum = 0_u32;
     for &cell in cells {
-        for query in &QUERIES[..types] {
+        for query in &queries(db)[..types] {
             sum = sum.wrapping_add(query(db, black_box(cell)));
         }
     }
     sum
 }
 
-fn cells(db: &salsa::DatabaseImpl) -> Vec<Cell> {
+fn cells(db: &TestDb) -> Vec<Cell> {
     (0..ROWS as u32).map(|value| Cell::new(db, value)).collect()
 }
 
@@ -238,7 +241,7 @@ fn cells(db: &salsa::DatabaseImpl) -> Vec<Cell> {
 fn cached(bencher: divan::Bencher, types: usize) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             let cells = cells(&db);
             let expected = run_all(&db, &cells, types);
             (db, cells, expected)
@@ -260,7 +263,7 @@ fn cached(bencher: divan::Bencher, types: usize) {
 fn verified(bencher: divan::Bencher, types: usize) {
     bencher
         .with_inputs(|| {
-            let mut db = salsa::DatabaseImpl::default();
+            let mut db = TestDb::default();
             let cells = cells(&db);
             let other = Other::new(&db, 0);
             let expected = run_all(&db, &cells, types);
@@ -273,7 +276,7 @@ fn verified(bencher: divan::Bencher, types: usize) {
 }
 
 /// [`run_all`] in a session: each cell is adopted once, and every query is run for what was found.
-fn run_all_in(db: &dyn Database, cells: &[Cell], types: usize) -> u32 {
+fn run_all_in(db: &TestDb, cells: &[Cell], types: usize) -> u32 {
     salsa::with_session(db, |session| {
         let mut sum = 0_u32;
         for &cell in cells {
@@ -288,7 +291,7 @@ fn run_all_in(db: &dyn Database, cells: &[Cell], types: usize) -> u32 {
 }
 
 /// [`run_all_in`] for cells that were detached, which a session attaches instead of adopting.
-fn run_attached(db: &dyn Database, kept: &[salsa::Detached<Cell>], types: usize) -> u32 {
+fn run_attached(db: &TestDb, kept: &[salsa::Detached<Cell>], types: usize) -> u32 {
     salsa::with_session(db, |session| {
         let mut sum = 0_u32;
         for &detached in kept {
@@ -307,7 +310,7 @@ fn run_attached(db: &dyn Database, kept: &[salsa::Detached<Cell>], types: usize)
 fn adopt_cells(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             let cells = cells(&db);
             let expected = run_all(&db, &cells, PLAYER_TYPES);
             (db, cells, expected)
@@ -325,11 +328,11 @@ fn adopt_cells(bencher: divan::Bencher) {
 fn attach_cells(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             let cells = cells(&db);
             let expected = run_all(&db, &cells, PLAYER_TYPES);
             let kept: Vec<salsa::Detached<Cell>> =
-                salsa::with_session(&db as &dyn Database, |session| {
+                salsa::with_session(&db, |session| {
                     cells
                         .iter()
                         .map(|&cell| session.detach(session.adopt(cell).unwrap()))
@@ -350,7 +353,7 @@ const PLAYERS: usize = 8;
 const PLAYER_TYPES: usize = 8;
 
 /// Each handler opens a session of its own, which admits every cell again.
-fn run_players_sessions(db: &dyn Database, cells: &[Cell]) -> u32 {
+fn run_players_sessions(db: &TestDb, cells: &[Cell]) -> u32 {
     let mut sum = 0_u32;
     for _ in 0..PLAYERS {
         sum = sum.wrapping_add(run_all_in(db, cells, PLAYER_TYPES));
@@ -359,7 +362,7 @@ fn run_players_sessions(db: &dyn Database, cells: &[Cell]) -> u32 {
 }
 
 /// The handlers are the players of one movement, whose conductor admits every cell once.
-fn run_players_movement(db: &dyn Database, cells: &[Cell]) -> u32 {
+fn run_players_movement(db: &TestDb, cells: &[Cell]) -> u32 {
     salsa::with_movement(db, |movement| {
         let keys: Vec<_> = cells
             .iter()
@@ -390,7 +393,7 @@ fn run_players_movement(db: &dyn Database, cells: &[Cell]) -> u32 {
 fn players_sessions(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             let cells = cells(&db);
             let expected = run_all(&db, &cells, PLAYER_TYPES).wrapping_mul(PLAYERS as u32);
             (db, cells, expected)
@@ -407,7 +410,7 @@ fn players_sessions(bencher: divan::Bencher) {
 fn players_movement(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             let cells = cells(&db);
             let expected = run_all(&db, &cells, PLAYER_TYPES).wrapping_mul(PLAYERS as u32);
             (db, cells, expected)
@@ -424,7 +427,7 @@ fn players_movement(bencher: divan::Bencher) {
 fn cached_in(bencher: divan::Bencher, types: usize) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             let cells = cells(&db);
             let expected = run_all(&db, &cells, types);
             (db, cells, expected)
@@ -440,16 +443,16 @@ macro_rules! pairs {
     ($($name:ident = $n:literal,)*) => {
         $(
             #[salsa::tracked(returns(copy))]
-            fn $name(db: &dyn Database, cell: Cell, by: u32) -> u32 {
+            fn $name(db: &impl Needs, cell: Cell, by: u32) -> u32 {
                 cell.value(db).wrapping_add(by).wrapping_add($n)
             }
         )*
 
         /// Every query of two arguments.
-        const PAIRS: &[fn(&dyn Database, Cell, u32) -> u32] = &[$($name),*];
+        const PAIRS: &[fn(&TestDb, Cell, u32) -> u32] = &[$($name),*];
 
         /// The same, as a session runs them.
-        const PAIRS_IN: &[for<'s, 'b> fn(&salsa::Session<'s, 'b, dyn Database>, Cell, u32) -> u32] =
+        const PAIRS_IN: &[for<'s, 'b> fn(&salsa::Session<'s, 'b, TestDb>, Cell, u32) -> u32] =
             &[$($name::in_session),*];
     };
 }
@@ -459,14 +462,33 @@ pairs! {
     p08 = 8, p09 = 9, p10 = 10, p11 = 11, p12 = 12, p13 = 13, p14 = 14, p15 = 15,
 }
 
+/// The database: the queries are made by the macros above, so the macro that follows names them all.
+macro_rules! database {
+    ($($name:ident),* $(,)?) => {
+        trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Config> + salsa::Has<Other> + salsa::Has<Node<'static>> + salsa::Has<Name<'static>> + salsa::Has<parent> + salsa::Has<node_of> $(+ salsa::Has<$name>)* {}
+
+        #[salsa::db(jars(Cell, Config, Other, Node<'static>, Name<'static>, parent, node_of, $($name),*))]
+        #[derive(Default, Clone)]
+        struct TestDb {
+            storage: salsa::Storage<Self>,
+        }
+
+        impl salsa::Database for TestDb {}
+
+        impl Needs for TestDb {}
+    };
+}
+
+database!(q000, q001, q002, q003, q004, q005, q006, q007, q008, q009, q010, q011, q012, q013, q014, q015, q016, q017, q018, q019, q020, q021, q022, q023, q024, q025, q026, q027, q028, q029, q030, q031, q032, q033, q034, q035, q036, q037, q038, q039, q040, q041, q042, q043, q044, q045, q046, q047, q048, q049, q050, q051, q052, q053, q054, q055, q056, q057, q058, q059, q060, q061, q062, q063, q064, q065, q066, q067, q068, q069, q070, q071, q072, q073, q074, q075, q076, q077, q078, q079, q080, q081, q082, q083, q084, q085, q086, q087, q088, q089, q090, q091, q092, q093, q094, q095, q096, q097, q098, q099, q100, q101, q102, q103, q104, q105, q106, q107, q108, q109, q110, q111, q112, q113, q114, q115, q116, q117, q118, q119, q120, q121, q122, q123, q124, q125, q126, q127, p00, p01, p02, p03, p04, p05, p06, p07, p08, p09, p10, p11, p12, p13, p14, p15);
+
 /// Queries of two arguments, whose key is interned for each call.
 #[divan::bench]
 fn pairs_cached(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             let cells = cells(&db);
-            let db_ref: &dyn Database = &db;
+            let db_ref = &db;
             let mut expected = 0_u32;
             for &cell in &cells {
                 for query in PAIRS {
@@ -476,7 +498,7 @@ fn pairs_cached(bencher: divan::Bencher) {
             (db, cells, expected)
         })
         .bench_local_refs(|(db, cells, expected)| {
-            let db: &dyn Database = db;
+            let db = db;
             for _ in 0..PASSES {
                 let mut sum = 0_u32;
                 for &cell in cells.iter() {
@@ -494,9 +516,9 @@ fn pairs_cached(bencher: divan::Bencher) {
 fn pairs_cached_in(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             let cells = cells(&db);
-            let db_ref: &dyn Database = &db;
+            let db_ref = &db;
             let mut expected = 0_u32;
             for &cell in &cells {
                 for query in PAIRS {
@@ -506,7 +528,7 @@ fn pairs_cached_in(bencher: divan::Bencher) {
             (db, cells, expected)
         })
         .bench_local_refs(|(db, cells, expected)| {
-            let db: &dyn Database = db;
+            let db = db;
             salsa::with_session(db, |session| {
                 for _ in 0..PASSES {
                     let mut sum = 0_u32;
@@ -533,12 +555,12 @@ const FIELD_PASSES: usize = 4096;
 fn field_reads(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             let cells = cells(&db);
             (db, cells)
         })
         .bench_local_refs(|(db, cells)| {
-            let db: &dyn Database = db;
+            let db = db;
             let mut sum = 0_u32;
             for _ in 0..FIELD_PASSES {
                 for &cell in cells.iter() {
@@ -556,12 +578,12 @@ fn field_reads(bencher: divan::Bencher) {
 fn field_reads_in(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             let cells = cells(&db);
             (db, cells)
         })
         .bench_local_refs(|(db, cells)| {
-            let db: &dyn Database = db;
+            let db = db;
             let mut sum = 0_u32;
             salsa::with_session(db, |session| {
                 for _ in 0..FIELD_PASSES {
@@ -584,7 +606,7 @@ struct Node<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn node_of<'db>(db: &'db dyn Database, cell: Cell) -> Node<'db> {
+fn node_of<'db>(db: &'db impl Needs, cell: Cell) -> Node<'db> {
     Node::new(db, cell.value(db))
 }
 
@@ -600,12 +622,12 @@ struct Name<'db> {
 fn tracked_reads(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             let cells = cells(&db);
             (db, cells)
         })
         .bench_local_refs(|(db, cells)| {
-            let db: &dyn Database = db;
+            let db = db;
             let nodes: Vec<Node<'_>> = cells.iter().map(|&cell| node_of(db, cell)).collect();
             let mut sum = 0_u32;
             for _ in 0..FIELD_PASSES {
@@ -624,12 +646,12 @@ fn tracked_reads(bencher: divan::Bencher) {
 fn tracked_reads_in(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             let cells = cells(&db);
             (db, cells)
         })
         .bench_local_refs(|(db, cells)| {
-            let db: &dyn Database = db;
+            let db = db;
             let nodes: Vec<Node<'_>> = cells.iter().map(|&cell| node_of(db, cell)).collect();
             let mut sum = 0_u32;
             salsa::with_session(db, |session| {
@@ -652,12 +674,12 @@ fn tracked_reads_in(bencher: divan::Bencher) {
 fn interned_reads(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             let names: Vec<u32> = (0..ROWS as u32).collect();
             (db, names)
         })
         .bench_local_refs(|(db, names)| {
-            let db: &dyn Database = db;
+            let db = db;
             let names: Vec<Name<'_>> = names
                 .iter()
                 .map(|n| Name::new(db, format!("name {n}")))
@@ -679,12 +701,12 @@ fn interned_reads(bencher: divan::Bencher) {
 fn interned_reads_in(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::default();
+            let db = TestDb::default();
             let names: Vec<u32> = (0..ROWS as u32).collect();
             (db, names)
         })
         .bench_local_refs(|(db, names)| {
-            let db: &dyn Database = db;
+            let db = db;
             let names: Vec<Name<'_>> = names
                 .iter()
                 .map(|n| Name::new(db, format!("name {n}")))
@@ -715,7 +737,7 @@ fn interned_reads_in(bencher: divan::Bencher) {
 fn executed(bencher: divan::Bencher, types: usize) {
     bencher
         .with_inputs(|| {
-            let mut db = salsa::DatabaseImpl::default();
+            let mut db = TestDb::default();
             let cells = cells(&db);
             run_all(&db, &cells, types);
             for &cell in &cells {
@@ -741,7 +763,7 @@ fn executed(bencher: divan::Bencher, types: usize) {
 fn nested(bencher: divan::Bencher, types: usize) {
     bencher
         .with_inputs(|| {
-            let mut db = salsa::DatabaseImpl::default();
+            let mut db = TestDb::default();
             let cells = cells(&db);
             let config = Config::new(&db, types, 0);
             let expected: u32 = cells
@@ -772,7 +794,7 @@ fn nested(bencher: divan::Bencher, types: usize) {
 fn incremental(bencher: divan::Bencher, types: usize) {
     bencher
         .with_inputs(|| {
-            let mut db = salsa::DatabaseImpl::default();
+            let mut db = TestDb::default();
             let cells = cells(&db);
             Config::new(&db, types, 0);
             for &cell in &cells {

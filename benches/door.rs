@@ -7,6 +7,18 @@ use std::hint::black_box;
 
 use salsa::Database;
 
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Node<'static>> + salsa::Has<node_of> {}
+
+#[salsa::db(jars(Cell, Node<'static>, node_of))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 const CELLS: usize = 256;
 
 #[salsa::input]
@@ -21,12 +33,12 @@ struct Node<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn node_of<'db>(db: &'db dyn Database, cell: Cell) -> Node<'db> {
+fn node_of<'db>(db: &'db impl Needs, cell: Cell) -> Node<'db> {
     Node::new(db, cell.value(db))
 }
 
 #[inline(never)]
-fn adopt_all(db: &dyn Database, cells: &[Cell], nodes: &[Node<'_>], rounds: usize) -> usize {
+fn adopt_all(db: &impl Needs, cells: &[Cell], nodes: &[Node<'_>], rounds: usize) -> usize {
     salsa::with_session(db, |session| {
         let mut sum = 0;
         for _ in 0..rounds {
@@ -49,7 +61,7 @@ fn main() {
         .nth(1)
         .and_then(|it| it.parse().ok())
         .unwrap_or(1);
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cells: Vec<Cell> = (0..CELLS).map(|i| Cell::new(&db, i)).collect();
     let nodes: Vec<Node<'_>> = cells.iter().map(|&cell| node_of(&db, cell)).collect();
     black_box(adopt_all(&db, &cells, &nodes, rounds));

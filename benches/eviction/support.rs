@@ -1,5 +1,41 @@
 use std::hint::black_box;
 
+/// What the queries need of a database.
+pub(crate) trait Needs:
+    salsa::Database
+    + salsa::Has<NoEviction>
+    + salsa::Has<no_eviction_value>
+    + salsa::Has<Lru>
+    + salsa::Has<lru_value>
+{
+}
+
+/// The database of the benchmarks: each policy has its own input and query.
+#[salsa::db(jars(
+    NoEviction,
+    no_eviction_value,
+    Lru,
+    lru_value,
+    #[cfg(feature = "salsa_unstable")]
+    Sieve,
+    #[cfg(feature = "salsa_unstable")]
+    sieve_value
+))]
+#[derive(Default, Clone)]
+pub(crate) struct Db {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for Db {}
+
+impl Needs for Db {}
+
+#[cfg(feature = "salsa_unstable")]
+pub(crate) trait SieveNeeds: Needs + salsa::Has<Sieve> + salsa::Has<sieve_value> {}
+
+#[cfg(feature = "salsa_unstable")]
+impl SieveNeeds for Db {}
+
 #[derive(PartialEq, Clone, Copy)]
 pub(crate) struct Value(pub(crate) u64);
 
@@ -12,7 +48,7 @@ pub(crate) struct NoEviction {
 }
 
 #[salsa::tracked(returns(copy))]
-fn no_eviction_value(db: &dyn salsa::Database, item: NoEviction) -> Value {
+pub(crate) fn no_eviction_value(db: &impl Needs, item: NoEviction) -> Value {
     compute_value(item.value(db))
 }
 
@@ -23,40 +59,40 @@ pub(crate) struct Lru {
 }
 
 #[salsa::tracked(returns(copy), lru = 4096)]
-fn lru_value(db: &dyn salsa::Database, item: Lru) -> Value {
+pub(crate) fn lru_value(db: &impl Needs, item: Lru) -> Value {
     compute_value(item.value(db))
 }
 
 pub(crate) trait Item: Copy + Send + Sync {
-    fn new(db: &dyn salsa::Database, value: u64) -> Self;
-    fn set_capacity(db: &mut dyn salsa::Database, capacity: usize);
-    fn fetch(self, db: &dyn salsa::Database) -> Value;
+    fn new(db: &Db, value: u64) -> Self;
+    fn set_capacity(db: &mut Db, capacity: usize);
+    fn fetch(self, db: &Db) -> Value;
 }
 
 impl Item for NoEviction {
-    fn new(db: &dyn salsa::Database, value: u64) -> Self {
+    fn new(db: &Db, value: u64) -> Self {
         Self::new(db, value)
     }
 
-    fn set_capacity(_db: &mut dyn salsa::Database, _capacity: usize) {}
+    fn set_capacity(_db: &mut Db, _capacity: usize) {}
 
     #[inline]
-    fn fetch(self, db: &dyn salsa::Database) -> Value {
+    fn fetch(self, db: &Db) -> Value {
         no_eviction_value(db, self)
     }
 }
 
 impl Item for Lru {
-    fn new(db: &dyn salsa::Database, value: u64) -> Self {
+    fn new(db: &Db, value: u64) -> Self {
         Self::new(db, value)
     }
 
-    fn set_capacity(db: &mut dyn salsa::Database, capacity: usize) {
+    fn set_capacity(db: &mut Db, capacity: usize) {
         lru_value::set_lru_capacity(db, capacity);
     }
 
     #[inline]
-    fn fetch(self, db: &dyn salsa::Database) -> Value {
+    fn fetch(self, db: &Db) -> Value {
         lru_value(db, self)
     }
 }
@@ -71,22 +107,22 @@ pub(crate) struct Sieve {
 #[cfg(feature = "salsa_unstable")]
 // Setup sets the capacity. Avoid allocating SIEVE queues for the other policies.
 #[salsa::tracked(returns(copy), eviction(policy = sieve, capacity = 0))]
-fn sieve_value(db: &dyn salsa::Database, item: Sieve) -> Value {
+pub(crate) fn sieve_value(db: &impl SieveNeeds, item: Sieve) -> Value {
     compute_value(item.value(db))
 }
 
 #[cfg(feature = "salsa_unstable")]
 impl Item for Sieve {
-    fn new(db: &dyn salsa::Database, value: u64) -> Self {
+    fn new(db: &Db, value: u64) -> Self {
         Self::new(db, value)
     }
 
-    fn set_capacity(db: &mut dyn salsa::Database, capacity: usize) {
+    fn set_capacity(db: &mut Db, capacity: usize) {
         sieve_value::set_eviction_capacity(db, capacity);
     }
 
     #[inline]
-    fn fetch(self, db: &dyn salsa::Database) -> Value {
+    fn fetch(self, db: &Db) -> Value {
         sieve_value(db, self)
     }
 }
@@ -122,15 +158,15 @@ impl Policy {
     }
 }
 
-pub(crate) fn setup<I: Item>(capacity: usize, count: usize) -> (salsa::DatabaseImpl, Vec<I>) {
-    let mut db = salsa::DatabaseImpl::new();
+pub(crate) fn setup<I: Item>(capacity: usize, count: usize) -> (Db, Vec<I>) {
+    let mut db = Db::default();
     I::set_capacity(&mut db, capacity);
     let items = (0..count).map(|value| I::new(&db, value as u64)).collect();
     (db, items)
 }
 
 pub(crate) fn access_all<I: Item>(
-    db: &dyn salsa::Database,
+    db: &Db,
     items: impl IntoIterator<Item = I>,
 ) -> Value {
     let mut sum = 0u64;
@@ -140,7 +176,7 @@ pub(crate) fn access_all<I: Item>(
     Value(sum)
 }
 
-pub(crate) fn prewarm<I: Item>(db: &dyn salsa::Database, items: &[I]) {
+pub(crate) fn prewarm<I: Item>(db: &Db, items: &[I]) {
     black_box(access_all(db, items.iter().copied()));
 }
 

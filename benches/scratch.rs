@@ -7,7 +7,19 @@
 use std::cell::RefCell;
 use std::hint::black_box;
 
-use salsa::Database;
+use salsa::ScratchExt;
+
+trait Needs: salsa::Database {}
+
+#[salsa::db(jars())]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 /// Times the cache is reached in one run.
 const CALLS: usize = 4096;
@@ -28,8 +40,8 @@ thread_local! {
 
 #[divan::bench]
 fn handle_scratch(bencher: divan::Bencher) {
-    let db = salsa::DatabaseImpl::new();
-    let db: &dyn Database = &db;
+    let db = TestDb::default();
+    let db = &db;
     bencher.bench_local(|| {
         for _ in 0..CALLS {
             db.with_scratch::<Cache, _>(|n| {

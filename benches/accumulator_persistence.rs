@@ -10,10 +10,23 @@
 //! Database-owning benchmarks use single-iteration samples to avoid batching
 //! multiple databases, and 20 samples to keep their setup cost bounded.
 
+use salsa::PersistenceExt;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Accumulator, Database};
+
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Sheet> + salsa::Has<Diagnostic> + salsa::Has<check> + salsa::Has<root> {}
+
+#[salsa::db(jars(Cell, Sheet, Diagnostic, check, root))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 const CELLS: &[usize] = &[256, 2_048];
 
@@ -47,9 +60,9 @@ fn save(bencher: divan::Bencher, cells: usize) {
 fn restore(bencher: divan::Bencher, cells: usize) {
     let saved = save_whole(&mut computed(cells));
     bencher
-        .with_inputs(salsa::DatabaseImpl::default)
+        .with_inputs(TestDb::default)
         .bench_local_refs(|db| {
-            <dyn Database>::try_deserialize(
+            salsa::PersistenceExt::try_deserialize(
                 db,
                 &mut rmp_serde::Deserializer::new(black_box(saved.as_slice())),
             )
@@ -118,7 +131,7 @@ struct Diagnostic(String);
 static CHECKED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn check(db: &dyn Database, cell: Cell) -> usize {
+fn check(db: &impl Needs, cell: Cell) -> usize {
     CHECKED.fetch_add(1, Ordering::Relaxed);
     let value = cell.value(db);
     if value.is_multiple_of(4) {
@@ -128,7 +141,7 @@ fn check(db: &dyn Database, cell: Cell) -> usize {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn root(db: &dyn Database) -> usize {
+fn root(db: &impl Needs) -> usize {
     Sheet::get(db)
         .cells(db)
         .iter()
@@ -136,27 +149,27 @@ fn root(db: &dyn Database) -> usize {
         .sum()
 }
 
-fn computed(cells: usize) -> salsa::DatabaseImpl {
-    let db = salsa::DatabaseImpl::default();
+fn computed(cells: usize) -> TestDb {
+    let db = TestDb::default();
     let cells = (0..cells).map(|value| Cell::new(&db, value)).collect();
     Sheet::new(&db, cells);
     root(&db);
     db
 }
 
-fn collect(db: &dyn Database) -> usize {
+fn collect(db: &impl Needs) -> usize {
     root::accumulated::<Diagnostic>(black_box(db)).len()
 }
 
-fn save_whole(db: &mut salsa::DatabaseImpl) -> Vec<u8> {
-    let db: &mut dyn Database = db;
+fn save_whole(db: &mut TestDb) -> Vec<u8> {
+    let db = db;
     db.verify_persisted_memos();
     rmp_serde::to_vec(&db.as_serialize()).expect("the database saves")
 }
 
-fn restore_whole(saved: &[u8]) -> salsa::DatabaseImpl {
-    let mut db = salsa::DatabaseImpl::default();
-    <dyn Database>::try_deserialize(&mut db, &mut rmp_serde::Deserializer::new(saved))
+fn restore_whole(saved: &[u8]) -> TestDb {
+    let mut db = TestDb::default();
+    salsa::PersistenceExt::try_deserialize(&mut db, &mut rmp_serde::Deserializer::new(saved))
         .expect("the snapshot restores");
     db
 }

@@ -24,7 +24,7 @@ use salsa::Database as _;
 #[path = "eviction/support.rs"]
 mod support;
 
-use support::{Benchmark, Item, POLICIES, Policy, Value, access_all, prewarm, setup};
+use support::{Benchmark, Db, Item, POLICIES, Policy, Value, access_all, prewarm, setup};
 
 const PARALLEL_WORKERS: usize = 4;
 
@@ -360,7 +360,7 @@ impl Benchmark for Parallel {
     }
 }
 
-fn access_each_repeatedly<I: Item>(db: &dyn salsa::Database, items: &[I], count: usize) -> Value {
+fn access_each_repeatedly<I: Item>(db: &Db, items: &[I], count: usize) -> Value {
     access_all(
         db,
         items

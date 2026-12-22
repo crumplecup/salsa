@@ -7,6 +7,18 @@ use std::iter::IntoIterator;
 
 use salsa::{Database as Db, Setter};
 
+trait Needs: salsa::Database + Db + salsa::Has<Use> + salsa::Has<Definition> + salsa::Has<infer_use> + salsa::Has<infer_definition> {}
+
+#[salsa::db(jars(Use, Definition, infer_use, infer_definition))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 fn main() {
     divan::main();
 }
@@ -56,7 +68,7 @@ impl Type {
 }
 
 #[salsa::tracked(returns(clone), cycle_fn=use_cycle_recover, cycle_initial=use_cycle_initial)]
-fn infer_use(db: &dyn Db, u: Use) -> Type {
+fn infer_use(db: &impl Needs, u: Use) -> Type {
     let defs = u.reaching_definitions(db);
     match defs[..] {
         [] => Type::Bottom,
@@ -66,7 +78,7 @@ fn infer_use(db: &dyn Db, u: Use) -> Type {
 }
 
 #[salsa::tracked(returns(clone), cycle_fn=def_cycle_recover, cycle_initial=def_cycle_initial)]
-fn infer_definition(db: &dyn Db, def: Definition) -> Type {
+fn infer_definition(db: &impl Needs, def: Definition) -> Type {
     let increment_ty = Type::Values(Box::from([def.increment(db)]));
     if let Some(base) = def.base(db) {
         let base_ty = infer_use(db, base);
@@ -77,7 +89,7 @@ fn infer_definition(db: &dyn Db, def: Definition) -> Type {
 }
 
 fn def_cycle_initial(
-    _db: &dyn Db,
+    _db: &impl Needs,
     _id: salsa::Id,
     last_provisional_value: Option<&Type>,
     _def: Definition,
@@ -86,7 +98,7 @@ fn def_cycle_initial(
 }
 
 fn def_cycle_recover(
-    _db: &dyn Db,
+    _db: &impl Needs,
     cycle: &salsa::Cycle,
     _last_provisional_value: &Type,
     value: Type,
@@ -96,7 +108,7 @@ fn def_cycle_recover(
 }
 
 fn use_cycle_initial(
-    _db: &dyn Db,
+    _db: &impl Needs,
     _id: salsa::Id,
     last_provisional_value: Option<&Type>,
     _use: Use,
@@ -105,7 +117,7 @@ fn use_cycle_initial(
 }
 
 fn use_cycle_recover(
-    _db: &dyn Db,
+    _db: &impl Needs,
     cycle: &salsa::Cycle,
     _last_provisional_value: &Type,
     value: Type,
@@ -148,7 +160,7 @@ fn add(a: &Type, b: &Type) -> Type {
 fn converge_diverge(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let mut db = salsa::DatabaseImpl::new();
+            let mut db = TestDb::default();
 
             let defx0 = Definition::new(&db, None, 0);
             let defy0 = Definition::new(&db, None, 0);
@@ -194,7 +206,7 @@ fn converge_diverge(bencher: divan::Bencher) {
 fn converge_diverge_nested(bencher: divan::Bencher) {
     bencher
         .with_inputs(|| {
-            let mut db = salsa::DatabaseImpl::new();
+            let mut db = TestDb::default();
 
             let def_x0 = Definition::new(&db, None, 0);
             let def_x1 = Definition::new(&db, None, 0);
@@ -228,7 +240,7 @@ fn acyclic_fixpoint_chain(bencher: divan::Bencher) {
     const STEPS: usize = 16;
     bencher
         .with_inputs(|| {
-            let db = salsa::DatabaseImpl::new();
+            let db = TestDb::default();
             let initial = Definition::new(&db, None, 0);
             let mut last = Use::new(&db, vec![initial]);
             for _ in 0..STEPS {
@@ -245,8 +257,8 @@ fn acyclic_fixpoint_chain(bencher: divan::Bencher) {
 /// A use reached by an initial assignment `x = 0` and 512 loop assignments
 /// `x = x + 0`, all reading the same use. The type stabilizes at `{0}`
 /// regardless of the number of assignments.
-fn loop_assignments() -> (salsa::DatabaseImpl, Use) {
-    let mut db = salsa::DatabaseImpl::new();
+fn loop_assignments() -> (TestDb, Use) {
+    let mut db = TestDb::default();
     let x = Use::new(&db, Vec::new());
     let mut defs = vec![Definition::new(&db, None, 0)];
     defs.extend((0..512).map(|_| Definition::new(&db, Some(x), 0)));

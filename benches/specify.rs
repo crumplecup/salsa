@@ -10,6 +10,18 @@ use std::hint::black_box;
 
 use salsa::{Database, Setter};
 
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Node<'static>> + salsa::Has<extra> + salsa::Has<produce_plain> + salsa::Has<produce_in> {}
+
+#[salsa::db(jars(Cell, Node<'static>, extra, produce_plain, produce_in))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 const STRUCTS: usize = 64;
 
 #[salsa::input]
@@ -24,12 +36,12 @@ struct Node<'db> {
 }
 
 #[salsa::tracked(returns(copy), specify)]
-fn extra<'db>(_db: &'db dyn Database, _node: Node<'db>) -> usize {
+fn extra<'db>(_db: &'db impl Needs, _node: Node<'db>) -> usize {
     0
 }
 
 #[salsa::tracked(returns(copy))]
-fn produce_plain(db: &dyn Database, cell: Cell) -> usize {
+fn produce_plain(db: &impl Needs, cell: Cell) -> usize {
     let mut sum = 0;
     for i in 0..STRUCTS {
         let node = Node::new(db, cell.value(db) + i);
@@ -40,7 +52,7 @@ fn produce_plain(db: &dyn Database, cell: Cell) -> usize {
 }
 
 #[salsa::tracked(returns(copy))]
-fn produce_in(db: &dyn Database, cell: Cell) -> usize {
+fn produce_in(db: &impl Needs, cell: Cell) -> usize {
     salsa::with_query(db, |query| {
         let mut sum = 0;
         for i in 0..STRUCTS {
@@ -57,7 +69,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let which = args.next().unwrap_or_else(|| "plain".to_string());
     let rounds: usize = args.next().and_then(|it| it.parse().ok()).unwrap_or(1);
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     let cell = Cell::new(&db, 0);
     let mut sum = 0;
     for round in 0..rounds {

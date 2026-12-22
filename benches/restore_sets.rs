@@ -19,6 +19,10 @@ use std::path::{Path, PathBuf};
 use salsa::container::{SaveStats, SavedFile, save};
 use salsa::{Database, Setter, Storage};
 
+trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<Nodes> + salsa::Has<reach> + salsa::Has<member> + salsa::Has<group_sum> + salsa::Has<wide_reach> + salsa::Has<wide> + salsa::Has<plain> {}
+
+impl Needs for Db {}
+
 const NODES: usize = 8_000;
 const MEMOS: usize = 60_000;
 const SCATTER: usize = 40;
@@ -43,7 +47,7 @@ struct Nodes {
 
 /// What `member` reads through: not saved, so that what `member` is saved as reading is the edges this reaches, as a set.
 #[salsa::tracked(returns(copy))]
-fn reach(db: &dyn Database, nodes: Nodes, own: usize) -> usize {
+fn reach(db: &impl Needs, nodes: Nodes, own: usize) -> usize {
     let nodes = nodes.all(db);
     // The scatter of the inputs all the memos share, and one that is its own: a write to that changes one memo.
     nodes[NODES + own].value(db)
@@ -53,13 +57,13 @@ fn reach(db: &dyn Database, nodes: Nodes, own: usize) -> usize {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn member(db: &dyn Database, nodes: Nodes, own: usize) -> usize {
+fn member(db: &impl Needs, nodes: Nodes, own: usize) -> usize {
     reach(db, nodes, own) + 1
 }
 
 /// What `wide` reads through: every input of the group.
 #[salsa::tracked(returns(copy))]
-fn group_sum(db: &dyn Database, nodes: Nodes) -> usize {
+fn group_sum(db: &impl Needs, nodes: Nodes) -> usize {
     // Read in an order that is not the order the inputs were made in, so the numbers a save gives edges as it reaches them are not in the
     // order of their keys, as in a workspace.
     let all = nodes.all(db);
@@ -69,27 +73,26 @@ fn group_sum(db: &dyn Database, nodes: Nodes) -> usize {
 }
 
 #[salsa::tracked(returns(copy))]
-fn wide_reach(db: &dyn Database, nodes: Nodes, own: usize) -> usize {
+fn wide_reach(db: &impl Needs, nodes: Nodes, own: usize) -> usize {
     group_sum(db, nodes) + nodes.all(db)[GROUP + own].value(db)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn wide(db: &dyn Database, nodes: Nodes, own: usize) -> usize {
+fn wide(db: &impl Needs, nodes: Nodes, own: usize) -> usize {
     wide_reach(db, nodes, own) + 1
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn plain(db: &dyn Database, nodes: Nodes, own: usize) -> usize {
+fn plain(db: &impl Needs, nodes: Nodes, own: usize) -> usize {
     nodes.all(db)[own % NODES].value(db) + own
 }
 
-#[salsa::db]
+#[salsa::db(jars(Node, Nodes, reach, member, group_sum, wide_reach, wide, plain))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 fn directory(case: &str) -> PathBuf {
