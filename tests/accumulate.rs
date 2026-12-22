@@ -1,10 +1,32 @@
-#![cfg(all(feature = "inventory", feature = "accumulator"))]
+#![cfg(all(feature = "accumulator"))]
 
 mod common;
-use common::{LogDatabase, LoggerDatabase};
+use common::LogDatabase;
 use expect_test::expect;
 use salsa::{Accumulator, Database, Setter};
 use test_log::test;
+
+trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<Log> + salsa::Has<CaptureBacktraceOnDrop> + salsa::Has<push_logs> + salsa::Has<push_a_logs> + salsa::Has<push_b_logs> {}
+
+#[salsa::db(jars(MyInput, Log, CaptureBacktraceOnDrop, push_logs, push_a_logs, push_b_logs))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+common::databases!(jars(MyInput, Log, CaptureBacktraceOnDrop, push_logs, push_a_logs, push_b_logs));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
+
+impl Needs for TestDb {}
 
 #[salsa::input(debug)]
 struct MyInput {
@@ -19,7 +41,7 @@ struct MyInput {
 struct Log(#[allow(dead_code)] String);
 
 #[salsa::tracked(returns(copy))]
-fn push_logs(db: &dyn LogDatabase, input: MyInput) {
+fn push_logs(db: &impl Needs, input: MyInput) {
     db.push_log(format!(
         "push_logs(a = {}, b = {})",
         input.field_a(db),
@@ -38,7 +60,7 @@ fn push_logs(db: &dyn LogDatabase, input: MyInput) {
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_a_logs(db: &dyn LogDatabase, input: MyInput) {
+fn push_a_logs(db: &impl Needs, input: MyInput) {
     let field_a = input.field_a(db);
     db.push_log(format!("push_a_logs({field_a})"));
 
@@ -48,7 +70,7 @@ fn push_a_logs(db: &dyn LogDatabase, input: MyInput) {
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_b_logs(db: &dyn LogDatabase, input: MyInput) {
+fn push_b_logs(db: &impl Needs, input: MyInput) {
     let field_a = input.field_b(db);
     db.push_log(format!("push_b_logs({field_a})"));
 
@@ -59,7 +81,7 @@ fn push_b_logs(db: &dyn LogDatabase, input: MyInput) {
 
 #[test]
 fn fallible_reads_work_without_persistence_or_serde() {
-    let db = common::LoggerDatabase::default();
+    let db = LoggerDatabase::default();
     let input = MyInput::new(&db, 2, 1);
     let logs = push_logs::try_accumulated::<Log>(&db, input).unwrap();
     assert_eq!(
@@ -70,7 +92,7 @@ fn fallible_reads_work_without_persistence_or_serde() {
 
 #[test]
 fn accumulate_once() {
-    let db = common::LoggerDatabase::default();
+    let db = LoggerDatabase::default();
 
     // Just call accumulate on a base input to see what happens.
     let input = MyInput::new(&db, 2, 3);
@@ -106,7 +128,7 @@ fn accumulate_once() {
 
 #[test]
 fn change_a_from_2_to_0() {
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
 
     // Accumulate logs for `a = 2` and `b = 3`
     let input = MyInput::new(&db, 2, 3);
@@ -220,7 +242,7 @@ fn change_a_from_2_to_1() {
 
 #[test]
 fn get_a_logs_after_changing_b() {
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
 
     // Invoke `push_a_logs` with `a = 2` and `b = 3` (but `b` doesn't matter)
     let input = MyInput::new(&db, 2, 3);
@@ -261,7 +283,7 @@ fn get_a_logs_after_changing_b() {
 #[test]
 #[should_panic(expected = "cannot accumulate values outside of an active tracked function")]
 fn rejected_accumulator_can_access_query_stack_on_drop() {
-    salsa::DatabaseImpl::new().attach(|db| CaptureBacktraceOnDrop.accumulate(db));
+    TestDb::default().attach(|db| CaptureBacktraceOnDrop.accumulate(db));
 }
 
 #[salsa::accumulator]

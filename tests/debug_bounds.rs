@@ -1,4 +1,5 @@
-#![cfg(feature = "inventory")]
+
+trait Needs: salsa::Database + salsa::Has<DebugInput> + salsa::Has<NotDebugInput> + salsa::Has<DebugInterned> + salsa::Has<NotDebugInterned> + salsa::Has<DebugInternedNoLifetime> + salsa::Has<NotDebugInternedNoLifetime> + salsa::Has<DebugTracked<'static>> + salsa::Has<NotDebugTracked<'static>> {}
 
 //! Test that debug and non-debug structs compile correctly
 

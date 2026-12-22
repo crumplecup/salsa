@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A restored memo keeps its value as the bytes it was saved as until a query reads it: restoring
 //! decodes nothing, and what is saved again without having been read is saved as the bytes it was.
@@ -6,6 +6,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Setter, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<described> {}
+
+impl Needs for Db {}
 
 #[salsa::input(persist, singleton)]
 struct Source {
@@ -18,13 +22,12 @@ struct Key<'db> {
     n: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Source, Key<'static>, described))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 static DECODED: AtomicUsize = AtomicUsize::new(0);
@@ -50,7 +53,7 @@ impl<'de> serde::Deserialize<'de> for Counted {
 }
 
 #[salsa::tracked(returns(ref), persist)]
-fn described<'db>(db: &'db dyn Database, key: Key<'db>) -> Counted {
+fn described<'db>(db: &'db impl Needs, key: Key<'db>) -> Counted {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     Counted(format!("{}:{}", key.n(db), Source::get(db).value(db)))
 }

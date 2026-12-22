@@ -4,15 +4,27 @@
 
 use salsa::Database;
 
+trait Needs: salsa::Database {}
+
+#[salsa::db(jars())]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 #[test]
 fn sole_is_given_only_to_the_one_database() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     {
         let exclusive = db.exclusive();
         assert!(exclusive.sole().is_some(), "the only database is sole");
     }
 
-    let other = salsa::DatabaseImpl::new();
+    let other = TestDb::default();
     {
         let exclusive = db.exclusive();
         assert!(exclusive.sole().is_none(), "another database exists");
@@ -25,7 +37,7 @@ fn sole_is_given_only_to_the_one_database() {
         // While it is held, a database cannot be made: do it from another thread and see that it waits.
         let (sender, receiver) = std::sync::mpsc::channel();
         let maker = std::thread::spawn(move || {
-            let made = salsa::DatabaseImpl::new();
+            let made = TestDb::default();
             sender.send(()).unwrap();
             drop(made);
         });

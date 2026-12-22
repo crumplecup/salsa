@@ -1,15 +1,36 @@
-#![cfg(feature = "inventory")]
 
 //! Test cases for fixpoint iteration cycle resolution.
 //!
 //! These test cases use a generic query setup that allows constructing arbitrary dependency
 //! graphs, and attempts to achieve good coverage of various cases.
 mod common;
-use common::{ExecuteValidateLoggerDatabase, LogDatabase};
+use common::LogDatabase;
 use expect_test::expect;
-use salsa::{Database as Db, DatabaseImpl as DbImpl, Durability, Setter};
+use salsa::{Database as Db,  as DbImpl, Durability, Setter};
 #[cfg(not(miri))]
 use test_log::test;
+
+trait Needs: salsa::Database + Db + salsa::Has<Inputs> + salsa::Has<Input> + salsa::Has<Interned> + salsa::Has<Input> + salsa::Has<Interned> + salsa::Has<min_iterate> + salsa::Has<max_iterate> + salsa::Has<min_panic> + salsa::Has<max_panic> {}
+
+#[salsa::db(jars(Inputs, Input, Interned, Input, Interned, min_iterate, max_iterate, min_panic, max_panic))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+common::databases!(jars(Inputs, Input, Interned, Input, Interned, min_iterate, max_iterate, min_panic, max_panic));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
+
+impl Needs for TestDb {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Value {
@@ -39,7 +60,7 @@ struct Inputs {
 }
 
 impl Inputs {
-    fn values(self, db: &dyn Db) -> impl Iterator<Item = Value> + use<'_> {
+    fn values(self, db: &impl Needs) -> impl Iterator<Item = Value> + use<'_> {
         self.inputs(db).iter().map(|input| input.eval(db))
     }
 }
@@ -73,7 +94,7 @@ enum Input {
 }
 
 impl Input {
-    fn eval(&self, db: &dyn Db) -> Value {
+    fn eval(&self, db: &impl Needs) -> Value {
         match *self {
             Self::Value(value) => value,
             Self::UntrackedRead(value) => {
@@ -96,22 +117,22 @@ impl Input {
     }
 
     #[track_caller]
-    fn assert(&self, db: &dyn Db, expected: Value) {
+    fn assert(&self, db: &impl Needs, expected: Value) {
         assert_eq!(self.eval(db), expected)
     }
 
     #[track_caller]
-    fn assert_value(&self, db: &dyn Db, expected: u8) {
+    fn assert_value(&self, db: &impl Needs, expected: u8) {
         self.assert(db, Value::N(expected))
     }
 
     #[track_caller]
-    fn assert_bounds(&self, db: &dyn Db) {
+    fn assert_bounds(&self, db: &impl Needs) {
         self.assert(db, Value::OutOfBounds)
     }
 
     #[track_caller]
-    fn assert_count(&self, db: &dyn Db) {
+    fn assert_count(&self, db: &impl Needs) {
         self.assert(db, Value::TooManyIterations)
     }
 }
@@ -124,7 +145,7 @@ const MAX_ITERATIONS: u32 = 3;
 /// `Value::TooManyIterations` if we've iterated more than `MAX_ITERATIONS` times, or else
 /// returning the computed value to continue iterating.
 fn cycle_recover(
-    _db: &dyn Db,
+    _db: &impl Needs,
     cycle: &salsa::Cycle,
     last_provisional_value: &Value,
     value: Value,
@@ -170,12 +191,12 @@ where
 
 /// Query minimum value of inputs, with cycle recovery.
 #[salsa::tracked(returns(copy), cycle_fn=cycle_recover, cycle_initial=min_initial)]
-fn min_iterate(db: &dyn Db, inputs: Inputs) -> Value {
+fn min_iterate(db: &impl Needs, inputs: Inputs) -> Value {
     fold_values(inputs.values(db), u8::min)
 }
 
 fn min_initial(
-    _db: &dyn Db,
+    _db: &impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&Value>,
     _inputs: Inputs,
@@ -185,12 +206,12 @@ fn min_initial(
 
 /// Query maximum value of inputs, with cycle recovery.
 #[salsa::tracked(returns(copy), cycle_fn=cycle_recover, cycle_initial=max_initial)]
-fn max_iterate(db: &dyn Db, inputs: Inputs) -> Value {
+fn max_iterate(db: &impl Needs, inputs: Inputs) -> Value {
     fold_values(inputs.values(db), u8::max)
 }
 
 fn max_initial(
-    _db: &dyn Db,
+    _db: &impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&Value>,
     _inputs: Inputs,
@@ -200,13 +221,13 @@ fn max_initial(
 
 /// Query minimum value of inputs, without cycle recovery.
 #[salsa::tracked(returns(copy))]
-fn min_panic(db: &dyn Db, inputs: Inputs) -> Value {
+fn min_panic(db: &impl Needs, inputs: Inputs) -> Value {
     fold_values(inputs.values(db), u8::min)
 }
 
 /// Query maximum value of inputs, without cycle recovery.
 #[salsa::tracked(returns(copy))]
-fn max_panic(db: &dyn Db, inputs: Inputs) -> Value {
+fn max_panic(db: &impl Needs, inputs: Inputs) -> Value {
     fold_values(inputs.values(db), u8::max)
 }
 
@@ -1190,14 +1211,14 @@ fn repeat_query_participating_in_cycle() {
     }
 
     #[salsa::tracked(returns(copy), cycle_initial=initial)]
-    fn head(db: &dyn Db, input: Input) -> u32 {
+    fn head(db: &impl Needs, input: Input) -> u32 {
         let a = query_a(db, input);
 
         a.min(2)
     }
 
     fn initial(
-        _db: &dyn Db,
+        _db: &impl Needs,
         _id: salsa::Id,
         _last_provisional_value: Option<&u32>,
         _input: Input,
@@ -1206,33 +1227,33 @@ fn repeat_query_participating_in_cycle() {
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_a(db: &dyn Db, input: Input) -> u32 {
+    fn query_a(db: &impl Needs, input: Input) -> u32 {
         let _ = query_b(db, input);
 
         query_hot(db, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_b(db: &dyn Db, input: Input) -> u32 {
+    fn query_b(db: &impl Needs, input: Input) -> u32 {
         let _ = query_c(db, input);
 
         query_hot(db, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_c(db: &dyn Db, input: Input) -> u32 {
+    fn query_c(db: &impl Needs, input: Input) -> u32 {
         let _ = query_d(db, input);
 
         query_hot(db, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_d(db: &dyn Db, input: Input) -> u32 {
+    fn query_d(db: &impl Needs, input: Input) -> u32 {
         query_hot(db, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_hot(db: &dyn Db, input: Input) -> u32 {
+    fn query_hot(db: &impl Needs, input: Input) -> u32 {
         let value = head(db, input);
 
         let _ = input.stable(db);
@@ -1307,14 +1328,14 @@ fn repeat_query_participating_in_cycle2() {
     }
 
     #[salsa::tracked(returns(copy), cycle_initial=initial)]
-    fn head(db: &dyn Db, input: Input) -> u32 {
+    fn head(db: &impl Needs, input: Input) -> u32 {
         let a = query_a(db, input);
 
         a.min(2)
     }
 
     fn initial(
-        _db: &dyn Db,
+        _db: &impl Needs,
         _id: salsa::Id,
         _last_provisional_value: Option<&u32>,
         _input: Input,
@@ -1323,25 +1344,25 @@ fn repeat_query_participating_in_cycle2() {
     }
 
     #[salsa::tracked(returns(copy), cycle_initial=initial)]
-    fn query_a(db: &dyn Db, input: Input) -> u32 {
+    fn query_a(db: &impl Needs, input: Input) -> u32 {
         let _ = query_hot(db, input);
         query_b(db, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_b(db: &dyn Db, input: Input) -> u32 {
+    fn query_b(db: &impl Needs, input: Input) -> u32 {
         let _ = query_hot(db, input);
         query_c(db, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_c(db: &dyn Db, input: Input) -> u32 {
+    fn query_c(db: &impl Needs, input: Input) -> u32 {
         let _ = query_hot(db, input);
         query_d(db, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_d(db: &dyn Db, input: Input) -> u32 {
+    fn query_d(db: &impl Needs, input: Input) -> u32 {
         let _ = query_hot(db, input);
 
         let value = head(db, input);
@@ -1351,7 +1372,7 @@ fn repeat_query_participating_in_cycle2() {
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_hot(db: &dyn Db, input: Input) -> u32 {
+    fn query_hot(db: &impl Needs, input: Input) -> u32 {
         let _ = input.stable(db);
 
         let _ = Interned::new(db, 2);

@@ -1,6 +1,17 @@
-#![cfg(feature = "inventory")]
 
 use salsa::Database;
+
+trait Needs: salsa::Database + salsa::Has<DefaultInput> + salsa::Has<DefaultInterned<'static>> + salsa::Has<DefaultTracked<'static>> + salsa::Has<CopyInput> + salsa::Has<CloneInput> + salsa::Has<RefInput> + salsa::Has<DerefInput> + salsa::Has<AsRefInput> + salsa::Has<AsDerefInput> + salsa::Has<default_fn> + salsa::Has<copy_fn> + salsa::Has<clone_fn> + salsa::Has<ref_fn> + salsa::Has<deref_fn> + salsa::Has<as_ref_fn> + salsa::Has<as_deref_fn> {}
+
+#[salsa::db(jars(DefaultInput, DefaultInterned<'static>, DefaultTracked<'static>, CopyInput, CloneInput, RefInput, DerefInput, AsRefInput, AsDerefInput, default_fn, copy_fn, clone_fn, ref_fn, deref_fn, as_ref_fn, as_deref_fn))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct DefaultInput {
@@ -18,7 +29,7 @@ struct DefaultTracked<'db> {
 }
 
 #[salsa::tracked]
-fn default_fn(db: &dyn Database, input: DefaultInput) -> String {
+fn default_fn(db: &impl Needs, input: DefaultInput) -> String {
     let input: &String = input.text(db);
 
     let interned = DefaultInterned::new(db, input.clone());
@@ -32,7 +43,7 @@ fn default_fn(db: &dyn Database, input: DefaultInput) -> String {
 
 #[test]
 fn default_test() {
-    salsa::DatabaseImpl::new().attach(|db| {
+    TestDb::default().attach(|db| {
         let input = DefaultInput::new(db, "Test".into());
         let _: &String = input.text(db);
         let x: &String = default_fn(db, input);
@@ -50,14 +61,14 @@ struct CopyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn copy_fn(db: &dyn Database, input: CopyInput) -> &'static str {
+fn copy_fn(db: &impl Needs, input: CopyInput) -> &'static str {
     let input: &'static str = input.text(db);
     input
 }
 
 #[test]
 fn copy_test() {
-    salsa::DatabaseImpl::new().attach(|db| {
+    TestDb::default().attach(|db| {
         let input = CopyInput::new(db, "Test");
         let x: &str = copy_fn(db, input);
         expect_test::expect![[r#"
@@ -74,14 +85,14 @@ struct CloneInput {
 }
 
 #[salsa::tracked(returns(clone))]
-fn clone_fn(db: &dyn Database, input: CloneInput) -> String {
+fn clone_fn(db: &impl Needs, input: CloneInput) -> String {
     let input: String = input.text(db);
     input
 }
 
 #[test]
 fn clone_test() {
-    salsa::DatabaseImpl::new().attach(|db| {
+    TestDb::default().attach(|db| {
         let input = CloneInput::new(db, "Test".into());
         let x: String = clone_fn(db, input);
         expect_test::expect![[r#"
@@ -98,14 +109,14 @@ struct RefInput {
 }
 
 #[salsa::tracked(returns(ref))]
-fn ref_fn(db: &dyn Database, input: RefInput) -> String {
+fn ref_fn(db: &impl Needs, input: RefInput) -> String {
     let input: &String = input.text(db);
     input.to_owned()
 }
 
 #[test]
 fn ref_test() {
-    salsa::DatabaseImpl::new().attach(|db| {
+    TestDb::default().attach(|db| {
         let input = RefInput::new(db, "Test".into());
         let x: &String = ref_fn(db, input);
         expect_test::expect![[r#"
@@ -122,14 +133,14 @@ struct DerefInput {
 }
 
 #[salsa::tracked(returns(deref))]
-fn deref_fn(db: &dyn Database, input: DerefInput) -> String {
+fn deref_fn(db: &impl Needs, input: DerefInput) -> String {
     let input: &str = input.text(db);
     input.to_owned()
 }
 
 #[test]
 fn deref_test() {
-    salsa::DatabaseImpl::new().attach(|db| {
+    TestDb::default().attach(|db| {
         let input = DerefInput::new(db, "Test".into());
         let x: &str = deref_fn(db, input);
         expect_test::expect![[r#"
@@ -146,14 +157,14 @@ struct AsRefInput {
 }
 
 #[salsa::tracked(returns(as_ref))]
-fn as_ref_fn(db: &dyn Database, input: AsRefInput) -> Option<String> {
+fn as_ref_fn(db: &impl Needs, input: AsRefInput) -> Option<String> {
     let input: Option<&String> = input.text(db);
     input.cloned()
 }
 
 #[test]
 fn as_ref_test() {
-    salsa::DatabaseImpl::new().attach(|db| {
+    TestDb::default().attach(|db| {
         let input = AsRefInput::new(db, Some("Test".into()));
         let x: Option<&String> = as_ref_fn(db, input);
         expect_test::expect![[r#"
@@ -172,7 +183,7 @@ struct AsDerefInput {
 }
 
 #[salsa::tracked(returns(as_deref))]
-fn as_deref_fn(db: &dyn Database, input: AsDerefInput) -> Option<String> {
+fn as_deref_fn(db: &impl Needs, input: AsDerefInput) -> Option<String> {
     let input: Option<&str> = input.text(db);
     input.map(|s| s.to_owned())
 }
@@ -180,7 +191,7 @@ fn as_deref_fn(db: &dyn Database, input: AsDerefInput) -> Option<String> {
 #[salsa::tracked]
 impl AsDerefInput {
     #[salsa::tracked(returns(as_deref))]
-    fn as_deref_method(self, db: &dyn Database) -> Option<String> {
+    fn as_deref_method(self, db: &impl Needs) -> Option<String> {
         let input: Option<&str> = self.text(db);
         input.map(|s| s.to_owned())
     }
@@ -188,7 +199,7 @@ impl AsDerefInput {
 
 #[test]
 fn as_deref_test() {
-    salsa::DatabaseImpl::new().attach(|db| {
+    TestDb::default().attach(|db| {
         let input = AsDerefInput::new(db, Some("Test".into()));
         let x: Option<&str> = as_deref_fn(db, input);
         expect_test::expect![[r#"
@@ -198,7 +209,7 @@ fn as_deref_test() {
         "#]]
         .assert_debug_eq(&x);
     });
-    salsa::DatabaseImpl::new().attach(|db| {
+    TestDb::default().attach(|db| {
         let input = AsDerefInput::new(db, Some("Test".into()));
         let x: Option<&str> = input.as_deref_method(db);
         expect_test::expect![[r#"

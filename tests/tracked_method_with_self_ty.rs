@@ -1,4 +1,15 @@
-#![cfg(feature = "inventory")]
+
+trait Needs: salsa::Database + salsa::Has<MyInput> {}
+
+#[salsa::db(jars(MyInput))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 //! Test that a `tracked` fn with `Self` in its signature or body on a `salsa::input`
 //! compiles and executes successfully.
@@ -7,7 +18,7 @@
 trait TrackedTrait {
     type Type;
 
-    fn tracked_trait_fn(self, db: &dyn salsa::Database, ty: Self::Type) -> Self::Type;
+    fn tracked_trait_fn(self, db: &impl Needs, ty: Self::Type) -> Self::Type;
 
     fn untracked_trait_fn();
 }
@@ -21,7 +32,7 @@ struct MyInput {
 #[salsa::tracked]
 impl MyInput {
     #[salsa::tracked(returns(copy))]
-    fn tracked_fn(self, db: &dyn salsa::Database, other: Self) -> u32 {
+    fn tracked_fn(self, db: &impl Needs, other: Self) -> u32 {
         self.field(db) + other.field(db)
     }
 }
@@ -31,7 +42,7 @@ impl TrackedTrait for MyInput {
     type Type = u32;
 
     #[salsa::tracked(returns(copy))]
-    fn tracked_trait_fn(self, db: &dyn salsa::Database, ty: Self::Type) -> Self::Type {
+    fn tracked_trait_fn(self, db: &impl Needs, ty: Self::Type) -> Self::Type {
         Self::untracked_trait_fn();
         Self::tracked_fn(self, db, self) + ty
     }
@@ -41,7 +52,7 @@ impl TrackedTrait for MyInput {
 
 #[test]
 fn execute() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let object = MyInput::new(&mut db, 10);
     assert_eq!(object.tracked_trait_fn(&db, 1), 21);
 }

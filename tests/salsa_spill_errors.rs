@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 use salsa::{Database, SaveError, SaveErrorKind, SpillError, SpillErrorKind, SpillKey, SpillStore};
 use std::collections::HashMap;
@@ -7,6 +7,10 @@ use std::io;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+
+trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<memo> + salsa::Has<outer> {}
+
+impl Needs for Db {}
 
 #[salsa::input(persist, singleton)]
 struct Setting {
@@ -17,23 +21,22 @@ struct Setting {
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(persist, returns(ref))]
-fn memo(db: &dyn Database) -> String {
+fn memo(db: &impl Needs) -> String {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     format!("answer {}", Setting::get(db).value(db))
 }
 
 #[salsa::tracked]
-fn outer(db: &dyn Database) -> String {
+fn outer(db: &impl Needs) -> String {
     memo(db).clone()
 }
 
-#[salsa::db]
+#[salsa::db(jars(Setting, memo, outer))]
 #[derive(Clone, Default)]
 struct Db {
     storage: salsa::Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 #[derive(Clone, Copy)]

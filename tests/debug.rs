@@ -1,9 +1,20 @@
-#![cfg(feature = "inventory")]
 
 //! Test that `DeriveWithDb` is correctly derived.
 
 use expect_test::expect;
 use salsa::{Database, Setter};
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<ComplexStruct> + salsa::Has<DerivedCustom<'static>> + salsa::Has<leak_debug_string> + salsa::Has<dep_a> + salsa::Has<dep_b> + salsa::Has<debug_branch_query> + salsa::Has<leak_derived_custom> {}
+
+#[salsa::db(jars(MyInput, ComplexStruct, DerivedCustom<'static>, leak_debug_string, dep_a, dep_b, debug_branch_query, leak_derived_custom))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input(debug)]
 struct MyInput {
@@ -25,7 +36,7 @@ struct ComplexStruct {
 
 #[test]
 fn input() {
-    salsa::DatabaseImpl::new().attach(|db| {
+    TestDb::default().attach(|db| {
         let input = MyInput::new(db, 22);
         let not_salsa = NotSalsa {
             field: "it's salsa time".to_string(),
@@ -40,7 +51,7 @@ fn input() {
 }
 
 #[salsa::tracked(returns(clone))]
-fn leak_debug_string(_db: &dyn salsa::Database, input: MyInput) -> String {
+fn leak_debug_string(_db: &impl Needs, input: MyInput) -> String {
     format!("{input:?}")
 }
 
@@ -49,7 +60,7 @@ fn leak_debug_string(_db: &dyn salsa::Database, input: MyInput) -> String {
 /// Don't try this at home, kids.
 #[test]
 fn untracked_dependencies() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
 
     let input = MyInput::new(&db, 22);
 
@@ -68,17 +79,17 @@ fn untracked_dependencies() {
 }
 
 #[salsa::tracked(returns(copy))]
-fn dep_a(db: &dyn salsa::Database, input: MyInput) -> u32 {
+fn dep_a(db: &impl Needs, input: MyInput) -> u32 {
     input.field(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn dep_b(db: &dyn salsa::Database, input: MyInput) -> u32 {
+fn dep_b(db: &impl Needs, input: MyInput) -> u32 {
     input.field(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn debug_branch_query(db: &dyn salsa::Database, selector: MyInput, a: MyInput, b: MyInput) -> u32 {
+fn debug_branch_query(db: &impl Needs, selector: MyInput, a: MyInput, b: MyInput) -> u32 {
     // `Debug` for salsa structs is explicitly untracked; branching on it is unsound.
     // This test demonstrates it can break the backdate invariant.
     let s = format!("{selector:?}");
@@ -94,7 +105,7 @@ fn debug_branch_query(db: &dyn salsa::Database, selector: MyInput, a: MyInput, b
 #[test]
 #[cfg_attr(debug_assertions, should_panic(expected = "returned the same value"))]
 fn debug_branch_can_trip_backdate_assertion() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
 
     let selector = MyInput::new(&db, 0);
     let a = MyInput::new(&db, 0);
@@ -137,14 +148,14 @@ impl std::fmt::Debug for DerivedCustom<'_> {
 }
 
 #[salsa::tracked(returns(clone))]
-fn leak_derived_custom(db: &dyn salsa::Database, input: MyInput, value: u32) -> String {
+fn leak_derived_custom(db: &impl Needs, input: MyInput, value: u32) -> String {
     let c = DerivedCustom::new(db, input, value);
     format!("{c:?}")
 }
 
 #[test]
 fn custom_debug_impl() {
-    let db = salsa::DatabaseImpl::new();
+    let db = TestDb::default();
 
     let input = MyInput::new(&db, 22);
 

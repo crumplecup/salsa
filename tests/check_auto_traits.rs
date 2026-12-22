@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Test that auto trait impls exist as expected.
 
@@ -6,6 +5,18 @@ use std::panic::UnwindSafe;
 
 use salsa::Database;
 use test_log::test;
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<MyInterned<'static>> + salsa::Has<test> {}
+
+#[salsa::db(jars(MyInput, MyTracked<'static>, MyInterned<'static>, test))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct MyInput {
@@ -24,7 +35,7 @@ struct MyInterned<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn test(db: &dyn Database, input: MyInput) {
+fn test(db: &impl Needs, input: MyInput) {
     let input = is_send(is_sync(input));
     let interned = is_send(is_sync(MyInterned::new(db, input.field(db).clone())));
     let _tracked_struct = is_send(is_sync(MyTracked::new(db, interned)));
@@ -44,7 +55,7 @@ fn is_unwind_safe<T: UnwindSafe>(t: T) -> T {
 
 #[test]
 fn execute() {
-    let db = is_send(salsa::DatabaseImpl::new());
+    let db = is_send(TestDb::default());
     let _handle = is_send(is_sync(is_unwind_safe(
         db.storage().clone().into_zalsa_handle(),
     )));

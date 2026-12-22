@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A save that verifies by revisions and runs nothing keeps what a restore needs to find a stale memo stale.
 //!
@@ -8,6 +8,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Setter, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Edited> + salsa::Has<Untouched> + salsa::Has<Made<'static>> + salsa::Has<of_the_edited> + salsa::Has<of_the_untouched> + salsa::Has<setting> + salsa::Has<make> + salsa::Has<what_it_says> {}
+
+impl Needs for Db {}
 
 static RUNS: AtomicUsize = AtomicUsize::new(0);
 
@@ -24,24 +28,23 @@ struct Untouched {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn of_the_edited(db: &dyn Database) -> usize {
+fn of_the_edited(db: &impl Needs) -> usize {
     RUNS.fetch_add(1, Ordering::Relaxed);
     Edited::get(db).value(db) * 10
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn of_the_untouched(db: &dyn Database) -> usize {
+fn of_the_untouched(db: &impl Needs) -> usize {
     RUNS.fetch_add(1, Ordering::Relaxed);
     Untouched::get(db).value(db) * 10
 }
 
-#[salsa::db]
+#[salsa::db(jars(Edited, Untouched, Made<'static>, of_the_edited, of_the_untouched, setting, make, what_it_says))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 struct Saved {
@@ -157,19 +160,19 @@ struct Made<'db> {
 
 /// What a maker reads the setting by, as cfgs are read: a query, which the swap that ends a flip puts back as it was.
 #[salsa::tracked(returns(copy), persist)]
-fn setting(db: &dyn Database) -> usize {
+fn setting(db: &impl Needs) -> usize {
     Edited::get(db).value(db)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn make(db: &dyn Database) -> Made<'_> {
+fn make(db: &impl Needs) -> Made<'_> {
     Made::new(db, 0, setting(db))
 }
 
 static READS: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn what_it_says(db: &dyn Database) -> usize {
+fn what_it_says(db: &impl Needs) -> usize {
     READS.fetch_add(1, Ordering::Relaxed);
     *make(db).says(db)
 }

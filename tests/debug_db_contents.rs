@@ -1,4 +1,16 @@
-#![cfg(all(feature = "inventory", feature = "salsa_unstable"))]
+
+trait Needs: salsa::Database + salsa::Has<InternedStruct<'static>> + salsa::Has<InputStruct> + salsa::Has<TrackedStruct<'static>> + salsa::Has<tracked_fn> {}
+
+#[salsa::db(jars(InternedStruct<'static>, InputStruct, TrackedStruct<'static>, tracked_fn))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+#![cfg(all(feature = "salsa_unstable"))]
 
 #[salsa::interned(debug)]
 struct InternedStruct<'db> {
@@ -18,14 +30,14 @@ struct TrackedStruct<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &dyn salsa::Database, input: InputStruct) -> TrackedStruct<'_> {
+fn tracked_fn(db: &impl Needs, input: InputStruct) -> TrackedStruct<'_> {
     TrackedStruct::new(db, input.field(db) * 2)
 }
 
 #[test]
 fn execute() {
     use salsa::plumbing::ZalsaDatabase;
-    let db = salsa::DatabaseImpl::new();
+    let db = TestDb::default();
 
     let interned1 = InternedStruct::new(&db, "Salsa".to_string());
     let interned2 = InternedStruct::new(&db, "Salsa2".to_string());

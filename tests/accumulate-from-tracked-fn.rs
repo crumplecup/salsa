@@ -1,4 +1,4 @@
-#![cfg(all(feature = "inventory", feature = "accumulator"))]
+#![cfg(all(feature = "accumulator"))]
 
 //! Accumulate values from within a tracked function.
 //! Then mutate the values so that the tracked function re-executes.
@@ -7,6 +7,18 @@
 use expect_test::expect;
 use salsa::{Accumulator, Setter};
 use test_log::test;
+
+trait Needs: salsa::Database + salsa::Has<List> + salsa::Has<Integers> + salsa::Has<compute> {}
+
+#[salsa::db(jars(List, Integers, compute))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input(debug)]
 struct List {
@@ -21,7 +33,7 @@ struct List {
 struct Integers(u32);
 
 #[salsa::tracked(returns(copy))]
-fn compute(db: &dyn salsa::Database, input: List) {
+fn compute(db: &impl Needs, input: List) {
     eprintln!(
         "{:?}(value={:?}, next={:?})",
         input,
@@ -43,7 +55,7 @@ fn compute(db: &dyn salsa::Database, input: List) {
 
 #[test]
 fn test1() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
 
     let l0 = List::new(&db, 1, None);
     let l1 = List::new(&db, 10, Some(l0));

@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Basic deletion test:
 //!
@@ -8,6 +7,18 @@ mod common;
 
 use salsa::{Database, Setter};
 use test_log::test;
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> {}
+
+#[salsa::db(jars(MyInput, MyTracked<'static>))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct MyInput {
@@ -47,7 +58,7 @@ impl Drop for Bomb {
 #[salsa::tracked]
 impl MyInput {
     #[salsa::tracked(returns(copy))]
-    fn create_tracked_struct(self, db: &dyn Database) -> MyTracked<'_> {
+    fn create_tracked_struct(self, db: &impl Needs) -> MyTracked<'_> {
         MyTracked::new(
             db,
             self.identity(db),
@@ -60,7 +71,7 @@ impl MyInput {
 
 #[test]
 fn deletion_drops() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
 
     let input = MyInput::new(&db, 22);
 

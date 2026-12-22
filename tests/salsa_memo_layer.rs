@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A memo layer puts back, in the slot of each key, the memo that a flip replaced, whether or not the key has been read since.
 //!
@@ -7,6 +7,10 @@
 //! query. Amenable had thousands of such keys after the revisions of its flips, and its first run to the end of the flips stopped on the assertion.
 
 use salsa::{Database, Setter, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<PersistedMarker> + salsa::Has<Key<'static>> + salsa::Has<Cell<'static>> + salsa::Has<payload> + salsa::Has<outer> + salsa::Has<made> + salsa::Has<tens> {}
+
+impl Needs for Db {}
 
 #[salsa::input(singleton)]
 struct Setting {
@@ -27,23 +31,22 @@ struct Key<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn payload<'db>(db: &'db dyn Database, key: Key<'db>) -> usize {
+fn payload<'db>(db: &'db impl Needs, key: Key<'db>) -> usize {
     Setting::get(db).value(db) + key.n(db)
 }
 
-#[salsa::db]
+#[salsa::db(jars(Setting, PersistedMarker, Key<'static>, Cell<'static>, payload, outer, made, tens))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl salsa::Database for Db {}
 
 /// A query that interns a key and asks for the payload of it: the key has the durability of what the query read, which is the lowest, and a key of that durability is the one a
 /// later revision may reuse.
 #[salsa::tracked(returns(copy))]
-fn outer(db: &dyn Database) -> usize {
+fn outer(db: &impl Needs) -> usize {
     // What was read before the key is interned is what its durability is: the lowest, as a key made after reading any input is.
     let _read = Setting::get(db).value(db);
     let key = Key::new(db, 5);
@@ -92,12 +95,12 @@ struct Cell<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn made(db: &dyn Database) -> Cell<'_> {
+fn made(db: &impl Needs) -> Cell<'_> {
     Cell::new(db, 0, Setting::get(db).value(db) / 10)
 }
 
 #[salsa::tracked(returns(copy))]
-fn tens(db: &dyn Database) -> usize {
+fn tens(db: &impl Needs) -> usize {
     *made(db).tens(db)
 }
 
@@ -160,7 +163,7 @@ fn recorded_fields(db: &mut Db) -> (Setting, salsa::MemoLayer) {
 
 #[track_caller]
 fn try_swap_through_helper(
-    db: &mut dyn Database,
+    db: &mut impl Needs,
     layer: salsa::MemoLayer,
 ) -> Result<salsa::MemoLayer, salsa::MemoLayerSwapError> {
     db.try_swap_memo_layer(layer)

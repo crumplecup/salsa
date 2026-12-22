@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A tracked struct that nothing changed since a restore is saved as the chunk the last state had, and not encoded again.
 //!
@@ -8,6 +8,10 @@
 //! every module cell of every crate when a flip changes one.
 
 use salsa::{Database, Setter, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Cell<'static>> + salsa::Has<cells> {}
+
+impl Needs for Db {}
 
 const STRUCTS: usize = 100;
 const CHUNK: usize = 10;
@@ -29,17 +33,16 @@ struct Cell<'db> {
     size: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Source, Cell<'static>, cells))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 #[salsa::tracked(returns(ref))]
-fn cells(db: &dyn Database) -> Vec<Cell<'_>> {
+fn cells(db: &impl Needs) -> Vec<Cell<'_>> {
     let source = Source::get(db).value(db);
     (0..STRUCTS)
         .map(|name| Cell::new(db, name, if name == CHANGING { source } else { 0 }))

@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! An id that a restored memo lists, of a struct that has since been deleted and whose slot another query's struct has,
 //! is not taken over when the query makes the struct again.
@@ -10,6 +10,10 @@
 
 use salsa::plumbing::AsId;
 use salsa::{Database, Setter, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Module<'static>> + salsa::Has<owner> + salsa::Has<thief> + salsa::Has<other> {}
+
+impl Needs for Db {}
 
 #[salsa::input(persist, singleton)]
 struct Source {
@@ -27,25 +31,24 @@ struct Module<'db> {
     size: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Source, Module<'static>, owner, thief, other))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 /// Saved: its memo lists the module `1`, and runs again whenever the source changes.
 #[salsa::tracked(persist, returns(ref))]
-fn owner(db: &dyn Database) -> Vec<Module<'_>> {
+fn owner(db: &impl Needs) -> Vec<Module<'_>> {
     vec![Module::new(db, 1, Source::get(db).value(db))]
 }
 
 /// Not saved. Makes the module `1` while the source is 1: the first to make it in the restored process takes what the
 /// saved state gave it, and when it stops making it the module is deleted.
 #[salsa::tracked(returns(ref))]
-fn thief(db: &dyn Database) -> Vec<Module<'_>> {
+fn thief(db: &impl Needs) -> Vec<Module<'_>> {
     if Source::get(db).value(db) == 1 {
         vec![Module::new(db, 1, 0)]
     } else {
@@ -55,7 +58,7 @@ fn thief(db: &dyn Database) -> Vec<Module<'_>> {
 
 /// Not saved. Makes another module, which takes the slot the deleted one left.
 #[salsa::tracked(returns(ref))]
-fn other(db: &dyn Database) -> Vec<Module<'_>> {
+fn other(db: &impl Needs) -> Vec<Module<'_>> {
     let _ = Source::get(db).value(db);
     vec![Module::new(db, 99, 7)]
 }

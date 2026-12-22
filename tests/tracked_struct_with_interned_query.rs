@@ -1,8 +1,19 @@
-#![cfg(feature = "inventory")]
 
 mod common;
 
 use salsa::Setter;
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<Tracked<'static>> + salsa::Has<query_tracked> + salsa::Has<join> {}
+
+#[salsa::db(jars(MyInput, Tracked<'static>, query_tracked, join))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct MyInput {
@@ -16,18 +27,18 @@ struct Tracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_tracked(db: &dyn salsa::Database, input: MyInput) -> Tracked<'_> {
+fn query_tracked(db: &impl Needs, input: MyInput) -> Tracked<'_> {
     Tracked::new(db, format!("{value}", value = input.value(db)))
 }
 
 #[salsa::tracked(returns(clone))]
-fn join<'db>(db: &'db dyn salsa::Database, tracked: Tracked<'db>, with: String) -> String {
+fn join<'db>(db: &'db impl Needs, tracked: Tracked<'db>, with: String) -> String {
     format!("{}{}", tracked.value(db), with)
 }
 
 #[test]
 fn execute() {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     let input = MyInput::new(&db, 1);
 
     let tracked = query_tracked(&db, input);

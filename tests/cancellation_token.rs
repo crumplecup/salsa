@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 //! Test that `DeriveWithDb` is correctly derived.
 
 mod common;
@@ -14,6 +13,20 @@ use salsa::{Cancelled, Database};
 
 use crate::common::LogDatabase;
 
+trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<a> + salsa::Has<b> + salsa::Has<panicking_cycle_query> + salsa::Has<uncancelled_query> + salsa::Has<cancel_after_cycle_panic> + salsa::Has<cancel_before_nested_cycle_panic> {}
+
+common::databases!(jars(MyInput, a, b, panicking_cycle_query, uncancelled_query, cancel_after_cycle_panic, cancel_before_nested_cycle_panic));
+
+impl Needs for Outer {}
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
+
 #[salsa::input(debug)]
 struct MyInput {
     #[returns(copy)]
@@ -21,35 +34,35 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn a(db: &dyn Database, input: MyInput) -> u32 {
+fn a(db: &impl Needs, input: MyInput) -> u32 {
     BARRIER.wait();
     BARRIER2.wait();
     b(db, input)
 }
 #[salsa::tracked(returns(copy))]
-fn b(db: &dyn Database, input: MyInput) -> u32 {
+fn b(db: &impl Needs, input: MyInput) -> u32 {
     input.field(db)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _| 0)]
-fn panicking_cycle_query(_db: &dyn Database) -> u32 {
+fn panicking_cycle_query(_db: &impl Needs) -> u32 {
     panic!("boom")
 }
 
 #[salsa::tracked(returns(copy))]
-fn uncancelled_query(_db: &dyn Database) -> u32 {
+fn uncancelled_query(_db: &impl Needs) -> u32 {
     1
 }
 
 #[salsa::tracked(returns(copy))]
-fn cancel_after_cycle_panic(db: &dyn Database) -> u32 {
+fn cancel_after_cycle_panic(db: &impl Needs) -> u32 {
     assert!(catch_unwind(AssertUnwindSafe(|| panicking_cycle_query(db))).is_err());
     db.cancellation_token().cancel();
     uncancelled_query(db)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _| 0)]
-fn cancel_before_nested_cycle_panic(db: &dyn Database) -> u32 {
+fn cancel_before_nested_cycle_panic(db: &impl Needs) -> u32 {
     db.cancellation_token().cancel();
     let panic = catch_unwind(AssertUnwindSafe(|| panicking_cycle_query(db))).unwrap_err();
     assert_eq!(panic.downcast_ref::<&str>(), Some(&"boom"));
@@ -61,7 +74,7 @@ static BARRIER2: Barrier = Barrier::new(2);
 
 #[test]
 fn cancellation_token() {
-    let db = common::EventLoggerDatabase::default();
+    let db = EventLoggerDatabase::default();
     let token = db.cancellation_token();
     let input = MyInput::new(&db, 22);
     let res = Cancelled::catch(|| {
@@ -98,25 +111,24 @@ fn cancellation_token() {
 
 #[test]
 fn reattaching_the_same_database_preserves_cancellation() {
-    let db = common::LoggerDatabase::default();
+    let db = LoggerDatabase::default();
     let token = db.cancellation_token();
 
     salsa::attach(&db, || {
-        salsa::attach_allow_change(&db as &dyn LogDatabase, || token.cancel());
+        salsa::attach_allow_change(&db as &impl Needs, || token.cancel());
         assert!(token.is_cancelled());
     });
     assert!(!token.is_cancelled());
 }
 
-#[salsa::db]
+#[salsa::db(jars(MyInput, a, b, panicking_cycle_query, uncancelled_query, cancel_after_cycle_panic, cancel_before_nested_cycle_panic))]
 #[derive(Default)]
 #[repr(C)]
 struct Outer {
-    inner: common::LoggerDatabase,
+    inner: LoggerDatabase,
     storage: salsa::Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Outer {}
 
 #[test]
@@ -136,7 +148,7 @@ fn memo_hit_rejects_a_different_database_at_the_same_address() {
 
 #[test]
 fn cancelled_switch_restores_the_outer_query_handle() {
-    let outer = common::LoggerDatabase::default();
+    let outer = LoggerDatabase::default();
     let inner = outer.clone();
 
     salsa::attach(&outer, || {
@@ -172,14 +184,14 @@ fn switching_to_a_database_at_the_same_address() {
 
 #[test]
 fn cancellation_is_restored_after_cycle_panic() {
-    let db = common::LoggerDatabase::default();
+    let db = LoggerDatabase::default();
     let result = Cancelled::catch(|| cancel_after_cycle_panic(&db));
     assert!(matches!(result, Err(Cancelled::Local)), "{result:?}");
 }
 
 #[test]
 fn nested_cycle_panic_defers_cancellation_until_outer_query_returns() {
-    let db = common::LoggerDatabase::default();
+    let db = LoggerDatabase::default();
     salsa::attach(&db, || {
         assert_eq!(cancel_before_nested_cycle_panic(&db), 1);
         let result = Cancelled::catch(|| uncancelled_query(&db));
@@ -189,12 +201,12 @@ fn nested_cycle_panic_defers_cancellation_until_outer_query_returns() {
 
 #[test]
 fn nested_attachment_keeps_cancellation_until_outer_detach() {
-    let db = common::LoggerDatabase::default();
-    let view: &dyn LogDatabase = &db;
+    let db = LoggerDatabase::default();
+    let view: &impl Needs = &db;
     let token = db.cancellation_token();
 
     salsa::attach(view, || {
-        salsa::attach(&db as &dyn Database, || {
+        salsa::attach(&db as &impl Needs, || {
             salsa::attach_allow_change(view, || token.cancel());
             assert!(token.is_cancelled());
         });
@@ -208,9 +220,9 @@ fn nested_attachment_keeps_cancellation_until_outer_detach() {
 #[test]
 #[should_panic(expected = "Cannot change database mid-query")]
 fn nested_attachment_rejects_another_database() {
-    let db = common::LoggerDatabase::default();
-    let other = common::LoggerDatabase::default();
-    let view: &dyn LogDatabase = &db;
+    let db = LoggerDatabase::default();
+    let other = LoggerDatabase::default();
+    let view: &impl Needs = &db;
 
-    salsa::attach(view, || salsa::attach(&other as &dyn Database, || ()));
+    salsa::attach(view, || salsa::attach(&other as &impl Needs, || ()));
 }

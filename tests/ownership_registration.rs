@@ -1,8 +1,12 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! What a registration of ownership is refused for is said to the caller, and what the compiler can know is not checked at run time.
 
 use salsa::{Database, Id, OwnershipRegistrationError, QueryOwnership, Storage};
+
+trait Needs: salsa::Database + NeverRegistered + salsa::Has<Source> + salsa::Has<doubled> {}
+
+impl Needs for Db {}
 
 #[salsa::input]
 struct Source {
@@ -10,26 +14,25 @@ struct Source {
 }
 
 #[salsa::tracked]
-fn doubled(db: &dyn Database, source: Source) -> u8 {
+fn doubled(db: &impl Needs, source: Source) -> u8 {
     source.value(db) * 2
 }
 
 trait NeverRegistered: Database {}
 
-#[salsa::db]
+#[salsa::db(jars(Source, doubled))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
-fn owners(_: &dyn Database, _: Id) -> QueryOwnership {
+fn owners(_: &impl Needs, _: Id) -> QueryOwnership {
     QueryOwnership::Shared
 }
 
-fn never(_: &dyn NeverRegistered, _: Id) -> QueryOwnership {
+fn never(_: &impl Needs, _: Id) -> QueryOwnership {
     QueryOwnership::Shared
 }
 

@@ -1,9 +1,13 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! Native reverse links follow exact memo publications and semantic argument owners.
 
 use salsa::plumbing::{AsId, FromId};
 use salsa::{Database, Id, QueryOwnership, Setter, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Arguments<'static>> + salsa::Has<first> + salsa::Has<second> + salsa::Has<footprint> {}
+
+impl Needs for Db {}
 
 #[salsa::input(persist)]
 struct Source {
@@ -17,26 +21,25 @@ struct Arguments<'db> {
     offset: u32,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Source, Arguments<'static>, first, second, footprint))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 #[salsa::tracked(returns(ref))]
-fn first(db: &dyn Database, arguments: Arguments<'_>) -> Vec<u32> {
+fn first(db: &impl Needs, arguments: Arguments<'_>) -> Vec<u32> {
     vec![arguments.source(db).value(db) + arguments.offset(db); 16]
 }
 
 #[salsa::tracked(returns(ref))]
-fn second(db: &dyn Database, arguments: Arguments<'_>) -> Vec<u32> {
+fn second(db: &impl Needs, arguments: Arguments<'_>) -> Vec<u32> {
     vec![*arguments.source(db).value(db); 8]
 }
 
-fn owners(db: &dyn Database, id: Id) -> QueryOwnership {
+fn owners(db: &impl Needs, id: Id) -> QueryOwnership {
     let arguments = Arguments::from_id(id);
     QueryOwnership::owned(arguments.source(db).owners(db).iter().copied())
 }
@@ -240,7 +243,7 @@ fn retirement_work_is_independent_of_shared_and_completed_history() {
 }
 
 #[salsa::tracked(returns(ref))]
-fn footprint(db: &dyn Database, arguments: Arguments<'_>) -> Vec<u32> {
+fn footprint(db: &impl Needs, arguments: Arguments<'_>) -> Vec<u32> {
     // Keep the read set identical with and without the ownership callback.
     let source = arguments.source(db);
     std::hint::black_box(source.owners(db));

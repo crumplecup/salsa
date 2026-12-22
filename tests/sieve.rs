@@ -1,4 +1,4 @@
-#![cfg(all(feature = "inventory", feature = "salsa_unstable"))]
+#![cfg(all(feature = "salsa_unstable"))]
 
 //! Tests for the SIEVE eviction policy.
 
@@ -7,6 +7,18 @@ use common::LogDatabase;
 
 use salsa::Database as _;
 use test_log::test;
+
+trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> {}
+
+common::databases!(jars(MyInput));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input]
 struct MyInput {
@@ -17,7 +29,7 @@ struct MyInput {
 #[salsa::tracked]
 impl MyInput {
     #[salsa::tracked(returns(copy), eviction(policy = sieve, capacity = 2))]
-    fn read(self, db: &dyn LogDatabase) -> u32 {
+    fn read(self, db: &impl Needs) -> u32 {
         db.push_log(format!("read({})", self.field(db)));
         self.field(db)
     }
@@ -25,7 +37,7 @@ impl MyInput {
 
 #[test]
 fn sieve_wraps_to_the_oldest_visited_entry() {
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
     let [a, b, c] = [0, 1, 2].map(|field| MyInput::new(&db, field));
     a.read(&db);
     b.read(&db);
@@ -44,7 +56,7 @@ fn sieve_wraps_to_the_oldest_visited_entry() {
 
 #[test]
 fn sieve_skips_stale_pending_evictions() {
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
     let [a, b, c] = [0, 1, 2].map(|field| MyInput::new(&db, field));
     a.read(&db);
     b.read(&db);

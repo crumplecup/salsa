@@ -1,6 +1,18 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 use salsa::{Database, Setter};
+
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Value<'static>> + salsa::Has<TransientValue<'static>> + salsa::Has<create> + salsa::Has<payload> + salsa::Has<outer> + salsa::Has<inner> + salsa::Has<flattened_value> + salsa::Has<forwarding_value> + salsa::Has<persisted_value> {}
+
+#[salsa::db(jars(Input, Value<'static>, TransientValue<'static>, create, payload, outer, inner, flattened_value, forwarding_value, persisted_value))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input(persist)]
 struct Input {
@@ -15,7 +27,7 @@ struct Value<'db> {
 
 #[test]
 fn serialize_stale_interned_query_key() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = Input::new(&db, 1);
     let value = create(&db, input);
     assert_eq!(payload(&db, value), 1);
@@ -26,7 +38,7 @@ fn serialize_stale_interned_query_key() {
 
 #[test]
 fn serialize_through_stale_nonpersistent_key() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = Input::new(&db, 1);
     assert_eq!(outer(&db, input), 1);
     db.synthetic_write(salsa::Durability::LOW);
@@ -34,7 +46,7 @@ fn serialize_through_stale_nonpersistent_key() {
     // Flattening the dependency on `inner` reads a memo whose key wasn't enumerated:
     // neither `TransientValue` nor `inner` is persisted.
     let serialized = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
-    let mut restored = salsa::DatabaseImpl::new();
+    let mut restored = TestDb::default();
     <dyn Database>::deserialize(
         &mut restored,
         &mut serde_json::Deserializer::from_str(&serialized),
@@ -48,11 +60,11 @@ fn serialize_through_stale_nonpersistent_key() {
 
 #[test]
 fn restored_flattened_queries_validate_idle_interned_keys_before_reading_their_memos() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = Input::new(&db, 1);
     assert_eq!(flattened_value(&db, input), 1);
     let serialized = serde_json::to_string(&<dyn Database>::as_serialize(&mut db)).unwrap();
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     <dyn Database>::deserialize(
         &mut db,
         &mut serde_json::Deserializer::from_str(&serialized),
@@ -70,12 +82,12 @@ fn restored_flattened_queries_validate_idle_interned_keys_before_reading_their_m
 
 #[test]
 fn restore_into_a_later_revision() {
-    let mut source = salsa::DatabaseImpl::new();
+    let mut source = TestDb::default();
     let input = Input::new(&source, 1);
     assert_eq!(payload(&source, create(&source, input)), 1);
     let serialized = serde_json::to_string(&<dyn Database>::as_serialize(&mut source)).unwrap();
 
-    let mut restored = salsa::DatabaseImpl::new();
+    let mut restored = TestDb::default();
     restored.synthetic_write(salsa::Durability::LOW);
     // Memos are restored before the saved runtime revision replaces the destination's revision.
     <dyn Database>::deserialize(
@@ -88,12 +100,12 @@ fn restore_into_a_later_revision() {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn create(db: &dyn Database, input: Input) -> Value<'_> {
+fn create(db: &impl Needs, input: Input) -> Value<'_> {
     Value::new(db, input.value(db))
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn payload(_db: &dyn Database, _value: Value<'_>) -> u32 {
+fn payload(_db: &impl Needs, _value: Value<'_>) -> u32 {
     1
 }
 
@@ -104,26 +116,26 @@ struct TransientValue<'db> {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn outer(db: &dyn Database, input: Input) -> u32 {
+fn outer(db: &impl Needs, input: Input) -> u32 {
     inner(db, TransientValue::new(db, input.value(db)))
 }
 
 #[salsa::tracked(returns(copy))]
-fn inner(db: &dyn Database, value: TransientValue<'_>) -> u32 {
+fn inner(db: &impl Needs, value: TransientValue<'_>) -> u32 {
     value.value(db)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn flattened_value(db: &dyn Database, input: Input) -> u32 {
+fn flattened_value(db: &impl Needs, input: Input) -> u32 {
     forwarding_value(db, input)
 }
 
 #[salsa::tracked(returns(copy))]
-fn forwarding_value(db: &dyn Database, input: Input) -> u32 {
+fn forwarding_value(db: &impl Needs, input: Input) -> u32 {
     persisted_value(db, Value::new(db, input.value(db)))
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn persisted_value<'db>(db: &'db dyn Database, value: Value<'db>) -> u32 {
+fn persisted_value<'db>(db: &'db impl Needs, value: Value<'db>) -> u32 {
     *value.value(db)
 }

@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 use salsa::{
     Database, DependencyRestoreError as Invalid, RestoreError, RestoreErrorKind,
@@ -9,6 +9,10 @@ use serde_json::{Value, json};
 use std::error::Error;
 use std::io::{self, Read};
 
+trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<Droppable> + salsa::Has<Entry> + salsa::Has<Token<'static>> + salsa::Has<Node<'static>> + salsa::Has<intermediate> + salsa::Has<read> + salsa::Has<node> + salsa::Has<lru_value> {}
+
+impl Needs for Db {}
+
 #[salsa::input(persist, singleton)]
 struct Setting {
     #[returns(copy)]
@@ -16,7 +20,7 @@ struct Setting {
 }
 
 #[salsa::tracked]
-fn intermediate(db: &dyn Database) -> u32 {
+fn intermediate(db: &impl Needs) -> u32 {
     salsa::plumbing::extension::<Calls, _>(db)
         .0
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -24,17 +28,16 @@ fn intermediate(db: &dyn Database) -> u32 {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn read(db: &dyn Database) -> u32 {
+fn read(db: &impl Needs) -> u32 {
     intermediate(db) + 1
 }
 
-#[salsa::db]
+#[salsa::db(jars(Setting, Droppable, Entry, Token<'static>, Node<'static>, intermediate, read, node, lru_value))]
 #[derive(Default, Clone)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 #[derive(Default)]
@@ -913,13 +916,13 @@ struct Node<'db> {
     value: u32,
 }
 #[salsa::tracked(persist, returns(copy))]
-fn node(db: &dyn Database, entry: Entry) -> Node<'_> {
+fn node(db: &impl Needs, entry: Entry) -> Node<'_> {
     Node::new(db, entry.value(db))
 }
 #[derive(Default)]
 struct LruCalls(std::sync::atomic::AtomicUsize);
 #[salsa::tracked(lru = 8, returns(clone))]
-fn lru_value(db: &dyn Database, entry: Entry) -> String {
+fn lru_value(db: &impl Needs, entry: Entry) -> String {
     salsa::plumbing::extension::<LruCalls, _>(db)
         .0
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

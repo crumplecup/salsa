@@ -1,8 +1,22 @@
-#![cfg(all(feature = "inventory", feature = "salsa_unstable"))]
+#![cfg(all(feature = "salsa_unstable"))]
 // Expected sizes assume a 64-bit target.
 #![cfg(target_pointer_width = "64")]
 
 use salsa::{Database as _, Setter as _};
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<MyInterned<'static>> + salsa::Has<input_to_interned> + salsa::Has<input_to_tracked> + salsa::Has<maybe_input_to_tracked> + salsa::Has<tracked_field_length> + salsa::Has<interned_field_length> + salsa::Has<input_to_string> + salsa::Has<input_to_string_get_size> + salsa::Has<input_to_length> + salsa::Has<cycle_input_to_length> + salsa::Has<input_to_tracked_tuple> {}
+
+#[salsa::db(jars(MyInput, MyTracked<'static>, MyInterned<'static>, input_to_interned, input_to_tracked, maybe_input_to_tracked, tracked_field_length, interned_field_length, input_to_string, input_to_string_get_size, input_to_length, cycle_input_to_length, input_to_tracked_tuple))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDatabase {}
+
+impl Needs for TestDb {}
 
 #[salsa::input(heap_size = string_tuple_size_of)]
 struct MyInput {
@@ -21,53 +35,53 @@ struct MyInterned<'db> {
 }
 
 #[salsa::tracked(returns(clone))]
-fn input_to_interned(db: &dyn salsa::Database, input: MyInput) -> MyInterned<'_> {
+fn input_to_interned(db: &impl Needs, input: MyInput) -> MyInterned<'_> {
     MyInterned::new(db, input.field(db))
 }
 
 #[salsa::tracked(returns(copy))]
-fn input_to_tracked(db: &dyn salsa::Database, input: MyInput) -> MyTracked<'_> {
+fn input_to_tracked(db: &impl Needs, input: MyInput) -> MyTracked<'_> {
     MyTracked::new(db, input.field(db))
 }
 
 #[salsa::tracked(returns(copy))]
-fn maybe_input_to_tracked(db: &dyn salsa::Database, input: MyInput) -> Option<MyTracked<'_>> {
+fn maybe_input_to_tracked(db: &impl Needs, input: MyInput) -> Option<MyTracked<'_>> {
     let field = input.field(db);
     (!field.is_empty()).then(|| MyTracked::new(db, field))
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_field_length(db: &dyn salsa::Database, tracked: MyTracked<'_>) -> usize {
+fn tracked_field_length(db: &impl Needs, tracked: MyTracked<'_>) -> usize {
     tracked.field(db).len()
 }
 
 #[salsa::tracked(returns(copy))]
-fn interned_field_length(db: &dyn salsa::Database, interned: MyInterned<'_>) -> usize {
+fn interned_field_length(db: &impl Needs, interned: MyInterned<'_>) -> usize {
     interned.field(db).len()
 }
 
 #[salsa::tracked(returns(clone))]
-fn input_to_string(_db: &dyn salsa::Database) -> String {
+fn input_to_string(_db: &impl Needs) -> String {
     "a".repeat(1000)
 }
 
 #[salsa::tracked(returns(clone), heap_size = string_size_of)]
-fn input_to_string_get_size(_db: &dyn salsa::Database) -> String {
+fn input_to_string_get_size(_db: &impl Needs) -> String {
     "a".repeat(1000)
 }
 
 #[salsa::tracked(returns(copy))]
-fn input_to_length(db: &dyn salsa::Database, input: MyInput) -> usize {
+fn input_to_length(db: &impl Needs, input: MyInput) -> usize {
     input.field(db).len()
 }
 
 #[salsa::tracked(returns(copy), cycle_fn = cycle_recover_length, cycle_initial = cycle_initial_length)]
-fn cycle_input_to_length(db: &dyn salsa::Database, input: MyInput) -> usize {
+fn cycle_input_to_length(db: &impl Needs, input: MyInput) -> usize {
     cycle_input_to_length(db, input).max(input.field(db).len())
 }
 
 fn cycle_recover_length(
-    _db: &dyn salsa::Database,
+    _db: &impl Needs,
     _cycle: &salsa::Cycle,
     _last_provisional_value: &usize,
     value: usize,
@@ -77,7 +91,7 @@ fn cycle_recover_length(
 }
 
 fn cycle_initial_length(
-    _db: &dyn salsa::Database,
+    _db: &impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&usize>,
     _input: MyInput,
@@ -95,7 +109,7 @@ fn string_tuple_size_of((x,): &(String,)) -> usize {
 
 #[salsa::tracked(returns(copy))]
 fn input_to_tracked_tuple(
-    db: &dyn salsa::Database,
+    db: &impl Needs,
     input: MyInput,
 ) -> (MyTracked<'_>, MyTracked<'_>) {
     (
@@ -109,7 +123,7 @@ fn input_to_tracked_tuple(
 fn test() {
     use expect_test::expect;
 
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
 
     let input1 = MyInput::new(&db, "a".repeat(50));
     let input2 = MyInput::new(&db, "a".repeat(150));
@@ -502,7 +516,7 @@ fn test() {
 
 #[test]
 fn cancellation_does_not_allocate_extra_for_ordinary_memos() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input1 = MyInput::new(&db, "a".repeat(50));
     let input2 = MyInput::new(&db, "a".repeat(150));
 
@@ -523,7 +537,7 @@ fn cancellation_does_not_allocate_extra_for_ordinary_memos() {
 #[test]
 #[cfg(not(feature = "persistence"))]
 fn never_change_query_discards_edges() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let never_change = MyInput::builder("a".repeat(50))
         .durability(salsa::Durability::NEVER_CHANGE)
         .new(&db);
@@ -544,7 +558,7 @@ fn never_change_query_discards_edges() {
 #[test]
 #[cfg(not(feature = "persistence"))]
 fn never_change_cycle_query_discards_edges_after_converging() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let never_change = MyInput::builder("a".repeat(50))
         .durability(salsa::Durability::NEVER_CHANGE)
         .new(&db);
@@ -568,7 +582,7 @@ fn never_change_cycle_query_discards_edges_after_converging() {
 /// checks every read the measuring makes.
 #[test]
 fn structs_that_hold_memos_are_measured_through_their_slots() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = MyInput::new(&db, "a".repeat(10));
     assert_eq!(input_to_length(&db, input), 10);
     let tracked = input_to_tracked(&db, input);
@@ -590,7 +604,7 @@ fn structs_that_hold_memos_are_measured_through_their_slots() {
 
 #[test]
 fn page_info_tracks_allocated_slots_after_tracked_struct_deletion() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = MyInput::new(&db, "value".to_owned());
 
     assert!(maybe_input_to_tracked(&db, input).is_some());
@@ -624,13 +638,12 @@ mod cancellation {
 
     use super::{MyInput, input_to_length};
 
-    #[salsa::db]
+    #[salsa::db(jars(MyInput, MyTracked<'static>, MyInterned<'static>, input_to_interned, input_to_tracked, maybe_input_to_tracked, tracked_field_length, interned_field_length, input_to_string, input_to_string_get_size, input_to_length, cycle_input_to_length, input_to_tracked_tuple))]
     #[derive(Clone)]
     struct TestDatabase {
         storage: salsa::Storage<Self>,
     }
 
-    #[salsa::db]
     impl salsa::Database for TestDatabase {
         fn trigger_cancellation(&mut self) {
             panic!("memory usage must use the storage cancellation barrier directly");

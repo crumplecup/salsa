@@ -14,6 +14,10 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+trait Needs: salsa::Database + TestDb + salsa::Has<State> + salsa::Has<Order> + salsa::Has<Diagnostic> + salsa::Has<Opaque> + salsa::Has<TransientDiagnostic> + salsa::Has<Key<'static>> + salsa::Has<Scratch<'static>> + salsa::Has<OwnedOutput<'static>> + salsa::Has<TransientKey<'static>> + salsa::Has<leaf> + salsa::Has<branch> + salsa::Has<keyed_leaf> + salsa::Has<keyed_branch> + salsa::Has<root> + salsa::Has<inspect_diagnostics> + salsa::Has<transient> + salsa::Has<flattened> + salsa::Has<forwarding> + salsa::Has<forwarded> + salsa::Has<variant_forwarded> + salsa::Has<variant_order> + salsa::Has<summary_forwarding> + salsa::Has<variant_restored> + salsa::Has<scalar_forwarding> + salsa::Has<scalar_variant> + salsa::Has<native_producer> + salsa::Has<native_forwarding> + salsa::Has<native_variant> + salsa::Has<guarded_variant> + salsa::Has<native_guarded_variant> + salsa::Has<unsaved_producer> + salsa::Has<unsaved_parent> + salsa::Has<cutoff_producer> + salsa::Has<producer_fingerprint> + salsa::Has<cutoff_parent> + salsa::Has<untracked_forwarding> + salsa::Has<untracked_parent> + salsa::Has<forwarding_with_outputs> + salsa::Has<specified_output> + salsa::Has<side_output_producer> + salsa::Has<side_output_variant> + salsa::Has<owned_specified> + salsa::Has<observe_output> + salsa::Has<output_owner> + salsa::Has<outputs_parent> + salsa::Has<keyed_forwarding> + salsa::Has<keyed_forwarded> + salsa::Has<plain_leaf> + salsa::Has<mixed> + salsa::Has<mixed_own> + salsa::Has<interruptible> + salsa::Has<cyclic> + salsa::Has<diagnostic_history_creator> + salsa::Has<diagnostic_history_root> {}
+
+impl Needs for Db {}
+
 #[salsa::input(persist, singleton)]
 struct State {
     #[returns(copy)]
@@ -63,22 +67,19 @@ fn decode_opaque<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Op
 #[salsa::accumulator]
 struct TransientDiagnostic(u32);
 
-#[salsa::db]
 trait TestDb: Database {
     fn record(&self, query: &'static str);
 }
 
-#[salsa::db]
+#[salsa::db(jars(State, Order, Diagnostic, Opaque, TransientDiagnostic, Key<'static>, Scratch<'static>, OwnedOutput<'static>, TransientKey<'static>, leaf, branch, keyed_leaf, keyed_branch, root, inspect_diagnostics, transient, flattened, forwarding, forwarded, variant_forwarded, variant_order, summary_forwarding, variant_restored, scalar_forwarding, scalar_variant, native_producer, native_forwarding, native_variant, guarded_variant, native_guarded_variant, unsaved_producer, unsaved_parent, cutoff_producer, producer_fingerprint, cutoff_parent, untracked_forwarding, untracked_parent, forwarding_with_outputs, specified_output, side_output_producer, side_output_variant, owned_specified, observe_output, output_owner, outputs_parent, keyed_forwarding, keyed_forwarded, plain_leaf, mixed, mixed_own, interruptible, cyclic, diagnostic_history_creator, diagnostic_history_root))]
 #[derive(Default, Clone)]
 struct Db {
     storage: Storage<Self>,
     executed: Arc<Mutex<Vec<&'static str>>>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
-#[salsa::db]
 impl TestDb for Db {
     fn record(&self, query: &'static str) {
         self.executed.lock().unwrap().push(query);
@@ -91,7 +92,7 @@ struct Key<'db> {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn leaf<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
+fn leaf<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
     db.record("leaf");
     let n = *key.n(db);
     if State::get(db).bits(db) & (1 << n) != 0 {
@@ -103,13 +104,13 @@ fn leaf<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn branch(db: &dyn TestDb) -> u32 {
+fn branch(db: &impl Needs) -> u32 {
     db.record("branch");
     leaf(db, Key::new(db, 0)) + leaf(db, Key::new(db, 1))
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn keyed_leaf<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
+fn keyed_leaf<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
     let n = *key.n(db);
     db.record(if n == 0 {
         "keyed_leaf_0"
@@ -130,13 +131,13 @@ fn keyed_leaf<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn keyed_branch(db: &dyn TestDb) -> u32 {
+fn keyed_branch(db: &impl Needs) -> u32 {
     db.record("keyed_branch");
     keyed_leaf(db, Key::new(db, 0)) + keyed_leaf(db, Key::new(db, 1))
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn root(db: &dyn TestDb) -> u32 {
+fn root(db: &impl Needs) -> u32 {
     db.record("root");
     Diagnostic(99).accumulate(db);
     // Call order decides contribution order.
@@ -150,25 +151,25 @@ fn root(db: &dyn TestDb) -> u32 {
 }
 
 #[salsa::tracked(returns(copy))]
-fn inspect_diagnostics(db: &dyn TestDb) -> usize {
+fn inspect_diagnostics(db: &impl Needs) -> usize {
     db.record("inspect_diagnostics");
     root::try_accumulated::<Diagnostic>(db).unwrap().len()
 }
 
 #[salsa::tracked(returns(copy))]
-fn transient(db: &dyn TestDb) -> u32 {
+fn transient(db: &impl Needs) -> u32 {
     db.record("transient");
     branch(db)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn flattened(db: &dyn TestDb) -> u32 {
+fn flattened(db: &impl Needs) -> u32 {
     db.record("flattened");
     transient(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn forwarding(db: &dyn TestDb) -> u32 {
+fn forwarding(db: &impl Needs) -> u32 {
     db.record("forwarding");
     // Call order decides contribution order.
     if Order::get(db).reversed(db) {
@@ -181,7 +182,7 @@ fn forwarding(db: &dyn TestDb) -> u32 {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn forwarded(db: &dyn TestDb) -> u32 {
+fn forwarded(db: &impl Needs) -> u32 {
     db.record("forwarded");
     Diagnostic(90).accumulate(db);
     forwarding(db) + flattened(db)
@@ -190,7 +191,7 @@ fn forwarded(db: &dyn TestDb) -> u32 {
 // Its value changes with the order, so returning a kept result is observable
 // independently of the equal-valued diagnostic producers below it.
 #[salsa::tracked(persist, returns(copy))]
-fn variant_forwarded(db: &dyn TestDb) -> bool {
+fn variant_forwarded(db: &impl Needs) -> bool {
     db.record("variant_forwarded");
     Diagnostic(90).accumulate(db);
     forwarding(db);
@@ -198,12 +199,12 @@ fn variant_forwarded(db: &dyn TestDb) -> bool {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn variant_order(db: &dyn TestDb) -> bool {
+fn variant_order(db: &impl Needs) -> bool {
     Order::get(db).reversed(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn summary_forwarding(db: &dyn TestDb) -> bool {
+fn summary_forwarding(db: &impl Needs) -> bool {
     let reversed = variant_order(db);
     if reversed {
         leaf(db, Key::new(db, 1));
@@ -216,14 +217,14 @@ fn summary_forwarding(db: &dyn TestDb) -> bool {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn variant_restored(db: &dyn TestDb) -> bool {
+fn variant_restored(db: &impl Needs) -> bool {
     db.record("variant_restored");
     Diagnostic(90).accumulate(db);
     summary_forwarding(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn scalar_forwarding(db: &dyn TestDb) -> bool {
+fn scalar_forwarding(db: &impl Needs) -> bool {
     let reversed = variant_order(db);
     let changed = State::get(db).bits(db) != 0;
     if changed {
@@ -233,7 +234,7 @@ fn scalar_forwarding(db: &dyn TestDb) -> bool {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn scalar_variant(db: &dyn TestDb) -> bool {
+fn scalar_variant(db: &impl Needs) -> bool {
     db.record("scalar_variant");
     Diagnostic(90).accumulate(db);
     scalar_forwarding(db)
@@ -244,7 +245,7 @@ fn scalar_variant(db: &dyn TestDb) -> bool {
 struct NativeValue;
 
 #[salsa::tracked(returns(copy))]
-fn native_producer<'db>(db: &'db dyn TestDb, key: Key<'db>, offset: u32) -> NativeValue {
+fn native_producer<'db>(db: &'db impl Needs, key: Key<'db>, offset: u32) -> NativeValue {
     let n = *key.n(db) + offset;
     db.record(if n == 0 {
         "native_producer_0"
@@ -262,14 +263,14 @@ fn native_producer<'db>(db: &'db dyn TestDb, key: Key<'db>, offset: u32) -> Nati
 }
 
 #[salsa::tracked(returns(copy))]
-fn native_forwarding(db: &dyn TestDb) -> u32 {
+fn native_forwarding(db: &impl Needs) -> u32 {
     native_producer(db, Key::new(db, 0), 0);
     native_producer(db, Key::new(db, 1), 0);
     0
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_variant(db: &dyn TestDb) -> bool {
+fn native_variant(db: &impl Needs) -> bool {
     db.record("native_variant");
     Diagnostic(90).accumulate(db);
     let reversed = Order::get(db).reversed(db);
@@ -284,7 +285,7 @@ fn native_variant(db: &dyn TestDb) -> bool {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn guarded_variant<'db>(db: &'db dyn TestDb, key: Key<'db>) -> bool {
+fn guarded_variant<'db>(db: &'db impl Needs, key: Key<'db>) -> bool {
     db.record("guarded_variant");
     match *key.n(db) {
         0 => unsaved_producer(db),
@@ -303,7 +304,7 @@ fn guarded_variant<'db>(db: &'db dyn TestDb, key: Key<'db>) -> bool {
 // A native own payload must not mask an unsupported child graph. Payload and
 // contributor replay are separate requirements even when only one is reported.
 #[salsa::tracked(persist, returns(copy))]
-fn native_guarded_variant<'db>(db: &'db dyn TestDb, key: Key<'db>) -> bool {
+fn native_guarded_variant<'db>(db: &'db impl Needs, key: Key<'db>) -> bool {
     db.record("native_guarded_variant");
     TransientDiagnostic(80).accumulate(db);
     match *key.n(db) {
@@ -320,7 +321,7 @@ fn native_guarded_variant<'db>(db: &'db dyn TestDb, key: Key<'db>) -> bool {
 }
 
 #[salsa::tracked(returns(copy))]
-fn unsaved_producer(db: &dyn TestDb) -> u32 {
+fn unsaved_producer(db: &impl Needs) -> u32 {
     db.record("unsaved_producer");
     if State::get(db).bits(db) != 0 {
         Diagnostic(50).accumulate(db);
@@ -329,13 +330,13 @@ fn unsaved_producer(db: &dyn TestDb) -> u32 {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn unsaved_parent(db: &dyn TestDb) -> u32 {
+fn unsaved_parent(db: &impl Needs) -> u32 {
     db.record("unsaved_parent");
     unsaved_producer(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn cutoff_producer(db: &dyn TestDb, state: State) -> u32 {
+fn cutoff_producer(db: &impl Needs, state: State) -> u32 {
     db.record("cutoff_producer");
     if state.bits(db) != 0 {
         Diagnostic(50).accumulate(db);
@@ -344,25 +345,25 @@ fn cutoff_producer(db: &dyn TestDb, state: State) -> u32 {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn producer_fingerprint(db: &dyn TestDb, state: State) -> u32 {
+fn producer_fingerprint(db: &impl Needs, state: State) -> u32 {
     cutoff_producer(db, state)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn cutoff_parent(db: &dyn TestDb) -> u32 {
+fn cutoff_parent(db: &impl Needs) -> u32 {
     db.record("cutoff_parent");
     cutoff_producer(db, State::get(db))
 }
 
 #[salsa::tracked(returns(copy))]
-fn untracked_forwarding(db: &dyn TestDb) -> u32 {
+fn untracked_forwarding(db: &impl Needs) -> u32 {
     db.record("untracked_forwarding");
     db.report_untracked_read();
     transient(db)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn untracked_parent(db: &dyn TestDb) -> u32 {
+fn untracked_parent(db: &impl Needs) -> u32 {
     db.record("untracked_parent");
     untracked_forwarding(db)
 }
@@ -373,7 +374,7 @@ struct Scratch<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn forwarding_with_outputs(db: &dyn TestDb) -> u32 {
+fn forwarding_with_outputs(db: &impl Needs) -> u32 {
     db.record("forwarding_with_outputs");
     let scratch = Scratch::new(db, 0);
     specified_output::specify(db, scratch, 1);
@@ -381,12 +382,12 @@ fn forwarding_with_outputs(db: &dyn TestDb) -> u32 {
 }
 
 #[salsa::tracked(specify, returns(copy))]
-fn specified_output<'db>(_db: &'db dyn TestDb, _scratch: Scratch<'db>) -> u32 {
+fn specified_output<'db>(_db: &'db impl Needs, _scratch: Scratch<'db>) -> u32 {
     0
 }
 
 #[salsa::tracked(returns(copy))]
-fn side_output_producer<'db>(db: &'db dyn TestDb, key: Key<'db>, offset: u32) -> Scratch<'db> {
+fn side_output_producer<'db>(db: &'db impl Needs, key: Key<'db>, offset: u32) -> Scratch<'db> {
     db.record("side_output_producer");
     let n = *key.n(db) + offset;
     let base = if Order::get(db).reversed(db) { 60 } else { 70 };
@@ -402,7 +403,7 @@ fn side_output_producer<'db>(db: &'db dyn TestDb, key: Key<'db>, offset: u32) ->
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn side_output_variant(db: &dyn TestDb) -> bool {
+fn side_output_variant(db: &impl Needs) -> bool {
     db.record("side_output_variant");
     Diagnostic(90).accumulate(db);
     let reversed = Order::get(db).reversed(db);
@@ -422,19 +423,19 @@ struct OwnedOutput<'db> {
 }
 
 #[salsa::tracked(specify, returns(copy))]
-fn owned_specified<'db>(_db: &'db dyn TestDb, _output: OwnedOutput<'db>) -> u32 {
+fn owned_specified<'db>(_db: &'db impl Needs, _output: OwnedOutput<'db>) -> u32 {
     0
 }
 
 #[salsa::tracked(returns(copy))]
-fn observe_output<'db>(db: &'db dyn TestDb, output: OwnedOutput<'db>) -> u32 {
+fn observe_output<'db>(db: &'db impl Needs, output: OwnedOutput<'db>) -> u32 {
     db.record("observe_output");
     TransientDiagnostic(100 + output.value(db)).accumulate(db);
     0
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn output_owner<'db>(db: &'db dyn TestDb, key: Key<'db>) -> (bool, OwnedOutput<'db>) {
+fn output_owner<'db>(db: &'db impl Needs, key: Key<'db>) -> (bool, OwnedOutput<'db>) {
     db.record("output_owner");
     let mode = *key.n(db);
     let reversed = Order::get(db).reversed(db);
@@ -470,7 +471,7 @@ fn output_owner<'db>(db: &'db dyn TestDb, key: Key<'db>) -> (bool, OwnedOutput<'
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn outputs_parent(db: &dyn TestDb) -> u32 {
+fn outputs_parent(db: &impl Needs) -> u32 {
     db.record("outputs_parent");
     forwarding_with_outputs(db)
 }
@@ -481,19 +482,19 @@ struct TransientKey<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn keyed_forwarding<'db>(db: &'db dyn TestDb, key: TransientKey<'db>) -> u32 {
+fn keyed_forwarding<'db>(db: &'db impl Needs, key: TransientKey<'db>) -> u32 {
     db.record("keyed_forwarding");
     leaf(db, Key::new(db, *key.n(db)))
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn keyed_forwarded(db: &dyn TestDb) -> u32 {
+fn keyed_forwarded(db: &impl Needs) -> u32 {
     db.record("keyed_forwarded");
     keyed_forwarding(db, TransientKey::new(db, 0))
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn plain_leaf(db: &dyn TestDb) -> u32 {
+fn plain_leaf(db: &impl Needs) -> u32 {
     db.record("plain_leaf");
     if State::get(db).bits(db) != 0 {
         TransientDiagnostic(7).accumulate(db);
@@ -502,14 +503,14 @@ fn plain_leaf(db: &dyn TestDb) -> u32 {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn mixed(db: &dyn TestDb) -> u32 {
+fn mixed(db: &impl Needs) -> u32 {
     db.record("mixed");
     Diagnostic(88).accumulate(db);
     plain_leaf(db)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn mixed_own(db: &dyn TestDb) -> u32 {
+fn mixed_own(db: &impl Needs) -> u32 {
     db.record("mixed_own");
     Diagnostic(80).accumulate(db);
     TransientDiagnostic(State::get(db).bits(db)).accumulate(db);
@@ -945,7 +946,7 @@ fn concurrent_restored_reads_share_one_decoded_payload_per_contributor() {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn interruptible(db: &dyn TestDb) -> u32 {
+fn interruptible(db: &impl Needs) -> u32 {
     db.record("interruptible");
     let bits = State::get(db).bits(db);
     leaf(db, Key::new(db, 0));
@@ -1635,7 +1636,7 @@ fn forwarding_variants_keep_the_captured_order_and_refresh_contributions() {
 // `query` was restored under true. Isolate that restored memo in a layer,
 // record a replacement, and capture the restored memo after swapping it back.
 // Its shared sets must survive; executing it again would test an ordinary origin.
-fn capture_restored_variant(db: &mut Db, query: fn(&dyn TestDb) -> bool, name: &str) {
+fn capture_restored_variant(db: &mut Db, query: fn(&impl Needs) -> bool, name: &str) {
     <dyn Database>::record_memo_layer(db);
     Order::get(db).set_reversed(db).to(false);
     assert!(!query(db));
@@ -2962,7 +2963,7 @@ fn native_variants_reuse_evicted_producer_headers_without_reexecution() {
     }
 }
 
-fn leaf_owner(db: &dyn TestDb, _key: salsa::Id) -> salsa::QueryOwnership {
+fn leaf_owner(db: &impl Needs, _key: salsa::Id) -> salsa::QueryOwnership {
     use salsa::plumbing::AsId;
     salsa::QueryOwnership::owned([State::get(db).as_id()])
 }
@@ -3115,7 +3116,7 @@ fn retiring_owned_values_preserves_native_contributions_and_reentry() {
 }
 
 #[salsa::tracked(persist, returns(copy), cycle_fn = recover_cycle, cycle_initial = initial_cycle)]
-fn cyclic(db: &dyn TestDb, key: Key<'_>) -> u32 {
+fn cyclic(db: &impl Needs, key: Key<'_>) -> u32 {
     Diagnostic(42).accumulate(db);
     if State::get(db).bits(db) == 0 {
         0
@@ -3124,12 +3125,12 @@ fn cyclic(db: &dyn TestDb, key: Key<'_>) -> u32 {
     }
 }
 
-fn initial_cycle(_db: &dyn TestDb, _id: salsa::Id, _last: Option<&u32>, _key: Key<'_>) -> u32 {
+fn initial_cycle(_db: &impl Needs, _id: salsa::Id, _last: Option<&u32>, _key: Key<'_>) -> u32 {
     0
 }
 
 fn recover_cycle(
-    _db: &dyn TestDb,
+    _db: &impl Needs,
     _cycle: &salsa::Cycle,
     _last: &u32,
     value: u32,
@@ -3635,7 +3636,7 @@ fn memo_layer_swaps_keep_diagnostics_with_their_contributors() {
 }
 
 #[salsa::tracked(returns(copy))]
-fn diagnostic_history_creator(db: &dyn TestDb) -> u32 {
+fn diagnostic_history_creator(db: &impl Needs) -> u32 {
     db.record("diagnostic_history_creator");
     let bits = State::get(db).bits(db);
     OwnedOutput::new(db, bits, bits);
@@ -3644,7 +3645,7 @@ fn diagnostic_history_creator(db: &dyn TestDb) -> u32 {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn diagnostic_history_root(db: &dyn TestDb) -> u32 {
+fn diagnostic_history_root(db: &impl Needs) -> u32 {
     db.record("diagnostic_history_root");
     State::get(db).bits(db) + diagnostic_history_creator(db)
 }

@@ -1,10 +1,11 @@
-#![cfg(feature = "inventory")]
 
 //! What can become of the slot of a struct is a type of its kind: a tracked struct can be gone, the others cannot, and a supertype
 //! can be gone when one of its variants can. A read of the memos of a slot by an id that may be stale has to ask, and for a kind that
 //! is never gone it has nothing to ask.
 
 use salsa::plumbing::{Immortal, Mortal, SalsaStructInDb};
+
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Interned<'static>> + salsa::Has<Tracked<'static>> {}
 
 #[salsa::input(debug)]
 struct Input {

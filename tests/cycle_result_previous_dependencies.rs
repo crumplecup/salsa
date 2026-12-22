@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! An immediate fallback discards the previous participant value and its dependencies.
 
@@ -6,6 +5,18 @@ mod common;
 
 use common::LogDatabase;
 use salsa::Setter;
+
+trait Needs: salsa::Database + LogDatabase + salsa::Has<Input> + salsa::Has<choose> + salsa::Has<value> {}
+
+common::databases!(jars(Input, choose, value));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input]
 struct Input {
@@ -16,7 +27,7 @@ struct Input {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| input.initial(db))]
-fn choose(db: &dyn LogDatabase, input: Input) -> u32 {
+fn choose(db: &impl Needs, input: Input) -> u32 {
     if choose(db, input) == 0 {
         value(db, input);
     }
@@ -24,7 +35,7 @@ fn choose(db: &dyn LogDatabase, input: Input) -> u32 {
 }
 
 #[salsa::tracked(returns(copy), cycle_result = |_, _, _: Input| 0)]
-fn value(db: &dyn LogDatabase, input: Input) -> u32 {
+fn value(db: &impl Needs, input: Input) -> u32 {
     db.push_log("value".to_owned());
     if choose(db, input) == 0 {
         input.payload(db)
@@ -35,7 +46,7 @@ fn value(db: &dyn LogDatabase, input: Input) -> u32 {
 
 #[test]
 fn fallback_discards_previous_result_dependencies() {
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
     let input = Input::new(&db, 0, 666);
 
     assert_eq!(choose(&db, input), 1);

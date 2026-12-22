@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A tracked struct that was read in a revision is deleted in a later one, and nothing panics.
 //!
@@ -8,6 +8,10 @@
 
 use salsa::plumbing::{AsId, FromId};
 use salsa::{Database, Setter, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Module<'static>> + salsa::Has<modules> {}
+
+impl Needs for Db {}
 
 #[salsa::input(singleton)]
 struct Source {
@@ -21,18 +25,17 @@ struct Module<'db> {
     name: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Source, Module<'static>, modules))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 /// Makes the modules the source says: the second of four is not made when the source is 2.
 #[salsa::tracked(returns(ref))]
-fn modules(db: &dyn Database) -> Vec<Module<'_>> {
+fn modules(db: &impl Needs) -> Vec<Module<'_>> {
     let names: &[usize] = if Source::get(db).value(db) == 2 {
         &[0, 2, 3]
     } else {

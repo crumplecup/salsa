@@ -1,9 +1,21 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A query that runs says how long it took on its own, which query asked for it, and how many queries it
 //! started that ran. These are what a report of where the time of a program went is made of.
 
 use salsa::{Database, Setter};
+
+trait Needs: salsa::Database + std::fmt::Debug + salsa::Has<Cell> + salsa::Has<inner> + salsa::Has<outer> {}
+
+#[salsa::db(jars(Cell, inner, outer))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct Cell {
@@ -11,12 +23,12 @@ struct Cell {
 }
 
 #[salsa::tracked]
-fn inner(db: &dyn Database, cell: Cell) -> u32 {
+fn inner(db: &impl Needs, cell: Cell) -> u32 {
     cell.value(db) + 1
 }
 
 #[salsa::tracked]
-fn outer(db: &dyn Database, cell: Cell) -> u32 {
+fn outer(db: &impl Needs, cell: Cell) -> u32 {
     inner(db, cell) + 1
 }
 
@@ -32,7 +44,7 @@ struct Said {
 }
 
 impl tracing::field::Visit for Said {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &impl Needs) {
         match field.name() {
             "ingredient" => self.ingredient = format!("{value:?}").trim_matches('"').into(),
             "asked_by" => self.asked_by = format!("{value:?}").trim_matches('"').into(),
@@ -72,7 +84,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Executions {
     }
 }
 
-fn said_by_running(db: &salsa::DatabaseImpl, cell: Cell) -> Vec<Said> {
+fn said_by_running(db: &salsa::TestDb, cell: Cell) -> Vec<Said> {
     use tracing_subscriber::layer::SubscriberExt;
     let executions = Executions::default();
     let subscriber = tracing_subscriber::registry().with(executions.clone());
@@ -84,7 +96,7 @@ fn said_by_running(db: &salsa::DatabaseImpl, cell: Cell) -> Vec<Said> {
 
 #[test]
 fn a_query_says_who_asked_for_it_and_what_it_started() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let cell = Cell::new(&db, 1);
 
     let said = said_by_running(&db, cell);
@@ -131,7 +143,7 @@ fn a_query_says_who_asked_for_it_and_what_it_started() {
 
 #[test]
 fn the_totals_of_a_thread_are_its_own_after_each_query() {
-    let db = salsa::DatabaseImpl::new();
+    let db = TestDb::default();
     // Two separate asks that each run a query add nothing to each other.
     let first = said_by_running(&db, Cell::new(&db, 10));
     let second = said_by_running(&db, Cell::new(&db, 20));

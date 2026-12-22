@@ -1,10 +1,21 @@
-#![cfg(feature = "inventory")]
 
 mod common;
 
 use common::LogDatabase;
 use expect_test::expect;
 use salsa::Setter as _;
+
+trait Needs: salsa::Database + LogDatabase + salsa::Has<Input> + salsa::Has<abs_float> + salsa::Has<derived> {}
+
+common::databases!(jars(Input, abs_float, derived));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input]
 struct Input {
@@ -13,7 +24,7 @@ struct Input {
 }
 
 #[salsa::tracked(returns(copy), no_eq)]
-fn abs_float(db: &dyn LogDatabase, input: Input) -> f32 {
+fn abs_float(db: &impl Needs, input: Input) -> f32 {
     let number = input.number(db);
 
     db.push_log(format!("abs_float({number})"));
@@ -21,7 +32,7 @@ fn abs_float(db: &dyn LogDatabase, input: Input) -> f32 {
 }
 
 #[salsa::tracked(returns(copy))]
-fn derived(db: &dyn LogDatabase, input: Input) -> u32 {
+fn derived(db: &impl Needs, input: Input) -> u32 {
     let x = abs_float(db, input);
     db.push_log("derived".to_string());
 
@@ -29,7 +40,7 @@ fn derived(db: &dyn LogDatabase, input: Input) -> u32 {
 }
 #[test]
 fn invoke() {
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
 
     let input = Input::new(&db, 5);
     let x = derived(&db, input);

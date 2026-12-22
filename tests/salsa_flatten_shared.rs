@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A save walks what its persisted queries read once, however many ingredients read it: what a query
 //! reaches does not depend on which ingredient asks, so ingredients share one flattening, and each
@@ -10,34 +10,37 @@ use std::sync::{Arc, Mutex};
 use salsa::{Database, Storage};
 use tracing_subscriber::layer::SubscriberExt as _;
 
+trait Needs: salsa::Database + std::fmt::Debug + salsa::Has<Cell> + salsa::Has<reads> + salsa::Has<first> + salsa::Has<second> {}
+
+impl Needs for Db {}
+
 #[salsa::input(persist)]
 struct Cell {
     #[returns(copy)]
     value: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Cell, reads, first, second))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 /// Not persisted: both persisted queries read the cell through it.
 #[salsa::tracked(returns(copy))]
-fn reads(db: &dyn Database, cell: Cell) -> usize {
+fn reads(db: &impl Needs, cell: Cell) -> usize {
     cell.value(db)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn first(db: &dyn Database, cell: Cell) -> usize {
+fn first(db: &impl Needs, cell: Cell) -> usize {
     reads(db, cell) + 1
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn second(db: &dyn Database, cell: Cell) -> usize {
+fn second(db: &impl Needs, cell: Cell) -> usize {
     reads(db, cell) + 2
 }
 
@@ -75,7 +78,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Walks {
                     self.ingredient = value.to_owned();
                 }
             }
-            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &impl Needs) {}
         }
         let mut fields = Fields::default();
         event.record(&mut fields);

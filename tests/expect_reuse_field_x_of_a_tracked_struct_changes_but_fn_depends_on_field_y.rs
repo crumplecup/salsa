@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Test that if field X of a tracked struct changes but not field Y,
 //! functions that depend on X re-execute, but those depending only on Y do not
@@ -10,6 +9,18 @@ use common::LogDatabase;
 use expect_test::expect;
 use salsa::Setter;
 
+trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<final_result_depends_on_x> + salsa::Has<final_result_depends_on_y> + salsa::Has<intermediate_result> {}
+
+common::databases!(jars(MyInput, MyTracked<'static>, final_result_depends_on_x, final_result_depends_on_y, intermediate_result));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
+
 #[salsa::input(debug)]
 struct MyInput {
     #[returns(copy)]
@@ -17,13 +28,13 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn final_result_depends_on_x(db: &dyn LogDatabase, input: MyInput) -> u32 {
+fn final_result_depends_on_x(db: &impl Needs, input: MyInput) -> u32 {
     db.push_log(format!("final_result_depends_on_x({input:?})"));
     intermediate_result(db, input).x(db) * 2
 }
 
 #[salsa::tracked(returns(copy))]
-fn final_result_depends_on_y(db: &dyn LogDatabase, input: MyInput) -> u32 {
+fn final_result_depends_on_y(db: &impl Needs, input: MyInput) -> u32 {
     db.push_log(format!("final_result_depends_on_y({input:?})"));
     intermediate_result(db, input).y(db) * 2
 }
@@ -39,7 +50,7 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn intermediate_result(db: &dyn LogDatabase, input: MyInput) -> MyTracked<'_> {
+fn intermediate_result(db: &impl Needs, input: MyInput) -> MyTracked<'_> {
     MyTracked::new(db, input.field(db).div_ceil(2), input.field(db) / 2)
 }
 
@@ -49,7 +60,7 @@ fn execute() {
     // y = input.field / 2
     // final_result_depends_on_x = x * 2 = (input.field + 1) / 2 * 2
     // final_result_depends_on_y = y * 2 = input.field / 2 * 2
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
 
     // intermediate results:
     // x = (22 + 1) / 2 = 11

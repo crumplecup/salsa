@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A detached handle that a persisted query keeps in its memo survives a save and a restore: it is saved as the id, and it is the
 //! restoring storage's own when it is restored, so a session of the restored storage attaches it.
@@ -6,6 +6,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Detached, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Number> + salsa::Has<kept> + salsa::Has<kept_in_segments> {}
+
+impl Needs for Db {}
 
 #[salsa::input(persist)]
 struct Number {
@@ -15,18 +19,17 @@ struct Number {
 static RUNS: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(persist)]
-fn kept(db: &dyn Database, number: Number) -> Detached<Number> {
+fn kept(db: &impl Needs, number: Number) -> Detached<Number> {
     RUNS.fetch_add(1, Ordering::Relaxed);
     salsa::with_session(db, |session| session.detach(session.adopt(number).unwrap())).unwrap()
 }
 
-#[salsa::db]
+#[salsa::db(jars(Number, kept, kept_in_segments))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 #[test]
@@ -50,7 +53,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
     assert_eq!(RUNS.load(Ordering::Relaxed), 1, "the memo was restored");
     assert_eq!(after.id(), before.id());
     assert_ne!(after, before, "the saved storage is not the restored one");
-    let value = salsa::with_session(&restored as &dyn Database, |session| {
+    let value = salsa::with_session(&restored as &impl Needs, |session| {
         let slot = session.slotted(session.attach::<Number>(after).unwrap());
         *Number::value_in(slot, session)
     });
@@ -60,7 +63,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
 static SEGMENT_RUNS: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(persist)]
-fn kept_in_segments(db: &dyn Database, number: Number) -> Detached<Number> {
+fn kept_in_segments(db: &impl Needs, number: Number) -> Detached<Number> {
     SEGMENT_RUNS.fetch_add(1, Ordering::Relaxed);
     salsa::with_session(db, |session| session.detach(session.adopt(number).unwrap())).unwrap()
 }
@@ -110,7 +113,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
     );
     assert_eq!(after.id(), before.id());
     assert_ne!(after, before);
-    let value = salsa::with_session(&restored as &dyn Database, |session| {
+    let value = salsa::with_session(&restored as &impl Needs, |session| {
         let slot = session.slotted(session.attach::<Number>(after).unwrap());
         *Number::value_in(slot, session)
     });

@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Test a field whose `PartialEq` impl is always true.
 //! This can result in us getting different results than
@@ -9,6 +8,18 @@ use salsa::{Database, Setter};
 mod common;
 use common::LogDatabase;
 use test_log::test;
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<the_fn> + salsa::Has<make_tracked_struct> + salsa::Has<read_tracked_struct> {}
+
+common::databases!(jars(MyInput, MyTracked<'static>, the_fn, make_tracked_struct, read_tracked_struct));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input]
 struct MyInput {
@@ -41,24 +52,24 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn the_fn(db: &dyn Database, input: MyInput) -> bool {
+fn the_fn(db: &impl Needs, input: MyInput) -> bool {
     let tracked = make_tracked_struct(db, input);
     read_tracked_struct(db, tracked)
 }
 
 #[salsa::tracked(returns(copy))]
-fn make_tracked_struct(db: &dyn Database, input: MyInput) -> MyTracked<'_> {
+fn make_tracked_struct(db: &impl Needs, input: MyInput) -> MyTracked<'_> {
     MyTracked::new(db, BadEq::from(input.field(db)))
 }
 
 #[salsa::tracked(returns(copy))]
-fn read_tracked_struct<'db>(db: &'db dyn Database, tracked: MyTracked<'db>) -> bool {
+fn read_tracked_struct<'db>(db: &'db impl Needs, tracked: MyTracked<'db>) -> bool {
     tracked.field(db).field
 }
 
 #[test]
 fn execute() {
-    let mut db = common::ExecuteValidateLoggerDatabase::default();
+    let mut db = ExecuteValidateLoggerDatabase::default();
 
     let input = MyInput::new(&db, true);
     let result = the_fn(&db, input);

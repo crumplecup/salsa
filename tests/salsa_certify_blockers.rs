@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A pass that leaves a memo says why, at the memo that cannot be shown valid and not at everything above it.
 //!
@@ -8,6 +8,10 @@
 
 use salsa::{Database, Durability, Setter, Storage};
 
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<reads_untracked> + salsa::Has<reads_that> + salsa::Has<reads_only_the_cell> {}
+
+impl Needs for Db {}
+
 #[salsa::input]
 struct Cell {
     #[returns(copy)]
@@ -15,28 +19,27 @@ struct Cell {
 }
 
 #[salsa::tracked(returns(copy))]
-fn reads_untracked(db: &dyn Database, cell: Cell) -> usize {
+fn reads_untracked(db: &impl Needs, cell: Cell) -> usize {
     db.report_untracked_read();
     cell.value(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn reads_that(db: &dyn Database, cell: Cell) -> usize {
+fn reads_that(db: &impl Needs, cell: Cell) -> usize {
     reads_untracked(db, cell) + 1
 }
 
 #[salsa::tracked(returns(copy))]
-fn reads_only_the_cell(db: &dyn Database, cell: Cell) -> usize {
+fn reads_only_the_cell(db: &impl Needs, cell: Cell) -> usize {
     cell.value(db) + 1
 }
 
-#[salsa::db]
+#[salsa::db(jars(Cell, reads_untracked, reads_that, reads_only_the_cell))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 #[test]

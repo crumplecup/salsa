@@ -1,9 +1,13 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 use salsa::{Database, SaveError, SaveErrorKind, Setter, Storage};
 use std::cell::Cell;
 use std::error::Error;
 use std::io::{self, Write};
+
+trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<read> {}
+
+impl Needs for Db {}
 
 #[salsa::input(persist, singleton)]
 struct Setting {
@@ -30,17 +34,16 @@ impl serde::Serialize for Value {
 }
 
 #[salsa::tracked(persist, returns(clone))]
-fn read(db: &dyn Database) -> Value {
+fn read(db: &impl Needs) -> Value {
     Value(Setting::get(db).value(db))
 }
 
-#[salsa::db]
+#[salsa::db(jars(Setting, read))]
 #[derive(Default, Clone)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 fn new_db() -> Db {

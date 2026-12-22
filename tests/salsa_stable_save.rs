@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A state saved again after an unrelated change is the same, entry for entry, where nothing
 //! changed. What a save writes about a memo, a slot or an input includes the revision it was last
@@ -10,6 +10,10 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Setter, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Left> + salsa::Has<Right> + salsa::Has<Key<'static>> + salsa::Has<Part<'static>> + salsa::Has<from_left> + salsa::Has<from_right> + salsa::Has<parts> + salsa::Has<sized> + salsa::Has<keys> {}
+
+impl Needs for Db {}
 
 #[salsa::input(persist, singleton)]
 struct Left {
@@ -38,39 +42,38 @@ struct Part<'db> {
     size: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Left, Right, Key<'static>, Part<'static>, from_left, from_right, parts, sized, keys))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(ref), persist)]
-fn from_left<'db>(db: &'db dyn Database, key: Key<'db>) -> String {
+fn from_left<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     format!("{}:{}", key.n(db), Left::get(db).value(db))
 }
 
 #[salsa::tracked(returns(ref), persist)]
-fn from_right<'db>(db: &'db dyn Database, key: Key<'db>) -> String {
+fn from_right<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     format!("{}:{}", key.n(db), Right::get(db).value(db))
 }
 
 /// Not saved: makes the parts, reading only the left input.
 #[salsa::tracked(returns(ref))]
-fn parts(db: &dyn Database) -> Vec<Part<'_>> {
+fn parts(db: &impl Needs) -> Vec<Part<'_>> {
     let left = Left::get(db).value(db);
     (0..4).map(|n| Part::new(db, n, left + n)).collect()
 }
 
 /// Saved: reads a part's field, so it depends on the left input through a tracked struct.
 #[salsa::tracked(persist, returns(copy))]
-fn sized(db: &dyn Database) -> usize {
+fn sized(db: &impl Needs) -> usize {
     parts(db).iter().map(|part| part.size(db)).sum()
 }
 
@@ -80,7 +83,7 @@ const KEYS: usize = 10;
 /// A value interned outside a query is immortal, so it is not what a run's interning looks like. The
 /// query has no memo in a process that restored the state, so it runs again there and interns again.
 #[salsa::tracked(returns(ref))]
-fn keys(db: &dyn Database) -> Vec<Key<'_>> {
+fn keys(db: &impl Needs) -> Vec<Key<'_>> {
     (0..KEYS).map(|n| Key::new(db, n)).collect()
 }
 

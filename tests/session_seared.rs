@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! A value that the running query read is held and used again without being read again, and the query
 //! depends on it all the same.
@@ -6,6 +5,18 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Setter};
+
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Has<many_doubles> + salsa::Has<many_triples> {}
+
+#[salsa::db(jars(Cell, double, many_doubles, many_triples))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 static DOUBLED: AtomicUsize = AtomicUsize::new(0);
 
@@ -15,14 +26,14 @@ struct Cell {
 }
 
 #[salsa::tracked(returns(copy))]
-fn double(db: &dyn Database, cell: Cell) -> u32 {
+fn double(db: &impl Needs, cell: Cell) -> u32 {
     DOUBLED.fetch_add(1, Ordering::SeqCst);
     *cell.value(db) * 2
 }
 
 /// Reads `double` once, and uses what it read a thousand times.
 #[salsa::tracked(returns(copy))]
-fn many_doubles(db: &dyn Database, cell: Cell) -> u32 {
+fn many_doubles(db: &impl Needs, cell: Cell) -> u32 {
     salsa::with_query(db, |query| {
         let key = query.adopt(cell).unwrap();
         let doubled = double::in_query(query, key);
@@ -33,7 +44,7 @@ fn many_doubles(db: &dyn Database, cell: Cell) -> u32 {
 
 #[test]
 fn a_value_that_a_query_read_is_used_without_being_read_again() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 4);
     assert_eq!(many_doubles(&db, cell), 8 * 1000);
     assert_eq!(DOUBLED.load(Ordering::SeqCst), 1);
@@ -41,7 +52,7 @@ fn a_value_that_a_query_read_is_used_without_being_read_again() {
 
 #[test]
 fn a_query_depends_on_a_value_that_it_read_and_held() {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     let cell = Cell::new(&db, 4);
     assert_eq!(many_doubles(&db, cell), 8_000);
 
@@ -58,27 +69,27 @@ static TRIPLED: AtomicUsize = AtomicUsize::new(0);
 #[salsa::tracked]
 impl Cell {
     #[salsa::tracked(returns(copy))]
-    fn tripled(self, db: &dyn Database) -> u32 {
+    fn tripled(self, db: &impl Needs) -> u32 {
         TRIPLED.fetch_add(1, Ordering::SeqCst);
         *self.value(db) * 3
     }
 
     /// An associated function of one salsa struct is keyed as a method of it is.
     #[salsa::tracked(returns(copy))]
-    fn quadrupled(db: &dyn Database, this: Cell) -> u32 {
+    fn quadrupled(db: &impl Needs, this: Cell) -> u32 {
         *this.value(db) * 4
     }
 
     /// More than one input is interned, so it is called and not read by key.
     #[salsa::tracked(returns(copy))]
-    fn scaled(self, db: &dyn Database, by: u32) -> u32 {
+    fn scaled(self, db: &impl Needs, by: u32) -> u32 {
         *self.value(db) * by
     }
 }
 
 /// Reads the method once through what it gives out, and holds what it read.
 #[salsa::tracked(returns(copy))]
-fn many_triples(db: &dyn Database, cell: Cell) -> u32 {
+fn many_triples(db: &impl Needs, cell: Cell) -> u32 {
     use salsa::plumbing::KeyedFn;
     salsa::with_query(db, |query| {
         let key = query.adopt(cell).unwrap();
@@ -91,7 +102,7 @@ fn many_triples(db: &dyn Database, cell: Cell) -> u32 {
 
 #[test]
 fn a_tracked_method_is_read_through_what_it_gives_out_and_held() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 2);
     assert_eq!(many_triples(&db, cell), 100 * (6 + 8));
     assert_eq!(TRIPLED.load(Ordering::SeqCst), 1);
@@ -99,7 +110,7 @@ fn a_tracked_method_is_read_through_what_it_gives_out_and_held() {
 
 #[test]
 fn a_query_depends_on_a_method_it_read_through_what_it_gives_out() {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     let cell = Cell::new(&db, 2);
     assert_eq!(many_triples(&db, cell), 1400);
 
@@ -110,8 +121,8 @@ fn a_query_depends_on_a_method_it_read_through_what_it_gives_out() {
 #[test]
 fn what_a_method_gives_out_calls_it_as_the_method_is_called() {
     use salsa::plumbing::TrackedFn;
-    let db = salsa::DatabaseImpl::default();
-    let dyn_db: &dyn Database = &db;
+    let db = TestDb::default();
+    let dyn_db: &impl Needs = &db;
     let cell = Cell::new(&db, 5);
 
     assert_eq!(Cell::__salsa_fn_scaled().call(dyn_db, (cell, 7)), 35);

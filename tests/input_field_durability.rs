@@ -1,9 +1,20 @@
-#![cfg(feature = "inventory")]
 
 //! Tests that code using the builder's durability methods compiles.
 
 use salsa::Durability;
 use test_log::test;
+
+trait Needs: salsa::Database + salsa::Has<MyInput> {}
+
+#[salsa::db(jars(MyInput))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct MyInput {
@@ -17,7 +28,7 @@ struct MyInput {
 
 #[test]
 fn required_field_durability() {
-    let db = salsa::DatabaseImpl::new();
+    let db = TestDb::default();
 
     let input = MyInput::builder(true)
         .required_field_durability(Durability::HIGH)
@@ -29,7 +40,7 @@ fn required_field_durability() {
 
 #[test]
 fn optional_field_durability() {
-    let db = salsa::DatabaseImpl::new();
+    let db = TestDb::default();
 
     let input = MyInput::builder(true)
         .optional_field(20)

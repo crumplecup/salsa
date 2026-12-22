@@ -1,10 +1,21 @@
-#![cfg(feature = "inventory")]
 
 //! Test that a `tracked` fn on a `salsa::input`
 //! compiles and executes successfully.
 #![allow(warnings)]
 
 use std::marker::PhantomData;
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<tracked_fn> {}
+
+#[salsa::db(jars(MyInput, tracked_fn))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct MyInput {
@@ -16,13 +27,13 @@ struct MyInput {
 struct NotSalsaValue<'a>(PhantomData<fn() -> &'a ()>);
 
 #[salsa::tracked(returns(copy), unsafe(non_salsa_values))]
-fn tracked_fn(db: &dyn salsa::Database, input: MyInput) -> NotSalsaValue<'_> {
+fn tracked_fn(db: &impl Needs, input: MyInput) -> NotSalsaValue<'_> {
     NotSalsaValue(PhantomData)
 }
 
 #[test]
 fn execute() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = MyInput::new(&db, 22);
     tracked_fn(&db, input);
 }

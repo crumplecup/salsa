@@ -1,9 +1,21 @@
-#![cfg(all(feature = "inventory", feature = "accumulator"))]
+#![cfg(all(feature = "accumulator"))]
 
 mod common;
 
 use common::LogDatabase;
 use salsa::{Accumulator, Setter};
+
+trait Needs: salsa::Database + LogDatabase + salsa::Has<List> + salsa::Has<Values> + salsa::Has<compute_single> + salsa::Has<compute> {}
+
+common::databases!(jars(List, Values, compute_single, compute));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input]
 struct List {
@@ -17,12 +29,12 @@ struct List {
 struct Values(u32);
 
 #[salsa::tracked(returns(copy))]
-fn compute_single(db: &dyn LogDatabase, input: List) {
+fn compute_single(db: &impl Needs, input: List) {
     Values(input.value(db)).accumulate(db);
 }
 
 #[salsa::tracked(returns(copy))]
-fn compute(db: &dyn LogDatabase, input: List) {
+fn compute(db: &impl Needs, input: List) {
     compute_single(db, input);
     if let Some(next) = input.next(db) {
         compute(db, next);
@@ -31,7 +43,7 @@ fn compute(db: &dyn LogDatabase, input: List) {
 
 #[test]
 fn shallow_verification_preserves_accumulated_values() {
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
     let tail = List::new(&db, 1, None);
     let head = List::new(&db, 10, Some(tail));
 

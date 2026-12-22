@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A reader of one key of a scope depends on that key and on no other, a key that is not there included.
 //!
@@ -11,6 +11,10 @@ use std::collections::BTreeMap;
 
 use salsa::plumbing::AsId;
 use salsa::{Database, Durability, Setter, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Name<'static>> + salsa::Has<Held> + salsa::Has<SavedName<'static>> + salsa::Has<lookup> + salsa::Has<contains> + salsa::Has<saved_lookup> + salsa::Has<unsaved_far_lookup> + salsa::Has<saved_far_lookup> {}
+
+impl Needs for Db {}
 
 /// A name, as a module's scope has them.
 #[salsa::interned(revisions = usize::MAX)]
@@ -25,18 +29,17 @@ thread_local! {
     static RAN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-#[salsa::db]
+#[salsa::db(jars(Name<'static>, Held, SavedName<'static>, lookup, contains, saved_lookup, unsaved_far_lookup, saved_far_lookup))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 /// What the scope holds for a name: a reader of exactly that name.
 #[salsa::tracked]
-fn lookup<'db>(db: &'db dyn Database, name: Name<'db>) -> Option<u32> {
+fn lookup<'db>(db: &'db impl Needs, name: Name<'db>) -> Option<u32> {
     let text = name.text(db);
     salsa::keyed::read(db, scope_of(db, text), name.as_id(), Durability::LOW);
     RAN.with(|ran| ran.borrow_mut().push(text.clone()));
@@ -44,7 +47,7 @@ fn lookup<'db>(db: &'db dyn Database, name: Name<'db>) -> Option<u32> {
 }
 
 /// The scope of a name: those that begin with `b.` are of one, as the names of one crate are, and the rest of another.
-fn scope_of(db: &dyn Database, text: &str) -> salsa::Id {
+fn scope_of(db: &impl Needs, text: &str) -> salsa::Id {
     Name::new(
         db,
         if text.starts_with("b.") { "<b>" } else { "<a>" }.to_owned(),
@@ -145,7 +148,7 @@ struct Held {
 
 /// A reader that says which name it read and takes the field without depending on it, or depends on all of it.
 #[salsa::tracked]
-fn contains<'db>(db: &'db dyn Database, held: Held, name: Name<'db>, whole: bool) -> bool {
+fn contains<'db>(db: &'db impl Needs, held: Held, name: Name<'db>, whole: bool) -> bool {
     RAN.with(|ran| ran.borrow_mut().push(name.text(db).clone()));
     if whole {
         return held.names(db).contains(name.text(db));
@@ -251,7 +254,7 @@ struct SavedName<'db> {
 
 /// A reader of one name that is saved with the database.
 #[salsa::tracked(persist)]
-fn saved_lookup<'db>(db: &'db dyn Database, name: SavedName<'db>) -> Option<u32> {
+fn saved_lookup<'db>(db: &'db impl Needs, name: SavedName<'db>) -> Option<u32> {
     let text = name.text(db);
     salsa::keyed::read(db, scope_of(db, text), name.as_id(), Durability::LOW);
     RAN.with(|ran| ran.borrow_mut().push(text.clone()));
@@ -352,14 +355,14 @@ fn far_key(n: u32) -> salsa::Id {
 /// A reader of a key that is no slot, which is not saved: what reads it through is saved with the key as an edge of a set of
 /// the edges it reaches.
 #[salsa::tracked]
-fn unsaved_far_lookup<'db>(db: &'db dyn Database, name: SavedName<'db>) -> Option<u32> {
+fn unsaved_far_lookup<'db>(db: &'db impl Needs, name: SavedName<'db>) -> Option<u32> {
     let text = name.text(db);
     salsa::keyed::read(db, scope_of(db, text), far_key(0), Durability::LOW);
     SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied())
 }
 
 #[salsa::tracked(persist)]
-fn saved_far_lookup<'db>(db: &'db dyn Database, name: SavedName<'db>) -> Option<u32> {
+fn saved_far_lookup<'db>(db: &'db impl Needs, name: SavedName<'db>) -> Option<u32> {
     RAN.with(|ran| ran.borrow_mut().push(name.text(db).clone()));
     *unsaved_far_lookup(db, name)
 }

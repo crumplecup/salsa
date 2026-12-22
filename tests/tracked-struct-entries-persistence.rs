@@ -1,6 +1,18 @@
-#![cfg(all(feature = "inventory", feature = "persistence"))]
+#![cfg(all(feature = "persistence"))]
 
 use salsa::Setter;
+
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Entity<'static>> + salsa::Has<maybe_entity> + salsa::Has<consume> {}
+
+#[salsa::db(jars(Input, Entity<'static>, maybe_entity, consume))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 const DELETED_VALUE: &str = "deleted tracked entry sentinel";
 
@@ -16,20 +28,20 @@ struct Entity<'db> {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn maybe_entity(db: &dyn salsa::Database, input: Input) -> Option<Entity<'_>> {
+fn maybe_entity(db: &impl Needs, input: Input) -> Option<Entity<'_>> {
     input
         .enabled(db)
         .then(|| Entity::new(db, DELETED_VALUE.to_owned()))
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn consume(db: &dyn salsa::Database, entity: Entity<'_>) -> usize {
+fn consume(db: &impl Needs, entity: Entity<'_>) -> usize {
     entity.value(db).len()
 }
 
 #[test]
 fn deleted_tracked_structs_are_not_persisted() {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     let input = Input::new(&db, true);
     assert!(maybe_entity(&db, input).is_some());
 

@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Test that a `tracked` fn on a `salsa::input`
 //! compiles and executes successfully.
@@ -9,10 +8,32 @@ use expect_test::expect;
 
 mod common;
 
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyOutput<'static>> {}
+
+#[salsa::db(jars(MyInput, MyOutput<'static>))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+common::databases!(jars(MyInput, MyOutput<'static>));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
+
+impl Needs for TestDb {}
+
 trait TrackedTrait<'db> {
     type Output;
 
-    fn tracked_trait_fn(db: &'db dyn salsa::Database, input: MyInput) -> Self::Output;
+    fn tracked_trait_fn(db: &'db impl Needs, input: MyInput) -> Self::Output;
 }
 
 #[salsa::input]
@@ -30,12 +51,12 @@ struct MyOutput<'db> {
 #[salsa::tracked]
 impl MyInput {
     #[salsa::tracked(returns(copy))]
-    fn tracked_fn(db: &dyn salsa::Database, input: MyInput) -> Self {
+    fn tracked_fn(db: &impl Needs, input: MyInput) -> Self {
         Self::new(db, 2 * input.field(db))
     }
 
     #[salsa::tracked(returns(ref))]
-    fn tracked_fn_ref(db: &dyn salsa::Database, input: MyInput) -> Self {
+    fn tracked_fn_ref(db: &impl Needs, input: MyInput) -> Self {
         Self::new(db, 3 * input.field(db))
     }
 }
@@ -45,7 +66,7 @@ impl<'db> TrackedTrait<'db> for MyOutput<'db> {
     type Output = Self;
 
     #[salsa::tracked(returns(copy))]
-    fn tracked_trait_fn(db: &'db dyn salsa::Database, input: MyInput) -> Self::Output {
+    fn tracked_trait_fn(db: &'db impl Needs, input: MyInput) -> Self::Output {
         Self::new(db, 4 * input.field(db))
     }
 }
@@ -58,14 +79,14 @@ impl<'db> TrackedTrait<'db> for UntrackedHelper {
     type Output = MyOutput<'db>;
 
     #[salsa::tracked(returns(copy))]
-    fn tracked_trait_fn(db: &'db dyn salsa::Database, input: MyInput) -> Self::Output {
+    fn tracked_trait_fn(db: &'db impl Needs, input: MyInput) -> Self::Output {
         MyOutput::tracked_trait_fn(db, input)
     }
 }
 
 #[test]
 fn execute() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = MyInput::new(&db, 22);
     let output = MyOutput::tracked_trait_fn(&db, input);
     let helper_output = UntrackedHelper::tracked_trait_fn(&db, input);
@@ -77,7 +98,7 @@ fn execute() {
 
 #[test]
 fn debug_name() {
-    let mut db = common::ExecuteValidateLoggerDatabase::default();
+    let mut db = ExecuteValidateLoggerDatabase::default();
     let input = MyInput::new(&db, 22);
     let output = MyOutput::tracked_trait_fn(&db, input);
 

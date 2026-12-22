@@ -2,9 +2,21 @@
 //! type that was asked for: it looks, before it keeps the index, and what it keeps was looked at. A
 //! position that is not of the type asked for is a panic where it is first asked, and no reference
 //! of the wrong type is made.
-#![cfg(all(feature = "inventory", feature = "accumulator"))]
+#![cfg(all(feature = "accumulator"))]
 
 use salsa::plumbing::{IngredientCache, ZalsaDatabase, accumulator};
+
+trait Needs: salsa::Database + salsa::Has<Log> + salsa::Has<Cell> + salsa::Has<double> {}
+
+#[salsa::db(jars(Log, Cell, double))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::accumulator]
 struct Log(#[allow(dead_code)] u32);
@@ -15,13 +27,13 @@ struct Cell {
 }
 
 #[salsa::tracked]
-fn double(db: &dyn salsa::Database, cell: Cell) -> u32 {
+fn double(db: &impl Needs, cell: Cell) -> u32 {
     *cell.value(db) * 2
 }
 
 #[test]
 fn the_type_a_jar_has_at_its_offset_is_given() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cache = IngredientCache::<accumulator::IngredientImpl<Log>>::new();
 
     let first = cache.get_or_create::<accumulator::JarImpl<Log>, 0>(db.zalsa());
@@ -33,7 +45,7 @@ fn the_type_a_jar_has_at_its_offset_is_given() {
 #[test]
 #[should_panic(expected = "is not of type")]
 fn a_type_the_jar_does_not_have_there_is_a_panic() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     // The ingredient at offset 0 of the query's jar is the query, not an accumulator.
     let cache = IngredientCache::<accumulator::IngredientImpl<Log>>::new();
     let _ = cache.get_or_create::<double, 0>(db.zalsa());
@@ -42,7 +54,7 @@ fn a_type_the_jar_does_not_have_there_is_a_panic() {
 #[test]
 #[should_panic(expected = "is not of type")]
 fn a_wrong_type_is_a_panic_every_time_it_is_asked_not_only_the_first() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cache = IngredientCache::<accumulator::IngredientImpl<Log>>::new();
     // Nothing was cached by the first, which panicked and was caught, so the second is looked at too.
     let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -54,7 +66,7 @@ fn a_wrong_type_is_a_panic_every_time_it_is_asked_not_only_the_first() {
 
 #[test]
 fn it_still_works_for_a_query_that_is_run() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 4);
     assert_eq!(*double(&db, cell), 8);
 }

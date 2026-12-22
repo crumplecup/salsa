@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! Owner links follow actual RAM representations, including delayed and encoded payloads.
 
@@ -8,6 +8,10 @@ use std::sync::{Arc, Mutex};
 
 use salsa::plumbing::{AsId, FromId, ZalsaDatabase};
 use salsa::{Database, Id, QueryOwnership, Setter, SpillKey, SpillStore, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Arguments<'static>> + salsa::Has<Reusable<'static>> + salsa::Has<Assigned<'static>> + salsa::Has<transient> + salsa::Has<persisted> + salsa::Has<volatile> + salsa::Has<cycle> + salsa::Has<limited> + salsa::Has<interruptible> + salsa::Has<keys> + salsa::Has<reused_payload> + salsa::Has<assigned> + salsa::Has<assign> + salsa::Has<cancellable> + salsa::Has<immediate_fallback> {}
+
+impl Needs for Db {}
 
 static FIXTURE: Mutex<()> = Mutex::new(());
 static EXECUTIONS: AtomicUsize = AtomicUsize::new(0);
@@ -27,13 +31,12 @@ struct Arguments<'db> {
     offset: u8,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Source, Arguments<'static>, Reusable<'static>, Assigned<'static>, transient, persisted, volatile, cycle, limited, interruptible, keys, reused_payload, assigned, assign, cancellable, immediate_fallback))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, salsa::SalsaValue)]
@@ -56,7 +59,7 @@ fn decode_bytes<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec
     serde::Deserialize::deserialize(deserializer)
 }
 
-fn payload(db: &dyn Database, arguments: Arguments<'_>) -> Payload {
+fn payload(db: &impl Needs, arguments: Arguments<'_>) -> Payload {
     EXECUTIONS.fetch_add(1, Ordering::SeqCst);
     Payload {
         bytes: vec![
@@ -71,22 +74,22 @@ fn payload(db: &dyn Database, arguments: Arguments<'_>) -> Payload {
 }
 
 #[salsa::tracked(returns(ref))]
-fn transient(db: &dyn Database, arguments: Arguments<'_>) -> Payload {
+fn transient(db: &impl Needs, arguments: Arguments<'_>) -> Payload {
     payload(db, arguments)
 }
 
 #[salsa::tracked(persist, returns(ref))]
-fn persisted(db: &dyn Database, arguments: Arguments<'_>) -> Payload {
+fn persisted(db: &impl Needs, arguments: Arguments<'_>) -> Payload {
     payload(db, arguments)
 }
 
 #[salsa::tracked(returns(ref))]
-fn volatile(db: &dyn Database, arguments: Arguments<'_>) -> Payload {
+fn volatile(db: &impl Needs, arguments: Arguments<'_>) -> Payload {
     db.report_untracked_read();
     payload(db, arguments)
 }
 
-fn owners(db: &dyn Database, id: Id) -> QueryOwnership {
+fn owners(db: &impl Needs, id: Id) -> QueryOwnership {
     CLASSIFICATIONS.fetch_add(1, Ordering::SeqCst);
     QueryOwnership::owned(Arguments::from_id(id).source(db).owners(db).iter().copied())
 }
@@ -284,12 +287,12 @@ fn non_recomputable_origins_remain_indexed_and_explicit_drop_detaches_eligible_m
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = cycle_initial)]
-fn cycle(db: &dyn Database, arguments: Arguments<'_>) -> u8 {
+fn cycle(db: &impl Needs, arguments: Arguments<'_>) -> u8 {
     cycle(db, arguments).max(arguments.source(db).value(db))
 }
 
 fn cycle_initial(
-    _db: &dyn Database,
+    _db: &impl Needs,
     _id: Id,
     _last_provisional_value: Option<&u8>,
     _arguments: Arguments<'_>,
@@ -298,12 +301,12 @@ fn cycle_initial(
 }
 
 #[salsa::tracked(returns(ref), lru = 1)]
-fn limited(db: &dyn Database, arguments: Arguments<'_>) -> Payload {
+fn limited(db: &impl Needs, arguments: Arguments<'_>) -> Payload {
     payload(db, arguments)
 }
 
 #[salsa::tracked(returns(ref))]
-fn interruptible(db: &dyn Database, arguments: Arguments<'_>) -> Payload {
+fn interruptible(db: &impl Needs, arguments: Arguments<'_>) -> Payload {
     match arguments.source(db).value(db) {
         0 => panic!("fixture body panics"),
         1 => std::panic::resume_unwind(Box::new(salsa::Cancelled::Local)),
@@ -407,7 +410,7 @@ struct Reusable<'db> {
 }
 
 #[salsa::tracked(returns(ref))]
-fn keys(db: &dyn Database, source: Source) -> Vec<Reusable<'_>> {
+fn keys(db: &impl Needs, source: Source) -> Vec<Reusable<'_>> {
     let revision = u32::from(source.value(db));
     (0..1024)
         .map(|number| Reusable::new(db, source, revision * 1024 + number))
@@ -415,14 +418,14 @@ fn keys(db: &dyn Database, source: Source) -> Vec<Reusable<'_>> {
 }
 
 #[salsa::tracked(returns(ref))]
-fn reused_payload(db: &dyn Database, key: Reusable<'_>) -> Payload {
+fn reused_payload(db: &impl Needs, key: Reusable<'_>) -> Payload {
     Payload {
         bytes: vec![*key.number(db) as u8; 128],
         alive: Arc::new(()),
     }
 }
 
-fn reused_owners(db: &dyn Database, id: Id) -> QueryOwnership {
+fn reused_owners(db: &impl Needs, id: Id) -> QueryOwnership {
     QueryOwnership::owned(Reusable::from_id(id).source(db).owners(db).iter().copied())
 }
 
@@ -461,12 +464,12 @@ struct Assigned<'db> {
 }
 
 #[salsa::tracked(specify, returns(ref))]
-fn assigned(_db: &dyn Database, _key: Assigned<'_>) -> Payload {
+fn assigned(_db: &impl Needs, _key: Assigned<'_>) -> Payload {
     unreachable!("fixture always specifies its value")
 }
 
 #[salsa::tracked(returns(copy))]
-fn assign(db: &dyn Database, source: Source) -> Assigned<'_> {
+fn assign(db: &impl Needs, source: Source) -> Assigned<'_> {
     let key = Assigned::new(db, source);
     assigned::specify(
         db,
@@ -479,7 +482,7 @@ fn assign(db: &dyn Database, source: Source) -> Assigned<'_> {
     key
 }
 
-fn assigned_owners(db: &dyn Database, id: Id) -> QueryOwnership {
+fn assigned_owners(db: &impl Needs, id: Id) -> QueryOwnership {
     QueryOwnership::owned(Assigned::from_id(id).source(db).owners(db).iter().copied())
 }
 
@@ -523,7 +526,7 @@ fn incompatible_snapshot_versions_fail_before_loading_memos() {
 static STARTED: Mutex<Option<std::sync::mpsc::SyncSender<()>>> = Mutex::new(None);
 
 #[salsa::tracked(returns(ref))]
-fn cancellable(db: &dyn Database, arguments: Arguments<'_>) -> Payload {
+fn cancellable(db: &impl Needs, arguments: Arguments<'_>) -> Payload {
     let started = STARTED.lock().unwrap().take();
     if let Some(started) = started {
         started.send(()).unwrap();
@@ -566,11 +569,11 @@ fn retirement_cancels_an_inflight_query_before_mutating_storage() {
 }
 
 #[salsa::tracked(returns(copy), cycle_result = fallback)]
-fn immediate_fallback(db: &dyn Database, arguments: Arguments<'_>) -> u8 {
+fn immediate_fallback(db: &impl Needs, arguments: Arguments<'_>) -> u8 {
     immediate_fallback(db, arguments) + 1
 }
 
-fn fallback(_db: &dyn Database, _id: Id, _arguments: Arguments<'_>) -> u8 {
+fn fallback(_db: &impl Needs, _id: Id, _arguments: Arguments<'_>) -> u8 {
     0
 }
 

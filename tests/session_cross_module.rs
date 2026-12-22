@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! The entry points that a query generates for a session are callable from outside the module that defines the query.
 //!
@@ -24,29 +23,29 @@ mod producer {
 
     /// A copied result, for a public query.
     #[salsa::tracked(returns(copy))]
-    pub fn double(db: &dyn Database, cell: Cell) -> u32 {
+    pub fn double(db: &impl Needs, cell: Cell) -> u32 {
         cell.value(db) * 2
     }
 
     /// A borrowed result.
     #[salsa::tracked(returns(ref))]
-    pub fn label(db: &dyn Database, cell: Cell) -> String {
+    pub fn label(db: &impl Needs, cell: Cell) -> String {
         format!("cell {}", cell.value(db))
     }
 
     /// A key that has the lifetime of the database.
     #[salsa::tracked(returns(copy))]
-    pub fn make(db: &dyn Database, cell: Cell) -> Item<'_> {
+    pub fn make(db: &impl Needs, cell: Cell) -> Item<'_> {
         Item::new(db, cell.value(db) + 100)
     }
 
     #[salsa::tracked(returns(copy))]
-    pub fn number_of<'db>(db: &'db dyn Database, item: Item<'db>) -> u32 {
+    pub fn number_of<'db>(db: &'db impl Needs, item: Item<'db>) -> u32 {
         item.number(db)
     }
 
     #[salsa::tracked(returns(copy))]
-    pub(crate) fn triple(db: &dyn Database, cell: Cell) -> u32 {
+    pub(crate) fn triple(db: &impl Needs, cell: Cell) -> u32 {
         cell.value(db) * 3
     }
 
@@ -56,13 +55,13 @@ mod producer {
         use super::Cell;
 
         #[salsa::tracked(returns(copy))]
-        pub(super) fn quadruple(db: &dyn Database, cell: Cell) -> u32 {
+        pub(super) fn quadruple(db: &impl Needs, cell: Cell) -> u32 {
             cell.value(db) * 4
         }
     }
 
     /// `quadruple` is private to `producer`, and is called from `producer`, outside of the module that defines it.
-    pub fn quadruple_in_a_session(db: &dyn Database, cell: Cell) -> u32 {
+    pub fn quadruple_in_a_session(db: &impl Needs, cell: Cell) -> u32 {
         salsa::with_session(db, |session| {
             inner::quadruple::in_session(session, session.adopt(cell).unwrap())
         })
@@ -72,11 +71,23 @@ mod producer {
 
 use producer::{Cell, double, label, make, number_of, triple};
 
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Item<'static>> + salsa::Has<reads_in_a_query> {}
+
+#[salsa::db(jars(Cell, Item<'static>, reads_in_a_query))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 #[test]
 fn a_public_query_is_called_in_a_session_from_another_module() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 4);
-    let answer = salsa::with_session(&db as &dyn Database, |session| {
+    let answer = salsa::with_session(&db as &impl Needs, |session| {
         double::in_session(session, session.adopt(cell).unwrap())
     });
     assert_eq!(answer.unwrap(), 8);
@@ -84,9 +95,9 @@ fn a_public_query_is_called_in_a_session_from_another_module() {
 
 #[test]
 fn a_query_that_gives_a_borrowed_result_and_one_that_is_crate_visible_are_too() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 5);
-    salsa::with_session(&db as &dyn Database, |session| {
+    salsa::with_session(&db as &impl Needs, |session| {
         assert_eq!(
             label::in_session(session, session.adopt(cell).unwrap()),
             "cell 5"
@@ -101,17 +112,17 @@ fn a_query_that_gives_a_borrowed_result_and_one_that_is_crate_visible_are_too() 
 
 #[test]
 fn a_query_that_is_visible_to_a_parent_module_is_called_from_it() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 6);
     assert_eq!(producer::quadruple_in_a_session(&db, cell), 24);
 }
 
 #[test]
 fn a_key_that_has_the_lifetime_of_the_database_is_adopted_and_read_in_a_session() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 7);
     let item = make(&db, cell);
-    salsa::with_session(&db as &dyn Database, |session| {
+    salsa::with_session(&db as &impl Needs, |session| {
         assert_eq!(
             number_of::in_session(session, session.adopt(item).unwrap()),
             107
@@ -121,7 +132,7 @@ fn a_key_that_has_the_lifetime_of_the_database_is_adopted_and_read_in_a_session(
 }
 
 #[salsa::tracked(returns(copy))]
-fn reads_in_a_query(db: &dyn Database, cell: Cell) -> u32 {
+fn reads_in_a_query(db: &impl Needs, cell: Cell) -> u32 {
     salsa::with_query(db, |query| {
         let key = query.adopt(cell).unwrap();
         let doubled = double::in_query(query, key);
@@ -133,7 +144,7 @@ fn reads_in_a_query(db: &dyn Database, cell: Cell) -> u32 {
 
 #[test]
 fn the_entry_that_a_running_query_reads_with_is_called_from_another_module() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 2);
     assert_eq!(reads_in_a_query(&db, cell), 4 + 6);
 }

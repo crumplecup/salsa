@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! Flattening the dependencies of persisted queries is done once per query, not once per
 //! persisted query that reaches it, and what is saved still covers every dependency.
@@ -8,6 +8,10 @@ use std::sync::{Arc, Mutex};
 
 use salsa::{Database, Setter, Storage};
 use tracing_subscriber::layer::SubscriberExt as _;
+
+trait Needs: salsa::Database + std::fmt::Debug + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<Library> + salsa::Has<Plain<'static>> + salsa::Has<Unrelated> + salsa::Has<Mode> + salsa::Has<Switch> + salsa::Has<SideA> + salsa::Has<SideB> + salsa::Has<Page> + salsa::Has<Pages> + salsa::Has<Cell> + salsa::Has<Group> + salsa::Has<Shaped<'static>> + salsa::Has<layer> + salsa::Has<ping> + salsa::Has<pong> + salsa::Has<cluster> + salsa::Has<persisted> + salsa::Has<reads_both> + salsa::Has<reads_workspace> + salsa::Has<keyed_by_plain> + salsa::Has<reads_keyed_by_plain> + salsa::Has<middle> + salsa::Has<outer> + salsa::Has<reader> + salsa::Has<total> + salsa::Has<member> + salsa::Has<shape> + salsa::Has<shape_fingerprint> + salsa::Has<sized> + salsa::Has<shaped> + salsa::Has<shaped_fingerprint> + salsa::Has<sized_through_a_struct> {}
+
+impl Needs for Db {}
 
 #[salsa::input(persist, singleton)]
 struct Source {
@@ -21,18 +25,17 @@ struct Key<'db> {
     n: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Source, Key<'static>, Library, Plain<'static>, Unrelated, Mode, Switch, SideA, SideB, Page, Pages, Cell, Group, Shaped<'static>, layer, ping, pong, cluster, persisted, reads_both, reads_workspace, keyed_by_plain, reads_keyed_by_plain, middle, outer, reader, total, member, shape, shape_fingerprint, sized, shaped, shaped_fingerprint, sized_through_a_struct))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 /// A chain of queries that are not persisted, each reading the one below and the input.
 #[salsa::tracked(returns(copy))]
-fn layer<'db>(db: &'db dyn Database, depth: Key<'db>) -> usize {
+fn layer<'db>(db: &'db impl Needs, depth: Key<'db>) -> usize {
     let source = Source::get(db).value(db);
     match depth.n(db) {
         0 => source,
@@ -42,12 +45,12 @@ fn layer<'db>(db: &'db dyn Database, depth: Key<'db>) -> usize {
 
 /// Two queries that call each other and settle: a cycle between queries not persisted.
 #[salsa::tracked(returns(copy), cycle_initial = ping_initial)]
-fn ping<'db>(db: &'db dyn Database, key: Key<'db>) -> usize {
+fn ping<'db>(db: &'db impl Needs, key: Key<'db>) -> usize {
     pong(db, key).max(Source::get(db).value(db))
 }
 
 fn ping_initial<'db>(
-    _db: &'db dyn Database,
+    _db: &'db impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&usize>,
     _key: Key<'db>,
@@ -56,12 +59,12 @@ fn ping_initial<'db>(
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = pong_initial)]
-fn pong<'db>(db: &'db dyn Database, key: Key<'db>) -> usize {
+fn pong<'db>(db: &'db impl Needs, key: Key<'db>) -> usize {
     ping(db, key).min(Source::get(db).value(db))
 }
 
 fn pong_initial<'db>(
-    _db: &'db dyn Database,
+    _db: &'db impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&usize>,
     _key: Key<'db>,
@@ -74,7 +77,7 @@ fn pong_initial<'db>(
 const CLUSTER: usize = 14;
 
 #[salsa::tracked(returns(copy), cycle_initial = cluster_initial)]
-fn cluster<'db>(db: &'db dyn Database, key: Key<'db>) -> usize {
+fn cluster<'db>(db: &'db impl Needs, key: Key<'db>) -> usize {
     let me = *key.n(db);
     let others = (0..CLUSTER)
         .filter(|other| *other != me)
@@ -85,7 +88,7 @@ fn cluster<'db>(db: &'db dyn Database, key: Key<'db>) -> usize {
 }
 
 fn cluster_initial<'db>(
-    _db: &'db dyn Database,
+    _db: &'db impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&usize>,
     _key: Key<'db>,
@@ -97,7 +100,7 @@ static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 /// Persisted, and reads the chain and the cycle.
 #[salsa::tracked(returns(copy), persist)]
-fn persisted<'db>(db: &'db dyn Database, k: Key<'db>) -> usize {
+fn persisted<'db>(db: &'db impl Needs, k: Key<'db>) -> usize {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     layer(db, Key::new(db, DEPTH))
         + ping(db, Key::new(db, 0))
@@ -143,7 +146,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Reports {
                     self.ingredient = value.to_owned();
                 }
             }
-            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &impl Needs) {}
         }
         let mut fields = Fields::default();
         event.record(&mut fields);
@@ -247,14 +250,14 @@ struct Library {
 
 /// Reads the input that changes (workspace) and the one that rarely does (library).
 #[salsa::tracked(returns(copy), persist)]
-fn reads_both<'db>(db: &'db dyn Database, key: Key<'db>) -> usize {
+fn reads_both<'db>(db: &'db impl Needs, key: Key<'db>) -> usize {
     EXECUTED_BOTH.fetch_add(1, Ordering::SeqCst);
     Source::get(db).value(db) + Library::get(db).value(db) + key.n(db)
 }
 
 /// Reads only the workspace's input.
 #[salsa::tracked(returns(copy), persist)]
-fn reads_workspace<'db>(db: &'db dyn Database, key: Key<'db>) -> usize {
+fn reads_workspace<'db>(db: &'db impl Needs, key: Key<'db>) -> usize {
     EXECUTED_WORKSPACE.fetch_add(1, Ordering::SeqCst);
     Source::get(db).value(db) + key.n(db)
 }
@@ -329,7 +332,7 @@ struct Unrelated {
 
 /// Not persisted, keyed by an interned value.
 #[salsa::tracked(returns(copy))]
-fn keyed_by_plain<'db>(db: &'db dyn Database, key: Plain<'db>) -> usize {
+fn keyed_by_plain<'db>(db: &'db impl Needs, key: Plain<'db>) -> usize {
     Source::get(db).value(db) + key.n(db)
 }
 
@@ -352,7 +355,7 @@ struct Mode {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn reads_keyed_by_plain(db: &dyn Database) -> usize {
+fn reads_keyed_by_plain(db: &impl Needs) -> usize {
     if Mode::get(db).read_before_interning(db) {
         let _ = Unrelated::get(db).value(db);
     }
@@ -416,7 +419,7 @@ struct SideB {
 
 /// Not persisted; which input it reads depends on the switch, and its answer is the same either way.
 #[salsa::tracked(returns(copy))]
-fn middle(db: &dyn Database) -> usize {
+fn middle(db: &impl Needs) -> usize {
     if Switch::get(db).value(db) == 0 {
         SideA::get(db).value(db)
     } else {
@@ -427,7 +430,7 @@ fn middle(db: &dyn Database) -> usize {
 static EXECUTED_OUTER: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn outer(db: &dyn Database) -> usize {
+fn outer(db: &impl Needs) -> usize {
     EXECUTED_OUTER.fetch_add(1, Ordering::SeqCst);
     middle(db) + 1
 }
@@ -512,7 +515,7 @@ static EXECUTED_READERS: AtomicUsize = AtomicUsize::new(0);
 
 /// Persisted, and reads every page, as a function of a crate reads the files of every crate.
 #[salsa::tracked(returns(copy), persist)]
-fn reader<'db>(db: &'db dyn Database, k: Key<'db>) -> usize {
+fn reader<'db>(db: &'db impl Needs, k: Key<'db>) -> usize {
     EXECUTED_READERS.fetch_add(1, Ordering::SeqCst);
     Pages::get(db)
         .all(db)
@@ -585,7 +588,7 @@ struct Group {
 /// Not persisted: everything a persisted query of the group reaches goes through here, so the
 /// group's queries all flatten to the same set of edges, one for each cell and the library.
 #[salsa::tracked(returns(copy))]
-fn total(db: &dyn Database, group: Group) -> usize {
+fn total(db: &impl Needs, group: Group) -> usize {
     let cells: usize = group.cells(db).iter().map(|cell| cell.value(db)).sum();
     cells + Library::get(db).value(db)
 }
@@ -594,7 +597,7 @@ static MEMBER_EXECUTIONS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::
 
 /// Persisted, and reads its group's cells (through `total`) and its own number.
 #[salsa::tracked(returns(copy), persist)]
-fn member<'db>(db: &'db dyn Database, group: Group, key: Key<'db>) -> usize {
+fn member<'db>(db: &'db impl Needs, group: Group, key: Key<'db>) -> usize {
     MEMBER_EXECUTIONS[*key.n(db) % 2].fetch_add(1, Ordering::SeqCst);
     total(db, group) + key.n(db)
 }
@@ -1051,7 +1054,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Verified {
                     self.member = value == "member";
                 }
             }
-            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &impl Needs) {}
         }
         let mut fields = Fields::default();
         event.record(&mut fields);
@@ -1212,7 +1215,7 @@ fn what_flattening_shows_verifies_a_memo_only_when_nothing_it_covers_changed() {
 
 /// Not persisted: how many cells of a group are large. A cell changing rarely changes this.
 #[salsa::tracked(returns(copy))]
-fn shape(db: &dyn Database, group: Group) -> usize {
+fn shape(db: &impl Needs, group: Group) -> usize {
     group
         .cells(db)
         .iter()
@@ -1227,7 +1230,7 @@ static SHAPE_FINGERPRINTED: AtomicUsize = AtomicUsize::new(0);
 
 /// Persisted, and what `shape` is a fingerprint of: its value, a number being its own fingerprint.
 #[salsa::tracked(returns(copy), persist)]
-fn shape_fingerprint(db: &dyn Database, group: Group) -> usize {
+fn shape_fingerprint(db: &impl Needs, group: Group) -> usize {
     SHAPE_FINGERPRINTED.fetch_add(1, Ordering::SeqCst);
     shape(db, group)
 }
@@ -1236,7 +1239,7 @@ static SIZED_EXECUTIONS: AtomicUsize = AtomicUsize::new(0);
 
 /// Persisted, and reads only the shape of its group: not the cells.
 #[salsa::tracked(returns(copy), persist)]
-fn sized<'db>(db: &'db dyn Database, group: Group, key: Key<'db>) -> usize {
+fn sized<'db>(db: &'db impl Needs, group: Group, key: Key<'db>) -> usize {
     SIZED_EXECUTIONS.fetch_add(1, Ordering::SeqCst);
     shape(db, group) + key.n(db)
 }
@@ -1404,12 +1407,12 @@ struct Shaped<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn shaped<'db>(db: &'db dyn Database, group: Group) -> Shaped<'db> {
+fn shaped<'db>(db: &'db impl Needs, group: Group) -> Shaped<'db> {
     Shaped::new(db, shape(db, group))
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn shaped_fingerprint(db: &dyn Database, group: Group) -> usize {
+fn shaped_fingerprint(db: &impl Needs, group: Group) -> usize {
     *shaped(db, group).count(db)
 }
 
@@ -1417,7 +1420,7 @@ static READ_THROUGH_A_STRUCT: AtomicUsize = AtomicUsize::new(0);
 
 /// Persisted, and reads the field of the tracked struct `shaped` makes.
 #[salsa::tracked(returns(copy), persist)]
-fn sized_through_a_struct<'db>(db: &'db dyn Database, group: Group, key: Key<'db>) -> usize {
+fn sized_through_a_struct<'db>(db: &'db impl Needs, group: Group, key: Key<'db>) -> usize {
     READ_THROUGH_A_STRUCT.fetch_add(1, Ordering::SeqCst);
     *shaped(db, group).count(db) + key.n(db)
 }

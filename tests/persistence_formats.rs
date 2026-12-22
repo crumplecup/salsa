@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A state restores whichever serializers saved it and deserializers read it.
 //!
@@ -9,6 +9,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<shout> {}
+
+impl Needs for Db {}
 
 #[salsa::input(persist, singleton)]
 struct Source {
@@ -21,19 +25,18 @@ struct Key<'db> {
     n: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Source, Key<'static>, shout))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(ref), persist)]
-fn shout<'db>(db: &'db dyn Database, source: Source, key: Key<'db>) -> String {
+fn shout<'db>(db: &'db impl Needs, source: Source, key: Key<'db>) -> String {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     format!("{}{}", source.text(db).to_uppercase(), key.n(db))
 }

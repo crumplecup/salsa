@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Test for cycle handling where a tracked struct created in the first revision
 //! is stored in the final value of the cycle but isn't recreated in the second
@@ -12,6 +11,18 @@ mod common;
 use crate::common::{EventLoggerDatabase, LogDatabase};
 use expect_test::expect;
 use salsa::{Database, Setter};
+
+trait Needs: salsa::Database + salsa::Has<ClassNode> + salsa::Has<TypeParamNode> + salsa::Has<Class<'static>> + salsa::Has<TypeParam<'static>> + salsa::Has<infer_class> + salsa::Has<infer_type_param> {}
+
+common::databases!(jars(ClassNode, TypeParamNode, Class<'static>, TypeParam<'static>, infer_class, infer_type_param));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input(debug)]
 struct ClassNode {
@@ -57,7 +68,7 @@ impl Type<'_> {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=infer_class_initial)]
-fn infer_class(db: &dyn salsa::Database, node: ClassNode) -> Type<'_> {
+fn infer_class(db: &impl Needs, node: ClassNode) -> Type<'_> {
     Type::Class(Class::new(
         db,
         node.name(db),
@@ -66,7 +77,7 @@ fn infer_class(db: &dyn salsa::Database, node: ClassNode) -> Type<'_> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn infer_type_param(db: &dyn salsa::Database, node: TypeParamNode) -> TypeParam<'_> {
+fn infer_type_param(db: &impl Needs, node: TypeParamNode) -> TypeParam<'_> {
     if let Some(constraint) = node.constraint(db) {
         // Reuse the type param from the class if any.
         // The example is a bit silly, because it's a reduction of what we have in Astral's type checker
@@ -86,7 +97,7 @@ fn infer_type_param(db: &dyn salsa::Database, node: TypeParamNode) -> TypeParam<
 }
 
 fn infer_class_initial<'db>(
-    _db: &'db dyn Database,
+    _db: &'db impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&Type<'db>>,
     _node: ClassNode,

@@ -1,7 +1,18 @@
-#![cfg(feature = "inventory")]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+trait Needs: salsa::Database + salsa::Has<Key> + salsa::Has<first> + salsa::Has<second> {}
+
+#[salsa::db(jars(Key, first, second))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct Key {}
@@ -20,18 +31,18 @@ impl Drop for Value {
 }
 
 #[salsa::tracked(returns(ref))]
-fn first(_db: &dyn salsa::Database, _key: Key) -> Value {
+fn first(_db: &impl Needs, _key: Key) -> Value {
     Value
 }
 
 #[salsa::tracked(returns(ref))]
-fn second(_db: &dyn salsa::Database, _key: Key) -> Value {
+fn second(_db: &impl Needs, _key: Key) -> Value {
     Value
 }
 
 #[test]
 fn database_drop_cleans_up_memos_on_unwind() {
-    let db = salsa::DatabaseImpl::new();
+    let db = TestDb::default();
     let key = Key::new(&db);
     first(&db, key);
     second(&db, key);

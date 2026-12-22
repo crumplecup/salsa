@@ -10,6 +10,10 @@
 use salsa::{Accumulator, Database, Setter, Storage};
 use std::sync::{Arc, Mutex};
 
+trait Needs: salsa::Database + TestDb + std::fmt::Debug + salsa::Has<State> + salsa::Has<Diagnostic> + salsa::Has<Key<'static>> + salsa::Has<leaf_query> + salsa::Has<transient> + salsa::Has<root> + salsa::Has<unsaved_producer> + salsa::Has<unsaved_parent> + salsa::Has<direct> + salsa::Has<optional> {}
+
+impl Needs for Db {}
+
 #[salsa::input(persist, singleton)]
 struct State {
     #[returns(copy)]
@@ -23,22 +27,19 @@ struct State {
 #[derive(Debug, PartialEq, Eq)]
 struct Diagnostic(u32);
 
-#[salsa::db]
 trait TestDb: Database {
     fn record(&self, query: &'static str);
 }
 
-#[salsa::db]
+#[salsa::db(jars(State, Diagnostic, Key<'static>, leaf_query, transient, root, unsaved_producer, unsaved_parent, direct, optional))]
 #[derive(Default, Clone)]
 struct Db {
     storage: Storage<Self>,
     executed: Arc<Mutex<Vec<&'static str>>>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
-#[salsa::db]
 impl TestDb for Db {
     fn record(&self, query: &'static str) {
         self.executed.lock().unwrap().push(query);
@@ -51,12 +52,12 @@ struct Key<'db> {
     n: u32,
 }
 
-fn leaf(db: &dyn TestDb, n: u32) -> u32 {
+fn leaf(db: &impl Needs, n: u32) -> u32 {
     leaf_query(db, Key::new(db, n))
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn leaf_query<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
+fn leaf_query<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
     let n = key.n(db);
     db.record("leaf");
     if State::get(db).diagnostics(db) & (1 << n) != 0 {
@@ -66,13 +67,13 @@ fn leaf_query<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
 }
 
 #[salsa::tracked(returns(copy))]
-fn transient(db: &dyn TestDb) -> u32 {
+fn transient(db: &impl Needs) -> u32 {
     db.record("transient");
     leaf(db, 0) + leaf(db, 1)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn root(db: &dyn TestDb) -> u32 {
+fn root(db: &impl Needs) -> u32 {
     db.record("root");
     // Call order decides contribution order.
     if State::get(db).reversed(db) {
@@ -85,7 +86,7 @@ fn root(db: &dyn TestDb) -> u32 {
 }
 
 #[salsa::tracked(returns(copy))]
-fn unsaved_producer(db: &dyn TestDb) -> u32 {
+fn unsaved_producer(db: &impl Needs) -> u32 {
     if State::get(db).diagnostics(db) != 0 {
         Diagnostic(10).accumulate(db);
     }
@@ -93,19 +94,19 @@ fn unsaved_producer(db: &dyn TestDb) -> u32 {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn unsaved_parent(db: &dyn TestDb) -> u32 {
+fn unsaved_parent(db: &impl Needs) -> u32 {
     unsaved_producer(db)
 }
 
 /// No transient links: an empty diagnostic graph can be reused across a restore.
 #[salsa::tracked(persist, returns(copy))]
-fn direct(db: &dyn TestDb) -> u32 {
+fn direct(db: &impl Needs) -> u32 {
     db.record("direct");
     leaf(db, 0)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn optional(db: &dyn TestDb) -> u32 {
+fn optional(db: &impl Needs) -> u32 {
     if State::get(db).reversed(db) {
         leaf(db, 1)
     } else {
@@ -327,7 +328,7 @@ fn save_reports_distinguish_missing_payloads_from_unsaved_contributors() {
             }
         }
 
-        fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+        fn record_debug(&mut self, _: &tracing::field::Field, _: &impl Needs) {}
     }
 
     impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Reports {

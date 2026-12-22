@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! What a flattening holds while it runs: a set takes the runs of the numbers it holds, and not the
 //! width of the universe it is among, so many small sets over a wide universe take what they hold. (They
@@ -11,6 +11,10 @@ use std::sync::{Arc, Mutex};
 use salsa::{Database, Storage};
 use tracing_subscriber::layer::SubscriberExt as _;
 
+trait Needs: salsa::Database + std::fmt::Debug + salsa::Has<Cell> + salsa::Has<reads> + salsa::Has<total> {}
+
+impl Needs for Db {}
+
 /// A persisted input of its own: one edge each.
 #[salsa::input(persist)]
 struct Cell {
@@ -18,23 +22,22 @@ struct Cell {
     value: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Cell, reads, total))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 /// Not persisted: what the persisted query reads goes through it.
 #[salsa::tracked(returns(copy))]
-fn reads(db: &dyn Database, cell: Cell) -> usize {
+fn reads(db: &impl Needs, cell: Cell) -> usize {
     cell.value(db)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn total(db: &dyn Database, cell: Cell) -> usize {
+fn total(db: &impl Needs, cell: Cell) -> usize {
     reads(db, cell) + 1
 }
 
@@ -88,7 +91,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Reports {
                     self.ingredient = value.to_owned();
                 }
             }
-            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+            fn record_debug(&mut self, _: &tracing::field::Field, _: &impl Needs) {}
         }
         let mut fields = Fields::default();
         event.record(&mut fields);

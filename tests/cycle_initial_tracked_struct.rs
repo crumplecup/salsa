@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Cycle initializers cannot directly create tracked structs because replacing the initial memo
 //! does not transfer ownership of those structs. This also applies to `cycle_result` when it
@@ -10,37 +9,49 @@
 use salsa::plumbing::AsId;
 use salsa::{Database, Setter};
 
+trait Needs: salsa::Database + salsa::Has<Item<'static>> + salsa::Has<Input> + salsa::Has<cycle> + salsa::Has<fallback> + salsa::Has<specified> + salsa::Has<initial_item> + salsa::Has<cycle_with_helper> {}
+
+#[salsa::db(jars(Item<'static>, Input, cycle, fallback, specified, initial_item, cycle_with_helper))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 #[salsa::tracked]
 struct Item<'db> {
     #[returns(copy)]
     value: u32,
 }
 
-fn initial(db: &dyn Database, _id: salsa::Id) -> Item<'_> {
+fn initial(db: &impl Needs, _id: salsa::Id) -> Item<'_> {
     Item::new(db, 42)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |db, id, _| initial(db, id))]
-fn cycle(db: &dyn Database) -> Item<'_> {
+fn cycle(db: &impl Needs) -> Item<'_> {
     cycle(db)
 }
 
 #[test]
 #[should_panic(expected = "cycle initializers cannot directly create tracked structs")]
 fn initializer_cannot_create_tracked_structs() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     cycle(&db);
 }
 
 #[salsa::tracked(returns(copy), cycle_result = initial)]
-fn fallback(db: &dyn Database) -> Item<'_> {
+fn fallback(db: &impl Needs) -> Item<'_> {
     fallback(db)
 }
 
 #[test]
 #[should_panic(expected = "cycle initializers cannot directly create tracked structs")]
 fn fallback_initializer_cannot_create_tracked_structs() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     fallback(&db);
 }
 
@@ -51,12 +62,12 @@ struct Input {
 }
 
 #[salsa::tracked(returns(copy), specify)]
-fn specified(_db: &dyn Database, _item: Item<'_>) -> u32 {
+fn specified(_db: &impl Needs, _item: Item<'_>) -> u32 {
     100
 }
 
 #[salsa::tracked(returns(copy))]
-fn initial_item(db: &dyn Database, input: Input) -> Item<'_> {
+fn initial_item(db: &impl Needs, input: Input) -> Item<'_> {
     let revision = input.revision(db);
     let item = Item::new(db, 42);
     specified::specify(db, item, revision);
@@ -64,13 +75,13 @@ fn initial_item(db: &dyn Database, input: Input) -> Item<'_> {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input| initial_item(db, input))]
-fn cycle_with_helper(db: &dyn Database, input: Input) -> Item<'_> {
+fn cycle_with_helper(db: &impl Needs, input: Input) -> Item<'_> {
     cycle_with_helper(db, input)
 }
 
 #[test]
 fn initializer_can_return_tracked_structs_from_a_query() {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     let input = Input::new(&db, 0);
     let first = cycle_with_helper(&db, input);
     let first_id = first.as_id();

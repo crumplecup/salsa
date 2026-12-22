@@ -1,4 +1,4 @@
-#![cfg(all(feature = "inventory", not(shuttle)))]
+#![cfg(all(not(shuttle)))]
 
 //! Readers must not see a reusable slot as valid until its old memos have been cleared.
 
@@ -12,13 +12,16 @@ use crossbeam_channel::bounded;
 use salsa::plumbing::{AsId, FromId};
 use salsa::{Database, Setter};
 
-#[salsa::db]
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Value<'static>> + salsa::Has<intern> + salsa::Has<payload> + salsa::Has<shared_payload> {}
+
+impl Needs for TestDb {}
+
+#[salsa::db(jars(Input, Value<'static>, intern, payload, shared_payload))]
 #[derive(Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for TestDb {}
 
 #[salsa::input]
@@ -138,16 +141,16 @@ fn database(on_discard: impl Fn() + Send + Sync + 'static) -> TestDb {
 }
 
 #[salsa::tracked(returns(copy))]
-fn intern(db: &dyn Database, input: Input) -> Value<'_> {
+fn intern(db: &impl Needs, input: Input) -> Value<'_> {
     Value::new(db, SameShard(input.value(db)))
 }
 
 #[salsa::tracked(returns(ref))]
-fn payload<'db>(db: &'db dyn Database, value: Value<'db>) -> Arc<str> {
+fn payload<'db>(db: &'db impl Needs, value: Value<'db>) -> Arc<str> {
     value.value(db).0.to_string().into()
 }
 
 #[salsa::tracked(returns(ref))]
-fn shared_payload<'db>(db: &'db dyn Database, value: Value<'db>) -> Arc<str> {
+fn shared_payload<'db>(db: &'db impl Needs, value: Value<'db>) -> Arc<str> {
     Arc::clone(payload(db, value))
 }

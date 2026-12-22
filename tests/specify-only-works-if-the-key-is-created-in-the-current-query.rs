@@ -1,4 +1,15 @@
-#![cfg(feature = "inventory")]
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<tracked_struct_created_in_another_query> + salsa::Has<tracked_fn> + salsa::Has<tracked_fn_extra> {}
+
+#[salsa::db(jars(MyInput, MyTracked<'static>, tracked_struct_created_in_another_query, tracked_fn, tracked_fn_extra))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 //! Test that `specify` only works if the key is a tracked struct created in the current query.
 //! compilation succeeds but execution panics
@@ -18,14 +29,14 @@ struct MyTracked<'db> {
 
 #[salsa::tracked(returns(copy))]
 fn tracked_struct_created_in_another_query<'db>(
-    db: &'db dyn salsa::Database,
+    db: &'db impl Needs,
     input: MyInput,
 ) -> MyTracked<'db> {
     MyTracked::new(db, input.field(db) * 2)
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn<'db>(db: &'db dyn salsa::Database, input: MyInput) -> MyTracked<'db> {
+fn tracked_fn<'db>(db: &'db impl Needs, input: MyInput) -> MyTracked<'db> {
     let t = tracked_struct_created_in_another_query(db, input);
     if input.field(db) != 0 {
         tracked_fn_extra::specify(db, t, 2222);
@@ -34,7 +45,7 @@ fn tracked_fn<'db>(db: &'db dyn salsa::Database, input: MyInput) -> MyTracked<'d
 }
 
 #[salsa::tracked(returns(copy), specify)]
-fn tracked_fn_extra<'db>(_db: &'db dyn salsa::Database, _input: MyTracked<'db>) -> u32 {
+fn tracked_fn_extra<'db>(_db: &'db impl Needs, _input: MyTracked<'db>) -> u32 {
     0
 }
 
@@ -43,7 +54,7 @@ fn tracked_fn_extra<'db>(_db: &'db dyn salsa::Database, _input: MyTracked<'db>) 
     expected = "can only use `specify` on salsa structs created during the current tracked fn"
 )]
 fn execute_when_specified() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = MyInput::new(&db, 22);
     let tracked = tracked_fn(&db, input);
 }

@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A tracked struct made by a query that was not saved has the id it had in the process that saved
 //! the database, when that query runs again in a process that restored it.
@@ -8,6 +8,10 @@
 //! run again, which it must be whenever its memo is not saved.
 
 use salsa::{Database, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Module<'static>> + salsa::Has<modules> + salsa::Has<the_same_modules> + salsa::Has<renamed_modules> + salsa::Has<mentions> {}
+
+impl Needs for Db {}
 
 #[salsa::input(persist, singleton)]
 struct Source {
@@ -25,13 +29,12 @@ struct Module<'db> {
     size: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Source, Module<'static>, modules, the_same_modules, renamed_modules, mentions))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 /// How the creating query names what it makes.
@@ -49,7 +52,7 @@ const MODULES: usize = 8;
 
 /// Not saved. Makes the modules, in a query of its own, as a definition map makes its modules.
 #[salsa::tracked(returns(ref))]
-fn modules(db: &dyn Database) -> Vec<Module<'_>> {
+fn modules(db: &impl Needs) -> Vec<Module<'_>> {
     let source = Source::get(db).value(db);
     (0..MODULES)
         .map(|n| Module::new(db, n, source + n))
@@ -58,7 +61,7 @@ fn modules(db: &dyn Database) -> Vec<Module<'_>> {
 
 /// Not saved, and makes the modules the same query makes, under the same identities.
 #[salsa::tracked(returns(ref))]
-fn the_same_modules(db: &dyn Database) -> Vec<Module<'_>> {
+fn the_same_modules(db: &impl Needs) -> Vec<Module<'_>> {
     let source = Source::get(db).value(db);
     (0..MODULES)
         .map(|n| Module::new(db, n, source + n))
@@ -67,7 +70,7 @@ fn the_same_modules(db: &dyn Database) -> Vec<Module<'_>> {
 
 /// Not saved either, and makes modules under other names: other identities.
 #[salsa::tracked(returns(ref))]
-fn renamed_modules(db: &dyn Database) -> Vec<Module<'_>> {
+fn renamed_modules(db: &impl Needs) -> Vec<Module<'_>> {
     let source = Source::get(db).value(db);
     (0..MODULES)
         .map(|n| Module::new(db, n + 1000, source + n))
@@ -76,7 +79,7 @@ fn renamed_modules(db: &dyn Database) -> Vec<Module<'_>> {
 
 /// Saved, and holds the id of one of the modules, as an index of impls holds a module's.
 #[salsa::tracked(persist, returns(copy))]
-fn mentions(db: &dyn Database) -> Module<'_> {
+fn mentions(db: &impl Needs) -> Module<'_> {
     modules(db)[3]
 }
 

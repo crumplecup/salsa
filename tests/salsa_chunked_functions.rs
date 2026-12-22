@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A tracked function's memos that were read after a restore, and did not change, are saved as the chunk the last state had.
 //!
@@ -8,6 +8,10 @@
 //! one the state held; the chunk it is in is not encoded again.
 
 use salsa::{Database, Setter, Storage};
+
+trait Needs: salsa::Database + std::fmt::Debug + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<derived> + salsa::Has<keys> {}
+
+impl Needs for Db {}
 
 const KEYS: usize = 100;
 const CHUNK: usize = 10;
@@ -25,17 +29,16 @@ struct Key<'db> {
     n: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Source, Key<'static>, derived, keys))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 #[salsa::tracked(returns(ref), persist)]
-fn derived<'db>(db: &'db dyn Database, key: Key<'db>) -> String {
+fn derived<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
     let n = *key.n(db);
     if n == CHANGING {
         format!("{n}:{}", Source::get(db).value(db))
@@ -45,7 +48,7 @@ fn derived<'db>(db: &'db dyn Database, key: Key<'db>) -> String {
 }
 
 #[salsa::tracked(returns(ref))]
-fn keys(db: &dyn Database) -> Vec<Key<'_>> {
+fn keys(db: &impl Needs) -> Vec<Key<'_>> {
     (0..KEYS).map(|n| Key::new(db, n)).collect()
 }
 
@@ -216,7 +219,7 @@ fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
                         self.1 = true;
                     }
                 }
-                fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+                fn record_debug(&mut self, _: &tracing::field::Field, _: &impl Needs) {}
             }
             let mut fields = Fields(Vec::new(), false);
             event.record(&mut fields);

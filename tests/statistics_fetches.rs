@@ -1,9 +1,21 @@
-#![cfg(all(feature = "statistics", feature = "inventory"))]
+#![cfg(all(feature = "statistics"))]
 
 //! What the fetches of a query did, by query: a hit is a fetch that found its memo current, and a cold
 //! one is every other, which verified the memo, restored it, or ran the query.
 
 use salsa::{Database, FetchCounts, Setter};
+
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Has<quad> {}
+
+#[salsa::db(jars(Cell, double, quad))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct Cell {
@@ -11,12 +23,12 @@ struct Cell {
 }
 
 #[salsa::tracked(returns(copy))]
-fn double(db: &dyn Database, cell: Cell) -> u32 {
+fn double(db: &impl Needs, cell: Cell) -> u32 {
     *cell.value(db) * 2
 }
 
 #[salsa::tracked(returns(copy))]
-fn quad(db: &dyn Database, cell: Cell) -> u32 {
+fn quad(db: &impl Needs, cell: Cell) -> u32 {
     // The first read runs `double` and is not a hit, and the rest are.
     double(db, cell) + double(db, cell) + double(db, cell) + double(db, cell)
 }
@@ -31,7 +43,7 @@ fn counts() -> FetchCounts {
 
 #[test]
 fn a_fetch_is_counted_as_a_hit_or_a_cold_one_and_a_run_is_counted() {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     let cell = Cell::new(&db, 3);
 
     assert_eq!(double(&db, cell), 6);
@@ -50,7 +62,7 @@ fn a_fetch_is_counted_as_a_hit_or_a_cold_one_and_a_run_is_counted() {
     assert_eq!(counts().hits, 3);
 
     // A session reads the same memo, and its hits are hits.
-    salsa::with_session(&db as &dyn Database, |session| {
+    salsa::with_session(&db as &impl Needs, |session| {
         let key = session.adopt(cell).unwrap();
         assert_eq!(double::in_session(session, key), 6);
         assert_eq!(double::in_session(session, key), 6);
@@ -73,7 +85,7 @@ fn a_fetch_is_counted_as_a_hit_or_a_cold_one_and_a_run_is_counted() {
 
 #[test]
 fn a_hit_is_counted_for_the_query_that_made_it() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 1);
 
     assert_eq!(quad(&db, cell), 8);
@@ -96,7 +108,7 @@ fn a_hit_is_counted_for_the_query_that_made_it() {
 
 #[test]
 fn a_read_is_new_the_first_time_a_query_makes_it_and_a_repeat_after() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 1);
 
     // `quad` reads `double` four times, which is one dependency and three repeats.

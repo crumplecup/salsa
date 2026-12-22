@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! The values of memos that share parts as rows of a table (see `salsa::rows`).
 //!
@@ -12,6 +12,10 @@ use std::sync::{Arc, Mutex};
 use salsa::container::{SavedFile, save};
 use salsa::rows::{self, RowId};
 use salsa::{Database, Setter, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<All> + salsa::Has<shape> {}
+
+impl Needs for Db {}
 
 const NODES: usize = 3_000;
 /// How many different big subtrees there are.
@@ -121,7 +125,7 @@ static RAN: AtomicUsize = AtomicUsize::new(0);
 
 /// A big subtree that is one of a few, and a leaf that is the node's own.
 #[salsa::tracked(returns(clone), persist)]
-fn shape(db: &dyn Database, node: Node) -> Tree {
+fn shape(db: &impl Needs, node: Node) -> Tree {
     RAN.fetch_add(1, Ordering::Relaxed);
     let value = node.value(db);
     Tree::Pair(Arc::new((
@@ -134,13 +138,12 @@ fn shape(db: &dyn Database, node: Node) -> Tree {
 static BIG: std::sync::LazyLock<Vec<Tree>> =
     std::sync::LazyLock::new(|| (0..SHAPES as u32).map(|n| grow(5, n)).collect());
 
-#[salsa::db]
+#[salsa::db(jars(Node, All, shape))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 /// The tests count what ran, which is of the whole process.
@@ -165,7 +168,7 @@ fn live() -> Db {
     db
 }
 
-fn answers(db: &dyn Database) -> Vec<Tree> {
+fn answers(db: &impl Needs) -> Vec<Tree> {
     All::get(db)
         .nodes(db)
         .iter()

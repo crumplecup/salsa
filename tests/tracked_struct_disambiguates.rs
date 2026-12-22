@@ -1,4 +1,4 @@
-#![cfg(all(feature = "inventory", feature = "rayon"))]
+#![cfg(all(feature = "rayon"))]
 
 //! Test that disambiguation works, that is when we have a revision where we track multiple structs
 //! that have the same hash, we can still differentiate between them.
@@ -8,6 +8,18 @@ use std::hash::Hash;
 
 use rayon::iter::Either;
 use salsa::Setter;
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyInputs> + salsa::Has<TrackedStruct<'static>> + salsa::Has<TrackedStruct2<'static>> + salsa::Has<batch> {}
+
+#[salsa::db(jars(MyInput, MyInputs, TrackedStruct<'static>, TrackedStruct2<'static>, batch))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct MyInput {
@@ -52,7 +64,7 @@ impl Hash for DumbHashable {
 }
 
 fn alternate(
-    db: &dyn salsa::Database,
+    db: &impl Needs,
     input: MyInput,
 ) -> Either<TrackedStruct<'_>, TrackedStruct2<'_>> {
     if input.field(db) % 2 == 0 {
@@ -74,7 +86,7 @@ fn alternate(
 
 #[salsa::tracked(returns(clone))]
 fn batch(
-    db: &dyn salsa::Database,
+    db: &impl Needs,
     inputs: MyInputs,
 ) -> Vec<Either<TrackedStruct<'_>, TrackedStruct2<'_>>> {
     inputs
@@ -86,7 +98,7 @@ fn batch(
 
 #[test]
 fn execute() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let inputs = MyInputs::new(
         &db,
         (0..64).into_iter().map(|i| MyInput::new(&db, i)).collect(),

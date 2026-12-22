@@ -1,9 +1,13 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 use std::sync::{Arc, Mutex};
 
 use salsa::plumbing::{AsId, DatabaseKeyIndex, ZalsaDatabase, current_revision};
 use salsa::{Database, EventKind, Setter, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<Key<'static>> + salsa::Has<Cell<'static>> + salsa::Has<ReusableKey<'static>> + salsa::Has<payload> + salsa::Has<maker> + salsa::Has<observed> + salsa::Has<mixed_value> + salsa::Has<reusable_key> + salsa::Has<key_number> + salsa::Has<read_reusable_number> + salsa::Has<paired_value> + salsa::Has<untracked_value> + salsa::Has<assigned_value> + salsa::Has<assigned_cell> + salsa::Has<persisted_reusable_number> + salsa::Has<native_double> + salsa::Has<persisted_double> + salsa::Has<native_cell_value> + salsa::Has<persisted_cell_value> + salsa::Has<persisted_tracked_value> {}
+
+impl Needs for Db {}
 
 #[salsa::input(persist, singleton)]
 struct Setting {
@@ -24,21 +28,21 @@ struct Cell<'db> {
 }
 
 #[salsa::tracked(persist, returns(ref))]
-fn payload<'db>(db: &'db dyn Database, key: Key<'db>) -> Vec<u32> {
+fn payload<'db>(db: &'db impl Needs, key: Key<'db>) -> Vec<u32> {
     vec![Setting::get(db).value(db) + key.n(db); 8]
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn maker(db: &dyn Database) -> Cell<'_> {
+fn maker(db: &impl Needs) -> Cell<'_> {
     Cell::new(db, 0, Setting::get(db).value(db) / 10)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn observed(db: &dyn Database) -> u32 {
+fn observed(db: &impl Needs) -> u32 {
     *maker(db).value(db)
 }
 
-#[salsa::db]
+#[salsa::db(jars(Setting, Key<'static>, Cell<'static>, ReusableKey<'static>, payload, maker, observed, mixed_value, reusable_key, key_number, read_reusable_number, paired_value, untracked_value, assigned_value, assigned_cell, persisted_reusable_number, native_double, persisted_double, native_cell_value, persisted_cell_value, persisted_tracked_value))]
 #[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
@@ -60,7 +64,6 @@ impl Default for Db {
     }
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 impl Db {
@@ -193,7 +196,7 @@ enum MixedKey<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn mixed_value(db: &dyn Database, key: MixedKey<'_>) -> u32 {
+fn mixed_value(db: &impl Needs, key: MixedKey<'_>) -> u32 {
     match key {
         MixedKey::Key(key) => *key.n(db),
         MixedKey::Setting(setting) => setting.value(db),
@@ -261,17 +264,17 @@ struct ReusableKey<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn reusable_key(db: &dyn Database) -> ReusableKey<'_> {
+fn reusable_key(db: &impl Needs) -> ReusableKey<'_> {
     ReusableKey::new(db, ReusableNumber(Setting::get(db).value(db)))
 }
 
 #[salsa::tracked(returns(copy))]
-fn key_number(db: &dyn Database, key: ReusableKey<'_>) -> u32 {
+fn key_number(db: &impl Needs, key: ReusableKey<'_>) -> u32 {
     key.number(db).0
 }
 
 #[salsa::tracked(returns(copy))]
-fn read_reusable_number(db: &dyn Database) -> u32 {
+fn read_reusable_number(db: &impl Needs) -> u32 {
     key_number(db, reusable_key(db))
 }
 
@@ -388,7 +391,7 @@ fn bulk_payload_access_preserves_idle_slot_reuse_and_rejects_stale_generations()
 }
 
 #[salsa::tracked(returns(copy))]
-fn paired_value(db: &dyn Database, setting: Setting, key: Key<'_>) -> u32 {
+fn paired_value(db: &impl Needs, setting: Setting, key: Key<'_>) -> u32 {
     setting.value(db) + key.n(db)
 }
 
@@ -462,18 +465,18 @@ fn bulk_payload_access_does_not_freeze_unverified_tracked_fields() {
 }
 
 #[salsa::tracked(returns(copy))]
-fn untracked_value(db: &dyn Database) -> u32 {
+fn untracked_value(db: &impl Needs) -> u32 {
     db.report_untracked_read();
     Setting::get(db).value(db)
 }
 
 #[salsa::tracked(specify, returns(copy))]
-fn assigned_value(_db: &dyn Database, _cell: Cell<'_>) -> u32 {
+fn assigned_value(_db: &impl Needs, _cell: Cell<'_>) -> u32 {
     panic!("a specified value must remain resident")
 }
 
 #[salsa::tracked(returns(copy))]
-fn assigned_cell(db: &dyn Database) -> Cell<'_> {
+fn assigned_cell(db: &impl Needs) -> Cell<'_> {
     let cell = Cell::new(db, 1, 0);
     assigned_value::specify(db, cell, 17);
     cell
@@ -501,7 +504,7 @@ fn bulk_payload_drop_retains_values_that_cannot_be_recomputed() {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn persisted_reusable_number(db: &dyn Database) -> u32 {
+fn persisted_reusable_number(db: &impl Needs) -> u32 {
     read_reusable_number(db)
 }
 
@@ -525,12 +528,12 @@ fn closure_verification_retains_idle_dependency_keys_like_ordinary_verification(
 }
 
 #[salsa::tracked(returns(copy))]
-fn native_double(db: &dyn Database) -> u32 {
+fn native_double(db: &impl Needs) -> u32 {
     Setting::get(db).value(db) * 2
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn persisted_double(db: &dyn Database) -> u32 {
+fn persisted_double(db: &impl Needs) -> u32 {
     native_double(db) + 1
 }
 
@@ -560,12 +563,12 @@ fn closure_verification_can_overlap_query_replacement() {
 }
 
 #[salsa::tracked(returns(copy))]
-fn native_cell_value<'db>(db: &'db dyn Database, cell: Cell<'db>) -> u32 {
+fn native_cell_value<'db>(db: &'db impl Needs, cell: Cell<'db>) -> u32 {
     *cell.value(db)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn persisted_cell_value(db: &dyn Database) -> u32 {
+fn persisted_cell_value(db: &impl Needs) -> u32 {
     native_cell_value(db, maker(db))
 }
 
@@ -580,7 +583,7 @@ fn closure_verification_does_not_freeze_unverified_tracked_fields() {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn persisted_tracked_value<'db>(db: &'db dyn Database, cell: Cell<'db>) -> u32 {
+fn persisted_tracked_value<'db>(db: &'db impl Needs, cell: Cell<'db>) -> u32 {
     *cell.value(db)
 }
 

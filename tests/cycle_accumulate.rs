@@ -1,4 +1,4 @@
-#![cfg(all(feature = "inventory", feature = "accumulator"))]
+#![cfg(all(feature = "accumulator"))]
 
 //! Some historical tests related to accumulated values and fixpoint iteration.
 //!
@@ -27,10 +27,22 @@
 use std::collections::HashSet;
 
 mod common;
-use common::{LogDatabase, LoggerDatabase};
+use common::LogDatabase;
 use expect_test::expect;
 use salsa::{Accumulator, Setter};
 use test_log::test;
+
+trait Needs: salsa::Database + LogDatabase + salsa::Has<File> + salsa::Has<Diagnostic> + salsa::Has<check_file> {}
+
+common::databases!(jars(File, Diagnostic, check_file));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input(debug)]
 struct File {
@@ -44,7 +56,7 @@ struct File {
 struct Diagnostic(#[allow(dead_code)] String);
 
 #[salsa::tracked(returns(clone), cycle_fn = cycle_fn, cycle_initial = cycle_initial)]
-fn check_file(db: &dyn LogDatabase, file: File) -> Vec<u32> {
+fn check_file(db: &impl Needs, file: File) -> Vec<u32> {
     db.push_log(format!(
         "check_file(name = {}, issues = {:?})",
         file.name(db),
@@ -69,7 +81,7 @@ fn check_file(db: &dyn LogDatabase, file: File) -> Vec<u32> {
 }
 
 fn cycle_initial(
-    _db: &dyn LogDatabase,
+    _db: &impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&Vec<u32>>,
     _file: File,
@@ -78,7 +90,7 @@ fn cycle_initial(
 }
 
 fn cycle_fn(
-    _db: &dyn LogDatabase,
+    _db: &impl Needs,
     _cycle: &salsa::Cycle,
     _last_provisional_value: &[u32],
     value: Vec<u32>,

@@ -1,9 +1,12 @@
-#![cfg(feature = "inventory")]
 
 //! Tests that the durability correctly propagates
 //! to all cycle heads.
 
 use salsa::Setter as _;
+
+trait Needs: salsa::Database + MyDb + salsa::Has<Input> + salsa::Has<Interned> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> {}
+
+impl Needs for MyDbImpl {}
 
 #[test_log::test]
 fn low_durability_cycle_enter_from_different_head() {
@@ -25,22 +28,19 @@ struct Input {
     value: u32,
 }
 
-#[salsa::db]
 trait MyDb: salsa::Database {
     fn input(&self) -> Input;
 }
 
-#[salsa::db]
+#[salsa::db(jars(Input, Interned, query_a, query_b, query_c))]
 #[derive(Clone, Default)]
 struct MyDbImpl {
     storage: salsa::Storage<Self>,
     input: Option<Input>,
 }
 
-#[salsa::db]
 impl salsa::Database for MyDbImpl {}
 
-#[salsa::db]
 impl MyDb for MyDbImpl {
     fn input(&self) -> Input {
         self.input.unwrap()
@@ -48,12 +48,12 @@ impl MyDb for MyDbImpl {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_a(db: &dyn MyDb) -> u32 {
+fn query_a(db: &impl Needs) -> u32 {
     query_b(db);
     db.input().value(db)
 }
 
-fn cycle_initial(_db: &dyn MyDb, _id: salsa::Id, _last_provisional_value: Option<&u32>) -> u32 {
+fn cycle_initial(_db: &impl Needs, _id: salsa::Id, _last_provisional_value: Option<&u32>) -> u32 {
     0
 }
 
@@ -64,11 +64,11 @@ struct Interned {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_b(db: &dyn MyDb) -> u32 {
+fn query_b(db: &impl Needs) -> u32 {
     query_c(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c(db: &dyn MyDb) -> u32 {
+fn query_c(db: &impl Needs) -> u32 {
     query_a(db)
 }

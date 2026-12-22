@@ -1,4 +1,4 @@
-#![cfg(all(feature = "inventory", feature = "accumulator"))]
+#![cfg(all(feature = "accumulator"))]
 
 //! Regression test for https://github.com/salsa-rs/salsa/issues/923.
 //!
@@ -9,6 +9,18 @@
 use expect_test::expect;
 use salsa::{Accumulator, Setter};
 use test_log::test;
+
+trait Needs: salsa::Database + salsa::Has<List> + salsa::Has<Integers> + salsa::Has<compute> + salsa::Has<compute_single> {}
+
+#[salsa::db(jars(List, Integers, compute, compute_single))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input(debug)]
 struct List {
@@ -25,7 +37,7 @@ struct Integers(u32);
 
 /// Outer tracked fn: iterates the list and delegates accumulation to `compute_single`.
 #[salsa::tracked(returns(copy))]
-fn compute(db: &dyn salsa::Database, input: List) {
+fn compute(db: &impl Needs, input: List) {
     compute_single(db, input);
     if let Some(next) = input.next(db) {
         compute(db, next);
@@ -34,13 +46,13 @@ fn compute(db: &dyn salsa::Database, input: List) {
 
 /// Inner tracked fn: performs the actual accumulation.
 #[salsa::tracked(returns(copy))]
-fn compute_single(db: &dyn salsa::Database, input: List) {
+fn compute_single(db: &impl Needs, input: List) {
     Integers(input.value(db)).accumulate(db);
 }
 
 #[test]
 fn accumulated_values_not_lost_after_partial_reuse() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
 
     let l0 = List::new(&db, 1, None);
     let l1 = List::new(&db, 10, Some(l0));

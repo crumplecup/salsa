@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Regression test for a panic when reusing an interned value created by `cycle_initial`.
 //!
@@ -24,6 +23,18 @@
 
 use salsa::Setter;
 
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Interned<'static>> + salsa::Has<head> + salsa::Has<reader> + salsa::Has<consume> {}
+
+#[salsa::db(jars(Input, Interned<'static>, head, reader, consume))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 #[salsa::input]
 struct Input {
     #[returns(copy)]
@@ -39,7 +50,7 @@ struct Interned<'db> {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = initial)]
-fn head(db: &dyn salsa::Database, input: Input) -> Interned<'_> {
+fn head(db: &impl Needs, input: Input) -> Interned<'_> {
     // The first read creates the cycle's initial value.
     let initial = head(db, input);
     reader(db, input);
@@ -47,21 +58,21 @@ fn head(db: &dyn salsa::Database, input: Input) -> Interned<'_> {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
-fn reader(db: &dyn salsa::Database, input: Input) -> u32 {
+fn reader(db: &impl Needs, input: Input) -> u32 {
     // Start a subcycle before reading the head's initial value.
     reader(db, input);
     consume(db, input, head(db, input))
 }
 
 #[salsa::tracked(returns(copy))]
-fn consume<'db>(db: &'db dyn salsa::Database, input: Input, value: Interned<'db>) -> u32 {
+fn consume<'db>(db: &'db impl Needs, input: Input, value: Interned<'db>) -> u32 {
     // Reexecute during reader validation, before using the interned argument.
     input.revision(db);
     value.value(db)
 }
 
 fn initial<'db>(
-    db: &'db dyn salsa::Database,
+    db: &'db impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&Interned<'db>>,
     input: Input,
@@ -71,7 +82,7 @@ fn initial<'db>(
 
 #[test]
 fn initial_value_is_validated_before_its_consumer() {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     let input = Input::new(&db, 0, 0);
     head(&db, input);
 
@@ -82,7 +93,7 @@ fn initial_value_is_validated_before_its_consumer() {
 
 #[test]
 fn initial_value_changes_invalidate_other_cycle_heads() {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     let input = Input::new(&db, 0, 0);
     head(&db, input);
 

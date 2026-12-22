@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! Bulk certification shows only what verification would have shown, and spares the walk of it.
 //!
@@ -21,6 +21,10 @@ use std::sync::{Arc, Mutex};
 
 use salsa::plumbing::AsId;
 use salsa::{Database, Durability, Setter, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<World> + salsa::Has<Library> + salsa::Has<Slot<'static>> + salsa::Has<Expiring<'static>> + salsa::Has<Made<'static>> + salsa::Has<transient> + salsa::Has<kept> + salsa::Has<made> {}
+
+impl Needs for Db {}
 
 /// Values are kept small so that what a query computes is often what it computed: backdating, which is what verification has to be able to
 /// see through and certification must not mistake.
@@ -93,11 +97,11 @@ thread_local! {
     static KEYED: RefCell<[usize; KEYS]> = const { RefCell::new([0; KEYS]) };
 }
 
-fn cell(db: &dyn Database, n: usize) -> usize {
+fn cell(db: &impl Needs, n: usize) -> usize {
     World::get(db).cells(db)[n % CELLS].value(db)
 }
 
-fn run(db: &dyn Database, node: usize) -> usize {
+fn run(db: &impl Needs, node: usize) -> usize {
     let reads = PROGRAM.with(|program| program.borrow().0[node].1.clone());
     let mut total = node;
     for read in reads {
@@ -124,17 +128,17 @@ fn run(db: &dyn Database, node: usize) -> usize {
 }
 
 #[salsa::tracked(returns(copy))]
-fn transient<'db>(db: &'db dyn Database, node: Slot<'db>) -> usize {
+fn transient<'db>(db: &'db impl Needs, node: Slot<'db>) -> usize {
     run(db, *node.n(db))
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn kept<'db>(db: &'db dyn Database, node: Slot<'db>) -> usize {
+fn kept<'db>(db: &'db impl Needs, node: Slot<'db>) -> usize {
     run(db, *node.n(db))
 }
 
 #[salsa::tracked]
-fn made<'db>(db: &'db dyn Database, slot: Slot<'db>) -> Made<'db> {
+fn made<'db>(db: &'db impl Needs, slot: Slot<'db>) -> Made<'db> {
     let n = *slot.n(db);
     Made::new(db, n, cell(db, n))
 }
@@ -143,13 +147,12 @@ fn made<'db>(db: &'db dyn Database, slot: Slot<'db>) -> Made<'db> {
 #[derive(Clone, Default)]
 struct Ran(Arc<Mutex<Vec<String>>>);
 
-#[salsa::db]
+#[salsa::db(jars(Cell, World, Library, Slot<'static>, Expiring<'static>, Made<'static>, transient, kept, made))]
 #[derive(Clone)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 struct Subject {

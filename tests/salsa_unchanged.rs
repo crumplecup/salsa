@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A save says which ingredients hold what the state the database was restored from holds, so that a
 //! caller can keep that state's encoding of them and not encode them again. An ingredient is unchanged
@@ -6,6 +6,10 @@
 //! the plain way: every ingredient that says it is unchanged encodes to the bytes the state had.
 
 use salsa::{Database, Setter, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Other> + salsa::Has<Key<'static>> + salsa::Has<derived> + salsa::Has<independent> + salsa::Has<keys> {}
+
+impl Needs for Db {}
 
 #[salsa::input(persist, singleton)]
 struct Source {
@@ -24,27 +28,26 @@ struct Key<'db> {
     n: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Source, Other, Key<'static>, derived, independent, keys))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 #[salsa::tracked(returns(ref), persist)]
-fn derived<'db>(db: &'db dyn Database, key: Key<'db>) -> String {
+fn derived<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
     format!("{}:{}", key.n(db), Source::get(db).value(db))
 }
 
 #[salsa::tracked(returns(ref), persist)]
-fn independent<'db>(db: &'db dyn Database, key: Key<'db>) -> String {
+fn independent<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
     format!("{}:{}", key.n(db), Other::get(db).value(db))
 }
 
 #[salsa::tracked(returns(ref))]
-fn keys(db: &dyn Database) -> Vec<Key<'_>> {
+fn keys(db: &impl Needs) -> Vec<Key<'_>> {
     (0..5).map(|n| Key::new(db, n)).collect()
 }
 

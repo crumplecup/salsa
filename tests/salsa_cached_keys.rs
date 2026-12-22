@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! Select cached exact-key values without running queries or decoding saved payloads.
 
@@ -6,6 +6,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::plumbing::AsId;
 use salsa::{Database, Setter, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Unused<'static>> + salsa::Has<saved> + salsa::Has<transient> + salsa::Has<composite> {}
+
+impl Needs for Db {}
 
 static EXECUTIONS: AtomicUsize = AtomicUsize::new(0);
 
@@ -20,29 +24,28 @@ struct Unused<'db> {
     value: u32,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Source, Unused<'static>, saved, transient, composite))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 #[salsa::tracked(persist, returns(ref))]
-fn saved(db: &dyn Database, source: Source) -> Vec<u32> {
+fn saved(db: &impl Needs, source: Source) -> Vec<u32> {
     EXECUTIONS.fetch_add(1, Ordering::SeqCst);
     vec![source.value(db); 16]
 }
 
 #[salsa::tracked(returns(copy))]
-fn transient(db: &dyn Database, source: Source) -> u32 {
+fn transient(db: &impl Needs, source: Source) -> u32 {
     EXECUTIONS.fetch_add(1, Ordering::SeqCst);
     source.value(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn composite(db: &dyn Database, source: Source, offset: u32) -> u32 {
+fn composite(db: &impl Needs, source: Source, offset: u32) -> u32 {
     EXECUTIONS.fetch_add(1, Ordering::SeqCst);
     source.value(db) + offset
 }

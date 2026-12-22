@@ -1,8 +1,19 @@
-#![cfg(feature = "inventory")]
 
 mod common;
 
 use salsa::{Database, Setter};
+
+trait Needs: salsa::Database + salsa::Has<Tracked<'static>> + salsa::Has<MyInput> + salsa::Has<intermediate> + salsa::Has<accumulate> + salsa::Has<read_tracked_1> + salsa::Has<read_tracked_2> {}
+
+#[salsa::db(jars(Tracked<'static>, MyInput, intermediate, accumulate, read_tracked_1, read_tracked_2))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 // A tracked struct with mixed tracked and untracked fields to ensure
 // the correct field indices are used when tracking dependencies.
@@ -38,12 +49,12 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn intermediate(db: &dyn salsa::Database, input: MyInput) -> Tracked<'_> {
+fn intermediate(db: &impl Needs, input: MyInput) -> Tracked<'_> {
     Tracked::new(db, 0, input.field1(db), 0, 0, input.field2(db), 0)
 }
 
 #[salsa::tracked(returns(copy))]
-fn accumulate(db: &dyn salsa::Database, input: MyInput) -> (usize, usize) {
+fn accumulate(db: &impl Needs, input: MyInput) -> (usize, usize) {
     let tracked = intermediate(db, input);
     let one = read_tracked_1(db, tracked);
     let two = read_tracked_2(db, tracked);
@@ -52,18 +63,18 @@ fn accumulate(db: &dyn salsa::Database, input: MyInput) -> (usize, usize) {
 }
 
 #[salsa::tracked(returns(copy))]
-fn read_tracked_1<'db>(db: &'db dyn Database, tracked: Tracked<'db>) -> usize {
+fn read_tracked_1<'db>(db: &'db impl Needs, tracked: Tracked<'db>) -> usize {
     tracked.tracked_1(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn read_tracked_2<'db>(db: &'db dyn Database, tracked: Tracked<'db>) -> usize {
+fn read_tracked_2<'db>(db: &'db impl Needs, tracked: Tracked<'db>) -> usize {
     tracked.tracked_2(db)
 }
 
 #[test]
 fn execute() {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     let input = MyInput::new(&db, 1, 1);
 
     assert_eq!(accumulate(&db, input), (1, 1));

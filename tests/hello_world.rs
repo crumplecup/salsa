@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Test that a `tracked` fn on a `salsa::input`
 //! compiles and executes successfully.
@@ -9,6 +8,18 @@ use expect_test::expect;
 use salsa::Setter;
 use test_log::test;
 
+trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<final_result> + salsa::Has<intermediate_result> {}
+
+common::databases!(jars(MyInput, MyTracked<'static>, final_result, intermediate_result));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
+
 #[salsa::input(debug)]
 struct MyInput {
     #[returns(copy)]
@@ -16,7 +27,7 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn final_result(db: &dyn LogDatabase, input: MyInput) -> u32 {
+fn final_result(db: &impl Needs, input: MyInput) -> u32 {
     db.push_log(format!("final_result({input:?})"));
     intermediate_result(db, input).field(db) * 2
 }
@@ -28,14 +39,14 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn intermediate_result(db: &dyn LogDatabase, input: MyInput) -> MyTracked<'_> {
+fn intermediate_result(db: &impl Needs, input: MyInput) -> MyTracked<'_> {
     db.push_log(format!("intermediate_result({input:?})"));
     MyTracked::new(db, input.field(db) / 2)
 }
 
 #[test]
 fn execute() {
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
 
     let input = MyInput::new(&db, 22);
     assert_eq!(final_result(&db, input), 22);
@@ -66,7 +77,7 @@ fn execute() {
 /// Create and mutate a distinct input. No re-execution required.
 #[test]
 fn red_herring() {
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
 
     let input = MyInput::new(&db, 22);
     assert_eq!(final_result(&db, input), 22);

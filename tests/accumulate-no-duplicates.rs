@@ -1,4 +1,4 @@
-#![cfg(all(feature = "inventory", feature = "accumulator"))]
+#![cfg(all(feature = "accumulator"))]
 
 //! Test that we don't get duplicate accumulated values
 
@@ -7,6 +7,18 @@ mod common;
 use expect_test::expect;
 use salsa::{Accumulator, Database};
 use test_log::test;
+
+trait Needs: salsa::Database + salsa::Has<Log> + salsa::Has<MyInput> + salsa::Has<push_logs> + salsa::Has<push_a_logs> + salsa::Has<push_b_logs> + salsa::Has<push_c_logs> + salsa::Has<push_e_logs> {}
+
+#[salsa::db(jars(Log, MyInput, push_logs, push_a_logs, push_b_logs, push_c_logs, push_e_logs))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 // A(1) {
 //   B
@@ -34,12 +46,12 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_logs(db: &dyn Database) {
+fn push_logs(db: &impl Needs) {
     push_a_logs(db, MyInput::new(db, 1));
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_a_logs(db: &dyn Database, input: MyInput) {
+fn push_a_logs(db: &impl Needs, input: MyInput) {
     Log("log a".to_string()).accumulate(db);
     if input.n(db) == 1 {
         push_b_logs(db);
@@ -52,32 +64,32 @@ fn push_a_logs(db: &dyn Database, input: MyInput) {
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_b_logs(db: &dyn Database) {
+fn push_b_logs(db: &impl Needs) {
     Log("log b".to_string()).accumulate(db);
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_c_logs(db: &dyn Database) {
+fn push_c_logs(db: &impl Needs) {
     Log("log c".to_string()).accumulate(db);
     push_d_logs(db);
     push_e_logs(db);
 }
 
 // Note this isn't tracked
-fn push_d_logs(db: &dyn Database) {
+fn push_d_logs(db: &impl Needs) {
     Log("log d".to_string()).accumulate(db);
     push_a_logs(db, MyInput::new(db, 2));
     push_b_logs(db);
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_e_logs(db: &dyn Database) {
+fn push_e_logs(db: &impl Needs) {
     Log("log e".to_string()).accumulate(db);
 }
 
 #[test]
 fn accumulate_no_duplicates() {
-    salsa::DatabaseImpl::new().attach(|db| {
+    TestDb::default().attach(|db| {
         let logs = push_logs::accumulated::<Log>(db);
         // Test that there aren't duplicate B logs.
         // Note that log A appears twice, because they both come

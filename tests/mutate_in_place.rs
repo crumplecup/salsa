@@ -1,10 +1,21 @@
-#![cfg(feature = "inventory")]
 
 //! Test that a setting a field on a `#[salsa::input]`
 //! overwrites and returns the old value.
 
 use salsa::Setter;
 use test_log::test;
+
+trait Needs: salsa::Database + salsa::Has<MyInput> {}
+
+#[salsa::db(jars(MyInput))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct MyInput {
@@ -13,7 +24,7 @@ struct MyInput {
 
 #[test]
 fn execute() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
 
     let input = MyInput::new(&db, "Hello".to_string());
 

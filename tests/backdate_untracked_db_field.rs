@@ -1,6 +1,9 @@
-#![cfg(feature = "inventory")]
 
 use salsa::Setter;
+
+trait Needs: salsa::Database + Db + salsa::Has<MyInput> + salsa::Has<dep_a_db> + salsa::Has<dep_b_db> + salsa::Has<db_field_branch_query> {}
+
+impl Needs for ExtraFieldDatabase {}
 
 #[salsa::input(debug)]
 struct MyInput {
@@ -8,23 +11,20 @@ struct MyInput {
     field: u32,
 }
 
-#[salsa::db]
 trait Db: salsa::Database {
     /// Untracked database state. Reading this inside a tracked query is a footgun.
     fn extra(&self) -> u32;
 }
 
-#[salsa::db]
+#[salsa::db(jars(MyInput, dep_a_db, dep_b_db, db_field_branch_query))]
 #[derive(Default, Clone)]
 struct ExtraFieldDatabase {
     storage: salsa::Storage<Self>,
     extra: u32,
 }
 
-#[salsa::db]
 impl salsa::Database for ExtraFieldDatabase {}
 
-#[salsa::db]
 impl Db for ExtraFieldDatabase {
     fn extra(&self) -> u32 {
         self.extra
@@ -38,17 +38,17 @@ impl ExtraFieldDatabase {
 }
 
 #[salsa::tracked(returns(copy))]
-fn dep_a_db(db: &dyn Db, input: MyInput) -> u32 {
+fn dep_a_db(db: &impl Needs, input: MyInput) -> u32 {
     input.field(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn dep_b_db(db: &dyn Db, input: MyInput) -> u32 {
+fn dep_b_db(db: &impl Needs, input: MyInput) -> u32 {
     input.field(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn db_field_branch_query(db: &dyn Db, a: MyInput, b: MyInput) -> u32 {
+fn db_field_branch_query(db: &impl Needs, a: MyInput, b: MyInput) -> u32 {
     if db.extra() == 0 {
         dep_a_db(db, a)
     } else {

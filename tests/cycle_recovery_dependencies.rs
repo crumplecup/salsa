@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Queries or inputs read within the cycle recovery function
 //! are tracked on the cycle function and don't "leak" into the
@@ -11,6 +10,18 @@ use crate::common::LogDatabase;
 
 mod common;
 
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<entry> + salsa::Has<query> {}
+
+common::databases!(jars(Input, entry, query));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
+
 #[salsa::input]
 struct Input {
     #[returns(copy)]
@@ -18,18 +29,18 @@ struct Input {
 }
 
 #[salsa::tracked(returns(copy))]
-fn entry(db: &dyn salsa::Database, input: Input) -> u32 {
+fn entry(db: &impl Needs, input: Input) -> u32 {
     query(db, input)
 }
 
 #[salsa::tracked(returns(copy), cycle_fn=cycle_fn, cycle_initial=cycle_initial)]
-fn query(db: &dyn salsa::Database, input: Input) -> u32 {
+fn query(db: &impl Needs, input: Input) -> u32 {
     let val = query(db, input);
     if val < 5 { val + 1 } else { val }
 }
 
 fn cycle_initial(
-    _db: &dyn salsa::Database,
+    _db: &impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&u32>,
     _input: Input,
@@ -38,7 +49,7 @@ fn cycle_initial(
 }
 
 fn cycle_fn(
-    db: &dyn salsa::Database,
+    db: &impl Needs,
     _cycle: &salsa::Cycle,
     _last_provisional_value: &u32,
     value: u32,
@@ -50,7 +61,7 @@ fn cycle_fn(
 
 #[test_log::test]
 fn the_test() {
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
 
     let input = Input::new(&db, 1);
     assert_eq!(entry(&db, input), 5);

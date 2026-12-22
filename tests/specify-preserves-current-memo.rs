@@ -1,10 +1,21 @@
-#![cfg(feature = "inventory")]
 
 mod common;
 
 use common::LogDatabase;
 use expect_test::expect;
 use salsa::{Database, Setter};
+
+trait Needs: salsa::Database + salsa::Has<Owner<'static>> + salsa::Has<Input> + salsa::Has<AssignInput> + salsa::Has<Child<'static>> + salsa::Has<overridable> + salsa::Has<specify_over_derived_memo> + salsa::Has<assign_before_later_input> {}
+
+common::databases!(jars(Owner<'static>, Input, AssignInput, Child<'static>, overridable, specify_over_derived_memo, assign_before_later_input));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::tracked]
 struct Owner<'db> {
@@ -31,12 +42,12 @@ struct Child<'db> {
 }
 
 #[salsa::tracked(returns(copy), specify)]
-fn overridable<'db>(db: &'db dyn Database, owner: Owner<'db>) -> Child<'db> {
+fn overridable<'db>(db: &'db impl Needs, owner: Owner<'db>) -> Child<'db> {
     Child::new(db, owner.value(db) + 10)
 }
 
 #[salsa::tracked(returns(copy))]
-fn specify_over_derived_memo(db: &dyn Database, input: Input) -> (Child<'_>, Child<'_>) {
+fn specify_over_derived_memo(db: &impl Needs, input: Input) -> (Child<'_>, Child<'_>) {
     let owner = Owner::new(db, 1);
     let derived = overridable(db, owner);
     if input.specify(db) {
@@ -49,7 +60,7 @@ fn specify_over_derived_memo(db: &dyn Database, input: Input) -> (Child<'_>, Chi
 }
 
 #[salsa::tracked(returns(copy))]
-fn assign_before_later_input(db: &dyn Database, input: AssignInput) -> (Owner<'_>, Child<'_>) {
+fn assign_before_later_input(db: &impl Needs, input: AssignInput) -> (Owner<'_>, Child<'_>) {
     let owner = Owner::new(db, 2);
     let child = Child::new(db, 77);
     overridable::specify(db, owner, child);
@@ -59,7 +70,7 @@ fn assign_before_later_input(db: &dyn Database, input: AssignInput) -> (Owner<'_
 
 #[test]
 fn specify_preserves_current_derived_memo() {
-    let mut db = common::DiscardLoggerDatabase::default();
+    let mut db = DiscardLoggerDatabase::default();
     let input = Input::new(&db, false);
 
     let (returned, stored) = specify_over_derived_memo(&db, input);
@@ -84,7 +95,7 @@ fn specify_preserves_current_derived_memo() {
 
 #[test]
 fn unconditional_specify_retains_output_ownership() {
-    let mut db = common::DiscardLoggerDatabase::default();
+    let mut db = DiscardLoggerDatabase::default();
     let input = AssignInput::new(&db, 0);
 
     let (owner, child) = assign_before_later_input(&db, input);

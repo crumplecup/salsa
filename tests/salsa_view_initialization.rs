@@ -10,6 +10,18 @@
 
 use salsa::{Accumulator, Database, Setter};
 
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Sheet> + salsa::Has<Diagnostic> + salsa::Has<check> + salsa::Has<root> {}
+
+#[salsa::db(jars(Cell, Sheet, Diagnostic, check, root))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 #[salsa::input(persist)]
 struct Cell {
     #[returns(copy)]
@@ -37,7 +49,7 @@ fn checked() -> usize {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn check(db: &dyn Database, cell: Cell) -> usize {
+fn check(db: &impl Needs, cell: Cell) -> usize {
     CHECKED.set(CHECKED.get() + 1);
     let value = cell.value(db);
     if value.is_multiple_of(2) {
@@ -47,7 +59,7 @@ fn check(db: &dyn Database, cell: Cell) -> usize {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn root(db: &dyn Database) -> usize {
+fn root(db: &impl Needs) -> usize {
     Sheet::get(db)
         .cells(db)
         .iter()
@@ -56,18 +68,18 @@ fn root(db: &dyn Database) -> usize {
 }
 
 fn saved() -> Vec<u8> {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     let cells = (0..5).map(|value| Cell::new(&db, value)).collect();
     Sheet::new(&db, cells);
     root(&db);
-    let db: &mut dyn Database = &mut db;
+    let db: &mut impl Needs = &mut db;
     db.verify_persisted_memos();
     rmp_serde::to_vec(&db.as_serialize()).unwrap()
 }
 
 /// Restores without calling `init_view_casters`.
-fn restored(saved: &[u8]) -> salsa::DatabaseImpl {
-    let mut db = salsa::DatabaseImpl::default();
+fn restored(saved: &[u8]) -> salsa::TestDb {
+    let mut db = TestDb::default();
     <dyn Database>::try_deserialize(&mut db, &mut rmp_serde::Deserializer::new(saved)).unwrap();
     db
 }

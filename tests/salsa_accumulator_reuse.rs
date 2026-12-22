@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! Run this graph both with and without `accumulator`: observing a persisted
 //! computation must not increase scalar query execution over its uninstrumented build.
@@ -7,6 +7,10 @@
 use salsa::Accumulator;
 use salsa::{Database, Setter, Storage};
 use std::sync::{Arc, Mutex};
+
+trait Needs: salsa::Database + TestDb + salsa::Has<State> + salsa::Has<Order> + salsa::Has<Key<'static>> + salsa::Has<TransientKey<'static>> + salsa::Has<Diagnostic> + salsa::Has<TransientDiagnostic> + salsa::Has<Scratch<'static>> + salsa::Has<SavedScratch<'static>> + salsa::Has<HistoricalOutput<'static>> + salsa::Has<transient_key> + salsa::Has<leaf> + salsa::Has<output_leaf> + salsa::Has<specified> + salsa::Has<forwarding> + salsa::Has<root> + salsa::Has<native_producer> + salsa::Has<native_constant> + salsa::Has<native_left> + salsa::Has<native_right> + salsa::Has<native_root> + salsa::Has<native_changing_root> + salsa::Has<native_fingerprint> + salsa::Has<native_cutoff_root> + salsa::Has<native_output> + salsa::Has<native_output_root> + salsa::Has<native_output_consumer> + salsa::Has<persisted_output_root> + salsa::Has<native_output_variant_root> + salsa::Has<transient_producer> + salsa::Has<transient_root> + salsa::Has<transient_key_producer> + salsa::Has<transient_key_root> + salsa::Has<native_output_only> + salsa::Has<native_output_only_root> + salsa::Has<native_output_with_reader> + salsa::Has<native_output_with_reader_root> + salsa::Has<historical_shared> + salsa::Has<historical_left> + salsa::Has<historical_right> + salsa::Has<historical_creator> + salsa::Has<historical_root> + salsa::Has<historical_wrapper> + salsa::Has<historical_value_child> + salsa::Has<historical_value_parent> + salsa::Has<historical_transient> + salsa::Has<historical_transient_root> {}
+
+impl Needs for Db {}
 
 #[salsa::input(persist, singleton)]
 struct State {
@@ -41,7 +45,7 @@ impl std::hash::Hash for SameShard {
 }
 
 #[salsa::tracked(returns(copy))]
-fn transient_key(db: &dyn TestDb, state: State, n: u32) -> TransientKey<'_> {
+fn transient_key(db: &impl Needs, state: State, n: u32) -> TransientKey<'_> {
     let _ = state.bits(db);
     TransientKey::new(db, SameShard(n))
 }
@@ -55,22 +59,19 @@ struct Diagnostic(u32);
 #[salsa::accumulator]
 struct TransientDiagnostic(u32);
 
-#[salsa::db]
 trait TestDb: Database {
     fn record(&self, name: &'static str);
 }
 
-#[salsa::db]
+#[salsa::db(jars(State, Order, Key<'static>, TransientKey<'static>, Diagnostic, TransientDiagnostic, Scratch<'static>, SavedScratch<'static>, HistoricalOutput<'static>, transient_key, leaf, output_leaf, specified, forwarding, root, native_producer, native_constant, native_left, native_right, native_root, native_changing_root, native_fingerprint, native_cutoff_root, native_output, native_output_root, native_output_consumer, persisted_output_root, native_output_variant_root, transient_producer, transient_root, transient_key_producer, transient_key_root, native_output_only, native_output_only_root, native_output_with_reader, native_output_with_reader_root, historical_shared, historical_left, historical_right, historical_creator, historical_root, historical_wrapper, historical_value_child, historical_value_parent, historical_transient, historical_transient_root))]
 #[derive(Default, Clone)]
 struct Db {
     storage: Storage<Self>,
     executed: Arc<Mutex<Vec<&'static str>>>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
-#[salsa::db]
 impl TestDb for Db {
     fn record(&self, name: &'static str) {
         self.executed.lock().unwrap().push(name);
@@ -78,7 +79,7 @@ impl TestDb for Db {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn leaf<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
+fn leaf<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
     let n = key.n(db);
     db.record(if n == 0 { "leaf_0" } else { "leaf_1" });
     let bits = *State::get(db).bits(db);
@@ -101,7 +102,7 @@ struct SavedScratch<'db> {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn output_leaf<'db>(db: &'db dyn TestDb, scratch: SavedScratch<'db>) -> u32 {
+fn output_leaf<'db>(db: &'db impl Needs, scratch: SavedScratch<'db>) -> u32 {
     db.record("output_leaf");
     let n = *scratch.n(db);
     #[cfg(feature = "accumulator")]
@@ -112,12 +113,12 @@ fn output_leaf<'db>(db: &'db dyn TestDb, scratch: SavedScratch<'db>) -> u32 {
 }
 
 #[salsa::tracked(specify, returns(copy))]
-fn specified<'db>(_db: &'db dyn TestDb, _scratch: Scratch<'db>) -> u32 {
+fn specified<'db>(_db: &'db impl Needs, _scratch: Scratch<'db>) -> u32 {
     unreachable!("the forwarding query supplies this result")
 }
 
 #[salsa::tracked(returns(copy))]
-fn forwarding<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
+fn forwarding<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
     db.record("forwarding");
     let outputs = key.n(db);
     if outputs == 3 {
@@ -140,7 +141,7 @@ fn forwarding<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn root<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
+fn root<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
     db.record("root");
     // The repeated leaf also checks DAG deduplication in the observed build.
     forwarding(db, key) + leaf(db, Key::new(db, 1))
@@ -257,7 +258,7 @@ fn persisted_reuse_is_independent_of_accumulator_instrumentation() {
 struct NativeValue(u32);
 
 #[salsa::tracked(returns(clone))]
-fn native_producer<'db>(db: &'db dyn TestDb, key: Key<'db>) -> NativeValue {
+fn native_producer<'db>(db: &'db impl Needs, key: Key<'db>) -> NativeValue {
     db.record("native_producer");
     let bits = *State::get(db).bits(db);
     if bits != 0 {
@@ -270,7 +271,7 @@ fn native_producer<'db>(db: &'db dyn TestDb, key: Key<'db>) -> NativeValue {
 }
 
 #[salsa::tracked(returns(clone))]
-fn native_constant(db: &dyn TestDb) -> NativeValue {
+fn native_constant(db: &impl Needs) -> NativeValue {
     db.record("native_constant");
     let bits = *State::get(db).bits(db);
     if bits != 0 {
@@ -281,19 +282,19 @@ fn native_constant(db: &dyn TestDb) -> NativeValue {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_left(db: &dyn TestDb) -> u32 {
+fn native_left(db: &impl Needs) -> u32 {
     db.record("native_left");
     native_producer(db, Key::new(db, 0)).0 + native_constant(db).0
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_right(db: &dyn TestDb) -> u32 {
+fn native_right(db: &impl Needs) -> u32 {
     db.record("native_right");
     native_producer(db, Key::new(db, 0)).0
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_root(db: &dyn TestDb) -> u32 {
+fn native_root(db: &impl Needs) -> u32 {
     db.record("native_root");
     // Call order decides contribution order.
     if *Order::get(db).reversed(db) {
@@ -481,7 +482,7 @@ fn retained_native_contributors_reuse_across_restarts() {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_changing_root(db: &dyn TestDb) -> u32 {
+fn native_changing_root(db: &impl Needs) -> u32 {
     db.record("native_changing_root");
     *State::get(db).bits(db) + native_producer(db, Key::new(db, 0)).0 + native_constant(db).0
 }
@@ -544,13 +545,13 @@ fn retained_native_payloads_reuse_after_input_changes() {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_fingerprint<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
+fn native_fingerprint<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
     db.record("native_fingerprint");
     native_producer(db, key).0
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_cutoff_root<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
+fn native_cutoff_root<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
     db.record("native_cutoff_root");
     native_producer(db, key).0
 }
@@ -611,7 +612,7 @@ fn native_cutoffs_preserve_reuse_through_stale_saves() {
 }
 
 #[salsa::tracked(returns(clone))]
-fn native_output<'db>(db: &'db dyn TestDb, key: Key<'db>) -> NativeValue {
+fn native_output<'db>(db: &'db impl Needs, key: Key<'db>) -> NativeValue {
     db.record("native_output");
     let bits = *State::get(db).bits(db);
     let output = SavedScratch::new(db, bits);
@@ -629,7 +630,7 @@ fn native_output<'db>(db: &'db dyn TestDb, key: Key<'db>) -> NativeValue {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_output_root<'db>(db: &'db dyn TestDb, key: Key<'db>) -> u32 {
+fn native_output_root<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
     db.record("native_output_root");
     native_output(db, key).0
 }
@@ -683,7 +684,7 @@ fn native_persisted_output_owners_preserve_snapshot_reuse() {
 }
 
 #[salsa::tracked(returns(clone))]
-fn native_output_consumer<'db>(db: &'db dyn TestDb, output: SavedScratch<'db>) -> NativeValue {
+fn native_output_consumer<'db>(db: &'db impl Needs, output: SavedScratch<'db>) -> NativeValue {
     db.record("native_output_consumer");
     let bits = *output.n(db);
     #[cfg(feature = "accumulator")]
@@ -694,7 +695,7 @@ fn native_output_consumer<'db>(db: &'db dyn TestDb, output: SavedScratch<'db>) -
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn persisted_output_root(db: &dyn TestDb) -> u32 {
+fn persisted_output_root(db: &impl Needs) -> u32 {
     db.record("persisted_output_root");
     let bits = *State::get(db).bits(db);
     let output = SavedScratch::new(db, bits);
@@ -741,7 +742,7 @@ fn native_tracked_arguments_preserve_snapshot_reuse() {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_output_variant_root<'db>(db: &'db dyn TestDb, key: Key<'db>) -> bool {
+fn native_output_variant_root<'db>(db: &'db impl Needs, key: Key<'db>) -> bool {
     db.record("native_output_variant_root");
     native_output(db, key);
     *Order::get(db).reversed(db)
@@ -798,7 +799,7 @@ fn retained_native_output_contributors_preserve_snapshot_reuse() {
 }
 
 #[salsa::tracked(returns(clone))]
-fn transient_producer(db: &dyn TestDb) -> NativeValue {
+fn transient_producer(db: &impl Needs) -> NativeValue {
     db.record("transient_producer");
     let bits = *State::get(db).bits(db);
     #[cfg(feature = "accumulator")]
@@ -809,7 +810,7 @@ fn transient_producer(db: &dyn TestDb) -> NativeValue {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn transient_root(db: &dyn TestDb) -> u32 {
+fn transient_root(db: &impl Needs) -> u32 {
     db.record("transient_root");
     *State::get(db).bits(db) + transient_producer(db).0
 }
@@ -852,7 +853,7 @@ fn live_native_payload_variants_do_not_require_a_disk_codec() {
 }
 
 #[salsa::tracked(returns(clone))]
-fn transient_key_producer<'db>(db: &'db dyn TestDb, key: TransientKey<'db>) -> NativeValue {
+fn transient_key_producer<'db>(db: &'db impl Needs, key: TransientKey<'db>) -> NativeValue {
     db.record("transient_key_producer");
     let value = *State::get(db).bits(db) + key.n(db).0;
     #[cfg(feature = "accumulator")]
@@ -863,7 +864,7 @@ fn transient_key_producer<'db>(db: &'db dyn TestDb, key: TransientKey<'db>) -> N
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn transient_key_root(db: &dyn TestDb) -> u32 {
+fn transient_key_root(db: &impl Needs) -> u32 {
     db.record("transient_key_root");
     *State::get(db).bits(db) + transient_key_producer(db, transient_key(db, State::get(db), 7)).0
 }
@@ -935,7 +936,7 @@ fn native_argument_variants_reject_reused_slots_and_restart() {
 }
 
 #[salsa::tracked(returns(clone))]
-fn native_output_only(db: &dyn TestDb) -> NativeValue {
+fn native_output_only(db: &impl Needs) -> NativeValue {
     db.record("native_output_only");
     let bits = *State::get(db).bits(db);
     SavedScratch::new(db, bits % 2);
@@ -945,7 +946,7 @@ fn native_output_only(db: &dyn TestDb) -> NativeValue {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_output_only_root(db: &dyn TestDb) -> u32 {
+fn native_output_only_root(db: &impl Needs) -> u32 {
     db.record("native_output_only_root");
     *State::get(db).bits(db) + native_output_only(db).0
 }
@@ -1142,7 +1143,7 @@ fn damaged_creator_guards_preserve_independent_diagnostics() {
 }
 
 #[salsa::tracked(returns(clone))]
-fn native_output_with_reader(db: &dyn TestDb) -> NativeValue {
+fn native_output_with_reader(db: &impl Needs) -> NativeValue {
     db.record("native_output_with_reader");
     let bits = *State::get(db).bits(db);
     let scratch = SavedScratch::new(db, bits % 2);
@@ -1153,7 +1154,7 @@ fn native_output_with_reader(db: &dyn TestDb) -> NativeValue {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn native_output_with_reader_root(db: &dyn TestDb) -> u32 {
+fn native_output_with_reader_root(db: &impl Needs) -> u32 {
     db.record("native_output_with_reader_root");
     *State::get(db).bits(db) + native_output_with_reader(db).0
 }
@@ -1256,7 +1257,7 @@ struct HistoricalOutput<'db> {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn historical_shared<'db>(db: &'db dyn TestDb, output: HistoricalOutput<'db>) -> u32 {
+fn historical_shared<'db>(db: &'db impl Needs, output: HistoricalOutput<'db>) -> u32 {
     db.record("historical_shared");
     let value = output.value(db);
     #[cfg(feature = "accumulator")]
@@ -1265,7 +1266,7 @@ fn historical_shared<'db>(db: &'db dyn TestDb, output: HistoricalOutput<'db>) ->
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn historical_left<'db>(db: &'db dyn TestDb, output: HistoricalOutput<'db>) -> u32 {
+fn historical_left<'db>(db: &'db impl Needs, output: HistoricalOutput<'db>) -> u32 {
     db.record("historical_left");
     let value = output.value(db);
     #[cfg(feature = "accumulator")]
@@ -1276,7 +1277,7 @@ fn historical_left<'db>(db: &'db dyn TestDb, output: HistoricalOutput<'db>) -> u
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn historical_right<'db>(db: &'db dyn TestDb, output: HistoricalOutput<'db>) -> u32 {
+fn historical_right<'db>(db: &'db impl Needs, output: HistoricalOutput<'db>) -> u32 {
     db.record("historical_right");
     let value = output.value(db);
     #[cfg(feature = "accumulator")]
@@ -1287,7 +1288,7 @@ fn historical_right<'db>(db: &'db dyn TestDb, output: HistoricalOutput<'db>) -> 
 }
 
 #[salsa::tracked(returns(clone))]
-fn historical_creator(db: &dyn TestDb) -> NativeValue {
+fn historical_creator(db: &impl Needs) -> NativeValue {
     db.record("historical_creator");
     let bits = *State::get(db).bits(db);
     let output = HistoricalOutput::new(db, bits % 3, bits);
@@ -1304,25 +1305,25 @@ fn historical_creator(db: &dyn TestDb) -> NativeValue {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn historical_root(db: &dyn TestDb) -> u32 {
+fn historical_root(db: &impl Needs) -> u32 {
     db.record("historical_root");
     *State::get(db).bits(db) + historical_creator(db).0
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn historical_wrapper(db: &dyn TestDb) -> u32 {
+fn historical_wrapper(db: &impl Needs) -> u32 {
     db.record("historical_wrapper");
     historical_root(db)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn historical_value_child(db: &dyn TestDb) -> u32 {
+fn historical_value_child(db: &impl Needs) -> u32 {
     db.record("historical_value_child");
     historical_creator(db).0
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn historical_value_parent(db: &dyn TestDb) -> bool {
+fn historical_value_parent(db: &impl Needs) -> bool {
     db.record("historical_value_parent");
     historical_value_child(db);
     *Order::get(db).reversed(db)
@@ -1527,7 +1528,7 @@ fn retained_snapshots_can_be_captured_by_new_callers() {
 }
 
 #[salsa::tracked(returns(clone))]
-fn historical_transient(db: &dyn TestDb) -> NativeValue {
+fn historical_transient(db: &impl Needs) -> NativeValue {
     db.record("historical_transient");
     let bits = *State::get(db).bits(db);
     #[cfg(feature = "accumulator")]
@@ -1538,7 +1539,7 @@ fn historical_transient(db: &dyn TestDb) -> NativeValue {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn historical_transient_root(db: &dyn TestDb) -> u32 {
+fn historical_transient_root(db: &impl Needs) -> u32 {
     db.record("historical_transient_root");
     *State::get(db).bits(db) + historical_transient(db).0
 }

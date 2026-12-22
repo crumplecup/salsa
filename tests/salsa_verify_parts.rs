@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! Verifying the persisted memos in parts verifies every memo, whatever the memos that exist while the parts run.
 //!
@@ -14,6 +14,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Setter, Storage};
 
+trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<saved_of> {}
+
+impl Needs for Db {}
+
 #[salsa::input(persist, singleton)]
 struct Source {
     #[returns(copy)]
@@ -25,20 +29,19 @@ struct Key<'db> {
     n: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Source, Key<'static>, saved_of))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 /// How many times `saved_of` ran.
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(ref), persist)]
-fn saved_of<'db>(db: &'db dyn Database, key: Key<'db>) -> String {
+fn saved_of<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     format!("{}:{}", key.n(db), Source::get(db).value(db))
 }

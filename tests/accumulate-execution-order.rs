@@ -1,4 +1,4 @@
-#![cfg(all(feature = "inventory", feature = "accumulator"))]
+#![cfg(all(feature = "accumulator"))]
 
 //! Demonstrates that accumulation is done in the order
 //! in which things were originally executed.
@@ -9,17 +9,29 @@ use expect_test::expect;
 use salsa::{Accumulator, Database};
 use test_log::test;
 
+trait Needs: salsa::Database + salsa::Has<Log> + salsa::Has<push_logs> + salsa::Has<push_a_logs> + salsa::Has<push_b_logs> + salsa::Has<push_c_logs> + salsa::Has<push_d_logs> {}
+
+#[salsa::db(jars(Log, push_logs, push_a_logs, push_b_logs, push_c_logs, push_d_logs))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 #[salsa::accumulator]
 #[derive(Debug)]
 struct Log(#[allow(dead_code)] String);
 
 #[salsa::tracked(returns(copy))]
-fn push_logs(db: &dyn Database) {
+fn push_logs(db: &impl Needs) {
     push_a_logs(db);
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_a_logs(db: &dyn Database) {
+fn push_a_logs(db: &impl Needs) {
     Log("log a".to_string()).accumulate(db);
     push_b_logs(db);
     push_c_logs(db);
@@ -27,24 +39,24 @@ fn push_a_logs(db: &dyn Database) {
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_b_logs(db: &dyn Database) {
+fn push_b_logs(db: &impl Needs) {
     Log("log b".to_string()).accumulate(db);
     push_d_logs(db);
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_c_logs(db: &dyn Database) {
+fn push_c_logs(db: &impl Needs) {
     Log("log c".to_string()).accumulate(db);
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_d_logs(db: &dyn Database) {
+fn push_d_logs(db: &impl Needs) {
     Log("log d".to_string()).accumulate(db);
 }
 
 #[test]
 fn accumulate_execution_order() {
-    salsa::DatabaseImpl::new().attach(|db| {
+    TestDb::default().attach(|db| {
         let logs = push_logs::accumulated::<Log>(db);
         // Check that we get logs in execution order
         expect![[r#"

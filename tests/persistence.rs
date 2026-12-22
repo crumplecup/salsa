@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 mod common;
 
@@ -6,6 +6,18 @@ use common::LogDatabase;
 use salsa::{Database, Durability, Setter};
 
 use expect_test::expect;
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MySingleton> + salsa::Has<MyInterned<'static>> + salsa::Has<MyTracked<'static>> + salsa::Has<unit_to_interned> + salsa::Has<input_to_tracked> + salsa::Has<input_pair_to_string> {}
+
+common::databases!(jars(MyInput, MySingleton, MyInterned<'static>, MyTracked<'static>, unit_to_interned, input_to_tracked, input_pair_to_string));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 
 /// These queries have no accumulated values. Keep their common wire-state
 /// fixtures usable with either feature set, while checking the explicit summary
@@ -59,23 +71,23 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn unit_to_interned(db: &dyn salsa::Database) -> MyInterned<'_> {
+fn unit_to_interned(db: &impl Needs) -> MyInterned<'_> {
     MyInterned::new(db, "a".repeat(50))
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn input_to_tracked(db: &dyn salsa::Database, input: MyInput) -> MyTracked<'_> {
+fn input_to_tracked(db: &impl Needs, input: MyInput) -> MyTracked<'_> {
     MyTracked::new(db, "a".repeat(input.field(db)))
 }
 
 #[salsa::tracked(returns(clone), persist)]
-fn input_pair_to_string(db: &dyn salsa::Database, input1: MyInput, input2: MyInput) -> String {
+fn input_pair_to_string(db: &impl Needs, input1: MyInput, input2: MyInput) -> String {
     "a".repeat(input1.field(db) + input2.field(db))
 }
 
 #[test]
 fn everything() {
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
 
     let _input1 = MyInput::new(&db, 1);
     let _input2 = MyInput::new(&db, 2);
@@ -363,7 +375,7 @@ fn everything() {
 
     assert_serialized(expected, &serialized);
 
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
     <dyn salsa::Database>::deserialize(
         &mut db,
         &mut serde_json::Deserializer::from_str(&serialized),
@@ -389,17 +401,17 @@ fn everything() {
 #[test]
 fn partial_query() {
     #[salsa::tracked(returns(copy), persist)]
-    fn query(db: &dyn salsa::Database, input: MyInput) -> usize {
+    fn query(db: &impl Needs, input: MyInput) -> usize {
         inner_query(db, input) + 1
     }
 
     // Note that the inner query is not persisted, but we should still preserve the dependency on `input.field`.
     #[salsa::tracked(returns(copy))]
-    fn inner_query(db: &dyn salsa::Database, input: MyInput) -> usize {
+    fn inner_query(db: &impl Needs, input: MyInput) -> usize {
         input.field(db)
     }
 
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
 
     let input = MyInput::new(&db, 0);
 
@@ -476,7 +488,7 @@ fn partial_query() {
         }"#]];
     assert_serialized(expected, &serialized);
 
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
     <dyn salsa::Database>::deserialize(
         &mut db,
         &mut serde_json::Deserializer::from_str(&serialized),
@@ -520,18 +532,18 @@ fn partial_query_interned() {
     use salsa::plumbing::{AsId, ZalsaDatabase};
 
     #[salsa::tracked(returns(copy), persist)]
-    fn intern(db: &dyn salsa::Database, input: MyInput, value: usize) -> MyInterned<'_> {
+    fn intern(db: &impl Needs, input: MyInput, value: usize) -> MyInterned<'_> {
         do_intern(db, input, value)
     }
 
     // Note that the inner query is not persisted, but we should still preserve the dependency on `MyInterned`.
     #[salsa::tracked(returns(copy))]
-    fn do_intern(db: &dyn salsa::Database, input: MyInput, value: usize) -> MyInterned<'_> {
+    fn do_intern(db: &impl Needs, input: MyInput, value: usize) -> MyInterned<'_> {
         let _i = input.field(db); // Only low durability interned values are garbage collected.
         MyInterned::new(db, value.to_string())
     }
 
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
     let input = MyInput::builder(0).durability(Durability::LOW).new(&db);
 
     // Intern `i0`.
@@ -636,7 +648,7 @@ fn partial_query_interned() {
         }"#]];
     assert_serialized(expected, &serialized);
 
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
     <dyn salsa::Database>::deserialize(
         &mut db,
         &mut serde_json::Deserializer::from_str(&serialized),
@@ -697,17 +709,17 @@ fn partial_query_interned() {
 #[should_panic(expected = "must be persistable")]
 fn invalid_specified_dependency() {
     #[salsa::tracked(returns(copy))]
-    fn specify(db: &dyn salsa::Database) {
+    fn specify(db: &impl Needs) {
         let tracked = MyTracked::new(db, "a".to_string());
         specified_query::specify(db, tracked, 2222);
     }
 
     #[salsa::tracked(returns(copy), specify, persist)]
-    fn specified_query<'db>(_db: &'db dyn salsa::Database, _tracked: MyTracked<'db>) -> u32 {
+    fn specified_query<'db>(_db: &'db impl Needs, _tracked: MyTracked<'db>) -> u32 {
         0
     }
 
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
 
     specify(&db);
 
@@ -717,7 +729,7 @@ fn invalid_specified_dependency() {
 
 #[test]
 fn serialize_nothing() {
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
 
     let serialized =
         serde_json::to_string_pretty(&<dyn salsa::Database>::as_serialize(&mut db)).unwrap();

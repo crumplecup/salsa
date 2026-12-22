@@ -1,8 +1,20 @@
-#![cfg(all(feature = "inventory", feature = "accumulator"))]
+#![cfg(all(feature = "accumulator"))]
 
 //! `accumulate` with the proof of a running query: no database to find the query through, and no query to be absent.
 
 use salsa::{Accumulator, Database};
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<Note> + salsa::Has<notes> {}
+
+#[salsa::db(jars(MyInput, Note, notes))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct MyInput {
@@ -16,7 +28,7 @@ struct Note(u32);
 
 /// Accumulates one value by the token and one the plain way, in the one query.
 #[salsa::tracked(returns(copy))]
-fn notes(db: &dyn Database, input: MyInput) {
+fn notes(db: &impl Needs, input: MyInput) {
     salsa::with_query(db, |query| {
         for i in 0..input.count(db) {
             Note(i).accumulate_in(query);
@@ -28,7 +40,7 @@ fn notes(db: &dyn Database, input: MyInput) {
 
 #[test]
 fn what_is_accumulated_by_the_token_is_read_as_what_is_accumulated() {
-    let db = salsa::DatabaseImpl::new();
+    let db = TestDb::default();
     let input = MyInput::new(&db, 3);
     notes(&db, input);
     let accumulated: Vec<_> = notes::accumulated::<Note>(&db, input)
@@ -41,7 +53,7 @@ fn what_is_accumulated_by_the_token_is_read_as_what_is_accumulated() {
 #[test]
 fn a_query_that_runs_again_replaces_what_it_accumulated_by_the_token() {
     use salsa::Setter;
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = MyInput::new(&db, 2);
     notes(&db, input);
     input.set_count(&mut db).to(1);

@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! Query-value eviction preserves other caches and persisted state. These small Salsa
 //! fixtures check cache behavior; memo counts are not measurements of heap ownership.
@@ -6,6 +6,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<described> + salsa::Has<plain> {}
+
+impl Needs for Db {}
 
 #[salsa::input(persist, singleton)]
 struct Source {
@@ -18,13 +22,12 @@ struct Key<'db> {
     n: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Source, Key<'static>, described, plain))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 // Counter assertions must not observe another fixture running concurrently.
@@ -53,14 +56,14 @@ impl<'de> serde::Deserialize<'de> for Counted {
 
 /// A persisted query.
 #[salsa::tracked(returns(ref), persist)]
-fn described<'db>(db: &'db dyn Database, key: Key<'db>) -> Counted {
+fn described<'db>(db: &'db impl Needs, key: Key<'db>) -> Counted {
     DESCRIBED.fetch_add(1, Ordering::SeqCst);
     Counted(format!("{}:{}", key.n(db), Source::get(db).value(db)))
 }
 
 /// A query that is not persisted.
 #[salsa::tracked(returns(copy))]
-fn plain<'db>(db: &'db dyn Database, key: Key<'db>) -> usize {
+fn plain<'db>(db: &'db impl Needs, key: Key<'db>) -> usize {
     PLAIN.fetch_add(1, Ordering::SeqCst);
     key.n(db) + Source::get(db).value(db)
 }

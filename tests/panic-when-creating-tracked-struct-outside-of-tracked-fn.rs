@@ -1,4 +1,15 @@
-#![cfg(feature = "inventory")]
+
+trait Needs: salsa::Database + salsa::Has<MyTracked<'static>> {}
+
+#[salsa::db(jars(MyTracked<'static>))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 //! Test that creating a tracked struct outside of a
 //! tracked function panics with an assert message.
@@ -14,6 +25,6 @@ struct MyTracked<'db> {
     expected = "cannot create a tracked struct disambiguator outside of a tracked function"
 )]
 fn execute() {
-    let db = salsa::DatabaseImpl::new();
+    let db = TestDb::default();
     MyTracked::new(&db, 0);
 }

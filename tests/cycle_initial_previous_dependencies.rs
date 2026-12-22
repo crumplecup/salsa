@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Regression test for losing dependencies when `cycle_initial` reuses a previous result.
 //!
@@ -12,6 +11,18 @@
 
 use salsa::Setter;
 
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<choose> + salsa::Has<value> {}
+
+#[salsa::db(jars(Input, choose, value))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 #[salsa::input]
 struct Input {
     #[returns(copy)]
@@ -21,7 +32,7 @@ struct Input {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| input.initial(db))]
-fn choose(db: &dyn salsa::Database, input: Input) -> u32 {
+fn choose(db: &impl Needs, input: Input) -> u32 {
     if choose(db, input) == 0 {
         value(db, input);
     }
@@ -29,7 +40,7 @@ fn choose(db: &dyn salsa::Database, input: Input) -> u32 {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_value)]
-fn value(db: &dyn salsa::Database, input: Input) -> u32 {
+fn value(db: &impl Needs, input: Input) -> u32 {
     if choose(db, input) == 0 {
         input.payload(db)
     } else {
@@ -38,7 +49,7 @@ fn value(db: &dyn salsa::Database, input: Input) -> u32 {
 }
 
 fn initial_value(
-    _db: &dyn salsa::Database,
+    _db: &impl Needs,
     _id: salsa::Id,
     previous: Option<&u32>,
     _input: Input,
@@ -48,7 +59,7 @@ fn initial_value(
 
 #[test]
 fn initial_value_retains_previous_result_dependencies() {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     let input = Input::new(&db, 0, 666);
 
     // `value` first participates in `choose`'s cycle and reads `payload`.
@@ -63,7 +74,7 @@ fn initial_value_retains_previous_result_dependencies() {
     // must not hide changes to inputs used by `value`'s previous result.
     assert_eq!(choose(&db, input), 1);
 
-    let fresh_db = salsa::DatabaseImpl::default();
+    let fresh_db = TestDb::default();
     let fresh_input = Input::new(&fresh_db, 1, 444);
     assert_eq!(value(&fresh_db, fresh_input), 0);
     assert_eq!(value(&db, input), 0);

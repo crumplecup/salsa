@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A memo keyed by something that no longer exists is forgotten, not verified.
 //!
@@ -10,6 +10,10 @@
 
 use salsa::plumbing::{AsId, FromId};
 use salsa::{Database, Setter, Storage};
+
+trait Needs: salsa::Database + std::fmt::Debug + salsa::Has<Switch> + salsa::Has<Module<'static>> + salsa::Has<Item<'static>> + salsa::Has<modules> + salsa::Has<describe> + salsa::Has<stable> {}
+
+impl Needs for Db {}
 
 #[salsa::input(persist, singleton)]
 struct Switch {
@@ -30,17 +34,16 @@ struct Item<'db> {
     n: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Switch, Module<'static>, Item<'static>, modules, describe, stable))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 #[salsa::tracked(returns(ref))]
-fn modules<'db>(db: &'db dyn Database, switch: Switch) -> Vec<Module<'db>> {
+fn modules<'db>(db: &'db impl Needs, switch: Switch) -> Vec<Module<'db>> {
     let mut found = vec![Module::new(db, "a".to_owned())];
     if switch.on(db) {
         found.push(Module::new(db, "b".to_owned()));
@@ -51,7 +54,7 @@ fn modules<'db>(db: &'db dyn Database, switch: Switch) -> Vec<Module<'db>> {
 /// What is known of an item: it reads the switch, so it is stale when the switch is written, and the name of
 /// the module its id holds.
 #[salsa::tracked(persist)]
-fn describe<'db>(db: &'db dyn Database, item: Item<'db>) -> String {
+fn describe<'db>(db: &'db impl Needs, item: Item<'db>) -> String {
     let _ = Switch::get(db).on(db);
     format!("{}:{}", item.module(db).name(db), item.n(db))
 }
@@ -137,7 +140,7 @@ fn a_query_says_which_keys_it_holds_a_memo_for() {
 
 /// What does not read the switch.
 #[salsa::tracked(persist)]
-fn stable<'db>(db: &'db dyn Database, item: Item<'db>) -> usize {
+fn stable<'db>(db: &'db impl Needs, item: Item<'db>) -> usize {
     item.n(db) * 10
 }
 
@@ -202,7 +205,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for DeadReads {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         struct Fields(String, String);
         impl tracing::field::Visit for Fields {
-            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &impl Needs) {
                 match field.name() {
                     "struct_kind" => self.0 = format!("{value:?}"),
                     "state" => self.1 = format!("{value:?}"),

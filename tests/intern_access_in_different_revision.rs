@@ -1,6 +1,17 @@
-#![cfg(feature = "inventory")]
 
 use salsa::{Durability, Setter};
+
+trait Needs: salsa::Database + salsa::Has<Interned> + salsa::Has<Input> {}
+
+#[salsa::db(jars(Interned, Input))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::interned(unsafe(no_lifetime), revisions = usize::MAX)]
 struct Interned {
@@ -16,7 +27,7 @@ struct Input {
 
 #[test]
 fn the_test() {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     let input = Input::builder(-123456)
         .field_durability(Durability::HIGH)
         .new(&db);

@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! What a save after a small change writes of the sets that memos refer to.
 //!
@@ -13,6 +13,10 @@ use std::sync::{Arc, Mutex};
 
 use salsa::container::{SaveStats, SavedFile, save};
 use salsa::{Database, Setter, Storage};
+
+trait Needs: salsa::Database + std::fmt::Debug + salsa::Has<Node> + salsa::Has<Group> + salsa::Has<group_sum> + salsa::Has<reach> + salsa::Has<member> {}
+
+impl Needs for Db {}
 
 const GROUP: usize = 400;
 const MEMBERS: usize = 20_000;
@@ -31,14 +35,14 @@ struct Group {
 
 /// Reads every input of the group.
 #[salsa::tracked(returns(copy))]
-fn group_sum(db: &dyn Database) -> usize {
+fn group_sum(db: &impl Needs) -> usize {
     Group::get(db).nodes(db).iter().map(|n| n.value(db)).sum()
 }
 
 /// What `member` reads through: a query that is not saved, so that what `member` is saved as depending on is the edges this
 /// reaches (all of the group and a node of its own), a set of its own, and not an edge to this.
 #[salsa::tracked(returns(copy))]
-fn reach(db: &dyn Database, own: Node) -> usize {
+fn reach(db: &impl Needs, own: Node) -> usize {
     group_sum(db) + own.value(db)
 }
 
@@ -46,18 +50,17 @@ fn reach(db: &dyn Database, own: Node) -> usize {
 static RAN: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn member(db: &dyn Database, own: Node) -> usize {
+fn member(db: &impl Needs, own: Node) -> usize {
     RAN.fetch_add(1, Ordering::Relaxed);
     reach(db, own) + 1
 }
 
-#[salsa::db]
+#[salsa::db(jars(Node, Group, group_sum, reach, member))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -165,7 +168,7 @@ struct Said(Arc<Mutex<Vec<String>>>);
 struct Fields(String);
 
 impl tracing::field::Visit for Fields {
-    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &impl Needs) {
         self.0.push_str(&format!(" {}={value:?}", field.name()));
     }
 }

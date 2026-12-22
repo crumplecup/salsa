@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! State that belongs to one database and is not a query's result: made when it is first asked for, shared by the
 //! handles of the database, and gone with it. A performance hint a query keeps for its next run (the map it made
@@ -7,16 +7,19 @@
 use salsa::{Database, Storage};
 use std::sync::Mutex;
 
+trait Needs: salsa::Database {}
+
+impl Needs for Db {}
+
 #[derive(Default)]
 struct Notes(Mutex<Vec<u32>>);
 
-#[salsa::db]
+#[salsa::db(jars())]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 #[test]

@@ -1,8 +1,20 @@
-#![cfg(all(feature = "inventory", feature = "accumulator"))]
+#![cfg(all(feature = "accumulator"))]
 
 use expect_test::expect;
 use salsa::{Accumulator, Database, Durability};
 use test_log::test;
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<Log> + salsa::Has<push_log> + salsa::Has<outer> {}
+
+#[salsa::db(jars(MyInput, Log, push_log, outer))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct MyInput {
@@ -15,18 +27,18 @@ struct MyInput {
 struct Log(#[allow(dead_code)] u32);
 
 #[salsa::tracked(returns(copy))]
-fn push_log(db: &dyn Database, input: MyInput) {
+fn push_log(db: &impl Needs, input: MyInput) {
     Log(input.value(db)).accumulate(db);
 }
 
 #[salsa::tracked(returns(copy))]
-fn outer(db: &dyn Database, input: MyInput) {
+fn outer(db: &impl Needs, input: MyInput) {
     push_log(db, input);
 }
 
 #[test]
 fn retain_dependency_edge_to_never_change_query_with_accumulated_values() {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
     let input = MyInput::builder(10)
         .durability(Durability::NEVER_CHANGE)
         .new(&db);

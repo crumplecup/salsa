@@ -1,4 +1,4 @@
-#![cfg(all(feature = "inventory", feature = "accumulator"))]
+#![cfg(all(feature = "accumulator"))]
 
 use crate::common::{ExecuteValidateLoggerDatabase, LogDatabase};
 use expect_test::expect;
@@ -6,8 +6,20 @@ use salsa::{Database, Durability, Id};
 
 mod common;
 
+trait Needs: salsa::Database + salsa::Has<Interned> + salsa::Has<StableInput> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_x> {}
+
+common::databases!(jars(Interned, StableInput, query_a, query_b, query_x));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
+
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_a(db: &dyn salsa::Database) -> Interned<'_> {
+fn query_a(db: &impl Needs) -> Interned<'_> {
     let interned = query_b(db);
     let value = interned.value(db);
 
@@ -19,19 +31,19 @@ fn query_a(db: &dyn salsa::Database) -> Interned<'_> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_b(db: &dyn Database) -> Interned<'_> {
+fn query_b(db: &impl Needs) -> Interned<'_> {
     let interned = query_a(db);
     query_x(db, interned);
     interned
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_x<'db>(db: &'db dyn Database, _i: Interned<'db>) {
+fn query_x<'db>(db: &'db impl Needs, _i: Interned<'db>) {
     StableInput::get(db).value(db);
 }
 
 fn cycle_initial<'db>(
-    db: &'db dyn Database,
+    db: &'db impl Needs,
     _id: Id,
     _last_provisional_value: Option<&Interned<'db>>,
 ) -> Interned<'db> {

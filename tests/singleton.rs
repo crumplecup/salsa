@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Basic Singleton struct test:
 //!
@@ -7,6 +6,18 @@
 use expect_test::expect;
 use salsa::Database as _;
 use test_log::test;
+
+trait Needs: salsa::Database + salsa::Has<MyInput> {}
+
+#[salsa::db(jars(MyInput))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input(singleton, debug)]
 struct MyInput {
@@ -18,7 +29,7 @@ struct MyInput {
 
 #[test]
 fn basic() {
-    let db = salsa::DatabaseImpl::new();
+    let db = TestDb::default();
     let input1 = MyInput::new(&db, 3, 4);
     let input2 = MyInput::get(&db);
 
@@ -31,7 +42,7 @@ fn basic() {
 #[test]
 #[should_panic]
 fn twice() {
-    let db = salsa::DatabaseImpl::new();
+    let db = TestDb::default();
     let input1 = MyInput::new(&db, 3, 4);
     let input2 = MyInput::get(&db);
 
@@ -43,7 +54,7 @@ fn twice() {
 
 #[test]
 fn debug() {
-    salsa::DatabaseImpl::new().attach(|db| {
+    TestDb::default().attach(|db| {
         let input = MyInput::new(db, 3, 4);
         let actual = format!("{input:?}");
         let expected = expect!["MyInput { [salsa id]: Id(0), field: 3, id_field: 4 }"];

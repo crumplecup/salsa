@@ -1,10 +1,21 @@
-#![cfg(feature = "inventory")]
 #![allow(warnings)]
 
 use salsa::plumbing::HasStorage;
 use salsa::{Database, Durability, Setter};
 
 mod common;
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<tracked_fn> {}
+
+#[salsa::db(jars(MyInput, tracked_fn))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 #[salsa::input]
 struct MyInput {
     #[returns(copy)]
@@ -12,13 +23,13 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &dyn salsa::Database, input: MyInput) -> u32 {
+fn tracked_fn(db: &impl Needs, input: MyInput) -> u32 {
     input.field(db) * 2
 }
 
 #[test]
 fn execute() {
-    let mut db = salsa::DatabaseImpl::default();
+    let mut db = TestDb::default();
 
     let input_high = MyInput::new(&mut db, 0);
     input_high

@@ -1,4 +1,15 @@
-#![cfg(feature = "inventory")]
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyInterned<'static>> + salsa::Has<tracked_fn> {}
+
+#[salsa::db(jars(MyInput, MyInterned<'static>, tracked_fn))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 //! Test that a `tracked` fn on multiple salsa struct args
 //! compiles and executes successfully.
@@ -16,13 +27,13 @@ struct MyInterned<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn<'db>(db: &'db dyn salsa::Database, input: MyInput, interned: MyInterned<'db>) -> u32 {
+fn tracked_fn<'db>(db: &'db impl Needs, input: MyInput, interned: MyInterned<'db>) -> u32 {
     input.field(db) + interned.field(db)
 }
 
 #[test]
 fn execute() {
-    let db = salsa::DatabaseImpl::new();
+    let db = TestDb::default();
     let input = MyInput::new(&db, 22);
     let interned = MyInterned::new(&db, 33);
     assert_eq!(tracked_fn(&db, input, interned), 55);

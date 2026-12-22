@@ -1,31 +1,34 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 use salsa::plumbing::{AsId, FromId, ZalsaDatabase, current_revision, try_view};
 use salsa::{Database, Id, QueryOwnership, Setter, Storage};
 
-#[salsa::db]
+trait Needs: salsa::Database + View + salsa::Has<Root> + salsa::Has<Source> + salsa::Has<Diagnostic> + salsa::Has<viewed> + salsa::Has<diagnosed> {}
+
+impl Needs for SmallDb {}
+
+impl Needs for WideDb {}
+
 trait View: Database {
     fn marker(&self) -> u32;
 }
 
-#[salsa::db]
+#[salsa::db(jars(Root, Source, Diagnostic, viewed, diagnosed))]
 #[derive(Clone, Default)]
 struct SmallDb {
     storage: Storage<Self>,
     marker: u32,
 }
 
-#[salsa::db]
 impl Database for SmallDb {}
 
-#[salsa::db]
 impl View for SmallDb {
     fn marker(&self) -> u32 {
         self.marker
     }
 }
 
-#[salsa::db]
+#[salsa::db(jars(Root, Source, Diagnostic, viewed, diagnosed))]
 #[derive(Clone, Default)]
 struct WideDb {
     padding: [usize; 17],
@@ -33,10 +36,8 @@ struct WideDb {
     marker: u64,
 }
 
-#[salsa::db]
 impl Database for WideDb {}
 
-#[salsa::db]
 impl View for WideDb {
     fn marker(&self) -> u32 {
         assert_eq!(self.padding, [0; 17]);
@@ -57,7 +58,7 @@ struct Source {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn viewed(db: &dyn View, source: Source) -> u32 {
+fn viewed(db: &impl Needs, source: Source) -> u32 {
     source.value(db) + db.marker()
 }
 
@@ -68,14 +69,14 @@ struct Diagnostic(u32);
 
 #[cfg(feature = "accumulator")]
 #[salsa::tracked(returns(copy))]
-fn diagnosed(db: &dyn View, source: Source) -> u32 {
+fn diagnosed(db: &impl Needs, source: Source) -> u32 {
     use salsa::Accumulator;
     let value = viewed(db, source);
     Diagnostic(value).accumulate(db);
     value
 }
 
-fn classify(db: &dyn View, id: Id) -> QueryOwnership {
+fn classify(db: &impl Needs, id: Id) -> QueryOwnership {
     assert!(matches!(db.marker(), 7 | 9001));
     QueryOwnership::owned([Source::from_id(id).root(db).as_id()])
 }
@@ -102,7 +103,7 @@ fn registered_views_follow_each_concrete_database_and_clone() {
         assert_eq!(try_view::<dyn View>(db).unwrap().marker(), expected);
         assert!(std::ptr::addr_eq(
             try_view::<dyn Database>(db).unwrap(),
-            db as &dyn Database
+            db as &impl Needs
         ));
     }
     let small = small();

@@ -1,7 +1,18 @@
-#![cfg(feature = "inventory")]
 
 use salsa::{Database as Db, Setter};
 use test_log::test;
+
+trait Needs: salsa::Database + Db + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<tracked_fn> {}
+
+#[salsa::db(jars(MyInput, MyTracked<'static>, tracked_fn))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct MyInput {
@@ -16,13 +27,13 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &dyn Db, input: MyInput) -> MyTracked<'_> {
+fn tracked_fn(db: &impl Needs, input: MyInput) -> MyTracked<'_> {
     MyTracked::new(db, input.field(db) / 2)
 }
 
 #[test]
 fn execute() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
 
     let input1 = MyInput::new(&db, 22);
     let input2 = MyInput::new(&db, 44);

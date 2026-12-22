@@ -1,10 +1,13 @@
-#![cfg(feature = "inventory")]
 
 //! Test tracked struct output from a query in a cycle.
 mod common;
 use common::{HasLogger, LogDatabase, Logger};
 use expect_test::expect;
 use salsa::{Setter, Storage};
+
+trait Needs: salsa::Database + Db + salsa::Has<Output<'static>> + salsa::Has<InputValue> + salsa::Has<StableInput> + salsa::Has<read_value> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> + salsa::Has<query_d> {}
+
+impl Needs for Database {}
 
 #[salsa::tracked]
 struct Output<'db> {
@@ -25,13 +28,13 @@ struct StableInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn read_value<'db>(db: &'db dyn Db, output: Output<'db>) -> u32 {
+fn read_value<'db>(db: &'db impl Needs, output: Output<'db>) -> u32 {
     StableInput::get(db).value(db);
     output.value(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_a(db: &dyn Db, input: InputValue) -> u32 {
+fn query_a(db: &impl Needs, input: InputValue) -> u32 {
     let val = query_b(db, input);
     let output = Output::new(db, val);
     let read = read_value(db, output);
@@ -41,12 +44,12 @@ fn query_a(db: &dyn Db, input: InputValue) -> u32 {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_b(db: &dyn Db, input: InputValue) -> u32 {
+fn query_b(db: &impl Needs, input: InputValue) -> u32 {
     query_a(db, input)
 }
 
 fn cycle_initial(
-    _db: &dyn Db,
+    _db: &impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&u32>,
     _input: InputValue,
@@ -55,12 +58,12 @@ fn cycle_initial(
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c(db: &dyn Db, input: InputValue) -> u32 {
+fn query_c(db: &impl Needs, input: InputValue) -> u32 {
     input.value(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_d(db: &dyn Db) -> u32 {
+fn query_d(db: &impl Needs) -> u32 {
     StableInput::get(db).value(db);
     db.get_input().map(|input| input.value(db)).unwrap_or(0)
 }
@@ -70,10 +73,9 @@ trait HasOptionInput {
     fn set_input(&mut self, input: InputValue);
 }
 
-#[salsa::db]
 trait Db: HasOptionInput + salsa::Database {}
 
-#[salsa::db]
+#[salsa::db(jars(Output<'static>, InputValue, StableInput, read_value, query_a, query_b, query_c, query_d))]
 #[derive(Clone)]
 struct Database {
     storage: salsa::Storage<Self>,
@@ -120,10 +122,8 @@ impl HasOptionInput for Database {
     }
 }
 
-#[salsa::db]
 impl salsa::Database for Database {}
 
-#[salsa::db]
 impl Db for Database {}
 
 #[test_log::test]

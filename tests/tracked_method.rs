@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Test that a `tracked` fn on a `salsa::input`
 //! compiles and executes successfully.
@@ -9,8 +8,30 @@ use expect_test::expect;
 
 mod common;
 
+trait Needs: salsa::Database + salsa::Has<MyInput> {}
+
+#[salsa::db(jars(MyInput))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+common::databases!(jars(MyInput));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
+
+impl Needs for TestDb {}
+
 trait TrackedTrait {
-    fn tracked_trait_fn(self, db: &dyn salsa::Database) -> &u32;
+    fn tracked_trait_fn(self, db: &impl Needs) -> &u32;
 }
 
 #[salsa::input]
@@ -22,30 +43,30 @@ struct MyInput {
 #[salsa::tracked]
 impl MyInput {
     #[salsa::tracked]
-    fn tracked_fn(self, db: &dyn salsa::Database) -> u32 {
+    fn tracked_fn(self, db: &impl Needs) -> u32 {
         self.field(db) * 2
     }
 
     #[salsa::tracked(returns(ref))]
-    fn tracked_fn_ref(self, db: &dyn salsa::Database) -> u32 {
+    fn tracked_fn_ref(self, db: &impl Needs) -> u32 {
         self.field(db) * 3
     }
 
     #[salsa::tracked]
-    fn tracked_unit(self, _db: &dyn salsa::Database) {}
+    fn tracked_unit(self, _db: &impl Needs) {}
 }
 
 #[salsa::tracked]
 impl TrackedTrait for MyInput {
     #[salsa::tracked]
-    fn tracked_trait_fn(self, db: &dyn salsa::Database) -> u32 {
+    fn tracked_trait_fn(self, db: &impl Needs) -> u32 {
         self.field(db) * 4
     }
 }
 
 #[test]
 fn execute() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let object = MyInput::new(&mut db, 22);
     assert_eq!(*object.tracked_fn(&db), 44);
     assert_eq!(*object.tracked_fn_ref(&db), 66);
@@ -55,7 +76,7 @@ fn execute() {
 
 #[test]
 fn debug_name() {
-    let mut db = common::ExecuteValidateLoggerDatabase::default();
+    let mut db = ExecuteValidateLoggerDatabase::default();
     let object = MyInput::new(&mut db, 22);
 
     assert_eq!(*object.tracked_trait_fn(&db), 88);

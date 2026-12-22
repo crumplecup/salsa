@@ -1,9 +1,21 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use salsa::{Database, Setter};
 use serde::{Deserialize, Serialize, Serializer};
+
+trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<answer> {}
+
+#[salsa::db(jars(Setting, answer))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 static PANIC_IN_CODEC: AtomicBool = AtomicBool::new(false);
 static RUNS: AtomicUsize = AtomicUsize::new(0);
@@ -28,14 +40,14 @@ struct Setting {
 }
 
 #[salsa::tracked(persist, returns(ref))]
-fn answer(db: &dyn Database) -> String {
+fn answer(db: &impl Needs) -> String {
     RUNS.fetch_add(1, Ordering::SeqCst);
     Setting::get(db).value(db).0.to_string()
 }
 
 #[test]
 fn a_codec_panic_preserves_retained_variants_for_the_next_attempt() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let setting = Setting::new(&db, Value(1));
     assert_eq!(answer(&db), "1");
     <dyn Database>::record_memo_layer(&mut db);

@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A result computed under a flip is kept, and given back, by what it read, in a later flip and in a later process.
 //!
@@ -9,6 +9,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use salsa::{Database, Setter, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<Names> + salsa::Has<Name<'static>> + salsa::Has<Steady> + salsa::Has<Held<'static>> + salsa::Has<Holder<'static>> + salsa::Has<Size> + salsa::Has<Word<'static>> + salsa::Has<Count> + salsa::Has<Made<'static>> + salsa::Has<Asked<'static>> + salsa::Has<Of> + salsa::Has<read> + salsa::Has<unsaved> + salsa::Has<derived> + salsa::Has<looked_up> + salsa::Has<one> + salsa::Has<looked_up_by_number> + salsa::Has<steady> + salsa::Has<both> + salsa::Has<holder> + salsa::Has<the_held> + salsa::Has<identity_of_the_held> + salsa::Has<asked_by_a_describer> + salsa::Has<squares> + salsa::Has<total> + salsa::Has<only_in_the_flip> + salsa::Has<asks_in_the_flip> + salsa::Has<asked_before_the_flip_writes> + salsa::Has<is_set> + salsa::Has<reads_whether_set> + salsa::Has<names> + salsa::Has<the_first_name> + salsa::Has<made> + salsa::Has<reads_the_made> + salsa::Has<of_the_asked> + salsa::Has<asked_key> + salsa::Has<asks_in_one_context> + salsa::Has<of_the_input> {}
+
+impl Needs for Db {}
 
 static RUNS: AtomicUsize = AtomicUsize::new(0);
 
@@ -29,29 +33,28 @@ struct Setting {
 
 /// What reads the setting through a query that is saved too, as results read other results.
 #[salsa::tracked(returns(copy), persist)]
-fn read(db: &dyn Database) -> usize {
+fn read(db: &impl Needs) -> usize {
     Setting::get(db).value(db)
 }
 
 /// What is not saved is read through, as a parse is: what a result read of it is what it read.
 #[salsa::tracked(returns(copy))]
-fn unsaved(db: &dyn Database) -> usize {
+fn unsaved(db: &impl Needs) -> usize {
     read(db)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn derived(db: &dyn Database) -> usize {
+fn derived(db: &impl Needs) -> usize {
     RUNS.fetch_add(1, Ordering::Relaxed);
     unsaved(db) * 10
 }
 
-#[salsa::db]
+#[salsa::db(jars(Setting, Names, Name<'static>, Steady, Held<'static>, Holder<'static>, Size, Word<'static>, Count, Made<'static>, Asked<'static>, Of, read, unsaved, derived, looked_up, one, looked_up_by_number, steady, both, holder, the_held, identity_of_the_held, asked_by_a_describer, squares, total, only_in_the_flip, asks_in_the_flip, asked_before_the_flip_writes, is_set, reads_whether_set, names, the_first_name, made, reads_the_made, of_the_asked, asked_key, asks_in_one_context, of_the_input))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 struct Saved {
@@ -273,7 +276,7 @@ const NAMES: u32 = 1;
 
 /// What one name holds, 0 for a name nothing holds: a dependency on the name and not on the table.
 #[salsa::tracked(returns(copy), persist)]
-fn looked_up<'db>(db: &'db dyn Database, name: Name<'db>) -> usize {
+fn looked_up<'db>(db: &'db impl Needs, name: Name<'db>) -> usize {
     use salsa::plumbing::AsId as _;
     LOOKUPS.fetch_add(1, Ordering::Relaxed);
     let names = Names::get(db);
@@ -289,12 +292,12 @@ fn looked_up<'db>(db: &'db dyn Database, name: Name<'db>) -> usize {
 }
 
 #[salsa::tracked(returns(copy))]
-fn one<'db>(db: &'db dyn Database) -> Name<'db> {
+fn one<'db>(db: &'db impl Needs) -> Name<'db> {
     Name::new(db, 1)
 }
 
 /// What a name holds now, said by the owner of the keys: a name nothing holds says so too.
-fn name_holds(db: &dyn Database, _scope: salsa::Id, key: salsa::Id) -> Option<u64> {
+fn name_holds(db: &impl Needs, _scope: salsa::Id, key: salsa::Id) -> Option<u64> {
     use salsa::plumbing::FromId as _;
     let name = Name::from_id(key);
     Some(
@@ -395,7 +398,7 @@ fn number_key(n: usize) -> salsa::Id {
 
 /// What a name holds, read through the key of its number instead of the name.
 #[salsa::tracked(returns(copy), persist)]
-fn looked_up_by_number<'db>(db: &'db dyn Database, name: Name<'db>) -> usize {
+fn looked_up_by_number<'db>(db: &'db impl Needs, name: Name<'db>) -> usize {
     use salsa::plumbing::AsId as _;
     LOOKUPS.fetch_add(1, Ordering::Relaxed);
     let names = Names::get(db);
@@ -417,7 +420,7 @@ fn looked_up_by_number<'db>(db: &'db dyn Database, name: Name<'db>) -> usize {
 }
 
 /// What the number says a key holds: what the name of that number holds.
-fn number_holds(db: &dyn Database, _scope: salsa::Id, key: salsa::Id) -> Option<u64> {
+fn number_holds(db: &impl Needs, _scope: salsa::Id, key: salsa::Id) -> Option<u64> {
     let n = (key.as_bits() - 1_500_000_001) as usize;
     Some(
         salsa::keyed::unrecorded(db, || {
@@ -494,14 +497,14 @@ struct Steady {
 
 /// A saved query nothing writes under: in a process that restored it, its value is the bytes it was saved as until something asks for it.
 #[salsa::tracked(returns(copy), persist)]
-fn steady(db: &dyn Database) -> usize {
+fn steady(db: &impl Needs) -> usize {
     Steady::get(db).value(db)
 }
 
 static BOTH: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn both(db: &dyn Database) -> usize {
+fn both(db: &impl Needs) -> usize {
     BOTH.fetch_add(1, Ordering::Relaxed);
     read(db) * 10 + steady(db)
 }
@@ -545,7 +548,7 @@ struct Holder<'db> {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn holder(db: &dyn Database) -> Holder<'_> {
+fn holder(db: &impl Needs) -> Holder<'_> {
     Holder::new(db, Held::new(db, Setting::get(db).value(db)))
 }
 
@@ -556,7 +559,7 @@ const HELD: u32 = 2;
 
 /// The struct the holder holds, read as a module's cell is read: the handle unrecorded, and a key beside it.
 #[salsa::tracked(returns(copy), persist)]
-fn the_held(db: &dyn Database) -> Held<'_> {
+fn the_held(db: &impl Needs) -> Held<'_> {
     use salsa::plumbing::AsId as _;
     HELD_RUNS.fetch_add(1, Ordering::Relaxed);
     let holder = holder(db);
@@ -566,7 +569,7 @@ fn the_held(db: &dyn Database) -> Held<'_> {
 }
 
 /// A describer that says too little: that there is a struct, and not which.
-fn something_is_held(_db: &dyn Database, _scope: salsa::Id, _key: salsa::Id) -> Option<u64> {
+fn something_is_held(_db: &impl Needs, _scope: salsa::Id, _key: salsa::Id) -> Option<u64> {
     Some(1)
 }
 
@@ -579,7 +582,7 @@ fn write_what_is_held(db: &mut Db, setting: Setting, value: usize) {
 }
 
 #[salsa::tracked(returns(copy))]
-fn identity_of_the_held(db: &dyn Database) -> usize {
+fn identity_of_the_held(db: &impl Needs) -> usize {
     *the_held(db).identity(db)
 }
 
@@ -619,12 +622,12 @@ fn a_kept_result_that_is_a_handle_to_a_struct_since_replaced_is_not_given_back()
 }
 
 /// A describer that asks a query, which it must not: asking while a result is compared can ask for the very query being computed.
-fn describes_by_asking(db: &dyn Database, _scope: salsa::Id, _key: salsa::Id) -> Option<u64> {
+fn describes_by_asking(db: &impl Needs, _scope: salsa::Id, _key: salsa::Id) -> Option<u64> {
     Some(asked_by_a_describer(db) as u64)
 }
 
 #[salsa::tracked(returns(copy))]
-fn asked_by_a_describer(db: &dyn Database) -> usize {
+fn asked_by_a_describer(db: &impl Needs) -> usize {
     Setting::get(db).value(db)
 }
 
@@ -660,14 +663,14 @@ struct Size {
 
 /// A map whose entries come out in an order of its own each time it is made, as a `HashMap`'s do.
 #[salsa::tracked(returns(ref), persist)]
-fn squares(db: &dyn Database) -> std::collections::HashMap<usize, usize> {
+fn squares(db: &impl Needs) -> std::collections::HashMap<usize, usize> {
     (0..Size::get(db).value(db)).map(|n| (n, n * n)).collect()
 }
 
 static TOTALS: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn total(db: &dyn Database) -> usize {
+fn total(db: &impl Needs) -> usize {
     TOTALS.fetch_add(1, Ordering::Relaxed);
     Setting::get(db).value(db) * squares(db).values().sum::<usize>()
 }
@@ -709,13 +712,13 @@ static INNER_RUNS: AtomicUsize = AtomicUsize::new(0);
 static OUTER_RUNS: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn only_in_the_flip(db: &dyn Database) -> usize {
+fn only_in_the_flip(db: &impl Needs) -> usize {
     INNER_RUNS.fetch_add(1, Ordering::Relaxed);
     Setting::get(db).value(db) * 10
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn asks_in_the_flip(db: &dyn Database) -> usize {
+fn asks_in_the_flip(db: &impl Needs) -> usize {
     OUTER_RUNS.fetch_add(1, Ordering::Relaxed);
     if Setting::get(db).value(db) == 2 {
         only_in_the_flip(db)
@@ -764,7 +767,7 @@ fn a_result_is_given_back_whose_dependency_nothing_has_asked_for_yet() {
 // A result is kept only as the answer to the values in force when it is kept.
 
 #[salsa::tracked(returns(copy), persist)]
-fn asked_before_the_flip_writes(db: &dyn Database) -> usize {
+fn asked_before_the_flip_writes(db: &impl Needs) -> usize {
     Setting::get(db).value(db) * 7
 }
 
@@ -796,12 +799,12 @@ static READER_RUNS: AtomicUsize = AtomicUsize::new(0);
 
 /// The same under every setting of the test.
 #[salsa::tracked(returns(copy), persist)]
-fn is_set(db: &dyn Database) -> bool {
+fn is_set(db: &impl Needs) -> bool {
     Setting::get(db).value(db) > 0
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn reads_whether_set(db: &dyn Database) -> usize {
+fn reads_whether_set(db: &impl Needs) -> usize {
     READER_RUNS.fetch_add(1, Ordering::Relaxed);
     usize::from(is_set(db))
 }
@@ -1103,7 +1106,7 @@ struct Count {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn names(db: &dyn Database) -> usize {
+fn names(db: &impl Needs) -> usize {
     // How many of the numbers their words give back.
     (0..Count::get(db).value(db))
         .filter(|&number| *Word::new(db, number).number(db) == number)
@@ -1111,7 +1114,7 @@ fn names(db: &dyn Database) -> usize {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn the_first_name(db: &dyn Database) -> usize {
+fn the_first_name(db: &impl Needs) -> usize {
     Setting::get(db).value(db) + Word::new(db, 0).number(db)
 }
 
@@ -1205,7 +1208,7 @@ struct Made<'db> {
 /// A struct always, and another only under the flip's setting, as a crate's map makes a cell for each module and one more under a context that declares one. Each is told
 /// apart by what it is made for, as a module cell is.
 #[salsa::tracked(persist, returns(clone))]
-fn made(db: &dyn Database) -> Vec<Made<'_>> {
+fn made(db: &impl Needs) -> Vec<Made<'_>> {
     let mut made = vec![Made::new(db, 10)];
     if Setting::get(db).value(db) == 2 {
         made.push(Made::new(db, 20));
@@ -1216,7 +1219,7 @@ fn made(db: &dyn Database) -> Vec<Made<'_>> {
 static READS_OF_THE_MADE: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn reads_the_made(db: &dyn Database) -> usize {
+fn reads_the_made(db: &impl Needs) -> usize {
     READS_OF_THE_MADE.fetch_add(1, Ordering::Relaxed);
     made(db).iter().map(|made| made.holds(db)).sum()
 }
@@ -1290,12 +1293,12 @@ struct Asked<'db> {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn of_the_asked<'db>(db: &'db dyn Database, asked: Asked<'db>) -> usize {
+fn of_the_asked<'db>(db: &'db impl Needs, asked: Asked<'db>) -> usize {
     *asked.number(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn asked_key(db: &dyn Database) -> Asked<'_> {
+fn asked_key(db: &impl Needs) -> Asked<'_> {
     Asked::new(db, Setting::get(db).value(db))
 }
 
@@ -1319,7 +1322,7 @@ fn a_query_fingerprint_validates_an_idle_interned_key_first() {
 
 /// Interns its key only under the first context's setting.
 #[salsa::tracked(returns(copy), persist)]
-fn asks_in_one_context(db: &dyn Database) -> usize {
+fn asks_in_one_context(db: &impl Needs) -> usize {
     match Setting::get(db).value(db) {
         2 => of_the_asked(db, Asked::new(db, 7)),
         _ => 0,
@@ -1352,7 +1355,7 @@ static OF_RUNS: AtomicUsize = AtomicUsize::new(0);
 
 /// A query keyed on an input, as the queries of a crate are.
 #[salsa::tracked(returns(copy), persist)]
-fn of_the_input(db: &dyn Database, of: Of) -> usize {
+fn of_the_input(db: &impl Needs, of: Of) -> usize {
     OF_RUNS.fetch_add(1, Ordering::Relaxed);
     of.number(db) * Setting::get(db).value(db)
 }

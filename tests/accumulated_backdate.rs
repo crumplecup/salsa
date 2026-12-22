@@ -1,4 +1,4 @@
-#![cfg(all(feature = "inventory", feature = "accumulator"))]
+#![cfg(all(feature = "accumulator"))]
 
 //! Tests that accumulated values are correctly accounted for
 //! when backdating a value.
@@ -8,6 +8,18 @@ use common::LogDatabase;
 use expect_test::expect;
 use salsa::{Accumulator, Setter};
 use test_log::test;
+
+trait Needs: salsa::Database + LogDatabase + salsa::Has<File> + salsa::Has<Log> + salsa::Has<compile> + salsa::Has<parse> {}
+
+common::databases!(jars(File, Log, compile, parse));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input(debug)]
 struct File {
@@ -19,12 +31,12 @@ struct File {
 struct Log(#[allow(dead_code)] String);
 
 #[salsa::tracked(returns(copy))]
-fn compile(db: &dyn LogDatabase, input: File) -> u32 {
+fn compile(db: &impl Needs, input: File) -> u32 {
     parse(db, input)
 }
 
 #[salsa::tracked(returns(copy))]
-fn parse(db: &dyn LogDatabase, input: File) -> u32 {
+fn parse(db: &impl Needs, input: File) -> u32 {
     let value: Result<u32, _> = input.content(db).parse();
 
     match value {
@@ -38,7 +50,7 @@ fn parse(db: &dyn LogDatabase, input: File) -> u32 {
 
 #[test]
 fn backdate() {
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
 
     let input = File::new(&db, "0".to_string());
 
@@ -59,7 +71,7 @@ fn backdate() {
 
 #[test]
 fn backdate_no_diagnostics() {
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
 
     let input = File::new(&db, "a".to_string());
 

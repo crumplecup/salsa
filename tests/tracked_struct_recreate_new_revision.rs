@@ -1,10 +1,21 @@
-#![cfg(feature = "inventory")]
 
 //! Test that re-creating a `tracked` struct after it was deleted in a previous
 //! revision doesn't panic.
 #![allow(warnings)]
 
 use salsa::Setter;
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<TrackedStruct<'static>> + salsa::Has<tracked_fn> {}
+
+#[salsa::db(jars(MyInput, TrackedStruct<'static>, tracked_fn))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct MyInput {
@@ -19,7 +30,7 @@ struct TrackedStruct<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &dyn salsa::Database, input: MyInput) -> Option<TrackedStruct<'_>> {
+fn tracked_fn(db: &impl Needs, input: MyInput) -> Option<TrackedStruct<'_>> {
     if input.field(db) == 1 {
         Some(TrackedStruct::new(db, 1))
     } else {
@@ -29,7 +40,7 @@ fn tracked_fn(db: &dyn salsa::Database, input: MyInput) -> Option<TrackedStruct<
 
 #[test]
 fn execute() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = MyInput::new(&db, 1);
     assert!(tracked_fn(&db, input).is_some());
     input.set_field(&mut db).to(0);

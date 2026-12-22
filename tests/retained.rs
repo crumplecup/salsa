@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! A value that holds handles a collection traces is kept across revisions without being a `SalsaValue`,
 //! and without an `unsafe impl` in the type that holds them.
@@ -6,6 +5,18 @@
 use std::marker::PhantomData;
 
 use salsa::{Database, Handle, Setter, Trace, Tracer};
+
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Holder<'static>> + salsa::Has<Interned<'static>> + salsa::Has<Key<'static>> + salsa::Has<Maker<'static>> + salsa::Has<pair_of> + salsa::Has<holder_of> + salsa::Has<plain> + salsa::Has<pair_of_key> + salsa::Has<make> + salsa::Has<pair_of_maker> + salsa::Has<by_thing> {}
+
+#[salsa::db(jars(Input, Holder<'static>, Interned<'static>, Key<'static>, Maker<'static>, pair_of, holder_of, plain, pair_of_key, make, pair_of_maker, by_thing))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 /// A handle to something a collection frees, named by the database lifetime.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -49,7 +60,7 @@ struct Holder<'db> {
 }
 
 #[salsa::tracked]
-fn pair_of<'db>(db: &'db dyn Database, input: Input) -> Pair<'db> {
+fn pair_of<'db>(db: &'db impl Needs, input: Input) -> Pair<'db> {
     let n = *input.n(db);
     Pair {
         first: Thing(n, PhantomData),
@@ -59,13 +70,13 @@ fn pair_of<'db>(db: &'db dyn Database, input: Input) -> Pair<'db> {
 }
 
 #[salsa::tracked]
-fn holder_of<'db>(db: &'db dyn Database, input: Input) -> Holder<'db> {
+fn holder_of<'db>(db: &'db impl Needs, input: Input) -> Holder<'db> {
     Holder::new(db, pair_of(db, input).clone())
 }
 
 #[test]
 fn a_derived_value_is_a_query_output_and_a_field_and_says_every_handle() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = Input::new(&db, 10);
     assert_eq!(pair_of(&db, input).count, 3);
     assert_eq!(holder_of(&db, input).pair(&db).first.0, 10);
@@ -78,7 +89,7 @@ fn a_derived_value_is_a_query_output_and_a_field_and_says_every_handle() {
 }
 
 #[salsa::tracked]
-fn plain(db: &dyn Database, input: Input) -> u32 {
+fn plain(db: &impl Needs, input: Input) -> u32 {
     u32::try_from(*input.n(db)).unwrap()
 }
 
@@ -87,7 +98,7 @@ fn plain(db: &dyn Database, input: Input) -> u32 {
 #[cfg(feature = "persistence")]
 #[test]
 fn the_walker_says_every_handle_the_memos_hold() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let a = Input::new(&db, 100);
     let b = Input::new(&db, 200);
     pair_of(&db, a);
@@ -113,7 +124,7 @@ fn the_walker_says_every_handle_the_memos_hold() {
 #[cfg(feature = "persistence")]
 #[test]
 fn the_walker_says_the_handles_in_struct_fields() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let a = Input::new(&db, 500);
     holder_of(&db, a);
 
@@ -131,7 +142,7 @@ struct Interned<'db> {
 #[cfg(feature = "persistence")]
 #[test]
 fn the_walker_says_the_handles_in_interned_fields() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     Interned::new(&db, Thing(900, PhantomData));
     Interned::new(&db, Thing(901, PhantomData));
 
@@ -145,7 +156,7 @@ fn the_walker_says_the_handles_in_interned_fields() {
 #[cfg(feature = "persistence")]
 #[test]
 fn the_exclusive_proof_says_the_handles_too() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let a = Input::new(&db, 700);
     pair_of(&db, a);
 
@@ -203,7 +214,7 @@ struct Key<'db> {
 }
 
 #[salsa::tracked]
-fn pair_of_key<'db>(db: &'db dyn Database, key: Key<'db>) -> Pair<'db> {
+fn pair_of_key<'db>(db: &'db impl Needs, key: Key<'db>) -> Pair<'db> {
     let n = *key.n(db);
     Pair {
         first: Thing(n, PhantomData),
@@ -218,12 +229,12 @@ struct Maker<'db> {
 }
 
 #[salsa::tracked]
-fn make<'db>(db: &'db dyn Database, input: Input) -> Maker<'db> {
+fn make<'db>(db: &'db impl Needs, input: Input) -> Maker<'db> {
     Maker::new(db, *input.n(db))
 }
 
 #[salsa::tracked]
-fn pair_of_maker<'db>(db: &'db dyn Database, maker: Maker<'db>) -> Pair<'db> {
+fn pair_of_maker<'db>(db: &'db impl Needs, maker: Maker<'db>) -> Pair<'db> {
     let n = *maker.n(db);
     Pair {
         first: Thing(n, PhantomData),
@@ -237,7 +248,7 @@ fn pair_of_maker<'db>(db: &'db dyn Database, maker: Maker<'db>) -> Pair<'db> {
 #[cfg(feature = "persistence")]
 #[test]
 fn the_walker_says_the_memos_in_the_slots_of_interned_values_and_tracked_structs() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let key = Key::new(&db, 1000);
     pair_of_key(&db, key);
     let input = Input::new(&db, 2000);
@@ -251,7 +262,7 @@ fn the_walker_says_the_memos_in_the_slots_of_interned_values_and_tracked_structs
 }
 
 #[salsa::tracked]
-fn by_thing<'db>(db: &'db dyn Database, input: Input, thing: Thing<'db>) -> usize {
+fn by_thing<'db>(db: &'db impl Needs, input: Input, thing: Thing<'db>) -> usize {
     *input.n(db) + thing.0
 }
 
@@ -260,7 +271,7 @@ fn by_thing<'db>(db: &'db dyn Database, input: Input, thing: Thing<'db>) -> usiz
 #[cfg(feature = "persistence")]
 #[test]
 fn the_walker_says_the_handles_in_the_arguments_of_a_query() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = Input::new(&db, 1);
     assert_eq!(*by_thing(&db, input, Thing(3000, PhantomData)), 3001);
 

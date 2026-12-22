@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Test that if field X of an input changes but not field Y,
 //! functions that depend on X re-execute, but those depending only on Y do not
@@ -10,6 +9,18 @@ use common::LogDatabase;
 use expect_test::expect;
 use salsa::Setter;
 
+trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<result_depends_on_x> + salsa::Has<result_depends_on_y> {}
+
+common::databases!(jars(MyInput, result_depends_on_x, result_depends_on_y));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
+
 #[salsa::input(debug)]
 struct MyInput {
     #[returns(copy)]
@@ -19,13 +30,13 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn result_depends_on_x(db: &dyn LogDatabase, input: MyInput) -> u32 {
+fn result_depends_on_x(db: &impl Needs, input: MyInput) -> u32 {
     db.push_log(format!("result_depends_on_x({input:?})"));
     input.x(db) + 1
 }
 
 #[salsa::tracked(returns(copy))]
-fn result_depends_on_y(db: &dyn LogDatabase, input: MyInput) -> u32 {
+fn result_depends_on_y(db: &impl Needs, input: MyInput) -> u32 {
     db.push_log(format!("result_depends_on_y({input:?})"));
     input.y(db) - 1
 }
@@ -34,7 +45,7 @@ fn result_depends_on_y(db: &dyn LogDatabase, input: MyInput) -> u32 {
 fn execute() {
     // result_depends_on_x = x + 1
     // result_depends_on_y = y - 1
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
 
     let input = MyInput::new(&db, 22, 33);
     assert_eq!(result_depends_on_x(&db, input), 23);

@@ -1,4 +1,15 @@
-#![cfg(feature = "inventory")]
+
+trait Needs: salsa::Database + salsa::Has<Interned<'static>> + salsa::Has<foo> {}
+
+#[salsa::db(jars(Interned<'static>, foo))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::interned]
 struct Interned<'db> {
@@ -7,11 +18,11 @@ struct Interned<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn foo<'a>(_db: &'a dyn salsa::Database, _: Interned<'_>, _: Interned<'a>) {}
+fn foo<'a>(_db: &'a impl Needs, _: Interned<'_>, _: Interned<'a>) {}
 
 #[test]
 fn the_test() {
-    let db = salsa::DatabaseImpl::new();
+    let db = TestDb::default();
     let i = Interned::new(&db, 123);
     foo(&db, i, i);
 }

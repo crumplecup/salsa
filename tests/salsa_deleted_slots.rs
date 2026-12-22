@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A database saved after a tracked struct was deleted is restored, and what is made again has the ids it had.
 //!
@@ -9,6 +9,10 @@
 
 use salsa::plumbing::AsId;
 use salsa::{Database, Setter, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Module<'static>> + salsa::Has<modules> {}
+
+impl Needs for Db {}
 
 #[salsa::input(persist, singleton)]
 struct Source {
@@ -22,18 +26,17 @@ struct Module<'db> {
     name: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Source, Module<'static>, modules))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 /// Not saved. Makes the modules the source says: the second of four is not made when the source is 2.
 #[salsa::tracked(returns(ref))]
-fn modules(db: &dyn Database) -> Vec<Module<'_>> {
+fn modules(db: &impl Needs) -> Vec<Module<'_>> {
     let names: &[usize] = if Source::get(db).value(db) == 2 {
         &[0, 2, 3]
     } else {

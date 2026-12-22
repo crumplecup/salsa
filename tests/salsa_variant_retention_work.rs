@@ -18,6 +18,10 @@ use std::sync::{Mutex, MutexGuard};
 use salsa::{Database, Storage};
 use serde::{Deserialize, Serialize};
 
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Output<'static>> + salsa::Has<Diagnostic> + salsa::Has<native> {}
+
+impl Needs for Db {}
+
 static SERIALIZATIONS: AtomicUsize = AtomicUsize::new(0);
 
 /// The tests count serializations of one type, so they run one at a time.
@@ -57,20 +61,19 @@ struct Output<'db> {
 struct Diagnostic;
 
 #[salsa::tracked(returns(copy))]
-fn native(db: &dyn Database, input: Input) -> usize {
+fn native(db: &impl Needs, input: Input) -> usize {
     let previous = input
         .previous(db)
         .map_or(0, |previous| native(db, previous));
     *Output::new(db, previous + input.value(db).0).value(db)
 }
 
-#[salsa::db]
+#[salsa::db(jars(Input, Output<'static>, Diagnostic, native))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 /// How many times an input value is serialized while the results of `count` inputs are kept: a chain, or inputs that all read the first.

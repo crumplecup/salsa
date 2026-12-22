@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Test that a `tracked` fn with lru options
 //! compiles and executes successfully.
@@ -11,6 +10,18 @@ use common::LogDatabase;
 
 use salsa::Database as _;
 use test_log::test;
+
+trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<get_hot_potato> + salsa::Has<get_hot_potato2> {}
+
+common::databases!(jars(MyInput, get_hot_potato, get_hot_potato2));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[derive(Debug, PartialEq, Eq)]
 struct HotPotato(u32);
@@ -39,13 +50,13 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(clone), lru = 8)]
-fn get_hot_potato(db: &dyn LogDatabase, input: MyInput) -> Arc<HotPotato> {
+fn get_hot_potato(db: &impl Needs, input: MyInput) -> Arc<HotPotato> {
     db.push_log(format!("get_hot_potato({:?})", input.field(db)));
     Arc::new(HotPotato::new(input.field(db)))
 }
 
 #[salsa::tracked(returns(copy))]
-fn get_hot_potato2(db: &dyn LogDatabase, input: MyInput) -> u32 {
+fn get_hot_potato2(db: &impl Needs, input: MyInput) -> u32 {
     db.push_log(format!("get_hot_potato2({:?})", input.field(db)));
     get_hot_potato(db, input).0
 }
@@ -56,7 +67,7 @@ fn load_n_potatoes() -> usize {
 
 #[test]
 fn lru_works() {
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
     assert_eq!(load_n_potatoes(), 0);
 
     for i in 0..32u32 {
@@ -73,7 +84,7 @@ fn lru_works() {
 
 #[test]
 fn lru_can_be_changed_at_runtime() {
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
     assert_eq!(load_n_potatoes(), 0);
 
     let inputs: Vec<(u32, MyInput)> = (0..32).map(|i| (i, MyInput::new(&db, i))).collect();
@@ -119,7 +130,7 @@ fn lru_can_be_changed_at_runtime() {
 
 #[test]
 fn lru_keeps_dependency_info() {
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
     let capacity = 8;
 
     // Invoke `get_hot_potato2` 33 times. This will (in turn) invoke
@@ -149,12 +160,12 @@ fn lru_keeps_dependency_info() {
 #[test]
 fn eviction_defaults_to_lru() {
     #[salsa::tracked(returns(copy), eviction(capacity = 1))]
-    fn read(db: &dyn LogDatabase, input: MyInput) -> u32 {
+    fn read(db: &impl Needs, input: MyInput) -> u32 {
         db.push_log(format!("read({})", input.field(db)));
         input.field(db)
     }
 
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
     let [a, b, c] = [0, 1, 2].map(|field| MyInput::new(&db, field));
     read::set_eviction_capacity(&mut db, 2);
     read(&db, a);

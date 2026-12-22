@@ -1,9 +1,20 @@
-#![cfg(feature = "inventory")]
 
 //! Tests that fields attributed with `#[default]` are initialized with `Default::default()`.
 
 use salsa::Durability;
 use test_log::test;
+
+trait Needs: salsa::Database + salsa::Has<MyInput> {}
+
+#[salsa::db(jars(MyInput))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct MyInput {
@@ -16,7 +27,7 @@ struct MyInput {
 
 #[test]
 fn new_constructor() {
-    let db = salsa::DatabaseImpl::new();
+    let db = TestDb::default();
 
     let input = MyInput::new(&db, true);
 
@@ -26,7 +37,7 @@ fn new_constructor() {
 
 #[test]
 fn builder_specify_optional() {
-    let db = salsa::DatabaseImpl::new();
+    let db = TestDb::default();
 
     let input = MyInput::builder(true).optional(20).new(&db);
 
@@ -36,7 +47,7 @@ fn builder_specify_optional() {
 
 #[test]
 fn builder_default_optional_value() {
-    let db = salsa::DatabaseImpl::new();
+    let db = TestDb::default();
 
     let input = MyInput::builder(true)
         .required_durability(Durability::HIGH)

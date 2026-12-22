@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! What the lifetime erasure and the leaked origin allocation do to memory, for Miri to watch: values that own heap
 //! data and hold the database lifetime are erased into a slot, read back, replaced, backdated and dropped, and an
@@ -6,6 +5,18 @@
 //! (`just miri-memos`) a wrong lifetime, a leak or a double free is an error.
 
 use salsa::{Database, Setter};
+
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Name<'static>> + salsa::Has<Node<'static>> + salsa::Has<Made<'static>> + salsa::Has<names> + salsa::Has<node> + salsa::Has<summary> + salsa::Has<maker> + salsa::Has<specified> {}
+
+#[salsa::db(jars(Input, Name<'static>, Node<'static>, Made<'static>, names, node, summary, maker, specified))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct Input {
@@ -31,14 +42,14 @@ struct Node<'db> {
 
 /// An output that owns heap data and holds the database lifetime through a handle.
 #[salsa::tracked(returns(ref))]
-fn names<'db>(db: &'db dyn Database, input: Input) -> Vec<Name<'db>> {
+fn names<'db>(db: &'db impl Needs, input: Input) -> Vec<Name<'db>> {
     (0..*input.n(db))
         .map(|i| Name::new(db, format!("{}{i}", input.text(db)), vec![i.to_string(); i]))
         .collect()
 }
 
 #[salsa::tracked]
-fn node<'db>(db: &'db dyn Database, input: Input) -> Node<'db> {
+fn node<'db>(db: &'db impl Needs, input: Input) -> Node<'db> {
     let name = names(db, input)
         .first()
         .copied()
@@ -52,7 +63,7 @@ fn node<'db>(db: &'db dyn Database, input: Input) -> Node<'db> {
 }
 
 #[salsa::tracked(returns(ref))]
-fn summary(db: &dyn Database, input: Input) -> String {
+fn summary(db: &impl Needs, input: Input) -> String {
     let node = node(db, input);
     format!(
         "{} {} {}",
@@ -64,7 +75,7 @@ fn summary(db: &dyn Database, input: Input) -> String {
 
 #[test]
 fn erased_outputs_and_fields_survive_replacement_and_drop() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = Input::new(&db, 3, "a".to_owned());
 
     assert_eq!(names(&db, input).len(), 3);
@@ -97,7 +108,7 @@ struct Made<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn maker<'db>(db: &'db dyn Database, input: Input) -> Made<'db> {
+fn maker<'db>(db: &'db impl Needs, input: Input) -> Made<'db> {
     let made = Made::new(db, input.text(db).clone());
     if *input.n(db) != 0 {
         specified::specify(db, made, format!("specified {}", input.text(db)));
@@ -106,13 +117,13 @@ fn maker<'db>(db: &'db dyn Database, input: Input) -> Made<'db> {
 }
 
 #[salsa::tracked(specify, returns(ref))]
-fn specified<'db>(_db: &'db dyn Database, made: Made<'db>) -> String {
+fn specified<'db>(_db: &'db impl Needs, made: Made<'db>) -> String {
     format!("computed {}", made.value(_db))
 }
 
 #[test]
 fn an_assigned_origin_is_made_replaced_and_freed() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = Input::new(&db, 1, "x".to_owned());
 
     let made = maker(&db, input);

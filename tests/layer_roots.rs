@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! What a memo layer holds is a root of a collection while it is held outside the database: it can be put back, and the
 //! handles in it name what the collection must not free.
@@ -9,6 +9,18 @@ use std::collections::BTreeSet;
 use std::marker::PhantomData;
 
 use salsa::{Database, Handle, Setter, Tracer};
+
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Holder<'static>> + salsa::Has<borrowed> + salsa::Has<holder_of> {}
+
+#[salsa::db(jars(Input, Holder<'static>, borrowed, holder_of))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Token<'db>(usize, PhantomData<&'db ()>);
@@ -29,7 +41,7 @@ struct Input {
 }
 
 #[salsa::tracked]
-fn borrowed<'db>(db: &'db dyn Database, input: Input) -> Token<'db> {
+fn borrowed<'db>(db: &'db impl Needs, input: Input) -> Token<'db> {
     Token(*input.value(db), PhantomData)
 }
 
@@ -42,7 +54,7 @@ impl Tracer for Roots {
     }
 }
 
-fn roots(db: &mut salsa::DatabaseImpl) -> BTreeSet<usize> {
+fn roots(db: &mut salsa::TestDb) -> BTreeSet<usize> {
     let mut roots = Roots::default();
     db.exclusive().trace_handles(&mut roots);
     roots.0
@@ -53,8 +65,8 @@ fn set(addresses: impl IntoIterator<Item = usize>) -> BTreeSet<usize> {
 }
 
 /// A database that has read 100, then flipped to read 200 and flipped back, which leaves the layer of the flip.
-fn flipped() -> (salsa::DatabaseImpl, Input, salsa::MemoLayer) {
-    let mut db = salsa::DatabaseImpl::new();
+fn flipped() -> (salsa::TestDb, Input, salsa::MemoLayer) {
+    let mut db = TestDb::default();
     let input = Input::new(&db, 100);
     assert_eq!(borrowed(&db, input).0, 100);
     db.record_memo_layer();
@@ -68,7 +80,7 @@ fn flipped() -> (salsa::DatabaseImpl, Input, salsa::MemoLayer) {
 
 #[test]
 fn a_resident_output_is_a_root() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = Input::new(&db, 100);
     assert_eq!(borrowed(&db, input).0, 100);
     assert_eq!(roots(&mut db), set([100]));
@@ -98,7 +110,7 @@ fn a_layer_that_is_dropped_is_no_longer_a_root() {
 
 #[test]
 fn what_a_recording_has_replaced_is_a_root_before_it_ends() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = Input::new(&db, 100);
     assert_eq!(borrowed(&db, input).0, 100);
     db.record_memo_layer();
@@ -133,12 +145,12 @@ struct Holder<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn holder_of<'db>(db: &'db dyn Database, input: Input) -> Holder<'db> {
+fn holder_of<'db>(db: &'db impl Needs, input: Input) -> Holder<'db> {
     Holder::new(db, Token(*input.value(db), PhantomData))
 }
 
-fn database_that_keeps_fields() -> (salsa::DatabaseImpl, Input) {
-    let mut db = salsa::DatabaseImpl::new();
+fn database_that_keeps_fields() -> (salsa::TestDb, Input) {
+    let mut db = TestDb::default();
     let input = Input::new(&db, 100);
     assert!(<dyn Database>::keep_fields_over_layers::<
         Holder<'static>,

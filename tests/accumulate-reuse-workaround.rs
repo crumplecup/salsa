@@ -1,14 +1,26 @@
-#![cfg(all(feature = "inventory", feature = "accumulator"))]
+#![cfg(all(feature = "accumulator"))]
 
 //! Demonstrates the workaround of wrapping calls to
 //! `accumulated` in a tracked function to get better
 //! reuse.
 
 mod common;
-use common::{LogDatabase, LoggerDatabase};
+use common::LogDatabase;
 use expect_test::expect;
 use salsa::{Accumulator, Setter};
 use test_log::test;
+
+trait Needs: salsa::Database + LogDatabase + salsa::Has<List> + salsa::Has<Integers> + salsa::Has<compute> + salsa::Has<accumulated> {}
+
+common::databases!(jars(List, Integers, compute, accumulated));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input(debug)]
 struct List {
@@ -23,7 +35,7 @@ struct List {
 struct Integers(u32);
 
 #[salsa::tracked(returns(copy))]
-fn compute(db: &dyn LogDatabase, input: List) -> u32 {
+fn compute(db: &impl Needs, input: List) -> u32 {
     db.push_log(format!("compute({input:?})",));
 
     // always pushes 0
@@ -39,7 +51,7 @@ fn compute(db: &dyn LogDatabase, input: List) -> u32 {
 }
 
 #[salsa::tracked(returns(ref))]
-fn accumulated(db: &dyn LogDatabase, input: List) -> Vec<u32> {
+fn accumulated(db: &impl Needs, input: List) -> Vec<u32> {
     db.push_log(format!("accumulated({input:?})"));
     compute::accumulated::<Integers>(db, input)
         .into_iter()

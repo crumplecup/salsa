@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Basic deletion test:
 //!
@@ -10,6 +9,18 @@ use expect_test::expect;
 use salsa::Setter;
 use test_log::test;
 
+trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<final_result> + salsa::Has<create_tracked_structs> + salsa::Has<contribution_from_struct> {}
+
+common::databases!(jars(MyInput, MyTracked<'static>, final_result, create_tracked_structs, contribution_from_struct));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
+
 #[salsa::input(debug)]
 struct MyInput {
     #[returns(copy)]
@@ -17,7 +28,7 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn final_result(db: &dyn LogDatabase, input: MyInput) -> u32 {
+fn final_result(db: &impl Needs, input: MyInput) -> u32 {
     db.push_log(format!("final_result({input:?})"));
     let mut sum = 0;
     for tracked_struct in create_tracked_structs(db, input) {
@@ -33,7 +44,7 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(clone))]
-fn create_tracked_structs(db: &dyn LogDatabase, input: MyInput) -> Vec<MyTracked<'_>> {
+fn create_tracked_structs(db: &impl Needs, input: MyInput) -> Vec<MyTracked<'_>> {
     db.push_log(format!("intermediate_result({input:?})"));
     (0..input.field(db))
         .map(|i| MyTracked::new(db, i))
@@ -41,13 +52,13 @@ fn create_tracked_structs(db: &dyn LogDatabase, input: MyInput) -> Vec<MyTracked
 }
 
 #[salsa::tracked(returns(copy))]
-fn contribution_from_struct<'db>(db: &'db dyn LogDatabase, tracked: MyTracked<'db>) -> u32 {
+fn contribution_from_struct<'db>(db: &'db impl Needs, tracked: MyTracked<'db>) -> u32 {
     tracked.field(db) * 2
 }
 
 #[test]
 fn basic() {
-    let mut db = common::DiscardLoggerDatabase::default();
+    let mut db = DiscardLoggerDatabase::default();
 
     // Creates 3 tracked structs
     let input = MyInput::new(&db, 3);

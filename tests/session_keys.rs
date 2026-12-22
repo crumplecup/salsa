@@ -1,8 +1,19 @@
-#![cfg(feature = "inventory")]
 
 //! Sessions with the other kinds of salsa struct as keys: tracked, interned, and a supertype of them.
 
 use salsa::Database;
+
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Name<'static>> + salsa::Has<Node<'static>> + salsa::Has<make> + salsa::Has<weight_of> + salsa::Has<length_of> + salsa::Has<describe> {}
+
+#[salsa::db(jars(Cell, Name<'static>, Node<'static>, make, weight_of, length_of, describe))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct Cell {
@@ -28,22 +39,22 @@ enum Thing<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn make<'db>(db: &'db dyn Database, cell: Cell) -> Node<'db> {
+fn make<'db>(db: &'db impl Needs, cell: Cell) -> Node<'db> {
     Node::new(db, *cell.value(db) + 100)
 }
 
 #[salsa::tracked(returns(copy))]
-fn weight_of<'db>(db: &'db dyn Database, node: Node<'db>) -> u32 {
+fn weight_of<'db>(db: &'db impl Needs, node: Node<'db>) -> u32 {
     *node.weight(db) * 2
 }
 
 #[salsa::tracked(returns(copy))]
-fn length_of<'db>(db: &'db dyn Database, name: Name<'db>) -> usize {
+fn length_of<'db>(db: &'db impl Needs, name: Name<'db>) -> usize {
     name.text(db).len()
 }
 
 #[salsa::tracked(returns(copy))]
-fn describe<'db>(db: &'db dyn Database, thing: Thing<'db>) -> u32 {
+fn describe<'db>(db: &'db impl Needs, thing: Thing<'db>) -> u32 {
     match thing {
         Thing::Cell(cell) => *cell.value(db),
         Thing::Name(name) => name.text(db).len() as u32,
@@ -53,7 +64,7 @@ fn describe<'db>(db: &'db dyn Database, thing: Thing<'db>) -> u32 {
 
 #[test]
 fn queries_keyed_by_tracked_interned_and_supertype_keys_run_in_a_session() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 5);
     let node = make(&db, cell);
     let name = Name::new(&db, "hello".to_string());
@@ -67,7 +78,7 @@ fn queries_keyed_by_tracked_interned_and_supertype_keys_run_in_a_session() {
         describe(&db, Thing::Node(node)),
     );
 
-    salsa::with_session(&db as &dyn Database, |session| {
+    salsa::with_session(&db as &impl Needs, |session| {
         let in_session = (
             weight_of::in_session(session, session.adopt(node).unwrap()),
             length_of::in_session(session, session.adopt(name).unwrap()),
@@ -84,19 +95,19 @@ fn queries_keyed_by_tracked_interned_and_supertype_keys_run_in_a_session() {
 #[salsa::tracked]
 impl<'db> Node<'db> {
     #[salsa::tracked(returns(copy))]
-    fn tripled(self, db: &'db dyn Database) -> u32 {
+    fn tripled(self, db: &'db impl Needs) -> u32 {
         *self.weight(db) * 3
     }
 }
 
 #[test]
 fn fields_of_interned_and_tracked_structs_are_read_from_the_slot_a_session_kept() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 5);
     let node = make(&db, cell);
     let name = Name::new(&db, "hello".to_string());
 
-    salsa::with_session(&db as &dyn Database, |session| {
+    salsa::with_session(&db as &impl Needs, |session| {
         // An interned struct that was made elsewhere is adopted, and one made in the session is not.
         let adopted = session.adopt_slot(name).unwrap();
         assert_eq!(Name::text_in(adopted, session), name.text(&db));
@@ -122,11 +133,11 @@ fn fields_of_interned_and_tracked_structs_are_read_from_the_slot_a_session_kept(
 /// attached, and is the same query as outside it.
 #[test]
 fn a_tracked_method_is_called_on_the_database_of_a_session() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 5);
     let node = make(&db, cell);
     let plain = node.tripled(&db);
-    salsa::with_session(&db as &dyn Database, |session| {
+    salsa::with_session(&db as &impl Needs, |session| {
         assert_eq!(node.tripled(session.db()), plain);
         assert_eq!(plain, 315);
     })

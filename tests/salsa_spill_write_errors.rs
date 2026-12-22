@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 use salsa::plumbing::AsId;
 use salsa::{
@@ -11,6 +11,10 @@ use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Alternate<'static>> + salsa::Has<Reusable<'static>> + salsa::Has<Produced<'static>> + salsa::Has<memo> + salsa::Has<transient> + salsa::Has<either_payload> + salsa::Has<paired_payload> + salsa::Has<reusable> + salsa::Has<reusable_payload> + salsa::Has<produced> + salsa::Has<produced_payload> {}
+
+impl Needs for Db {}
 
 #[salsa::input(persist)]
 struct Input {
@@ -44,7 +48,7 @@ fn decode<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::E
     serde::Deserialize::deserialize(deserializer)
 }
 
-fn compute(db: &dyn Database, input: Input) -> Payload {
+fn compute(db: &impl Needs, input: Input) -> Payload {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     Payload {
         value: input.value(db),
@@ -53,12 +57,12 @@ fn compute(db: &dyn Database, input: Input) -> Payload {
 }
 
 #[salsa::tracked(persist, returns(ref))]
-fn memo(db: &dyn Database, input: Input) -> Payload {
+fn memo(db: &impl Needs, input: Input) -> Payload {
     compute(db, input)
 }
 
 #[salsa::tracked(returns(ref))]
-fn transient(db: &dyn Database, input: Input) -> Payload {
+fn transient(db: &impl Needs, input: Input) -> Payload {
     compute(db, input)
 }
 
@@ -74,7 +78,7 @@ enum Either<'db> {
 }
 
 #[salsa::tracked(persist, returns(ref))]
-fn either_payload(db: &dyn Database, key: Either<'_>) -> Payload {
+fn either_payload(db: &impl Needs, key: Either<'_>) -> Payload {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     Payload {
         value: match key {
@@ -86,7 +90,7 @@ fn either_payload(db: &dyn Database, key: Either<'_>) -> Payload {
 }
 
 #[salsa::tracked(persist, returns(ref))]
-fn paired_payload(db: &dyn Database, first: Input, second: Input) -> Payload {
+fn paired_payload(db: &impl Needs, first: Input, second: Input) -> Payload {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     Payload {
         value: first.value(db) + second.value(db),
@@ -110,12 +114,12 @@ struct Reusable<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn reusable(db: &dyn Database, input: Input) -> Reusable<'_> {
+fn reusable(db: &impl Needs, input: Input) -> Reusable<'_> {
     Reusable::new(db, ReusableNumber(input.value(db)))
 }
 
 #[salsa::tracked(persist, returns(ref))]
-fn reusable_payload(db: &dyn Database, key: Reusable<'_>) -> Payload {
+fn reusable_payload(db: &impl Needs, key: Reusable<'_>) -> Payload {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     Payload {
         value: key.number(db).0,
@@ -130,12 +134,12 @@ struct Produced<'db> {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn produced(db: &dyn Database, input: Input) -> Produced<'_> {
+fn produced(db: &impl Needs, input: Input) -> Produced<'_> {
     Produced::new(db, input.value(db))
 }
 
 #[salsa::tracked(persist, returns(ref))]
-fn produced_payload(db: &dyn Database, key: Produced<'_>) -> Payload {
+fn produced_payload(db: &impl Needs, key: Produced<'_>) -> Payload {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     Payload {
         value: *key.value(db),
@@ -143,13 +147,12 @@ fn produced_payload(db: &dyn Database, key: Produced<'_>) -> Payload {
     }
 }
 
-#[salsa::db]
+#[salsa::db(jars(Input, Alternate<'static>, Reusable<'static>, Produced<'static>, memo, transient, either_payload, paired_payload, reusable, reusable_payload, produced, produced_payload))]
 #[derive(Clone, Default)]
 struct Db {
     storage: salsa::Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 #[derive(Clone, Copy)]
@@ -259,7 +262,7 @@ impl Fixture {
         });
         salsa::set_spill_store(Some(store.clone()));
         let mut db = Db::default();
-        fn owners(db: &dyn Database, id: Id) -> QueryOwnership {
+        fn owners(db: &impl Needs, id: Id) -> QueryOwnership {
             use salsa::plumbing::FromId;
             QueryOwnership::owned(Input::from_id(id).owner(db))
         }
@@ -356,7 +359,7 @@ fn failed_writes_preserve_the_entire_batch_and_foreign_source_chains() {
 }
 
 #[track_caller]
-fn spill_helper(db: &mut dyn Database) -> Result<salsa::SpillReport, eyre::Report> {
+fn spill_helper(db: &mut impl Needs) -> Result<salsa::SpillReport, eyre::Report> {
     db.try_spill_persisted().map_err(eyre::Report::new)
 }
 
@@ -414,7 +417,7 @@ fn input_selection_limits_writes_and_release_and_an_empty_selection_does_not_flu
     fixture.mode(Mode::FlushIo);
     let selected = [fixture.inputs[0].as_id(), fixture.inputs[0].as_id()];
     #[track_caller]
-    fn helper(db: &mut dyn Database, inputs: &[Id]) -> Result<salsa::SpillReport, SpillWriteError> {
+    fn helper(db: &mut impl Needs, inputs: &[Id]) -> Result<salsa::SpillReport, SpillWriteError> {
         db.try_spill_persisted_for_inputs(inputs)
     }
     let line = line!() + 1;

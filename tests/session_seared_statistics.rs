@@ -1,8 +1,20 @@
-#![cfg(all(feature = "inventory", feature = "statistics"))]
+#![cfg(all(feature = "statistics"))]
 
 //! What holding a value is for: the reads that repeat one the query already made are the ones that go away.
 
 use salsa::Database;
+
+trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Has<read_each_time> + salsa::Has<read_once> {}
+
+#[salsa::db(jars(Cell, double, read_each_time, read_once))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct Cell {
@@ -10,13 +22,13 @@ struct Cell {
 }
 
 #[salsa::tracked(returns(copy))]
-fn double(db: &dyn Database, cell: Cell) -> u32 {
+fn double(db: &impl Needs, cell: Cell) -> u32 {
     *cell.value(db) * 2
 }
 
 /// Reads it again every time.
 #[salsa::tracked(returns(copy))]
-fn read_each_time(db: &dyn Database, cell: Cell) -> u32 {
+fn read_each_time(db: &impl Needs, cell: Cell) -> u32 {
     salsa::with_query(db, |query| {
         let key = query.adopt(cell).unwrap();
         (0..100).map(|_| double::in_session(query, key)).sum()
@@ -26,7 +38,7 @@ fn read_each_time(db: &dyn Database, cell: Cell) -> u32 {
 
 /// Reads it once.
 #[salsa::tracked(returns(copy))]
-fn read_once(db: &dyn Database, cell: Cell) -> u32 {
+fn read_once(db: &impl Needs, cell: Cell) -> u32 {
     salsa::with_query(db, |query| {
         let key = query.adopt(cell).unwrap();
         let doubled = double::in_query(query, key);
@@ -44,7 +56,7 @@ fn reads_of_double() -> (u64, u64) {
 
 #[test]
 fn reading_each_time_repeats_the_read_and_holding_does_not() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 1);
 
     assert_eq!(read_each_time(&db, cell), 200);
@@ -53,7 +65,7 @@ fn reading_each_time_repeats_the_read_and_holding_does_not() {
 
 #[test]
 fn holding_the_value_is_one_read() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 1);
 
     assert_eq!(read_once(&db, cell), 200);
@@ -63,7 +75,7 @@ fn holding_the_value_is_one_read() {
 #[salsa::tracked]
 impl Cell {
     #[salsa::tracked(returns(copy))]
-    fn tripled(self, db: &dyn Database) -> u32 {
+    fn tripled(self, db: &impl Needs) -> u32 {
         *self.value(db) * 3
     }
 }
@@ -83,7 +95,7 @@ fn hits_of(name: &str) -> Vec<u64> {
 
 #[test]
 fn hits_are_counted_for_the_line_that_made_them() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 1);
 
     // The first call runs the query, and the rest are hits: three from one line and one from the other.
@@ -98,7 +110,7 @@ fn hits_are_counted_for_the_line_that_made_them() {
 
 #[test]
 fn hits_of_a_method_are_counted_for_the_line_that_called_the_method() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let cell = Cell::new(&db, 1);
 
     cell.tripled(&db);

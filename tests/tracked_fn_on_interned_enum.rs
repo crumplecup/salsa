@@ -1,4 +1,15 @@
-#![cfg(feature = "inventory")]
+
+trait Needs: salsa::Database + salsa::Has<Name> + salsa::Has<NameAndAge<'static>> + salsa::Has<Age> + salsa::Has<Input> + salsa::Has<tracked_fn> + salsa::Has<tracked_fn2> {}
+
+#[salsa::db(jars(Name, NameAndAge<'static>, Age, Input, tracked_fn, tracked_fn2))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 //! Test that a `tracked` fn on a `salsa::interned`
 //! compiles and executes successfully.
@@ -38,7 +49,7 @@ enum EnumOfEnum<'db> {
 }
 
 #[salsa::tracked(returns(clone))]
-fn tracked_fn<'db>(db: &'db dyn salsa::Database, enum_: Enum<'db>) -> String {
+fn tracked_fn<'db>(db: &'db impl Needs, enum_: Enum<'db>) -> String {
     match enum_ {
         Enum::Name(name) => name.name(db).clone(),
         Enum::NameAndAge(name_and_age) => name_and_age.name_and_age(db).clone(),
@@ -47,7 +58,7 @@ fn tracked_fn<'db>(db: &'db dyn salsa::Database, enum_: Enum<'db>) -> String {
 }
 
 #[salsa::tracked(returns(clone))]
-fn tracked_fn2<'db>(db: &'db dyn salsa::Database, enum_: EnumOfEnum<'db>) -> String {
+fn tracked_fn2<'db>(db: &'db impl Needs, enum_: EnumOfEnum<'db>) -> String {
     match enum_ {
         EnumOfEnum::Enum(enum_) => tracked_fn(db, enum_),
         EnumOfEnum::Input(input) => input.value(db).clone(),
@@ -56,7 +67,7 @@ fn tracked_fn2<'db>(db: &'db dyn salsa::Database, enum_: EnumOfEnum<'db>) -> Str
 
 #[test]
 fn execute() {
-    let db = salsa::DatabaseImpl::new();
+    let db = TestDb::default();
     let name = Name::new(&db, "Salsa".to_string());
     let name_and_age = NameAndAge::new(&db, "Salsa 3".to_string());
     let age = Age::new(&db, 123);

@@ -1,19 +1,30 @@
-#![cfg(feature = "inventory")]
 
 use salsa::{Database, Setter};
 
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<memoized> + salsa::Has<memoized_a> + salsa::Has<memoized_b> {}
+
+#[salsa::db(jars(MyInput, MyTracked<'static>, memoized, memoized_a, memoized_b))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
 #[salsa::tracked(returns(copy))]
-fn memoized(db: &dyn Database, input: MyInput) -> u32 {
+fn memoized(db: &impl Needs, input: MyInput) -> u32 {
     memoized_a(db, MyTracked::new(db, input.field(db)))
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn memoized_a<'db>(db: &'db dyn Database, tracked: MyTracked<'db>) -> u32 {
+fn memoized_a<'db>(db: &'db impl Needs, tracked: MyTracked<'db>) -> u32 {
     MyTracked::new(db, 0);
     memoized_b(db, tracked)
 }
 fn cycle_initial(
-    _db: &dyn Database,
+    _db: &impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&u32>,
     _input: MyTracked,
@@ -22,7 +33,7 @@ fn cycle_initial(
 }
 
 #[salsa::tracked(returns(copy))]
-fn memoized_b<'db>(db: &'db dyn Database, tracked: MyTracked<'db>) -> u32 {
+fn memoized_b<'db>(db: &'db impl Needs, tracked: MyTracked<'db>) -> u32 {
     let incr = tracked.field(db);
     let a = memoized_a(db, tracked);
     if a > 8 { a } else { a + incr }
@@ -42,7 +53,7 @@ struct MyTracked<'db> {
 
 #[test]
 fn cycle_memoized() {
-    let mut db = salsa::DatabaseImpl::new();
+    let mut db = TestDb::default();
     let input = MyInput::new(&db, 2);
     assert_eq!(memoized(&db, input), 10);
     input.set_field(&mut db).to(3);

@@ -9,6 +9,10 @@
 
 use salsa::{Database, Setter, Storage};
 
+trait Needs: salsa::Database + salsa::Has<Library> + salsa::Has<Cell> + salsa::Has<Group> + salsa::Has<Key<'static>> + salsa::Has<total> + salsa::Has<member> {}
+
+impl Needs for Db {}
+
 /// Held at a high durability: a watermark every set has among its edges.
 #[salsa::input(persist, singleton)]
 struct Library {
@@ -34,24 +38,23 @@ struct Key<'db> {
     n: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Library, Cell, Group, Key<'static>, total, member))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 /// Not persisted: what a persisted query of the group reaches goes through here, so its set is the group's cells and the library.
 #[salsa::tracked(returns(copy))]
-fn total(db: &dyn Database, group: Group) -> usize {
+fn total(db: &impl Needs, group: Group) -> usize {
     let cells: usize = group.cells(db).iter().map(|cell| cell.value(db)).sum();
     cells + Library::get(db).value(db)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn member<'db>(db: &'db dyn Database, group: Group, key: Key<'db>) -> usize {
+fn member<'db>(db: &'db impl Needs, group: Group, key: Key<'db>) -> usize {
     total(db, group) + key.n(db)
 }
 

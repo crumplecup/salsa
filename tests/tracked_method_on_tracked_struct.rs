@@ -1,6 +1,17 @@
-#![cfg(feature = "inventory")]
 
 use salsa::Database;
+
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<SourceTree<'static>> {}
+
+#[salsa::db(jars(Input, SourceTree<'static>))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 #[derive(Debug, PartialEq, Eq, Hash)]
 pub struct Item {}
@@ -13,7 +24,7 @@ pub struct Input {
 #[salsa::tracked]
 impl Input {
     #[salsa::tracked(returns(copy))]
-    pub fn source_tree(self, db: &dyn Database) -> SourceTree<'_> {
+    pub fn source_tree(self, db: &impl Needs) -> SourceTree<'_> {
         SourceTree::new(db, self.name(db).clone())
     }
 }
@@ -26,26 +37,26 @@ pub struct SourceTree<'db> {
 #[salsa::tracked]
 impl<'db1> SourceTree<'db1> {
     #[salsa::tracked(returns(ref))]
-    pub fn inherent_item_name(self, db: &'db1 dyn Database) -> String {
+    pub fn inherent_item_name(self, db: &'db1 impl Needs) -> String {
         self.name(db).clone()
     }
 }
 
 trait ItemName<'db1> {
-    fn trait_item_name(self, db: &'db1 dyn Database) -> &'db1 String;
+    fn trait_item_name(self, db: &'db1 impl Needs) -> &'db1 String;
 }
 
 #[salsa::tracked]
 impl<'db1> ItemName<'db1> for SourceTree<'db1> {
     #[salsa::tracked(returns(ref))]
-    fn trait_item_name(self, db: &'db1 dyn Database) -> String {
+    fn trait_item_name(self, db: &'db1 impl Needs) -> String {
         self.name(db).clone()
     }
 }
 
 #[test]
 fn test_inherent() {
-    salsa::DatabaseImpl::new().attach(|db| {
+    TestDb::default().attach(|db| {
         let input = Input::new(db, "foo".to_string());
         let source_tree = input.source_tree(db);
         expect_test::expect![[r#"
@@ -57,7 +68,7 @@ fn test_inherent() {
 
 #[test]
 fn test_trait() {
-    salsa::DatabaseImpl::new().attach(|db| {
+    TestDb::default().attach(|db| {
         let input = Input::new(db, "foo".to_string());
         let source_tree = input.source_tree(db);
         expect_test::expect![[r#"

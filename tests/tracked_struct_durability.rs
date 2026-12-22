@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 /// Test that high durabilities can't cause "access tracked struct from previous revision" panic.
 ///
@@ -22,7 +21,10 @@
 /// that has never been re-validated or re-recreated in R2.
 use salsa::{Durability, Setter};
 
-#[salsa::db]
+trait Needs: salsa::Database + Db + salsa::Has<File> + salsa::Has<Definition<'static>> + salsa::Has<Index<'static>> + salsa::Has<Definitions<'static>> + salsa::Has<Inference<'static>> + salsa::Has<index> + salsa::Has<definitions> + salsa::Has<infer> + salsa::Has<check> {}
+
+impl Needs for Database {}
+
 trait Db: salsa::Database {
     fn file(&self, idx: usize) -> File;
 }
@@ -62,18 +64,18 @@ struct Inference<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn index(db: &dyn Db, file: File) -> Index<'_> {
+fn index(db: &impl Needs, file: File) -> Index<'_> {
     let _ = file.field(db);
     Index::new(db, Definitions::new(db, Definition::new(db, file)))
 }
 
 #[salsa::tracked(returns(copy))]
-fn definitions(db: &dyn Db, file: File) -> Definitions<'_> {
+fn definitions(db: &impl Needs, file: File) -> Definitions<'_> {
     index(db, file).definitions(db)
 }
 
 #[salsa::tracked(returns(copy))]
-fn infer<'db>(db: &'db dyn Db, definition: Definition<'db>) -> Inference<'db> {
+fn infer<'db>(db: &'db impl Needs, definition: Definition<'db>) -> Inference<'db> {
     let file = definition.file(db);
     if file.field(db) < 1 {
         let dependent_file = db.file(1);
@@ -86,24 +88,22 @@ fn infer<'db>(db: &'db dyn Db, definition: Definition<'db>) -> Inference<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn check(db: &dyn Db, file: File) -> Inference<'_> {
+fn check(db: &impl Needs, file: File) -> Inference<'_> {
     let defs = definitions(db, file);
     infer(db, defs.definition(db))
 }
 
 #[test]
 fn execute() {
-    #[salsa::db]
+    #[salsa::db(jars(File, Definition<'static>, Index<'static>, Definitions<'static>, Inference<'static>, index, definitions, infer, check))]
     #[derive(Default, Clone)]
     struct Database {
         storage: salsa::Storage<Self>,
         files: Vec<File>,
     }
 
-    #[salsa::db]
     impl salsa::Database for Database {}
 
-    #[salsa::db]
     impl Db for Database {
         fn file(&self, idx: usize) -> File {
             self.files[idx]

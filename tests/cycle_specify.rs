@@ -1,11 +1,22 @@
-#![cfg(feature = "inventory")]
 
 //! A value specified by a fixpoint cycle remains provisional until the cycle converges.
 
 mod common;
 
-use common::{ExecuteValidateLoggerDatabase, LogDatabase};
+use common::LogDatabase;
 use expect_test::expect;
+
+trait Needs: salsa::Database + salsa::Has<Item<'static>> + salsa::Has<specified> + salsa::Has<read_specified> + salsa::Has<cycle> {}
+
+common::databases!(jars(Item<'static>, specified, read_specified, cycle));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::tracked]
 struct Item<'db> {
@@ -14,18 +25,18 @@ struct Item<'db> {
 }
 
 #[salsa::tracked(returns(copy), specify)]
-fn specified(db: &dyn salsa::Database, item: Item<'_>) -> u32 {
+fn specified(db: &impl Needs, item: Item<'_>) -> u32 {
     item.value(db);
     0
 }
 
 #[salsa::tracked(returns(copy))]
-fn read_specified(db: &dyn salsa::Database, item: Item<'_>) -> u32 {
+fn read_specified(db: &impl Needs, item: Item<'_>) -> u32 {
     specified(db, item)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = initial)]
-fn cycle(db: &dyn salsa::Database) -> Option<Item<'_>> {
+fn cycle(db: &impl Needs) -> Option<Item<'_>> {
     let item = cycle(db).unwrap_or_else(|| Item::new(db, ()));
 
     specified::specify(db, item, 42);
@@ -34,7 +45,7 @@ fn cycle(db: &dyn salsa::Database) -> Option<Item<'_>> {
 }
 
 fn initial<'db>(
-    _db: &'db dyn salsa::Database,
+    _db: &'db impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&Option<Item<'db>>>,
 ) -> Option<Item<'db>> {

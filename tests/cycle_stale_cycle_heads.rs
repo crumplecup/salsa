@@ -1,4 +1,15 @@
-#![cfg(feature = "inventory")]
+
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<query_e> + salsa::Has<query_c> + salsa::Has<query_d> + salsa::Has<query_b> + salsa::Has<query_a> + salsa::Has<query_x> {}
+
+#[salsa::db(jars(Input, query_e, query_c, query_d, query_b, query_a, query_x))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 
 //! Test for stale cycle heads when nested cycles are discovered incrementally.
 //!
@@ -28,7 +39,7 @@ struct Input {
 
 // Outer cycle head - should iterate
 #[salsa::tracked(returns(copy), cycle_initial = initial_zero)]
-fn query_e(db: &dyn salsa::Database, input: Input) -> u32 {
+fn query_e(db: &impl Needs, input: Input) -> u32 {
     // First call C to establish the nested cycles
     let c_val = query_c(db, input);
 
@@ -41,12 +52,12 @@ fn query_e(db: &dyn salsa::Database, input: Input) -> u32 {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_zero)]
-fn query_c(db: &dyn salsa::Database, input: Input) -> u32 {
+fn query_c(db: &impl Needs, input: Input) -> u32 {
     query_d(db, input)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_zero)]
-fn query_d(db: &dyn salsa::Database, input: Input) -> u32 {
+fn query_d(db: &impl Needs, input: Input) -> u32 {
     let b_val = query_b(db, input);
 
     // Create cycle back to E
@@ -56,7 +67,7 @@ fn query_d(db: &dyn salsa::Database, input: Input) -> u32 {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_zero)]
-fn query_b(db: &dyn salsa::Database, input: Input) -> u32 {
+fn query_b(db: &impl Needs, input: Input) -> u32 {
     // First call A - this will detect A<->B cycle and A will complete
     let a_val = query_a(db, input);
 
@@ -68,7 +79,7 @@ fn query_b(db: &dyn salsa::Database, input: Input) -> u32 {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_zero)]
-fn query_a(db: &dyn salsa::Database, input: Input) -> u32 {
+fn query_a(db: &impl Needs, input: Input) -> u32 {
     // Read B to create A<->B cycle
     let b_val = query_b(db, input);
 
@@ -79,13 +90,13 @@ fn query_a(db: &dyn salsa::Database, input: Input) -> u32 {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = initial_zero)]
-fn query_x(db: &dyn salsa::Database, input: Input) -> u32 {
+fn query_x(db: &impl Needs, input: Input) -> u32 {
     // This reads A's memoized result which has stale cycle_heads
     query_a(db, input)
 }
 
 fn initial_zero(
-    _db: &dyn salsa::Database,
+    _db: &impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&u32>,
     _input: Input,
@@ -95,7 +106,7 @@ fn initial_zero(
 
 #[test]
 fn run() {
-    let db = salsa::DatabaseImpl::new();
+    let db = TestDb::default();
     let input = Input::new(&db, 50);
 
     let result = query_e(&db, input);

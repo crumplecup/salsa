@@ -1,3 +1,17 @@
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<MyInterned<'static>> {}
+
+#[salsa::db(jars(MyInput, MyTracked<'static>, MyInterned<'static>))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for DatabaseImpl {}
+
+impl Needs for TestDb {}
 #![cfg(not(feature = "inventory"))]
 
 mod ingredients {
@@ -20,28 +34,27 @@ mod ingredients {
     }
 
     #[salsa::tracked(returns(copy))]
-    pub(super) fn intern<'db>(db: &'db dyn salsa::Database, input: MyInput) -> MyInterned<'db> {
+    pub(super) fn intern<'db>(db: &'db impl Needs, input: MyInput) -> MyInterned<'db> {
         MyInterned::new(db, input.field(db))
     }
 
     #[salsa::tracked(returns(copy))]
-    pub(super) fn track<'db>(db: &'db dyn salsa::Database, input: MyInput) -> MyTracked<'db> {
+    pub(super) fn track<'db>(db: &'db impl Needs, input: MyInput) -> MyTracked<'db> {
         MyTracked::new(db, input.field(db))
     }
 }
 
-#[salsa::db]
+#[salsa::db(jars(MyInput, MyTracked<'static>, MyInterned<'static>))]
 #[derive(Clone, Default)]
-pub struct DatabaseImpl {
+pub struct TestDb {
     storage: salsa::Storage<Self>,
 }
 
-#[salsa::db]
-impl salsa::Database for DatabaseImpl {}
+impl salsa::Database for TestDb {}
 
 #[test]
 fn single_database() {
-    let db = DatabaseImpl {
+    let db = TestDb {
         storage: salsa::Storage::builder()
             .ingredient::<ingredients::track>()
             .ingredient::<ingredients::intern>()
@@ -62,7 +75,7 @@ fn single_database() {
 
 #[test]
 fn multiple_databases() {
-    let db1 = DatabaseImpl {
+    let db1 = TestDb {
         storage: salsa::Storage::builder()
             .ingredient::<ingredients::intern>()
             .ingredient::<ingredients::MyInput>()
@@ -75,7 +88,7 @@ fn multiple_databases() {
     assert_eq!(interned.field(&db1), 1);
 
     // Create a second database with different ingredient indices.
-    let db2 = DatabaseImpl {
+    let db2 = TestDb {
         storage: salsa::Storage::builder()
             .ingredient::<ingredients::track>()
             .ingredient::<ingredients::intern>()

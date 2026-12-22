@@ -1,12 +1,23 @@
-#![cfg(feature = "inventory")]
 #![allow(warnings)]
 
-use common::{EventLoggerDatabase, HasLogger, LogDatabase, Logger};
+use common::{HasLogger, LogDatabase, Logger};
 use expect_test::expect;
 use salsa::plumbing::HasStorage;
 use salsa::{Database, Durability, Event, EventKind, Setter};
 
 mod common;
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<tracked_fn> {}
+
+common::databases!(jars(MyInput, tracked_fn));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 #[salsa::input]
 struct MyInput {
     #[returns(copy)]
@@ -14,7 +25,7 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &dyn salsa::Database, input: MyInput) -> u32 {
+fn tracked_fn(db: &impl Needs, input: MyInput) -> u32 {
     input.field(db) * 2
 }
 

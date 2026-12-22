@@ -1,8 +1,12 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A value that is decoded as a memo's is given the evidence of it; anywhere else there is none.
 
 use salsa::{Database, Restoring, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Keyed<'static>> + salsa::Has<held> {}
+
+impl Needs for Db {}
 
 /// A value that can be decoded only as a memo's: its decoding asks for the evidence.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, salsa::SalsaValue, serde::Serialize)]
@@ -20,18 +24,17 @@ impl<'de> serde::Deserialize<'de> for Held {
 static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[salsa::tracked(persist, returns(clone))]
-fn held(_db: &dyn Database) -> Held {
+fn held(_db: &impl Needs) -> Held {
     RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Held(7)
 }
 
-#[salsa::db]
+#[salsa::db(jars(Keyed<'static>, held))]
 #[derive(Default, Clone)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 #[test]

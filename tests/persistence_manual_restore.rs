@@ -2,6 +2,10 @@
 
 use salsa::{Database, Storage};
 
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Name<'static>> + salsa::Has<value> {}
+
+impl Needs for Db {}
+
 #[salsa::input(persist)]
 struct Input {
     #[returns(copy)]
@@ -14,16 +18,15 @@ struct Name<'db> {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn value(db: &dyn Database, input: Input) -> u32 {
+fn value(db: &impl Needs, input: Input) -> u32 {
     input.value(db) + 1
 }
 
-#[salsa::db]
+#[salsa::db(jars(Input, Name<'static>, value))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
-#[salsa::db]
 impl Database for Db {}
 
 fn db() -> Db {

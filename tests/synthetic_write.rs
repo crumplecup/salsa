@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Test that a constant `tracked` fn (has no inputs)
 //! compiles and executes successfully.
@@ -8,7 +7,29 @@ mod common;
 
 use common::{LogDatabase, Logger};
 use expect_test::expect;
-use salsa::{Database, DatabaseImpl, Durability, Event, EventKind};
+use salsa::{Database, Durability, Event, EventKind};
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<tracked_fn> {}
+
+#[salsa::db(jars(MyInput, tracked_fn))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+common::databases!(jars(MyInput, tracked_fn));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
+
+impl Needs for TestDb {}
 
 #[salsa::input]
 struct MyInput {
@@ -17,13 +38,13 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &dyn Database, input: MyInput) -> u32 {
+fn tracked_fn(db: &impl Needs, input: MyInput) -> u32 {
     input.field(db) * 2
 }
 
 #[test]
 fn execute() {
-    let mut db = common::ExecuteValidateLoggerDatabase::default();
+    let mut db = ExecuteValidateLoggerDatabase::default();
 
     let input = MyInput::new(&db, 22);
     assert_eq!(tracked_fn(&db, input), 44);

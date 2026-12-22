@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! A nested cycle where the inner cycle (`query_b`) stops depending on the outer cycle (`query_a`) after one iteration.
 
@@ -6,6 +5,18 @@ use crate::common::{ExecuteValidateLoggerDatabase, LogDatabase};
 use expect_test::expect;
 
 mod common;
+
+trait Needs: salsa::Database + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> + salsa::Has<query_d> {}
+
+common::databases!(jars(query_a, query_b, query_c, query_d));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Clone, Copy)]
 struct CycleValue(u32);
@@ -22,7 +33,7 @@ const MIN: CycleValue = CycleValue(0);
 const MAX: CycleValue = CycleValue(3);
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_a(db: &dyn salsa::Database) -> CycleValue {
+fn query_a(db: &impl Needs) -> CycleValue {
     let b = query_b(db);
     let c = query_d(db);
 
@@ -30,7 +41,7 @@ fn query_a(db: &dyn salsa::Database) -> CycleValue {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_b(db: &dyn salsa::Database) -> CycleValue {
+fn query_b(db: &impl Needs) -> CycleValue {
     let c_value = query_c(db);
 
     if c_value == CycleValue(0) {
@@ -41,7 +52,7 @@ fn query_b(db: &dyn salsa::Database) -> CycleValue {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_c(db: &dyn salsa::Database) -> CycleValue {
+fn query_c(db: &impl Needs) -> CycleValue {
     let b_value = query_b(db);
 
     if b_value == CycleValue(0) {
@@ -52,7 +63,7 @@ fn query_c(db: &dyn salsa::Database) -> CycleValue {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_d(db: &dyn salsa::Database) -> CycleValue {
+fn query_d(db: &impl Needs) -> CycleValue {
     let a_value = query_a(db);
 
     if a_value == CycleValue(0) {
@@ -63,7 +74,7 @@ fn query_d(db: &dyn salsa::Database) -> CycleValue {
 }
 
 fn initial(
-    _db: &dyn salsa::Database,
+    _db: &impl Needs,
     _id: salsa::Id,
     _last_provisional_value: Option<&CycleValue>,
 ) -> CycleValue {

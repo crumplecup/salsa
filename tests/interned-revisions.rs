@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Test that a `tracked` fn on a `salsa::input`
 //! compiles and executes successfully.
@@ -8,6 +7,18 @@ use common::LogDatabase;
 use expect_test::expect;
 use salsa::{Database, Durability, HashEqLike, Lookup, Setter};
 use test_log::test;
+
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Interned<'static>> + salsa::Has<PanickingInterned<'static>> + salsa::Has<NestedInterned<'static>> + salsa::Has<Immortal<'static>> + salsa::Has<SpilledInterned<'static>> + salsa::Has<intern_panicking> {}
+
+common::databases!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::input]
 struct Input {
@@ -59,7 +70,7 @@ struct PanickingInterned<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn intern_panicking(db: &dyn Database, input: Input) -> PanickingInterned<'_> {
+fn intern_panicking(db: &impl Needs, input: Input) -> PanickingInterned<'_> {
     PanickingInterned::new(db, PanickingLookup(input.field1(db)))
 }
 
@@ -69,7 +80,7 @@ fn panic_during_reuse_does_not_orphan_slot() {
 
     use salsa::plumbing::AsId;
 
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
     let input = Input::new(&db, 0);
 
     let first_id = intern_panicking(&db, input).as_id();
@@ -96,11 +107,11 @@ struct NestedInterned<'db> {
 #[test]
 fn test_intern_new() {
     #[salsa::tracked(returns(copy))]
-    fn function(db: &dyn Database, input: Input) -> Interned<'_> {
+    fn function(db: &impl Needs, input: Input) -> Interned<'_> {
         Interned::new(db, BadHash(input.field1(db)))
     }
 
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
     let input = Input::new(&db, 0);
 
     let result_in_rev_1 = function(&db, input);
@@ -127,12 +138,12 @@ fn test_intern_new() {
 #[test]
 fn test_reintern() {
     #[salsa::tracked(returns(copy))]
-    fn function(db: &dyn Database, input: Input) -> Interned<'_> {
+    fn function(db: &impl Needs, input: Input) -> Interned<'_> {
         let _ = input.field1(db);
         Interned::new(db, BadHash(0))
     }
 
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
 
     let input = Input::new(&db, 0);
     let result_in_rev_1 = function(&db, input);
@@ -163,11 +174,11 @@ fn test_reintern() {
 #[test]
 fn test_durability() {
     #[salsa::tracked(returns(copy))]
-    fn function(db: &dyn Database, _input: Input) -> Interned<'_> {
+    fn function(db: &impl Needs, _input: Input) -> Interned<'_> {
         Interned::new(db, BadHash(0))
     }
 
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
     let input = Input::new(&db, 0);
 
     let result_in_rev_1 = function(&db, input);
@@ -194,13 +205,13 @@ fn test_durability() {
 #[test]
 fn test_non_reusable_new_value_does_not_record_dependency() {
     #[salsa::tracked(returns(copy))]
-    fn function(db: &dyn Database, input: Input) -> Interned<'_> {
+    fn function(db: &impl Needs, input: Input) -> Interned<'_> {
         let _ = input.field1(db);
         Interned::new(db, BadHash(0))
     }
 
     for durability in [Durability::MEDIUM, Durability::HIGH] {
-        let mut db = common::EventLoggerDatabase::default();
+        let mut db = EventLoggerDatabase::default();
         let input = Input::builder(0).durability(durability).new(&db);
 
         let _ = function(&db, input);
@@ -221,13 +232,13 @@ fn test_non_reusable_new_value_does_not_record_dependency() {
 #[test]
 fn test_non_reusable_existing_value_does_not_record_dependency() {
     #[salsa::tracked(returns(copy))]
-    fn function(db: &dyn Database, input: Input) -> Interned<'_> {
+    fn function(db: &impl Needs, input: Input) -> Interned<'_> {
         let _ = input.field1(db);
         Interned::new(db, BadHash(0))
     }
 
     for durability in [Durability::MEDIUM, Durability::HIGH] {
-        let mut db = common::EventLoggerDatabase::default();
+        let mut db = EventLoggerDatabase::default();
         let input0 = Input::builder(0).durability(durability).new(&db);
         let input1 = Input::builder(0).durability(durability).new(&db);
 
@@ -250,18 +261,18 @@ fn test_non_reusable_existing_value_does_not_record_dependency() {
 #[test]
 fn test_non_reusable_value_still_updates_query_stamp() {
     #[salsa::tracked(returns(copy))]
-    fn outer(db: &dyn Database, input: Input) -> bool {
+    fn outer(db: &impl Needs, input: Input) -> bool {
         let _ = input.field1(db);
         let _ = Interned::new(db, BadHash(0));
         true
     }
 
     #[salsa::tracked(returns(copy))]
-    fn intern_from_input(db: &dyn Database, input: Input) -> Interned<'_> {
+    fn intern_from_input(db: &impl Needs, input: Input) -> Interned<'_> {
         Interned::new(db, BadHash(input.field1(db)))
     }
 
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
     let input = Input::new(&db, 0);
 
     // Create an interned value with low durability in a revision after the outer query's other
@@ -298,11 +309,11 @@ struct SpilledInterned<'db> {
 #[test]
 fn test_revisions_above_inline_capacity() {
     #[salsa::tracked(returns(copy))]
-    fn function(db: &dyn Database, input: Input) -> SpilledInterned<'_> {
+    fn function(db: &impl Needs, input: Input) -> SpilledInterned<'_> {
         SpilledInterned::new(db, BadHash(input.field1(db)))
     }
 
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
     let input = Input::new(&db, 0);
 
     let result = function(&db, input);
@@ -326,11 +337,11 @@ fn test_revisions_above_inline_capacity() {
 #[test]
 fn test_immortal() {
     #[salsa::tracked(returns(copy))]
-    fn function(db: &dyn Database, input: Input) -> Immortal<'_> {
+    fn function(db: &impl Needs, input: Input) -> Immortal<'_> {
         Immortal::new(db, BadHash(input.field1(db)))
     }
 
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
     let input = Input::new(&db, 0);
 
     let result = function(&db, input);
@@ -350,11 +361,11 @@ fn test_immortal() {
 #[test]
 fn test_reuse() {
     #[salsa::tracked(returns(copy))]
-    fn function(db: &dyn Database, input: Input) -> Interned<'_> {
+    fn function(db: &impl Needs, input: Input) -> Interned<'_> {
         Interned::new(db, BadHash(input.field1(db)))
     }
 
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
     let input = Input::new(&db, 0);
 
     let result = function(&db, input);
@@ -452,16 +463,16 @@ fn reuse_discards_memos_for_old_generation() {
     use salsa::plumbing::AsId;
 
     #[salsa::tracked(returns(copy))]
-    fn intern(db: &dyn Database, input: Input) -> Interned<'_> {
+    fn intern(db: &impl Needs, input: Input) -> Interned<'_> {
         Interned::new(db, BadHash(input.field1(db)))
     }
 
     #[salsa::tracked(returns(copy))]
-    fn read(db: &dyn Database, interned: Interned<'_>) -> usize {
+    fn read(db: &impl Needs, interned: Interned<'_>) -> usize {
         interned.field1(db).0
     }
 
-    let mut db = common::DiscardLoggerDatabase::default();
+    let mut db = DiscardLoggerDatabase::default();
     let input = Input::new(&db, 0);
     let first = intern(&db, input);
     let first_id = first.as_id();
@@ -489,11 +500,11 @@ fn enumerated_entries_remain_live_during_interning() {
     use salsa::plumbing::{AsId, ZalsaDatabase};
 
     #[salsa::tracked(returns(copy))]
-    fn intern(db: &dyn Database, input: Input) -> Interned<'_> {
+    fn intern(db: &impl Needs, input: Input) -> Interned<'_> {
         Interned::new(db, BadHash(input.field1(db)))
     }
 
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
     let first_id = intern(&db, Input::new(&db, 0)).as_id();
 
     // Age the first value without collecting it. Re-interning the same other value
@@ -515,17 +526,17 @@ fn enumerated_entries_remain_live_during_interning() {
 #[test]
 fn test_reuse_indirect() {
     #[salsa::tracked(returns(copy))]
-    fn intern(db: &dyn Database, input: Input, value: usize) -> Interned<'_> {
+    fn intern(db: &impl Needs, input: Input, value: usize) -> Interned<'_> {
         intern_inner(db, input, value)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn intern_inner(db: &dyn Database, input: Input, value: usize) -> Interned<'_> {
+    fn intern_inner(db: &impl Needs, input: Input, value: usize) -> Interned<'_> {
         let _i = input.field1(db); // Only low durability interned values are garbage collected.
         Interned::new(db, BadHash(value))
     }
 
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
     let input = Input::builder(0).durability(Durability::LOW).new(&db);
 
     // Intern `i0`.
@@ -561,16 +572,16 @@ fn test_reuse_indirect() {
 fn test_reuse_interned_input() {
     // A query that creates an interned value.
     #[salsa::tracked(returns(copy))]
-    fn create_interned(db: &dyn Database, input: Input) -> Interned<'_> {
+    fn create_interned(db: &impl Needs, input: Input) -> Interned<'_> {
         Interned::new(db, BadHash(input.field1(db)))
     }
 
     #[salsa::tracked(returns(copy))]
-    fn use_interned<'db>(db: &'db dyn Database, interned: Interned<'db>) -> usize {
+    fn use_interned<'db>(db: &'db impl Needs, interned: Interned<'db>) -> usize {
         interned.field1(db).0
     }
 
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
     let input = Input::new(&db, 0);
 
     // Create and use I0 in R0.
@@ -603,34 +614,34 @@ fn test_reuse_interned_input() {
 fn test_reuse_multiple_interned_input() {
     // A query that creates an interned value.
     #[salsa::tracked(returns(copy))]
-    fn create_interned(db: &dyn Database, input: Input) -> Interned<'_> {
+    fn create_interned(db: &impl Needs, input: Input) -> Interned<'_> {
         Interned::new(db, BadHash(input.field1(db)))
     }
 
     // A query that creates an interned value.
     #[salsa::tracked(returns(copy))]
     fn create_nested_interned<'db>(
-        db: &'db dyn Database,
+        db: &'db impl Needs,
         interned: Interned<'db>,
     ) -> NestedInterned<'db> {
         NestedInterned::new(db, interned)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn use_interned<'db>(db: &'db dyn Database, interned: Interned<'db>) -> usize {
+    fn use_interned<'db>(db: &'db impl Needs, interned: Interned<'db>) -> usize {
         interned.field1(db).0
     }
 
     // A query that reads an interned value.
     #[salsa::tracked(returns(copy))]
     fn use_nested_interned<'db>(
-        db: &'db dyn Database,
+        db: &'db impl Needs,
         nested_interned: NestedInterned<'db>,
     ) -> usize {
         nested_interned.interned(db).field1(db).0
     }
 
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
     let input = Input::new(&db, 0);
 
     // Create and use NI0, which wraps I0, in R0.
@@ -670,12 +681,12 @@ fn test_reuse_multiple_interned_input() {
 #[test]
 fn test_durability_increase() {
     #[salsa::tracked(returns(copy))]
-    fn intern(db: &dyn Database, input: Input, value: usize) -> Interned<'_> {
+    fn intern(db: &impl Needs, input: Input, value: usize) -> Interned<'_> {
         let _f = input.field1(db);
         Interned::new(db, BadHash(value))
     }
 
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
 
     let high_durability = Input::builder(0).durability(Durability::HIGH).new(&db);
     let low_durability = Input::builder(1).durability(Durability::LOW).new(&db);

@@ -1,8 +1,19 @@
+
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Name<'static>> + salsa::Has<Node<'static>> {}
+
+#[salsa::db(jars(Input, Name<'static>, Node<'static>))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
 //! The names of the session forms are the user's names with `_in` after them, so a constructor or a field written with
 //! a trailing underscore gives a name with two, which must not trip `non_snake_case` in a crate that denies it.
 #![deny(non_snake_case)]
 #![allow(dead_code)]
-#![cfg(feature = "inventory")]
 
 #[salsa::input(constructor = new_)]
 struct Input {
@@ -24,7 +35,7 @@ struct Node<'db> {
 
 #[test]
 fn names_with_a_trailing_underscore_compile_under_deny() {
-    let db = salsa::DatabaseImpl::default();
+    let db = TestDb::default();
     let input = Input::new_(&db, 1, 2);
     assert_eq!(*input.count(&db), 1);
     assert_eq!(*input.size_(&db), 2);

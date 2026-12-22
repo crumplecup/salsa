@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Test that a `tracked` fn on a `salsa::input`
 //! compiles and executes successfully.
@@ -10,6 +9,18 @@ use expect_test::expect;
 mod common;
 use salsa::{Database, Setter};
 use test_log::test;
+
+trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<function> + salsa::Has<counter_field> {}
+
+common::databases!(jars(MyInput, MyTracked<'static>, function, counter_field));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
 
 thread_local! {
     static COUNTER: Cell<usize> = const { Cell::new(0) };
@@ -31,7 +42,7 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn function(db: &dyn Database, input: MyInput) -> (usize, usize) {
+fn function(db: &impl Needs, input: MyInput) -> (usize, usize) {
     // Read input 1
     let _field1 = input.field1(db);
 
@@ -52,7 +63,7 @@ fn function(db: &dyn Database, input: MyInput) -> (usize, usize) {
 }
 
 #[salsa::tracked(returns(copy))]
-fn counter_field<'db>(db: &'db dyn Database, input: MyInput, tracked: MyTracked<'db>) -> usize {
+fn counter_field<'db>(db: &'db impl Needs, input: MyInput, tracked: MyTracked<'db>) -> usize {
     // Read input 2. This will cause us to re-execute on revision 2.
     let _field2 = input.field2(db);
 
@@ -61,7 +72,7 @@ fn counter_field<'db>(db: &'db dyn Database, input: MyInput, tracked: MyTracked<
 
 #[test]
 fn test_leaked_inputs_ignored() {
-    let mut db = common::EventLoggerDatabase::default();
+    let mut db = EventLoggerDatabase::default();
 
     let input = MyInput::new(&db, 10, 20);
     let result_in_rev_1 = function(&db, input);

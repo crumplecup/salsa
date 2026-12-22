@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 //! Initializers can depend on provisional results from an already established cycle.
 //!
@@ -23,6 +22,18 @@ use crate::common::LogDatabase;
 
 mod common;
 
+trait Needs: salsa::Database + LogDatabase + salsa::Has<Input> + salsa::Has<outer> + salsa::Has<inner> {}
+
+common::databases!(jars(Input, outer, inner));
+
+impl Needs for LoggerDatabase {}
+
+impl Needs for EventLoggerDatabase {}
+
+impl Needs for DiscardLoggerDatabase {}
+
+impl Needs for ExecuteValidateLoggerDatabase {}
+
 #[salsa::input]
 struct Input {
     #[returns(copy)]
@@ -30,7 +41,7 @@ struct Input {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| input.value(db))]
-fn outer(db: &dyn LogDatabase, input: Input) -> u32 {
+fn outer(db: &impl Needs, input: Input) -> u32 {
     db.push_log("outer".to_owned());
     // Establish a provisional value before entering the inner cycle.
     outer(db, input);
@@ -38,14 +49,14 @@ fn outer(db: &dyn LogDatabase, input: Input) -> u32 {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input| outer(db, input))]
-fn inner(db: &dyn LogDatabase, input: Input) -> u32 {
+fn inner(db: &impl Needs, input: Input) -> u32 {
     db.push_log("inner".to_owned());
     inner(db, input)
 }
 
 #[test]
 fn initializer_can_read_an_existing_provisional_value() {
-    let mut db = common::LoggerDatabase::default();
+    let mut db = LoggerDatabase::default();
     let input = Input::new(&db, 42);
     assert_eq!(outer(&db, input), 42);
 

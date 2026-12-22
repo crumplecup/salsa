@@ -1,4 +1,3 @@
-#![cfg(feature = "inventory")]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -6,7 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use salsa::{Database, Setter, Storage};
 
-#[salsa::db]
+trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<read> {}
+
+impl Needs for TestDatabase {}
+
+#[salsa::db(jars(Input, read))]
 struct TestDatabase {
     storage: Storage<Self>,
 }
@@ -26,7 +29,6 @@ impl Default for TestDatabase {
     }
 }
 
-#[salsa::db]
 impl Database for TestDatabase {}
 
 #[salsa::input]
@@ -36,7 +38,7 @@ struct Input {
 }
 
 #[salsa::tracked(returns(copy))]
-fn read(db: &dyn Database, input: Input) -> u32 {
+fn read(db: &impl Needs, input: Input) -> u32 {
     input.value(db)
 }
 

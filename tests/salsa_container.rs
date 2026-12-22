@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! A database saved as a file of chunks, and restored from it.
 //!
@@ -10,6 +10,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::container::{SaveMode, SavedFile, save};
 use salsa::{Database, Setter, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<All> + salsa::Has<double> {}
+
+impl Needs for Db {}
 
 const NODES: usize = 60_000;
 
@@ -29,18 +33,17 @@ struct All {
 static RAN: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn double(db: &dyn Database, node: Node) -> usize {
+fn double(db: &impl Needs, node: Node) -> usize {
     RAN.fetch_add(1, Ordering::Relaxed);
     node.value(db) * 2
 }
 
-#[salsa::db]
+#[salsa::db(jars(Node, All, double))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 /// The tests count what ran, which is of the whole process.
@@ -67,7 +70,7 @@ fn live() -> Db {
 }
 
 /// What every node says, and so that everything is read.
-fn answers(db: &dyn Database) -> Vec<usize> {
+fn answers(db: &impl Needs) -> Vec<usize> {
     All::get(db)
         .nodes(db)
         .iter()

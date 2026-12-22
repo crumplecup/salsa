@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory"))]
+#![cfg(all(feature = "persistence"))]
 
 //! Compare RA's tracked-struct map ownership with query-owned maps and independent projections.
 //! Weak references check original payload ownership, not heap bytes or process RSS; the store
@@ -10,6 +10,10 @@ use std::sync::{Arc, Mutex, Weak};
 
 use salsa::plumbing::{AsId, ZalsaDatabase};
 use salsa::{Database, Setter, SpillKey, SpillStore, Storage};
+
+trait Needs: salsa::Database + salsa::Has<Context> + salsa::Has<Pair<'static>> + salsa::Has<MapInputs> + salsa::Has<Module<'static>> + salsa::Has<ModuleContext> + salsa::Has<pair> + salsa::Has<direct> + salsa::Has<read_map> + salsa::Has<maps> + salsa::Has<external_map> + salsa::Has<local_map> + salsa::Has<external_consumer> + salsa::Has<local_consumer> + salsa::Has<remembered_module> + salsa::Has<module_payload> + salsa::Has<referenced_module> + salsa::Has<context_module> + salsa::Has<child_module> + salsa::Has<scratch_module_payload> {}
+
+impl Needs for Db {}
 
 // The spill store and query execution counters are process-global.
 static FIXTURE: Mutex<()> = Mutex::new(());
@@ -24,13 +28,12 @@ struct Context {
     value: usize,
 }
 
-#[salsa::db]
+#[salsa::db(jars(Context, Pair<'static>, MapInputs, Module<'static>, ModuleContext, pair, direct, read_map, maps, external_map, local_map, external_consumer, local_consumer, remembered_module, module_payload, referenced_module, context_module, child_module, scratch_module_payload))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
 }
 
-#[salsa::db]
 impl Database for Db {}
 
 /// The lifetime marker is deliberately absent from encoded data. A decoded payload has its
@@ -61,19 +64,19 @@ struct Pair<'db> {
 }
 
 #[salsa::tracked(returns(ref), persist)]
-fn pair(db: &dyn Database, context: Context) -> Pair<'_> {
+fn pair(db: &impl Needs, context: Context) -> Pair<'_> {
     let value = context.value(db);
     Pair::new(db, value, Payload::new(value))
 }
 
 /// A direct memo payload serves as the control: spilling it does release the original.
 #[salsa::tracked(returns(ref), persist)]
-fn direct(db: &dyn Database, context: Context) -> Payload {
+fn direct(db: &impl Needs, context: Context) -> Payload {
     Payload::new(context.value(db))
 }
 
 #[salsa::tracked(returns(copy))]
-fn read_map(db: &dyn Database, context: Context) -> usize {
+fn read_map(db: &impl Needs, context: Context) -> usize {
     pair(db, context).map(db).bytes.len()
 }
 
@@ -157,7 +160,7 @@ struct Maps<'db> {
 }
 
 #[salsa::tracked(returns(ref), persist)]
-fn maps(db: &dyn Database, inputs: MapInputs) -> Maps<'_> {
+fn maps(db: &impl Needs, inputs: MapInputs) -> Maps<'_> {
     OWNERS.fetch_add(1, Ordering::SeqCst);
     Maps {
         external: Arc::new(Payload::new(inputs.external(db))),
@@ -168,37 +171,37 @@ fn maps(db: &dyn Database, inputs: MapInputs) -> Maps<'_> {
 
 /// Separate query boundaries let each projection backdate independently of the other.
 #[salsa::tracked(returns(ref))]
-fn external_map(db: &dyn Database, inputs: MapInputs) -> Arc<Payload> {
+fn external_map(db: &impl Needs, inputs: MapInputs) -> Arc<Payload> {
     Arc::clone(&maps(db, inputs).external)
 }
 
 #[salsa::tracked(returns(ref))]
-fn local_map(db: &dyn Database, inputs: MapInputs) -> Arc<Payload> {
+fn local_map(db: &impl Needs, inputs: MapInputs) -> Arc<Payload> {
     Arc::clone(&maps(db, inputs).local)
 }
 
 #[salsa::tracked(returns(copy))]
-fn external_consumer(db: &dyn Database, inputs: MapInputs) -> u8 {
+fn external_consumer(db: &impl Needs, inputs: MapInputs) -> u8 {
     EXTERNAL_READS.fetch_add(1, Ordering::SeqCst);
     external_map(db, inputs).bytes[0]
 }
 
 #[salsa::tracked(returns(copy))]
-fn local_consumer(db: &dyn Database, inputs: MapInputs) -> u8 {
+fn local_consumer(db: &impl Needs, inputs: MapInputs) -> u8 {
     LOCAL_READS.fetch_add(1, Ordering::SeqCst);
     local_map(db, inputs).bytes[0]
 }
 
 /// Another persisted result can retain module identity without retaining a map.
 #[salsa::tracked(returns(copy), persist)]
-fn remembered_module(db: &dyn Database, inputs: MapInputs) -> Module<'_> {
+fn remembered_module(db: &impl Needs, inputs: MapInputs) -> Module<'_> {
     maps(db, inputs).module
 }
 
 /// Like RA's module identity fields, `name` is immutable and reading it records no input edge.
 /// The result still occupies a separate memo for every module identity used as a key.
 #[salsa::tracked(returns(ref), persist)]
-fn module_payload(db: &dyn Database, module: Module<'_>) -> Payload {
+fn module_payload(db: &impl Needs, module: Module<'_>) -> Payload {
     Payload::new(*module.name(db))
 }
 
@@ -212,12 +215,12 @@ struct ModuleContext {
 
 /// Returning another query's identity does not make it an output of this query.
 #[salsa::tracked(returns(copy), persist)]
-fn referenced_module(db: &dyn Database, context: ModuleContext) -> Module<'_> {
+fn referenced_module(db: &impl Needs, context: ModuleContext) -> Module<'_> {
     maps(db, context.dependency(db)).module
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn context_module(db: &dyn Database, context: ModuleContext) -> Module<'_> {
+fn context_module(db: &impl Needs, context: ModuleContext) -> Module<'_> {
     MODULE_PRODUCERS.fetch_add(1, Ordering::SeqCst);
     let shared = referenced_module(db, context);
     module_payload(db, shared);
@@ -225,13 +228,13 @@ fn context_module(db: &dyn Database, context: ModuleContext) -> Module<'_> {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn child_module<'db>(db: &'db dyn Database, module: Module<'db>) -> Module<'db> {
+fn child_module<'db>(db: &'db impl Needs, module: Module<'db>) -> Module<'db> {
     MODULE_PRODUCERS.fetch_add(1, Ordering::SeqCst);
     Module::new(db, *module.name(db) + 1)
 }
 
 #[salsa::tracked(returns(ref))]
-fn scratch_module_payload(db: &dyn Database, module: Module<'_>) -> Payload {
+fn scratch_module_payload(db: &impl Needs, module: Module<'_>) -> Payload {
     Payload::new(*module.name(db))
 }
 
