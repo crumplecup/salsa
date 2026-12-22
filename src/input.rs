@@ -385,8 +385,8 @@ where
 }
 
 #[cfg(feature = "persistence")]
-impl<C: Configuration> crate::ingredient::PageOwner for IngredientImpl<C> {
-    fn push_empty_page(&self, table: &crate::table::Table) {
+impl<C: Configuration> IngredientImpl<C> {
+    fn push_page_of(&self, table: &crate::table::Table) {
         table.push_restored_owned_page(
             self.ingredient_index,
             &self.columns,
@@ -394,7 +394,7 @@ impl<C: Configuration> crate::ingredient::PageOwner for IngredientImpl<C> {
         );
     }
 
-    fn columns(&self) -> &crate::table::column::StructColumns {
+    fn columns_of(&self) -> &crate::table::column::StructColumns {
         &self.columns
     }
 }
@@ -457,8 +457,14 @@ impl<C: Configuration> Ingredient for IngredientImpl<C> {
     }
 
     #[cfg(feature = "persistence")]
-    fn as_page_owner(&self) -> Option<&dyn crate::ingredient::PageOwner> {
-        Some(self)
+    fn owned_columns(&self) -> Option<&crate::table::column::StructColumns> {
+        Some(self.columns_of())
+    }
+
+    #[cfg(feature = "persistence")]
+    fn push_empty_page(&self, table: &crate::table::Table) -> bool {
+        self.push_page_of(table);
+        true
     }
 
     /// Returns memory usage information about any inputs.

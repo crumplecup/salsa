@@ -310,17 +310,6 @@ impl<'a> Linked<'a> {
     }
 }
 
-/// What an ingredient that owns pages of the table does when a restore makes the pages that a saved state had.
-#[cfg(feature = "persistence")]
-#[doc(hidden)]
-pub trait PageOwner {
-    /// Pushes an empty page of this ingredient's slots, the next page of `table`.
-    fn push_empty_page(&self, table: &crate::table::Table);
-
-    /// The columns of the queries that have memos in the slots of this ingredient, which its pages share.
-    fn columns(&self) -> &crate::table::column::StructColumns;
-}
-
 #[cfg(feature = "persistence")]
 use self::PersistIngredient as PersistBase;
 
@@ -493,13 +482,21 @@ pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
     #[doc(hidden)]
     fn reset_for_new_revision(&mut self, _table: &mut Table) {}
 
-    /// Returns the view of this ingredient that owns pages of the table, if it does: the inputs, the interned and the tracked structs. The
-    /// others (functions, fields, accumulators, the keyed and row ingredients) own none, so a saved state that says one of them owns a
-    /// page is refused.
+    /// The columns of the queries that have memos in the slots of this ingredient, which its pages share: for an ingredient that owns pages of
+    /// the table (the inputs, the interned and the tracked structs). The others (functions, fields, accumulators, the keyed and row ingredients)
+    /// own none, and say `None`.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn as_page_owner(&self) -> Option<&dyn PageOwner> {
+    fn owned_columns(&self) -> Option<&crate::table::column::StructColumns> {
         None
+    }
+
+    /// Pushes an empty page of this ingredient's slots, the next page of `table`, when a restore makes the pages that a saved state had. Says
+    /// whether it did: an ingredient that owns no pages does not, and a saved state that says one of them owns a page is refused.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn push_empty_page(&self, _table: &crate::table::Table) -> bool {
+        false
     }
 
     fn fmt_index(&self, index: Id, fmt: &mut fmt::Formatter<'_>) -> fmt::Result {

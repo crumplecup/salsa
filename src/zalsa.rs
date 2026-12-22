@@ -852,8 +852,7 @@ impl<L: Jars> Zalsa<L> {
         &self,
     ) -> impl Iterator<Item = (IngredientIndex, &crate::table::column::StructColumns)> {
         self.ingredients().filter_map(|ingredient| {
-            let owner = ingredient.as_page_owner()?;
-            Some((ingredient.ingredient_index(), owner.columns()))
+            Some((ingredient.ingredient_index(), ingredient.owned_columns()?))
         })
     }
 
@@ -1115,10 +1114,9 @@ impl<L: Jars> Zalsa<L> {
                 }
                 continue;
             }
-            let Some(page_owner) = self.lookup_ingredient(index).as_page_owner() else {
+            if !self.lookup_ingredient(index).push_empty_page(table) {
                 return Err(RestoreStateError::NotPageOwner { page, index: owner });
-            };
-            page_owner.push_empty_page(table);
+            }
         }
         Ok(())
     }
