@@ -179,26 +179,6 @@ pub struct ErasedMemo<'db> {
     has_value: bool,
 }
 
-/// A slot that gives its memo without its query: what code that is one copy for every query is given.
-pub(super) trait ErasedSlot<'db> {
-    fn get_erased(&self) -> Option<ErasedMemo<'db>>;
-
-    /// The cell of the claim of the query at the slot.
-    fn claim_cell(&self) -> &'db crate::table::column::ClaimCell;
-}
-
-impl<'db, C: Configuration> ErasedSlot<'db> for TypedSlot<'db, Memo<C>, C::StructShape> {
-    #[inline(always)]
-    fn get_erased(&self) -> Option<ErasedMemo<'db>> {
-        self.get().map(ErasedMemo::of)
-    }
-
-    #[inline(always)]
-    fn claim_cell(&self) -> &'db crate::table::column::ClaimCell {
-        TypedSlot::claim_cell(self)
-    }
-}
-
 /// [`verify_header`], in one copy for every query: each query has its own fetch, and everything a fetch
 /// inlines is copied into each. A header does not depend on the type of the query, so what is given is
 /// the header, and one copy stays in the instruction cache for all of them, which is more than the
