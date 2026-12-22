@@ -14,8 +14,6 @@ struct TestDb {
 
 impl salsa::Database for TestDb {}
 
-impl Needs for TestDatabase {}
-
 impl Needs for TestDb {}
 
 #[salsa::input(heap_size = string_tuple_size_of)]
@@ -192,27 +190,6 @@ fn test() {
                 ),
             },
             IngredientInfo {
-                debug_name: "MyInterned",
-                count: 3,
-                size_of_metadata: 120,
-                size_of_fields: 72,
-                heap_size_of_fields: Some(
-                    450,
-                ),
-                page_info: Some(
-                    PageInfo {
-                        page_count: 1,
-                        page_capacity: 128,
-                        excess_capacity: 125,
-                        p25_fill: 3,
-                        p50_fill: 3,
-                        p75_fill: 3,
-                        p90_fill: 3,
-                        p99_fill: 3,
-                    },
-                ),
-            },
-            IngredientInfo {
                 debug_name: "MyTracked",
                 count: 4,
                 size_of_metadata: 128,
@@ -230,6 +207,27 @@ fn test() {
                         p75_fill: 4,
                         p90_fill: 4,
                         p99_fill: 4,
+                    },
+                ),
+            },
+            IngredientInfo {
+                debug_name: "MyInterned",
+                count: 3,
+                size_of_metadata: 120,
+                size_of_fields: 72,
+                heap_size_of_fields: Some(
+                    450,
+                ),
+                page_info: Some(
+                    PageInfo {
+                        page_count: 1,
+                        page_capacity: 128,
+                        excess_capacity: 125,
+                        p25_fill: 3,
+                        p50_fill: 3,
+                        p75_fill: 3,
+                        p90_fill: 3,
+                        p99_fill: 3,
                     },
                 ),
             },
@@ -638,7 +636,7 @@ mod cancellation {
 
     use super::{MyInput, input_to_length};
 
-    #[salsa::db(jars(MyInput, MyTracked<'static>, MyInterned<'static>, input_to_interned, input_to_tracked, maybe_input_to_tracked, tracked_field_length, interned_field_length, input_to_string, input_to_string_get_size, input_to_length, cycle_input_to_length, input_to_tracked_tuple))]
+    #[salsa::db(jars(super::MyInput, super::MyTracked<'static>, super::MyInterned<'static>, super::input_to_interned, super::input_to_tracked, super::maybe_input_to_tracked, super::tracked_field_length, super::interned_field_length, super::input_to_string, super::input_to_string_get_size, super::input_to_length, super::cycle_input_to_length, super::input_to_tracked_tuple))]
     #[derive(Clone)]
     struct TestDatabase {
         storage: salsa::Storage<Self>,
@@ -649,6 +647,8 @@ mod cancellation {
             panic!("memory usage must use the storage cancellation barrier directly");
         }
     }
+
+    impl super::Needs for TestDatabase {}
 
     #[test]
     fn memory_usage_waits_for_snapshots() {
