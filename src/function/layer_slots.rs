@@ -28,7 +28,8 @@ pub(super) type Taken<C> = Vec<(Id, Box<Memo<C>>)>;
 type Entry<C> = (Id, Option<Box<Memo<C>>>);
 
 /// The memos of one query that a layer holds, by key, with the column they are of.
-pub(super) struct MemoSlots<C: Configuration> {
+#[doc(hidden)]
+pub struct MemoSlots<C: Configuration> {
     ingredient: IngredientIndex,
     entries: Vec<Entry<C>>,
     inbox: Arc<Inbox<C>>,
@@ -56,10 +57,6 @@ impl<C: Configuration> MemoSlots<C> {
 }
 
 impl<C: Configuration> MemoSlotSet<C::DbView> for MemoSlots<C> {
-    fn ingredient_index(&self) -> IngredientIndex {
-        self.ingredient
-    }
-
     fn len(&self) -> usize {
         self.entries.len()
     }
@@ -106,7 +103,10 @@ impl<C: Configuration> MemoSlotSet<C::DbView> for MemoSlots<C> {
         }
     }
 
-    fn divert_kept(&mut self, reads: &mut FxHashMap<Id, Read>) {
+    fn divert_kept(&mut self, index: IngredientIndex, reads: &mut FxHashMap<Id, Read>) {
+        if self.ingredient != index {
+            return;
+        }
         let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
         for (id, slot) in &mut self.entries {
             if let Some(read) = reads.remove(id)

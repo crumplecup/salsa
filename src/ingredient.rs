@@ -87,6 +87,11 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     type Kept: KeptFieldSet<Db> + Default;
 
+    /// What a layer holds of the memos of this ingredient's query: `()` for an ingredient that is not a query.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    type Slots: crate::zalsa::MemoSlotSet<Db> + Default;
+
     fn debug_name(&self) -> &'static str;
     fn location(&self) -> &'static Location;
     fn jar_kind(&self) -> JarKind;
@@ -266,7 +271,8 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn record_replaced_memos(&self, _access: crate::zalsa::OwnReclamation<'_, '_, Db>, _on: bool) {}
 
     /// The memos replaced while recording, as they were, the first of each key (recording stops), and those of the keys in `emptied`, as a set of
-    /// the memos of this query.
+    /// the memos of this query, which [`take_slots`](Ingredient::take_slots) takes; and the keys of the memos that made tracked structs and
+    /// cannot be put back.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
     fn layer_slots(
@@ -274,20 +280,15 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
         _access: crate::zalsa::OwnReclamation<'_, '_, Db>,
         _created: &crate::hash::FxHashSet<Id>,
         _emptied: Vec<Id>,
-    ) -> (Option<crate::zalsa::OwnedSlots<Db>>, Vec<Id>) {
-        (None, Vec::new())
+    ) -> Vec<Id> {
+        Vec::new()
     }
 
-    /// A set of empty entries for the slots of `ids`: swapping it puts what is in them in the set.
+    /// A set of empty entries for the slots of `ids`, which [`take_slots`](Ingredient::take_slots) takes: swapping it puts what is in them
+    /// in the set.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn empty_slots(
-        &self,
-        _access: crate::zalsa::OwnReclamation<'_, '_, Db>,
-        _ids: Vec<Id>,
-    ) -> Option<crate::zalsa::OwnedSlots<Db>> {
-        None
-    }
+    fn empty_slots(&self, _access: crate::zalsa::OwnReclamation<'_, '_, Db>, _ids: Vec<Id>) {}
 
     /// The keys that got a memo for the first time while recording.
     #[cfg(feature = "persistence")]
@@ -615,6 +616,11 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// What was kept since the layer began, which stops being kept.
     #[doc(hidden)]
     fn take_kept_fields(&self) -> Self::Kept;
+
+    #[cfg(feature = "persistence")]
+    /// The sets of memos that `layer_slots` and `empty_slots` made, which stop being held here.
+    #[doc(hidden)]
+    fn take_slots(&self) -> Self::Slots;
 
     #[cfg(feature = "persistence")]
     /// Mark each kept result that has not been of use since the last time as idle since `now`: how many were marked.

@@ -310,7 +310,13 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
     type Kept = ();
 
     #[cfg(feature = "persistence")]
+    type Slots = ();
+
+    #[cfg(feature = "persistence")]
     fn take_kept_fields(&self) {}
+
+    #[cfg(feature = "persistence")]
+    fn take_slots(&self) {}
 
     #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(

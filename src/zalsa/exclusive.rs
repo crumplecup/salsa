@@ -19,16 +19,14 @@ use rustc_hash::FxHashMap;
 
 use super::Zalsa;
 
-/// What a layer holds of the memos of one query, for the keys it has a memo or an empty slot for.
+/// What a layer holds of the memos of the queries of a database, in the shape of its jars: the sets that each query made, each of the type of
+/// its memos.
 ///
-/// It is made by the ingredient of the query, which knows the type of its memos and gives each entry the typed position of its slot, so
+/// A set is made by the ingredient of its query, which knows the type of its memos and gives each entry the typed position of its slot, so
 /// the set puts its memos back and says the handles they hold itself: nothing recovers a type from it, and there is no memo of another
-/// query that it could be given.
+/// query that it could be given. The layer holds the sets as a nest of them that has the shape of the jars, and no set is erased.
 #[cfg(feature = "persistence")]
 pub trait MemoSlotSet<Db>: Send {
-    /// The query whose memos these are.
-    fn ingredient_index(&self) -> IngredientIndex;
-
     /// How many entries it has.
     fn len(&self) -> usize;
 
@@ -41,14 +39,105 @@ pub trait MemoSlotSet<Db>: Send {
     where
         Db: Database;
 
-    /// Takes the memos of the keys of `reads` out of the entries, to be kept as results of what the keys say they read; those keys are
-    /// taken out of `reads`.
-    fn divert_kept(&mut self, reads: &mut FxHashMap<Id, crate::variants::Read>);
+    /// Takes the memos of the keys of `reads` out of the entries of the query `index`, to be kept as results of what the keys say they read;
+    /// those keys are taken out of `reads`.
+    fn divert_kept(
+        &mut self,
+        index: IngredientIndex,
+        reads: &mut FxHashMap<Id, crate::variants::Read>,
+    );
 }
 
-/// A [`MemoSlotSet`], erased so that layers can hold those of every query.
+/// What an ingredient that is not a query holds of memos.
 #[cfg(feature = "persistence")]
-pub(crate) type OwnedSlots<Db> = Box<dyn MemoSlotSet<Db>>;
+impl<Db> MemoSlotSet<Db> for () {
+    fn len(&self) -> usize {
+        0
+    }
+
+    fn trace(&self, _tracer: &mut dyn crate::Tracer) {}
+
+    fn swap(&mut self, _memos: &mut ExclusiveMemos<'_, Db>)
+    where
+        Db: Database,
+    {
+    }
+
+    fn divert_kept(
+        &mut self,
+        _index: IngredientIndex,
+        _reads: &mut FxHashMap<Id, crate::variants::Read>,
+    ) {
+    }
+}
+
+/// The sets a query made, one after the other.
+#[cfg(feature = "persistence")]
+impl<Db, S: MemoSlotSet<Db>> MemoSlotSet<Db> for Vec<S> {
+    fn len(&self) -> usize {
+        self.iter().map(|set| set.len()).sum()
+    }
+
+    fn trace(&self, tracer: &mut dyn crate::Tracer) {
+        for set in self {
+            set.trace(tracer);
+        }
+    }
+
+    fn swap(&mut self, memos: &mut ExclusiveMemos<'_, Db>)
+    where
+        Db: Database,
+    {
+        for set in self {
+            set.swap(memos);
+        }
+    }
+
+    fn divert_kept(
+        &mut self,
+        index: IngredientIndex,
+        reads: &mut FxHashMap<Id, crate::variants::Read>,
+    ) {
+        for set in self {
+            set.divert_kept(index, reads);
+        }
+    }
+}
+
+/// The sets of two parts of the layout, the first before the second.
+#[cfg(feature = "persistence")]
+impl<Db, A: MemoSlotSet<Db>, B: MemoSlotSet<Db>> MemoSlotSet<Db> for (A, B) {
+    fn len(&self) -> usize {
+        self.0.len() + self.1.len()
+    }
+
+    fn trace(&self, tracer: &mut dyn crate::Tracer) {
+        self.0.trace(tracer);
+        self.1.trace(tracer);
+    }
+
+    fn swap(&mut self, memos: &mut ExclusiveMemos<'_, Db>)
+    where
+        Db: Database,
+    {
+        self.0.swap(memos);
+        self.1.swap(memos);
+    }
+
+    fn divert_kept(
+        &mut self,
+        index: IngredientIndex,
+        reads: &mut FxHashMap<Id, crate::variants::Read>,
+    ) {
+        self.0.divert_kept(index, reads);
+        self.1.divert_kept(index, reads);
+    }
+}
+
+/// What a layer holds of the memos of the queries of the database.
+#[cfg(feature = "persistence")]
+pub(crate) type OwnedSlots<Db> =
+    <<Db as crate::storage_layout::HasJars>::Jars as crate::storage_layout::Jars<Db>>::Slots;
 
 /// What a layer holds of the fields of the tracked structs of the database: a place for each ingredient that keeps some, in the shape of the
 /// jars.
@@ -310,13 +399,13 @@ impl<Db: Database> ReclaimingFunction<'_, '_, Db> {
         &self,
         created: &crate::hash::FxHashSet<Id>,
         emptied: Vec<Id>,
-    ) -> (Option<OwnedSlots<Db>>, Vec<Id>) {
+    ) -> Vec<Id> {
         self.function.layer_slots(self.access, created, emptied)
     }
 
     /// A set of empty entries for the slots of `ids`, which swapping makes the set of what they held.
-    pub(crate) fn empty_slots(&self, ids: Vec<Id>) -> Option<OwnedSlots<Db>> {
-        self.function.empty_slots(self.access, ids)
+    pub(crate) fn empty_slots(&self, ids: Vec<Id>) {
+        self.function.empty_slots(self.access, ids);
     }
 }
 
@@ -940,9 +1029,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             // Each says its own handles: there is no type to ask for, and no ingredient to find, that a held memo could be left out for.
-            for slots in &layer.entries {
-                slots.trace(tracer);
-            }
+            layer.entries.trace(tracer);
             crate::ingredient::KeptFieldSet::trace_fields(&layer.fields, tracer);
         }
     }
@@ -1115,23 +1202,21 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
         index: IngredientIndex,
         created: &crate::hash::FxHashSet<Id>,
         emptied: Vec<Id>,
-    ) -> (Option<OwnedSlots<Db>>, Vec<Id>) {
+    ) -> Vec<Id> {
         let access = self.reclamation();
         let Some(function) = access.function(index) else {
-            return (None, Vec::new());
+            return Vec::new();
         };
         function.layer_slots(created, emptied)
     }
 
     /// See [`ReclaimingFunction::empty_slots`].
     #[cfg(feature = "persistence")]
-    pub(super) fn empty_slots(
-        &mut self,
-        index: IngredientIndex,
-        ids: Vec<Id>,
-    ) -> Option<OwnedSlots<Db>> {
+    pub(super) fn empty_slots(&mut self, index: IngredientIndex, ids: Vec<Id>) {
         let access = self.reclamation();
-        access.function(index)?.empty_slots(ids)
+        if let Some(function) = access.function(index) {
+            function.empty_slots(ids);
+        }
     }
 
     #[cfg(feature = "persistence")]

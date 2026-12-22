@@ -1298,7 +1298,13 @@ where
     type Kept = ();
 
     #[cfg(feature = "persistence")]
+    type Slots = ();
+
+    #[cfg(feature = "persistence")]
     fn take_kept_fields(&self) {}
+
+    #[cfg(feature = "persistence")]
+    fn take_slots(&self) {}
 
     fn entry_keys(&self, zalsa: crate::ingredient::OwnZalsa<'_, Db>) -> Vec<DatabaseKeyIndex> {
         Self::entries(crate::ingredient_cache::Bound::of_own(zalsa, self))

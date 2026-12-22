@@ -418,7 +418,13 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
     type Kept = ();
 
     #[cfg(feature = "persistence")]
+    type Slots = ();
+
+    #[cfg(feature = "persistence")]
     fn take_kept_fields(&self) {}
+
+    #[cfg(feature = "persistence")]
+    fn take_slots(&self) {}
 
     fn entry_keys(&self, _zalsa: crate::ingredient::OwnZalsa<'_, Db>) -> Vec<DatabaseKeyIndex> {
         self.entries().map(|entry| entry.key()).collect()

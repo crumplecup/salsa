@@ -386,6 +386,9 @@ pub struct IngredientImpl<C: Configuration> {
     /// [`Ingredient::drain_kept`]. Each set holds it, so what is in it is a memo of this query without being recovered as one.
     #[cfg(feature = "persistence")]
     kept_inbox: std::sync::Arc<layer_slots::Inbox<C>>,
+    /// The sets of memos that a layer being made has taken out of their slots, until the layer takes them (see `Ingredient::take_slots`).
+    #[cfg(feature = "persistence")]
+    staged_slots: std::sync::Mutex<Vec<layer_slots::MemoSlots<C>>>,
 
     /// Keep borrowed diagnostic payloads alive through this revision, even if
     /// their retained variant is adopted or replaced after the read.
@@ -450,6 +453,8 @@ where
             layers: Default::default(),
             #[cfg(feature = "persistence")]
             kept_inbox: Default::default(),
+            #[cfg(feature = "persistence")]
+            staged_slots: Default::default(),
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
             contribution_reads: OnceLock::new(),
             sync_table: SyncTable::new(function_index),
@@ -786,7 +791,20 @@ where
     type Kept = ();
 
     #[cfg(feature = "persistence")]
+    type Slots = Vec<layer_slots::MemoSlots<C>>;
+
+    #[cfg(feature = "persistence")]
     fn take_kept_fields(&self) {}
+
+    #[cfg(feature = "persistence")]
+    fn take_slots(&self) -> Self::Slots {
+        std::mem::take(
+            &mut *self
+                .staged_slots
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
 
     #[cfg(feature = "persistence")]
     fn collect_minimum_serialized_edges(
@@ -1007,7 +1025,7 @@ where
         access: crate::zalsa::OwnReclamation<'_, '_, C::DbView>,
         created: &crate::hash::FxHashSet<Id>,
         emptied: Vec<Id>,
-    ) -> (Option<crate::zalsa::OwnedSlots<C::DbView>>, Vec<Id>) {
+    ) -> Vec<Id> {
         self.layers
             .recording
             .store(false, std::sync::atomic::Ordering::Release);
@@ -1034,15 +1052,17 @@ where
                 slots.put(id, Some(boxed));
             }
         }
-        (Some(Box::new(slots)), stale)
+        if crate::zalsa::MemoSlotSet::len(&slots) > 0 {
+            self.staged_slots
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(slots);
+        }
+        stale
     }
 
     #[cfg(feature = "persistence")]
-    fn empty_slots(
-        &self,
-        _access: crate::zalsa::OwnReclamation<'_, '_, C::DbView>,
-        ids: Vec<Id>,
-    ) -> Option<crate::zalsa::OwnedSlots<C::DbView>> {
+    fn empty_slots(&self, _access: crate::zalsa::OwnReclamation<'_, '_, C::DbView>, ids: Vec<Id>) {
         let mut slots = layer_slots::MemoSlots::new(
             self.index.erase(),
             self.kept_inbox.clone(),
@@ -1051,7 +1071,10 @@ where
         for id in ids {
             slots.put(id, None);
         }
-        Some(Box::new(slots))
+        self.staged_slots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(slots);
     }
 
     #[cfg(feature = "persistence")]

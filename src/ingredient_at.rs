@@ -1743,7 +1743,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         _access: crate::zalsa::OwnReclamation<'_, '_, Db>,
         _created: &crate::hash::FxHashSet<Id>,
         _emptied: Vec<Id>,
-    ) -> (Option<crate::zalsa::OwnedSlots<Db>>, Vec<Id>) {
+    ) -> Vec<Id> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, 'p1, Db: Database> {
             _access: crate::zalsa::OwnReclamation<'p0, 'p1, Db>,
@@ -1753,7 +1753,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
         impl<'o, 'p0, 'p1, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, Db> {
             type Out<'a>
-                = (Option<crate::zalsa::OwnedSlots<Db>>, Vec<Id>)
+                = Vec<Id>
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
@@ -1766,7 +1766,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                <(Option<crate::zalsa::OwnedSlots<Db>>, Vec<Id>) as Absent>::absent()
+                <Vec<Id> as Absent>::absent()
             }
         }
         match self.slot {
@@ -1780,7 +1780,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                     _o: ::std::marker::PhantomData,
                 },
             ),
-            None => <(Option<crate::zalsa::OwnedSlots<Db>>, Vec<Id>) as Absent>::absent(),
+            None => <Vec<Id> as Absent>::absent(),
         }
     }
 
@@ -1789,7 +1789,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         &self,
         _access: crate::zalsa::OwnReclamation<'_, '_, Db>,
         _ids: Vec<Id>,
-    ) -> Option<crate::zalsa::OwnedSlots<Db>> {
+    ) {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, 'p1, Db: Database> {
             _access: crate::zalsa::OwnReclamation<'p0, 'p1, Db>,
@@ -1798,7 +1798,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
         impl<'o, 'p0, 'p1, Db: Database> Dispatch<Db> for Op<'o, 'p0, 'p1, Db> {
             type Out<'a>
-                = Option<crate::zalsa::OwnedSlots<Db>>
+                = ()
             where
                 Self: 'a;
             fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
@@ -1811,7 +1811,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
             where
                 Self: 'a,
             {
-                <Option<crate::zalsa::OwnedSlots<Db>> as Absent>::absent()
+                <() as Absent>::absent()
             }
         }
         match self.slot {
@@ -1824,7 +1824,7 @@ impl<'z, Db: Database> Placed<'z, Db> {
                     _o: ::std::marker::PhantomData,
                 },
             ),
-            None => <Option<crate::zalsa::OwnedSlots<Db>> as Absent>::absent(),
+            None => <() as Absent>::absent(),
         }
     }
 

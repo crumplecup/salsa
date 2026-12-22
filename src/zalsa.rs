@@ -1257,7 +1257,6 @@ impl<Db: Database> Zalsa<Db> {
         let started = self.layer_started;
         self.layer_recording = false;
         let mut tainted = FxHashMap::default();
-        let mut planned: Vec<OwnedSlots<Db>> = Vec::new();
         let mut layer = LayerBody::default();
         let mut memos = self.exclusive_memos();
         for (index, _) in memos.functions() {
@@ -1275,7 +1274,7 @@ impl<Db: Database> Zalsa<Db> {
                 })
                 .collect();
             // What the memos were before the flip, for a key that had one then: a key that got its memo during the flip had none, and what was replaced after is the flip's own.
-            let (slots, replaced) = memos.layer_slots(index, &created, emptied);
+            let replaced = memos.layer_slots(index, &created, emptied);
             let makers: Vec<Id> = replaced
                 .into_iter()
                 // A maker whose structs the flip left as they were is what it was: only one whose struct has a field the flip changed is run again.
@@ -1283,9 +1282,6 @@ impl<Db: Database> Zalsa<Db> {
                 .collect();
             if !makers.is_empty() {
                 layer.stale.push((index, makers));
-            }
-            if let Some(slots) = slots.filter(|slots| slots.len() > 0) {
-                planned.push(slots);
             }
         }
         // What the flip's memos read was said while it was in force: each is kept by that and not with the layer, whether the swap takes it out of its slot or leaves it
@@ -1295,30 +1291,21 @@ impl<Db: Database> Zalsa<Db> {
             .map(|layered| (layered.ingredient_index(), layered.take_pending_variants()))
             .filter(|(_, pending)| !pending.is_empty())
             .collect();
-        {
-            let mut memos = self.exclusive_memos();
-            for mut slots in planned {
-                slots.swap(&mut memos);
-                layer.entries.push(slots);
-            }
-        }
+        layer.entries = <<Db as crate::storage_layout::HasJars>::Jars as crate::storage_layout::Jars<Db>>::take_slots(&self.store.ingredients_vec);
+        MemoSlotSet::<Db>::swap(&mut layer.entries, &mut self.exclusive_memos());
         for (index, pending) in pending {
             let mut reads: FxHashMap<Id, crate::variants::Read> = pending.into_iter().collect();
-            for slots in layer
-                .entries
-                .iter_mut()
-                .filter(|slots| slots.ingredient_index() == index)
-            {
-                slots.divert_kept(&mut reads);
-            }
+            MemoSlotSet::<Db>::divert_kept(&mut layer.entries, index, &mut reads);
             // The keys that are left are in their slots: the slots are emptied, and what was in them is kept.
             if !reads.is_empty() {
-                let mut memos = self.exclusive_memos();
                 let ids: Vec<Id> = reads.keys().copied().collect();
-                if let Some(mut slots) = memos.empty_slots(index, ids) {
-                    slots.swap(&mut memos);
-                    slots.divert_kept(&mut reads);
-                }
+                self.exclusive_memos().empty_slots(index, ids);
+                let mut slots =
+                    <<Db as crate::storage_layout::HasJars>::Jars as crate::storage_layout::Jars<
+                        Db,
+                    >>::take_slots(&self.store.ingredients_vec);
+                MemoSlotSet::<Db>::swap(&mut slots, &mut self.exclusive_memos());
+                MemoSlotSet::<Db>::divert_kept(&mut slots, index, &mut reads);
             }
             self.ingredient_at(index).drain_kept();
         }
@@ -1386,16 +1373,10 @@ impl<Db: Database> Zalsa<Db> {
         let mut swapped = LayerBody {
             stale: body.stale.clone(),
             fields: body.fields,
-            ..LayerBody::default()
+            entries: body.entries,
         };
         self.exchange_fields(&mut swapped.fields);
-        {
-            let mut memos = self.exclusive_memos();
-            for mut slots in body.entries {
-                slots.swap(&mut memos);
-                swapped.entries.push(slots);
-            }
-        }
+        MemoSlotSet::swap(&mut swapped.entries, &mut self.exclusive_memos());
         self.make_layer_stale(&swapped.stale);
         Ok(self.hold_layer(swapped))
     }
@@ -1754,7 +1735,7 @@ impl<Db: Database> Default for MemoLayer<Db> {
 impl<Db: Database> Default for LayerBody<Db> {
     fn default() -> Self {
         Self {
-            entries: Vec::new(),
+            entries: Default::default(),
             stale: Vec::new(),
             fields: Default::default(),
         }
@@ -1763,7 +1744,7 @@ impl<Db: Database> Default for LayerBody<Db> {
 
 #[cfg(feature = "persistence")]
 pub(crate) struct LayerBody<Db: crate::storage_layout::HasJars> {
-    entries: Vec<OwnedSlots<Db>>,
+    entries: OwnedSlots<Db>,
     /// The memos that made tracked structs and that the flip ran again: made out of date at each swap, and not swapped.
     stale: Vec<(IngredientIndex, Vec<Id>)>,
     /// What the other state's structs hold, for the structs whose fields are swapped.
@@ -1840,7 +1821,7 @@ impl<Db: Database> MemoLayer<Db> {
     #[doc(hidden)]
     #[must_use]
     pub fn len(&self) -> usize {
-        self.body().entries.iter().map(|slots| slots.len()).sum()
+        self.body().entries.len()
     }
 
     /// Whether it holds none.

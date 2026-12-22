@@ -1430,6 +1430,9 @@ where
     #[cfg(feature = "persistence")]
     type Kept = Option<KeptSet<C, Db>>;
 
+    #[cfg(feature = "persistence")]
+    type Slots = ();
+
     fn entry_keys(&self, zalsa: crate::ingredient::OwnZalsa<'_, Db>) -> Vec<DatabaseKeyIndex> {
         Self::entries(crate::ingredient_cache::Bound::of_own(zalsa, self))
             .map(|entry| entry.key())
@@ -1701,6 +1704,9 @@ where
             })
         }
     }
+
+    #[cfg(feature = "persistence")]
+    fn take_slots(&self) {}
 }
 
 impl<C> IngredientImpl<C>

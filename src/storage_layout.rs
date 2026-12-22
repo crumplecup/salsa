@@ -108,6 +108,14 @@ pub trait IngredientSet<Db: Database>: Send + Sync + 'static {
     #[cfg(feature = "persistence")]
     fn take_kept(&self) -> Self::Kept;
 
+    /// What a layer holds of the memos of the queries of the set: that of each ingredient, in the shape of the set.
+    #[cfg(feature = "persistence")]
+    type Slots: crate::zalsa::MemoSlotSet<Db> + Default;
+
+    /// The sets of memos that were made for a layer, which stop being held where they were made.
+    #[cfg(feature = "persistence")]
+    fn take_slots(&self) -> Self::Slots;
+
     /// The slot of the `local`th ingredient of the set, or `None` past the last.
     fn admit(local: u32) -> Option<Self::Slot>;
 
@@ -144,6 +152,14 @@ impl<Db: Database, I: Ingredient<Db>> IngredientSet<Db> for I {
     #[cfg(feature = "persistence")]
     fn take_kept(&self) -> Self::Kept {
         self.take_kept_fields()
+    }
+
+    #[cfg(feature = "persistence")]
+    type Slots = I::Slots;
+
+    #[cfg(feature = "persistence")]
+    fn take_slots(&self) -> Self::Slots {
+        Ingredient::take_slots(self)
     }
 
     fn admit(local: u32) -> Option<()> {
@@ -243,6 +259,14 @@ impl<Db: Database, A: IngredientSet<Db>, B: IngredientSet<Db>> IngredientSet<Db>
         (self.0.take_kept(), self.1.take_kept())
     }
 
+    #[cfg(feature = "persistence")]
+    type Slots = (A::Slots, B::Slots);
+
+    #[cfg(feature = "persistence")]
+    fn take_slots(&self) -> Self::Slots {
+        (self.0.take_slots(), self.1.take_slots())
+    }
+
     fn admit(local: u32) -> Option<Self::Slot> {
         if local < A::COUNT {
             A::admit(local).map(Either::First)
@@ -311,6 +335,14 @@ pub trait Jars<Db>: Send + Sync + Sized + 'static {
     /// What was kept since the layer began, which stops being kept.
     #[cfg(feature = "persistence")]
     fn take_kept(&self) -> Self::Kept;
+
+    /// What a layer holds of the memos of the queries of the database: one place for each ingredient, in the shape of the jars.
+    #[cfg(feature = "persistence")]
+    type Slots: crate::zalsa::MemoSlotSet<Db> + Default;
+
+    /// The sets of memos that were made for a layer, which stop being held where they were made.
+    #[cfg(feature = "persistence")]
+    fn take_slots(&self) -> Self::Slots;
 
     /// The ingredients every database has.
     fn universal(&self) -> &Universal;
@@ -528,6 +560,14 @@ impl<Db: Database, N: Nested<Db> + Construct<Db>> Jars<Db> for Layout<N> {
         self.0.take_kept()
     }
 
+    #[cfg(feature = "persistence")]
+    type Slots = <N as IngredientSet<Db>>::Slots;
+
+    #[cfg(feature = "persistence")]
+    fn take_slots(&self) -> Self::Slots {
+        IngredientSet::take_slots(&self.0)
+    }
+
     fn universal(&self) -> &Universal {
         self.0.universal()
     }
@@ -602,6 +642,12 @@ impl<Db: Database, I: Ingredient<Db> + Counted> IngredientSet<Db> for Fields<I> 
 
     #[cfg(feature = "persistence")]
     fn take_kept(&self) {}
+
+    #[cfg(feature = "persistence")]
+    type Slots = ();
+
+    #[cfg(feature = "persistence")]
+    fn take_slots(&self) {}
 
     fn admit(local: u32) -> Option<FieldSlot> {
         (local < I::COUNT).then_some(FieldSlot(local))
@@ -737,6 +783,12 @@ impl<Db: Database> IngredientSet<Db> for Universal {
     fn take_kept(&self) {}
 
     #[cfg(feature = "persistence")]
+    type Slots = ();
+
+    #[cfg(feature = "persistence")]
+    fn take_slots(&self) {}
+
+    #[cfg(feature = "persistence")]
     const COUNT: u32 = 2;
     #[cfg(not(feature = "persistence"))]
     const COUNT: u32 = 0;
@@ -817,6 +869,12 @@ impl<Db> Jars<Db> for Empty {
 
     #[cfg(feature = "persistence")]
     fn take_kept(&self) {}
+
+    #[cfg(feature = "persistence")]
+    type Slots = ();
+
+    #[cfg(feature = "persistence")]
+    fn take_slots(&self) {}
 
     fn build() -> Self
     where

@@ -169,7 +169,13 @@ impl<A: Accumulator, Db: Database> Ingredient<Db> for IngredientImpl<A> {
     type Kept = ();
 
     #[cfg(feature = "persistence")]
+    type Slots = ();
+
+    #[cfg(feature = "persistence")]
     fn take_kept_fields(&self) {}
+
+    #[cfg(feature = "persistence")]
+    fn take_slots(&self) {}
 
     fn location(&self) -> &'static crate::ingredient::Location {
         &const {
