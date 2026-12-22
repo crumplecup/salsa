@@ -38,10 +38,7 @@ pub(super) fn put_back(
     let inspection = access.inspection();
     let zalsa = inspection.storage();
     let restorable = |index| {
-        zalsa
-            .lookup_ingredient(index)
-            .as_layered()
-            .is_some_and(|layered| layered.keeps_fields())
+        zalsa.lookup_ingredient(index).keeps_fields()
     };
     let made = |header: &memo::MemoHeader| -> Vec<(IngredientIndex, Id)> {
         let mut made: Vec<(IngredientIndex, Id)> = header

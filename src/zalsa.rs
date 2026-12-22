@@ -1322,10 +1322,7 @@ impl<L: Jars> Zalsa<L> {
             return;
         }
         self.layer_started = self.current_revision();
-        for layered in self
-            .ingredients()
-            .filter_map(|ingredient| ingredient.as_layered())
-        {
+        for layered in self.ingredients() {
             layered.record_kept_fields();
         }
         let mut memos = self.exclusive_memos();
@@ -1377,7 +1374,6 @@ impl<L: Jars> Zalsa<L> {
         // there (one that read nothing that changed, or had no memo before), in which case it is taken out here: whoever asks with the values it read is given it.
         let pending: Vec<(IngredientIndex, Vec<(Id, crate::variants::Read)>)> = self
             .ingredients()
-            .filter_map(|ingredient| ingredient.as_layered())
             .map(|layered| (layered.ingredient_index(), layered.take_pending_variants()))
             .filter(|(_, pending)| !pending.is_empty())
             .collect();
@@ -1406,14 +1402,12 @@ impl<L: Jars> Zalsa<L> {
                     slots.divert_kept(&mut reads);
                 }
             }
-            if let Some(layered) = self.lookup_ingredient(index).as_layered() {
-                layered.drain_kept();
-            }
+            self.lookup_ingredient(index).drain_kept();
         }
         // And what the flip wrote in the structs whose fields are put back, after what was found out of date by them is.
         let kept: Vec<OwnedFields> = self
             .ingredients()
-            .filter_map(|ingredient| ingredient.as_layered()?.take_kept_fields())
+            .filter_map(|ingredient| ingredient.take_kept_fields())
             .collect();
         layer.fields = kept;
         self.exchange_fields(&mut layer.fields);

@@ -528,8 +528,7 @@ mod persistence {
             let now = zalsa.current_revision().as_usize() as u64;
             let marked = zalsa
                 .ingredients()
-                .filter_map(|ingredient| ingredient.as_layered())
-                .map(|layered| layered.age_kept(now))
+                .map(|ingredient| ingredient.age_kept(now))
                 .sum();
             crate::variants::MARKED.fetch_add(marked, std::sync::atomic::Ordering::Relaxed);
             crate::tracing::diag!(INFO, target: "salsa::variants", marked, now, "kept results the pass had no use for are marked idle");
@@ -539,11 +538,7 @@ mod persistence {
         /// Since which revision each kept result has been idle, `None` for one in use.
         pub fn kept_idle_since(&self) -> Vec<Option<u64>> {
             let mut found = Vec::new();
-            for layered in self
-                .zalsa()
-                .ingredients()
-                .filter_map(|ingredient| ingredient.as_layered())
-            {
+            for layered in self.zalsa().ingredients() {
                 layered.kept_idle_since(&mut found);
             }
             found
@@ -588,10 +583,7 @@ mod persistence {
             indices.into_iter().all(|index| {
                 zalsa
                     .lookup_ingredient(index)
-                    .as_layered()
-                    .is_some_and(|layered| {
-                        layered.keep_fields_with(Box::new(<F as Clone>::clone as fn(&F) -> F))
-                    })
+                    .keep_fields_with(Box::new(<F as Clone>::clone as fn(&F) -> F))
             })
         }
 

@@ -291,9 +291,7 @@ impl<'a> Linked<'a> {
     }
 
     pub(crate) fn keep_variants(&self, pass: &crate::variants::KeepPass) -> Option<(u64, u64)> {
-        self.ingredient
-            .as_layered()
-            .map(|layered| layered.keep_variants(self.db, pass))
+        Some(self.ingredient.keep_variants(self.db, pass))
     }
 
     pub fn verify_persisted(&self, part: usize, parts: usize) {
@@ -707,12 +705,65 @@ pub trait Ingredient: PersistBase + Any + fmt::Debug + Send + Sync {
         None
     }
 
-    /// This ingredient's part in memo layers, if it takes one.
+    // What an ingredient does to take part in memo layers: keeping the fields of tracked structs across a layer, and keeping the results of
+    // a flip by what they read (see `crate::variants`). The ingredients that hold nothing a layer keeps leave these as they are.
     #[cfg(feature = "persistence")]
+    /// Say how the fields of the struct are copied, so that a layer puts them back: for the ingredient of a tracked struct whose fields are of the type the function copies.
     #[doc(hidden)]
-    fn as_layered(&self) -> Option<&dyn LayeredIngredient> {
+    fn keep_fields_with(&self, _cloner: Box<dyn std::any::Any>) -> bool {
+        false
+    }
+
+    #[cfg(feature = "persistence")]
+    /// Whether a layer puts back the fields of the struct.
+    #[doc(hidden)]
+    fn keeps_fields(&self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "persistence")]
+    /// A layer begins: keep what each struct holds before it is first written.
+    #[doc(hidden)]
+    fn record_kept_fields(&self) {}
+
+    #[cfg(feature = "persistence")]
+    /// What was kept since the layer began, which stops being kept.
+    #[doc(hidden)]
+    fn take_kept_fields(&self) -> Option<crate::zalsa::OwnedFields> {
         None
     }
+
+    #[cfg(feature = "persistence")]
+    /// Mark each kept result that has not been of use since the last time as idle since `now`: how many were marked.
+    #[doc(hidden)]
+    fn age_kept(&self, _now: u64) -> u64 {
+        0
+    }
+
+    #[cfg(feature = "persistence")]
+    /// Since when each kept result has been idle, if it is.
+    #[doc(hidden)]
+    fn kept_idle_since(&self, _into: &mut Vec<Option<u64>>) {}
+
+    #[cfg(feature = "persistence")]
+    /// Keep what the memos the layer recorded hold now depend on, while the values they read are in force (see [`crate::variants`]): how many were, and how many could not
+    /// be for what they read.
+    #[doc(hidden)]
+    fn keep_variants(&self, _db: OwnDatabase<'_>, _pass: &crate::variants::KeepPass) -> (u64, u64) {
+        (0, 0)
+    }
+
+    #[cfg(feature = "persistence")]
+    /// The keys of the memos that said what they read in a flip and are still in their slots, which stop being pending.
+    #[doc(hidden)]
+    fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read)> {
+        Vec::new()
+    }
+
+    #[cfg(feature = "persistence")]
+    /// Keep the results that the sets of memos this made for a layer took out of their slots (see `MemoSlotSet::divert_kept`).
+    #[doc(hidden)]
+    fn drain_kept(&self) {}
 }
 
 /// What a layer holds of the fields of one ingredient's tracked structs. It is made by that ingredient and knows its type and its index, so
@@ -728,63 +779,6 @@ pub trait KeptFieldSet: Send {
     /// table of the storage that made it, as a layer is only put back into that storage.
     #[doc(hidden)]
     fn exchange(&mut self, access: crate::zalsa::TrackedFieldMutation<'_>);
-}
-
-/// What an ingredient does to take part in memo layers: keeping the fields of tracked structs
-/// across a layer, and keeping the results of a flip by what they read (see [`crate::variants`]).
-/// Reached from an [`Ingredient`] through [`Ingredient::as_layered`]; the ingredients that hold
-/// nothing a layer keeps do not implement it.
-#[cfg(feature = "persistence")]
-#[doc(hidden)]
-pub trait LayeredIngredient: Ingredient {
-    /// Say how the fields of the struct are copied, so that a layer puts them back: for the ingredient of a tracked struct whose fields are of the type the function copies.
-    #[doc(hidden)]
-    fn keep_fields_with(&self, _cloner: Box<dyn std::any::Any>) -> bool {
-        false
-    }
-
-    /// Whether a layer puts back the fields of the struct.
-    #[doc(hidden)]
-    fn keeps_fields(&self) -> bool {
-        false
-    }
-
-    /// A layer begins: keep what each struct holds before it is first written.
-    #[doc(hidden)]
-    fn record_kept_fields(&self) {}
-
-    /// What was kept since the layer began, which stops being kept.
-    #[doc(hidden)]
-    fn take_kept_fields(&self) -> Option<crate::zalsa::OwnedFields> {
-        None
-    }
-
-    /// Mark each kept result that has not been of use since the last time as idle since `now`: how many were marked.
-    #[doc(hidden)]
-    fn age_kept(&self, _now: u64) -> u64 {
-        0
-    }
-
-    /// Since when each kept result has been idle, if it is.
-    #[doc(hidden)]
-    fn kept_idle_since(&self, _into: &mut Vec<Option<u64>>) {}
-
-    /// Keep what the memos the layer recorded hold now depend on, while the values they read are in force (see [`crate::variants`]): how many were, and how many could not
-    /// be for what they read.
-    #[doc(hidden)]
-    fn keep_variants(&self, _db: OwnDatabase<'_>, _pass: &crate::variants::KeepPass) -> (u64, u64) {
-        (0, 0)
-    }
-
-    /// The keys of the memos that said what they read in a flip and are still in their slots, which stop being pending.
-    #[doc(hidden)]
-    fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read)> {
-        Vec::new()
-    }
-
-    /// Keep the results that the sets of memos this made for a layer took out of their slots (see `MemoSlotSet::divert_kept`).
-    #[doc(hidden)]
-    fn drain_kept(&self) {}
 }
 
 /// What an ingredient does for persistence: saving and restoring it, verifying what was

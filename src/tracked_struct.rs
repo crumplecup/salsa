@@ -1505,8 +1505,50 @@ where
 
     #[cfg(feature = "persistence")]
     #[cfg(feature = "persistence")]
-    fn as_layered(&self) -> Option<&dyn crate::ingredient::LayeredIngredient> {
-        Some(self)
+    fn keep_fields_with(&self, cloner: Box<dyn std::any::Any>) -> bool {
+        cloner
+            .downcast::<FieldCloner<C>>()
+            .is_ok_and(|cloner| self.cloner.set(*cloner).is_ok() || self.cloner.get().is_some())
+    }
+
+    #[cfg(feature = "persistence")]
+    fn keeps_fields(&self) -> bool {
+        self.cloner.get().is_some()
+    }
+
+    #[cfg(feature = "persistence")]
+    fn record_kept_fields(&self) {
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.keeping.store(
+            self.cloner.get().is_some(),
+            std::sync::atomic::Ordering::Release,
+        );
+    }
+
+    #[cfg(feature = "persistence")]
+    fn take_kept_fields(&self) -> Option<crate::zalsa::OwnedFields> {
+        self.keeping
+            .store(false, std::sync::atomic::Ordering::Release);
+        let kept: Vec<(Id, KeptFields<C>)> = std::mem::take(
+            &mut *self
+                .kept
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+        .into_iter()
+        .collect();
+        if kept.is_empty() {
+            None
+        } else {
+            Some(Box::new(KeptSet {
+                ingredient_index: self.ingredient_index,
+                touched: std::sync::Arc::clone(&self.touched),
+                entries: kept,
+            }))
+        }
     }
 }
 
@@ -1539,54 +1581,6 @@ where
     }
 }
 
-#[cfg(feature = "persistence")]
-impl<C> crate::ingredient::LayeredIngredient for IngredientImpl<C>
-where
-    C: Configuration,
-{
-    fn keep_fields_with(&self, cloner: Box<dyn std::any::Any>) -> bool {
-        cloner
-            .downcast::<FieldCloner<C>>()
-            .is_ok_and(|cloner| self.cloner.set(*cloner).is_ok() || self.cloner.get().is_some())
-    }
-
-    fn keeps_fields(&self) -> bool {
-        self.cloner.get().is_some()
-    }
-
-    fn record_kept_fields(&self) {
-        self.kept
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-        self.keeping.store(
-            self.cloner.get().is_some(),
-            std::sync::atomic::Ordering::Release,
-        );
-    }
-
-    fn take_kept_fields(&self) -> Option<crate::zalsa::OwnedFields> {
-        self.keeping
-            .store(false, std::sync::atomic::Ordering::Release);
-        let kept: Vec<(Id, KeptFields<C>)> = std::mem::take(
-            &mut *self
-                .kept
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
-        .into_iter()
-        .collect();
-        if kept.is_empty() {
-            None
-        } else {
-            Some(Box::new(KeptSet {
-                ingredient_index: self.ingredient_index,
-                touched: std::sync::Arc::clone(&self.touched),
-                entries: kept,
-            }))
-        }
-    }
-}
 
 #[cfg(feature = "persistence")]
 impl<C> crate::ingredient::PersistIngredient for IngredientImpl<C>

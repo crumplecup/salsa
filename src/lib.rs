@@ -517,7 +517,6 @@ pub mod plumbing {
     pub use crate::existence::Gone;
     pub use crate::id::{AsId, FromId, FromIdWithDb, Id};
     #[cfg(feature = "persistence")]
-    pub use crate::ingredient::LayeredIngredient;
     #[cfg(feature = "persistence")]
     pub use crate::ingredient::PersistIngredient;
     pub use crate::ingredient::TrackedFnJar;

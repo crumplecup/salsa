@@ -587,7 +587,7 @@ pub struct IngredientImpl<C: Configuration> {
     layers: layers::Layers,
 
     /// The results that the sets of memos this query made for a layer took out of their slots to be kept, which are kept by the next
-    /// [`LayeredIngredient::drain_kept`]. Each set holds it, so what is in it is a memo of this query without being recovered as one.
+    /// [`Ingredient::drain_kept`]. Each set holds it, so what is in it is a memo of this query without being recovered as one.
     #[cfg(feature = "persistence")]
     kept_inbox: std::sync::Arc<layer_slots::Inbox<C>>,
 
@@ -1528,8 +1528,70 @@ where
 
     #[cfg(feature = "persistence")]
     #[cfg(feature = "persistence")]
-    fn as_layered(&self) -> Option<&dyn crate::ingredient::LayeredIngredient> {
-        Some(self)
+    fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read)> {
+        let mut pending = self
+            .layers
+            .cold
+            .pending_variants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.layers
+            .has_pending_variants
+            .store(false, std::sync::atomic::Ordering::Release);
+        std::mem::take(&mut *pending).into_iter().collect()
+    }
+
+    #[cfg(feature = "persistence")]
+    fn drain_kept(&self) {
+        let taken = std::mem::take(
+            &mut *self
+                .kept_inbox
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for (id, read, memo) in taken {
+            self.keep_variant(id, read, delete::SharedBox::from_box(memo));
+        }
+    }
+
+    #[cfg(feature = "persistence")]
+    fn age_kept(&self, now: u64) -> u64 {
+        let mut kept = self
+            .variants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut marked = 0;
+        for result in kept.values_mut().flatten() {
+            if !std::mem::take(&mut result.used) && result.idle_since.is_none() {
+                result.idle_since = Some(now);
+                marked += 1;
+            }
+        }
+        if marked > 0 {
+            self.touched.touch();
+        }
+        marked
+    }
+
+    #[cfg(feature = "persistence")]
+    fn kept_idle_since(&self, into: &mut Vec<Option<u64>>) {
+        into.extend(
+            self.variants
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .values()
+                .flatten()
+                .map(|result| result.idle_since),
+        );
+    }
+
+    #[cfg(feature = "persistence")]
+    fn keep_variants(
+        &self,
+        database: crate::ingredient::OwnDatabase<'_>,
+        pass: &crate::variants::KeepPass,
+    ) -> (u64, u64) {
+        keep::keep_variants(self, database, pass)
     }
 }
 
@@ -1607,75 +1669,6 @@ where
     }
 }
 
-#[cfg(feature = "persistence")]
-impl<C> crate::ingredient::LayeredIngredient for IngredientImpl<C>
-where
-    C: Configuration,
-{
-    fn take_pending_variants(&self) -> Vec<(Id, crate::variants::Read)> {
-        let mut pending = self
-            .layers
-            .cold
-            .pending_variants
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.layers
-            .has_pending_variants
-            .store(false, std::sync::atomic::Ordering::Release);
-        std::mem::take(&mut *pending).into_iter().collect()
-    }
-
-    fn drain_kept(&self) {
-        let taken = std::mem::take(
-            &mut *self
-                .kept_inbox
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        for (id, read, memo) in taken {
-            self.keep_variant(id, read, delete::SharedBox::from_box(memo));
-        }
-    }
-
-    #[cfg(feature = "persistence")]
-    fn age_kept(&self, now: u64) -> u64 {
-        let mut kept = self
-            .variants
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut marked = 0;
-        for result in kept.values_mut().flatten() {
-            if !std::mem::take(&mut result.used) && result.idle_since.is_none() {
-                result.idle_since = Some(now);
-                marked += 1;
-            }
-        }
-        if marked > 0 {
-            self.touched.touch();
-        }
-        marked
-    }
-
-    fn kept_idle_since(&self, into: &mut Vec<Option<u64>>) {
-        into.extend(
-            self.variants
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .values()
-                .flatten()
-                .map(|result| result.idle_since),
-        );
-    }
-
-    #[cfg(feature = "persistence")]
-    fn keep_variants(
-        &self,
-        database: crate::ingredient::OwnDatabase<'_>,
-        pass: &crate::variants::KeepPass,
-    ) -> (u64, u64) {
-        keep::keep_variants(self, database, pass)
-    }
-}
 
 #[cfg(feature = "persistence")]
 impl<C> crate::ingredient::PersistIngredient for IngredientImpl<C>
