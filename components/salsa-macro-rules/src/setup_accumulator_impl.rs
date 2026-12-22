@@ -15,7 +15,6 @@ macro_rules! setup_accumulator_impl {
         unused_names: [
             $zalsa:ident,
             $zalsa_struct:ident,
-            $CACHE:ident,
             $ingredient:ident,
             $Codec:ident,
         ]
@@ -26,22 +25,15 @@ macro_rules! setup_accumulator_impl {
             use salsa::plumbing as $zalsa;
             use salsa::plumbing::accumulator as $zalsa_struct;
 
-            impl $zalsa::HasJar for $Struct {
+            impl<__SalsaDb: $zalsa::Database> $zalsa::HasJar<__SalsaDb> for $Struct {
                 type Jar = $zalsa_struct::JarImpl<$Struct>;
-                const KIND: $zalsa::JarKind = $zalsa::JarKind::Struct;
             }
 
-            $zalsa::register_jar! {
-                $zalsa::ErasedJar::erase::<$Struct>()
-            }
-
-            fn $ingredient(zalsa: &$zalsa::Zalsa) -> &$zalsa_struct::IngredientImpl<$Struct> {
-                static $CACHE: $zalsa::IngredientCache<$zalsa_struct::IngredientImpl<$Struct>> =
-                    $zalsa::IngredientCache::new();
-
-                // The ingredient at offset 0 in `JarImpl<$Struct>` is said to have type
-                // `IngredientImpl<$Struct>`, which the cache looks at before it keeps it.
-                $CACHE.get_or_create::<$zalsa_struct::JarImpl<$Struct>, 0>(zalsa).ingredient()
+            fn $ingredient<__SalsaDb>(zalsa: &$zalsa::Zalsa<__SalsaDb>) -> &$zalsa_struct::IngredientImpl<$Struct>
+            where
+                __SalsaDb: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Struct>>,
+            {
+                $zalsa::Headed::<__SalsaDb>::head(<__SalsaDb as $zalsa::StoresJar<$zalsa_struct::JarImpl<$Struct>>>::jar(zalsa))
             }
 
             $zalsa::macro_if! {
@@ -77,7 +69,7 @@ macro_rules! setup_accumulator_impl {
 
                 fn accumulate<Db>(self, db: &Db)
                 where
-                    Db: ?Sized + $zalsa::Database,
+                    Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Struct>>,
                 {
                     let (zalsa, zalsa_local) = db.zalsas();
                     $ingredient(zalsa).push(zalsa_local, self);
@@ -85,7 +77,7 @@ macro_rules! setup_accumulator_impl {
 
                 fn accumulate_in<Db>(self, query: &$zalsa::Query<'_, '_, Db>)
                 where
-                    Db: ?Sized + $zalsa::Database,
+                    Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Struct>>,
                 {
                     $ingredient(query.zalsa()).push_in(query, self);
                 }

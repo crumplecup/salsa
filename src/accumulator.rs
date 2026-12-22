@@ -92,13 +92,13 @@ pub trait Accumulator: Send + Sync + Any + Sized + UnwindSafe {
     /// Accumulate an instance of this in the database for later retrieval.
     fn accumulate<Db>(self, db: &Db)
     where
-        Db: ?Sized + Database;
+        Db: Database + crate::zalsa::StoresJar<JarImpl<Self>>;
 
     /// [`Self::accumulate`] by the query that is running, which the [`Query`](crate::Query) is the proof of: there is no
     /// database to find the query through and no query to be absent, so this cannot be called outside of a tracked function.
-    fn accumulate_in<Db: Database>(self, query: &crate::Query<'_, '_, Db>)
+    fn accumulate_in<Db>(self, query: &crate::Query<'_, '_, Db>)
     where
-        Db: ?Sized + Database;
+        Db: Database + crate::zalsa::StoresJar<JarImpl<Self>>;
 }
 
 pub struct JarImpl<A: Accumulator> {

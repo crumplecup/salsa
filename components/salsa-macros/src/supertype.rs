@@ -60,7 +60,7 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
         impl #impl_generics zalsa::FromIdWithDb for #enum_name #type_generics
         #where_clause {
             #[inline]
-            fn from_id(__id: zalsa::Id, zalsa: &zalsa::Zalsa) -> Self {
+            fn from_id<__SalsaDb: zalsa::Database>(__id: zalsa::Id, zalsa: &zalsa::Zalsa<__SalsaDb>) -> Self {
                 let __type_id = zalsa.lookup_page_type_id(__id);
                 <Self as zalsa::SalsaStructInDb>::cast(__id, __type_id).expect("invalid enum variant")
             }
@@ -120,32 +120,8 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
                 &__IDS
             };
 
-            #[inline]
-            fn lookup_ingredient_index(__zalsa: &zalsa::Zalsa) -> zalsa::IngredientIndices {
-                zalsa::assert_supertype_no_overlap(
-                    stringify!(#enum_name),
-                    &[#( <#variant_types_static as zalsa::SalsaStructInDb>::LEAF_TYPE_IDS ),*],
-                    &[#( stringify!(#variant_names) ),*],
-                );
-                zalsa::IngredientIndices::merge([ #( <#variant_types as zalsa::SalsaStructInDb>::lookup_ingredient_index(__zalsa) ),* ])
-            }
-
-            #[inline]
-            fn register(__registrar: &mut zalsa::Registrar) -> zalsa::IngredientIndices {
-                zalsa::assert_supertype_no_overlap(
-                    stringify!(#enum_name),
-                    &[#( <#variant_types_static as zalsa::SalsaStructInDb>::LEAF_TYPE_IDS ),*],
-                    &[#( stringify!(#variant_names) ),*],
-                );
-                zalsa::IngredientIndices::merge([ #( <#variant_types as zalsa::SalsaStructInDb>::register(__registrar) ),* ])
-            }
-
-             fn entries(
-                zalsa: &zalsa::Zalsa
-            ) -> impl Iterator<Item = zalsa::DatabaseKeyIndex> + '_ {
-                 std::iter::empty()
-                     #( .chain(<#variant_types as zalsa::SalsaStructInDb>::entries(zalsa)) )*
-             }
+            // What a jar that is of the supertype is wired to: the wiring of each variant.
+            type Deps = ( #( <#variant_types as zalsa::SalsaStructInDb>::Deps, )* );
 
             #[inline]
             fn cast(id: zalsa::Id, type_id: ::core::any::TypeId) -> Option<Self> {
@@ -169,7 +145,7 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             }
 
             #[inline]
-            fn guard_if_of(zalsa: &zalsa::Zalsa, id: zalsa::Id) -> ::core::option::Option<zalsa::SlotGuard<'_, Self::Shape>> {
+            fn guard_if_of<__SalsaDb: zalsa::Database>(zalsa: &zalsa::Zalsa<__SalsaDb>, id: zalsa::Id) -> ::core::option::Option<zalsa::SlotGuard<'_, Self::Shape>> {
                 // Any variant's slot is a slot of the supertype, whichever page it is in.
                 if zalsa.names_a::<Self>(id) {
                     ::core::option::Option::Some(zalsa.dyn_guard(id))
@@ -179,7 +155,7 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             }
 
             #[inline]
-            fn guard(zalsa: &zalsa::Zalsa, id: zalsa::Id) -> zalsa::SlotGuard<'_, Self::Shape> {
+            fn guard<__SalsaDb: zalsa::Database>(zalsa: &zalsa::Zalsa<__SalsaDb>, id: zalsa::Id) -> zalsa::SlotGuard<'_, Self::Shape> {
                 // Note that we need to use `dyn_guard` here, as the `Id` could map to any variant
                 // of the supertype enum.
                 zalsa.dyn_guard(id)
@@ -189,8 +165,29 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             type Fate = <zalsa::CanBeGone<{ false #( || <#variant_types_static as zalsa::SalsaStructInDb>::CAN_BE_GONE )* }> as zalsa::FateOf>::Fate;
 
             #[inline]
-            fn try_guard(zalsa: &zalsa::Zalsa, id: zalsa::Id) -> ::core::result::Result<zalsa::SlotGuard<'_, Self::Shape>, zalsa::Gone> {
+            fn try_guard<__SalsaDb: zalsa::Database>(zalsa: &zalsa::Zalsa<__SalsaDb>, id: zalsa::Id) -> ::core::result::Result<zalsa::SlotGuard<'_, Self::Shape>, zalsa::Gone> {
                 zalsa.try_dyn_guard(id)
+            }
+        }
+    };
+
+    let mut db_generics = enum_item.generics.clone();
+    db_generics
+        .params
+        .push(syn::parse_quote!(__SalsaDb: zalsa::Database));
+    let (db_impl_generics, _, _) = db_generics.split_for_impl();
+    let in_db = quote! {
+        impl #db_impl_generics zalsa::InDb<__SalsaDb> for #enum_name #type_generics
+        where
+            #( #variant_types: zalsa::InDb<__SalsaDb>, )*
+        {
+            fn indices() -> zalsa::IngredientIndices {
+                zalsa::assert_supertype_no_overlap(
+                    stringify!(#enum_name),
+                    &[#( <#variant_types_static as zalsa::SalsaStructInDb>::LEAF_TYPE_IDS ),*],
+                    &[#( stringify!(#variant_names) ),*],
+                );
+                zalsa::IngredientIndices::merge([ #( <#variant_types as zalsa::InDb<__SalsaDb>>::indices() ),* ])
             }
         }
     };
@@ -202,6 +199,7 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
             #as_id
             #from_id
             #salsa_struct_in_db
+            #in_db
         };
     };
     Ok(all_impls)
