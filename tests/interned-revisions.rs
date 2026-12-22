@@ -1,4 +1,3 @@
-
 //! Test that a `tracked` fn on a `salsa::input`
 //! compiles and executes successfully.
 
@@ -8,9 +7,29 @@ use expect_test::expect;
 use salsa::{Database, Durability, HashEqLike, Lookup, Setter};
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Interned<'static>> + salsa::Has<PanickingInterned<'static>> + salsa::Has<NestedInterned<'static>> + salsa::Has<Immortal<'static>> + salsa::Has<SpilledInterned<'static>> + salsa::Has<intern_panicking> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Input>
+    + salsa::Has<Interned<'static>>
+    + salsa::Has<PanickingInterned<'static>>
+    + salsa::Has<NestedInterned<'static>>
+    + salsa::Has<Immortal<'static>>
+    + salsa::Has<SpilledInterned<'static>>
+    + salsa::Has<intern_panicking>
+{
+}
 
-common::logger_database!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking));
+common::logger_database!(
+    jars(
+        Input,
+        Interned<'static>,
+        PanickingInterned<'static>,
+        NestedInterned<'static>,
+        Immortal<'static>,
+        SpilledInterned<'static>,
+        intern_panicking,
+    )
+);
 
 impl Needs for LoggerDatabase {}
 
@@ -102,7 +121,18 @@ struct NestedInterned<'db> {
 fn test_intern_new() {
     trait LocalNeeds: Needs + salsa::Has<function> {}
 
-    common::event_logger_database!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking, function));
+    common::event_logger_database!(
+        jars(
+            Input,
+            Interned<'static>,
+            PanickingInterned<'static>,
+            NestedInterned<'static>,
+            Immortal<'static>,
+            SpilledInterned<'static>,
+            intern_panicking,
+            function,
+        )
+    );
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 
@@ -139,7 +169,18 @@ fn test_intern_new() {
 fn test_reintern() {
     trait LocalNeeds: Needs + salsa::Has<function> {}
 
-    common::event_logger_database!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking, function));
+    common::event_logger_database!(
+        jars(
+            Input,
+            Interned<'static>,
+            PanickingInterned<'static>,
+            NestedInterned<'static>,
+            Immortal<'static>,
+            SpilledInterned<'static>,
+            intern_panicking,
+            function,
+        )
+    );
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 
@@ -181,7 +222,18 @@ fn test_reintern() {
 fn test_durability() {
     trait LocalNeeds: Needs + salsa::Has<function> {}
 
-    common::event_logger_database!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking, function));
+    common::event_logger_database!(
+        jars(
+            Input,
+            Interned<'static>,
+            PanickingInterned<'static>,
+            NestedInterned<'static>,
+            Immortal<'static>,
+            SpilledInterned<'static>,
+            intern_panicking,
+            function,
+        )
+    );
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 
@@ -218,7 +270,18 @@ fn test_durability() {
 fn test_non_reusable_new_value_does_not_record_dependency() {
     trait LocalNeeds: Needs + salsa::Has<function> {}
 
-    common::event_logger_database!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking, function));
+    common::event_logger_database!(
+        jars(
+            Input,
+            Interned<'static>,
+            PanickingInterned<'static>,
+            NestedInterned<'static>,
+            Immortal<'static>,
+            SpilledInterned<'static>,
+            intern_panicking,
+            function,
+        )
+    );
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 
@@ -251,7 +314,18 @@ fn test_non_reusable_new_value_does_not_record_dependency() {
 fn test_non_reusable_existing_value_does_not_record_dependency() {
     trait LocalNeeds: Needs + salsa::Has<function> {}
 
-    common::event_logger_database!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking, function));
+    common::event_logger_database!(
+        jars(
+            Input,
+            Interned<'static>,
+            PanickingInterned<'static>,
+            NestedInterned<'static>,
+            Immortal<'static>,
+            SpilledInterned<'static>,
+            intern_panicking,
+            function,
+        )
+    );
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 
@@ -286,7 +360,19 @@ fn test_non_reusable_existing_value_does_not_record_dependency() {
 fn test_non_reusable_value_still_updates_query_stamp() {
     trait LocalNeeds: Needs + salsa::Has<outer> + salsa::Has<intern_from_input> {}
 
-    common::event_logger_database!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking, outer, intern_from_input));
+    common::event_logger_database!(
+        jars(
+            Input,
+            Interned<'static>,
+            PanickingInterned<'static>,
+            NestedInterned<'static>,
+            Immortal<'static>,
+            SpilledInterned<'static>,
+            intern_panicking,
+            outer,
+            intern_from_input,
+        )
+    );
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 
@@ -340,7 +426,18 @@ struct SpilledInterned<'db> {
 fn test_revisions_above_inline_capacity() {
     trait LocalNeeds: Needs + salsa::Has<function> {}
 
-    common::event_logger_database!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking, function));
+    common::event_logger_database!(
+        jars(
+            Input,
+            Interned<'static>,
+            PanickingInterned<'static>,
+            NestedInterned<'static>,
+            Immortal<'static>,
+            SpilledInterned<'static>,
+            intern_panicking,
+            function,
+        )
+    );
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 
@@ -374,7 +471,18 @@ fn test_revisions_above_inline_capacity() {
 fn test_immortal() {
     trait LocalNeeds: Needs + salsa::Has<function> {}
 
-    common::event_logger_database!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking, function));
+    common::event_logger_database!(
+        jars(
+            Input,
+            Interned<'static>,
+            PanickingInterned<'static>,
+            NestedInterned<'static>,
+            Immortal<'static>,
+            SpilledInterned<'static>,
+            intern_panicking,
+            function,
+        )
+    );
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 
@@ -404,7 +512,18 @@ fn test_immortal() {
 fn test_reuse() {
     trait LocalNeeds: Needs + salsa::Has<function> {}
 
-    common::event_logger_database!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking, function));
+    common::event_logger_database!(
+        jars(
+            Input,
+            Interned<'static>,
+            PanickingInterned<'static>,
+            NestedInterned<'static>,
+            Immortal<'static>,
+            SpilledInterned<'static>,
+            intern_panicking,
+            function,
+        )
+    );
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 
@@ -510,7 +629,19 @@ fn test_reuse() {
 fn reuse_discards_memos_for_old_generation() {
     trait LocalNeeds: Needs + salsa::Has<intern> + salsa::Has<read> {}
 
-    common::discard_logger_database!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking, intern, read));
+    common::discard_logger_database!(
+        jars(
+            Input,
+            Interned<'static>,
+            PanickingInterned<'static>,
+            NestedInterned<'static>,
+            Immortal<'static>,
+            SpilledInterned<'static>,
+            intern_panicking,
+            intern,
+            read,
+        )
+    );
     impl Needs for DiscardLoggerDatabase {}
     impl LocalNeeds for DiscardLoggerDatabase {}
 
@@ -553,7 +684,18 @@ fn reuse_discards_memos_for_old_generation() {
 fn enumerated_entries_remain_live_during_interning() {
     trait LocalNeeds: Needs + salsa::Has<intern> {}
 
-    common::logger_database!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking, intern));
+    common::logger_database!(
+        jars(
+            Input,
+            Interned<'static>,
+            PanickingInterned<'static>,
+            NestedInterned<'static>,
+            Immortal<'static>,
+            SpilledInterned<'static>,
+            intern_panicking,
+            intern,
+        )
+    );
     impl Needs for LoggerDatabase {}
     impl LocalNeeds for LoggerDatabase {}
 
@@ -587,7 +729,19 @@ fn enumerated_entries_remain_live_during_interning() {
 fn test_reuse_indirect() {
     trait LocalNeeds: Needs + salsa::Has<intern> + salsa::Has<intern_inner> {}
 
-    common::event_logger_database!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking, intern, intern_inner));
+    common::event_logger_database!(
+        jars(
+            Input,
+            Interned<'static>,
+            PanickingInterned<'static>,
+            NestedInterned<'static>,
+            Immortal<'static>,
+            SpilledInterned<'static>,
+            intern_panicking,
+            intern,
+            intern_inner,
+        )
+    );
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 
@@ -638,7 +792,19 @@ fn test_reuse_indirect() {
 fn test_reuse_interned_input() {
     trait LocalNeeds: Needs + salsa::Has<create_interned> + salsa::Has<use_interned> {}
 
-    common::event_logger_database!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking, create_interned, use_interned));
+    common::event_logger_database!(
+        jars(
+            Input,
+            Interned<'static>,
+            PanickingInterned<'static>,
+            NestedInterned<'static>,
+            Immortal<'static>,
+            SpilledInterned<'static>,
+            intern_panicking,
+            create_interned,
+            use_interned,
+        )
+    );
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 
@@ -684,9 +850,30 @@ fn test_reuse_interned_input() {
 
 #[test]
 fn test_reuse_multiple_interned_input() {
-    trait LocalNeeds: Needs + salsa::Has<create_interned> + salsa::Has<create_nested_interned> + salsa::Has<use_interned> + salsa::Has<use_nested_interned> {}
+    trait LocalNeeds:
+        Needs
+        + salsa::Has<create_interned>
+        + salsa::Has<create_nested_interned>
+        + salsa::Has<use_interned>
+        + salsa::Has<use_nested_interned>
+    {
+    }
 
-    common::event_logger_database!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking, create_interned, create_nested_interned, use_interned, use_nested_interned));
+    common::event_logger_database!(
+        jars(
+            Input,
+            Interned<'static>,
+            PanickingInterned<'static>,
+            NestedInterned<'static>,
+            Immortal<'static>,
+            SpilledInterned<'static>,
+            intern_panicking,
+            create_interned,
+            create_nested_interned,
+            use_interned,
+            use_nested_interned,
+        )
+    );
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 
@@ -760,7 +947,18 @@ fn test_reuse_multiple_interned_input() {
 fn test_durability_increase() {
     trait LocalNeeds: Needs + salsa::Has<intern> {}
 
-    common::event_logger_database!(jars(Input, Interned<'static>, PanickingInterned<'static>, NestedInterned<'static>, Immortal<'static>, SpilledInterned<'static>, intern_panicking, intern));
+    common::event_logger_database!(
+        jars(
+            Input,
+            Interned<'static>,
+            PanickingInterned<'static>,
+            NestedInterned<'static>,
+            Immortal<'static>,
+            SpilledInterned<'static>,
+            intern_panicking,
+            intern,
+        )
+    );
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 

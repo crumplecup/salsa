@@ -531,7 +531,7 @@ impl<'me, Db: Database> ClaimGuard<'me, Db> {
         let Some(new_owner_thread_id) = self
             .zalsa
             .ingredient_at_function(new_owner.ingredient_index())
-            .mark_as_transfer_target( new_owner.key_index())
+            .mark_as_transfer_target(new_owner.key_index())
         else {
             self.give_up_transfer()
         };
@@ -628,7 +628,9 @@ impl std::fmt::Debug for SyncTable {
 }
 
 #[cfg(all(not(shuttle), target_pointer_width = "64"))]
-const _: [(); std::mem::size_of::<ClaimGuard<'static, crate::DatabaseImpl<crate::storage_layout::Empty>>>()] = [(); std::mem::size_of::<[usize; 7]>()];
+const _: [(); std::mem::size_of::<
+    ClaimGuard<'static, crate::DatabaseImpl<crate::storage_layout::Empty>>,
+>()] = [(); std::mem::size_of::<[usize; 7]>()];
 
 /// Controls how the lock is released when the `ClaimGuard` is dropped.
 #[derive(Copy, Clone, Debug, Default)]

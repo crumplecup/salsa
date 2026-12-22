@@ -15,7 +15,16 @@
 //! Specifically, the maybe_changed_after flow.
 use crate::sync::thread;
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> + salsa::Has<query_d> + salsa::Has<query_e> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Input>
+    + salsa::Has<query_a>
+    + salsa::Has<query_b>
+    + salsa::Has<query_c>
+    + salsa::Has<query_d>
+    + salsa::Has<query_e>
+{
+}
 
 #[salsa::db(jars(Input, query_a, query_b, query_c, query_d, query_e))]
 #[derive(Default, Clone)]
@@ -91,8 +100,7 @@ fn the_test() {
         tracing::debug!("Starting new run");
 
         // This is a bit silly but it works around https://github.com/awslabs/shuttle/issues/192
-        static INITIALIZE: sync::Mutex<Option<(TestDb, Input)>> =
-            sync::Mutex::new(None);
+        static INITIALIZE: sync::Mutex<Option<(TestDb, Input)>> = sync::Mutex::new(None);
 
         fn get_db(f: impl FnOnce(&TestDb, Input)) -> (TestDb, Input) {
             let mut shared = INITIALIZE.lock().unwrap();

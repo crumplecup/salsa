@@ -1,4 +1,3 @@
-
 use salsa::Setter;
 
 trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<has_cycle> {}

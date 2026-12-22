@@ -1,9 +1,5 @@
 #![recursion_limit = "512"]
-#![cfg(all(
-    feature = "persistence",
-    feature = "inventory",
-    feature = "accumulator"
-))]
+#![cfg(all(feature = "persistence", feature = "accumulator"))]
 
 //! Persist native contributions without replacing their query graph or weakening
 //! backdating, execution order, or DAG deduplication.
@@ -15,7 +11,65 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-trait Needs: salsa::Database + TestDb + salsa::Has<State> + salsa::Has<Order> + salsa::Has<Diagnostic> + salsa::Has<Opaque> + salsa::Has<TransientDiagnostic> + salsa::Has<Key<'static>> + salsa::Has<Scratch<'static>> + salsa::Has<OwnedOutput<'static>> + salsa::Has<TransientKey<'static>> + salsa::Has<leaf> + salsa::Has<branch> + salsa::Has<keyed_leaf> + salsa::Has<keyed_branch> + salsa::Has<root> + salsa::Has<inspect_diagnostics> + salsa::Has<transient> + salsa::Has<flattened> + salsa::Has<forwarding> + salsa::Has<forwarded> + salsa::Has<variant_forwarded> + salsa::Has<variant_order> + salsa::Has<summary_forwarding> + salsa::Has<variant_restored> + salsa::Has<scalar_forwarding> + salsa::Has<scalar_variant> + salsa::Has<native_producer> + salsa::Has<native_forwarding> + salsa::Has<native_variant> + salsa::Has<guarded_variant> + salsa::Has<native_guarded_variant> + salsa::Has<unsaved_producer> + salsa::Has<unsaved_parent> + salsa::Has<cutoff_producer> + salsa::Has<producer_fingerprint> + salsa::Has<cutoff_parent> + salsa::Has<untracked_forwarding> + salsa::Has<untracked_parent> + salsa::Has<forwarding_with_outputs> + salsa::Has<specified_output> + salsa::Has<side_output_producer> + salsa::Has<side_output_variant> + salsa::Has<owned_specified> + salsa::Has<observe_output> + salsa::Has<output_owner> + salsa::Has<outputs_parent> + salsa::Has<keyed_forwarding> + salsa::Has<keyed_forwarded> + salsa::Has<plain_leaf> + salsa::Has<mixed> + salsa::Has<mixed_own> + salsa::Has<interruptible> + salsa::Has<cyclic> + salsa::Has<diagnostic_history_creator> + salsa::Has<diagnostic_history_root> {}
+trait Needs:
+    salsa::Database
+    + TestDb
+    + salsa::Has<State>
+    + salsa::Has<Order>
+    + salsa::Has<Diagnostic>
+    + salsa::Has<Opaque>
+    + salsa::Has<TransientDiagnostic>
+    + salsa::Has<Key<'static>>
+    + salsa::Has<Scratch<'static>>
+    + salsa::Has<OwnedOutput<'static>>
+    + salsa::Has<TransientKey<'static>>
+    + salsa::Has<leaf>
+    + salsa::Has<branch>
+    + salsa::Has<keyed_leaf>
+    + salsa::Has<keyed_branch>
+    + salsa::Has<root>
+    + salsa::Has<inspect_diagnostics>
+    + salsa::Has<transient>
+    + salsa::Has<flattened>
+    + salsa::Has<forwarding>
+    + salsa::Has<forwarded>
+    + salsa::Has<variant_forwarded>
+    + salsa::Has<variant_order>
+    + salsa::Has<summary_forwarding>
+    + salsa::Has<variant_restored>
+    + salsa::Has<scalar_forwarding>
+    + salsa::Has<scalar_variant>
+    + salsa::Has<native_producer>
+    + salsa::Has<native_forwarding>
+    + salsa::Has<native_variant>
+    + salsa::Has<guarded_variant>
+    + salsa::Has<native_guarded_variant>
+    + salsa::Has<unsaved_producer>
+    + salsa::Has<unsaved_parent>
+    + salsa::Has<cutoff_producer>
+    + salsa::Has<producer_fingerprint>
+    + salsa::Has<cutoff_parent>
+    + salsa::Has<untracked_forwarding>
+    + salsa::Has<untracked_parent>
+    + salsa::Has<forwarding_with_outputs>
+    + salsa::Has<specified_output>
+    + salsa::Has<side_output_producer>
+    + salsa::Has<side_output_variant>
+    + salsa::Has<owned_specified>
+    + salsa::Has<observe_output>
+    + salsa::Has<output_owner>
+    + salsa::Has<outputs_parent>
+    + salsa::Has<keyed_forwarding>
+    + salsa::Has<keyed_forwarded>
+    + salsa::Has<plain_leaf>
+    + salsa::Has<mixed>
+    + salsa::Has<mixed_own>
+    + salsa::Has<interruptible>
+    + salsa::Has<cyclic>
+    + salsa::Has<diagnostic_history_creator>
+    + salsa::Has<diagnostic_history_root>
+{
+}
 
 impl Needs for Db {}
 
@@ -539,7 +593,8 @@ fn save(db: &mut Db) -> String {
 
 fn restore(text: &str) -> Db {
     let mut db = Db::default();
-    salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(text)).unwrap();
+    salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(text))
+        .unwrap();
     db
 }
 
@@ -833,7 +888,8 @@ fn typed_saves_keep_accumulator_bytes_identical_and_restored_payloads_lazy() {
     let legacy_binary = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     ENCODED.set(0);
     let mut json = Vec::new();
-    salsa::PersistenceExt::try_serialize(&mut db, &mut serde_json::Serializer::new(&mut json)).unwrap();
+    salsa::PersistenceExt::try_serialize(&mut db, &mut serde_json::Serializer::new(&mut json))
+        .unwrap();
     assert_eq!(json, legacy_json.as_bytes());
     assert_eq!(
         ENCODED.get(),
@@ -841,15 +897,19 @@ fn typed_saves_keep_accumulator_bytes_identical_and_restored_payloads_lazy() {
         "encode each contributor once, without preflight encoding"
     );
     let mut binary = Vec::new();
-    salsa::PersistenceExt::try_serialize(&mut db, &mut rmp_serde::Serializer::new(&mut binary)).unwrap();
+    salsa::PersistenceExt::try_serialize(&mut db, &mut rmp_serde::Serializer::new(&mut binary))
+        .unwrap();
     assert_eq!(binary, legacy_binary);
 
     let mut restored = restore(&legacy_json);
     ENCODED.set(0);
     DECODED.set(0);
     json.clear();
-    salsa::PersistenceExt::try_serialize(&mut restored, &mut serde_json::Serializer::new(&mut json))
-        .unwrap();
+    salsa::PersistenceExt::try_serialize(
+        &mut restored,
+        &mut serde_json::Serializer::new(&mut json),
+    )
+    .unwrap();
     assert_eq!(json, legacy_json.as_bytes());
     assert_eq!(ENCODED.get(), 0);
     assert_eq!(DECODED.get(), 0);
@@ -974,7 +1034,8 @@ fn failed_executions_do_not_publish_partial_contributions_or_poison_restored_mem
 
             // Saving must not publish the failed execution's partial map. Do
             // not verify here: verification would retry the failing query.
-            let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+            let text =
+                serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
             let mut db = restore(&text);
             State::get(&db).set_bits(&mut db).to(1);
             assert_eq!(
@@ -1249,8 +1310,11 @@ fn forwarded_contributors_preserve_order_deduplication_and_lazy_codecs_across_re
         // value sets nor the ordered contributor lane may replace the other.
         let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
         let mut db = Db::default();
-        salsa::PersistenceExt::deserialize(&mut db, &mut rmp_serde::Deserializer::new(bytes.as_slice()))
-            .unwrap();
+        salsa::PersistenceExt::deserialize(
+            &mut db,
+            &mut rmp_serde::Deserializer::new(bytes.as_slice()),
+        )
+        .unwrap();
         let db = SegmentSnapshot::save(&mut db).restore();
         assert_eq!(ENCODED.get(), 0);
         assert_eq!(DECODED.get(), 0);
@@ -1846,7 +1910,8 @@ fn native_producer_variants_fall_back_to_replay_after_restart() {
             "json" => restore(&save(&mut db)),
             "binary" => {
                 salsa::PersistenceExt::verify_persisted_memos(&db);
-                let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+                let bytes =
+                    rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
                 let mut restored = Db::default();
                 salsa::PersistenceExt::deserialize(
                     &mut restored,
@@ -2122,7 +2187,8 @@ fn restored_output_owner_variants_reuse_persisted_field_guards() {
                 "json" => restore(&save(&mut db)),
                 "binary" => {
                     salsa::PersistenceExt::verify_persisted_memos(&db);
-                    let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+                    let bytes =
+                        rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
                     let mut restored = Db::default();
                     salsa::PersistenceExt::deserialize(
                         &mut restored,
@@ -2161,8 +2227,7 @@ fn output_owner_variants_reattach_ownership_after_retirement() {
                 OwnedOutput<'static>,
                 (u32, u32),
             >(&mut db));
-            salsa::register_query_ownership::<output_owner, Db>(&mut db, leaf_owner)
-                .unwrap();
+            salsa::register_query_ownership::<output_owner, Db>(&mut db, leaf_owner).unwrap();
             let owners = [State::get(&db).as_id()];
             salsa::activate_owner_roots(&mut db, &owners);
             capture_output_owner(&mut db, mode);
@@ -2241,7 +2306,8 @@ fn restored_variants_replay_native_output_owners_and_their_diagnostics() {
                 "json" => restore(&save(&mut db)),
                 "binary" => {
                     salsa::PersistenceExt::verify_persisted_memos(&db);
-                    let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+                    let bytes =
+                        rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
                     let mut restored = Db::default();
                     salsa::PersistenceExt::deserialize(
                         &mut restored,
@@ -2405,7 +2471,8 @@ fn cutoff_variants_reuse_after_restart_in_all_snapshot_formats() {
                 "json" => restore(&save(&mut db)),
                 "binary" => {
                     salsa::PersistenceExt::verify_persisted_memos(&db);
-                    let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+                    let bytes =
+                        rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
                     let mut restored = Db::default();
                     salsa::PersistenceExt::deserialize(
                         &mut restored,
@@ -2969,10 +3036,8 @@ fn native_output_owners_reenter_after_variant_retirement() {
             spill.then(|| Arc::new(Store::default()) as Arc<dyn salsa::SpillStore>),
         );
         let mut db = new_db(3);
-        salsa::register_query_ownership::<side_output_variant, Db>(&mut db, leaf_owner)
-            .unwrap();
-        salsa::register_query_ownership::<side_output_producer, Db>(&mut db, leaf_owner)
-            .unwrap();
+        salsa::register_query_ownership::<side_output_variant, Db>(&mut db, leaf_owner).unwrap();
+        salsa::register_query_ownership::<side_output_producer, Db>(&mut db, leaf_owner).unwrap();
         let owners = [State::get(&db).as_id()];
         salsa::activate_owner_roots(&mut db, &owners);
         capture_side_output_variant(&mut db);
@@ -3012,8 +3077,7 @@ fn native_variant_reuse_reattaches_ownership_after_retirement() {
         );
         let mut db = new_db(3);
         salsa::register_query_ownership::<native_variant, Db>(&mut db, leaf_owner).unwrap();
-        salsa::register_query_ownership::<native_producer, Db>(&mut db, leaf_owner)
-            .unwrap();
+        salsa::register_query_ownership::<native_producer, Db>(&mut db, leaf_owner).unwrap();
         let owners = [State::get(&db).as_id()];
         salsa::activate_owner_roots(&mut db, &owners);
         capture_native_variant(&mut db);
@@ -3233,8 +3297,11 @@ fn atomic_restores_preserve_live_diagnostics_on_failure_and_keep_incoming_payloa
     assert_eq!(diagnostics(&target), [99]);
     assert!(target.executed.lock().unwrap().is_empty());
     DECODED.set(0);
-    salsa::PersistenceExt::try_deserialize(&mut target, &mut serde_json::Deserializer::from_str(&text))
-        .unwrap();
+    salsa::PersistenceExt::try_deserialize(
+        &mut target,
+        &mut serde_json::Deserializer::from_str(&text),
+    )
+    .unwrap();
     assert_eq!(DECODED.get(), 0);
     assert_eq!(diagnostics(&target), [99, 0, 10, 1, 11]);
     assert_eq!(
@@ -3359,9 +3426,11 @@ impl SegmentSnapshot {
 
     fn restore(&self) -> Db {
         let mut db = Db::default();
-        let mut txn =
-            salsa::PersistenceExt::begin_restore(&mut db, serde_json::from_str(&self.header).unwrap())
-                .unwrap();
+        let mut txn = salsa::PersistenceExt::begin_restore(
+            &mut db,
+            serde_json::from_str(&self.header).unwrap(),
+        )
+        .unwrap();
         for (segment, text) in &self.parts {
             txn.restore_segment(segment.index, &mut serde_json::Deserializer::from_str(text))
                 .unwrap();

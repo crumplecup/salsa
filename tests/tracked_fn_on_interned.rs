@@ -1,7 +1,5 @@
-
 //! Test that a `tracked` fn on a `salsa::interned`
 //! compiles and executes successfully.
-
 
 trait Needs: salsa::Database + salsa::Has<Name<'static>> + salsa::Has<tracked_fn> {}
 

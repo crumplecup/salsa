@@ -99,7 +99,11 @@ impl DatabaseKeyIndex {
     }
 
     /// Deletes the tracked struct that `executor` made and does not make any more.
-    pub(crate) fn delete_stale_struct<Db: Database>(&self, zalsa: &Zalsa<Db>, executor: DatabaseKeyIndex) {
+    pub(crate) fn delete_stale_struct<Db: Database>(
+        &self,
+        zalsa: &Zalsa<Db>,
+        executor: DatabaseKeyIndex,
+    ) {
         let ingredient = zalsa.ingredient_at(self.ingredient_index());
         // Only a tracked struct is in the identity map of a query.
         let deleted = ingredient.delete_stale(executor, self.key_index());
@@ -123,7 +127,7 @@ impl DatabaseKeyIndex {
             debug_assert!(false, "{ingredient:?} specifies no value");
             return;
         }
-        function.mark_validated_output( database_key_index, self.key_index());
+        function.mark_validated_output(database_key_index, self.key_index());
     }
 }
 

@@ -2,7 +2,6 @@
 
 use salsa::Database;
 
-
 /// Various "knobs" and utilities used by tests to force
 /// a certain behavior.
 pub(crate) trait KnobsDatabase: Database {

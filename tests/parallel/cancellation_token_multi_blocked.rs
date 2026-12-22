@@ -8,9 +8,12 @@
 //! 2. The final result is correctly computed by the remaining threads
 use salsa::{Cancelled, Database};
 
-use crate::setup::{KnobsDatabase};
+use crate::setup::KnobsDatabase;
 
-trait Needs: salsa::Database + KnobsDatabase + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> {}
+trait Needs:
+    salsa::Database + KnobsDatabase + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c>
+{
+}
 
 crate::setup::knobs!(jars(query_a, query_b, query_c));
 

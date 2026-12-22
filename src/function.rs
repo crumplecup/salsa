@@ -3,13 +3,13 @@ pub(crate) use memo::ErasedMemo;
 pub(crate) use memo::MemoHeader;
 pub(crate) use sync::{ClaimGuard, ClaimResult, Reentrancy, SyncGuard, SyncOwner, SyncTable};
 
-#[cfg(all(feature = "accumulator", feature = "persistence"))]
-use std::sync::OnceLock;
+use crate::Database;
 #[cfg(feature = "persistence")]
 use crate::zalsa::ZalsaDatabase;
-use crate::Database;
 use std::any::Any;
 use std::fmt;
+#[cfg(all(feature = "accumulator", feature = "persistence"))]
+use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 
 use crate::cycle::{CycleRecoveryStrategy, IterationStamp, ProvisionalStatus};
@@ -525,7 +525,10 @@ where
     }
 
     /// The keys of the structs this function is over that are live: what a memo of this function may be of.
-    fn struct_entries<'z>(&'z self, zalsa: &'z Zalsa<C::DbView>) -> impl Iterator<Item = DatabaseKeyIndex> + 'z {
+    fn struct_entries<'z>(
+        &'z self,
+        zalsa: &'z Zalsa<C::DbView>,
+    ) -> impl Iterator<Item = DatabaseKeyIndex> + 'z {
         self.struct_indices
             .iter()
             .flat_map(move |index| zalsa.ingredient_at(*index).entry_keys())
@@ -684,7 +687,11 @@ impl<'db, C: Configuration> Bound<'db, IngredientImpl<C>, C::DbView> {
 impl<C: Configuration> IngredientImpl<C> {
     /// The memo of this query for `input`, as what it is: the column that holds it is this ingredient's own, so nothing says it
     /// again and nothing has to be checked to use it as a `Memo<C>`.
-    pub(crate) fn memo_of<'db>(&'db self, zalsa: &'db Zalsa<C::DbView>, input: Id) -> Option<&'db Memo<C>> {
+    pub(crate) fn memo_of<'db>(
+        &'db self,
+        zalsa: &'db Zalsa<C::DbView>,
+        input: Id,
+    ) -> Option<&'db Memo<C>> {
         self.memo_slot(zalsa, input).ok()?.get()
     }
 
@@ -745,7 +752,6 @@ impl<C: Configuration> IngredientImpl<C> {
         }
         (put_back, stale)
     }
-
 }
 
 impl<C> Ingredient<C::DbView> for IngredientImpl<C>
@@ -808,7 +814,8 @@ where
         // Shared dependency sets are unordered: a query can be compared before
         // the interned argument edge that originally validated its memo slot.
         // Validate here so both capture and later variant matching are safe.
-        if !zalsa.ingredient_at(zalsa.ingredient_index(input))
+        if !zalsa
+            .ingredient_at(zalsa.ingredient_index(input))
             .key_is_there(input)
         {
             return None;
@@ -844,12 +851,7 @@ where
         self.index.erase()
     }
 
-    fn maybe_changed_after(
-        &self,
-        db: &C::DbView,
-        input: Id,
-        revision: Revision,
-    ) -> VerifyResult {
+    fn maybe_changed_after(&self, db: &C::DbView, input: Id, revision: Revision) -> VerifyResult {
         Self::maybe_changed_after(Bound::of_own(db, self), db, input, revision)
     }
 
@@ -885,7 +887,12 @@ where
         )
     }
 
-    fn mark_validated_output(&self, zalsa: &Zalsa<C::DbView>, executor: DatabaseKeyIndex, output_key: Id) {
+    fn mark_validated_output(
+        &self,
+        zalsa: &Zalsa<C::DbView>,
+        executor: DatabaseKeyIndex,
+        output_key: Id,
+    ) {
         let database_key_index = self.database_key_index(output_key);
         let memo_slot = self.memo_slot(zalsa, output_key).ok();
         specify::validate_specified_value(
@@ -926,7 +933,11 @@ where
         })
     }
 
-    fn mark_as_transfer_target<'db>(&'db self, zalsa: &'db Zalsa<C::DbView>, key: Id) -> Option<SyncOwner> {
+    fn mark_as_transfer_target<'db>(
+        &'db self,
+        zalsa: &'db Zalsa<C::DbView>,
+        key: Id,
+    ) -> Option<SyncOwner> {
         let slot = self.memo_slot(zalsa, key).ok()?;
         self.sync_table
             .mark_as_transfer_target(key, slot.claim_cell())
@@ -943,7 +954,11 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn record_replaced_memos(&self, access: crate::zalsa::OwnReclamation<'_, '_, C::DbView>, on: bool) {
+    fn record_replaced_memos(
+        &self,
+        access: crate::zalsa::OwnReclamation<'_, '_, C::DbView>,
+        on: bool,
+    ) {
         if on {
             self.deleted_entries.erased().start_recording();
         } else {
@@ -1342,11 +1357,7 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn keep_variants(
-        &self,
-        database: &C::DbView,
-        pass: &crate::variants::KeepPass,
-    ) -> (u64, u64) {
+    fn keep_variants(&self, database: &C::DbView, pass: &crate::variants::KeepPass) -> (u64, u64) {
         keep::keep_variants(self, database, pass)
     }
 }
@@ -1424,7 +1435,6 @@ where
         self.deleted_entries.clear();
     }
 }
-
 
 #[cfg(feature = "persistence")]
 impl<C> crate::ingredient::PersistIngredient<C::DbView> for IngredientImpl<C>
@@ -1598,7 +1608,11 @@ where
             );
         }
     }
-    fn unverified_persisted(&self, zalsa: &Zalsa<C::DbView>, into: &mut Vec<crate::DatabaseKeyIndex>) {
+    fn unverified_persisted(
+        &self,
+        zalsa: &Zalsa<C::DbView>,
+        into: &mut Vec<crate::DatabaseKeyIndex>,
+    ) {
         if !C::PERSIST {
             return;
         }
@@ -1617,7 +1631,10 @@ where
         let Some(input_ingredient) = zalsa.memo_key_input(self.database_key_index(input)) else {
             return;
         };
-        if !zalsa.ingredient_at(input_ingredient).prepare_memo_key(input) {
+        if !zalsa
+            .ingredient_at(input_ingredient)
+            .prepare_memo_key(input)
+        {
             return;
         }
         let Some(memo) = self.get_memo_from_table_for(zalsa, input) else {
@@ -1661,14 +1678,19 @@ where
         true
     }
     fn copy_restore_configuration(&self, target: &mut Self) {
-                target.eviction = C::Eviction::new(self.eviction_capacity);
+        target.eviction = C::Eviction::new(self.eviction_capacity);
         target.eviction_capacity = self.eviction_capacity;
     }
 }
 
 #[cfg(all(feature = "persistence", feature = "accumulator"))]
 impl<C: Configuration> IngredientImpl<C> {
-    fn should_serialize_contributions(&self, zalsa: &Zalsa<C::DbView>, id: Id, memo: &Memo<C>) -> bool {
+    fn should_serialize_contributions(
+        &self,
+        zalsa: &Zalsa<C::DbView>,
+        id: Id,
+        memo: &Memo<C>,
+    ) -> bool {
         (memo.header.revisions.accumulated().is_some()
             || zalsa.cutoff_of(self.index.erase()).is_some()
             || memo.header.tracked_output_ids().next().is_some())
@@ -1795,12 +1817,12 @@ where
 mod save;
 #[cfg(feature = "persistence")]
 mod persistence {
-    use crate::Database;
     use super::{Configuration, IngredientImpl, Memo};
+    use crate::Database;
     use crate::Id;
     use crate::flatten::{EdgeFlattener, LeafSet, Runs};
     use crate::hash::FxHashMap;
-    
+
     use crate::sync::Arc;
     use crate::zalsa::Zalsa;
     use crate::zalsa_local::persistence::PersistentQueryOrigin;
@@ -2096,7 +2118,10 @@ mod persistence {
                         .iter_mut()
                         .map(|result| super::save::KeptRef {
                             held: result.held.as_ref().map(|(read, memo)| {
-                                (read, memo.as_ref() as &dyn super::save::VariantMemo<C::DbView>)
+                                (
+                                    read,
+                                    memo.as_ref() as &dyn super::save::VariantMemo<C::DbView>,
+                                )
                             }),
                             saved: &mut result.saved,
                             idle_since: result.idle_since,
@@ -2367,15 +2392,11 @@ mod persistence {
                 if !dependency.is_persistable() {
                     return None;
                 }
-                own.insert(
-                    if dependency
-                        .watermarked( edge.key().key_index())
-                    {
-                        QueryEdge::watermark()
-                    } else {
-                        edge
-                    },
-                );
+                own.insert(if dependency.watermarked(edge.key().key_index()) {
+                    QueryEdge::watermark()
+                } else {
+                    edge
+                });
             }
         }
         let own: Box<[QueryEdge]> = own.into_iter().collect();
@@ -2424,15 +2445,11 @@ mod persistence {
             if dependency.is_persistable() {
                 // If the dependency will be serialized, we can serialize the edge directly (or
                 // the watermark, for an input that rarely changes).
-                own.insert(
-                    if dependency
-                        .watermarked( edge.key().key_index())
-                    {
-                        QueryEdge::watermark()
-                    } else {
-                        edge
-                    },
-                );
+                own.insert(if dependency.watermarked(edge.key().key_index()) {
+                    QueryEdge::watermark()
+                } else {
+                    edge
+                });
             } else if dependency.is_function() {
                 if let Some((set, below)) = crate::flatten::leaves_of(reader, edge, flattener) {
                     closure.merge(below);

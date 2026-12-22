@@ -168,7 +168,8 @@ impl ReadTable {
                     let is_query = |edge: &QueryEdge| {
                         !edge.is_summary()
                             && zalsa
-                                .ingredient_at(edge.key().ingredient_index()).is_function()
+                                .ingredient_at(edge.key().ingredient_index())
+                                .is_function()
                     };
                     pending.extend(set.edges().rev().filter(|edge| !is_query(edge)));
                     pending.extend(set.edges().rev().filter(is_query));
@@ -184,14 +185,13 @@ impl ReadTable {
                 // Interned fields cannot change without a new generation.
                 // Keep the native identity guard instead of requiring a
                 // codec for an immutable argument's value.
-                let there =
-                    zalsa.ingredient_at(key.ingredient_index()).key_is_there(key.key_index());
+                let there = zalsa
+                    .ingredient_at(key.ingredient_index())
+                    .key_is_there(key.key_index());
                 items.push(Raw::Item(ReadItem::Native(key, there)));
             } else if let Some(Some(node)) = nodes.get(&(key, through_contributors)) {
                 items.push(Raw::Item(ReadItem::Below(key, Arc::clone(node))));
-            } else if let Some(below) = ingredient
-                .unsaved_reads( key.key_index())
-            {
+            } else if let Some(below) = ingredient.unsaved_reads(key.key_index()) {
                 // Captured graphs retain native output owners. Their
                 // outputs are refreshed through that producer, rather
                 // than compared or republished as the caller's reads.

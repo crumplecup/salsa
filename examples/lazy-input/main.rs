@@ -12,7 +12,17 @@ use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_mini::{DebounceEventResult, DebouncedEventBatch, Debouncer, new_debouncer};
 use salsa::{Accumulator, Setter, Storage};
 
-trait Needs: salsa::Database + Db + salsa::Has<File> + salsa::Has<Diagnostic> + salsa::Has<ParsedFile<'static>> + salsa::Has<compile> + salsa::Has<parse> + salsa::Has<sum> {}
+trait Needs:
+    salsa::Database
+    + Db
+    + salsa::Has<File>
+    + salsa::Has<Diagnostic>
+    + salsa::Has<ParsedFile<'static>>
+    + salsa::Has<compile>
+    + salsa::Has<parse>
+    + salsa::Has<sum>
+{
+}
 
 impl Needs for LazyInputDatabase {}
 

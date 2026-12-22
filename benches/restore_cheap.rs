@@ -27,7 +27,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<Forest> + salsa::Has<leaf_saved> + salsa::Has<leaf_left> + salsa::Has<total_saved> + salsa::Has<total_left> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Node>
+    + salsa::Has<Forest>
+    + salsa::Has<leaf_saved>
+    + salsa::Has<leaf_left>
+    + salsa::Has<total_saved>
+    + salsa::Has<total_left>
+{
+}
 
 #[salsa::db(jars(Node, Forest, leaf_saved, leaf_left, total_saved, total_left))]
 #[derive(Default, Clone)]
@@ -150,58 +159,50 @@ fn main() {
 
 #[divan::bench(args = BUILDS, sample_count = SAMPLES, sample_size = 1)]
 fn scratch(bencher: divan::Bencher, leaves: &Leaves) {
-    bencher
-        .with_inputs(TestDb::default)
-        .bench_local_refs(|db| {
-            black_box(compute(db, *leaves));
-        });
+    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
+        black_box(compute(db, *leaves));
+    });
 }
 
 #[divan::bench(args = WORKS, sample_count = SAMPLES, sample_size = 1)]
 fn scratch_work(bencher: divan::Bencher, work: &Rounds) {
     WORK.store(work.0, Ordering::Relaxed);
-    bencher
-        .with_inputs(TestDb::default)
-        .bench_local_refs(|db| {
-            black_box(compute(db, Leaves::Left));
-        });
+    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
+        black_box(compute(db, Leaves::Left));
+    });
     WORK.store(0, Ordering::Relaxed);
 }
 
 #[divan::bench(args = BUILDS, sample_count = SAMPLES, sample_size = 1)]
 fn restore_read(bencher: divan::Bencher, leaves: &Leaves) {
     let snapshot = snapshot(*leaves);
-    bencher
-        .with_inputs(TestDb::default)
-        .bench_local_refs(|db| {
-            let ran = RAN.load(Ordering::Relaxed);
-            restore(db, &snapshot);
-            black_box(read_restored(db, *leaves));
-            assert_eq!(RAN.load(Ordering::Relaxed), ran);
-        });
+    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
+        let ran = RAN.load(Ordering::Relaxed);
+        restore(db, &snapshot);
+        black_box(read_restored(db, *leaves));
+        assert_eq!(RAN.load(Ordering::Relaxed), ran);
+    });
 }
 
 #[divan::bench(args = EDITS, sample_count = SAMPLES, sample_size = 1)]
 fn restore_edit(bencher: divan::Bencher, case: &Case) {
     let snapshot = snapshot(case.leaves);
-    bencher
-        .with_inputs(TestDb::default)
-        .bench_local_refs(|db| {
-            restore(db, &snapshot);
-            // Upstream salsa needs the functions called once before a restored database is edited.
-            black_box(read_trees(db, case.leaves));
-            let ran = RAN.load(Ordering::Relaxed);
-            let edited = edit(db, case.changed);
-            black_box(read_trees(db, case.leaves));
-            let ran = RAN.load(Ordering::Relaxed) - ran;
-            // Every changed tree runs its root, and the leaf that changed; with the leaves not
-            // saved, it runs the other leaves too.
-            let expected = match case.leaves {
-                Leaves::Saved => 2 * edited,
-                Leaves::Left => (1 + WIDTH) * edited,
-            };
-            assert_eq!(ran, expected);
-        });
+    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
+        restore(db, &snapshot);
+        // Upstream salsa needs the functions called once before a restored database is edited.
+        black_box(read_trees(db, case.leaves));
+        let ran = RAN.load(Ordering::Relaxed);
+        let edited = edit(db, case.changed);
+        black_box(read_trees(db, case.leaves));
+        let ran = RAN.load(Ordering::Relaxed) - ran;
+        // Every changed tree runs its root, and the leaf that changed; with the leaves not
+        // saved, it runs the other leaves too.
+        let expected = match case.leaves {
+            Leaves::Saved => 2 * edited,
+            Leaves::Left => (1 + WIDTH) * edited,
+        };
+        assert_eq!(ran, expected);
+    });
 }
 
 #[salsa::input(persist)]

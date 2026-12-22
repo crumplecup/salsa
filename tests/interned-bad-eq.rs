@@ -1,10 +1,16 @@
-
 //! Equality that ignores an interned value can leave a caller holding an unvalidated ID.
 
-use salsa::plumbing::AsId;
 use salsa::Setter;
+use salsa::plumbing::AsId;
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Value<'static>> + salsa::Has<consumer> + salsa::Has<producer> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Input>
+    + salsa::Has<Value<'static>>
+    + salsa::Has<consumer>
+    + salsa::Has<producer>
+{
+}
 
 #[salsa::db(jars(Input, Value<'static>, consumer, producer))]
 #[derive(Default, Clone)]

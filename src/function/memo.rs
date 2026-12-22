@@ -20,7 +20,7 @@ impl<'db, C: Configuration> crate::ingredient_cache::Bound<'db, IngredientImpl<C
     /// dropping it keeps the old allocation alive until exclusive cleanup.
     #[cfg(any(
         not(feature = "persistence"),
-        all(test, feature = "macros", feature = "inventory", not(shuttle))
+        all(test, feature = "macros", not(shuttle))
     ))]
     pub(super) fn insert_memo_into_table_for(
         self,
@@ -204,7 +204,11 @@ impl<'db, C: Configuration> ErasedSlot<'db> for TypedSlot<'db, Memo<C>, C::Struc
 /// cache holds with a few dozen queries.
 #[cfg(feature = "persistence")]
 #[inline(never)]
-pub(super) fn verified<Db: Database>(zalsa: &Zalsa<Db>, header: &MemoHeader, key: DatabaseKeyIndex) -> bool {
+pub(super) fn verified<Db: Database>(
+    zalsa: &Zalsa<Db>,
+    header: &MemoHeader,
+    key: DatabaseKeyIndex,
+) -> bool {
     verify_header(zalsa, header, key)
 }
 
@@ -328,7 +332,11 @@ pub(super) fn publish_typed<'db, C: Configuration, Db: Database>(
 /// Whether `header` is the header of a current answer, which is then as recent as can be said.
 #[cfg(feature = "persistence")]
 #[inline(always)]
-fn verify_header<Db: Database>(zalsa: &Zalsa<Db>, header: &MemoHeader, key: DatabaseKeyIndex) -> bool {
+fn verify_header<Db: Database>(
+    zalsa: &Zalsa<Db>,
+    header: &MemoHeader,
+    key: DatabaseKeyIndex,
+) -> bool {
     let update = header.shallow_verify_memo(
         zalsa,
         #[cfg(feature = "detailed-trace")]
@@ -535,7 +543,11 @@ impl MemoHeader {
     /// The caller is responsible to update the memo's `accumulated` state if their accumulated
     /// values have changed since.
     #[inline]
-    pub(super) fn mark_as_verified<Db: Database>(&self, zalsa: &Zalsa<Db>, database_key_index: DatabaseKeyIndex) {
+    pub(super) fn mark_as_verified<Db: Database>(
+        &self,
+        zalsa: &Zalsa<Db>,
+        database_key_index: DatabaseKeyIndex,
+    ) {
         zalsa.event(&|| {
             Event::new(EventKind::DidValidateMemoizedValue {
                 database_key: database_key_index,
@@ -584,7 +596,11 @@ impl MemoHeader {
         }
     }
 
-    pub(crate) fn remove_outputs<Db: Database>(&self, zalsa: &Zalsa<Db>, executor: DatabaseKeyIndex) {
+    pub(crate) fn remove_outputs<Db: Database>(
+        &self,
+        zalsa: &Zalsa<Db>,
+        executor: DatabaseKeyIndex,
+    ) {
         // The values that a query specified are not removed: they stay, stale, and are dirty if read.
         for (identity, id) in self.revisions.tracked_struct_ids() {
             let key = DatabaseKeyIndex::new(identity.ingredient_index(), *id);
@@ -1361,7 +1377,7 @@ pub(crate) mod persistence {
     }
 }
 
-#[cfg(all(test, feature = "macros", feature = "inventory", not(shuttle)))]
+#[cfg(all(test, feature = "macros", not(shuttle)))]
 mod publication_tests {
     use super::*;
     use crate::id::AsId;
@@ -1424,7 +1440,7 @@ mod publication_tests {
 
 #[cfg(all(not(shuttle), target_pointer_width = "64"))]
 mod _memory_usage {
-    
+
     use crate::cycle::CycleRecoveryStrategy;
     use crate::ingredient::Location;
     use crate::plumbing::{self, SalsaStructInDb};
@@ -1477,10 +1493,12 @@ mod _memory_usage {
 
         type Fate = crate::salsa_struct::Immortal;
 
-        fn try_guard<Db: Database>(_: &Zalsa<Db>, _: Id) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone> {
+        fn try_guard<Db: Database>(
+            _: &Zalsa<Db>,
+            _: Id,
+        ) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone> {
             unimplemented!()
         }
-
     }
 
     impl<Db: Database> crate::salsa_struct::InDb<Db> for DummyStruct {

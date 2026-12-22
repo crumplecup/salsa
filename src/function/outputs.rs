@@ -25,7 +25,7 @@ impl<'claim, Db: Database> ClaimedOutputs<'claim, Db> {
         if !claim.belongs_to(function.sync_table()?) {
             return None;
         }
-        let header = function.memo( key.key_index())?.header();
+        let header = function.memo(key.key_index())?.header();
         Some(Self { claim, header })
     }
 
@@ -52,7 +52,8 @@ impl<'claim, Db: Database> ClaimedOutputs<'claim, Db> {
         if !ingredient.is_tracked_struct() {
             return None;
         }
-        let stamps = zalsa.ingredient_at(identity.ingredient_index())
+        let stamps = zalsa
+            .ingredient_at(identity.ingredient_index())
             .tracked_output_stamps(id)?;
         Some(ClaimedOutput {
             claim: self.claim,
@@ -102,11 +103,10 @@ impl<Db: Database> ClaimedOutput<'_, Db> {
     }
 
     pub(crate) fn fingerprint(&self) -> Option<u64> {
-        self.ingredient
-            .tracked_output_fingerprint(OwnOutput {
-                claim: self.claim,
-                id: self.id,
-            })
+        self.ingredient.tracked_output_fingerprint(OwnOutput {
+            claim: self.claim,
+            id: self.id,
+        })
     }
 }
 
@@ -114,9 +114,9 @@ impl<Db: Database> ClaimedOutput<'_, Db> {
 mod tests {
     use super::*;
     use crate as salsa;
+    use crate::Setter;
     use crate::function::{ClaimResult, Reentrancy};
     use crate::plumbing::{AsId, ZalsaDatabase};
-    use crate::Setter;
 
     #[salsa::input(persist)]
     struct Source {
@@ -239,11 +239,9 @@ mod tests {
             let db = TestDb::default();
             let source = Source::new(&db, "first".into());
             let id = make(&db, source).as_id();
-            let ingredient = db
-                .zalsa()
-                .ingredient_at(crate::ingredient::Ingredient::<TestDb>::ingredient_index(
-                    Output::ingredient(&db),
-                ));
+            let ingredient = db.zalsa().ingredient_at(
+                crate::ingredient::Ingredient::<TestDb>::ingredient_index(Output::ingredient(&db)),
+            );
             assert!(ingredient.tracked_output_stamps(id).is_some());
             for invalid in [
                 source.as_id(),

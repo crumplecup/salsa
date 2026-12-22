@@ -19,11 +19,11 @@ use crate::Cancelled;
 use crate::function::{Configuration, IngredientImpl};
 use crate::id::AsId;
 use crate::ingredient::Jar;
-use crate::storage_layout::Headed;
 use crate::ingredient_cache::Bound;
 use crate::input;
 use crate::nonce::Nonce;
 use crate::salsa_struct::{Detachable, ResolveIn, SalsaStructInDb, SlotStruct};
+use crate::storage_layout::Headed;
 use crate::table::column::SlotGuard;
 use crate::zalsa::{IngredientIndex, StorageNonce, StoresJar, Zalsa};
 use crate::zalsa_local::ZalsaLocal;
@@ -201,10 +201,7 @@ impl<D: Detachable> Detached<D> {
     ///
     /// The handle is of another storage than `db`'s: that is the error.
     #[inline]
-    pub fn to_db<'db, Db: Database>(
-        self,
-        db: &'db Db,
-    ) -> Result<D::At<'db>, OtherStorage> {
+    pub fn to_db<'db, Db: Database>(self, db: &'db Db) -> Result<D::At<'db>, OtherStorage> {
         self.of_storage(db.zalsa())?;
         Ok(<D::At<'db> as crate::id::FromId>::from_id(self.id))
     }
@@ -223,8 +220,7 @@ impl<D: Detachable> Detached<D> {
 pub fn with_session<'s, R, Db: Database>(
     db: &'s Db,
     job: impl for<'b> FnOnce(&Session<'s, 'b, Db>) -> R,
-) -> Result<R, Cancelled>
-{
+) -> Result<R, Cancelled> {
     let mark = Cancelled::mark();
     let ran = Cancelled::catch(AssertUnwindSafe(|| {
         crate::attach::attach_query(db, |zalsa, zalsa_local| {
@@ -389,8 +385,7 @@ impl<T: ?Sized + std::fmt::Debug> std::fmt::Debug for Seared<'_, '_, T> {
 pub fn with_query<'s, R, Db: Database>(
     db: &'s Db,
     body: impl for<'b> FnOnce(&Query<'s, 'b, Db>) -> R,
-) -> Result<R, NoQueryRunning>
-{
+) -> Result<R, NoQueryRunning> {
     crate::attach::attach_query(db, |zalsa, zalsa_local| {
         let (running, _) = zalsa_local.active_query().ok_or(NoQueryRunning)?;
         Ok(body(&Query {
@@ -446,8 +441,7 @@ pub struct Movement<'s, 'b, Db: Database> {
 pub fn with_movement<'s, R, Db: Database>(
     db: &'s Db,
     conductor: impl for<'b> FnOnce(&Movement<'s, 'b, Db>) -> R,
-) -> Result<R, Cancelled>
-{
+) -> Result<R, Cancelled> {
     let mark = Cancelled::mark();
     let movement = Movement {
         zalsa: db.zalsa(),
@@ -586,7 +580,10 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
 
     /// [`Self::adopt`] for a struct whose slot is kept too, as [`Session::adopt_slot`].
     #[inline]
-    pub fn adopt_slot<S: SlotStruct + ResolveIn<Db>>(&self, key: S) -> Result<Slotted<'s, 'b, S>, UnknownStruct> {
+    pub fn adopt_slot<S: SlotStruct + ResolveIn<Db>>(
+        &self,
+        key: S,
+    ) -> Result<Slotted<'s, 'b, S>, UnknownStruct> {
         let id = key.as_id();
         Ok(Slotted {
             key: self.adopt(key)?,
@@ -890,7 +887,10 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
 
     /// [`Self::adopt`] for a struct whose slot is kept too, which what is read of it is read from.
     #[inline]
-    pub fn adopt_slot<S: SlotStruct + ResolveIn<Db>>(&self, key: S) -> Result<Slotted<'s, 'b, S>, UnknownStruct> {
+    pub fn adopt_slot<S: SlotStruct + ResolveIn<Db>>(
+        &self,
+        key: S,
+    ) -> Result<Slotted<'s, 'b, S>, UnknownStruct> {
         let id = key.as_id();
         Ok(Slotted {
             key: self.adopt(key)?,
@@ -921,7 +921,10 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     /// The slot of a struct that was admitted already, by this session or by the movement it is a
     /// player of: it is not looked up again to see that it is of the storage, which it says it is.
     #[inline]
-    pub fn slotted<S: SlotStruct + ResolveIn<Db>>(&self, key: Branded<'s, 'b, S>) -> Slotted<'s, 'b, S> {
+    pub fn slotted<S: SlotStruct + ResolveIn<Db>>(
+        &self,
+        key: Branded<'s, 'b, S>,
+    ) -> Slotted<'s, 'b, S> {
         Slotted {
             key,
             resolved: <S as ResolveIn<Db>>::resolve(self.zalsa, key.id),

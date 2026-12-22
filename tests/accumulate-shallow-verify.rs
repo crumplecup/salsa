@@ -5,14 +5,19 @@ mod common;
 use common::LogDatabase;
 use salsa::{Accumulator, Setter};
 
-trait Needs: salsa::Database + LogDatabase + salsa::Has<List> + salsa::Has<Values> + salsa::Has<compute_single> + salsa::Has<compute> {}
+trait Needs:
+    salsa::Database
+    + LogDatabase
+    + salsa::Has<List>
+    + salsa::Has<Values>
+    + salsa::Has<compute_single>
+    + salsa::Has<compute>
+{
+}
 
 common::logger_database!(jars(List, Values, compute_single, compute));
 
 impl Needs for LoggerDatabase {}
-
-
-
 
 #[salsa::input]
 struct List {

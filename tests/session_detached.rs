@@ -1,4 +1,3 @@
-
 //! A detached handle names a salsa struct with no session and no borrow, and is found again only in a
 //! session of the storage it names, and only while its slot is live.
 
@@ -7,7 +6,15 @@ use std::thread;
 
 use salsa::{Detached, Setter};
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Node<'static>> + salsa::Has<Name<'static>> + salsa::Has<node_of> + salsa::Has<double> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Cell>
+    + salsa::Has<Node<'static>>
+    + salsa::Has<Name<'static>>
+    + salsa::Has<node_of>
+    + salsa::Has<double>
+{
+}
 
 #[salsa::db(jars(Cell, Node<'static>, Name<'static>, node_of, double))]
 #[derive(Default, Clone)]
@@ -62,10 +69,8 @@ fn what_was_detached_is_found_again_in_a_later_session() {
     let cell = Cell::new(&db, 21);
 
     // Nothing of the first session is kept but the handle.
-    let kept: Detached<Cell> = salsa::with_session(&db, |session| {
-        session.detach(session.adopt(cell).unwrap())
-    })
-    .unwrap();
+    let kept: Detached<Cell> =
+        salsa::with_session(&db, |session| session.detach(session.adopt(cell).unwrap())).unwrap();
 
     let got = salsa::with_session(&db, |session| {
         let key = session.attach::<Cell>(kept).unwrap();
@@ -148,14 +153,9 @@ fn a_handle_of_one_storage_is_not_attached_in_another() {
     let cell = Cell::new(&a, 1);
     // The same slot exists in the other storage, so only the storage can tell them apart.
     let _same_slot = Cell::new(&b, 1);
-    let kept = salsa::with_session(&a, |session| {
-        session.detach(session.adopt(cell).unwrap())
-    })
-    .unwrap();
-    let attached = salsa::with_session(&b, |session| {
-        session.attach::<Cell>(kept).err()
-    })
-    .unwrap();
+    let kept =
+        salsa::with_session(&a, |session| session.detach(session.adopt(cell).unwrap())).unwrap();
+    let attached = salsa::with_session(&b, |session| session.attach::<Cell>(kept).err()).unwrap();
     assert_eq!(attached, Some(salsa::AttachError::OtherStorage));
 }
 
@@ -164,19 +164,15 @@ fn a_handle_of_a_tracked_struct_that_no_longer_exists_is_not_attached() {
     let mut db = TestDb::default();
     let cell = Cell::new(&db, 5);
     let node = node_of(&db, cell).unwrap();
-    let kept = salsa::with_session(&db, |session| {
-        session.detach(session.adopt(node).unwrap())
-    })
-    .unwrap();
+    let kept =
+        salsa::with_session(&db, |session| session.detach(session.adopt(node).unwrap())).unwrap();
 
     // The query that made the struct runs again and does not make it.
     cell.set_value(&mut db).to(0);
     assert!(node_of(&db, cell).is_none());
 
-    let attached = salsa::with_session(&db, |session| {
-        session.attach::<Node<'_>>(kept).err()
-    })
-    .unwrap();
+    let attached =
+        salsa::with_session(&db, |session| session.attach::<Node<'_>>(kept).err()).unwrap();
     assert_eq!(attached, Some(salsa::AttachError::Deleted));
 }
 
@@ -209,14 +205,9 @@ fn a_handle_is_not_found_again_for_the_database_of_another_storage() {
     let b = TestDb::default();
     let cell = Cell::new(&a, 1);
     let _same_slot = Cell::new(&b, 1);
-    let kept = salsa::with_session(&a, |session| {
-        session.detach(session.adopt(cell).unwrap())
-    })
-    .unwrap();
-    assert!(matches!(
-        kept.to_db(&b),
-        Err(salsa::OtherStorage)
-    ));
+    let kept =
+        salsa::with_session(&a, |session| session.detach(session.adopt(cell).unwrap())).unwrap();
+    assert!(matches!(kept.to_db(&b), Err(salsa::OtherStorage)));
 }
 
 #[test]
@@ -229,8 +220,7 @@ fn a_struct_of_another_database_is_not_adopted() {
     let _name = Name::new(&other_kind, "x".to_string());
 
     for db in [&empty, &other_kind] {
-        let adopted =
-            salsa::with_session(db, |session| session.adopt(cell).err()).unwrap();
+        let adopted = salsa::with_session(db, |session| session.adopt(cell).err()).unwrap();
         assert_eq!(adopted, Some(salsa::UnknownStruct));
     }
 }

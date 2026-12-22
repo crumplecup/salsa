@@ -6,12 +6,20 @@ use salsa::{Database, Durability};
 
 mod common;
 
-trait Needs: salsa::Database + salsa::Has<Interned<'static>> + salsa::Has<StableInput> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> + salsa::Has<query_d> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Interned<'static>>
+    + salsa::Has<StableInput>
+    + salsa::Has<query_a>
+    + salsa::Has<query_b>
+    + salsa::Has<query_c>
+    + salsa::Has<query_d>
+{
+}
 
-common::execute_validate_logger_database!(jars(Interned<'static>, StableInput, query_a, query_b, query_c, query_d));
-
-
-
+common::execute_validate_logger_database!(
+    jars(Interned<'static>, StableInput, query_a, query_b, query_c, query_d)
+);
 
 impl Needs for ExecuteValidateLoggerDatabase {}
 

@@ -1,11 +1,16 @@
-
 //! Test that a setting a field on a `#[salsa::input]`
 //! overwrites and returns the old value.
 
 use salsa::{Database, SalsaValue};
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<create_tracked_list> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<MyInput>
+    + salsa::Has<MyTracked<'static>>
+    + salsa::Has<create_tracked_list>
+{
+}
 
 #[salsa::db(jars(MyInput, MyTracked<'static>, create_tracked_list))]
 #[derive(Default, Clone)]

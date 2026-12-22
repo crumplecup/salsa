@@ -10,7 +10,10 @@ use std::sync::{Arc, Mutex};
 use salsa::{Database, Storage};
 use tracing_subscriber::layer::SubscriberExt as _;
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<reads> + salsa::Has<first> + salsa::Has<second> {}
+trait Needs:
+    salsa::Database + salsa::Has<Cell> + salsa::Has<reads> + salsa::Has<first> + salsa::Has<second>
+{
+}
 
 impl Needs for Db {}
 

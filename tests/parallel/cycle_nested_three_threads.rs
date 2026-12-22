@@ -14,10 +14,13 @@
 //!  +------------------+--------------------+
 //!
 //! ```
+use crate::KnobsDatabase;
 use crate::sync::thread;
-use crate::{KnobsDatabase};
 
-trait Needs: salsa::Database + KnobsDatabase + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> {}
+trait Needs:
+    salsa::Database + KnobsDatabase + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c>
+{
+}
 
 crate::setup::knobs!(jars(query_a, query_b, query_c));
 

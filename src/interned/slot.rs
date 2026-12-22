@@ -1,7 +1,7 @@
 //! Revision-retained access to an initialized interned slot.
 
-use crate::Database;
 use super::{Configuration, IMMORTAL, IngredientImpl, Resolved, Value};
+use crate::Database;
 use crate::ingredient_cache::Bound;
 use crate::{Event, EventKind, Id};
 
@@ -34,7 +34,10 @@ impl<'db, C: Configuration> ValidatedSlot<'db, C> {
     /// Capture the generation currently occupying an enumerated slot, which the enumeration stands on: it visits the slots of this
     /// ingredient's type in the storage's table, so it is not looked for again. Selection and retention happen under the same lock, so
     /// reuse cannot race between them.
-    pub fn current<Db: Database>(bound: Bound<'db, IngredientImpl<C>, Db>, value: &'db Value<C>) -> Option<Self> {
+    pub fn current<Db: Database>(
+        bound: Bound<'db, IngredientImpl<C>, Db>,
+        value: &'db Value<C>,
+    ) -> Option<Self> {
         Self::retain_value(bound, value, None)
     }
 
@@ -99,8 +102,8 @@ impl<'db, C: Configuration> ValidatedSlot<'db, C> {
 mod tests {
     use super::*;
     use crate as salsa;
-    use crate::plumbing::{AsId, ZalsaDatabase};
     use crate::Setter;
+    use crate::plumbing::{AsId, ZalsaDatabase};
     use std::hash::{Hash, Hasher};
 
     #[derive(

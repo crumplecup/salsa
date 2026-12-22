@@ -1,10 +1,18 @@
-
 //! Tests that the durability correctly propagates
 //! to all cycle heads.
 
 use salsa::Setter as _;
 
-trait Needs: salsa::Database + MyDb + salsa::Has<Input> + salsa::Has<Interned<'static>> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> {}
+trait Needs:
+    salsa::Database
+    + MyDb
+    + salsa::Has<Input>
+    + salsa::Has<Interned<'static>>
+    + salsa::Has<query_a>
+    + salsa::Has<query_b>
+    + salsa::Has<query_c>
+{
+}
 
 impl Needs for MyDbImpl {}
 

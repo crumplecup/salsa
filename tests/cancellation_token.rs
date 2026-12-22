@@ -13,18 +13,43 @@ use salsa::{Cancelled, Database};
 
 use crate::common::LogDatabase;
 
-trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<a> + salsa::Has<b> + salsa::Has<panicking_cycle_query> + salsa::Has<uncancelled_query> + salsa::Has<cancel_after_cycle_panic> + salsa::Has<cancel_before_nested_cycle_panic> {}
+trait Needs:
+    salsa::Database
+    + LogDatabase
+    + salsa::Has<MyInput>
+    + salsa::Has<a>
+    + salsa::Has<b>
+    + salsa::Has<panicking_cycle_query>
+    + salsa::Has<uncancelled_query>
+    + salsa::Has<cancel_after_cycle_panic>
+    + salsa::Has<cancel_before_nested_cycle_panic>
+{
+}
 
-common::logger_database!(jars(MyInput, a, b, panicking_cycle_query, uncancelled_query, cancel_after_cycle_panic, cancel_before_nested_cycle_panic));
-common::event_logger_database!(jars(MyInput, a, b, panicking_cycle_query, uncancelled_query, cancel_after_cycle_panic, cancel_before_nested_cycle_panic));
+common::logger_database!(jars(
+    MyInput,
+    a,
+    b,
+    panicking_cycle_query,
+    uncancelled_query,
+    cancel_after_cycle_panic,
+    cancel_before_nested_cycle_panic
+));
+common::event_logger_database!(jars(
+    MyInput,
+    a,
+    b,
+    panicking_cycle_query,
+    uncancelled_query,
+    cancel_after_cycle_panic,
+    cancel_before_nested_cycle_panic
+));
 
 impl Needs for Outer {}
 
 impl Needs for LoggerDatabase {}
 
 impl Needs for EventLoggerDatabase {}
-
-
 
 #[salsa::input(debug)]
 struct MyInput {
@@ -120,7 +145,15 @@ fn reattaching_the_same_database_preserves_cancellation() {
     assert!(!token.is_cancelled());
 }
 
-#[salsa::db(jars(MyInput, a, b, panicking_cycle_query, uncancelled_query, cancel_after_cycle_panic, cancel_before_nested_cycle_panic))]
+#[salsa::db(jars(
+    MyInput,
+    a,
+    b,
+    panicking_cycle_query,
+    uncancelled_query,
+    cancel_after_cycle_panic,
+    cancel_before_nested_cycle_panic
+))]
 #[derive(Default)]
 #[repr(C)]
 struct Outer {

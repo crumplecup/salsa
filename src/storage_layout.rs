@@ -7,9 +7,9 @@
 //! - an index that is data (an edge of a dependency, a number in a saved state) is admitted once, into a [`Jars::Slot`], an enum with
 //!   a variant for each ingredient, and dispatch on a slot is an exhaustive `match`: the only check is the one that makes the slot.
 
+use crate::Database;
 use crate::ingredient::Ingredient;
 use crate::zalsa::IngredientIndex;
-use crate::Database;
 
 /// What is done to an ingredient found by a slot. Rust has no closure that is generic over the type of what it is given, so each operation
 /// the engine runs on an ingredient it found by an index is a type that implements this.
@@ -106,7 +106,11 @@ pub trait IngredientSet<Db: Database>: Send + Sync + 'static {
     fn dispatch_mut<V: DispatchMut<Db>>(&mut self, slot: Self::Slot, visitor: V) -> V::Out;
 
     /// Gives every ingredient, in the order of their indices, to `visitor`.
-    fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>));
+    fn visit_each<'a, V: Visitor<Db> + 'a>(
+        &'a self,
+        visitor: &mut V,
+        each: &mut impl FnMut(V::Out<'a>),
+    );
 
     /// Gives every ingredient, with the one at its place in `target`, to `visitor`.
     fn zip_each_mut<V: ZipVisitor<Db>>(&self, target: &mut Self, visitor: &mut V);
@@ -135,7 +139,11 @@ impl<Db: Database, I: Ingredient<Db>> IngredientSet<Db> for I {
         visitor.ingredient(self)
     }
 
-    fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>)) {
+    fn visit_each<'a, V: Visitor<Db> + 'a>(
+        &'a self,
+        visitor: &mut V,
+        each: &mut impl FnMut(V::Out<'a>),
+    ) {
         each(visitor.ingredient(self));
     }
 
@@ -143,7 +151,11 @@ impl<Db: Database, I: Ingredient<Db>> IngredientSet<Db> for I {
         visitor.pair(self, target);
     }
 
-    fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
+    fn visit_each_mut<V: VisitorMut<Db>>(
+        &mut self,
+        visitor: &mut V,
+        each: &mut impl FnMut(V::Out),
+    ) {
         each(visitor.ingredient(self));
     }
 }
@@ -229,7 +241,11 @@ impl<Db: Database, A: IngredientSet<Db>, B: IngredientSet<Db>> IngredientSet<Db>
         }
     }
 
-    fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>)) {
+    fn visit_each<'a, V: Visitor<Db> + 'a>(
+        &'a self,
+        visitor: &mut V,
+        each: &mut impl FnMut(V::Out<'a>),
+    ) {
         self.0.visit_each(visitor, each);
         self.1.visit_each(visitor, each);
     }
@@ -239,7 +255,11 @@ impl<Db: Database, A: IngredientSet<Db>, B: IngredientSet<Db>> IngredientSet<Db>
         self.1.zip_each_mut(&mut target.1, visitor);
     }
 
-    fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
+    fn visit_each_mut<V: VisitorMut<Db>>(
+        &mut self,
+        visitor: &mut V,
+        each: &mut impl FnMut(V::Out),
+    ) {
         self.0.visit_each_mut(visitor, each);
         self.1.visit_each_mut(visitor, each);
     }
@@ -283,8 +303,11 @@ pub trait Jars<Db>: Send + Sync + Sized + 'static {
         Db: Database;
 
     /// Gives every ingredient, in the order of their indices, to `visitor`.
-    fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>))
-    where
+    fn visit_each<'a, V: Visitor<Db> + 'a>(
+        &'a self,
+        visitor: &mut V,
+        each: &mut impl FnMut(V::Out<'a>),
+    ) where
         Db: Database;
 
     /// Gives every ingredient, in the order of their indices, to `visitor`, to change.
@@ -363,7 +386,10 @@ impl Wired {
     }
 
     /// Gives the struct a column of a function that is of it.
-    pub fn register_column(&self, column: crate::sync::Arc<dyn crate::table::column::ErasedColumn>) {
+    pub fn register_column(
+        &self,
+        column: crate::sync::Arc<dyn crate::table::column::ErasedColumn>,
+    ) {
         self.pending
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -483,11 +509,19 @@ impl<Db: Database, N: Nested<Db> + Construct<Db>> Jars<Db> for Layout<N> {
         self.0.dispatch_mut(slot, visitor)
     }
 
-    fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>)) {
+    fn visit_each<'a, V: Visitor<Db> + 'a>(
+        &'a self,
+        visitor: &mut V,
+        each: &mut impl FnMut(V::Out<'a>),
+    ) {
         self.0.visit_each(visitor, each);
     }
 
-    fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
+    fn visit_each_mut<V: VisitorMut<Db>>(
+        &mut self,
+        visitor: &mut V,
+        each: &mut impl FnMut(V::Out),
+    ) {
         self.0.visit_each_mut(visitor, each);
     }
 }
@@ -538,7 +572,11 @@ impl<Db: Database, I: Ingredient<Db> + Counted> IngredientSet<Db> for Fields<I> 
         }
     }
 
-    fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>)) {
+    fn visit_each<'a, V: Visitor<Db> + 'a>(
+        &'a self,
+        visitor: &mut V,
+        each: &mut impl FnMut(V::Out<'a>),
+    ) {
         for ingredient in &self.0 {
             each(visitor.ingredient(ingredient));
         }
@@ -550,7 +588,11 @@ impl<Db: Database, I: Ingredient<Db> + Counted> IngredientSet<Db> for Fields<I> 
         }
     }
 
-    fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
+    fn visit_each_mut<V: VisitorMut<Db>>(
+        &mut self,
+        visitor: &mut V,
+        each: &mut impl FnMut(V::Out),
+    ) {
         for ingredient in &mut self.0 {
             each(visitor.ingredient(ingredient));
         }
@@ -630,7 +672,6 @@ impl Universal {
             UniversalSlot::Rows => 1,
         }
     }
-
 }
 
 impl<Db: Database> IngredientSet<Db> for Universal {
@@ -668,7 +709,11 @@ impl<Db: Database> IngredientSet<Db> for Universal {
         }
     }
 
-    fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>)) {
+    fn visit_each<'a, V: Visitor<Db> + 'a>(
+        &'a self,
+        visitor: &mut V,
+        each: &mut impl FnMut(V::Out<'a>),
+    ) {
         let _ = (&visitor, &each);
         #[cfg(feature = "persistence")]
         {
@@ -686,7 +731,11 @@ impl<Db: Database> IngredientSet<Db> for Universal {
         }
     }
 
-    fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out)) {
+    fn visit_each_mut<V: VisitorMut<Db>>(
+        &mut self,
+        visitor: &mut V,
+        each: &mut impl FnMut(V::Out),
+    ) {
         let _ = (&visitor, &each);
         #[cfg(feature = "persistence")]
         {
@@ -705,7 +754,8 @@ impl<Db> Jars<Db> for Empty {
 
     fn build() -> Self
     where
-        Db: Database, {
+        Db: Database,
+    {
         Empty(Universal::new(IngredientIndex::from_stored(0)))
     }
 
@@ -715,7 +765,8 @@ impl<Db> Jars<Db> for Empty {
 
     fn zip_each_mut<V: ZipVisitor<Db>>(&self, target: &mut Self, visitor: &mut V)
     where
-        Db: Database, {
+        Db: Database,
+    {
         <Universal as IngredientSet<Db>>::zip_each_mut(&self.0, &mut target.0, visitor);
     }
 
@@ -729,25 +780,32 @@ impl<Db> Jars<Db> for Empty {
 
     fn dispatch<'a, V: Dispatch<Db> + 'a>(&'a self, slot: Self::Slot, visitor: V) -> V::Out<'a>
     where
-        Db: Database, {
+        Db: Database,
+    {
         <Universal as IngredientSet<Db>>::dispatch(&self.0, slot, visitor)
     }
 
     fn dispatch_mut<V: DispatchMut<Db>>(&mut self, slot: Self::Slot, visitor: V) -> V::Out
     where
-        Db: Database, {
+        Db: Database,
+    {
         <Universal as IngredientSet<Db>>::dispatch_mut(&mut self.0, slot, visitor)
     }
 
-    fn visit_each<'a, V: Visitor<Db> + 'a>(&'a self, visitor: &mut V, each: &mut impl FnMut(V::Out<'a>))
-    where
-        Db: Database, {
+    fn visit_each<'a, V: Visitor<Db> + 'a>(
+        &'a self,
+        visitor: &mut V,
+        each: &mut impl FnMut(V::Out<'a>),
+    ) where
+        Db: Database,
+    {
         <Universal as IngredientSet<Db>>::visit_each(&self.0, visitor, each);
     }
 
     fn visit_each_mut<V: VisitorMut<Db>>(&mut self, visitor: &mut V, each: &mut impl FnMut(V::Out))
     where
-        Db: Database, {
+        Db: Database,
+    {
         <Universal as IngredientSet<Db>>::visit_each_mut(&mut self.0, visitor, each);
     }
 }

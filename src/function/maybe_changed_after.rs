@@ -729,8 +729,7 @@ fn deep_verify_edges<Db: Database>(
         match edge.kind() {
             QueryEdgeKind::Input => {
                 let dependency_index = edge.key();
-                let input_result =
-                    dependency_index.maybe_changed_after(db, old_verified_at);
+                let input_result = dependency_index.maybe_changed_after(db, old_verified_at);
 
                 match input_result {
                     VerifyResult::Changed => {
@@ -800,7 +799,7 @@ fn validate_provisional<Db: Database>(
     for cycle_head in cycle_heads {
         let Some(provisional_status) = zalsa
             .ingredient_at(cycle_head.database_key_index.ingredient_index().erase())
-            .provisional_status( cycle_head.database_key_index.key_index())
+            .provisional_status(cycle_head.database_key_index.key_index())
         else {
             return false;
         };
@@ -893,7 +892,7 @@ fn validate_same_iteration<Db: Database>(
         }
 
         match function
-            .provisional_status( head_key_index)
+            .provisional_status(head_key_index)
             .expect("cycle head memo to exist")
         {
             ProvisionalStatus::Provisional {

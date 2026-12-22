@@ -49,7 +49,11 @@ impl MemoHeader {
     }
 }
 
-fn report_stale_output<Db: Database>(zalsa: &Zalsa<Db>, key: DatabaseKeyIndex, output: DatabaseKeyIndex) {
+fn report_stale_output<Db: Database>(
+    zalsa: &Zalsa<Db>,
+    key: DatabaseKeyIndex,
+    output: DatabaseKeyIndex,
+) {
     zalsa.event(&|| {
         Event::new(EventKind::WillDiscardStaleOutput {
             execute_key: key,

@@ -11,14 +11,14 @@ use expect_test::expect;
 use salsa::{Accumulator, Setter};
 use test_log::test;
 
-trait Needs: salsa::Database + LogDatabase + salsa::Has<List> + salsa::Has<Integers> + salsa::Has<compute> {}
+trait Needs:
+    salsa::Database + LogDatabase + salsa::Has<List> + salsa::Has<Integers> + salsa::Has<compute>
+{
+}
 
 common::logger_database!(jars(List, Integers, compute));
 
 impl Needs for LoggerDatabase {}
-
-
-
 
 #[salsa::input(debug)]
 struct List {

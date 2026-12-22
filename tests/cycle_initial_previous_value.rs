@@ -1,5 +1,7 @@
-
-trait Needs: salsa::Database + salsa::Has<outer> + salsa::Has<successor> + salsa::Has<conditional> {}
+trait Needs:
+    salsa::Database + salsa::Has<outer> + salsa::Has<successor> + salsa::Has<conditional>
+{
+}
 
 #[salsa::db(jars(outer, successor, conditional))]
 #[derive(Default, Clone)]

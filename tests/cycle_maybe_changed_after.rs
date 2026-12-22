@@ -1,10 +1,16 @@
-
 //! Tests for incremental validation for queries involved in a cycle.
 mod common;
 
 use salsa::{Database, Durability, Setter};
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Output<'static>> + salsa::Has<query_c> + salsa::Has<query_d> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Input>
+    + salsa::Has<Output<'static>>
+    + salsa::Has<query_c>
+    + salsa::Has<query_d>
+{
+}
 
 #[salsa::input(debug)]
 struct Input {
@@ -55,7 +61,9 @@ fn query_a_initial(
 fn first_iteration_input_only() {
     trait LocalNeeds: Needs + salsa::Has<query_a> + salsa::Has<query_b> {}
 
-    common::event_logger_database!(jars(Input, Output<'static>, query_c, query_d, query_a, query_b));
+    common::event_logger_database!(
+        jars(Input, Output<'static>, query_c, query_d, query_a, query_b)
+    );
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 
@@ -100,9 +108,37 @@ fn first_iteration_input_only() {
 /// both the `cycle_head` and the `entry` function.
 #[test_log::test]
 fn nested_cycle_fewer_dependencies_in_first_iteration() {
-    trait LocalNeeds: Needs + salsa::Has<ClassLiteral<'static>> + salsa::Has<Scope<'static>> + salsa::Has<ClassLiteral_context> + salsa::Has<create_interned> + salsa::Has<cycle_head> + salsa::Has<cycle_outer> + salsa::Has<cycle_participant> + salsa::Has<index> + salsa::Has<entry> {}
+    trait LocalNeeds:
+        Needs
+        + salsa::Has<ClassLiteral<'static>>
+        + salsa::Has<Scope<'static>>
+        + salsa::Has<ClassLiteral_context>
+        + salsa::Has<create_interned>
+        + salsa::Has<cycle_head>
+        + salsa::Has<cycle_outer>
+        + salsa::Has<cycle_participant>
+        + salsa::Has<index>
+        + salsa::Has<entry>
+    {
+    }
 
-    common::event_logger_database!(jars(Input, Output<'static>, query_c, query_d, ClassLiteral<'static>, Scope<'static>, ClassLiteral_context, create_interned, cycle_head, cycle_outer, cycle_participant, index, entry));
+    common::event_logger_database!(
+        jars(
+            Input,
+            Output<'static>,
+            query_c,
+            query_d,
+            ClassLiteral<'static>,
+            Scope<'static>,
+            ClassLiteral_context,
+            create_interned,
+            cycle_head,
+            cycle_outer,
+            cycle_participant,
+            index,
+            entry,
+        )
+    );
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 

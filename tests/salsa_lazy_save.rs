@@ -9,7 +9,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Setter, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Edited> + salsa::Has<Untouched> + salsa::Has<Made<'static>> + salsa::Has<of_the_edited> + salsa::Has<of_the_untouched> + salsa::Has<setting> + salsa::Has<make> + salsa::Has<what_it_says> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Edited>
+    + salsa::Has<Untouched>
+    + salsa::Has<Made<'static>>
+    + salsa::Has<of_the_edited>
+    + salsa::Has<of_the_untouched>
+    + salsa::Has<setting>
+    + salsa::Has<make>
+    + salsa::Has<what_it_says>
+{
+}
 
 impl Needs for Db {}
 

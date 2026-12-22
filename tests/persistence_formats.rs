@@ -10,7 +10,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<shout> {}
+trait Needs:
+    salsa::Database + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<shout>
+{
+}
 
 impl Needs for Db {}
 
@@ -112,10 +115,11 @@ fn a_state_restores_through_a_deserializer_of_either_kind() {
                 .expect("the state is saved");
 
             let mut restored = Db::default();
-            read_as!(&bytes[..], read_as, |de| salsa::PersistenceExt::deserialize(
-                &mut restored,
-                &mut de
-            ))
+            read_as!(
+                &bytes[..],
+                read_as,
+                |de| salsa::PersistenceExt::deserialize(&mut restored, &mut de)
+            )
             .unwrap_or_else(|error| panic!("saved as {saved_as:?}, read as {read_as:?}: {error}"));
             assert_eq!(
                 executions_after(&restored),

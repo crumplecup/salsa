@@ -66,11 +66,7 @@ impl KeepPass {
     }
 
     /// The number for the value of `key` as it is in force, as [`crate::ingredient::Ingredient::fingerprint`] gives it: worked out once in the pass.
-    pub(crate) fn fingerprint<Db: Database>(
-        &self,
-        db: &Db,
-        key: DatabaseKeyIndex,
-    ) -> Option<u64> {
+    pub(crate) fn fingerprint<Db: Database>(&self, db: &Db, key: DatabaseKeyIndex) -> Option<u64> {
         let known = self
             .fingerprints
             .lock()
@@ -81,8 +77,10 @@ impl KeepPass {
             return known;
         }
         // Not under the lock: a fingerprint may read other values.
-        let held =
-            db.zalsa().ingredient_at(key.ingredient_index()).fingerprint(db, key.key_index());
+        let held = db
+            .zalsa()
+            .ingredient_at(key.ingredient_index())
+            .fingerprint(db, key.key_index());
         self.fingerprints
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -204,7 +202,9 @@ pub(crate) struct TrackedOutputs {
 
 #[cfg(feature = "persistence")]
 impl TrackedOutputs {
-    pub(crate) fn capture<Db: Database>(claim: &crate::function::ClaimGuard<'_, Db>) -> Option<Self> {
+    pub(crate) fn capture<Db: Database>(
+        claim: &crate::function::ClaimGuard<'_, Db>,
+    ) -> Option<Self> {
         let outputs = crate::function::outputs::ClaimedOutputs::new(claim)?;
         if !outputs.is_current() {
             return None;
@@ -243,7 +243,10 @@ impl TrackedOutputs {
         })
     }
 
-    pub(crate) fn matches<Db: Database>(&self, claim: &crate::function::ClaimGuard<'_, Db>) -> bool {
+    pub(crate) fn matches<Db: Database>(
+        &self,
+        claim: &crate::function::ClaimGuard<'_, Db>,
+    ) -> bool {
         let Some(outputs) = crate::function::outputs::ClaimedOutputs::new(claim) else {
             return false;
         };

@@ -12,7 +12,18 @@ use std::collections::BTreeMap;
 use salsa::plumbing::AsId;
 use salsa::{Database, Durability, Setter, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Name<'static>> + salsa::Has<Held> + salsa::Has<SavedName<'static>> + salsa::Has<lookup> + salsa::Has<contains> + salsa::Has<saved_lookup> + salsa::Has<unsaved_far_lookup> + salsa::Has<saved_far_lookup> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Name<'static>>
+    + salsa::Has<Held>
+    + salsa::Has<SavedName<'static>>
+    + salsa::Has<lookup>
+    + salsa::Has<contains>
+    + salsa::Has<saved_lookup>
+    + salsa::Has<unsaved_far_lookup>
+    + salsa::Has<saved_far_lookup>
+{
+}
 
 impl Needs for Db {}
 
@@ -271,7 +282,8 @@ fn save(db: &mut Db) -> String {
 
 fn restore(saved: &str) -> Db {
     let mut db = Db::default();
-    salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(saved)).unwrap();
+    salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(saved))
+        .unwrap();
     db
 }
 

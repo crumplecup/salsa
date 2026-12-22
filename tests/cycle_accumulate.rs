@@ -32,14 +32,14 @@ use expect_test::expect;
 use salsa::{Accumulator, Setter};
 use test_log::test;
 
-trait Needs: salsa::Database + LogDatabase + salsa::Has<File> + salsa::Has<Diagnostic> + salsa::Has<check_file> {}
+trait Needs:
+    salsa::Database + LogDatabase + salsa::Has<File> + salsa::Has<Diagnostic> + salsa::Has<check_file>
+{
+}
 
 common::logger_database!(jars(File, Diagnostic, check_file));
 
 impl Needs for LoggerDatabase {}
-
-
-
 
 #[salsa::input(debug)]
 struct File {

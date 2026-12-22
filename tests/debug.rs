@@ -1,12 +1,27 @@
-
 //! Test that `DeriveWithDb` is correctly derived.
 
 use expect_test::expect;
 use salsa::{Database, Setter};
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<ComplexStruct> + salsa::Has<leak_debug_string> + salsa::Has<dep_a> + salsa::Has<dep_b> + salsa::Has<debug_branch_query> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<MyInput>
+    + salsa::Has<ComplexStruct>
+    + salsa::Has<leak_debug_string>
+    + salsa::Has<dep_a>
+    + salsa::Has<dep_b>
+    + salsa::Has<debug_branch_query>
+{
+}
 
-#[salsa::db(jars(MyInput, ComplexStruct, leak_debug_string, dep_a, dep_b, debug_branch_query))]
+#[salsa::db(jars(
+    MyInput,
+    ComplexStruct,
+    leak_debug_string,
+    dep_a,
+    dep_b,
+    debug_branch_query
+))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -129,4 +144,3 @@ fn debug_branch_can_trip_backdate_assertion() {
     a.set_field(&mut db).to(1);
     let _ = debug_branch_query(&db, selector, a, b);
 }
-

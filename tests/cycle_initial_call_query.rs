@@ -1,6 +1,4 @@
-
 //! It's possible to call a Salsa query from within a cycle initial fn.
-
 
 trait Needs: salsa::Database + salsa::Has<initial_value> + salsa::Has<query> {}
 

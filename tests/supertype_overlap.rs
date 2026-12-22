@@ -1,6 +1,5 @@
 //! Tests that overlapping variant types in supertype enums are detected.
 
-
 #[salsa::db(jars(Name, Age, Input))]
 #[derive(Default, Clone)]
 struct TestDb {
@@ -99,6 +98,5 @@ fn disjoint_nesting_is_fine() {
     let db = TestDb::default();
     let _name = Name::new(&db, "hello".to_string());
     // This should NOT panic
-    let _ =
-        <DisjointOuter as salsa::plumbing::InDb<TestDb>>::indices();
+    let _ = <DisjointOuter as salsa::plumbing::InDb<TestDb>>::indices();
 }

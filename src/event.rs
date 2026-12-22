@@ -137,7 +137,10 @@ pub enum EventKind {
 
 impl EventKind {
     /// The kind of event for printing with the names the database knows its ingredients by: a key reads `query(Id(0))` instead of an index.
-    pub fn debug<'a, Db: crate::Database>(&'a self, zalsa: &'a crate::zalsa::Zalsa<Db>) -> EventKindDebug<'a, Db> {
+    pub fn debug<'a, Db: crate::Database>(
+        &'a self,
+        zalsa: &'a crate::zalsa::Zalsa<Db>,
+    ) -> EventKindDebug<'a, Db> {
         EventKindDebug { kind: self, zalsa }
     }
 }
@@ -153,7 +156,10 @@ struct Named<'a, Db: crate::Database>(&'a crate::zalsa::Zalsa<Db>, DatabaseKeyIn
 
 impl<Db: crate::Database> std::fmt::Debug for Named<'_, Db> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let name = self.0.ingredient_at(self.1.ingredient_index().erase()).debug_name();
+        let name = self
+            .0
+            .ingredient_at(self.1.ingredient_index().erase())
+            .debug_name();
         write!(f, "{name}({:?})", self.1.key_index())
     }
 }

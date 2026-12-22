@@ -191,7 +191,10 @@ struct Searched {
 #[cfg(feature = "persistence")]
 #[cold]
 #[inline(never)]
-fn search_kept<Db: Database>(search: &Search<'_, '_, Db>, kept: &[Option<KeptView<'_>>]) -> Searched {
+fn search_kept<Db: Database>(
+    search: &Search<'_, '_, Db>,
+    kept: &[Option<KeptView<'_>>],
+) -> Searched {
     let Search {
         zalsa,
         db,
@@ -208,7 +211,10 @@ fn search_kept<Db: Database>(search: &Search<'_, '_, Db>, kept: &[Option<KeptVie
     let mut matched_snapshot = None;
     let value_matches = |&(key, held): &(DatabaseKeyIndex, u64)| {
         let ingredient = zalsa.ingredient_at(key.ingredient_index());
-        let current = db.zalsa().ingredient_at(key.ingredient_index()).fingerprint(db, key.key_index());
+        let current = db
+            .zalsa()
+            .ingredient_at(key.ingredient_index())
+            .fingerprint(db, key.key_index());
         if current != Some(held) {
             crate::tracing::diag!(DEBUG, target: "salsa::variants",
                 query = query_name,
@@ -1222,7 +1228,11 @@ impl MemoHeader {
         })
     }
 
-    fn seed_active_query<Db: Database>(&self, zalsa: &Zalsa<Db>, active_query: &ActiveQueryGuard<'_>) {
+    fn seed_active_query<Db: Database>(
+        &self,
+        zalsa: &Zalsa<Db>,
+        active_query: &ActiveQueryGuard<'_>,
+    ) {
         // If we already executed this query once, then use the tracked-struct ids from the
         // previous execution as the starting point for the new one.
         active_query.seed_tracked_struct_ids(self.revisions.tracked_struct_ids());
@@ -1472,7 +1482,7 @@ fn collect_all_cycle_heads<Db: Database>(
         let function = zalsa.ingredient_at_function(current_head.ingredient_index());
 
         let provisional_status = function
-            .provisional_status( current_head.key_index())
+            .provisional_status(current_head.key_index())
             .expect("cycle head memo must have been created during the execution");
 
         if let ProvisionalStatus::Poisoned {
@@ -1642,7 +1652,7 @@ fn try_complete_cycle_head<Db: Database>(
             let function = zalsa.ingredient_at_function(database_key_index.ingredient_index());
 
             let converged = function
-                .memo( database_key_index.key_index())
+                .memo(database_key_index.key_index())
                 .is_none_or(|memo| memo.header().cycle_converged());
 
             if !converged {
@@ -1662,7 +1672,7 @@ fn try_complete_cycle_head<Db: Database>(
         // `validate_provisional` doesn't follow cycle heads recursively (and the memos now depend on all cycle heads).
         for head in cycle_heads.iter_not_eq(me) {
             let function = zalsa.ingredient_at_function(head.database_key_index.ingredient_index());
-            if let Some(memo) = function.memo( head.database_key_index.key_index()) {
+            if let Some(memo) = function.memo(head.database_key_index.key_index()) {
                 memo.header().finalize_cycle_head();
             }
         }
@@ -1702,7 +1712,7 @@ fn try_complete_cycle_head<Db: Database>(
     // Update the iteration count of nested cycles.
     for head in cycle_heads.iter_not_eq(me) {
         let function = zalsa.ingredient_at_function(head.database_key_index.ingredient_index());
-        if let Some(memo) = function.memo( head.database_key_index.key_index()) {
+        if let Some(memo) = function.memo(head.database_key_index.key_index()) {
             memo.header()
                 .set_cycle_iteration_count(head.database_key_index, iteration);
         }
@@ -1792,11 +1802,8 @@ fn flatten_cycle_dependencies<Db: Database>(
             QueryEdgeKind::Input => {
                 let input = edge.key();
                 let ingredient = zalsa.ingredient_at(input.ingredient_index());
-                let flattened = ingredient.flatten_cycle_head_dependencies(
-                    input.key_index(),
-                    flattened,
-                    seen,
-                );
+                let flattened =
+                    ingredient.flatten_cycle_head_dependencies(input.key_index(), flattened, seen);
                 debug_assert!(
                     flattened,
                     "an edge to {ingredient:?} that nothing can depend on"
@@ -1819,7 +1826,8 @@ mod variant_search_tests {
 
     #[test]
     fn validation_unwinding_returns_published_memos_without_freeing_them() {
-        let zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
+        let zalsa =
+            crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
         let owner = SharedBox::published(Box::new(String::from("published value")), &zalsa);
         let pointer = owner.pointer();
         // SAFETY: The retained map keeps this allocation alive until after the last read below.

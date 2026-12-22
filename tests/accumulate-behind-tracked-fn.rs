@@ -10,7 +10,14 @@ use expect_test::expect;
 use salsa::{Accumulator, Setter};
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<List> + salsa::Has<Integers> + salsa::Has<compute> + salsa::Has<compute_single> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<List>
+    + salsa::Has<Integers>
+    + salsa::Has<compute>
+    + salsa::Has<compute_single>
+{
+}
 
 #[salsa::db(jars(List, Integers, compute, compute_single))]
 #[derive(Default, Clone)]

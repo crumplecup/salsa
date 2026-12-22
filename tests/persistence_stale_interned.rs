@@ -2,7 +2,20 @@
 
 use salsa::{Database, Setter};
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Value<'static>> + salsa::Has<TransientValue<'static>> + salsa::Has<create> + salsa::Has<payload> + salsa::Has<outer> + salsa::Has<inner> + salsa::Has<flattened_value> + salsa::Has<forwarding_value> + salsa::Has<persisted_value> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Input>
+    + salsa::Has<Value<'static>>
+    + salsa::Has<TransientValue<'static>>
+    + salsa::Has<create>
+    + salsa::Has<payload>
+    + salsa::Has<outer>
+    + salsa::Has<inner>
+    + salsa::Has<flattened_value>
+    + salsa::Has<forwarding_value>
+    + salsa::Has<persisted_value>
+{
+}
 
 #[salsa::db(jars(Input, Value<'static>, TransientValue<'static>, create, payload, outer, inner, flattened_value, forwarding_value, persisted_value))]
 #[derive(Default, Clone)]
@@ -84,7 +97,8 @@ fn restore_into_a_later_revision() {
     let mut source = TestDb::default();
     let input = Input::new(&source, 1);
     assert_eq!(payload(&source, create(&source, input)), 1);
-    let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut source)).unwrap();
+    let serialized =
+        serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut source)).unwrap();
 
     let mut restored = TestDb::default();
     restored.synthetic_write(salsa::Durability::LOW);

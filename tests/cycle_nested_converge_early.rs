@@ -1,4 +1,3 @@
-
 //! A nested cycle where the inner cycle (`query_b`) stops depending on the outer cycle (`query_a`) after one iteration.
 
 use common::LogDatabase;
@@ -6,12 +5,16 @@ use expect_test::expect;
 
 mod common;
 
-trait Needs: salsa::Database + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> + salsa::Has<query_d> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<query_a>
+    + salsa::Has<query_b>
+    + salsa::Has<query_c>
+    + salsa::Has<query_d>
+{
+}
 
 common::execute_validate_logger_database!(jars(query_a, query_b, query_c, query_d));
-
-
-
 
 impl Needs for ExecuteValidateLoggerDatabase {}
 

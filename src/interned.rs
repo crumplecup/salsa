@@ -824,7 +824,11 @@ where
 
     /// Lookup the data for an interned value based on its ID.
     #[inline]
-    pub fn data<'db, Db: Database>(&'db self, zalsa: &'db Zalsa<Db>, id: Id) -> &'db C::Fields<'db> {
+    pub fn data<'db, Db: Database>(
+        &'db self,
+        zalsa: &'db Zalsa<Db>,
+        id: Id,
+    ) -> &'db C::Fields<'db> {
         Self::fields_by_id(zalsa, id)
     }
 
@@ -832,7 +836,10 @@ where
     ///
     /// Note that this is not "leaking" since no dependency edge is required.
     #[inline]
-    pub fn fields<'db, Db: Database>(zalsa: &'db Zalsa<Db>, s: C::Struct<'db>) -> &'db C::Fields<'db> {
+    pub fn fields<'db, Db: Database>(
+        zalsa: &'db Zalsa<Db>,
+        s: C::Struct<'db>,
+    ) -> &'db C::Fields<'db> {
         Self::fields_by_id(zalsa, AsId::as_id(&s))
     }
 
@@ -1433,12 +1440,7 @@ where
         self.ingredient_index
     }
 
-    fn maybe_changed_after(
-        &self,
-        db: &Db,
-        input: Id,
-        _revision: Revision,
-    ) -> VerifyResult {
+    fn maybe_changed_after(&self, db: &Db, input: Id, _revision: Revision) -> VerifyResult {
         Self::validate_interned_key(crate::ingredient_cache::Bound::of_own(db, self), input)
     }
 

@@ -2,8 +2,15 @@
 
 //! What holding a value is for: the reads that repeat one the query already made are the ones that go away.
 
-
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Has<read_each_time> + salsa::Has<read_once> + salsa::Has<Cell_tripled> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Cell>
+    + salsa::Has<double>
+    + salsa::Has<read_each_time>
+    + salsa::Has<read_once>
+    + salsa::Has<Cell_tripled>
+{
+}
 
 #[salsa::db(jars(Cell, double, read_each_time, read_once, Cell_tripled))]
 #[derive(Default, Clone)]

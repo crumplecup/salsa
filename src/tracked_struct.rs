@@ -162,7 +162,10 @@ impl<C: Configuration> Default for JarImpl<C> {
 
 impl<Db: crate::Database, C: Configuration> Jar<Db> for JarImpl<C> {
     type Deps = Box<JarImpl<C>>;
-    type Ingredients = crate::storage_layout::Pair<IngredientImpl<C>, crate::storage_layout::Fields<FieldIngredientImpl<C>>>;
+    type Ingredients = crate::storage_layout::Pair<
+        IngredientImpl<C>,
+        crate::storage_layout::Fields<FieldIngredientImpl<C>>,
+    >;
 
     fn create_ingredients<W: crate::storage_layout::Wires<Self::Deps>>(
         struct_index: crate::zalsa::IngredientIndex,
@@ -816,7 +819,9 @@ where
     }
 
     /// The right to reuse the next deleted slot of this ingredient, in the ingredient and the storage that `bound` says are one another's.
-    fn pop_free<'db, Db: Database>(bound: crate::ingredient_cache::Bound<'db, Self, Db>) -> Option<FreeSlot<'db, C, Db>> {
+    fn pop_free<'db, Db: Database>(
+        bound: crate::ingredient_cache::Bound<'db, Self, Db>,
+    ) -> Option<FreeSlot<'db, C, Db>> {
         bound
             .ingredient()
             .free_list
@@ -997,7 +1002,9 @@ where
 
     #[cold]
     #[inline(never)]
-    fn delete_what_was_deferred_cold<Db: Database>(bound: crate::ingredient_cache::Bound<'_, Self, Db>) {
+    fn delete_what_was_deferred_cold<Db: Database>(
+        bound: crate::ingredient_cache::Bound<'_, Self, Db>,
+    ) {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         let current = zalsa.current_revision();
         let ready: Vec<Id> = match this.deferred_deletions.lock() {
@@ -1029,7 +1036,10 @@ where
     /// Using this method on an entity id that MAY be used in the current revision will lead to
     /// unspecified results (but not UB). See [`InternedIngredient::delete_index`] for more
     /// discussion and important considerations.
-    pub(crate) fn delete_entity<Db: Database>(bound: crate::ingredient_cache::Bound<'_, Self, Db>, id: Id) {
+    pub(crate) fn delete_entity<Db: Database>(
+        bound: crate::ingredient_cache::Bound<'_, Self, Db>,
+        id: Id,
+    ) {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         Self::delete_what_was_deferred(bound);
         zalsa.event(&|| {
@@ -1061,8 +1071,8 @@ where
     #[inline(never)]
     fn say_if_gone<Db: Database>(zalsa: &Zalsa<Db>, id: Id) {
         let ingredient = zalsa.ingredient_at(zalsa.table().ingredient_index(id));
-        let state = ingredient.existence( id);
-        let dormant = ingredient.is_dormant( id);
+        let state = ingredient.existence(id);
+        let dormant = ingredient.is_dormant(id);
         if state != crate::Existence::Exists || dormant {
             DEAD_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             crate::tracing::diag!(ERROR, target: "salsa::dead_read",
@@ -1079,7 +1089,10 @@ where
 
     /// Return reference to the field data ignoring dependency tracking.
     /// Used for debugging.
-    pub fn leak_fields<'db, Db: Database>(zalsa: &'db Zalsa<Db>, s: C::Struct<'db>) -> &'db C::Fields<'db> {
+    pub fn leak_fields<'db, Db: Database>(
+        zalsa: &'db Zalsa<Db>,
+        s: C::Struct<'db>,
+    ) -> &'db C::Fields<'db> {
         Self::untracked_field(zalsa, s)
     }
 
@@ -1143,7 +1156,10 @@ where
     ///
     /// Note that this function returns the entire tuple of value fields.
     /// The caller is responsible for selecting the appropriate element.
-    pub fn untracked_field<'db, Db: Database>(zalsa: &'db Zalsa<Db>, s: C::Struct<'db>) -> &'db C::Fields<'db> {
+    pub fn untracked_field<'db, Db: Database>(
+        zalsa: &'db Zalsa<Db>,
+        s: C::Struct<'db>,
+    ) -> &'db C::Fields<'db> {
         let id = AsId::as_id(&s);
 
         // A read of a tracked struct's fields locks it for the revision, and a struct that was read cannot be deleted
@@ -1388,12 +1404,7 @@ where
         (0..C::TRACKED_FIELD_INDICES.len()).any(|index| data.revisions[index].load() > revision)
     }
 
-    fn maybe_changed_after(
-        &self,
-        _db: &Db,
-        _input: Id,
-        _revision: Revision,
-    ) -> VerifyResult {
+    fn maybe_changed_after(&self, _db: &Db, _input: Id, _revision: Revision) -> VerifyResult {
         // Any change to a tracked struct results in a new ID generation, so there
         // are no direct dependencies on the struct, only on its tracked fields.
         // Nothing makes an edge to a tracked struct: what is read of one is a field. If one is found, what it holds is not known, which is
@@ -1590,7 +1601,6 @@ where
         Self::delete_entity(bound, stale_key)
     }
 }
-
 
 #[cfg(feature = "persistence")]
 impl<C, Db: Database> crate::ingredient::PersistIngredient<Db> for IngredientImpl<C>
@@ -1898,7 +1908,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "macros", feature = "inventory", not(shuttle)))]
+#[cfg(all(test, feature = "macros", not(shuttle)))]
 mod slot_lifecycle_tests {
     use super::*;
     use crate as salsa;
@@ -1971,9 +1981,7 @@ mod slot_lifecycle_tests {
         let index = db
             .zalsa()
             .ingredients()
-            .find(|ingredient| {
-                ingredient.debug_name() == name && ingredient.is_function()
-            })
+            .find(|ingredient| ingredient.debug_name() == name && ingredient.is_function())
             .expect("the query is registered")
             .ingredient_index();
         crate::DatabaseKeyIndex::new(index, id)
@@ -2104,7 +2112,9 @@ mod slot_lifecycle_tests {
             let zalsa = db.zalsa_mut_for_inspection();
             // The page of the saved slot is made first, as a restore makes the pages its state says.
             zalsa.restore_pages(&[index.as_u32()]).unwrap();
-            let (ingredient, mut decoding) = zalsa.decoding_of_jar::<<Output<'static> as crate::plumbing::HasJar<TestDb>>::Jar>();
+            let (ingredient, mut decoding) =
+                zalsa
+                    .decoding_of_jar::<<Output<'static> as crate::plumbing::HasJar<TestDb>>::Jar>();
             RetiredSlot::restore(ingredient, &mut decoding, id, value).unwrap();
             assert_eq!(ingredient.free_list.len(), 1);
             assert!(matches!(
@@ -2131,7 +2141,9 @@ mod slot_lifecycle_tests {
         let zalsa = db.zalsa_mut_for_inspection();
         let pages = zalsa.table().page_count();
         {
-            let (ingredient, mut decoding) = zalsa.decoding_of_jar::<<Output<'static> as crate::plumbing::HasJar<TestDb>>::Jar>();
+            let (ingredient, mut decoding) =
+                zalsa
+                    .decoding_of_jar::<<Output<'static> as crate::plumbing::HasJar<TestDb>>::Jar>();
             assert_eq!(
                 RetiredSlot::restore(ingredient, &mut decoding, far, value),
                 Err(slot::RestoreSlotError::PageOutOfRange)

@@ -1,4 +1,3 @@
-
 //! The plain door: a handle that names nothing of the type it is read as, in the database it is read in, is one failure that says so, in
 //! one place. (The typed door for the same fact is `Session::adopt`, which answers with an `Err`: `tests/session*.rs`.)
 

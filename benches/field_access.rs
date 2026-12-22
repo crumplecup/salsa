@@ -1,7 +1,21 @@
 use std::hint::black_box;
 use std::mem::transmute;
 
-trait Needs: salsa::Database + salsa::Has<WarmupInput> + salsa::Has<InputValue> + salsa::Has<InternedValue<'static>> + salsa::Has<TrackedInput> + salsa::Has<TrackedValue<'static>> + salsa::Has<warmup_query> + salsa::Has<read_input_field> + salsa::Has<read_interned_field> + salsa::Has<make_tracked_values> + salsa::Has<read_tracked_field> + salsa::Has<read_untracked_field> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<WarmupInput>
+    + salsa::Has<InputValue>
+    + salsa::Has<InternedValue<'static>>
+    + salsa::Has<TrackedInput>
+    + salsa::Has<TrackedValue<'static>>
+    + salsa::Has<warmup_query>
+    + salsa::Has<read_input_field>
+    + salsa::Has<read_interned_field>
+    + salsa::Has<make_tracked_values>
+    + salsa::Has<read_tracked_field>
+    + salsa::Has<read_untracked_field>
+{
+}
 
 #[salsa::db(jars(WarmupInput, InputValue, InternedValue<'static>, TrackedInput, TrackedValue<'static>, warmup_query, read_input_field, read_interned_field, make_tracked_values, read_tracked_field, read_untracked_field))]
 #[derive(Default, Clone)]

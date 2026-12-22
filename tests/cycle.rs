@@ -1,4 +1,3 @@
-
 //! Test cases for fixpoint iteration cycle resolution.
 //!
 //! These test cases use a generic query setup that allows constructing arbitrary dependency
@@ -10,11 +9,26 @@ use salsa::{Database as Db, Durability, Setter};
 #[cfg(not(miri))]
 use test_log::test;
 
-trait Needs: salsa::Database + Db + salsa::Has<Inputs> + salsa::Has<min_iterate> + salsa::Has<max_iterate> + salsa::Has<min_panic> + salsa::Has<max_panic> {}
+trait Needs:
+    salsa::Database
+    + Db
+    + salsa::Has<Inputs>
+    + salsa::Has<min_iterate>
+    + salsa::Has<max_iterate>
+    + salsa::Has<min_panic>
+    + salsa::Has<max_panic>
+{
+}
 
 common::logger_database!(jars(Inputs, min_iterate, max_iterate, min_panic, max_panic));
 
-common::execute_validate_logger_database!(jars(Inputs, min_iterate, max_iterate, min_panic, max_panic));
+common::execute_validate_logger_database!(jars(
+    Inputs,
+    min_iterate,
+    max_iterate,
+    min_panic,
+    max_panic
+));
 
 impl Needs for LoggerDatabase {}
 
@@ -1184,9 +1198,36 @@ fn repeat_provisional_query_incremental() {
 /// * Salsa doesn't run `execute` because some inputs may not have been verified yet (which can lead to all sort of pancis).
 #[test]
 fn repeat_query_participating_in_cycle() {
-    trait LocalNeeds: Needs + salsa::Has<Input> + salsa::Has<Interned<'static>> + salsa::Has<head> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> + salsa::Has<query_d> + salsa::Has<query_hot> {}
+    trait LocalNeeds:
+        Needs
+        + salsa::Has<Input>
+        + salsa::Has<Interned<'static>>
+        + salsa::Has<head>
+        + salsa::Has<query_a>
+        + salsa::Has<query_b>
+        + salsa::Has<query_c>
+        + salsa::Has<query_d>
+        + salsa::Has<query_hot>
+    {
+    }
 
-    common::execute_validate_logger_database!(jars(Inputs, min_iterate, max_iterate, min_panic, max_panic, Input, Interned<'static>, head, query_a, query_b, query_c, query_d, query_hot));
+    common::execute_validate_logger_database!(
+        jars(
+            Inputs,
+            min_iterate,
+            max_iterate,
+            min_panic,
+            max_panic,
+            Input,
+            Interned<'static>,
+            head,
+            query_a,
+            query_b,
+            query_c,
+            query_d,
+            query_hot,
+        )
+    );
     impl Needs for ExecuteValidateLoggerDatabase {}
     impl LocalNeeds for ExecuteValidateLoggerDatabase {}
 
@@ -1307,9 +1348,36 @@ fn repeat_query_participating_in_cycle() {
 /// that `query_hot` is called before calling the next `query_xxx`.
 #[test]
 fn repeat_query_participating_in_cycle2() {
-    trait LocalNeeds: Needs + salsa::Has<Input> + salsa::Has<Interned<'static>> + salsa::Has<head> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> + salsa::Has<query_d> + salsa::Has<query_hot> {}
+    trait LocalNeeds:
+        Needs
+        + salsa::Has<Input>
+        + salsa::Has<Interned<'static>>
+        + salsa::Has<head>
+        + salsa::Has<query_a>
+        + salsa::Has<query_b>
+        + salsa::Has<query_c>
+        + salsa::Has<query_d>
+        + salsa::Has<query_hot>
+    {
+    }
 
-    common::execute_validate_logger_database!(jars(Inputs, min_iterate, max_iterate, min_panic, max_panic, Input, Interned<'static>, head, query_a, query_b, query_c, query_d, query_hot));
+    common::execute_validate_logger_database!(
+        jars(
+            Inputs,
+            min_iterate,
+            max_iterate,
+            min_panic,
+            max_panic,
+            Input,
+            Interned<'static>,
+            head,
+            query_a,
+            query_b,
+            query_c,
+            query_d,
+            query_hot,
+        )
+    );
     impl Needs for ExecuteValidateLoggerDatabase {}
     impl LocalNeeds for ExecuteValidateLoggerDatabase {}
 

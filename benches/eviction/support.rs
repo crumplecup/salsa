@@ -165,10 +165,7 @@ pub(crate) fn setup<I: Item>(capacity: usize, count: usize) -> (Db, Vec<I>) {
     (db, items)
 }
 
-pub(crate) fn access_all<I: Item>(
-    db: &Db,
-    items: impl IntoIterator<Item = I>,
-) -> Value {
+pub(crate) fn access_all<I: Item>(db: &Db, items: impl IntoIterator<Item = I>) -> Value {
     let mut sum = 0u64;
     for item in items {
         sum = sum.wrapping_add(black_box(item).fetch(black_box(db)).0);

@@ -6,10 +6,19 @@
 mod common;
 
 use expect_test::expect;
-use salsa::{Accumulator, Database, };
+use salsa::{Accumulator, Database};
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<Log> + salsa::Has<push_logs> + salsa::Has<push_a_logs> + salsa::Has<push_b_logs> + salsa::Has<push_c_logs> + salsa::Has<push_d_logs> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Log>
+    + salsa::Has<push_logs>
+    + salsa::Has<push_a_logs>
+    + salsa::Has<push_b_logs>
+    + salsa::Has<push_c_logs>
+    + salsa::Has<push_d_logs>
+{
+}
 
 #[salsa::db(jars(Log, push_logs, push_a_logs, push_b_logs, push_c_logs, push_d_logs))]
 #[derive(Default, Clone)]

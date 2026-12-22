@@ -701,9 +701,7 @@ pub fn current_query_inputs() -> Vec<(crate::IngredientIndex, u64)> {
                     std::collections::HashMap::new();
                 if let Some(active) = stack.last() {
                     for key in active.read_keys() {
-                        *counted
-                            .entry(key.ingredient_index().erase())
-                            .or_default() += 1;
+                        *counted.entry(key.ingredient_index().erase()).or_default() += 1;
                     }
                 }
                 let mut sorted: Vec<(crate::IngredientIndex, u64)> = counted.into_iter().collect();
@@ -765,7 +763,9 @@ impl Backtrace {
                                 .map(|head| CapturedHead {
                                     database_key_index: head.database_key_index,
                                     name: zalsa
-                                        .ingredient_at(head.database_key_index.ingredient_index().erase())
+                                        .ingredient_at(
+                                            head.database_key_index.ingredient_index().erase(),
+                                        )
                                         .debug_name(),
                                     iteration: head.iteration.load().iteration(),
                                 })
@@ -808,7 +808,11 @@ impl fmt::Display for Backtrace {
             },
         ) in self.0.iter().enumerate()
         {
-            write!(fmt, "{idx:>4}: {name}({:?})", database_key_index.key_index())?;
+            write!(
+                fmt,
+                "{idx:>4}: {name}({:?})",
+                database_key_index.key_index()
+            )?;
             if full {
                 write!(fmt, " -> ({changed_at:?}, {durability:#?}")?;
                 write!(fmt, ")")?;

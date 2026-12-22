@@ -1,10 +1,14 @@
-
 //! Test that a `tracked` fn with `Self` in its signature or body on a `salsa::input`
 //! compiles and executes successfully.
 #![allow(warnings)]
 
-
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyInput_tracked_fn> + salsa::Has<MyInput_TrackedTrait_tracked_trait_fn> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<MyInput>
+    + salsa::Has<MyInput_tracked_fn>
+    + salsa::Has<MyInput_TrackedTrait_tracked_trait_fn>
+{
+}
 
 #[salsa::db(jars(MyInput, MyInput_tracked_fn, MyInput_TrackedTrait_tracked_trait_fn))]
 #[derive(Default, Clone)]

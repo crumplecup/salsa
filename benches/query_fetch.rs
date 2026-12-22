@@ -2,9 +2,37 @@ use std::hint::black_box;
 
 use salsa::{Database, Durability, Setter};
 
-trait Needs: salsa::Database + salsa::Has<WarmupInput> + salsa::Has<QueryInput> + salsa::Has<OtherQueryInput> + salsa::Has<warmup_query> + salsa::Has<supertype_root> + salsa::Has<root> + salsa::Has<branch_a> + salsa::Has<branch_b> + salsa::Has<leaf_a1> + salsa::Has<leaf_a2> + salsa::Has<leaf_b1> + salsa::Has<leaf_b2> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<WarmupInput>
+    + salsa::Has<QueryInput>
+    + salsa::Has<OtherQueryInput>
+    + salsa::Has<warmup_query>
+    + salsa::Has<supertype_root>
+    + salsa::Has<root>
+    + salsa::Has<branch_a>
+    + salsa::Has<branch_b>
+    + salsa::Has<leaf_a1>
+    + salsa::Has<leaf_a2>
+    + salsa::Has<leaf_b1>
+    + salsa::Has<leaf_b2>
+{
+}
 
-#[salsa::db(jars(WarmupInput, QueryInput, OtherQueryInput, warmup_query, supertype_root, root, branch_a, branch_b, leaf_a1, leaf_a2, leaf_b1, leaf_b2))]
+#[salsa::db(jars(
+    WarmupInput,
+    QueryInput,
+    OtherQueryInput,
+    warmup_query,
+    supertype_root,
+    root,
+    branch_a,
+    branch_b,
+    leaf_a1,
+    leaf_a2,
+    leaf_b1,
+    leaf_b2
+))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,

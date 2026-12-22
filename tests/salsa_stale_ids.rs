@@ -11,7 +11,15 @@
 use salsa::plumbing::AsId;
 use salsa::{Database, Setter, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Module<'static>> + salsa::Has<owner> + salsa::Has<thief> + salsa::Has<other> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Source>
+    + salsa::Has<Module<'static>>
+    + salsa::Has<owner>
+    + salsa::Has<thief>
+    + salsa::Has<other>
+{
+}
 
 impl Needs for Db {}
 

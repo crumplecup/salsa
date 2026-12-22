@@ -4,7 +4,6 @@
 //! [`KeptMemo`], and what is decided about each result is compiled once, not once for each query.
 
 use crate::Database;
-use crate::zalsa::ZalsaDatabase;
 use crate::Id;
 use crate::function::layers::Layers;
 use crate::function::memo::MemoHeader;
@@ -13,6 +12,7 @@ use crate::function::sync::{ClaimGuard, ClaimResult, Reentrancy};
 use crate::function::{accumulator_graph, contribution_snapshot};
 use crate::ingredient_cache::Bound;
 use crate::key::DatabaseKeyIndex;
+use crate::zalsa::ZalsaDatabase;
 use crate::zalsa::{IngredientIndex, Zalsa};
 use crate::zalsa_local::ZalsaLocal;
 
@@ -82,7 +82,8 @@ pub(super) fn keep_variants<Db: Database>(
         // The key first: one that is an interned value an earlier flip of this layer asked for, and nothing has since, is validated for this revision before
         // anything reads it, and one whose slot another value has is no key of anything.
         let key_ingredient = zalsa.ingredient_at(zalsa.ingredient_index(id));
-        if !zalsa.ingredient_at(key_ingredient.ingredient_index())
+        if !zalsa
+            .ingredient_at(key_ingredient.ingredient_index())
             .key_is_there(id)
         {
             continue;

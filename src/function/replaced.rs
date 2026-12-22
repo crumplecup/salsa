@@ -38,9 +38,7 @@ pub(super) fn put_back<Db: Database>(
     } = *of;
     let inspection = access.inspection();
     let zalsa = inspection.storage();
-    let restorable = |index| {
-        zalsa.ingredient_at(index).keeps_fields()
-    };
+    let restorable = |index| zalsa.ingredient_at(index).keeps_fields();
     let made = |header: &memo::MemoHeader| -> Vec<(IngredientIndex, Id)> {
         let mut made: Vec<(IngredientIndex, Id)> = header
             .revisions

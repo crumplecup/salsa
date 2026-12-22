@@ -1,9 +1,15 @@
-
 mod common;
 
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<Tracked<'static>> + salsa::Has<query_tracked> + salsa::Has<join> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<MyInput>
+    + salsa::Has<Tracked<'static>>
+    + salsa::Has<query_tracked>
+    + salsa::Has<join>
+{
+}
 
 #[salsa::db(jars(MyInput, Tracked<'static>, query_tracked, join))]
 #[derive(Default, Clone)]

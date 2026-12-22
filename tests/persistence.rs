@@ -7,11 +7,41 @@ use salsa::{Database, Durability, Setter};
 
 use expect_test::expect;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MySingleton> + salsa::Has<MyInterned<'static>> + salsa::Has<MyTracked<'static>> + salsa::Has<unit_to_interned> + salsa::Has<input_to_tracked> + salsa::Has<input_pair_to_string> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<MyInput>
+    + salsa::Has<MySingleton>
+    + salsa::Has<MyInterned<'static>>
+    + salsa::Has<MyTracked<'static>>
+    + salsa::Has<unit_to_interned>
+    + salsa::Has<input_to_tracked>
+    + salsa::Has<input_pair_to_string>
+{
+}
 
-common::logger_database!(jars(MyInput, MySingleton, MyInterned<'static>, MyTracked<'static>, unit_to_interned, input_to_tracked, input_pair_to_string));
+common::logger_database!(
+    jars(
+        MyInput,
+        MySingleton,
+        MyInterned<'static>,
+        MyTracked<'static>,
+        unit_to_interned,
+        input_to_tracked,
+        input_pair_to_string,
+    )
+);
 
-common::event_logger_database!(jars(MyInput, MySingleton, MyInterned<'static>, MyTracked<'static>, unit_to_interned, input_to_tracked, input_pair_to_string));
+common::event_logger_database!(
+    jars(
+        MyInput,
+        MySingleton,
+        MyInterned<'static>,
+        MyTracked<'static>,
+        unit_to_interned,
+        input_to_tracked,
+        input_pair_to_string,
+    )
+);
 
 impl Needs for LoggerDatabase {}
 
@@ -403,7 +433,19 @@ fn everything() {
 fn partial_query() {
     trait LocalNeeds: Needs + salsa::Has<query> + salsa::Has<inner_query> {}
 
-    common::event_logger_database!(jars(MyInput, MySingleton, MyInterned<'static>, MyTracked<'static>, unit_to_interned, input_to_tracked, input_pair_to_string, query, inner_query));
+    common::event_logger_database!(
+        jars(
+            MyInput,
+            MySingleton,
+            MyInterned<'static>,
+            MyTracked<'static>,
+            unit_to_interned,
+            input_to_tracked,
+            input_pair_to_string,
+            query,
+            inner_query,
+        )
+    );
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 
@@ -538,7 +580,19 @@ fn partial_query() {
 fn partial_query_interned() {
     trait LocalNeeds: Needs + salsa::Has<intern> + salsa::Has<do_intern> {}
 
-    common::event_logger_database!(jars(MyInput, MySingleton, MyInterned<'static>, MyTracked<'static>, unit_to_interned, input_to_tracked, input_pair_to_string, intern, do_intern));
+    common::event_logger_database!(
+        jars(
+            MyInput,
+            MySingleton,
+            MyInterned<'static>,
+            MyTracked<'static>,
+            unit_to_interned,
+            input_to_tracked,
+            input_pair_to_string,
+            intern,
+            do_intern,
+        )
+    );
     impl Needs for EventLoggerDatabase {}
     impl LocalNeeds for EventLoggerDatabase {}
 
@@ -675,10 +729,13 @@ fn partial_query_interned() {
         .as_struct();
 
     // Directly re-intern the restored value to exercise the rebuilt key map.
-    let restored_i0_id = salsa::plumbing::interned::IngredientImpl::entries(MyInterned::ingredient_bound(db.zalsa()))
-        .next()
-        .unwrap()
-        .key().key_index();
+    let restored_i0_id = salsa::plumbing::interned::IngredientImpl::entries(
+        MyInterned::ingredient_bound(db.zalsa()),
+    )
+    .next()
+    .unwrap()
+    .key()
+    .key_index();
     assert_eq!(
         MyInterned::new(&db, "0".to_string()).as_id(),
         restored_i0_id
@@ -723,7 +780,19 @@ fn partial_query_interned() {
 fn invalid_specified_dependency() {
     trait LocalNeeds: Needs + salsa::Has<specify> + salsa::Has<specified_query> {}
 
-    common::logger_database!(jars(MyInput, MySingleton, MyInterned<'static>, MyTracked<'static>, unit_to_interned, input_to_tracked, input_pair_to_string, specify, specified_query));
+    common::logger_database!(
+        jars(
+            MyInput,
+            MySingleton,
+            MyInterned<'static>,
+            MyTracked<'static>,
+            unit_to_interned,
+            input_to_tracked,
+            input_pair_to_string,
+            specify,
+            specified_query,
+        )
+    );
     impl Needs for LoggerDatabase {}
     impl LocalNeeds for LoggerDatabase {}
 

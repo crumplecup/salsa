@@ -120,7 +120,10 @@ pub(crate) struct CapturedContributors {
 
 /// Whether a query the memo with this origin reads is one that is not saved, which is a query
 /// [`AccumulatorGraph::snapshot_inputs`] reads through: what it makes of any other input is the input itself.
-pub(crate) fn reads_unsaved_query<Db: Database>(zalsa: &Zalsa<Db>, origin: QueryOriginRef<'_>) -> bool {
+pub(crate) fn reads_unsaved_query<Db: Database>(
+    zalsa: &Zalsa<Db>,
+    origin: QueryOriginRef<'_>,
+) -> bool {
     origin.inputs().any(|key| {
         let ingredient = zalsa.ingredient_at(key.ingredient_index());
         ingredient.is_function() && !ingredient.is_persistable()
@@ -172,7 +175,10 @@ impl AccumulatorGraph {
 
     /// Borrow a current contribution header after validating its argument identity.
     /// The database supplies the ingredient, registry and revision-protected reader.
-    pub(crate) fn current_header<Db: Database>(db: &Db, key: DatabaseKeyIndex) -> Option<&MemoHeader> {
+    pub(crate) fn current_header<Db: Database>(
+        db: &Db,
+        key: DatabaseKeyIndex,
+    ) -> Option<&MemoHeader> {
         let zalsa = db.zalsa();
         zalsa.memo_key_input(key)?;
         if !Self::validate_key(db, key) {
@@ -184,18 +190,15 @@ impl AccumulatorGraph {
             return None;
         }
         if !function
-            .memo( key.key_index())?
+            .memo(key.key_index())?
             .header()
             .is_verified_at(zalsa.current_revision())
         {
             crate::function::maybe_changed_after::running_nothing(|| {
-                key.maybe_changed_after(
-                    db,
-                    zalsa.current_revision(),
-                );
+                key.maybe_changed_after(db, zalsa.current_revision());
             });
         }
-        let header = function.memo( key.key_index())?.header();
+        let header = function.memo(key.key_index())?.header();
         header
             .is_verified_at(zalsa.current_revision())
             .then_some(header)
@@ -332,7 +335,8 @@ impl AccumulatorGraph {
                             member.kind() == QueryEdgeKind::Input
                                 && !member.is_summary()
                                 && zalsa
-                                    .ingredient_at(member.key().ingredient_index()).is_function()
+                                    .ingredient_at(member.key().ingredient_index())
+                                    .is_function()
                         })
                         .collect()
                 });

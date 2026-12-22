@@ -70,7 +70,10 @@ impl std::error::Error for OwnershipRegistrationError {}
 /// Register once, before this query executes (also after restoring a database).
 /// Registration is a cache policy change, not a semantic input edit.
 /// Resolvers may read argument and location records, but must not run analysis.
-pub fn register_query_ownership<Query: TrackedFnJar<Db>, Db: Database + crate::zalsa::StoresJar<Query>>(
+pub fn register_query_ownership<
+    Query: TrackedFnJar<Db>,
+    Db: Database + crate::zalsa::StoresJar<Query>,
+>(
     db: &mut Db,
     resolver: fn(&Db, Id) -> QueryOwnership,
 ) -> Result<(), OwnershipRegistrationError> {

@@ -33,7 +33,6 @@ use std::fmt;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-
 trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<Forest> + salsa::Has<total> {}
 
 #[salsa::db(jars(Node, Forest, total))]
@@ -340,7 +339,8 @@ fn read_trees(db: &impl Needs, count: usize) -> usize {
 #[inline(never)]
 fn restore(db: &mut TestDb, header: &[u8], segments: &[(u32, Vec<u8>)]) {
     let header: salsa::SegmentHeader = rmp_serde::from_slice(header).expect("the header restores");
-    let mut restore = salsa::PersistenceExt::begin_restore(db, header).expect("the manifest is valid");
+    let mut restore =
+        salsa::PersistenceExt::begin_restore(db, header).expect("the manifest is valid");
     for (index, bytes) in segments {
         restore
             .restore_segment(*index, &mut rmp_serde::Deserializer::new(bytes.as_slice()))

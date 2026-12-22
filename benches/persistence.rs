@@ -20,7 +20,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Sheet> + salsa::Has<Style> + salsa::Has<render> + salsa::Has<summary> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Cell>
+    + salsa::Has<Sheet>
+    + salsa::Has<Style>
+    + salsa::Has<render>
+    + salsa::Has<summary>
+{
+}
 
 #[salsa::db(jars(Cell, Sheet, Style, render, summary))]
 #[derive(Default, Clone)]
@@ -103,15 +111,13 @@ fn save_restored_unread(bencher: divan::Bencher, cells: usize) {
 #[divan::bench(args = CELLS, sample_count = 20, sample_size = 1)]
 fn restore(bencher: divan::Bencher, cells: usize) {
     let saved = save_whole(&mut computed(cells));
-    bencher
-        .with_inputs(TestDb::default)
-        .bench_local_refs(|db| {
-            salsa::PersistenceExt::try_deserialize(
-                db,
-                &mut rmp_serde::Deserializer::new(black_box(saved.as_slice())),
-            )
-            .expect("the snapshot restores");
-        });
+    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
+        salsa::PersistenceExt::try_deserialize(
+            db,
+            &mut rmp_serde::Deserializer::new(black_box(saved.as_slice())),
+        )
+        .expect("the snapshot restores");
+    });
 }
 
 /// Restores a segmented snapshot transactionally into an empty database.
@@ -335,7 +341,8 @@ fn save_segmented(db: &mut TestDb) -> Segments {
 fn restore_segmented_into(db: &mut TestDb, saved: &Segments) {
     let header: salsa::SegmentHeader =
         rmp_serde::from_slice(&saved.header).expect("the header restores");
-    let mut restore = salsa::PersistenceExt::begin_restore(db, header).expect("the manifest is valid");
+    let mut restore =
+        salsa::PersistenceExt::begin_restore(db, header).expect("the manifest is valid");
     for (index, bytes) in &saved.segments {
         restore
             .restore_segment(*index, &mut rmp_serde::Deserializer::new(bytes.as_slice()))

@@ -1,4 +1,4 @@
-#![cfg(all(feature = "inventory", feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 #[rustversion::all(stable, since(1.90))]
 #[test]

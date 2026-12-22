@@ -5,8 +5,10 @@
 
 use std::hint::black_box;
 
-
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Node<'static>> + salsa::Has<node_of> {}
+trait Needs:
+    salsa::Database + salsa::Has<Cell> + salsa::Has<Node<'static>> + salsa::Has<node_of>
+{
+}
 
 #[salsa::db(jars(Cell, Node<'static>, node_of))]
 #[derive(Default, Clone)]

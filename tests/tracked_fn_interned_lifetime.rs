@@ -1,4 +1,3 @@
-
 trait Needs: salsa::Database + salsa::Has<Interned<'static>> + salsa::Has<foo> {}
 
 #[salsa::db(jars(Interned<'static>, foo))]

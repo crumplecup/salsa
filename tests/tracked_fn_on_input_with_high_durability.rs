@@ -11,9 +11,7 @@ trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<tracked_fn> {}
 
 common::event_logger_database!(jars(MyInput, tracked_fn));
 
-
 impl Needs for EventLoggerDatabase {}
-
 
 #[salsa::input]
 struct MyInput {

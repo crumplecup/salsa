@@ -152,10 +152,12 @@ where
 
             // Only push the inputs that can contribute accumulated values (see above), so that
             // the stack stays small and non-function ingredients are never popped and looked up.
-            stack.extend(origin.inputs().rev().filter(|input| {
-                zalsa
-                    .ingredient_at(input.ingredient_index()).is_function()
-            }));
+            stack.extend(
+                origin
+                    .inputs()
+                    .rev()
+                    .filter(|input| zalsa.ingredient_at(input.ingredient_index()).is_function()),
+            );
 
             visited.reserve(stack.len());
         }
@@ -206,9 +208,9 @@ where
                 .filter_map(|variant| variant.held.as_ref()?.0.contribution_snapshot.clone())
                 .collect()
         };
-        let snapshot = candidates.into_iter().find(|snapshot| {
-            snapshot.matches(db)
-        })?;
+        let snapshot = candidates
+            .into_iter()
+            .find(|snapshot| snapshot.matches(db))?;
         {
             let mut variants = this
                 .variants

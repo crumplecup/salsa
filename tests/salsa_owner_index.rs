@@ -5,7 +5,15 @@
 use salsa::plumbing::{AsId, FromId};
 use salsa::{Database, Id, QueryOwnership, Setter, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Arguments<'static>> + salsa::Has<first> + salsa::Has<second> + salsa::Has<footprint> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Source>
+    + salsa::Has<Arguments<'static>>
+    + salsa::Has<first>
+    + salsa::Has<second>
+    + salsa::Has<footprint>
+{
+}
 
 impl Needs for Db {}
 

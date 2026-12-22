@@ -1,4 +1,3 @@
-
 /// Test that high durabilities can't cause "access tracked struct from previous revision" panic.
 ///
 /// The test models a situation where we have two File inputs (0, 1), where `File(0)` has LOW
@@ -21,7 +20,20 @@
 /// that has never been re-validated or re-recreated in R2.
 use salsa::{Durability, Setter};
 
-trait Needs: salsa::Database + Db + salsa::Has<File> + salsa::Has<Definition<'static>> + salsa::Has<Index<'static>> + salsa::Has<Definitions<'static>> + salsa::Has<Inference<'static>> + salsa::Has<index> + salsa::Has<definitions> + salsa::Has<infer> + salsa::Has<check> {}
+trait Needs:
+    salsa::Database
+    + Db
+    + salsa::Has<File>
+    + salsa::Has<Definition<'static>>
+    + salsa::Has<Index<'static>>
+    + salsa::Has<Definitions<'static>>
+    + salsa::Has<Inference<'static>>
+    + salsa::Has<index>
+    + salsa::Has<definitions>
+    + salsa::Has<infer>
+    + salsa::Has<check>
+{
+}
 
 trait Db: salsa::Database {
     fn file(&self, idx: usize) -> File;

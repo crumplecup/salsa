@@ -1,4 +1,4 @@
-#![cfg(all(feature = "inventory", feature = "persistence"))]
+#![cfg(feature = "persistence")]
 
 // Diagnostic snapshots match the current stable compiler, not the MSRV.
 #[rustversion::all(stable, since(1.100))]

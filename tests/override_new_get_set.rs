@@ -1,4 +1,3 @@
-
 //! Test that the `constructor` macro overrides
 //! the `new` method's name and `get` and `set`
 //! change the name of the getter and setter of the fields.
@@ -8,7 +7,14 @@ use std::fmt::Display;
 
 use salsa::Setter;
 
-trait Needs: salsa::Database + Db + salsa::Has<MyInput> + salsa::Has<MyInterned<'static>> + salsa::Has<MyTracked<'static>> {}
+trait Needs:
+    salsa::Database
+    + Db
+    + salsa::Has<MyInput>
+    + salsa::Has<MyInterned<'static>>
+    + salsa::Has<MyTracked<'static>>
+{
+}
 
 #[salsa::db(jars(MyInput, MyInterned<'static>, MyTracked<'static>))]
 #[derive(Default, Clone)]

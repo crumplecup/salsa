@@ -11,7 +11,49 @@ use std::sync::{Mutex, MutexGuard};
 
 use salsa::{Database, Setter, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<Names> + salsa::Has<Name<'static>> + salsa::Has<Steady> + salsa::Has<Held<'static>> + salsa::Has<Holder<'static>> + salsa::Has<Size> + salsa::Has<Word<'static>> + salsa::Has<Count> + salsa::Has<Made<'static>> + salsa::Has<Asked<'static>> + salsa::Has<Of> + salsa::Has<read> + salsa::Has<unsaved> + salsa::Has<derived> + salsa::Has<looked_up> + salsa::Has<one> + salsa::Has<looked_up_by_number> + salsa::Has<steady> + salsa::Has<both> + salsa::Has<holder> + salsa::Has<the_held> + salsa::Has<identity_of_the_held> + salsa::Has<asked_by_a_describer> + salsa::Has<squares> + salsa::Has<total> + salsa::Has<only_in_the_flip> + salsa::Has<asks_in_the_flip> + salsa::Has<asked_before_the_flip_writes> + salsa::Has<is_set> + salsa::Has<reads_whether_set> + salsa::Has<names> + salsa::Has<the_first_name> + salsa::Has<made> + salsa::Has<reads_the_made> + salsa::Has<of_the_asked> + salsa::Has<asked_key> + salsa::Has<asks_in_one_context> + salsa::Has<of_the_input> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Setting>
+    + salsa::Has<Names>
+    + salsa::Has<Name<'static>>
+    + salsa::Has<Steady>
+    + salsa::Has<Held<'static>>
+    + salsa::Has<Holder<'static>>
+    + salsa::Has<Size>
+    + salsa::Has<Word<'static>>
+    + salsa::Has<Count>
+    + salsa::Has<Made<'static>>
+    + salsa::Has<Asked<'static>>
+    + salsa::Has<Of>
+    + salsa::Has<read>
+    + salsa::Has<unsaved>
+    + salsa::Has<derived>
+    + salsa::Has<looked_up>
+    + salsa::Has<one>
+    + salsa::Has<looked_up_by_number>
+    + salsa::Has<steady>
+    + salsa::Has<both>
+    + salsa::Has<holder>
+    + salsa::Has<the_held>
+    + salsa::Has<identity_of_the_held>
+    + salsa::Has<asked_by_a_describer>
+    + salsa::Has<squares>
+    + salsa::Has<total>
+    + salsa::Has<only_in_the_flip>
+    + salsa::Has<asks_in_the_flip>
+    + salsa::Has<asked_before_the_flip_writes>
+    + salsa::Has<is_set>
+    + salsa::Has<reads_whether_set>
+    + salsa::Has<names>
+    + salsa::Has<the_first_name>
+    + salsa::Has<made>
+    + salsa::Has<reads_the_made>
+    + salsa::Has<of_the_asked>
+    + salsa::Has<asked_key>
+    + salsa::Has<asks_in_one_context>
+    + salsa::Has<of_the_input>
+{
+}
 
 impl Needs for Db {}
 

@@ -7,7 +7,6 @@ use crate::zalsa::{Zalsa, ZalsaDatabase};
 use crate::zalsa_local::{self, ZalsaLocal};
 use crate::{Database, Event, EventKind};
 
-
 /// A handle to non-local database state.
 pub struct StorageHandle<Db: HasStorage> {
     // Note: Drop order is important, zalsa_impl needs to drop before coordinate
@@ -73,7 +72,6 @@ impl<Db: HasStorage> StorageHandle<Db> {
 /// The `storage` and `storage_mut` fields must both return a reference to the same
 /// storage field which must be owned by `self`.
 pub unsafe trait HasStorage: Database + crate::storage_layout::HasJars + Sized {
-
     fn storage(&self) -> &Storage<Self>;
     fn storage_mut(&mut self) -> &mut Storage<Self>;
 }
@@ -211,10 +209,7 @@ impl<Db: HasStorage> StorageBuilder<Db> {
     /// Set a callback for salsa events.
     ///
     /// The `event_callback` function will be invoked by the salsa runtime at various points during execution.
-    pub fn event_callback(
-        mut self,
-        callback: EventCallback<Db>,
-    ) -> Self {
+    pub fn event_callback(mut self, callback: EventCallback<Db>) -> Self {
         self.event_callback = Some(callback);
         self
     }

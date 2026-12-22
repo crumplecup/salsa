@@ -9,7 +9,15 @@ use std::hash::Hash;
 use rayon::iter::Either;
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyInputs> + salsa::Has<TrackedStruct<'static>> + salsa::Has<TrackedStruct2<'static>> + salsa::Has<batch> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<MyInput>
+    + salsa::Has<MyInputs>
+    + salsa::Has<TrackedStruct<'static>>
+    + salsa::Has<TrackedStruct2<'static>>
+    + salsa::Has<batch>
+{
+}
 
 #[salsa::db(jars(MyInput, MyInputs, TrackedStruct<'static>, TrackedStruct2<'static>, batch))]
 #[derive(Default, Clone)]
@@ -63,10 +71,7 @@ impl Hash for DumbHashable {
     }
 }
 
-fn alternate(
-    db: &impl Needs,
-    input: MyInput,
-) -> Either<TrackedStruct<'_>, TrackedStruct2<'_>> {
+fn alternate(db: &impl Needs, input: MyInput) -> Either<TrackedStruct<'_>, TrackedStruct2<'_>> {
     if input.field(db) % 2 == 0 {
         Either::Left(TrackedStruct::new(
             db,
@@ -85,10 +90,7 @@ fn alternate(
 }
 
 #[salsa::tracked(returns(clone))]
-fn batch(
-    db: &impl Needs,
-    inputs: MyInputs,
-) -> Vec<Either<TrackedStruct<'_>, TrackedStruct2<'_>>> {
+fn batch(db: &impl Needs, inputs: MyInputs) -> Vec<Either<TrackedStruct<'_>, TrackedStruct2<'_>>> {
     inputs
         .field(db)
         .iter()

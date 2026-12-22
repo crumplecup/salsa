@@ -1,7 +1,5 @@
-
 //! Test that creating a tracked struct outside of a
 //! tracked function panics with an assert message.
-
 
 #[salsa::db(jars(MyTracked<'static>))]
 #[derive(Default, Clone)]

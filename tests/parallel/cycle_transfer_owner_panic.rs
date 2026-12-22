@@ -3,10 +3,18 @@
 
 use salsa::Setter;
 
+use crate::KnobsDatabase;
 use crate::sync::thread;
-use crate::{KnobsDatabase};
 
-trait Needs: salsa::Database + KnobsDatabase + salsa::Has<Input> + salsa::Has<owner> + salsa::Has<participant> + salsa::Has<inner> {}
+trait Needs:
+    salsa::Database
+    + KnobsDatabase
+    + salsa::Has<Input>
+    + salsa::Has<owner>
+    + salsa::Has<participant>
+    + salsa::Has<inner>
+{
+}
 
 crate::setup::knobs!(jars(Input, owner, participant, inner));
 

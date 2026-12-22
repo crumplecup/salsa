@@ -1,4 +1,3 @@
-
 //! Test that a `tracked` fn on a `salsa::input`
 //! compiles and executes successfully.
 
@@ -10,16 +9,88 @@ use salsa::plumbing::{AsId, FromId};
 use test_log::test;
 
 #[cfg(all(not(feature = "compact_str"), not(feature = "triomphe")))]
-trait Needs: salsa::Database + salsa::Has<InternedBoxed<'static>> + salsa::Has<InternedString<'static>> + salsa::Has<InternedPair<'static>> + salsa::Has<InternedTwoFields<'static>> + salsa::Has<InternedVec<'static>> + salsa::Has<InternedBoxedSlice<'static>> + salsa::Has<InternedPathBuf<'static>> + salsa::Has<InternedStringNoLifetime> + salsa::Has<InternedFoo<'static>> + salsa::Has<InternedStringWithCustomId<'static>> + salsa::Has<PackedString<'static>> + salsa::Has<InternedStringWithCustomIdAndNoLifetime> + salsa::Has<InternedOverGeneric<'static>> + salsa::Has<intern_stuff> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<InternedBoxed<'static>>
+    + salsa::Has<InternedString<'static>>
+    + salsa::Has<InternedPair<'static>>
+    + salsa::Has<InternedTwoFields<'static>>
+    + salsa::Has<InternedVec<'static>>
+    + salsa::Has<InternedBoxedSlice<'static>>
+    + salsa::Has<InternedPathBuf<'static>>
+    + salsa::Has<InternedStringNoLifetime>
+    + salsa::Has<InternedFoo<'static>>
+    + salsa::Has<InternedStringWithCustomId<'static>>
+    + salsa::Has<PackedString<'static>>
+    + salsa::Has<InternedStringWithCustomIdAndNoLifetime>
+    + salsa::Has<InternedOverGeneric<'static>>
+    + salsa::Has<intern_stuff>
+{
+}
 
 #[cfg(all(feature = "compact_str", not(feature = "triomphe")))]
-trait Needs: salsa::Database + salsa::Has<InternedBoxed<'static>> + salsa::Has<InternedString<'static>> + salsa::Has<InternedPair<'static>> + salsa::Has<InternedTwoFields<'static>> + salsa::Has<InternedVec<'static>> + salsa::Has<InternedBoxedSlice<'static>> + salsa::Has<InternedPathBuf<'static>> + salsa::Has<InternedStringNoLifetime> + salsa::Has<InternedFoo<'static>> + salsa::Has<InternedStringWithCustomId<'static>> + salsa::Has<PackedString<'static>> + salsa::Has<InternedStringWithCustomIdAndNoLifetime> + salsa::Has<InternedOverGeneric<'static>> + salsa::Has<InternedCompactString<'static>> + salsa::Has<intern_stuff> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<InternedBoxed<'static>>
+    + salsa::Has<InternedString<'static>>
+    + salsa::Has<InternedPair<'static>>
+    + salsa::Has<InternedTwoFields<'static>>
+    + salsa::Has<InternedVec<'static>>
+    + salsa::Has<InternedBoxedSlice<'static>>
+    + salsa::Has<InternedPathBuf<'static>>
+    + salsa::Has<InternedStringNoLifetime>
+    + salsa::Has<InternedFoo<'static>>
+    + salsa::Has<InternedStringWithCustomId<'static>>
+    + salsa::Has<PackedString<'static>>
+    + salsa::Has<InternedStringWithCustomIdAndNoLifetime>
+    + salsa::Has<InternedOverGeneric<'static>>
+    + salsa::Has<InternedCompactString<'static>>
+    + salsa::Has<intern_stuff>
+{
+}
 
 #[cfg(all(not(feature = "compact_str"), feature = "triomphe"))]
-trait Needs: salsa::Database + salsa::Has<InternedBoxed<'static>> + salsa::Has<InternedString<'static>> + salsa::Has<InternedPair<'static>> + salsa::Has<InternedTwoFields<'static>> + salsa::Has<InternedVec<'static>> + salsa::Has<InternedBoxedSlice<'static>> + salsa::Has<InternedPathBuf<'static>> + salsa::Has<InternedStringNoLifetime> + salsa::Has<InternedFoo<'static>> + salsa::Has<InternedStringWithCustomId<'static>> + salsa::Has<PackedString<'static>> + salsa::Has<InternedStringWithCustomIdAndNoLifetime> + salsa::Has<InternedOverGeneric<'static>> + salsa::Has<InternedTriompheArc<'static>> + salsa::Has<intern_stuff> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<InternedBoxed<'static>>
+    + salsa::Has<InternedString<'static>>
+    + salsa::Has<InternedPair<'static>>
+    + salsa::Has<InternedTwoFields<'static>>
+    + salsa::Has<InternedVec<'static>>
+    + salsa::Has<InternedBoxedSlice<'static>>
+    + salsa::Has<InternedPathBuf<'static>>
+    + salsa::Has<InternedStringNoLifetime>
+    + salsa::Has<InternedFoo<'static>>
+    + salsa::Has<InternedStringWithCustomId<'static>>
+    + salsa::Has<PackedString<'static>>
+    + salsa::Has<InternedStringWithCustomIdAndNoLifetime>
+    + salsa::Has<InternedOverGeneric<'static>>
+    + salsa::Has<InternedTriompheArc<'static>>
+    + salsa::Has<intern_stuff>
+{
+}
 
 #[cfg(all(feature = "compact_str", feature = "triomphe"))]
-trait Needs: salsa::Database + salsa::Has<InternedBoxed<'static>> + salsa::Has<InternedString<'static>> + salsa::Has<InternedPair<'static>> + salsa::Has<InternedTwoFields<'static>> + salsa::Has<InternedVec<'static>> + salsa::Has<InternedBoxedSlice<'static>> + salsa::Has<InternedPathBuf<'static>> + salsa::Has<InternedStringNoLifetime> + salsa::Has<InternedFoo<'static>> + salsa::Has<InternedStringWithCustomId<'static>> + salsa::Has<PackedString<'static>> + salsa::Has<InternedStringWithCustomIdAndNoLifetime> + salsa::Has<InternedOverGeneric<'static>> + salsa::Has<InternedCompactString<'static>> + salsa::Has<InternedTriompheArc<'static>> + salsa::Has<intern_stuff> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<InternedBoxed<'static>>
+    + salsa::Has<InternedString<'static>>
+    + salsa::Has<InternedPair<'static>>
+    + salsa::Has<InternedTwoFields<'static>>
+    + salsa::Has<InternedVec<'static>>
+    + salsa::Has<InternedBoxedSlice<'static>>
+    + salsa::Has<InternedPathBuf<'static>>
+    + salsa::Has<InternedStringNoLifetime>
+    + salsa::Has<InternedFoo<'static>>
+    + salsa::Has<InternedStringWithCustomId<'static>>
+    + salsa::Has<PackedString<'static>>
+    + salsa::Has<InternedStringWithCustomIdAndNoLifetime>
+    + salsa::Has<InternedOverGeneric<'static>>
+    + salsa::Has<InternedCompactString<'static>>
+    + salsa::Has<InternedTriompheArc<'static>>
+    + salsa::Has<intern_stuff>
+{
+}
 
 #[salsa::db(jars(InternedBoxed<'static>, InternedString<'static>, InternedPair<'static>, InternedTwoFields<'static>, InternedVec<'static>, InternedBoxedSlice<'static>, InternedPathBuf<'static>, InternedStringNoLifetime, InternedFoo<'static>, InternedStringWithCustomId<'static>, PackedString<'static>, InternedStringWithCustomIdAndNoLifetime, InternedOverGeneric<'static>, #[cfg(feature = "compact_str")] InternedCompactString<'static>, #[cfg(feature = "triomphe")] InternedTriompheArc<'static>, intern_stuff))]
 #[derive(Default, Clone)]
@@ -139,7 +210,8 @@ fn execute() {
     let db = TestDb::default();
     expect![[r#"
         "InternedPair(Id(100))"
-    "#]].assert_debug_eq(&intern_stuff(&db));
+    "#]]
+    .assert_debug_eq(&intern_stuff(&db));
 }
 
 #[test]

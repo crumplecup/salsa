@@ -1,10 +1,17 @@
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, EventKind, Setter, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Owner<'static>> + salsa::Has<Input> + salsa::Has<Child<'static>> + salsa::Has<overridable> + salsa::Has<specify_over_derived_memo> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Owner<'static>>
+    + salsa::Has<Input>
+    + salsa::Has<Child<'static>>
+    + salsa::Has<overridable>
+    + salsa::Has<specify_over_derived_memo>
+{
+}
 
 impl Needs for EventDatabase {}
 

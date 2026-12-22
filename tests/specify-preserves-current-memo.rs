@@ -1,18 +1,34 @@
-
 mod common;
 
 use common::LogDatabase;
 use expect_test::expect;
 use salsa::{Database, Setter};
 
-trait Needs: salsa::Database + salsa::Has<Owner<'static>> + salsa::Has<Input> + salsa::Has<AssignInput> + salsa::Has<Child<'static>> + salsa::Has<overridable> + salsa::Has<specify_over_derived_memo> + salsa::Has<assign_before_later_input> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Owner<'static>>
+    + salsa::Has<Input>
+    + salsa::Has<AssignInput>
+    + salsa::Has<Child<'static>>
+    + salsa::Has<overridable>
+    + salsa::Has<specify_over_derived_memo>
+    + salsa::Has<assign_before_later_input>
+{
+}
 
-common::discard_logger_database!(jars(Owner<'static>, Input, AssignInput, Child<'static>, overridable, specify_over_derived_memo, assign_before_later_input));
-
-
+common::discard_logger_database!(
+    jars(
+        Owner<'static>,
+        Input,
+        AssignInput,
+        Child<'static>,
+        overridable,
+        specify_over_derived_memo,
+        assign_before_later_input,
+    )
+);
 
 impl Needs for DiscardLoggerDatabase {}
-
 
 #[salsa::tracked]
 struct Owner<'db> {

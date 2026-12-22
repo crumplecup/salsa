@@ -7,7 +7,15 @@ use std::iter::IntoIterator;
 
 use salsa::{Database as Db, Setter};
 
-trait Needs: salsa::Database + Db + salsa::Has<Use> + salsa::Has<Definition> + salsa::Has<infer_use> + salsa::Has<infer_definition> {}
+trait Needs:
+    salsa::Database
+    + Db
+    + salsa::Has<Use>
+    + salsa::Has<Definition>
+    + salsa::Has<infer_use>
+    + salsa::Has<infer_definition>
+{
+}
 
 #[salsa::db(jars(Use, Definition, infer_use, infer_definition))]
 #[derive(Default, Clone)]

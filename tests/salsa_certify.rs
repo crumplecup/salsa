@@ -22,7 +22,19 @@ use std::sync::{Arc, Mutex};
 use salsa::plumbing::AsId;
 use salsa::{Database, Durability, Setter, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<World> + salsa::Has<Library> + salsa::Has<Slot<'static>> + salsa::Has<Expiring<'static>> + salsa::Has<Made<'static>> + salsa::Has<transient> + salsa::Has<kept> + salsa::Has<made> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Cell>
+    + salsa::Has<World>
+    + salsa::Has<Library>
+    + salsa::Has<Slot<'static>>
+    + salsa::Has<Expiring<'static>>
+    + salsa::Has<Made<'static>>
+    + salsa::Has<transient>
+    + salsa::Has<kept>
+    + salsa::Has<made>
+{
+}
 
 impl Needs for Db {}
 

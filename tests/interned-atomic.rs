@@ -12,7 +12,15 @@ use crossbeam_channel::bounded;
 use salsa::plumbing::{AsId, FromId};
 use salsa::{Database, Setter};
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Value<'static>> + salsa::Has<intern> + salsa::Has<payload> + salsa::Has<shared_payload> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Input>
+    + salsa::Has<Value<'static>>
+    + salsa::Has<intern>
+    + salsa::Has<payload>
+    + salsa::Has<shared_payload>
+{
+}
 
 impl Needs for TestDb {}
 

@@ -10,7 +10,15 @@ use std::hint::black_box;
 
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Node<'static>> + salsa::Has<extra> + salsa::Has<produce_plain> + salsa::Has<produce_in> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Cell>
+    + salsa::Has<Node<'static>>
+    + salsa::Has<extra>
+    + salsa::Has<produce_plain>
+    + salsa::Has<produce_in>
+{
+}
 
 #[salsa::db(jars(Cell, Node<'static>, extra, produce_plain, produce_in))]
 #[derive(Default, Clone)]

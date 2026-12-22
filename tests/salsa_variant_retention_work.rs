@@ -1,8 +1,4 @@
-#![cfg(all(
-    feature = "persistence",
-    feature = "inventory",
-    feature = "accumulator"
-))]
+#![cfg(all(feature = "persistence", feature = "accumulator"))]
 
 //! The work that keeping the results of a flip does grows with the size of what was read, and not with how many results read it.
 //!
@@ -18,7 +14,14 @@ use std::sync::{Mutex, MutexGuard};
 use salsa::{Database, Storage};
 use serde::{Deserialize, Serialize};
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Output<'static>> + salsa::Has<Diagnostic> + salsa::Has<native> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Input>
+    + salsa::Has<Output<'static>>
+    + salsa::Has<Diagnostic>
+    + salsa::Has<native>
+{
+}
 
 impl Needs for Db {}
 

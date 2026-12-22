@@ -32,12 +32,19 @@ pub(crate) trait HasColumn<M: Memo> {
 
     /// The guard of the slot of the salsa struct `id` that the query is of, in the storage `zalsa`, for a caller that holds a handle of
     /// the struct: a struct is deleted only when the database is borrowed mutably, so what a handle names is not gone.
-    fn guard_of_live<'z, Db: Database>(&self, zalsa: &'z Zalsa<Db>, id: Id) -> SlotGuard<'z, Self::Shape>;
+    fn guard_of_live<'z, Db: Database>(
+        &self,
+        zalsa: &'z Zalsa<Db>,
+        id: Id,
+    ) -> SlotGuard<'z, Self::Shape>;
 
     /// The guard of the slot of the salsa struct `id`, or why it names none now: for a caller whose `id` may be stale (the key of a
     /// dependency, of an output, of a cycle head).
-    fn open<'z, Db: Database>(&self, zalsa: &'z Zalsa<Db>, id: Id)
-    -> Result<SlotGuard<'z, Self::Shape>, crate::Gone>;
+    fn open<'z, Db: Database>(
+        &self,
+        zalsa: &'z Zalsa<Db>,
+        id: Id,
+    ) -> Result<SlotGuard<'z, Self::Shape>, crate::Gone>;
 }
 
 /// The memo of a query for one struct: the column of the query and the guard of the struct's slot, which is all that reading, publishing
@@ -59,7 +66,10 @@ impl<M, Sh: Shape> Copy for TypedSlot<'_, M, Sh> {}
 impl<'a, M: Memo, Sh: Shape> TypedSlot<'a, M, Sh> {
     /// The slot of `id` for the memo of an ingredient, in the storage it is bound to, for a caller that holds a handle of the struct.
     #[inline(always)]
-    pub(crate) fn of_live<I: HasColumn<M, Shape = Sh>, Db: Database>(ingredient: Bound<'a, I, Db>, id: Id) -> Self {
+    pub(crate) fn of_live<I: HasColumn<M, Shape = Sh>, Db: Database>(
+        ingredient: Bound<'a, I, Db>,
+        id: Id,
+    ) -> Self {
         let guard = ingredient.guard_of_live(ingredient.zalsa(), id);
         Self::at(ingredient, guard)
     }

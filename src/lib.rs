@@ -334,14 +334,13 @@ pub use statistics::{
 pub use tracked_struct::dead_reads;
 #[cfg(feature = "persistence")]
 pub mod container;
+mod debug_with;
 mod function;
 mod hash;
 mod id;
 mod ingredient;
-pub mod storage_layout;
-mod debug_with;
-mod ingredient_cache;
 mod ingredient_at;
+mod ingredient_cache;
 mod input;
 mod interned;
 mod key;
@@ -360,6 +359,7 @@ mod salsa_value;
 mod session;
 #[cfg(feature = "persistence")]
 mod set_table;
+pub mod storage_layout;
 mod trace;
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
@@ -420,18 +420,18 @@ pub(crate) fn eviction_label(ingredient: &str) -> String {
 
 #[cfg(feature = "accumulator")]
 pub use self::accumulator::{Accumulator, AccumulatorReadError};
-pub use self::zalsa::Has;
 pub use self::active_query::{Backtrace, current_query_inputs, current_query_inputs_in_order};
 pub use self::cancelled::Cancelled;
+pub use self::zalsa::Has;
 
 #[cfg(feature = "persistence")]
 pub use self::chunks::{PlannedChunk, REUSED_PREFIX, key_digest};
 pub use self::cycle::Cycle;
-pub use self::database::{Database, Exclusive, ScratchExt, Sole};
-#[cfg(feature = "persistence")]
-pub use self::database::PersistenceExt;
 #[cfg(feature = "salsa_unstable")]
 pub use self::database::MemoryUsageExt;
+#[cfg(feature = "persistence")]
+pub use self::database::PersistenceExt;
+pub use self::database::{Database, Exclusive, ScratchExt, Sole};
 #[cfg(feature = "persistence")]
 pub use self::database::{RestoreTransaction, Segment, SegmentHeader, SegmentKind};
 pub use self::database_impl::DatabaseImpl;
@@ -500,9 +500,8 @@ pub mod plumbing {
     pub use salsa_macro_rules::setup_accumulator_impl;
     pub use salsa_macro_rules::{
         gate_accumulated, macro_if, maybe_default, maybe_default_tt, return_mode_expression,
-        return_mode_ty, setup_input_struct, setup_interned_struct, 
-        setup_tracked_fn, setup_tracked_struct,
-        unexpected_cycle_initial, unexpected_cycle_recovery,
+        return_mode_ty, setup_input_struct, setup_interned_struct, setup_tracked_fn,
+        setup_tracked_struct, unexpected_cycle_initial, unexpected_cycle_recovery,
     };
 
     pub use crate::SalsaValue;
@@ -515,6 +514,7 @@ pub mod plumbing {
     #[cfg(feature = "persistence")]
     pub use crate::database::live_struct_ids;
     pub use crate::database::{Database, current_revision};
+    pub use crate::debug_with::DebugWith;
     pub use crate::durability::Durability;
     pub use crate::erasure::dispatch::{Dispatch as ErasureDispatch, Fallback as ErasureFallback};
     pub use crate::erasure::{
@@ -523,12 +523,12 @@ pub mod plumbing {
     pub use crate::existence::Gone;
     pub use crate::id::{AsId, FromId, FromIdWithDb, Id};
     #[cfg(feature = "persistence")]
+    pub use crate::ingredient::OwnZalsa;
+    #[cfg(feature = "persistence")]
     #[cfg(feature = "persistence")]
     pub use crate::ingredient::PersistIngredient;
     pub use crate::ingredient::TrackedFnJar;
     pub use crate::ingredient::{Ingredient, Jar, Location};
-    #[cfg(feature = "persistence")]
-    pub use crate::ingredient::OwnZalsa;
     pub use crate::ingredient_cache::Bound;
     pub use crate::interned::{HashEqLike, Lookup};
     pub use crate::key::DatabaseKeyIndex;
@@ -536,8 +536,8 @@ pub mod plumbing {
     pub use crate::revision::{AtomicRevision, Revision};
     pub use crate::runtime::{Runtime, Stamp, stamp};
     pub use crate::salsa_struct::{
-        CanBeGone, Detachable, Fate, FateOf, Immortal, InDb, Mortal, ResolveIn, SalsaStructInDb, SlotStruct,
-        assert_supertype_no_overlap,
+        CanBeGone, Detachable, Fate, FateOf, Immortal, InDb, Mortal, ResolveIn, SalsaStructInDb,
+        SlotStruct, assert_supertype_no_overlap,
     };
     pub use crate::salsa_value::Retained;
     pub use crate::salsa_value::helper::{
@@ -548,7 +548,6 @@ pub mod plumbing {
     pub use crate::session::{
         Branded, KeyedFn, Made, Query, Registered, Seared, Session, Slotted, TrackedFn,
     };
-    pub use crate::debug_with::DebugWith;
     pub use crate::storage::{HasStorage, Storage};
     pub use crate::storage_layout::{
         Construct, HasJars, Headed, IngredientSet, Layout, Pair, Universal, Wire, Wired, Wires,
@@ -565,11 +564,9 @@ pub mod plumbing {
     pub use crate::zalsa::MemoReader;
     #[cfg(feature = "persistence")]
     pub use crate::zalsa::OwnMemo;
-    pub use crate::zalsa::{
-        HasJar, IngredientIndex, JarKind, StoresJar, Zalsa, ZalsaDatabase,
-    };
     #[cfg(feature = "persistence")]
     pub use crate::zalsa::{ExclusiveMemo, ExclusiveMemos, MemoInspection};
+    pub use crate::zalsa::{HasJar, IngredientIndex, JarKind, StoresJar, Zalsa, ZalsaDatabase};
     pub use crate::zalsa_local::ZalsaLocal;
 
     #[cfg(feature = "persistence")]

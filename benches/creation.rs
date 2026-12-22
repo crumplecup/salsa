@@ -2,7 +2,21 @@ use std::hint::black_box;
 
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<WarmupInput> + salsa::Has<InputValue> + salsa::Has<InternInput> + salsa::Has<InternedValue<'static>> + salsa::Has<TrackedInput> + salsa::Has<TrackedValue<'static>> + salsa::Has<warmup_query> + salsa::Has<create_tracked> + salsa::Has<create_repeated> + salsa::Has<intern_distinct_values> + salsa::Has<intern_same_value> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<WarmupInput>
+    + salsa::Has<InputValue>
+    + salsa::Has<InternInput>
+    + salsa::Has<InternedValue<'static>>
+    + salsa::Has<TrackedInput>
+    + salsa::Has<TrackedValue<'static>>
+    + salsa::Has<warmup_query>
+    + salsa::Has<create_tracked>
+    + salsa::Has<create_repeated>
+    + salsa::Has<intern_distinct_values>
+    + salsa::Has<intern_same_value>
+{
+}
 
 #[salsa::db(jars(WarmupInput, InputValue, InternInput, InternedValue<'static>, TrackedInput, TrackedValue<'static>, warmup_query, create_tracked, create_repeated, intern_distinct_values, intern_same_value))]
 #[derive(Default, Clone)]
@@ -87,10 +101,7 @@ fn tracked_create_repeated(bencher: divan::Bencher) {
     bench_tracked_create(bencher, create_repeated);
 }
 
-fn bench_tracked_create(
-    bencher: divan::Bencher,
-    create: fn(&TestDb, TrackedInput) -> usize,
-) {
+fn bench_tracked_create(bencher: divan::Bencher, create: fn(&TestDb, TrackedInput) -> usize) {
     bencher
         .with_inputs(|| {
             let db = TestDb::default();
@@ -116,10 +127,7 @@ fn tracked_reuse_repeated(bencher: divan::Bencher) {
     bench_tracked_reuse(bencher, create_repeated);
 }
 
-fn bench_tracked_reuse(
-    bencher: divan::Bencher,
-    create: fn(&TestDb, TrackedInput) -> usize,
-) {
+fn bench_tracked_reuse(bencher: divan::Bencher, create: fn(&TestDb, TrackedInput) -> usize) {
     bencher
         .with_inputs(|| {
             let db = TestDb::default();

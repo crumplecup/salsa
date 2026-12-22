@@ -1,4 +1,3 @@
-
 //! Regression test for losing dependencies when `cycle_initial` reuses a previous result.
 //!
 //! `value` first reads `payload` as a participant in `choose`'s cycle, then becomes a
@@ -48,12 +47,7 @@ fn value(db: &impl Needs, input: Input) -> u32 {
     }
 }
 
-fn initial_value(
-    _db: &impl Needs,
-    _id: salsa::Id,
-    previous: Option<&u32>,
-    _input: Input,
-) -> u32 {
+fn initial_value(_db: &impl Needs, _id: salsa::Id, previous: Option<&u32>, _input: Input) -> u32 {
     previous.copied().unwrap_or(0)
 }
 

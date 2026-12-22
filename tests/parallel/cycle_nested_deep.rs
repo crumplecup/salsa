@@ -6,10 +6,19 @@
 //! * Thread 2: `b`
 //! * Thread 3: `d` -> `c`
 //! * Thread 4: `e` -> `c`
+use crate::KnobsDatabase;
 use crate::sync::thread;
-use crate::{KnobsDatabase};
 
-trait Needs: salsa::Database + KnobsDatabase + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> + salsa::Has<query_d> + salsa::Has<query_e> {}
+trait Needs:
+    salsa::Database
+    + KnobsDatabase
+    + salsa::Has<query_a>
+    + salsa::Has<query_b>
+    + salsa::Has<query_c>
+    + salsa::Has<query_d>
+    + salsa::Has<query_e>
+{
+}
 
 crate::setup::knobs!(jars(query_a, query_b, query_c, query_d, query_e));
 

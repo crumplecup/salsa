@@ -11,7 +11,19 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Setter, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Left> + salsa::Has<Right> + salsa::Has<Key<'static>> + salsa::Has<Part<'static>> + salsa::Has<from_left> + salsa::Has<from_right> + salsa::Has<parts> + salsa::Has<sized> + salsa::Has<keys> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Left>
+    + salsa::Has<Right>
+    + salsa::Has<Key<'static>>
+    + salsa::Has<Part<'static>>
+    + salsa::Has<from_left>
+    + salsa::Has<from_right>
+    + salsa::Has<parts>
+    + salsa::Has<sized>
+    + salsa::Has<keys>
+{
+}
 
 impl Needs for Db {}
 
@@ -103,7 +115,8 @@ fn saved(
     BTreeMap<String, BTreeMap<String, serde_json::Value>>,
 ) {
     salsa::PersistenceExt::verify_persisted_memos(db);
-    let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).expect("serializing");
+    let text =
+        serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).expect("serializing");
     let entries = entries_of(&text);
     (text, entries)
 }
@@ -131,8 +144,11 @@ fn entries_of(text: &str) -> BTreeMap<String, BTreeMap<String, serde_json::Value
 
 fn restore_text(text: &str) -> Db {
     let mut restored = Db::default();
-    salsa::PersistenceExt::deserialize(&mut restored, &mut serde_json::Deserializer::from_str(text))
-        .unwrap_or_else(|error| panic!("deserializing: {error}"));
+    salsa::PersistenceExt::deserialize(
+        &mut restored,
+        &mut serde_json::Deserializer::from_str(text),
+    )
+    .unwrap_or_else(|error| panic!("deserializing: {error}"));
     restored
 }
 
@@ -198,8 +214,8 @@ fn a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it() {
     let mut restored = restore_text(&first_text);
     Left::get(&restored).set_value(&mut restored).to(2);
     // Saved without verifying: the memos that read the left input are out of date.
-    let stale_text =
-        serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut restored)).expect("serializing");
+    let stale_text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut restored))
+        .expect("serializing");
 
     let again = restore_text(&stale_text);
     let executed = EXECUTED.load(Ordering::SeqCst);

@@ -33,7 +33,6 @@ use std::fmt;
 use std::hint::black_box;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-
 trait Needs: salsa::Database + salsa::Has<Node> + salsa::Has<Forest> + salsa::Has<total> {}
 
 #[salsa::db(jars(Node, Forest, total))]
@@ -161,13 +160,11 @@ fn main() {
 /// Everything computed from nothing: the baseline.
 #[divan::bench(args = SHAPES, sample_count = SAMPLES, sample_size = 1)]
 fn scratch(bencher: divan::Bencher, shape: &Shape) {
-    bencher
-        .with_inputs(TestDb::default)
-        .bench_local_refs(|db| {
-            let ran = RAN.load(Ordering::Relaxed);
-            black_box(timed_scratch(db, *shape));
-            assert_eq!(RAN.load(Ordering::Relaxed) - ran, TREES * nodes(*shape));
-        });
+    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
+        let ran = RAN.load(Ordering::Relaxed);
+        black_box(timed_scratch(db, *shape));
+        assert_eq!(RAN.load(Ordering::Relaxed) - ran, TREES * nodes(*shape));
+    });
 }
 
 /// Restored, and some of the trees read.
@@ -175,13 +172,11 @@ fn scratch(bencher: divan::Bencher, shape: &Shape) {
 fn restore_read(bencher: divan::Bencher, case: &Case) {
     let snapshot = snapshot(case.shape);
     let trees = TREES * case.read / 1000;
-    bencher
-        .with_inputs(TestDb::default)
-        .bench_local_refs(|db| {
-            let ran = RAN.load(Ordering::Relaxed);
-            black_box(timed_restored(db, &snapshot, trees, case.spread));
-            assert_eq!(RAN.load(Ordering::Relaxed), ran);
-        });
+    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
+        let ran = RAN.load(Ordering::Relaxed);
+        black_box(timed_restored(db, &snapshot, trees, case.spread));
+        assert_eq!(RAN.load(Ordering::Relaxed), ran);
+    });
 }
 
 #[salsa::input(persist)]
@@ -265,12 +260,7 @@ fn timed_scratch(db: &mut TestDb, shape: Shape) -> usize {
 
 /// What `restore_read` times.
 #[inline(never)]
-fn timed_restored(
-    db: &mut TestDb,
-    snapshot: &[u8],
-    trees: usize,
-    spread: bool,
-) -> usize {
+fn timed_restored(db: &mut TestDb, snapshot: &[u8], trees: usize, spread: bool) -> usize {
     restore(db, snapshot);
     read_trees(db, trees, spread)
 }

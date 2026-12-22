@@ -1,9 +1,20 @@
-
 //! Reject an interned value whose dependency was lost when validation displaced its memo.
 
 use salsa::{Database, Setter};
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Value<'static>> + salsa::Has<payload> + salsa::Has<consumer> + salsa::Has<recursive_reader> + salsa::Has<producer> + salsa::Has<condition> + salsa::Has<outer> + salsa::Has<dependency> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Input>
+    + salsa::Has<Value<'static>>
+    + salsa::Has<payload>
+    + salsa::Has<consumer>
+    + salsa::Has<recursive_reader>
+    + salsa::Has<producer>
+    + salsa::Has<condition>
+    + salsa::Has<outer>
+    + salsa::Has<dependency>
+{
+}
 
 #[salsa::db(jars(Input, Value<'static>, payload, consumer, recursive_reader, producer, condition, outer, dependency))]
 #[derive(Default, Clone)]

@@ -1,8 +1,10 @@
-
 use salsa::{Database as Db, Setter};
 use test_log::test;
 
-trait Needs: salsa::Database + Db + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<tracked_fn> {}
+trait Needs:
+    salsa::Database + Db + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<tracked_fn>
+{
+}
 
 #[salsa::db(jars(MyInput, MyTracked<'static>, tracked_fn))]
 #[derive(Default, Clone)]

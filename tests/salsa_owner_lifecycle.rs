@@ -9,7 +9,26 @@ use std::sync::{Arc, Mutex};
 use salsa::plumbing::{AsId, FromId, ZalsaDatabase};
 use salsa::{Database, Id, QueryOwnership, Setter, SpillKey, SpillStore, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Arguments<'static>> + salsa::Has<Reusable<'static>> + salsa::Has<Assigned<'static>> + salsa::Has<transient> + salsa::Has<persisted> + salsa::Has<volatile> + salsa::Has<cycle> + salsa::Has<limited> + salsa::Has<interruptible> + salsa::Has<keys> + salsa::Has<reused_payload> + salsa::Has<assigned> + salsa::Has<assign> + salsa::Has<cancellable> + salsa::Has<immediate_fallback> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Source>
+    + salsa::Has<Arguments<'static>>
+    + salsa::Has<Reusable<'static>>
+    + salsa::Has<Assigned<'static>>
+    + salsa::Has<transient>
+    + salsa::Has<persisted>
+    + salsa::Has<volatile>
+    + salsa::Has<cycle>
+    + salsa::Has<limited>
+    + salsa::Has<interruptible>
+    + salsa::Has<keys>
+    + salsa::Has<reused_payload>
+    + salsa::Has<assigned>
+    + salsa::Has<assign>
+    + salsa::Has<cancellable>
+    + salsa::Has<immediate_fallback>
+{
+}
 
 impl Needs for Db {}
 
@@ -433,8 +452,7 @@ fn reused_owners(db: &impl Needs, id: Id) -> QueryOwnership {
 fn slot_reuse_detaches_old_generations_before_indexing_new_memos() {
     let _fixture = FIXTURE.lock().unwrap();
     let (mut db, root, source, _) = fixture();
-    salsa::register_query_ownership::<reused_payload, Db>(&mut db, reused_owners)
-        .unwrap();
+    salsa::register_query_ownership::<reused_payload, Db>(&mut db, reused_owners).unwrap();
     let mut markers = Vec::new();
     let mut reused = false;
     for revision in 0..5 {
@@ -512,9 +530,11 @@ fn incompatible_snapshot_versions_fail_before_loading_memos() {
     // stamps as they were, which is no longer written or read.
     for encoded in ["[0]", "[1]", "[6]", "{\"format\":6}"] {
         let mut db = Db::default();
-        let error =
-            salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(encoded))
-                .unwrap_err();
+        let error = salsa::PersistenceExt::deserialize(
+            &mut db,
+            &mut serde_json::Deserializer::from_str(encoded),
+        )
+        .unwrap_err();
         assert!(
             error.to_string().contains("ownership format") || error.to_string().contains("format"),
             "{error}"

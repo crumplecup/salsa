@@ -1,7 +1,13 @@
 #![cfg(feature = "salsa_unstable")]
 
-
-trait Needs: salsa::Database + salsa::Has<InternedStruct<'static>> + salsa::Has<InputStruct> + salsa::Has<TrackedStruct<'static>> + salsa::Has<tracked_fn> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<InternedStruct<'static>>
+    + salsa::Has<InputStruct>
+    + salsa::Has<TrackedStruct<'static>>
+    + salsa::Has<tracked_fn>
+{
+}
 
 #[salsa::db(jars(InternedStruct<'static>, InputStruct, TrackedStruct<'static>, tracked_fn))]
 #[derive(Default, Clone)]

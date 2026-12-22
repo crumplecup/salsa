@@ -19,9 +19,16 @@
 use crate::sync;
 use crate::sync::thread;
 
-use salsa::{Setter as _};
+use salsa::Setter as _;
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Input>
+    + salsa::Has<query_a>
+    + salsa::Has<query_b>
+    + salsa::Has<query_c>
+{
+}
 
 #[salsa::db(jars(Input, query_a, query_b, query_c))]
 #[derive(Default, Clone)]
@@ -80,8 +87,7 @@ fn initial(
 fn the_test() {
     crate::sync::check(move || {
         // This is a bit silly but it works around https://github.com/awslabs/shuttle/issues/192
-        static INITIALIZE: sync::Mutex<Option<(TestDb, Input)>> =
-            sync::Mutex::new(None);
+        static INITIALIZE: sync::Mutex<Option<(TestDb, Input)>> = sync::Mutex::new(None);
 
         fn get_db(f: impl FnOnce(&TestDb, Input)) -> (TestDb, Input) {
             let mut shared = INITIALIZE.lock().unwrap();

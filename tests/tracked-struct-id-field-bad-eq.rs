@@ -1,10 +1,12 @@
-
 //! Test an id field whose `PartialEq` impl is always true.
 
 use salsa::Setter;
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<the_fn> {}
+trait Needs:
+    salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<the_fn>
+{
+}
 
 #[salsa::db(jars(MyInput, MyTracked<'static>, the_fn))]
 #[derive(Default, Clone)]

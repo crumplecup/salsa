@@ -1,4 +1,3 @@
-
 //! Regression test for a panic when reusing an interned value created by `cycle_initial`.
 //!
 //! Previously, the initializer's reads were recorded only on the calling query, leaving the
@@ -23,7 +22,15 @@
 
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Interned<'static>> + salsa::Has<head> + salsa::Has<reader> + salsa::Has<consume> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Input>
+    + salsa::Has<Interned<'static>>
+    + salsa::Has<head>
+    + salsa::Has<reader>
+    + salsa::Has<consume>
+{
+}
 
 #[salsa::db(jars(Input, Interned<'static>, head, reader, consume))]
 #[derive(Default, Clone)]

@@ -3,8 +3,10 @@
 #![deny(unused_lifetimes)]
 #![cfg(feature = "persistence")]
 
-
-trait Needs: salsa::Database + salsa::Has<Call> + salsa::Has<Call_big> + salsa::Has<Call_small> {}
+trait Needs:
+    salsa::Database + salsa::Has<Call> + salsa::Has<Call_big> + salsa::Has<Call_small>
+{
+}
 
 #[salsa::db(jars(Call, Call_big, Call_small))]
 #[derive(Default, Clone)]

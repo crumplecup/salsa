@@ -2,7 +2,7 @@
 #![cfg(not(shuttle))]
 
 //! Test for panic in cycle recovery function, in cross-thread cycle.
-use crate::setup::{KnobsDatabase};
+use crate::setup::KnobsDatabase;
 
 trait Needs: salsa::Database + KnobsDatabase + salsa::Has<query_a> + salsa::Has<query_b> {}
 

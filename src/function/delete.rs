@@ -61,7 +61,10 @@ impl<M> Logged<M> {
 
     /// The memo as the box it was made as, through the exclusive reclamation of the storage that has the ingredient whose log it came out
     /// of: there is no other storage to give, and nothing to compare (see [`Expired::of_own_log`]).
-    pub(super) fn reclaim<Db: Database>(self, access: crate::zalsa::OwnReclamation<'_, '_, Db>) -> Box<M> {
+    pub(super) fn reclaim<Db: Database>(
+        self,
+        access: crate::zalsa::OwnReclamation<'_, '_, Db>,
+    ) -> Box<M> {
         let expired = Expired::of_own_log(access);
         let allocation = Retiring(self.0.into_raw().cast());
         expired.reclaim(allocation)
@@ -208,7 +211,10 @@ type Published = Option<(
 #[cfg(feature = "persistence")]
 impl Expired {
     /// A published allocation has none after an exclusive revision boundary in its storage.
-    fn by_revision<Db: Database>(published: Published, zalsa: &crate::zalsa::Zalsa<Db>) -> Option<Self> {
+    fn by_revision<Db: Database>(
+        published: Published,
+        zalsa: &crate::zalsa::Zalsa<Db>,
+    ) -> Option<Self> {
         published
             .is_none_or(|(storage, revision)| {
                 storage == zalsa.nonce() && revision < zalsa.current_revision()
@@ -495,7 +501,10 @@ impl<T> SharedBox<T> {
     /// A fresh allocation as if published in `zalsa`, so tests can hold aliases to it. A published
     /// owner is only ever less able to free than one that is not.
     #[cfg(all(test, not(shuttle)))]
-    pub(super) fn published<Db: crate::Database>(value: Box<T>, zalsa: &crate::zalsa::Zalsa<Db>) -> Self {
+    pub(super) fn published<Db: crate::Database>(
+        value: Box<T>,
+        zalsa: &crate::zalsa::Zalsa<Db>,
+    ) -> Self {
         #[cfg(not(feature = "persistence"))]
         let _ = zalsa;
         Self {
@@ -570,7 +579,10 @@ impl<T> SharedBox<T> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(super) fn try_into_box<Db: Database>(self, zalsa: &crate::zalsa::Zalsa<Db>) -> Result<Box<T>, Self> {
+    pub(super) fn try_into_box<Db: Database>(
+        self,
+        zalsa: &crate::zalsa::Zalsa<Db>,
+    ) -> Result<Box<T>, Self> {
         match Expired::by_revision(self.publication, zalsa) {
             Some(expired) => Ok(expired.reclaim(Retiring(self.into_raw()))),
             None => Err(self),
@@ -843,7 +855,8 @@ mod tests {
     #[cfg(feature = "persistence")]
     #[test]
     fn a_logged_memo_is_reclaimed_by_the_reclamation_of_its_own_storage() {
-        let mut zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
+        let mut zalsa =
+            crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
         let drops = Arc::new(AtomicUsize::new(0));
         let owner = SharedBox::published(Box::new(CountDrop(drops.clone())), &zalsa);
         let pointer = owner.pointer();
@@ -881,7 +894,8 @@ mod tests {
 
     #[test]
     fn unwinding_retires_published_allocations_without_invalidating_readers() {
-        let zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
+        let zalsa =
+            crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
         let drops = Arc::new(AtomicUsize::new(0));
         let owner = SharedBox::published(Box::new(CountDrop(drops.clone())), &zalsa);
         let pointer = owner.pointer();
@@ -901,7 +915,8 @@ mod tests {
     #[cfg(feature = "persistence")]
     #[test]
     fn replacing_duplicate_variants_preserves_readers_until_exclusive_cleanup() {
-        let zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
+        let zalsa =
+            crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
         let drops = Arc::new(AtomicUsize::new(0));
         let owner = SharedBox::published(Box::new(CountDrop(drops.clone())), &zalsa);
         let pointer = owner.pointer();
@@ -923,7 +938,8 @@ mod tests {
 
     #[test]
     fn dropping_a_published_owner_outside_retirement_leaks_instead_of_freeing() {
-        let zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
+        let zalsa =
+            crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
         let drops = Arc::new(AtomicUsize::new(0));
         let owner = SharedBox::published(Box::new(CountDrop(drops.clone())), &zalsa);
         let pointer = owner.pointer();
@@ -940,7 +956,8 @@ mod tests {
 
     #[test]
     fn dropping_a_queue_frees_its_retired_allocations() {
-        let zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
+        let zalsa =
+            crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
         let drops = Arc::new(AtomicUsize::new(0));
         let owner = SharedBox::published(Box::new(CountDrop(drops.clone())), &zalsa);
         let queue = DeletedEntries::default();
@@ -987,8 +1004,10 @@ mod tests {
     #[cfg(feature = "persistence")]
     #[test]
     fn published_allocations_require_a_revision_boundary_in_their_own_storage() {
-        let mut zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
-        let mut foreign = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
+        let mut zalsa =
+            crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
+        let mut foreign =
+            crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
         let owner = SharedBox::published(Box::new(String::from("still borrowed")), &zalsa);
         let pointer = owner.pointer();
         // SAFETY: This reader's last use precedes the owning storage's revision change.
@@ -1015,7 +1034,8 @@ mod tests {
         fn send_and_sync<T: Send + Sync>() {}
         send_and_sync::<DeletedEntries<CountDrop>>();
 
-        let zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
+        let zalsa =
+            crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(None);
         let drops = Arc::new(AtomicUsize::new(0));
         let push = |queue: &DeletedEntries<CountDrop>| {
             queue.push_owned(SharedBox::published(

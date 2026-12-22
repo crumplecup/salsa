@@ -256,14 +256,15 @@ fn segmented_callbacks_accept_boxed_errors_and_reports() {
     let mut db = new_db();
     let source: Box<dyn Error + Send + Sync> = Box::new(io::Error::from_raw_os_error(13));
     let line = line!() + 2;
-    let error =
-        salsa::PersistenceExt::try_save_segments(&mut db, |_| Err(source), |_, _| Ok(())).unwrap_err();
+    let error = salsa::PersistenceExt::try_save_segments(&mut db, |_| Err(source), |_, _| Ok(()))
+        .unwrap_err();
     assert_eq!(error.location().line(), line);
     let source = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
     assert_eq!(source.raw_os_error(), Some(13));
 
     let source = eyre::Report::new(io::Error::from_raw_os_error(28)).wrap_err("writing snapshot");
-    let error = salsa::PersistenceExt::try_save_segments(&mut db, |_| Err::<(), _>(source), |_, _| Ok(()));
+    let error =
+        salsa::PersistenceExt::try_save_segments(&mut db, |_| Err::<(), _>(source), |_, _| Ok(()));
     let report = eyre::Report::new(error.unwrap_err());
     assert!(format!("{report:?}").contains("writing snapshot"));
     assert!(
@@ -284,7 +285,8 @@ fn successful_typed_saves_match_legacy_encodings() {
     assert_eq!(save(&mut db).unwrap(), json);
     let msgpack = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     let mut bytes = Vec::new();
-    salsa::PersistenceExt::try_serialize(&mut db, &mut rmp_serde::Serializer::new(&mut bytes)).unwrap();
+    salsa::PersistenceExt::try_serialize(&mut db, &mut rmp_serde::Serializer::new(&mut bytes))
+        .unwrap();
     assert_eq!(bytes, msgpack);
 
     let mut legacy = Vec::new();

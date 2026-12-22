@@ -10,10 +10,108 @@ use salsa::{Database, Setter, Storage};
 use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "accumulator")]
-trait Needs: salsa::Database + TestDb + salsa::Has<State> + salsa::Has<Order> + salsa::Has<Key<'static>> + salsa::Has<TransientKey<'static>> + salsa::Has<Diagnostic> + salsa::Has<TransientDiagnostic> + salsa::Has<Scratch<'static>> + salsa::Has<SavedScratch<'static>> + salsa::Has<HistoricalOutput<'static>> + salsa::Has<transient_key> + salsa::Has<leaf> + salsa::Has<output_leaf> + salsa::Has<specified> + salsa::Has<forwarding> + salsa::Has<root> + salsa::Has<native_producer> + salsa::Has<native_constant> + salsa::Has<native_left> + salsa::Has<native_right> + salsa::Has<native_root> + salsa::Has<native_changing_root> + salsa::Has<native_fingerprint> + salsa::Has<native_cutoff_root> + salsa::Has<native_output> + salsa::Has<native_output_root> + salsa::Has<native_output_consumer> + salsa::Has<persisted_output_root> + salsa::Has<native_output_variant_root> + salsa::Has<transient_producer> + salsa::Has<transient_root> + salsa::Has<transient_key_producer> + salsa::Has<transient_key_root> + salsa::Has<native_output_only> + salsa::Has<native_output_only_root> + salsa::Has<native_output_with_reader> + salsa::Has<native_output_with_reader_root> + salsa::Has<historical_shared> + salsa::Has<historical_left> + salsa::Has<historical_right> + salsa::Has<historical_creator> + salsa::Has<historical_root> + salsa::Has<historical_wrapper> + salsa::Has<historical_value_child> + salsa::Has<historical_value_parent> + salsa::Has<historical_transient> + salsa::Has<historical_transient_root> {}
+trait Needs:
+    salsa::Database
+    + TestDb
+    + salsa::Has<State>
+    + salsa::Has<Order>
+    + salsa::Has<Key<'static>>
+    + salsa::Has<TransientKey<'static>>
+    + salsa::Has<Diagnostic>
+    + salsa::Has<TransientDiagnostic>
+    + salsa::Has<Scratch<'static>>
+    + salsa::Has<SavedScratch<'static>>
+    + salsa::Has<HistoricalOutput<'static>>
+    + salsa::Has<transient_key>
+    + salsa::Has<leaf>
+    + salsa::Has<output_leaf>
+    + salsa::Has<specified>
+    + salsa::Has<forwarding>
+    + salsa::Has<root>
+    + salsa::Has<native_producer>
+    + salsa::Has<native_constant>
+    + salsa::Has<native_left>
+    + salsa::Has<native_right>
+    + salsa::Has<native_root>
+    + salsa::Has<native_changing_root>
+    + salsa::Has<native_fingerprint>
+    + salsa::Has<native_cutoff_root>
+    + salsa::Has<native_output>
+    + salsa::Has<native_output_root>
+    + salsa::Has<native_output_consumer>
+    + salsa::Has<persisted_output_root>
+    + salsa::Has<native_output_variant_root>
+    + salsa::Has<transient_producer>
+    + salsa::Has<transient_root>
+    + salsa::Has<transient_key_producer>
+    + salsa::Has<transient_key_root>
+    + salsa::Has<native_output_only>
+    + salsa::Has<native_output_only_root>
+    + salsa::Has<native_output_with_reader>
+    + salsa::Has<native_output_with_reader_root>
+    + salsa::Has<historical_shared>
+    + salsa::Has<historical_left>
+    + salsa::Has<historical_right>
+    + salsa::Has<historical_creator>
+    + salsa::Has<historical_root>
+    + salsa::Has<historical_wrapper>
+    + salsa::Has<historical_value_child>
+    + salsa::Has<historical_value_parent>
+    + salsa::Has<historical_transient>
+    + salsa::Has<historical_transient_root>
+{
+}
 
 #[cfg(not(feature = "accumulator"))]
-trait Needs: salsa::Database + TestDb + salsa::Has<State> + salsa::Has<Order> + salsa::Has<Key<'static>> + salsa::Has<TransientKey<'static>> + salsa::Has<Scratch<'static>> + salsa::Has<SavedScratch<'static>> + salsa::Has<HistoricalOutput<'static>> + salsa::Has<transient_key> + salsa::Has<leaf> + salsa::Has<output_leaf> + salsa::Has<specified> + salsa::Has<forwarding> + salsa::Has<root> + salsa::Has<native_producer> + salsa::Has<native_constant> + salsa::Has<native_left> + salsa::Has<native_right> + salsa::Has<native_root> + salsa::Has<native_changing_root> + salsa::Has<native_fingerprint> + salsa::Has<native_cutoff_root> + salsa::Has<native_output> + salsa::Has<native_output_root> + salsa::Has<native_output_consumer> + salsa::Has<persisted_output_root> + salsa::Has<native_output_variant_root> + salsa::Has<transient_producer> + salsa::Has<transient_root> + salsa::Has<transient_key_producer> + salsa::Has<transient_key_root> + salsa::Has<native_output_only> + salsa::Has<native_output_only_root> + salsa::Has<native_output_with_reader> + salsa::Has<native_output_with_reader_root> + salsa::Has<historical_shared> + salsa::Has<historical_left> + salsa::Has<historical_right> + salsa::Has<historical_creator> + salsa::Has<historical_root> + salsa::Has<historical_wrapper> + salsa::Has<historical_value_child> + salsa::Has<historical_value_parent> + salsa::Has<historical_transient> + salsa::Has<historical_transient_root> {}
+trait Needs:
+    salsa::Database
+    + TestDb
+    + salsa::Has<State>
+    + salsa::Has<Order>
+    + salsa::Has<Key<'static>>
+    + salsa::Has<TransientKey<'static>>
+    + salsa::Has<Scratch<'static>>
+    + salsa::Has<SavedScratch<'static>>
+    + salsa::Has<HistoricalOutput<'static>>
+    + salsa::Has<transient_key>
+    + salsa::Has<leaf>
+    + salsa::Has<output_leaf>
+    + salsa::Has<specified>
+    + salsa::Has<forwarding>
+    + salsa::Has<root>
+    + salsa::Has<native_producer>
+    + salsa::Has<native_constant>
+    + salsa::Has<native_left>
+    + salsa::Has<native_right>
+    + salsa::Has<native_root>
+    + salsa::Has<native_changing_root>
+    + salsa::Has<native_fingerprint>
+    + salsa::Has<native_cutoff_root>
+    + salsa::Has<native_output>
+    + salsa::Has<native_output_root>
+    + salsa::Has<native_output_consumer>
+    + salsa::Has<persisted_output_root>
+    + salsa::Has<native_output_variant_root>
+    + salsa::Has<transient_producer>
+    + salsa::Has<transient_root>
+    + salsa::Has<transient_key_producer>
+    + salsa::Has<transient_key_root>
+    + salsa::Has<native_output_only>
+    + salsa::Has<native_output_only_root>
+    + salsa::Has<native_output_with_reader>
+    + salsa::Has<native_output_with_reader_root>
+    + salsa::Has<historical_shared>
+    + salsa::Has<historical_left>
+    + salsa::Has<historical_right>
+    + salsa::Has<historical_creator>
+    + salsa::Has<historical_root>
+    + salsa::Has<historical_wrapper>
+    + salsa::Has<historical_value_child>
+    + salsa::Has<historical_value_parent>
+    + salsa::Has<historical_transient>
+    + salsa::Has<historical_transient_root>
+{
+}
 
 impl Needs for Db {}
 
@@ -156,8 +254,11 @@ fn roundtrip(db: &mut Db, binary: bool) -> Db {
     let mut restored = Db::default();
     if binary {
         let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(db)).unwrap();
-        salsa::PersistenceExt::deserialize(&mut restored, &mut rmp_serde::Deserializer::new(&bytes[..]))
-            .unwrap();
+        salsa::PersistenceExt::deserialize(
+            &mut restored,
+            &mut rmp_serde::Deserializer::new(&bytes[..]),
+        )
+        .unwrap();
     } else {
         let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).unwrap();
         salsa::PersistenceExt::deserialize(
@@ -344,9 +445,11 @@ fn native_roundtrip(db: &mut Db, format: usize) -> Db {
     .unwrap();
     let mut restored = Db::default();
     if format == 2 {
-        let mut txn =
-            salsa::PersistenceExt::begin_restore(&mut restored, serde_json::from_str(&header).unwrap())
-                .unwrap();
+        let mut txn = salsa::PersistenceExt::begin_restore(
+            &mut restored,
+            serde_json::from_str(&header).unwrap(),
+        )
+        .unwrap();
         for (segment, text) in parts {
             txn.restore_segment(
                 segment.index,

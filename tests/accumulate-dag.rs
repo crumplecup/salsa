@@ -6,7 +6,15 @@ use expect_test::expect;
 use salsa::{Accumulator, Database};
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<Log> + salsa::Has<push_logs> + salsa::Has<push_a_logs> + salsa::Has<push_b_logs> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<MyInput>
+    + salsa::Has<Log>
+    + salsa::Has<push_logs>
+    + salsa::Has<push_a_logs>
+    + salsa::Has<push_b_logs>
+{
+}
 
 #[salsa::db(jars(MyInput, Log, push_logs, push_a_logs, push_b_logs))]
 #[derive(Default, Clone)]

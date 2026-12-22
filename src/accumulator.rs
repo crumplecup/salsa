@@ -116,7 +116,7 @@ impl<Db: crate::Database, A: Accumulator> Jar<Db> for JarImpl<A> {
     type Deps = ();
     type Ingredients = IngredientImpl<A>;
 
-        fn create_ingredients<W: crate::storage_layout::Wires<Self::Deps>>(
+    fn create_ingredients<W: crate::storage_layout::Wires<Self::Deps>>(
         first_index: IngredientIndex,
         _wiring: &W,
     ) -> IngredientImpl<A> {
@@ -178,12 +178,7 @@ impl<A: Accumulator, Db: Database> Ingredient<Db> for IngredientImpl<A> {
         self.index
     }
 
-    fn maybe_changed_after(
-        &self,
-        _db: &Db,
-        _input: Id,
-        _revision: Revision,
-    ) -> VerifyResult {
+    fn maybe_changed_after(&self, _db: &Db, _input: Id, _revision: Revision) -> VerifyResult {
         // Nothing makes an edge to an accumulator: what is read of one is a field. If one is found, what it holds is not known, which is
         // what changed means: the query that has the edge runs again.
         debug_assert!(
@@ -205,7 +200,6 @@ impl<A: Accumulator, Db: Database> Ingredient<Db> for IngredientImpl<A> {
     fn is_accumulator(&self) -> bool {
         true
     }
-
 }
 
 #[cfg(feature = "persistence")]

@@ -1,4 +1,3 @@
-
 //! An immediate fallback discards the previous participant value and its dependencies.
 
 mod common;
@@ -6,14 +5,14 @@ mod common;
 use common::LogDatabase;
 use salsa::Setter;
 
-trait Needs: salsa::Database + LogDatabase + salsa::Has<Input> + salsa::Has<choose> + salsa::Has<value> {}
+trait Needs:
+    salsa::Database + LogDatabase + salsa::Has<Input> + salsa::Has<choose> + salsa::Has<value>
+{
+}
 
 common::logger_database!(jars(Input, choose, value));
 
 impl Needs for LoggerDatabase {}
-
-
-
 
 #[salsa::input]
 struct Input {

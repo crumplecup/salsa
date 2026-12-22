@@ -17,7 +17,11 @@ fn hello() {
     struct False<'db> {}
 
     trait Needs:
-        salsa::Database + salsa::Has<Bool> + salsa::Has<True<'static>> + salsa::Has<False<'static>> + salsa::Has<hello>
+        salsa::Database
+        + salsa::Has<Bool>
+        + salsa::Has<True<'static>>
+        + salsa::Has<False<'static>>
+        + salsa::Has<hello>
     {
     }
 

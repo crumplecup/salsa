@@ -1,4 +1,3 @@
-
 //! Initializers can depend on provisional results from an already established cycle.
 //!
 //! This pattern is strongly discouraged, but occurs in real-world code, including ty's annotation
@@ -22,14 +21,14 @@ use crate::common::LogDatabase;
 
 mod common;
 
-trait Needs: salsa::Database + LogDatabase + salsa::Has<Input> + salsa::Has<outer> + salsa::Has<inner> {}
+trait Needs:
+    salsa::Database + LogDatabase + salsa::Has<Input> + salsa::Has<outer> + salsa::Has<inner>
+{
+}
 
 common::logger_database!(jars(Input, outer, inner));
 
 impl Needs for LoggerDatabase {}
-
-
-
 
 #[salsa::input]
 struct Input {

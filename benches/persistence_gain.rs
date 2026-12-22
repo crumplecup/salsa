@@ -36,7 +36,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Row> + salsa::Has<Sheet> + salsa::Has<Settings> + salsa::Has<render> + salsa::Has<row_sum> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Cell>
+    + salsa::Has<Row>
+    + salsa::Has<Sheet>
+    + salsa::Has<Settings>
+    + salsa::Has<render>
+    + salsa::Has<row_sum>
+{
+}
 
 #[salsa::db(jars(Cell, Row, Sheet, Settings, render, row_sum))]
 #[derive(Default, Clone)]
@@ -122,69 +131,59 @@ const CASES: &[Case] = &[
 /// Everything computed from nothing: the baseline.
 #[divan::bench(args = WORKS, sample_count = SAMPLES, sample_size = 1)]
 fn scratch(bencher: divan::Bencher, work: usize) {
-    bencher
-        .with_inputs(TestDb::default)
-        .bench_local_refs(|db| {
-            let ran = RENDERED.load(Ordering::Relaxed);
-            let sum = timed_scratch(db, work, ROWS);
-            assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, CELLS);
-            black_box(sum);
-        });
+    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
+        let ran = RENDERED.load(Ordering::Relaxed);
+        let sum = timed_scratch(db, work, ROWS);
+        assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, CELLS);
+        black_box(sum);
+    });
 }
 
 /// A tenth of the rows computed from nothing.
 #[divan::bench(args = WORKS, sample_count = SAMPLES, sample_size = 1)]
 fn scratch_partial(bencher: divan::Bencher, work: usize) {
-    bencher
-        .with_inputs(TestDb::default)
-        .bench_local_refs(|db| {
-            let ran = RENDERED.load(Ordering::Relaxed);
-            let sum = timed_scratch(db, work, ROWS / 10);
-            assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, CELLS / 10);
-            black_box(sum);
-        });
+    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
+        let ran = RENDERED.load(Ordering::Relaxed);
+        let sum = timed_scratch(db, work, ROWS / 10);
+        assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, CELLS / 10);
+        black_box(sum);
+    });
 }
 
 /// Restored, and nothing changed.
 #[divan::bench(args = WORKS, sample_count = SAMPLES, sample_size = 1)]
 fn restore_unchanged(bencher: divan::Bencher, work: usize) {
     let snapshot = snapshot(work);
-    bencher
-        .with_inputs(TestDb::default)
-        .bench_local_refs(|db| {
-            let ran = RENDERED.load(Ordering::Relaxed);
-            let sum = timed_restored(db, &snapshot, ROWS);
-            assert_eq!(RENDERED.load(Ordering::Relaxed), ran);
-            black_box(sum);
-        });
+    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
+        let ran = RENDERED.load(Ordering::Relaxed);
+        let sum = timed_restored(db, &snapshot, ROWS);
+        assert_eq!(RENDERED.load(Ordering::Relaxed), ran);
+        black_box(sum);
+    });
 }
 
 /// Restored, and a tenth of the rows read: the rest are not decoded.
 #[divan::bench(args = WORKS, sample_count = SAMPLES, sample_size = 1)]
 fn restore_partial(bencher: divan::Bencher, work: usize) {
     let snapshot = snapshot(work);
-    bencher
-        .with_inputs(TestDb::default)
-        .bench_local_refs(|db| {
-            let ran = RENDERED.load(Ordering::Relaxed);
-            let sum = timed_restored(db, &snapshot, ROWS / 10);
-            assert_eq!(RENDERED.load(Ordering::Relaxed), ran);
-            black_box(sum);
-        });
+    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
+        let ran = RENDERED.load(Ordering::Relaxed);
+        let sum = timed_restored(db, &snapshot, ROWS / 10);
+        assert_eq!(RENDERED.load(Ordering::Relaxed), ran);
+        black_box(sum);
+    });
 }
 
 /// Restored, some cells changed, and everything read.
 #[divan::bench(args = CASES, sample_count = SAMPLES, sample_size = 1)]
 fn restore_then_edit(bencher: divan::Bencher, case: &Case) {
     let snapshot = snapshot(case.work);
-    bencher
-        .with_inputs(TestDb::default)
-        .bench_local_refs(|db| {
-            let ran = RENDERED.load(Ordering::Relaxed);
-            let (sum, edited) = timed_restored_edit(db, &snapshot, case.changed);
-            assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, edited);
-            black_box(sum);
-        });
+    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
+        let ran = RENDERED.load(Ordering::Relaxed);
+        let (sum, edited) = timed_restored_edit(db, &snapshot, case.changed);
+        assert_eq!(RENDERED.load(Ordering::Relaxed) - ran, edited);
+        black_box(sum);
+    });
 }
 
 /// The same edit on a database that never left memory.
@@ -224,11 +223,9 @@ const SCALES: &[usize] = &[2_000, 10_000, 40_000];
 /// Starting over, with free queries, as the database grows: what the machinery of computing costs.
 #[divan::bench(args = SCALES, sample_count = 5, sample_size = 1)]
 fn scale_scratch(bencher: divan::Bencher, rows: usize) {
-    bencher
-        .with_inputs(TestDb::default)
-        .bench_local_refs(|db| {
-            black_box(build_and_read_rows(db, 0, rows, rows));
-        });
+    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
+        black_box(build_and_read_rows(db, 0, rows, rows));
+    });
 }
 
 /// Restoring, as the database grows, with the same free queries: what it costs a memo to be restored.
@@ -238,12 +235,10 @@ fn scale_restore(bencher: divan::Bencher, rows: usize) {
     build_and_read_rows(&mut db, 0, rows, rows);
     let snapshot = save(&mut db);
     drop(db);
-    bencher
-        .with_inputs(TestDb::default)
-        .bench_local_refs(|db| {
-            restore(db, &snapshot);
-            black_box(read_rows(db, rows));
-        });
+    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
+        restore(db, &snapshot);
+        black_box(read_rows(db, rows));
+    });
 }
 
 #[salsa::input(persist)]
@@ -302,12 +297,7 @@ fn build_and_read(db: &mut TestDb, work: usize, rows: usize) -> usize {
 }
 
 /// A sheet of `total` rows, and the answers of the first `read` of them.
-fn build_and_read_rows(
-    db: &mut TestDb,
-    work: usize,
-    total: usize,
-    read: usize,
-) -> usize {
+fn build_and_read_rows(db: &mut TestDb, work: usize, total: usize, read: usize) -> usize {
     Settings::new(db, work);
     let cells = (0..total * WIDTH)
         .map(|value| Cell::new(db, value))
@@ -363,11 +353,7 @@ fn timed_restored(db: &mut TestDb, snapshot: &[u8], rows: usize) -> usize {
 
 /// What `restore_then_edit` times: the restore, the edit, and reading everything.
 #[inline(never)]
-fn timed_restored_edit(
-    db: &mut TestDb,
-    snapshot: &[u8],
-    changed: usize,
-) -> (usize, usize) {
+fn timed_restored_edit(db: &mut TestDb, snapshot: &[u8], changed: usize) -> (usize, usize) {
     restore(db, snapshot);
     // Upstream salsa cannot run a query again after a restore until the function has been called
     // by the program, which a restored database that verifies its memos never does for the queries

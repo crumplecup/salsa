@@ -7,7 +7,16 @@
 
 use salsa::{Database, Setter, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Other> + salsa::Has<Key<'static>> + salsa::Has<derived> + salsa::Has<independent> + salsa::Has<keys> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Source>
+    + salsa::Has<Other>
+    + salsa::Has<Key<'static>>
+    + salsa::Has<derived>
+    + salsa::Has<independent>
+    + salsa::Has<keys>
+{
+}
 
 impl Needs for Db {}
 

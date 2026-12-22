@@ -1,4 +1,3 @@
-
 //! Regression test for <https://github.com/salsa-rs/salsa/issues/1337>.
 //!
 //! Cycle recovery can retain a previous iteration's result even when the current
@@ -17,7 +16,19 @@
 
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Literal<'static>> + salsa::Has<u> + salsa::Has<w> + salsa::Has<c> + salsa::Has<b> + salsa::Has<a> + salsa::Has<choose> + salsa::Has<read_previous_literal> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Input>
+    + salsa::Has<Literal<'static>>
+    + salsa::Has<u>
+    + salsa::Has<w>
+    + salsa::Has<c>
+    + salsa::Has<b>
+    + salsa::Has<a>
+    + salsa::Has<choose>
+    + salsa::Has<read_previous_literal>
+{
+}
 
 #[salsa::db(jars(Input, Literal<'static>, u, w, c, b, a, choose, read_previous_literal))]
 #[derive(Default, Clone)]
@@ -113,11 +124,7 @@ fn recover<'db>(
 }
 
 #[salsa::tracked(returns(copy))]
-fn read_previous_literal<'db>(
-    db: &'db impl Needs,
-    input: Input,
-    literal: Literal<'db>,
-) -> u32 {
+fn read_previous_literal<'db>(db: &'db impl Needs, input: Input, literal: Literal<'db>) -> u32 {
     // Changing the payload forces this query to execute during validation. The
     // previous result's dependencies must be validated before it reads the literal.
     input.payload(db);

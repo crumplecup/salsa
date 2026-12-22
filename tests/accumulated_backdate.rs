@@ -9,14 +9,19 @@ use expect_test::expect;
 use salsa::{Accumulator, Setter};
 use test_log::test;
 
-trait Needs: salsa::Database + LogDatabase + salsa::Has<File> + salsa::Has<Log> + salsa::Has<compile> + salsa::Has<parse> {}
+trait Needs:
+    salsa::Database
+    + LogDatabase
+    + salsa::Has<File>
+    + salsa::Has<Log>
+    + salsa::Has<compile>
+    + salsa::Has<parse>
+{
+}
 
 common::logger_database!(jars(File, Log, compile, parse));
 
 impl Needs for LoggerDatabase {}
-
-
-
 
 #[salsa::input(debug)]
 struct File {

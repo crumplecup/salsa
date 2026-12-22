@@ -1,4 +1,3 @@
-
 //! A value specified by a fixpoint cycle remains provisional until the cycle converges.
 
 mod common;
@@ -6,12 +5,16 @@ mod common;
 use common::LogDatabase;
 use expect_test::expect;
 
-trait Needs: salsa::Database + salsa::Has<Item<'static>> + salsa::Has<specified> + salsa::Has<read_specified> + salsa::Has<cycle> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Item<'static>>
+    + salsa::Has<specified>
+    + salsa::Has<read_specified>
+    + salsa::Has<cycle>
+{
+}
 
 common::execute_validate_logger_database!(jars(Item<'static>, specified, read_specified, cycle));
-
-
-
 
 impl Needs for ExecuteValidateLoggerDatabase {}
 

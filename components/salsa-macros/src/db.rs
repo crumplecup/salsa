@@ -18,7 +18,10 @@ pub(crate) fn db(
     let jars = syn::parse_macro_input!(args as Jars);
     let hygiene = Hygiene::from1(&input);
     let item = parse_macro_input!(input as syn::Item);
-    let db_macro = DbMacro { hygiene, entries: jars.0 };
+    let db_macro = DbMacro {
+        hygiene,
+        entries: jars.0,
+    };
     match db_macro.try_db(item) {
         Ok(v) => crate::debug::dump_tokens("db", v).into(),
         Err(e) => token_stream_with_error(input, e),
@@ -135,7 +138,9 @@ impl DbMacro {
         let mut conditions: Vec<&TokenStream> = Vec::new();
         for entry in &self.entries {
             if let Some(cfg) = &entry.cfg
-                && !conditions.iter().any(|seen| seen.to_string() == cfg.to_string())
+                && !conditions
+                    .iter()
+                    .any(|seen| seen.to_string() == cfg.to_string())
             {
                 conditions.push(cfg);
             }
@@ -202,7 +207,9 @@ impl DbMacro {
     fn layout(&self, db: &syn::Ident, zalsa: &syn::Ident, jars: &[&syn::Type]) -> TokenStream {
         let count = jars.len();
         let jar: Vec<syn::Ident> = (0..count).map(|k| format_ident!("Jar{k}")).collect();
-        let ing: Vec<syn::Ident> = (0..count).map(|k| format_ident!("Ingredients{k}")).collect();
+        let ing: Vec<syn::Ident> = (0..count)
+            .map(|k| format_ident!("Ingredients{k}"))
+            .collect();
         let first: Vec<syn::Ident> = (0..count).map(|k| format_ident!("FIRST{k}")).collect();
         let wired: Vec<syn::Ident> = (0..count).map(|k| format_ident!("wired{k}")).collect();
         let made: Vec<syn::Ident> = (0..count).map(|k| format_ident!("made{k}")).collect();

@@ -4,7 +4,23 @@
 
 use salsa::{Database as _, Setter as _};
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<MyInterned<'static>> + salsa::Has<input_to_interned> + salsa::Has<input_to_tracked> + salsa::Has<maybe_input_to_tracked> + salsa::Has<tracked_field_length> + salsa::Has<interned_field_length> + salsa::Has<input_to_string> + salsa::Has<input_to_string_get_size> + salsa::Has<input_to_length> + salsa::Has<cycle_input_to_length> + salsa::Has<input_to_tracked_tuple> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<MyInput>
+    + salsa::Has<MyTracked<'static>>
+    + salsa::Has<MyInterned<'static>>
+    + salsa::Has<input_to_interned>
+    + salsa::Has<input_to_tracked>
+    + salsa::Has<maybe_input_to_tracked>
+    + salsa::Has<tracked_field_length>
+    + salsa::Has<interned_field_length>
+    + salsa::Has<input_to_string>
+    + salsa::Has<input_to_string_get_size>
+    + salsa::Has<input_to_length>
+    + salsa::Has<cycle_input_to_length>
+    + salsa::Has<input_to_tracked_tuple>
+{
+}
 
 #[salsa::db(jars(MyInput, MyTracked<'static>, MyInterned<'static>, input_to_interned, input_to_tracked, maybe_input_to_tracked, tracked_field_length, interned_field_length, input_to_string, input_to_string_get_size, input_to_length, cycle_input_to_length, input_to_tracked_tuple))]
 #[derive(Default, Clone)]
@@ -106,10 +122,7 @@ fn string_tuple_size_of((x,): &(String,)) -> usize {
 }
 
 #[salsa::tracked(returns(copy))]
-fn input_to_tracked_tuple(
-    db: &impl Needs,
-    input: MyInput,
-) -> (MyTracked<'_>, MyTracked<'_>) {
+fn input_to_tracked_tuple(db: &impl Needs, input: MyInput) -> (MyTracked<'_>, MyTracked<'_>) {
     (
         MyTracked::new(db, input.field(db)),
         MyTracked::new(db, input.field(db)),

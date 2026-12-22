@@ -47,9 +47,9 @@ where
         &self,
         zalsa: &'z Zalsa<Db>,
     ) -> &'z IngredientImpl<C> {
-        crate::storage_layout::Headed::<Db>::head(
-            <Db as crate::zalsa::StoresJar<super::JarImpl<C>>>::jar(zalsa),
-        )
+        crate::storage_layout::Headed::<Db>::head(<Db as crate::zalsa::StoresJar<
+            super::JarImpl<C>,
+        >>::jar(zalsa))
     }
 
     fn database_key_index(&self, id: Id) -> DatabaseKeyIndex {
@@ -57,7 +57,8 @@ where
     }
 }
 
-impl<C, Db: Database + crate::zalsa::StoresJar<super::JarImpl<C>>> Ingredient<Db> for FieldIngredientImpl<C>
+impl<C, Db: Database + crate::zalsa::StoresJar<super::JarImpl<C>>> Ingredient<Db>
+    for FieldIngredientImpl<C>
 where
     C: Configuration,
 {
@@ -98,12 +99,7 @@ where
         self.index
     }
 
-    fn maybe_changed_after(
-        &self,
-        db: &Db,
-        input: Id,
-        revision: Revision,
-    ) -> VerifyResult {
+    fn maybe_changed_after(&self, db: &Db, input: Id, revision: Revision) -> VerifyResult {
         let zalsa = db.zalsa();
         let value = self.owner(zalsa).data(zalsa, input);
         VerifyResult::changed_if(value.revisions[self.field_index] > revision)
@@ -189,7 +185,8 @@ where
 }
 
 #[cfg(feature = "persistence")]
-impl<C, Db: Database + crate::zalsa::StoresJar<super::JarImpl<C>>> crate::ingredient::PersistIngredient<Db> for FieldIngredientImpl<C>
+impl<C, Db: Database + crate::zalsa::StoresJar<super::JarImpl<C>>>
+    crate::ingredient::PersistIngredient<Db> for FieldIngredientImpl<C>
 where
     C: Configuration,
 {

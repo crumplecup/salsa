@@ -1,11 +1,13 @@
-
 //! A session adopts a salsa struct once, and the queries run for it are the same queries.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Has<label> + salsa::Has<offset> {}
+trait Needs:
+    salsa::Database + salsa::Has<Cell> + salsa::Has<double> + salsa::Has<label> + salsa::Has<offset>
+{
+}
 
 #[salsa::db(jars(Cell, double, label, offset))]
 #[derive(Default, Clone)]

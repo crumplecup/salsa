@@ -1,4 +1,3 @@
-
 //! Test that a constant `tracked` fn (has no inputs)
 //! compiles and executes successfully.
 #![allow(warnings)]
@@ -20,9 +19,6 @@ struct TestDb {
 impl salsa::Database for TestDb {}
 
 common::execute_validate_logger_database!(jars(MyInput, tracked_fn));
-
-
-
 
 impl Needs for ExecuteValidateLoggerDatabase {}
 

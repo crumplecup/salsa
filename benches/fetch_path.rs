@@ -12,7 +12,15 @@ const ROOTS: usize = 256;
 
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Round> + salsa::Has<Cells> + salsa::Has<nested> + salsa::Has<root> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Cell>
+    + salsa::Has<Round>
+    + salsa::Has<Cells>
+    + salsa::Has<nested>
+    + salsa::Has<root>
+{
+}
 
 #[salsa::db(jars(Cell, Round, Cells, nested, root))]
 #[derive(Default, Clone)]

@@ -1,6 +1,4 @@
-
 //! It's possible to call a Salsa query from within a cycle recovery fn.
-
 
 trait Needs: salsa::Database + salsa::Has<fallback_value> + salsa::Has<query> {}
 

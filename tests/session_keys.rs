@@ -1,8 +1,17 @@
-
 //! Sessions with the other kinds of salsa struct as keys: tracked, interned, and a supertype of them.
 
-
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Name<'static>> + salsa::Has<Node<'static>> + salsa::Has<make> + salsa::Has<weight_of> + salsa::Has<length_of> + salsa::Has<describe> + salsa::Has<Node_tripled> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Cell>
+    + salsa::Has<Name<'static>>
+    + salsa::Has<Node<'static>>
+    + salsa::Has<make>
+    + salsa::Has<weight_of>
+    + salsa::Has<length_of>
+    + salsa::Has<describe>
+    + salsa::Has<Node_tripled>
+{
+}
 
 #[salsa::db(jars(Cell, Name<'static>, Node<'static>, make, weight_of, length_of, describe, Node_tripled))]
 #[derive(Default, Clone)]

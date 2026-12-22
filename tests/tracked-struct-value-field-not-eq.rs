@@ -1,4 +1,3 @@
-
 //! Test a field whose `PartialEq` impl is always true.
 //! This can our "last changed" data to be wrong
 //! but we *should* always reflect the final values.
@@ -6,7 +5,10 @@
 use salsa::Setter;
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<the_fn> {}
+trait Needs:
+    salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<the_fn>
+{
+}
 
 #[salsa::db(jars(MyInput, MyTracked<'static>, the_fn))]
 #[derive(Default, Clone)]

@@ -1,18 +1,17 @@
-
 mod common;
 
 use common::LogDatabase;
 use expect_test::expect;
 use salsa::Setter as _;
 
-trait Needs: salsa::Database + LogDatabase + salsa::Has<Input> + salsa::Has<abs_float> + salsa::Has<derived> {}
+trait Needs:
+    salsa::Database + LogDatabase + salsa::Has<Input> + salsa::Has<abs_float> + salsa::Has<derived>
+{
+}
 
 common::logger_database!(jars(Input, abs_float, derived));
 
 impl Needs for LoggerDatabase {}
-
-
-
 
 #[salsa::input]
 struct Input {

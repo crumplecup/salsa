@@ -1,4 +1,3 @@
-
 //! Test a field whose `PartialEq` impl is always true.
 //! This can result in us getting different results than
 //! if we were to execute from scratch.
@@ -9,12 +8,19 @@ mod common;
 use common::LogDatabase;
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<the_fn> + salsa::Has<make_tracked_struct> + salsa::Has<read_tracked_struct> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<MyInput>
+    + salsa::Has<MyTracked<'static>>
+    + salsa::Has<the_fn>
+    + salsa::Has<make_tracked_struct>
+    + salsa::Has<read_tracked_struct>
+{
+}
 
-common::execute_validate_logger_database!(jars(MyInput, MyTracked<'static>, the_fn, make_tracked_struct, read_tracked_struct));
-
-
-
+common::execute_validate_logger_database!(
+    jars(MyInput, MyTracked<'static>, the_fn, make_tracked_struct, read_tracked_struct)
+);
 
 impl Needs for ExecuteValidateLoggerDatabase {}
 

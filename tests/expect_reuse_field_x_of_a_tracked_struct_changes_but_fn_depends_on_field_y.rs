@@ -1,4 +1,3 @@
-
 //! Test that if field X of a tracked struct changes but not field Y,
 //! functions that depend on X re-execute, but those depending only on Y do not
 //! compiles and executes successfully.
@@ -9,14 +8,28 @@ use common::LogDatabase;
 use expect_test::expect;
 use salsa::Setter;
 
-trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<final_result_depends_on_x> + salsa::Has<final_result_depends_on_y> + salsa::Has<intermediate_result> {}
+trait Needs:
+    salsa::Database
+    + LogDatabase
+    + salsa::Has<MyInput>
+    + salsa::Has<MyTracked<'static>>
+    + salsa::Has<final_result_depends_on_x>
+    + salsa::Has<final_result_depends_on_y>
+    + salsa::Has<intermediate_result>
+{
+}
 
-common::logger_database!(jars(MyInput, MyTracked<'static>, final_result_depends_on_x, final_result_depends_on_y, intermediate_result));
+common::logger_database!(
+    jars(
+        MyInput,
+        MyTracked<'static>,
+        final_result_depends_on_x,
+        final_result_depends_on_y,
+        intermediate_result,
+    )
+);
 
 impl Needs for LoggerDatabase {}
-
-
-
 
 #[salsa::input(debug)]
 struct MyInput {

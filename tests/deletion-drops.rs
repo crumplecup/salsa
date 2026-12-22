@@ -1,4 +1,3 @@
-
 //! Basic deletion test:
 //!
 //! * entities not created in a revision are deleted, as is any memoized data keyed on them.
@@ -8,7 +7,13 @@ mod common;
 use salsa::Setter;
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<MyInput_create_tracked_struct> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<MyInput>
+    + salsa::Has<MyTracked<'static>>
+    + salsa::Has<MyInput_create_tracked_struct>
+{
+}
 
 #[salsa::db(jars(MyInput, MyTracked<'static>, MyInput_create_tracked_struct))]
 #[derive(Default, Clone)]

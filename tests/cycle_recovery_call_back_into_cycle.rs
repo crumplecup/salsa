@@ -1,4 +1,3 @@
-
 //! Calling back into the same cycle from your cycle recovery function _can_ work out, as long as
 //! the overall cycle still converges.
 
@@ -22,11 +21,7 @@ fn query(db: &impl Needs) -> u32 {
     if val < 5 { val + 1 } else { val }
 }
 
-fn cycle_initial(
-    _db: &impl Needs,
-    _id: salsa::Id,
-    _last_provisional_value: Option<&u32>,
-) -> u32 {
+fn cycle_initial(_db: &impl Needs, _id: salsa::Id, _last_provisional_value: Option<&u32>) -> u32 {
     0
 }
 

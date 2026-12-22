@@ -1,8 +1,4 @@
-#![cfg(all(
-    feature = "persistence",
-    feature = "inventory",
-    feature = "accumulator"
-))]
+#![cfg(all(feature = "persistence", feature = "accumulator"))]
 
 //! Optimizations must preserve the native accumulator graph independently of
 //! return-value equality: appearance, removal, execution order and DAG deduplication.
@@ -10,7 +6,21 @@
 use salsa::{Accumulator, Database, Setter, Storage};
 use std::sync::{Arc, Mutex};
 
-trait Needs: salsa::Database + TestDb + salsa::Has<State> + salsa::Has<Diagnostic> + salsa::Has<Key<'static>> + salsa::Has<leaf_query> + salsa::Has<transient> + salsa::Has<root> + salsa::Has<unsaved_producer> + salsa::Has<unsaved_parent> + salsa::Has<direct> + salsa::Has<optional> {}
+trait Needs:
+    salsa::Database
+    + TestDb
+    + salsa::Has<State>
+    + salsa::Has<Diagnostic>
+    + salsa::Has<Key<'static>>
+    + salsa::Has<leaf_query>
+    + salsa::Has<transient>
+    + salsa::Has<root>
+    + salsa::Has<unsaved_producer>
+    + salsa::Has<unsaved_parent>
+    + salsa::Has<direct>
+    + salsa::Has<optional>
+{
+}
 
 impl Needs for Db {}
 
@@ -256,7 +266,8 @@ fn saving_again_before_reading_restored_memos_retains_the_replay_requirement() {
     // but their out-of-date marker must survive this second save.
     let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     let mut db = Db::default();
-    salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(&text)).unwrap();
+    salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(&text))
+        .unwrap();
     salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
     db.certify_unchanged_memos();
     assert_eq!(diagnostics(&db), [0, 1]);

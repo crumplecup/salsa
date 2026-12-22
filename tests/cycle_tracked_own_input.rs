@@ -1,4 +1,3 @@
-
 //! Test for cycle handling where a tracked struct created in the first revision
 //! is stored in the final value of the cycle but isn't recreated in the second
 //! iteration of the creating query.
@@ -12,14 +11,29 @@ use common::LogDatabase;
 use expect_test::expect;
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<ClassNode> + salsa::Has<TypeParamNode> + salsa::Has<Class<'static>> + salsa::Has<TypeParam<'static>> + salsa::Has<infer_class> + salsa::Has<infer_type_param> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<ClassNode>
+    + salsa::Has<TypeParamNode>
+    + salsa::Has<Class<'static>>
+    + salsa::Has<TypeParam<'static>>
+    + salsa::Has<infer_class>
+    + salsa::Has<infer_type_param>
+{
+}
 
-common::event_logger_database!(jars(ClassNode, TypeParamNode, Class<'static>, TypeParam<'static>, infer_class, infer_type_param));
-
+common::event_logger_database!(
+    jars(
+        ClassNode,
+        TypeParamNode,
+        Class<'static>,
+        TypeParam<'static>,
+        infer_class,
+        infer_type_param,
+    )
+);
 
 impl Needs for EventLoggerDatabase {}
-
-
 
 #[salsa::input(debug)]
 struct ClassNode {

@@ -10,7 +10,10 @@
 use salsa::plumbing::AsId;
 use salsa::{Database, Setter, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Module<'static>> + salsa::Has<modules> {}
+trait Needs:
+    salsa::Database + salsa::Has<Source> + salsa::Has<Module<'static>> + salsa::Has<modules>
+{
+}
 
 impl Needs for Db {}
 

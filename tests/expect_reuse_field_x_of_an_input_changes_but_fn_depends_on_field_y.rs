@@ -1,4 +1,3 @@
-
 //! Test that if field X of an input changes but not field Y,
 //! functions that depend on X re-execute, but those depending only on Y do not
 //! compiles and executes successfully.
@@ -9,14 +8,18 @@ use common::LogDatabase;
 use expect_test::expect;
 use salsa::Setter;
 
-trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<result_depends_on_x> + salsa::Has<result_depends_on_y> {}
+trait Needs:
+    salsa::Database
+    + LogDatabase
+    + salsa::Has<MyInput>
+    + salsa::Has<result_depends_on_x>
+    + salsa::Has<result_depends_on_y>
+{
+}
 
 common::logger_database!(jars(MyInput, result_depends_on_x, result_depends_on_y));
 
 impl Needs for LoggerDatabase {}
-
-
-
 
 #[salsa::input(debug)]
 struct MyInput {

@@ -1,10 +1,15 @@
-
 //! Test that a `tracked` fn on a `salsa::input`
 //! compiles and executes successfully.
 #![allow(warnings)]
 
-
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<tracked_fn> + salsa::Has<tracked_fn_extra> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<MyInput>
+    + salsa::Has<MyTracked<'static>>
+    + salsa::Has<tracked_fn>
+    + salsa::Has<tracked_fn_extra>
+{
+}
 
 #[salsa::db(jars(MyInput, MyTracked<'static>, tracked_fn, tracked_fn_extra))]
 #[derive(Default, Clone)]

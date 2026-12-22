@@ -295,8 +295,11 @@ fn lazy_snapshot_decode_failures_are_typed_without_a_store() {
     assert!(text.contains(&payload));
     let corrupt = text.replacen(&payload, "\"value\":[193]", 1);
     let mut db = Db::default();
-    salsa::PersistenceExt::try_deserialize(&mut db, &mut serde_json::Deserializer::from_str(&corrupt))
-        .unwrap();
+    salsa::PersistenceExt::try_deserialize(
+        &mut db,
+        &mut serde_json::Deserializer::from_str(&corrupt),
+    )
+    .unwrap();
     salsa::set_spill_store(None);
     let error = read(&db).unwrap_err();
     assert_eq!(error.kind(), SpillErrorKind::Decode);

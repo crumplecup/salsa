@@ -10,7 +10,14 @@ use std::marker::PhantomData;
 
 use salsa::{Database, Handle, Setter, Tracer};
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Holder<'static>> + salsa::Has<borrowed> + salsa::Has<holder_of> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Input>
+    + salsa::Has<Holder<'static>>
+    + salsa::Has<borrowed>
+    + salsa::Has<holder_of>
+{
+}
 
 #[salsa::db(jars(Input, Holder<'static>, borrowed, holder_of))]
 #[derive(Default, Clone)]

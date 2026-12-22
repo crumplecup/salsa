@@ -2,7 +2,10 @@ use salsa::Setter;
 
 use crate::sync::thread;
 
-trait Needs: salsa::Database + salsa::Has<File> + salsa::Has<byte_len> + salsa::Has<line_count> {}
+trait Needs:
+    salsa::Database + salsa::Has<File> + salsa::Has<byte_len> + salsa::Has<line_count>
+{
+}
 
 crate::setup::knobs!(jars(File, byte_len, line_count));
 

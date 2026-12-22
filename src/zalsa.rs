@@ -1,10 +1,6 @@
 #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
 mod exclusive;
 
-#[cfg(feature = "persistence")]
-pub(crate) use exclusive::{MemoReclamation, OwnReclamation};
-#[cfg(feature = "persistence")]
-pub(crate) use exclusive::{MemoSlotSet, OwnedFields, OwnedSlots};
 #[doc(hidden)]
 #[cfg(feature = "persistence")]
 pub use exclusive::ExclusiveMemo;
@@ -22,6 +18,10 @@ pub use exclusive::SlotsStable;
 pub use exclusive::TrackedFieldMutation;
 #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
 pub use exclusive::{ExclusiveMemos, IngredientInspection, MemoInspection};
+#[cfg(feature = "persistence")]
+pub(crate) use exclusive::{MemoReclamation, OwnReclamation};
+#[cfg(feature = "persistence")]
+pub(crate) use exclusive::{MemoSlotSet, OwnedFields, OwnedSlots};
 
 use std::any::{Any, TypeId};
 use std::panic::RefUnwindSafe;
@@ -33,10 +33,10 @@ use rustc_hash::FxHashMap;
 use crate::DatabaseKeyIndex;
 #[cfg(feature = "persistence")]
 use crate::hash::FxHashSet;
-use crate::storage_layout::Jars;
 use crate::ingredient::{Ingredient, Jar};
 use crate::plumbing::SalsaStructInDb;
 use crate::runtime::Runtime;
+use crate::storage_layout::Jars;
 use crate::table::Table;
 use crate::table::column::SlotGuard;
 use crate::zalsa_local::ZalsaLocal;
@@ -55,7 +55,6 @@ use crate::{Database, Durability, Id, Revision};
 /// Do not implement this yourself, instead, apply the [`#[salsa::db]`](`crate::db`) macro
 /// to your database.
 pub unsafe trait ZalsaDatabase: Any + Sized + crate::storage_layout::HasJars {
-
     /// Plumbing method: access both zalsa and zalsa-local at once.
     /// More efficient if you need both as it does only a single vtable dispatch.
     #[doc(hidden)]
@@ -306,9 +305,8 @@ pub(crate) struct Store<Db: crate::storage_layout::HasJars> {
     /// Each handle gets its own runtime, but the runtimes have shared state between them.
     runtime: Runtime,
 
-    /// Storages are told apart by it: by the ingredient caches without `inventory`, as upstream, by the
-    /// memos and free slots that restoration can move between them with `persistence`, and by a
-    /// [`Detached`](crate::Detached) handle, which says whose it is.
+    /// Storages are told apart by it: by the memos and free slots that restoration can move between them with `persistence`,
+    /// and by a [`Detached`](crate::Detached) handle, which says whose it is.
     nonce: crate::nonce::Nonce<StorageNonce>,
 
     /// Tells this database's spilled values from those of the others in the process.
@@ -488,7 +486,10 @@ impl<Db: Database> RefUnwindSafe for Zalsa<Db> {}
 impl<Db: Database> Zalsa<Db> {
     /// The ingredient at `index`, as a handle that dispatches on what it is: an index that is not of this database is one with no ingredient.
     #[inline]
-    pub(crate) fn ingredient_at(&self, index: IngredientIndex) -> crate::ingredient_at::IngredientAt<'_, Db> {
+    pub(crate) fn ingredient_at(
+        &self,
+        index: IngredientIndex,
+    ) -> crate::ingredient_at::IngredientAt<'_, Db> {
         crate::ingredient_at::IngredientAt::new(self, index)
     }
 
@@ -502,9 +503,7 @@ impl<Db: Database> Zalsa<Db> {
         self.ingredient_at(index.erase())
     }
 
-    pub(crate) fn new(
-        event_callback: Option<crate::storage::EventCallback<Db>>,
-    ) -> Self {
+    pub(crate) fn new(event_callback: Option<crate::storage::EventCallback<Db>>) -> Self {
         let this = Self::with_jars(event_callback, <Db::Jars as Jars<Db>>::build());
         #[cfg(feature = "statistics")]
         for at in 0..<Db::Jars as Jars<Db>>::COUNT {
@@ -663,7 +662,10 @@ impl<Db: Database> Zalsa<Db> {
     {
         self.new_revision();
         let store = &mut self.store;
-        (<Db as StoresJar<J>>::jar_in_mut(&mut store.ingredients_vec), &mut store.runtime)
+        (
+            <Db as StoresJar<J>>::jar_in_mut(&mut store.ingredients_vec),
+            &mut store.runtime,
+        )
     }
 
     /// The ingredients of the jar `J` to change.
@@ -677,10 +679,13 @@ impl<Db: Database> Zalsa<Db> {
 
     /// The first ingredient of the jar `J` to change, and the parts of the storage that decoding what it holds is given, as the decode of
     /// an ingredient has them: for the tests of how a slot is restored.
-    #[cfg(all(test, feature = "persistence", feature = "macros", feature = "inventory", not(shuttle)))]
+    #[cfg(all(test, feature = "persistence", feature = "macros", not(shuttle)))]
     pub(crate) fn decoding_of_jar<J: Jar<Db>>(
         &mut self,
-    ) -> (&mut <J::Ingredients as crate::storage_layout::Headed<Db>>::Head, Decoding<'_>)
+    ) -> (
+        &mut <J::Ingredients as crate::storage_layout::Headed<Db>>::Head,
+        Decoding<'_>,
+    )
     where
         Db: Database + StoresJar<J>,
         J::Ingredients: crate::storage_layout::Headed<Db>,
@@ -693,7 +698,9 @@ impl<Db: Database> Zalsa<Db> {
             decoded_memos: &mut store.decoded_memos,
         };
         (
-            crate::storage_layout::Headed::head_mut(<Db as StoresJar<J>>::jar_in_mut(&mut store.ingredients_vec)),
+            crate::storage_layout::Headed::head_mut(<Db as StoresJar<J>>::jar_in_mut(
+                &mut store.ingredients_vec,
+            )),
             decoding,
         )
     }
@@ -825,8 +832,7 @@ impl<Db: Database> Zalsa<Db> {
     #[cfg(feature = "persistence")]
     #[inline]
     pub(crate) fn is_field_of_tracked_struct(&self, key: crate::DatabaseKeyIndex) -> bool {
-        self.ingredient_at(key.ingredient_index())
-            .keys_are_slots()
+        self.ingredient_at(key.ingredient_index()).keys_are_slots()
             && self
                 .ingredient_at(self.ingredient_index(key.key_index()))
                 .is_tracked_struct()
@@ -839,7 +845,9 @@ impl<Db: Database> Zalsa<Db> {
         &self,
     ) -> Vec<(IngredientIndex, &crate::table::column::StructColumns)> {
         let mut owners = Vec::new();
-        self.store.ingredients_vec.visit_each(&mut StructOwner, &mut |owner| owners.extend(owner));
+        self.store
+            .ingredients_vec
+            .visit_each(&mut StructOwner, &mut |owner| owners.extend(owner));
         owners
     }
 
@@ -965,9 +973,12 @@ impl<Db: Database> Zalsa<Db> {
     }
 
     /// Every ingredient of this storage, in the order of their indices.
-    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
-    pub(crate) fn ingredients(&self) -> impl Iterator<Item = crate::ingredient_at::IngredientAt<'_, Db>> {
-        (0..<Db::Jars as Jars<Db>>::COUNT).map(|index| self.ingredient_at(IngredientIndex::from_stored(index)))
+    #[cfg(any(test, feature = "persistence", feature = "salsa_unstable"))]
+    pub(crate) fn ingredients(
+        &self,
+    ) -> impl Iterator<Item = crate::ingredient_at::IngredientAt<'_, Db>> {
+        (0..<Db::Jars as Jars<Db>>::COUNT)
+            .map(|index| self.ingredient_at(IngredientIndex::from_stored(index)))
     }
 
     #[cfg(feature = "persistence")]
@@ -1500,10 +1511,7 @@ impl<Db: Database> Zalsa<Db> {
         self.new_revision();
         let names: Vec<&'static str> = planned
             .iter()
-            .map(|executor| {
-                self.ingredient_at(executor.ingredient_index())
-                    .debug_name()
-            })
+            .map(|executor| self.ingredient_at(executor.ingredient_index()).debug_name())
             .collect();
         crate::statistics::note_forgotten(&names);
         let mut taken = Vec::new();
@@ -1915,8 +1923,6 @@ impl<Db: Database> Drop for SaveEnds<'_, Db> {
     }
 }
 
-/// The one failure of finding a jar: this storage does not have it, which is a jar that was not registered (a database that was not given
-/// it, or a build without `inventory` that has not met it yet).
 /// Whether an ingredient is an accumulator.
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
 struct IsAccumulator;
@@ -2032,6 +2038,8 @@ impl<'de, Db: Database, D: serde::Deserializer<'de>> crate::storage_layout::Disp
     }
 
     fn absent(self) -> Self::Out {
-        Err(serde::de::Error::custom("the storage has no ingredient at this index"))
+        Err(serde::de::Error::custom(
+            "the storage has no ingredient at this index",
+        ))
     }
 }

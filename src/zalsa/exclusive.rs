@@ -386,14 +386,12 @@ impl<'db, Db: Database> MemoReader<'db, Db> {
                     return None;
                 }
                 let input = zalsa.memo_key_input(key)?;
-                if !zalsa.ingredient_at(input)
-                    .prepare_memo_key(key.key_index())
-                {
+                if !zalsa.ingredient_at(input).prepare_memo_key(key.key_index()) {
                     return None;
                 }
                 // Ordinary access retains replaced allocations and locks the slot for this
                 // revision. It is safe even when another reader computes a replacement.
-                function.memo( key.key_index())
+                function.memo(key.key_index())
             }
         }
     }
@@ -433,9 +431,7 @@ impl<'db, Db: Database> MemoReader<'db, Db> {
                 .struct_owners()
                 .into_iter()
                 .filter(|(_, columns)| columns.has_query(query))
-                .flat_map(|(input, _)| {
-                    db.zalsa().ingredient_at(input).shared_memo_ids()
-                })
+                .flat_map(|(input, _)| db.zalsa().ingredient_at(input).shared_memo_ids())
                 .collect(),
         }
     }
@@ -453,7 +449,9 @@ impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     }
 
     /// Every ingredient of this storage.
-    pub(crate) fn ingredients(&self) -> impl Iterator<Item = Inspected<'storage, Db>> + use<'storage, Db> {
+    pub(crate) fn ingredients(
+        &self,
+    ) -> impl Iterator<Item = Inspected<'storage, Db>> + use<'storage, Db> {
         let inspection = *self;
         self.zalsa
             .ingredients()
@@ -972,7 +970,8 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
                 },
             ..
         } = &mut *self.zalsa;
-        let ingredient = crate::ingredient_at::Placed::new(&*ingredients_vec, key.ingredient_index());
+        let ingredient =
+            crate::ingredient_at::Placed::new(&*ingredients_vec, key.ingredient_index());
         let (_, guard) = runtime
             .table_mut()
             .ingredient_and_guard_mut(key.key_index());
@@ -1119,9 +1118,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
 
     #[cfg(feature = "persistence")]
     pub(super) fn take_created(&mut self, index: IngredientIndex) -> Vec<Id> {
-        self.zalsa
-            .ingredient_at(index)
-            .take_created_memo_keys()
+        self.zalsa.ingredient_at(index).take_created_memo_keys()
     }
 
     #[cfg(feature = "persistence")]
@@ -1193,7 +1190,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
             if !ingredient.is_function() {
                 return Look::Answer(
                     ingredient
-                        .field_changed_at( key.key_index())
+                        .field_changed_at(key.key_index())
                         .is_some_and(|changed| changed > revision),
                 );
             }
@@ -1277,13 +1274,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     }
 }
 
-#[cfg(all(
-    test,
-    feature = "macros",
-    feature = "inventory",
-    feature = "persistence",
-    not(shuttle)
-))]
+#[cfg(all(test, feature = "macros", feature = "persistence", not(shuttle)))]
 mod field_inspection_tests {
     use crate as salsa;
     use crate::id::AsId;
@@ -1302,7 +1293,11 @@ mod field_inspection_tests {
     }
 
     trait Needs:
-        Database + salsa::Has<Setting> + salsa::Has<Output<'static>> + salsa::Has<make> + salsa::Has<payload>
+        Database
+        + salsa::Has<Setting>
+        + salsa::Has<Output<'static>>
+        + salsa::Has<make>
+        + salsa::Has<payload>
     {
     }
 

@@ -286,7 +286,11 @@ impl Macro {
     /// The name of what a method is as a function of the module: the jar that a database names. It is the type, the trait if the impl is of
     /// one, and the method, joined with underscores: `Cell_tripled`, `Cell_Display_fmt`.
     fn jar_name(&self, impl_item: &syn::ItemImpl, method: &syn::Ident) -> syn::Result<syn::Ident> {
-        let last = |path: &syn::Path| path.segments.last().map(|segment| segment.ident.to_string());
+        let last = |path: &syn::Path| {
+            path.segments
+                .last()
+                .map(|segment| segment.ident.to_string())
+        };
         let mut type_ty = &*impl_item.self_ty;
         while let syn::Type::Group(group) = type_ty {
             type_ty = &group.elem;

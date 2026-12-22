@@ -1,4 +1,3 @@
-
 //! Test that a `tracked` fn on a `salsa::input`
 //! compiles and executes successfully.
 #![allow(warnings)]
@@ -8,9 +7,23 @@ use expect_test::expect;
 
 mod common;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyInput_tracked_fn> + salsa::Has<MyInput_tracked_fn_ref> + salsa::Has<MyInput_tracked_unit> + salsa::Has<MyInput_TrackedTrait_tracked_trait_fn> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<MyInput>
+    + salsa::Has<MyInput_tracked_fn>
+    + salsa::Has<MyInput_tracked_fn_ref>
+    + salsa::Has<MyInput_tracked_unit>
+    + salsa::Has<MyInput_TrackedTrait_tracked_trait_fn>
+{
+}
 
-#[salsa::db(jars(MyInput, MyInput_tracked_fn, MyInput_tracked_fn_ref, MyInput_tracked_unit, MyInput_TrackedTrait_tracked_trait_fn))]
+#[salsa::db(jars(
+    MyInput,
+    MyInput_tracked_fn,
+    MyInput_tracked_fn_ref,
+    MyInput_tracked_unit,
+    MyInput_TrackedTrait_tracked_trait_fn
+))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -18,10 +31,13 @@ struct TestDb {
 
 impl salsa::Database for TestDb {}
 
-common::execute_validate_logger_database!(jars(MyInput, MyInput_tracked_fn, MyInput_tracked_fn_ref, MyInput_tracked_unit, MyInput_TrackedTrait_tracked_trait_fn));
-
-
-
+common::execute_validate_logger_database!(jars(
+    MyInput,
+    MyInput_tracked_fn,
+    MyInput_tracked_fn_ref,
+    MyInput_tracked_unit,
+    MyInput_TrackedTrait_tracked_trait_fn
+));
 
 impl Needs for ExecuteValidateLoggerDatabase {}
 

@@ -1,6 +1,4 @@
-
 //! Test that debug and non-debug structs compile correctly
-
 
 #[derive(Ord, PartialOrd, Eq, PartialEq, Copy, Clone, Hash, salsa::SalsaValue)]
 struct NotDebug;

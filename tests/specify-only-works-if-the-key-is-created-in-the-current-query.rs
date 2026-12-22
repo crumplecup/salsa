@@ -1,10 +1,16 @@
-
 //! Test that `specify` only works if the key is a tracked struct created in the current query.
 //! compilation succeeds but execution panics
 #![allow(warnings)]
 
-
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<tracked_struct_created_in_another_query> + salsa::Has<tracked_fn> + salsa::Has<tracked_fn_extra> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<MyInput>
+    + salsa::Has<MyTracked<'static>>
+    + salsa::Has<tracked_struct_created_in_another_query>
+    + salsa::Has<tracked_fn>
+    + salsa::Has<tracked_fn_extra>
+{
+}
 
 #[salsa::db(jars(MyInput, MyTracked<'static>, tracked_struct_created_in_another_query, tracked_fn, tracked_fn_extra))]
 #[derive(Default, Clone)]

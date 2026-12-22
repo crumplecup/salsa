@@ -1,7 +1,14 @@
-
 use salsa::Setter;
 
-trait Needs: salsa::Database + Db + salsa::Has<MyInput> + salsa::Has<dep_a_db> + salsa::Has<dep_b_db> + salsa::Has<db_field_branch_query> {}
+trait Needs:
+    salsa::Database
+    + Db
+    + salsa::Has<MyInput>
+    + salsa::Has<dep_a_db>
+    + salsa::Has<dep_b_db>
+    + salsa::Has<db_field_branch_query>
+{
+}
 
 impl Needs for ExtraFieldDatabase {}
 

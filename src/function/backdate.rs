@@ -74,7 +74,12 @@ impl MemoHeader {
         );
 
         if self.revisions.changed_at > revisions.changed_at {
-            report_backdate_violation(zalsa, index, self.revisions.changed_at, revisions.changed_at);
+            report_backdate_violation(
+                zalsa,
+                index,
+                self.revisions.changed_at,
+                revisions.changed_at,
+            );
         }
 
         revisions.changed_at = self.revisions.changed_at;

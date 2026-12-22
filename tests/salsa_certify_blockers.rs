@@ -8,7 +8,14 @@
 
 use salsa::{Database, Durability, Setter, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<reads_untracked> + salsa::Has<reads_that> + salsa::Has<reads_only_the_cell> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Cell>
+    + salsa::Has<reads_untracked>
+    + salsa::Has<reads_that>
+    + salsa::Has<reads_only_the_cell>
+{
+}
 
 impl Needs for Db {}
 

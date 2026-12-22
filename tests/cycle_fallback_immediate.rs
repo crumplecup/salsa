@@ -1,9 +1,10 @@
-
 //! It is possible to omit the `cycle_fn`, only specifying `cycle_result` in which case
 //! an immediate fallback value is used as the cycle handling opposed to doing a fixpoint resolution.
 
-
-trait Needs: salsa::Database + salsa::Has<one_o_one> + salsa::Has<two_queries1> + salsa::Has<two_queries2> {}
+trait Needs:
+    salsa::Database + salsa::Has<one_o_one> + salsa::Has<two_queries1> + salsa::Has<two_queries2>
+{
+}
 
 #[salsa::db(jars(one_o_one, two_queries1, two_queries2))]
 #[derive(Default, Clone)]

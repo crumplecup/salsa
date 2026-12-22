@@ -10,9 +10,6 @@ common::logger_database!(jars(NonPersistedInput, query));
 
 impl Needs for LoggerDatabase {}
 
-
-
-
 #[salsa::input(singleton)]
 struct NonPersistedInput {
     #[returns(copy)]

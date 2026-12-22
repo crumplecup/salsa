@@ -2,7 +2,7 @@ use std::any::Any;
 use std::fmt;
 
 use crate::Database;
-use crate::function::{VerifyResult};
+use crate::function::VerifyResult;
 use crate::hash::{FxHashSet, FxIndexSet};
 use crate::table::Table;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
@@ -113,12 +113,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// `at` is the database with its storage, given to this ingredient by the lookup that found it in that storage and to no
     /// other ingredient, so the ingredient is of that storage, and sees the database as the view it was registered with by the
     /// cast it keeps from it.
-    fn maybe_changed_after(
-        &self,
-        db: &Db,
-        input: Id,
-        revision: Revision,
-    ) -> VerifyResult;
+    fn maybe_changed_after(&self, db: &Db, input: Id, revision: Revision) -> VerifyResult;
 
     /// A number standing for what a dependency on `input` holds now, brought up to date first: the same for the same value in any process of one saved state, in which
     /// interned ids are never reused. `None` for what cannot be told so, and a result that depends on it is not given back by it (see [`crate::variants`]).
@@ -183,13 +178,23 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn accumulator_summary_changed(&self) {}
 
     #[doc(hidden)]
-    fn memo<'db>(&'db self, _zalsa: &'db Zalsa<Db>, _input: Id) -> Option<crate::function::ErasedMemo<'db>> {
+    fn memo<'db>(
+        &'db self,
+        _zalsa: &'db Zalsa<Db>,
+        _input: Id,
+    ) -> Option<crate::function::ErasedMemo<'db>> {
         None
     }
 
     /// The value specified for `output_key` is valid in the current revision, as the query `executor` that specified it was found green.
     #[doc(hidden)]
-    fn mark_validated_output(&self, _zalsa: &Zalsa<Db>, _executor: DatabaseKeyIndex, _output_key: Id) {}
+    fn mark_validated_output(
+        &self,
+        _zalsa: &Zalsa<Db>,
+        _executor: DatabaseKeyIndex,
+        _output_key: Id,
+    ) {
+    }
 
     /// Refresh and borrow the revisions of the memo at `key_index` through its owning database, for the values that accumulated in it.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]

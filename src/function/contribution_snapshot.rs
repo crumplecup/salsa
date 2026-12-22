@@ -294,9 +294,7 @@ impl SnapshotTable {
                 continue;
             }
             let child = edge.key();
-            if zalsa
-                .ingredient_at(child.ingredient_index()).is_function()
-            {
+            if zalsa.ingredient_at(child.ingredient_index()).is_function() {
                 children.insert(child);
             } else {
                 read.insert(child);
@@ -524,7 +522,11 @@ impl ContributionSnapshot {
     }
 
     /// As [`Self::matches`], taking the numbers of what it read from the pass that has them.
-    pub(crate) fn matches_in<Db: Database>(&self, db: &Db, pass: &crate::variants::KeepPass) -> bool {
+    pub(crate) fn matches_in<Db: Database>(
+        &self,
+        db: &Db,
+        pass: &crate::variants::KeepPass,
+    ) -> bool {
         self.native_keys()
             .iter()
             .all(|&key| AccumulatorGraph::validate_key(db, key))

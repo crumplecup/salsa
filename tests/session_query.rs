@@ -1,4 +1,3 @@
-
 //! A query that makes a tracked struct gives back what names it with no borrow, and what it was given
 //! is the proof that a query is running.
 
@@ -6,7 +5,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Detached, Setter};
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Node<'static>> + salsa::Has<make_node> + salsa::Has<read_node> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Cell>
+    + salsa::Has<Node<'static>>
+    + salsa::Has<make_node>
+    + salsa::Has<read_node>
+{
+}
 
 #[salsa::db(jars(Cell, Node<'static>, make_node, read_node))]
 #[derive(Default, Clone)]

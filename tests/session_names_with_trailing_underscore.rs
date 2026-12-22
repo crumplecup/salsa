@@ -3,8 +3,10 @@
 #![deny(non_snake_case)]
 #![allow(dead_code)]
 
-
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Name<'static>> + salsa::Has<Node<'static>> {}
+trait Needs:
+    salsa::Database + salsa::Has<Input> + salsa::Has<Name<'static>> + salsa::Has<Node<'static>>
+{
+}
 
 #[salsa::db(jars(Input, Name<'static>, Node<'static>))]
 #[derive(Default, Clone)]

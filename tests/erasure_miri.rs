@@ -1,4 +1,3 @@
-
 //! What the lifetime erasure and the leaked origin allocation do to memory, for Miri to watch: values that own heap
 //! data and hold the database lifetime are erased into a slot, read back, replaced, backdated and dropped, and an
 //! assigned query origin is made, replaced and freed. Run natively these only check the answers; under Miri
@@ -6,7 +5,19 @@
 
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Name<'static>> + salsa::Has<Node<'static>> + salsa::Has<Made<'static>> + salsa::Has<names> + salsa::Has<node> + salsa::Has<summary> + salsa::Has<maker> + salsa::Has<specified> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Input>
+    + salsa::Has<Name<'static>>
+    + salsa::Has<Node<'static>>
+    + salsa::Has<Made<'static>>
+    + salsa::Has<names>
+    + salsa::Has<node>
+    + salsa::Has<summary>
+    + salsa::Has<maker>
+    + salsa::Has<specified>
+{
+}
 
 #[salsa::db(jars(Input, Name<'static>, Node<'static>, Made<'static>, names, node, summary, maker, specified))]
 #[derive(Default, Clone)]

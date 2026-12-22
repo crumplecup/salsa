@@ -1,4 +1,3 @@
-
 //! Queries or inputs read within the cycle recovery function
 //! are tracked on the cycle function and don't "leak" into the
 //! function calling the query with cycle handling.
@@ -14,10 +13,7 @@ trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<entry> + salsa::Ha
 
 common::event_logger_database!(jars(Input, entry, query));
 
-
 impl Needs for EventLoggerDatabase {}
-
-
 
 #[salsa::input]
 struct Input {

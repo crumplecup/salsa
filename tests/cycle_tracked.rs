@@ -1,13 +1,32 @@
-
 mod common;
 
 use common::LogDatabase;
 use expect_test::expect;
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<Node<'static>> + salsa::Has<GraphInput> + salsa::Has<IterationNode<'static>> + salsa::Has<NameWithOffset<'static>> + salsa::Has<create_graph> + salsa::Has<cost_to_start> + salsa::Has<create_tracked_in_cycle> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Node<'static>>
+    + salsa::Has<GraphInput>
+    + salsa::Has<IterationNode<'static>>
+    + salsa::Has<NameWithOffset<'static>>
+    + salsa::Has<create_graph>
+    + salsa::Has<cost_to_start>
+    + salsa::Has<create_tracked_in_cycle>
+{
+}
 
-common::event_logger_database!(jars(Node<'static>, GraphInput, IterationNode<'static>, NameWithOffset<'static>, create_graph, cost_to_start, create_tracked_in_cycle));
+common::event_logger_database!(
+    jars(
+        Node<'static>,
+        GraphInput,
+        IterationNode<'static>,
+        NameWithOffset<'static>,
+        create_graph,
+        cost_to_start,
+        create_tracked_in_cycle,
+    )
+);
 
 impl Needs for EventLoggerDatabase {}
 
@@ -327,7 +346,19 @@ struct NameWithOffset<'db> {
 fn cycle_tracked_struct_with_tracked_field() {
     trait LocalNeeds: Needs + salsa::Has<query_a> + salsa::Has<query_b> {}
 
-    common::logger_database!(jars(Node<'static>, GraphInput, IterationNode<'static>, NameWithOffset<'static>, create_graph, cost_to_start, create_tracked_in_cycle, query_a, query_b));
+    common::logger_database!(
+        jars(
+            Node<'static>,
+            GraphInput,
+            IterationNode<'static>,
+            NameWithOffset<'static>,
+            create_graph,
+            cost_to_start,
+            create_tracked_in_cycle,
+            query_a,
+            query_b,
+        )
+    );
     impl Needs for LoggerDatabase {}
     impl LocalNeeds for LoggerDatabase {}
 

@@ -2,7 +2,15 @@ use std::hint::black_box;
 
 use salsa::Accumulator;
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Diagnostic> + salsa::Has<Expression<'static>> + salsa::Has<root> + salsa::Has<infer_expression> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Input>
+    + salsa::Has<Diagnostic>
+    + salsa::Has<Expression<'static>>
+    + salsa::Has<root>
+    + salsa::Has<infer_expression>
+{
+}
 
 #[salsa::db(jars(Input, Diagnostic, Expression<'static>, root, infer_expression))]
 #[derive(Default, Clone)]

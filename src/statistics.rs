@@ -606,9 +606,7 @@ pub(crate) fn note_stale<Db: Database>(
     {
         // Counted by the query that was found out of date and the kind of input or query whose change did it: what a
         // run needs to say is which causes there were and how many each made.
-        let memo_name = zalsa
-            .ingredient_at(memo.ingredient_index())
-            .debug_name();
+        let memo_name = zalsa.ingredient_at(memo.ingredient_index()).debug_name();
         let changed_name = if edge.is_watermark() {
             "<watermark>"
         } else {

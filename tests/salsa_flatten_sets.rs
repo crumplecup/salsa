@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 
 use salsa::{RunBuilder, Runs};
 
-
 /// A repeatable sequence of numbers: a test of sets that is the same every time it is run.
 struct Sequence(u64);
 

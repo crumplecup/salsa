@@ -8,9 +8,27 @@ use expect_test::expect;
 use salsa::{Accumulator, Database};
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<Log> + salsa::Has<MyInput> + salsa::Has<push_logs> + salsa::Has<push_a_logs> + salsa::Has<push_b_logs> + salsa::Has<push_c_logs> + salsa::Has<push_e_logs> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Log>
+    + salsa::Has<MyInput>
+    + salsa::Has<push_logs>
+    + salsa::Has<push_a_logs>
+    + salsa::Has<push_b_logs>
+    + salsa::Has<push_c_logs>
+    + salsa::Has<push_e_logs>
+{
+}
 
-#[salsa::db(jars(Log, MyInput, push_logs, push_a_logs, push_b_logs, push_c_logs, push_e_logs))]
+#[salsa::db(jars(
+    Log,
+    MyInput,
+    push_logs,
+    push_a_logs,
+    push_b_logs,
+    push_c_logs,
+    push_e_logs
+))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,

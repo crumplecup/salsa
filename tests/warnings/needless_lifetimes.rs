@@ -1,5 +1,11 @@
-
-trait Needs: salsa::Database + Db + salsa::Has<SourceTree<'static>> + salsa::Has<SourceTree_all_items> + salsa::Has<use_tree> {}
+trait Needs:
+    salsa::Database
+    + Db
+    + salsa::Has<SourceTree<'static>>
+    + salsa::Has<SourceTree_all_items>
+    + salsa::Has<use_tree>
+{
+}
 pub trait Db: salsa::Database {}
 
 #[derive(Debug, PartialEq, Eq, Hash)]

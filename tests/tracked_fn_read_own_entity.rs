@@ -1,4 +1,3 @@
-
 //! Test that a `tracked` fn on a `salsa::input`
 //! compiles and executes successfully.
 
@@ -8,14 +7,19 @@ use common::LogDatabase;
 use salsa::Setter;
 use test_log::test;
 
-trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<final_result> + salsa::Has<intermediate_result> {}
+trait Needs:
+    salsa::Database
+    + LogDatabase
+    + salsa::Has<MyInput>
+    + salsa::Has<MyTracked<'static>>
+    + salsa::Has<final_result>
+    + salsa::Has<intermediate_result>
+{
+}
 
 common::logger_database!(jars(MyInput, MyTracked<'static>, final_result, intermediate_result));
 
 impl Needs for LoggerDatabase {}
-
-
-
 
 #[salsa::input(debug)]
 struct MyInput {

@@ -14,9 +14,6 @@ common::logger_database!(jars(MyInput, MyInput_read));
 
 impl Needs for LoggerDatabase {}
 
-
-
-
 #[salsa::input]
 struct MyInput {
     #[returns(copy)]

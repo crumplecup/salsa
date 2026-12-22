@@ -1,4 +1,3 @@
-
 use salsa::{Durability, Setter};
 
 #[salsa::db(jars(Interned, Input))]

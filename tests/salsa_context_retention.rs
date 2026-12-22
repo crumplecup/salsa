@@ -11,7 +11,29 @@ use std::sync::{Arc, Mutex, Weak};
 use salsa::plumbing::AsId;
 use salsa::{Database, Setter, SpillKey, SpillStore, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Context> + salsa::Has<Pair<'static>> + salsa::Has<MapInputs> + salsa::Has<Module<'static>> + salsa::Has<ModuleContext> + salsa::Has<pair> + salsa::Has<direct> + salsa::Has<read_map> + salsa::Has<maps> + salsa::Has<external_map> + salsa::Has<local_map> + salsa::Has<external_consumer> + salsa::Has<local_consumer> + salsa::Has<remembered_module> + salsa::Has<module_payload> + salsa::Has<referenced_module> + salsa::Has<context_module> + salsa::Has<child_module> + salsa::Has<scratch_module_payload> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Context>
+    + salsa::Has<Pair<'static>>
+    + salsa::Has<MapInputs>
+    + salsa::Has<Module<'static>>
+    + salsa::Has<ModuleContext>
+    + salsa::Has<pair>
+    + salsa::Has<direct>
+    + salsa::Has<read_map>
+    + salsa::Has<maps>
+    + salsa::Has<external_map>
+    + salsa::Has<local_map>
+    + salsa::Has<external_consumer>
+    + salsa::Has<local_consumer>
+    + salsa::Has<remembered_module>
+    + salsa::Has<module_payload>
+    + salsa::Has<referenced_module>
+    + salsa::Has<context_module>
+    + salsa::Has<child_module>
+    + salsa::Has<scratch_module_payload>
+{
+}
 
 impl Needs for Db {}
 
@@ -619,7 +641,8 @@ fn save(db: &mut Db) -> String {
 
 fn restore(saved: &str) -> Db {
     let mut db = Db::default();
-    salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(saved)).unwrap();
+    salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(saved))
+        .unwrap();
     db
 }
 

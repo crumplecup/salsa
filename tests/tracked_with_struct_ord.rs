@@ -1,10 +1,12 @@
-
 //! Test that `PartialOrd` and `Ord` can be derived for tracked structs
 
-use salsa::{Database, };
+use salsa::Database;
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<MyTracked<'static>> + salsa::Has<create_tracked> {}
+trait Needs:
+    salsa::Database + salsa::Has<Input> + salsa::Has<MyTracked<'static>> + salsa::Has<create_tracked>
+{
+}
 
 #[salsa::db(jars(Input, MyTracked<'static>, create_tracked))]
 #[derive(Default, Clone)]

@@ -9,7 +9,16 @@
 
 use salsa::{Database, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Module<'static>> + salsa::Has<modules> + salsa::Has<the_same_modules> + salsa::Has<renamed_modules> + salsa::Has<mentions> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Source>
+    + salsa::Has<Module<'static>>
+    + salsa::Has<modules>
+    + salsa::Has<the_same_modules>
+    + salsa::Has<renamed_modules>
+    + salsa::Has<mentions>
+{
+}
 
 impl Needs for Db {}
 

@@ -1,4 +1,3 @@
-
 //! Delete cascade:
 //!
 //! * when we delete memoized data, also delete outputs from that data
@@ -9,14 +8,30 @@ use expect_test::expect;
 use salsa::Setter;
 use test_log::test;
 
-trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<final_result> + salsa::Has<create_tracked_structs> + salsa::Has<contribution_from_struct> + salsa::Has<copy_field> {}
+trait Needs:
+    salsa::Database
+    + LogDatabase
+    + salsa::Has<MyInput>
+    + salsa::Has<MyTracked<'static>>
+    + salsa::Has<final_result>
+    + salsa::Has<create_tracked_structs>
+    + salsa::Has<contribution_from_struct>
+    + salsa::Has<copy_field>
+{
+}
 
-common::discard_logger_database!(jars(MyInput, MyTracked<'static>, final_result, create_tracked_structs, contribution_from_struct, copy_field));
-
-
+common::discard_logger_database!(
+    jars(
+        MyInput,
+        MyTracked<'static>,
+        final_result,
+        create_tracked_structs,
+        contribution_from_struct,
+        copy_field,
+    )
+);
 
 impl Needs for DiscardLoggerDatabase {}
-
 
 #[salsa::input(singleton, debug)]
 struct MyInput {

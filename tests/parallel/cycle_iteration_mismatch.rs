@@ -5,10 +5,20 @@
 //! 2. When validating, iteration counts mismatch causes re-execution
 //! 3. After re-execution, the memo still has the same mismatched iteration counts
 
+use crate::KnobsDatabase;
 use crate::sync::thread;
-use crate::{KnobsDatabase};
 
-trait Needs: salsa::Database + KnobsDatabase + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> + salsa::Has<query_d> + salsa::Has<query_e> + salsa::Has<query_f> {}
+trait Needs:
+    salsa::Database
+    + KnobsDatabase
+    + salsa::Has<query_a>
+    + salsa::Has<query_b>
+    + salsa::Has<query_c>
+    + salsa::Has<query_d>
+    + salsa::Has<query_e>
+    + salsa::Has<query_f>
+{
+}
 
 crate::setup::knobs!(jars(query_a, query_b, query_c, query_d, query_e, query_f));
 

@@ -1,4 +1,3 @@
-
 use salsa::Database;
 
 trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Input_Trait_test> {}

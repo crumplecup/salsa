@@ -2,7 +2,14 @@
 
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Entity<'static>> + salsa::Has<maybe_entity> + salsa::Has<consume> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Input>
+    + salsa::Has<Entity<'static>>
+    + salsa::Has<maybe_entity>
+    + salsa::Has<consume>
+{
+}
 
 #[salsa::db(jars(Input, Entity<'static>, maybe_entity, consume))]
 #[derive(Default, Clone)]

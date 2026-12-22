@@ -101,7 +101,10 @@ impl<C: Configuration> Default for JarImpl<C> {
 
 impl<Db: crate::Database, C: Configuration> Jar<Db> for JarImpl<C> {
     type Deps = Box<JarImpl<C>>;
-    type Ingredients = crate::storage_layout::Pair<IngredientImpl<C>, crate::storage_layout::Fields<FieldIngredientImpl<C>>>;
+    type Ingredients = crate::storage_layout::Pair<
+        IngredientImpl<C>,
+        crate::storage_layout::Fields<FieldIngredientImpl<C>>,
+    >;
 
     fn create_ingredients<W: crate::storage_layout::Wires<Self::Deps>>(
         struct_index: crate::zalsa::IngredientIndex,
@@ -158,7 +161,11 @@ impl<C: Configuration> IngredientImpl<C> {
         crate::variants::of_serialized(|serializer| C::serialize(fields, serializer))
     }
 
-    pub(super) fn data<'db, Db: Database>(&'db self, zalsa: &'db Zalsa<Db>, id: Id) -> &'db Value<C> {
+    pub(super) fn data<'db, Db: Database>(
+        &'db self,
+        zalsa: &'db Zalsa<Db>,
+        id: Id,
+    ) -> &'db Value<C> {
         self.pages.get_or_foreign(zalsa.table(), id)
     }
 
@@ -292,7 +299,11 @@ impl<C: Configuration> IngredientImpl<C> {
 
     /// Finds the slot of `id` and the ingredient it belongs to, for a session to keep.
     #[inline]
-    pub fn resolve<'db, Db: Database>(&'db self, zalsa: &'db Zalsa<Db>, id: Id) -> Resolved<'db, C> {
+    pub fn resolve<'db, Db: Database>(
+        &'db self,
+        zalsa: &'db Zalsa<Db>,
+        id: Id,
+    ) -> Resolved<'db, C> {
         Resolved {
             ingredient: self.ingredient_index,
             value: self.data(zalsa, id),
@@ -346,7 +357,11 @@ impl<C: Configuration> IngredientImpl<C> {
 
     /// Peek at the field values without recording any read dependency.
     /// Used for debug printouts.
-    pub fn leak_fields<'db, Db: Database>(&'db self, zalsa: &'db Zalsa<Db>, id: C::Struct) -> &'db C::Fields {
+    pub fn leak_fields<'db, Db: Database>(
+        &'db self,
+        zalsa: &'db Zalsa<Db>,
+        id: C::Struct,
+    ) -> &'db C::Fields {
         let id = id.as_id();
         let value = self.data(zalsa, id);
         &value.fields
@@ -434,12 +449,7 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
         self.ingredient_index
     }
 
-    fn maybe_changed_after(
-        &self,
-        _db: &Db,
-        _input: Id,
-        _revision: Revision,
-    ) -> VerifyResult {
+    fn maybe_changed_after(&self, _db: &Db, _input: Id, _revision: Revision) -> VerifyResult {
         // Input ingredients are just a counter, they store no data, they are immortal.
         // Their *fields* are stored in function ingredients elsewhere.
         // Nothing makes an edge to an input struct: what is read of one is a field. If one is found, what it holds is not known, which is
@@ -518,11 +528,12 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
 
         serde::de::DeserializeSeed::deserialize(deserialize, deserializer)
     }
-
 }
 
 #[cfg(feature = "persistence")]
-impl<C: Configuration, Db: Database> crate::ingredient::PersistIngredient<Db> for IngredientImpl<C> {
+impl<C: Configuration, Db: Database> crate::ingredient::PersistIngredient<Db>
+    for IngredientImpl<C>
+{
     fn shared_memo_ids(&self, _zalsa: crate::ingredient::OwnZalsa<'_, Db>) -> Vec<Id> {
         self.entries().map(|entry| entry.key.key_index()).collect()
     }

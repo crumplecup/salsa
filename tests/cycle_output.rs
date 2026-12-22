@@ -1,11 +1,22 @@
-
 //! Test tracked struct output from a query in a cycle.
 mod common;
 use common::{HasLogger, LogDatabase, Logger};
 use expect_test::expect;
 use salsa::{Setter, Storage};
 
-trait Needs: salsa::Database + Db + salsa::Has<Output<'static>> + salsa::Has<InputValue> + salsa::Has<StableInput> + salsa::Has<read_value> + salsa::Has<query_a> + salsa::Has<query_b> + salsa::Has<query_c> + salsa::Has<query_d> {}
+trait Needs:
+    salsa::Database
+    + Db
+    + salsa::Has<Output<'static>>
+    + salsa::Has<InputValue>
+    + salsa::Has<StableInput>
+    + salsa::Has<read_value>
+    + salsa::Has<query_a>
+    + salsa::Has<query_b>
+    + salsa::Has<query_c>
+    + salsa::Has<query_d>
+{
+}
 
 impl Needs for Database {}
 

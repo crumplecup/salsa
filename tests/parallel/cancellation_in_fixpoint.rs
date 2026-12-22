@@ -9,10 +9,18 @@
 
 use salsa::{Cancelled, Database};
 
-use crate::setup::{KnobsDatabase};
+use crate::setup::KnobsDatabase;
 use crate::sync::thread;
 
-trait Needs: salsa::Database + KnobsDatabase + salsa::Has<Input> + salsa::Has<cycle_a> + salsa::Has<cycle_b> + salsa::Has<cancellation_point> {}
+trait Needs:
+    salsa::Database
+    + KnobsDatabase
+    + salsa::Has<Input>
+    + salsa::Has<cycle_a>
+    + salsa::Has<cycle_b>
+    + salsa::Has<cancellation_point>
+{
+}
 
 crate::setup::knobs!(jars(Input, cycle_a, cycle_b, cancellation_point));
 

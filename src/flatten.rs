@@ -18,9 +18,9 @@
 //! the group's first query collects what it reaches. Without that, a group of K queries that
 //! all call each other is walked along every path through it, K! times.
 
+use crate::Database;
 #[cfg(feature = "persistence")]
 use crate::durability::Durability;
-use crate::Database;
 #[cfg(feature = "persistence")]
 use crate::hash::{FxHashMap, FxHashSet, FxIndexSet};
 #[cfg(feature = "persistence")]
@@ -1240,7 +1240,12 @@ pub(crate) fn leaves_of<Db: Database>(
         }
 
         let mut added = std::mem::take(&mut flattener.scratch);
-        if !dependency.collect_minimum_serialized_edges(reader, dependency_edge, &mut added, flattener) {
+        if !dependency.collect_minimum_serialized_edges(
+            reader,
+            dependency_edge,
+            &mut added,
+            flattener,
+        ) {
             // Nothing makes an edge to what a query cannot read, so this is a defect of the state that was read, or of salsa. What
             // cannot be flattened is not trusted: the memo is verified, as one that met no memo is.
             debug_assert!(
@@ -1717,13 +1722,13 @@ pub(crate) fn edge_unchanged<Db: Database>(
         return false;
     }
     if zalsa
-        .ingredient_at(edge.key().ingredient_index()).is_function()
+        .ingredient_at(edge.key().ingredient_index())
+        .is_function()
     {
         return false;
     }
     matches!(
-        edge.key()
-            .maybe_changed_after(db, since),
+        edge.key().maybe_changed_after(db, since),
         crate::function::VerifyResult::Unchanged { .. }
     )
 }
@@ -1861,7 +1866,8 @@ pub(crate) fn set_changed_after<Db: Database>(
                 continue;
             }
             let is_query = zalsa
-                .ingredient_at(edge.key().ingredient_index()).is_function();
+                .ingredient_at(edge.key().ingredient_index())
+                .is_function();
             let edge_pass = if is_query {
                 1
             } else if zalsa.is_field_of_tracked_struct(edge.key()) {
@@ -1878,17 +1884,16 @@ pub(crate) fn set_changed_after<Db: Database>(
             // a reused slot invalidates the saved dependency instead.
             #[cfg(feature = "persistence")]
             if is_query
-                && !zalsa.ingredient_at(zalsa.ingredient_index(edge.key().key_index()),
-                )
-                .key_is_there(edge.key().key_index())
+                && !zalsa
+                    .ingredient_at(zalsa.ingredient_index(edge.key().key_index()))
+                    .key_is_there(edge.key().key_index())
             {
                 changed = Some(edge);
                 break 'passes;
             }
             if edge.kind() == crate::zalsa_local::QueryEdgeKind::Input
                 && matches!(
-                    edge.key()
-                        .maybe_changed_after(db, since),
+                    edge.key().maybe_changed_after(db, since),
                     crate::function::VerifyResult::Changed
                 )
             {
@@ -1919,9 +1924,7 @@ pub(crate) fn is_low_crate_data<Db: Database>(zalsa: &Zalsa<Db>, edge: QueryEdge
         return false;
     }
     let ingredient = zalsa.ingredient_at(edge.key().ingredient_index());
-    ingredient.debug_name() == "data"
-        && ingredient
-            .is_lowest_durability( edge.key().key_index())
+    ingredient.debug_name() == "data" && ingredient.is_lowest_durability(edge.key().key_index())
 }
 
 /// The chain of queries from the memo whose edges are `edges` down to the first crate `data`

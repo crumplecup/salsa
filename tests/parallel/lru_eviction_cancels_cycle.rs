@@ -5,10 +5,17 @@ use std::panic::catch_unwind;
 
 use salsa::{Cancelled, Database};
 
-use crate::setup::{KnobsDatabase};
+use crate::setup::KnobsDatabase;
 use crate::sync::thread;
 
-trait Needs: salsa::Database + KnobsDatabase + salsa::Has<Input> + salsa::Has<cycle_query> + salsa::Has<inner_query> {}
+trait Needs:
+    salsa::Database
+    + KnobsDatabase
+    + salsa::Has<Input>
+    + salsa::Has<cycle_query>
+    + salsa::Has<inner_query>
+{
+}
 
 crate::setup::knobs!(jars(Input, cycle_query, inner_query));
 

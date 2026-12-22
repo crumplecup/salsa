@@ -7,7 +7,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{Database, Setter, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<described> {}
+trait Needs:
+    salsa::Database + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<described>
+{
+}
 
 impl Needs for Db {}
 

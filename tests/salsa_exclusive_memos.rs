@@ -5,7 +5,31 @@ use std::sync::{Arc, Mutex};
 use salsa::plumbing::{AsId, DatabaseKeyIndex, ZalsaDatabase, current_revision};
 use salsa::{Database, EventKind, Setter, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<Key<'static>> + salsa::Has<Cell<'static>> + salsa::Has<ReusableKey<'static>> + salsa::Has<payload> + salsa::Has<maker> + salsa::Has<observed> + salsa::Has<mixed_value> + salsa::Has<reusable_key> + salsa::Has<key_number> + salsa::Has<read_reusable_number> + salsa::Has<paired_value> + salsa::Has<untracked_value> + salsa::Has<assigned_value> + salsa::Has<assigned_cell> + salsa::Has<persisted_reusable_number> + salsa::Has<native_double> + salsa::Has<persisted_double> + salsa::Has<native_cell_value> + salsa::Has<persisted_cell_value> + salsa::Has<persisted_tracked_value> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Setting>
+    + salsa::Has<Key<'static>>
+    + salsa::Has<Cell<'static>>
+    + salsa::Has<ReusableKey<'static>>
+    + salsa::Has<payload>
+    + salsa::Has<maker>
+    + salsa::Has<observed>
+    + salsa::Has<mixed_value>
+    + salsa::Has<reusable_key>
+    + salsa::Has<key_number>
+    + salsa::Has<read_reusable_number>
+    + salsa::Has<paired_value>
+    + salsa::Has<untracked_value>
+    + salsa::Has<assigned_value>
+    + salsa::Has<assigned_cell>
+    + salsa::Has<persisted_reusable_number>
+    + salsa::Has<native_double>
+    + salsa::Has<persisted_double>
+    + salsa::Has<native_cell_value>
+    + salsa::Has<persisted_cell_value>
+    + salsa::Has<persisted_tracked_value>
+{
+}
 
 impl Needs for Db {}
 
@@ -115,8 +139,11 @@ fn guard_inspection_keeps_restored_payloads_encoded() {
     let memo_key = original.execution_key("payload");
     let saved = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut original)).unwrap();
     let mut db = Db::default();
-    salsa::PersistenceExt::deserialize(&mut db, &mut rmp_serde::Deserializer::new(saved.as_slice()))
-        .unwrap();
+    salsa::PersistenceExt::deserialize(
+        &mut db,
+        &mut rmp_serde::Deserializer::new(saved.as_slice()),
+    )
+    .unwrap();
     let current = current_revision(&db);
     {
         let memos = db.zalsa_mut_for_inspection().exclusive_memos();
@@ -294,7 +321,6 @@ fn certification_retains_interned_dependencies_like_ordinary_verification() {
 
 #[test]
 fn passive_inspection_preserves_slot_reuse_while_field_enumeration_keeps_slots_alive() {
-
     let mut db = Db::default();
     let setting = Setting::new(&db, 0);
     let first = reusable_key(&db);

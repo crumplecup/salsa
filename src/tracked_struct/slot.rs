@@ -1,8 +1,8 @@
 //! Projections that leave the mutable contents of a tracked slot unborrowed.
 
+use crate::Database;
 #[cfg(feature = "persistence")]
 use std::sync::atomic::AtomicBool;
-use crate::Database;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{Configuration, IngredientImpl, Value};

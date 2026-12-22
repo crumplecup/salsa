@@ -23,7 +23,16 @@ use std::hint::black_box;
 
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Row> + salsa::Has<Sheet> + salsa::Has<Unrelated> + salsa::Has<render> + salsa::Has<row_sum> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Cell>
+    + salsa::Has<Row>
+    + salsa::Has<Sheet>
+    + salsa::Has<Unrelated>
+    + salsa::Has<render>
+    + salsa::Has<row_sum>
+{
+}
 
 #[salsa::db(jars(Cell, Row, Sheet, Unrelated, render, row_sum))]
 #[derive(Default, Clone)]
@@ -64,8 +73,11 @@ fn restored(bencher: divan::Bencher, rows: usize) {
     bencher
         .with_inputs(|| {
             let mut db = TestDb::default();
-            salsa::PersistenceExt::try_deserialize(&mut db, &mut rmp_serde::Deserializer::new(&saved[..]))
-                .expect("the snapshot restores");
+            salsa::PersistenceExt::try_deserialize(
+                &mut db,
+                &mut rmp_serde::Deserializer::new(&saved[..]),
+            )
+            .expect("the snapshot restores");
             // What is read once is decoded, and verified.
             read_rows(&db, rows);
             db

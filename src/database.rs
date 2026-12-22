@@ -130,7 +130,10 @@ pub trait Database: Send + ZalsaDatabase {
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
     #[track_caller]
-    fn swap_memo_layer(&mut self, layer: crate::zalsa::MemoLayer<Self>) -> crate::zalsa::MemoLayer<Self> {
+    fn swap_memo_layer(
+        &mut self,
+        layer: crate::zalsa::MemoLayer<Self>,
+    ) -> crate::zalsa::MemoLayer<Self> {
         self.zalsa_mut().swap_memo_layer(layer)
     }
 
@@ -198,7 +201,7 @@ pub trait Database: Send + ZalsaDatabase {
         let zalsa = self.zalsa();
         zalsa
             .ingredient_at(zalsa.ingredient_index(id))
-            .existence( id)
+            .existence(id)
     }
 
     /// Return exact input keys with a value in one of the named queries, verified
@@ -376,11 +379,7 @@ pub trait Database: Send + ZalsaDatabase {
     ///
     /// Ingredient indices can be extracted from [`DatabaseKeyIndex`](`crate::DatabaseKeyIndex`) values.
     fn ingredient_debug_name(&self, ingredient_index: IngredientIndex) -> Cow<'_, str> {
-        Cow::Borrowed(
-            self.zalsa()
-                .ingredient_at(ingredient_index)
-                .debug_name(),
-        )
+        Cow::Borrowed(self.zalsa().ingredient_at(ingredient_index).debug_name())
     }
 
     /// Starts unwinding the stack if the current revision is cancelled.
@@ -408,7 +407,6 @@ pub trait Database: Send + ZalsaDatabase {
     {
         crate::attach::attach(self, || op(self))
     }
-
 }
 
 /// The ids of the tracked structs of the ingredient named `name` that exist, without reading any of them: what a state that
@@ -593,8 +591,7 @@ mod persistence {
                 .ingredients()
                 .filter(|ingredient| ingredient.is_persistable())
             {
-                ingredient
-                    .unverified_persisted( &mut found);
+                ingredient.unverified_persisted(&mut found);
             }
             found
         }
@@ -628,9 +625,7 @@ mod persistence {
             let find = |name: &str| {
                 zalsa
                     .ingredients()
-                    .find(|ingredient| {
-                        ingredient.debug_name() == name && ingredient.is_function()
-                    })
+                    .find(|ingredient| ingredient.debug_name() == name && ingredient.is_function())
                     .map(|ingredient| ingredient.ingredient_index())
             };
             match (find(query), find(fingerprint)) {
@@ -804,12 +799,7 @@ mod persistence {
                 let changed: Vec<_> = zalsa
                     .ingredients()
                     .filter(|ingredient| ingredient.changed_durability())
-                    .map(|ingredient| {
-                        (
-                            ingredient.debug_name(),
-                            ingredient.changed_durability_by(),
-                        )
-                    })
+                    .map(|ingredient| (ingredient.debug_name(), ingredient.changed_durability_by()))
                     .collect();
                 crate::tracing::diag!(INFO, target: "salsa::save_reuse",
                     changed = ?changed,
@@ -821,8 +811,7 @@ mod persistence {
                 let untouched = ingredient.unchanged_since_restore();
                 let durable = durabilities_held || !ingredient.is_function();
                 // Whether every memo is verified is a visit of every memo: it is looked at when the rest says the ingredient may be copied.
-                let verified =
-                    untouched && durable && ingredient.all_verified_now();
+                let verified = untouched && durable && ingredient.all_verified_now();
                 let named = Segment {
                     index: ingredient.ingredient_index().as_u32(),
                     name: ingredient.debug_name(),
@@ -1011,10 +1000,7 @@ mod persistence {
         /// are not rolled back. Old values are dropped after publication; if an
         /// application destructor panics, the replacement remains installed.
         #[track_caller]
-        fn try_deserialize<'de, D>(
-            &mut self,
-            deserializer: D,
-        ) -> Result<(), crate::RestoreError>
+        fn try_deserialize<'de, D>(&mut self, deserializer: D) -> Result<(), crate::RestoreError>
         where
             D: serde::Deserializer<'de>,
             D::Error: Send + Sync + 'static,
@@ -1277,7 +1263,10 @@ mod persistence {
         }
     }
 
-    struct SerializeIngredients<'db, Db: Database>(crate::zalsa::MemoInspection<'db, Db>, Option<&'db SaveContext>);
+    struct SerializeIngredients<'db, Db: Database>(
+        crate::zalsa::MemoInspection<'db, Db>,
+        Option<&'db SaveContext>,
+    );
 
     impl<Db: Database> serde::Serialize for SerializeIngredients<'_, Db> {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -1311,7 +1300,10 @@ mod persistence {
         }
     }
 
-    struct SerializeIngredient<'db, Db: Database>(crate::zalsa::Inspected<'db, Db>, Option<&'db SaveContext>);
+    struct SerializeIngredient<'db, Db: Database>(
+        crate::zalsa::Inspected<'db, Db>,
+        Option<&'db SaveContext>,
+    );
 
     impl<Db: Database> serde::Serialize for SerializeIngredient<'_, Db> {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
@@ -1530,7 +1522,10 @@ mod persistence {
                 // Deserialize the ingredient, and say how long it took: which ingredient a restore
                 // waits for is not otherwise visible.
                 let started = std::time::Instant::now();
-                let result = access.next_value_seed(DeserializeIngredient { zalsa: &mut *zalsa, index });
+                let result = access.next_value_seed(DeserializeIngredient {
+                    zalsa: &mut *zalsa,
+                    index,
+                });
                 let name = zalsa.ingredient_at(index).debug_name();
                 crate::tracing::event!(
                     DEBUG,
@@ -1585,15 +1580,13 @@ pub use persistence::{RestoreTransaction, Segment, SegmentHeader, SegmentKind};
 pub use memory_usage::{IngredientInfo, PageInfo};
 
 #[cfg(feature = "salsa_unstable")]
-pub(crate) use memory_usage::{MemoInfo, SlotInfo};
-#[cfg(feature = "salsa_unstable")]
 pub use memory_usage::MemoryUsageExt;
+#[cfg(feature = "salsa_unstable")]
+pub(crate) use memory_usage::{MemoInfo, SlotInfo};
 
 #[cfg(feature = "salsa_unstable")]
 mod memory_usage {
     use hashbrown::HashMap;
-
-    
 
     /// What a database says of its memory.
     pub trait MemoryUsageExt: crate::Database {
@@ -1877,7 +1870,7 @@ mod memory_usage {
 }
 
 /// What a database keeps for the length of a revision.
-    pub trait ScratchExt: crate::Database {
+pub trait ScratchExt: crate::Database {
     /// Runs `f` with this handle's [`Scratch`] of kind `S`, for the borrow of the database that `self` is.
     ///
     /// It is the same value on each call until the database is reached by mutable access (a new
@@ -1892,7 +1885,7 @@ mod memory_usage {
     }
 }
 
-    impl<Db: crate::Database> ScratchExt for Db {}
+impl<Db: crate::Database> ScratchExt for Db {}
 
 /// What the proof borrows when nothing is walked: the database, for `'db`, exclusively.
 #[cfg(not(feature = "persistence"))]

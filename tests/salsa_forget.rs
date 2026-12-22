@@ -11,7 +11,16 @@
 use salsa::plumbing::{AsId, FromId};
 use salsa::{Database, Setter, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Switch> + salsa::Has<Module<'static>> + salsa::Has<Item<'static>> + salsa::Has<modules> + salsa::Has<describe> + salsa::Has<stable> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Switch>
+    + salsa::Has<Module<'static>>
+    + salsa::Has<Item<'static>>
+    + salsa::Has<modules>
+    + salsa::Has<describe>
+    + salsa::Has<stable>
+{
+}
 
 impl Needs for Db {}
 
@@ -236,7 +245,10 @@ fn a_read_of_a_tracked_struct_that_is_gone_says_which_before_it_fails() {
     };
     switch.set_on(&mut db).to(false);
     assert_eq!(modules(&db, switch).len(), 1);
-    assert_eq!(salsa::Database::existence(&db, b), salsa::Existence::Deleted);
+    assert_eq!(
+        salsa::Database::existence(&db, b),
+        salsa::Existence::Deleted
+    );
 
     let reads = DeadReads::default();
     let subscriber = tracing_subscriber::registry().with(reads.clone());

@@ -1,11 +1,13 @@
-
 //! Test that re-creating a `tracked` struct after it was deleted in a previous
 //! revision doesn't panic.
 #![allow(warnings)]
 
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<TrackedStruct<'static>> + salsa::Has<tracked_fn> {}
+trait Needs:
+    salsa::Database + salsa::Has<MyInput> + salsa::Has<TrackedStruct<'static>> + salsa::Has<tracked_fn>
+{
+}
 
 #[salsa::db(jars(MyInput, TrackedStruct<'static>, tracked_fn))]
 #[derive(Default, Clone)]

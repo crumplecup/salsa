@@ -16,7 +16,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::Accumulator;
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Sheet> + salsa::Has<Diagnostic> + salsa::Has<check> + salsa::Has<root> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Cell>
+    + salsa::Has<Sheet>
+    + salsa::Has<Diagnostic>
+    + salsa::Has<check>
+    + salsa::Has<root>
+{
+}
 
 #[salsa::db(jars(Cell, Sheet, Diagnostic, check, root))]
 #[derive(Default, Clone)]
@@ -59,15 +67,13 @@ fn save(bencher: divan::Bencher, cells: usize) {
 #[divan::bench(args = CELLS, sample_count = 20, sample_size = 1)]
 fn restore(bencher: divan::Bencher, cells: usize) {
     let saved = save_whole(&mut computed(cells));
-    bencher
-        .with_inputs(TestDb::default)
-        .bench_local_refs(|db| {
-            salsa::PersistenceExt::try_deserialize(
-                db,
-                &mut rmp_serde::Deserializer::new(black_box(saved.as_slice())),
-            )
-            .expect("the snapshot restores");
-        });
+    bencher.with_inputs(TestDb::default).bench_local_refs(|db| {
+        salsa::PersistenceExt::try_deserialize(
+            db,
+            &mut rmp_serde::Deserializer::new(black_box(saved.as_slice())),
+        )
+        .expect("the snapshot restores");
+    });
 }
 
 /// Collects the diagnostics of a database that computed them.

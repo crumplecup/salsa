@@ -1,7 +1,26 @@
-
 use salsa::Database;
 
-trait Needs: salsa::Database + salsa::Has<DefaultInput> + salsa::Has<DefaultInterned<'static>> + salsa::Has<DefaultTracked<'static>> + salsa::Has<CopyInput> + salsa::Has<CloneInput> + salsa::Has<RefInput> + salsa::Has<DerefInput> + salsa::Has<AsRefInput> + salsa::Has<AsDerefInput> + salsa::Has<default_fn> + salsa::Has<copy_fn> + salsa::Has<clone_fn> + salsa::Has<ref_fn> + salsa::Has<deref_fn> + salsa::Has<as_ref_fn> + salsa::Has<as_deref_fn> + salsa::Has<AsDerefInput_as_deref_method> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<DefaultInput>
+    + salsa::Has<DefaultInterned<'static>>
+    + salsa::Has<DefaultTracked<'static>>
+    + salsa::Has<CopyInput>
+    + salsa::Has<CloneInput>
+    + salsa::Has<RefInput>
+    + salsa::Has<DerefInput>
+    + salsa::Has<AsRefInput>
+    + salsa::Has<AsDerefInput>
+    + salsa::Has<default_fn>
+    + salsa::Has<copy_fn>
+    + salsa::Has<clone_fn>
+    + salsa::Has<ref_fn>
+    + salsa::Has<deref_fn>
+    + salsa::Has<as_ref_fn>
+    + salsa::Has<as_deref_fn>
+    + salsa::Has<AsDerefInput_as_deref_method>
+{
+}
 
 #[salsa::db(jars(DefaultInput, DefaultInterned<'static>, DefaultTracked<'static>, CopyInput, CloneInput, RefInput, DerefInput, AsRefInput, AsDerefInput, default_fn, copy_fn, clone_fn, ref_fn, deref_fn, as_ref_fn, as_deref_fn, AsDerefInput_as_deref_method))]
 #[derive(Default, Clone)]

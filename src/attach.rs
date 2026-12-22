@@ -165,9 +165,8 @@ impl Attached {
             attached: self,
             prev: self.database.replace(Some(handle)),
             #[cfg(feature = "persistence")]
-            prev_rows: ATTACHED_ROWS.with(|rows| {
-                rows.replace(Some(crate::rows::RowsIngredient::table_of(db.zalsa())))
-            }),
+            prev_rows: ATTACHED_ROWS
+                .with(|rows| rows.replace(Some(crate::rows::RowsIngredient::table_of(db.zalsa())))),
         };
         op()
     }

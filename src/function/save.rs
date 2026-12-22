@@ -4,9 +4,9 @@
 //! A stage is a type that is made by the one before, so that a memo is not written before the memos are looked at and put in
 //! order.
 
-use crate::Database;
 use super::memo::MemoHeader;
 use super::persistence::{Flat, entry_key, flat_of, kept_origin};
+use crate::Database;
 use crate::IngredientIndex;
 use crate::flatten::{EdgeFlattener, FlattenStats, LeafSet, Runs, SavedSets};
 use crate::hash::FxHashMap;

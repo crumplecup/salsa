@@ -1,4 +1,3 @@
-
 //! A value that holds handles a collection traces is kept across revisions without being a `SalsaValue`,
 //! and without an `unsafe impl` in the type that holds them.
 
@@ -6,7 +5,22 @@ use std::marker::PhantomData;
 
 use salsa::{Handle, Setter, Trace, Tracer};
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Holder<'static>> + salsa::Has<Interned<'static>> + salsa::Has<Key<'static>> + salsa::Has<Maker<'static>> + salsa::Has<pair_of> + salsa::Has<holder_of> + salsa::Has<plain> + salsa::Has<pair_of_key> + salsa::Has<make> + salsa::Has<pair_of_maker> + salsa::Has<by_thing> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Input>
+    + salsa::Has<Holder<'static>>
+    + salsa::Has<Interned<'static>>
+    + salsa::Has<Key<'static>>
+    + salsa::Has<Maker<'static>>
+    + salsa::Has<pair_of>
+    + salsa::Has<holder_of>
+    + salsa::Has<plain>
+    + salsa::Has<pair_of_key>
+    + salsa::Has<make>
+    + salsa::Has<pair_of_maker>
+    + salsa::Has<by_thing>
+{
+}
 
 #[salsa::db(jars(Input, Holder<'static>, Interned<'static>, Key<'static>, Maker<'static>, pair_of, holder_of, plain, pair_of_key, make, pair_of_maker, by_thing))]
 #[derive(Default, Clone)]

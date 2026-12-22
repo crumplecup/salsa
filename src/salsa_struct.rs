@@ -18,7 +18,10 @@ pub trait Fate: fate_sealed::Sealed + 'static {
 
     /// The guard of the slot `id` names, which is the proof that it is not gone: asked for no more than the kind needs (for a
     /// kind that is never gone, the slot is the one `id` names; for a kind that can be, the slot is checked to be).
-    fn open<S: SalsaStructInDb, Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> Result<SlotGuard<'_, S::Shape>, Gone>;
+    fn open<S: SalsaStructInDb, Db: Database>(
+        zalsa: &Zalsa<Db>,
+        id: Id,
+    ) -> Result<SlotGuard<'_, S::Shape>, Gone>;
 }
 
 /// The fate of a kind whose slots are never deleted or reused while a database is used: inputs and interned values.
@@ -35,7 +38,10 @@ impl Fate for Immortal {
     const CAN_BE_GONE: bool = false;
 
     #[inline(always)]
-    fn open<S: SalsaStructInDb, Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> Result<SlotGuard<'_, S::Shape>, Gone> {
+    fn open<S: SalsaStructInDb, Db: Database>(
+        zalsa: &Zalsa<Db>,
+        id: Id,
+    ) -> Result<SlotGuard<'_, S::Shape>, Gone> {
         Ok(S::guard(zalsa, id))
     }
 }
@@ -44,7 +50,10 @@ impl Fate for Mortal {
     const CAN_BE_GONE: bool = true;
 
     #[inline(always)]
-    fn open<S: SalsaStructInDb, Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> Result<SlotGuard<'_, S::Shape>, Gone> {
+    fn open<S: SalsaStructInDb, Db: Database>(
+        zalsa: &Zalsa<Db>,
+        id: Id,
+    ) -> Result<SlotGuard<'_, S::Shape>, Gone> {
         S::try_guard(zalsa, id)
     }
 }
@@ -70,7 +79,6 @@ impl FateOf for CanBeGone<true> {
 /// read-locked), and it is held for as long as the session is, which the revision does not outlast.
 pub trait SlotStruct: SalsaStructInDb + crate::id::AsId {
     type Resolved<'s>: Copy;
-
 }
 
 /// A slot struct of a database that has its jar: where its slot is found, which is what a database that lacks the jar cannot say.
@@ -196,7 +204,10 @@ pub trait SalsaStructInDb: Sized {
     /// can be a salsa struct is never deleted while a database is used, and always gives its table.
     ///
     /// There is no default: whether the slot of a struct can be gone is for each kind to say.
-    fn try_guard<Db: Database>(zalsa: &Zalsa<Db>, id: Id) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone>;
+    fn try_guard<Db: Database>(
+        zalsa: &Zalsa<Db>,
+        id: Id,
+    ) -> Result<SlotGuard<'_, Self::Shape>, crate::Gone>;
 }
 
 /// Asserts that no two variants of a supertype enum transitively contain the same concrete

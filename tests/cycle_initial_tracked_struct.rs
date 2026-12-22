@@ -1,4 +1,3 @@
-
 //! Cycle initializers cannot directly create tracked structs because replacing the initial memo
 //! does not transfer ownership of those structs. This also applies to `cycle_result` when it
 //! supplies the initial provisional value.
@@ -6,10 +5,20 @@
 //! An initializer can call another tracked query that creates and owns the struct. Check that
 //! this preserves the struct's identity across revisions and updates its specified value.
 
-use salsa::plumbing::AsId;
 use salsa::Setter;
+use salsa::plumbing::AsId;
 
-trait Needs: salsa::Database + salsa::Has<Item<'static>> + salsa::Has<Input> + salsa::Has<cycle> + salsa::Has<fallback> + salsa::Has<specified> + salsa::Has<initial_item> + salsa::Has<cycle_with_helper> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Item<'static>>
+    + salsa::Has<Input>
+    + salsa::Has<cycle>
+    + salsa::Has<fallback>
+    + salsa::Has<specified>
+    + salsa::Has<initial_item>
+    + salsa::Has<cycle_with_helper>
+{
+}
 
 #[salsa::db(jars(Item<'static>, Input, cycle, fallback, specified, initial_item, cycle_with_helper))]
 #[derive(Default, Clone)]

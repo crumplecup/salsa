@@ -156,7 +156,11 @@ impl KeyedIngredient {
     }
 
     #[cfg(feature = "persistence")]
-    pub(crate) fn describe<Db: Database>(zalsa: &Zalsa<Db>, kind: u32, describer: std::sync::Arc<Describer<Db>>) {
+    pub(crate) fn describe<Db: Database>(
+        zalsa: &Zalsa<Db>,
+        kind: u32,
+        describer: std::sync::Arc<Describer<Db>>,
+    ) {
         zalsa
             .describers
             .write()
@@ -343,12 +347,7 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
         self.index
     }
 
-    fn maybe_changed_after(
-        &self,
-        _db: &Db,
-        input: Id,
-        revision: Revision,
-    ) -> VerifyResult {
+    fn maybe_changed_after(&self, _db: &Db, input: Id, revision: Revision) -> VerifyResult {
         VerifyResult::changed_if(self.changed_at(input) > revision)
     }
 

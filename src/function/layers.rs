@@ -87,7 +87,11 @@ impl Layers {
     }
 
     /// The held structs of `id` that are still there.
-    pub(super) fn held_of_key<Db: Database>(&self, zalsa: &Zalsa<Db>, id: Id) -> Vec<(Identity, Id)> {
+    pub(super) fn held_of_key<Db: Database>(
+        &self,
+        zalsa: &Zalsa<Db>,
+        id: Id,
+    ) -> Vec<(Identity, Id)> {
         let held = self
             .cold
             .held
@@ -99,7 +103,7 @@ impl Layers {
         let there = |made: Id| {
             zalsa
                 .ingredient_at(zalsa.ingredient_index(made))
-                .existence( made)
+                .existence(made)
                 == crate::Existence::Exists
         };
         of_key
@@ -136,7 +140,8 @@ impl Layers {
         stale: &mut Vec<(Identity, Id)>,
     ) {
         let dormant = |identity: &Identity, made: Id| {
-            zalsa.ingredient_at(identity.ingredient_index())
+            zalsa
+                .ingredient_at(identity.ingredient_index())
                 .set_dormant(made)
         };
         if self.recording.load(Ordering::Acquire) {

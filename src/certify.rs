@@ -444,7 +444,7 @@ impl<Db: Database> Pass<'_, Db> {
             Kind::Record => self
                 .zalsa
                 .ingredient_at(target.ingredient_index())
-                .field_changed_at( target.key_index())
+                .field_changed_at(target.key_index())
                 .map(Valid::value),
         }
     }

@@ -11,7 +11,15 @@ use std::hint::black_box;
 
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Tick> + salsa::Has<Cells> + salsa::Has<middle> + salsa::Has<top> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Cell>
+    + salsa::Has<Tick>
+    + salsa::Has<Cells>
+    + salsa::Has<middle>
+    + salsa::Has<top>
+{
+}
 
 #[salsa::db(jars(Cell, Tick, Cells, middle, top))]
 #[derive(Default, Clone)]

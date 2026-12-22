@@ -9,7 +9,19 @@ use serde_json::{Value, json};
 use std::error::Error;
 use std::io::{self, Read};
 
-trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<Droppable> + salsa::Has<Entry> + salsa::Has<Token<'static>> + salsa::Has<Node<'static>> + salsa::Has<intermediate> + salsa::Has<read> + salsa::Has<node> + salsa::Has<lru_value> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Setting>
+    + salsa::Has<Droppable>
+    + salsa::Has<Entry>
+    + salsa::Has<Token<'static>>
+    + salsa::Has<Node<'static>>
+    + salsa::Has<intermediate>
+    + salsa::Has<read>
+    + salsa::Has<node>
+    + salsa::Has<lru_value>
+{
+}
 
 impl Needs for Db {}
 
@@ -569,9 +581,10 @@ fn transaction_state_errors_preserve_the_requesting_caller() {
     let mut legacy = snapshot.header.clone();
     legacy.as_object_mut().unwrap().remove("ingredients");
     let line = line!() + 1;
-    let error = salsa::PersistenceExt::begin_restore(&mut db, serde_json::from_value(legacy).unwrap())
-        .err()
-        .unwrap();
+    let error =
+        salsa::PersistenceExt::begin_restore(&mut db, serde_json::from_value(legacy).unwrap())
+            .err()
+            .unwrap();
     assert_eq!(
         error.kind(),
         RestoreErrorKind::State(State::MissingManifest)
@@ -767,7 +780,8 @@ fn unwinding_discards_staged_state_and_a_caught_panic_aborts_the_transaction() {
     assert!(panic.is::<ForeignCause>());
     assert_unchanged(&db, revision, &calls);
     let mut txn =
-        salsa::PersistenceExt::begin_restore(&mut db, serde_json::from_value(header).unwrap()).unwrap();
+        salsa::PersistenceExt::begin_restore(&mut db, serde_json::from_value(header).unwrap())
+            .unwrap();
     for (index, bytes) in &segments[..segments.len() - 1] {
         txn.restore_segment(*index, &mut rmp_serde::Deserializer::new(&bytes[..]))
             .unwrap();
@@ -845,10 +859,12 @@ fn invalid_manifests_and_full_snapshot_layouts_are_typed_and_atomic() {
         snapshot.restore(&mut db).unwrap_err().kind(),
         RestoreErrorKind::State(State::IngredientOrder { index })
     );
-    let error =
-        salsa::PersistenceExt::begin_restore(&mut db, serde_json::from_value(snapshot.header).unwrap())
-            .err()
-            .unwrap();
+    let error = salsa::PersistenceExt::begin_restore(
+        &mut db,
+        serde_json::from_value(snapshot.header).unwrap(),
+    )
+    .err()
+    .unwrap();
     assert_eq!(
         error.kind(),
         RestoreErrorKind::State(State::IngredientOrder { index })
@@ -885,8 +901,11 @@ fn a_panicking_old_value_destructor_cannot_leave_old_allocation_caches() {
     let old = Entry::new(&db, 100);
     assert_eq!(node(&db, old).value(&db), 100);
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        salsa::PersistenceExt::try_deserialize(&mut db, &mut serde_json::Deserializer::from_str(&text))
-            .unwrap();
+        salsa::PersistenceExt::try_deserialize(
+            &mut db,
+            &mut serde_json::Deserializer::from_str(&text),
+        )
+        .unwrap();
     }))
     .unwrap_err();
     assert_eq!(

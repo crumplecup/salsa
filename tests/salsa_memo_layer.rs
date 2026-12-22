@@ -8,7 +8,18 @@
 
 use salsa::{Database, Setter, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<PersistedMarker> + salsa::Has<Key<'static>> + salsa::Has<Cell<'static>> + salsa::Has<payload> + salsa::Has<outer> + salsa::Has<made> + salsa::Has<tens> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Setting>
+    + salsa::Has<PersistedMarker>
+    + salsa::Has<Key<'static>>
+    + salsa::Has<Cell<'static>>
+    + salsa::Has<payload>
+    + salsa::Has<outer>
+    + salsa::Has<made>
+    + salsa::Has<tens>
+{
+}
 
 impl Needs for Db {}
 
@@ -262,11 +273,13 @@ fn restored_storage_rejects_layers_from_its_previous_allocations() {
 fn failed_atomic_restore_preserves_layer_ownership() {
     let mut owner = Db::default();
     let (setting, layer) = recorded_fields(&mut owner);
-    assert!(salsa::PersistenceExt::try_deserialize(
-        &mut owner,
-        &mut rmp_serde::Deserializer::new(&[0xc1][..]),
-    )
-    .is_err());
+    assert!(
+        salsa::PersistenceExt::try_deserialize(
+            &mut owner,
+            &mut rmp_serde::Deserializer::new(&[0xc1][..]),
+        )
+        .is_err()
+    );
     setting.set_value(&mut owner).to(20);
     owner.try_swap_memo_layer(layer).unwrap();
     assert_eq!(tens(&owner), 2);

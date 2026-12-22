@@ -1,4 +1,4 @@
-#![cfg(all(feature = "persistence", feature = "inventory", feature = "statistics"))]
+#![cfg(all(feature = "persistence", feature = "statistics"))]
 
 //! Sets that overlap are verified for what they share only once in a revision.
 //!
@@ -9,7 +9,16 @@
 
 use salsa::{Database, Setter, Storage};
 
-trait Needs: salsa::Database + salsa::Has<Library> + salsa::Has<Cell> + salsa::Has<Group> + salsa::Has<Key<'static>> + salsa::Has<total> + salsa::Has<member> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Library>
+    + salsa::Has<Cell>
+    + salsa::Has<Group>
+    + salsa::Has<Key<'static>>
+    + salsa::Has<total>
+    + salsa::Has<member>
+{
+}
 
 impl Needs for Db {}
 
@@ -96,7 +105,8 @@ impl Fixture {
 }
 
 fn round_trip(db: &mut Db) -> Db {
-    let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).expect("serializing");
+    let saved =
+        serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).expect("serializing");
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,

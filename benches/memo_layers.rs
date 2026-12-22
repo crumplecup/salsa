@@ -19,7 +19,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use salsa::{MemoLayer, Setter};
 
-trait Needs: salsa::Database + salsa::Has<Setting> + salsa::Has<Item> + salsa::Has<scaled> + salsa::Has<report> {}
+trait Needs:
+    salsa::Database + salsa::Has<Setting> + salsa::Has<Item> + salsa::Has<scaled> + salsa::Has<report>
+{
+}
 
 #[salsa::db(jars(Setting, Item, scaled, report))]
 #[derive(Default, Clone)]

@@ -1,4 +1,3 @@
-
 //! Test that a `tracked` fn on a `salsa::input`
 //! compiles and executes successfully.
 
@@ -10,14 +9,18 @@ mod common;
 use salsa::Setter;
 use test_log::test;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<function> + salsa::Has<counter_field> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<MyInput>
+    + salsa::Has<MyTracked<'static>>
+    + salsa::Has<function>
+    + salsa::Has<counter_field>
+{
+}
 
 common::event_logger_database!(jars(MyInput, MyTracked<'static>, function, counter_field));
 
-
 impl Needs for EventLoggerDatabase {}
-
-
 
 thread_local! {
     static COUNTER: Cell<usize> = const { Cell::new(0) };

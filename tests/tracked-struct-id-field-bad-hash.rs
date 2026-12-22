@@ -1,4 +1,3 @@
-
 //! Test for a tracked struct where an untracked field has a
 //! very poorly chosen hash impl (always returns 0).
 //!
@@ -10,7 +9,16 @@
 use salsa::{Database as Db, Setter};
 use test_log::test;
 
-trait Needs: salsa::Database + Db + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<the_fn> + salsa::Has<create_tracked> + salsa::Has<with_tracked> {}
+trait Needs:
+    salsa::Database
+    + Db
+    + salsa::Has<MyInput>
+    + salsa::Has<MyTracked<'static>>
+    + salsa::Has<the_fn>
+    + salsa::Has<create_tracked>
+    + salsa::Has<with_tracked>
+{
+}
 
 #[salsa::db(jars(MyInput, MyTracked<'static>, the_fn, create_tracked, with_tracked))]
 #[derive(Default, Clone)]

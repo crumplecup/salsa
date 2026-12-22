@@ -9,14 +9,19 @@ use common::LogDatabase;
 use salsa::{Database as _, Setter as _};
 use test_log::test;
 
-trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<Node<'static>> + salsa::Has<make> + salsa::Has<eval> {}
+trait Needs:
+    salsa::Database
+    + LogDatabase
+    + salsa::Has<MyInput>
+    + salsa::Has<Node<'static>>
+    + salsa::Has<make>
+    + salsa::Has<eval>
+{
+}
 
 common::logger_database!(jars(MyInput, Node<'static>, make, eval));
 
 impl Needs for LoggerDatabase {}
-
-
-
 
 #[salsa::input]
 struct MyInput {

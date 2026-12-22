@@ -1,7 +1,14 @@
-
 use salsa::Setter;
 
-trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<memoized> + salsa::Has<memoized_a> + salsa::Has<memoized_b> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<MyInput>
+    + salsa::Has<MyTracked<'static>>
+    + salsa::Has<memoized>
+    + salsa::Has<memoized_a>
+    + salsa::Has<memoized_b>
+{
+}
 
 #[salsa::db(jars(MyInput, MyTracked<'static>, memoized, memoized_a, memoized_b))]
 #[derive(Default, Clone)]

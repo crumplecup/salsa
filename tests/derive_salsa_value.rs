@@ -1,4 +1,3 @@
-
 #[derive(salsa::SalsaValue)]
 struct StaticValue;
 

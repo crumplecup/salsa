@@ -1,4 +1,3 @@
-
 //! Test that a `tracked` fn with lru options
 //! compiles and executes successfully.
 
@@ -11,14 +10,18 @@ use common::LogDatabase;
 use salsa::Database as _;
 use test_log::test;
 
-trait Needs: salsa::Database + LogDatabase + salsa::Has<MyInput> + salsa::Has<get_hot_potato> + salsa::Has<get_hot_potato2> {}
+trait Needs:
+    salsa::Database
+    + LogDatabase
+    + salsa::Has<MyInput>
+    + salsa::Has<get_hot_potato>
+    + salsa::Has<get_hot_potato2>
+{
+}
 
 common::logger_database!(jars(MyInput, get_hot_potato, get_hot_potato2));
 
 impl Needs for LoggerDatabase {}
-
-
-
 
 #[derive(Debug, PartialEq, Eq)]
 struct HotPotato(u32);

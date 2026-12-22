@@ -1,4 +1,3 @@
-
 //! A session says whether it was cancelled: `Ok` means no cancellation was raised while the job ran,
 //! even if the job caught an unwind of its own and went on.
 

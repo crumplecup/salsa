@@ -1,9 +1,18 @@
-
 //! Test for stale cycle heads when nested cycles are discovered incrementally.
 //!
 //! Scenario from ty:
 
-trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<query_e> + salsa::Has<query_c> + salsa::Has<query_d> + salsa::Has<query_b> + salsa::Has<query_a> + salsa::Has<query_x> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Input>
+    + salsa::Has<query_e>
+    + salsa::Has<query_c>
+    + salsa::Has<query_d>
+    + salsa::Has<query_b>
+    + salsa::Has<query_a>
+    + salsa::Has<query_x>
+{
+}
 
 #[salsa::db(jars(Input, query_e, query_c, query_d, query_b, query_a, query_x))]
 #[derive(Default, Clone)]

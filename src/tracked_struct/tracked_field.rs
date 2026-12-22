@@ -92,12 +92,7 @@ where
         self.ingredient_index
     }
 
-    fn maybe_changed_after(
-        &self,
-        db: &Db,
-        input: Id,
-        revision: crate::Revision,
-    ) -> VerifyResult {
+    fn maybe_changed_after(&self, db: &Db, input: Id, revision: crate::Revision) -> VerifyResult {
         let zalsa = db.zalsa();
         let metadata = super::SlotMetadata::<C>::new(zalsa.table(), input);
         VerifyResult::changed_if(
@@ -173,7 +168,10 @@ where
 }
 
 #[cfg(feature = "persistence")]
-impl<C, Db: Database> crate::ingredient::PersistIngredient<Db> for FieldIngredientImpl<C> where C: Configuration {}
+impl<C, Db: Database> crate::ingredient::PersistIngredient<Db> for FieldIngredientImpl<C> where
+    C: Configuration
+{
+}
 
 impl<C> std::fmt::Debug for FieldIngredientImpl<C>
 where

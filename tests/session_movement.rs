@@ -1,4 +1,3 @@
-
 //! A movement has one identity for all its players: a key the conductor admitted is accepted by every
 //! player, on any thread, and a player that was cancelled is a cancelled movement.
 
@@ -6,7 +5,15 @@ use std::thread;
 
 use salsa::{Cancelled, Database};
 
-trait Needs: salsa::Database + salsa::Has<Cell> + salsa::Has<Node<'static>> + salsa::Has<double> + salsa::Has<node_of> + salsa::Has<weight_of> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Cell>
+    + salsa::Has<Node<'static>>
+    + salsa::Has<double>
+    + salsa::Has<node_of>
+    + salsa::Has<weight_of>
+{
+}
 
 #[salsa::db(jars(Cell, Node<'static>, double, node_of, weight_of))]
 #[derive(Default, Clone)]
@@ -61,9 +68,7 @@ fn a_key_the_conductor_admitted_is_accepted_by_players_on_other_threads() {
                     let handle = db.clone();
                     scope.spawn(move || {
                         movement
-                            .player(&handle, |session| {
-                                double::in_session(session, key)
-                            })
+                            .player(&handle, |session| double::in_session(session, key))
                             .unwrap()
                     })
                 })
@@ -87,9 +92,7 @@ fn a_key_goes_from_one_player_of_the_movement_to_the_next() {
             .player(&db, |session| session.adopt(cell).unwrap())
             .unwrap();
         movement
-            .player(&db, |session| {
-                double::in_session(session, key)
-            })
+            .player(&db, |session| double::in_session(session, key))
             .unwrap()
     });
     assert_eq!(got.unwrap(), 42);
@@ -145,11 +148,7 @@ fn a_player_that_was_cancelled_cancels_the_movement_whatever_the_conductor_does(
         handle.cancellation_token().cancel();
         let player = thread::scope(|scope| {
             scope
-                .spawn(move || {
-                    movement.player(&handle, |session| {
-                        double::in_session(session, key)
-                    })
-                })
+                .spawn(move || movement.player(&handle, |session| double::in_session(session, key)))
                 .join()
                 .unwrap()
         });
@@ -171,9 +170,7 @@ fn a_movement_none_of_whose_players_was_cancelled_is_ok() {
             scope
                 .spawn(move || {
                     movement
-                        .player(&handle, |session| {
-                            double::in_session(session, key)
-                        })
+                        .player(&handle, |session| double::in_session(session, key))
                         .unwrap()
                 })
                 .join()

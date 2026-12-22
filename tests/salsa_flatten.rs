@@ -10,7 +10,44 @@ use std::sync::{Arc, Mutex};
 use salsa::{Database, Setter, Storage};
 use tracing_subscriber::layer::SubscriberExt as _;
 
-trait Needs: salsa::Database + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<Library> + salsa::Has<Plain<'static>> + salsa::Has<Unrelated> + salsa::Has<Mode> + salsa::Has<Switch> + salsa::Has<SideA> + salsa::Has<SideB> + salsa::Has<Page> + salsa::Has<Pages> + salsa::Has<Cell> + salsa::Has<Group> + salsa::Has<Shaped<'static>> + salsa::Has<layer> + salsa::Has<ping> + salsa::Has<pong> + salsa::Has<cluster> + salsa::Has<persisted> + salsa::Has<reads_both> + salsa::Has<reads_workspace> + salsa::Has<keyed_by_plain> + salsa::Has<reads_keyed_by_plain> + salsa::Has<middle> + salsa::Has<outer> + salsa::Has<reader> + salsa::Has<total> + salsa::Has<member> + salsa::Has<shape> + salsa::Has<shape_fingerprint> + salsa::Has<sized> + salsa::Has<shaped> + salsa::Has<shaped_fingerprint> + salsa::Has<sized_through_a_struct> {}
+trait Needs:
+    salsa::Database
+    + salsa::Has<Source>
+    + salsa::Has<Key<'static>>
+    + salsa::Has<Library>
+    + salsa::Has<Plain<'static>>
+    + salsa::Has<Unrelated>
+    + salsa::Has<Mode>
+    + salsa::Has<Switch>
+    + salsa::Has<SideA>
+    + salsa::Has<SideB>
+    + salsa::Has<Page>
+    + salsa::Has<Pages>
+    + salsa::Has<Cell>
+    + salsa::Has<Group>
+    + salsa::Has<Shaped<'static>>
+    + salsa::Has<layer>
+    + salsa::Has<ping>
+    + salsa::Has<pong>
+    + salsa::Has<cluster>
+    + salsa::Has<persisted>
+    + salsa::Has<reads_both>
+    + salsa::Has<reads_workspace>
+    + salsa::Has<keyed_by_plain>
+    + salsa::Has<reads_keyed_by_plain>
+    + salsa::Has<middle>
+    + salsa::Has<outer>
+    + salsa::Has<reader>
+    + salsa::Has<total>
+    + salsa::Has<member>
+    + salsa::Has<shape>
+    + salsa::Has<shape_fingerprint>
+    + salsa::Has<sized>
+    + salsa::Has<shaped>
+    + salsa::Has<shaped_fingerprint>
+    + salsa::Has<sized_through_a_struct>
+{
+}
 
 impl Needs for Db {}
 
@@ -754,8 +791,11 @@ fn round_trip_in(db: &mut Db, format: Format) -> (Db, usize) {
                 .unwrap_or_else(|error| panic!("serializing: {error}"));
             let mut restored = Db::default();
             let reader = std::io::BufReader::with_capacity(7, saved.as_slice());
-            salsa::PersistenceExt::deserialize(&mut restored, &mut rmp_serde::Deserializer::new(reader))
-                .unwrap_or_else(|error| panic!("deserializing from reader: {error}"));
+            salsa::PersistenceExt::deserialize(
+                &mut restored,
+                &mut rmp_serde::Deserializer::new(reader),
+            )
+            .unwrap_or_else(|error| panic!("deserializing from reader: {error}"));
             (restored, saved.len())
         }
     }
@@ -1516,8 +1556,7 @@ fn sized_after_a_restore_with(setup: Setup) -> Option<usize> {
         "shape",
         "shape_fingerprint"
     ));
-    if let Setup::InitViewCasters = setup {
-    }
+    if let Setup::InitViewCasters = setup {}
     let before = SIZED_EXECUTIONS.load(Ordering::SeqCst);
     let cell = fixture.cells[0][CELLS / 2];
     cell.set_value(&mut restored).to(7);
