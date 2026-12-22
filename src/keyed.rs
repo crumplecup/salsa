@@ -352,7 +352,7 @@ impl<Db: Database> Ingredient<Db> for KeyedIngredient {
     }
 
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: crate::ingredient::OwnDatabase<'_>, input: Id) -> Option<u64> {
+    fn fingerprint(&self, db: &Db, input: Id) -> Option<u64> {
         self.holds(db.database(), input)
     }
 

@@ -182,7 +182,7 @@ impl<A: Accumulator, Db: Database> Ingredient<Db> for IngredientImpl<A> {
 
     fn maybe_changed_after(
         &self,
-        _at: crate::key::Resident<'_, Db::Jars>,
+        _db: &Db,
         _input: Id,
         _revision: Revision,
     ) -> VerifyResult {
@@ -208,7 +208,6 @@ impl<A: Accumulator, Db: Database> Ingredient<Db> for IngredientImpl<A> {
         true
     }
 
-    #[cfg(feature = "persistence")]
 }
 
 #[cfg(feature = "persistence")]

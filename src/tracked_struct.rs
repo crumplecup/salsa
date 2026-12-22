@@ -1,5 +1,6 @@
 #![allow(clippy::undocumented_unsafe_blocks)] // TODO(#697) document safety
 
+use crate::Database;
 use crate::storage_layout::Jars;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -1334,7 +1335,7 @@ where
 
     /// Whether the slot of `input` holds the struct the id is of: its generation, if it does and the struct is there.
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: crate::ingredient::OwnDatabase<'_>, input: Id) -> Option<u64> {
+    fn fingerprint(&self, db: &Db, input: Id) -> Option<u64> {
         let zalsa = db.storage();
         SlotMetadata::<C>::new(zalsa.table(), input)
             .is_present(input)
@@ -1386,7 +1387,7 @@ where
 
     fn maybe_changed_after(
         &self,
-        _at: crate::key::Resident<'_, Db::Jars>,
+        _db: &Db,
         _input: Id,
         _revision: Revision,
     ) -> VerifyResult {

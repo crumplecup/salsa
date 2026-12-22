@@ -30,6 +30,7 @@
 //! and restored after the memos that name them), saved as pages: runs of rows with numbers one after another. A save that made
 //! rows adds a page to the file and leaves the pages of the last save where they are.
 
+use crate::Database;
 use parking_lot::RwLock;
 use std::cell::RefCell;
 use std::sync::Arc;

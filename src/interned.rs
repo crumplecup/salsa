@@ -1,3 +1,4 @@
+use crate::Database;
 use crate::storage_layout::Jars;
 use std::borrow::Cow;
 use std::cell::UnsafeCell;
@@ -1407,7 +1408,7 @@ where
     /// An interned value that is never reused is what it was for as long as the state is; the slot of one that may be reused is told by what it holds, which is what
     /// it was read for (the arguments of a query among them).
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: crate::ingredient::OwnDatabase<'_>, input: Id) -> Option<u64> {
+    fn fingerprint(&self, db: &Db, input: Id) -> Option<u64> {
         if !C::PERSIST {
             return None;
         }
@@ -1428,7 +1429,7 @@ where
 
     fn maybe_changed_after(
         &self,
-        at: crate::key::Resident<'_, Db::Jars>,
+        db: &Db,
         input: Id,
         _revision: Revision,
     ) -> VerifyResult {

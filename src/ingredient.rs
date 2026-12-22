@@ -83,43 +83,7 @@ pub struct Location {
     pub line: u32,
 }
 
-/// A database that is the one an ingredient was found in: its storage has the ingredient.
-///
-/// The ingredient methods that read through a database take this, so they do not have to check that the ingredient and the
-/// database go together: only [`Linked`] makes one, and it makes it with the ingredient it holds, which it looks up in
-/// the database's storage.
-#[doc(hidden)]
-#[cfg(feature = "persistence")]
-#[derive(Clone, Copy)]
-pub struct OwnDatabase<'a> {
-    db: &'a Db,
-    /// The proof, made by the same [`crate::key::Located`] that the ingredient came from, that the ingredient is of the storage of `db`.
-    at: crate::key::Resident<'a>,
-}
-
-#[cfg(feature = "persistence")]
-impl<'a> OwnDatabase<'a> {
-    /// The database.
-    pub(crate) fn database(self) -> &'a Db {
-        self.db
-    }
-
-    /// The storage of the database, which has the ingredient.
-    pub(crate) fn storage(self) -> &'a Zalsa {
-        self.at.zalsa()
-    }
-
-    /// The database as `V`, by the cast that `cache` (the ingredient's) holds, filled from the storage if it is empty; `None` if the
-    /// storage has no view registered for `V`. The ingredient that is given this is the one that was found in the storage.
-    pub(crate) fn view<V: ?Sized + std::any::Any>(
-        self,
-        cache: &std::sync::OnceLock<crate::views::DatabaseDownCaster<V>>,
-    ) -> Option<&'a V> {
-        self.at.try_view(cache)
-    }
-}
-
-/// A storage that is the one an ingredient was found in (see [`OwnDatabase`]); only [`LinkedZalsa`] makes one.
+/// A storage that is the one an ingredient was found in ; only [`LinkedZalsa`] makes one.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub struct OwnZalsa<'a, L: Jars> {
@@ -135,8 +99,8 @@ impl<'a, L: Jars> OwnZalsa<'a, L> {
 
 /// An ingredient with the storage it is found in: the way to call what reads through the storage.
 #[doc(hidden)]
-pub struct LinkedZalsa<'a, L: Jars> {
-    ingredient: &'a dyn Ingredient,
+pub struct LinkedZalsa<'a, Db: Database> {
+    ingredient: &'a dyn Ingredient<Db>,
     zalsa: OwnZalsa<'a, L>,
 }
 
@@ -159,6 +123,7 @@ impl<'a, L: Jars> LinkedZalsa<'a, L> {
     }
 
     #[cfg(feature = "persistence")]
+    #[allow(dead_code)]
     pub(crate) fn init_view_caster(&self) {
         self.ingredient.init_view_caster(self.zalsa);
     }
@@ -209,21 +174,18 @@ impl<'a, L: Jars> LinkedZalsa<'a, L> {
 /// An ingredient with the database whose storage it is found in: the way to call what reads through the database.
 #[doc(hidden)]
 #[cfg(feature = "persistence")]
-pub struct Linked<'a> {
-    ingredient: &'a dyn Ingredient,
-    db: OwnDatabase<'a>,
+pub struct Linked<'a, Db: Database> {
+    ingredient: &'a dyn Ingredient<Db>,
+    db: &'a Db,
 }
 
 #[cfg(feature = "persistence")]
-impl<'a> Linked<'a> {
+impl<'a, Db: Database> Linked<'a, Db> {
     /// The ingredient at `index` of the storage of `db`.
     pub fn new(db: &'a Db, index: IngredientIndex) -> Self {
-        let (ingredient, at) = crate::key::DbAndStorage::new(db)
-            .ingredient(index)
-            .into_parts();
         Self {
-            ingredient,
-            db: OwnDatabase { db, at },
+            ingredient: db.zalsa().lookup_ingredient(index),
+            db,
         }
     }
 
@@ -233,19 +195,13 @@ impl<'a> Linked<'a> {
     }
 
     /// Every ingredient of the storage of `db`.
-    pub(crate) fn all(db: &'a Db) -> impl Iterator<Item = Linked<'a>> {
-        crate::key::DbAndStorage::new(db)
+    pub(crate) fn all(db: &'a Db) -> impl Iterator<Item = Linked<'a, Db>> {
+        db.zalsa()
             .ingredients()
-            .map(move |located| {
-                let (ingredient, at) = located.into_parts();
-                Linked {
-                    ingredient,
-                    db: OwnDatabase { db, at },
-                }
-            })
+            .map(move |ingredient| Linked { ingredient, db })
     }
 
-    pub(crate) fn ingredient(&self) -> &'a dyn Ingredient {
+    pub(crate) fn ingredient(&self) -> &'a dyn Ingredient<Db> {
         self.ingredient
     }
 
@@ -320,7 +276,7 @@ impl<Db: Database, T> PersistBase<Db> for T {}
 pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + Sync {
     /// Gives this ingredient to `visitor`, by the method of its kind (see [`Visitor`]): the ingredient says what it is, so a visitor is
     /// never given a capability that the ingredient does not have, and nothing is asked of it at run time.
-    fn accept<Db: Database, V: crate::storage_layout::Visitor<Db>>(&self, visitor: V) -> V::Out
+    fn accept<V: crate::storage_layout::Visitor<Db>>(&self, visitor: V) -> V::Out
     where
         Self: Sized,
     {
@@ -360,7 +316,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// cast it keeps from it.
     fn maybe_changed_after(
         &self,
-        at: crate::key::Resident<'_, Db::Jars>,
+        db: &Db,
         input: Id,
         revision: Revision,
     ) -> VerifyResult;
@@ -369,7 +325,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// interned ids are never reused. `None` for what cannot be told so, and a result that depends on it is not given back by it (see [`crate::variants`]).
     #[doc(hidden)]
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, _db: OwnDatabase<'_>, _input: Id) -> Option<u64> {
+    fn fingerprint(&self, _db: &Db, _input: Id) -> Option<u64> {
         None
     }
 
@@ -437,7 +393,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     fn accumulated_revisions<'db>(
         &'db self,
-        _db: OwnDatabase<'db>,
+        _db: &Db,
         _key_index: Id,
     ) -> Option<&'db crate::zalsa_local::QueryRevisions> {
         None
@@ -625,7 +581,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[doc(hidden)]
     fn accumulated_in<'db>(
         &'db self,
-        db: OwnDatabase<'db>,
+        db: &Db,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
@@ -643,7 +599,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     #[cfg(feature = "accumulator")]
     fn accumulated<'db>(
         &'db self,
-        at: crate::key::Resident<'db, Db::Jars>,
+        db: &Db,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
@@ -747,11 +703,6 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     ) -> Result<(), crate::ownership::RetireError> {
         Ok(())
     }
-
-    /// Set up a tracked function from the views the database has registered, so that a memo that
-    /// depends on it can be verified before anything has called it. Does nothing for the others,
-    /// and for a function whose view has not been registered.
-    fn init_view_caster(&self, _zalsa: OwnZalsa<'_, Db::Jars>) {}
 
     #[cfg(feature = "persistence")]
     /// Require replay while retaining the memo's payload and output identities.
@@ -864,7 +815,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     /// Keep what the memos the layer recorded hold now depend on, while the values they read are in force (see [`crate::variants`]): how many were, and how many could not
     /// be for what they read.
     #[doc(hidden)]
-    fn keep_variants(&self, _db: OwnDatabase<'_>, _pass: &crate::variants::KeepPass) -> (u64, u64) {
+    fn keep_variants(&self, _db: &Db, _pass: &crate::variants::KeepPass) -> (u64, u64) {
         (0, 0)
     }
 
@@ -922,7 +873,7 @@ pub trait PersistIngredient<Db: Database> {
     /// Verify the memo of `input`, if it is persisted and not current.
     /// Keys requiring their creator's validation are left to the ordinary query walk.
     #[doc(hidden)]
-    fn verify_persisted_key(&self, _db: OwnDatabase<'_>, _input: Id) {}
+    fn verify_persisted_key(&self, _db: &Db, _input: Id) {}
     /// Whether `input`, a key of a query, is still the value it was, made so that it can be read in this revision. Only what is interned or a tracked struct can
     /// be gone: an input is there.
     #[doc(hidden)]
@@ -980,11 +931,11 @@ pub trait PersistIngredient<Db: Database> {
     /// goes with the revision they are valid at. A query a memo reads may have run again since the
     /// memo was verified, onto inputs that did not exist then: the memo is still valid, but
     /// saved with those inputs and its old revision it would be found out of date.
-    fn verify_persisted(&self, _db: OwnDatabase<'_>, _part: usize, _parts: usize) {}
+    fn verify_persisted(&self, _db: &Db, _part: usize, _parts: usize) {}
     /// Verify the persisted memos that what flattening them sees is enough to verify (see
     /// `flatten::Closure`), at the current revision. It runs no query, so ingredients can do it
     /// on several threads at once; the rest are verified by `verify_persisted`.
-    fn verify_persisted_by_closure(&self, _db: OwnDatabase<'_>) {}
+    fn verify_persisted_by_closure(&self, _db: &Db) {}
     /// Whether a persisted memo's dependency on `input` is saved as the watermark edge instead:
     /// the input is of the durability that rarely changes, and the memo is out of date whenever
     /// any such input has changed, without saying which.

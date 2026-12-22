@@ -35,17 +35,9 @@ impl<'z, L: Jars> OwnStorage<'z> for crate::ingredient::OwnZalsa<'z, L> {
     }
 }
 
-#[cfg(feature = "persistence")]
-impl<'z> OwnStorage<'z> for crate::ingredient::OwnDatabase<'z> {
+impl<'z, Db: Database> OwnStorage<'z, Db::Jars> for &'z Db {
     #[inline(always)]
-    fn own_storage(self) -> &'z Zalsa {
-        self.storage()
-    }
-}
-
-impl<'z, L: Jars> OwnStorage<'z> for crate::key::Resident<'z, L> {
-    #[inline(always)]
-    fn own_storage(self) -> &'z Zalsa<L> {
+    fn own_storage(self) -> &'z Zalsa<Db::Jars> {
         self.zalsa()
     }
 }

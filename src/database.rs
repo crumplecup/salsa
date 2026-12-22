@@ -1,7 +1,6 @@
 use std::borrow::Cow;
 use std::ptr::NonNull;
 
-use crate::views::DatabaseDownCaster;
 use crate::zalsa::{IngredientIndex, ZalsaDatabase};
 use crate::zalsa_local::CancellationToken;
 use crate::{Durability, Revision};
@@ -35,7 +34,7 @@ impl<'db, Db: Database + ?Sized> From<&'db mut Db> for RawDatabase<'db> {
 
 /// The trait implemented by all Salsa databases.
 /// You can create your own subtraits of this trait using the `#[salsa::db]`(`crate::db`) procedural macro.
-pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
+pub trait Database: Send + ZalsaDatabase {
     /// Enforces the configured eviction policies for all tracked functions.
     ///
     /// Like [`Self::trigger_lru_eviction`], this cancels running queries and
@@ -438,37 +437,6 @@ pub trait Database: Send + ZalsaDatabase + AsDynDatabase {
         crate::attach::attach(self, || op(self))
     }
 
-    #[cold]
-    #[inline(never)]
-    #[doc(hidden)]
-    fn zalsa_register_downcaster(&self) -> DatabaseDownCaster<dyn Database> {
-        *self.zalsa().views().downcaster_for::<dyn Database>()
-        // The no-op downcaster is special cased in view caster construction.
-    }
-
-    #[doc(hidden)]
-    #[inline(always)]
-    fn downcast<Db: Database>(&self) -> &Db
-    where
-        Self: Sized,
-    {
-        // No-op
-        self
-    }
-}
-
-/// Upcast to a `dyn Database`.
-///
-/// Only required because upcasting does not work for unsized generic parameters.
-pub trait AsDynDatabase {
-    fn as_dyn_database<Db: Database>(&self) -> &Db;
-}
-
-impl<T: Database> AsDynDatabase for T {
-    #[inline(always)]
-    fn as_dyn_database<Db: Database>(&self) -> &Db {
-        self
-    }
 }
 
 /// The ids of the tracked structs of the ingredient named `name` that exist, without reading any of them: what a state that
@@ -659,18 +627,6 @@ mod persistence {
                         .verify_persisted_key(memo.key_index());
                 }
             });
-        }
-
-        /// Set up every tracked function whose database view has been registered, without calling
-        /// any. A tracked function otherwise sets itself up the first time it is called, or when a
-        /// restored memo or accumulated value that depends on it is first reached, from the views
-        /// registered by then, so calling this is optional. A view that no query taking it has
-        /// registered yet must still be registered, with `zalsa_register_downcaster` of its
-        /// trait, before a restored memo reaches a function that takes it.
-        pub fn init_view_casters(&self) {
-            for ingredient in crate::ingredient::LinkedZalsa::all(self.zalsa()) {
-                ingredient.init_view_caster();
-            }
         }
 
         /// Say that the persisted tracked function `fingerprint` stands for the tracked function

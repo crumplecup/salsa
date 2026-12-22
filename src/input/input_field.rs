@@ -1,3 +1,4 @@
+use crate::Database;
 use crate::storage_layout::Jars;
 use std::fmt;
 use std::marker::PhantomData;
@@ -81,7 +82,7 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: crate::ingredient::OwnDatabase<'_>, input: Id) -> Option<u64> {
+    fn fingerprint(&self, db: &Db, input: Id) -> Option<u64> {
         let zalsa = db.storage();
         self.owner(zalsa).fingerprint_of(zalsa, input)
     }
@@ -96,7 +97,7 @@ where
 
     fn maybe_changed_after(
         &self,
-        at: crate::key::Resident<'_, Db::Jars>,
+        db: &Db,
         input: Id,
         revision: Revision,
     ) -> VerifyResult {

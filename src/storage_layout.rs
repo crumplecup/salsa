@@ -19,13 +19,13 @@ pub trait Visitor<Db: Database>: Sized {
     type Out;
 
     /// An ingredient with no capability beyond [`Ingredient`]: inputs' fields, accumulators, the keyed and row ingredients.
-    fn other<I: Ingredient>(self, ingredient: &I) -> Self::Out;
+    fn other<I: Ingredient<Db>>(self, ingredient: &I) -> Self::Out;
 
     /// A struct that owns pages of the table (an input, an interned struct, a tracked struct).
-    fn owner<I: Ingredient>(self, ingredient: &I) -> Self::Out;
+    fn owner<I: Ingredient<Db>>(self, ingredient: &I) -> Self::Out;
 
     /// A tracked function.
-    fn function<I: Ingredient>(self, ingredient: &I) -> Self::Out;
+    fn function<I: Ingredient<Db>>(self, ingredient: &I) -> Self::Out;
 }
 
 /// The slots of one jar's ingredients: one for each, so dispatch on a slot cannot miss.

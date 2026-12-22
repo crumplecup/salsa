@@ -4,6 +4,7 @@ pub(crate) use memo::ErasedMemo;
 pub(crate) use memo::MemoHeader;
 pub(crate) use sync::{ClaimGuard, ClaimResult, Reentrancy, SyncGuard, SyncOwner, SyncTable};
 
+use crate::Database;
 use crate::storage_layout::Jars;
 use std::any::Any;
 use std::fmt;
@@ -22,7 +23,6 @@ use crate::plumbing;
 use crate::salsa_struct::SalsaStructInDb;
 use crate::table::Table;
 use crate::table::memo::TypedSlot;
-use crate::views::DatabaseDownCaster;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{Cycle, Id, Revision};
@@ -312,7 +312,6 @@ pub struct IngredientImpl<C: Configuration> {
     ///
     /// The supplied database must be the same as the database used to construct the [`Views`]
     /// instances that this downcaster was derived from.
-    view_caster: OnceLock<DatabaseDownCaster<C::DbView>>,
 
     /// The ingredient index we were assigned in the database.
     /// Used to construct `DatabaseKeyIndex` values.
@@ -516,22 +515,8 @@ where
             kept_inbox: Default::default(),
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
             contribution_reads: OnceLock::new(),
-            view_caster: OnceLock::new(),
             sync_table: SyncTable::new(function_index),
         }
-    }
-
-    /// Set the view-caster for this tracked function ingredient, if it has
-    /// not already been initialized.
-    #[inline]
-    pub fn get_or_init(
-        &self,
-        view_caster: impl FnOnce() -> DatabaseDownCaster<C::DbView>,
-    ) -> &Self {
-        // Note that we must set this lazily as we don't have access to the database
-        // type when ingredients are registered into the `Zalsa`.
-        self.view_caster.get_or_init(view_caster);
-        self
     }
 
     #[inline]
@@ -749,18 +734,6 @@ impl<C: Configuration> IngredientImpl<C> {
         (put_back, stale)
     }
 
-    #[cfg(all(feature = "persistence", feature = "accumulator"))]
-    #[cold]
-    #[inline(never)]
-    fn view_unregistered() -> ! {
-        panic!(
-            "tracked function `{}` was reached before its database view `{}` was registered: \
-             call a query that takes that view first, or register it with \
-             `zalsa_register_downcaster` and call `init_view_casters` after restoring",
-            C::DEBUG_NAME,
-            std::any::type_name::<C::DbView>(),
-        )
-    }
 }
 
 impl<C, Db: Database> Ingredient<Db> for IngredientImpl<C>
@@ -814,7 +787,7 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn fingerprint(&self, db: crate::ingredient::OwnDatabase<'_>, input: Id) -> Option<u64> {
+    fn fingerprint(&self, db: &Db, input: Id) -> Option<u64> {
         let zalsa = db.storage();
         zalsa.memo_key_input(self.database_key_index(input))?;
         if !C::PERSIST {
@@ -830,7 +803,7 @@ where
         }
         // What is compared with may never have been asked for in this process, which is what sets a query up: set up here, if its view is registered, and told nothing of
         // if not.
-        let view = db.view(&self.view_caster)?;
+        let view = db;
         let bound = Bound::of_own(db, self);
         // An empty slot (a flip's result that the swap took out) is filled from what was kept for it, if that matches: what a result read is the same whether or not
         // something else has asked for it first.
@@ -861,12 +834,11 @@ where
 
     fn maybe_changed_after(
         &self,
-        at: crate::key::Resident<'_, Db::Jars>,
+        db: &Db,
         input: Id,
         revision: Revision,
     ) -> VerifyResult {
-        let db = at.view(&self.view_caster);
-        Self::maybe_changed_after(Bound::of_own(at, self), db, input, revision)
+        Self::maybe_changed_after(Bound::of_own(db, self), db, input, revision)
     }
 
     fn is_function(&self) -> bool {
@@ -889,12 +861,10 @@ where
     #[allow(private_interfaces)]
     fn accumulated_revisions<'db>(
         &'db self,
-        db: crate::ingredient::OwnDatabase<'db>,
+        db: &Db,
         key_index: Id,
     ) -> Option<&'db crate::zalsa_local::QueryRevisions> {
-        let view = db
-            .view(&self.view_caster)
-            .unwrap_or_else(|| Self::view_unregistered());
+        let view = db;
         let (_, zalsa_local) = crate::zalsa::ZalsaDatabase::zalsas(view);
         Some(
             &Self::refresh_accumulated_memo(Bound::of_own(db, self), view, zalsa_local, key_index)
@@ -1092,42 +1062,30 @@ where
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
     fn accumulated_in<'db>(
         &'db self,
-        db: crate::ingredient::OwnDatabase<'db>,
+        db: &Db,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
-        let view = db
-            .view(&self.view_caster)
-            .unwrap_or_else(|| Self::view_unregistered());
+        let view = db;
         Bound::of_own(db, self).accumulated_map(view, key_index)
     }
 
     #[cfg(feature = "accumulator")]
     fn accumulated<'db>(
         &'db self,
-        at: crate::key::Resident<'db, Db::Jars>,
+        db: &Db,
         key_index: Id,
     ) -> (
         Option<&'db crate::accumulator::accumulated_map::AccumulatedMap>,
         crate::accumulator::accumulated_map::InputAccumulatedValues,
     ) {
-        let db = at.view(&self.view_caster);
-        Bound::of_own(at, self).accumulated_map(db, key_index)
+        Bound::of_own(db, self).accumulated_map(db, key_index)
     }
 
     fn is_persistable(&self) -> bool {
         C::PERSIST
-    }
-
-    #[cfg(feature = "persistence")]
-    fn init_view_caster(&self, zalsa: crate::ingredient::OwnZalsa<'_>) {
-        if self.view_caster.get().is_none()
-            && let Some(caster) = zalsa.zalsa().views().try_downcaster_for::<C::DbView>()
-        {
-            self.view_caster.get_or_init(|| *caster);
-        }
     }
 
     #[cfg(feature = "persistence")]
@@ -1360,7 +1318,7 @@ where
     #[cfg(feature = "persistence")]
     fn keep_variants(
         &self,
-        database: crate::ingredient::OwnDatabase<'_>,
+        database: &Db,
         pass: &crate::variants::KeepPass,
     ) -> (u64, u64) {
         keep::keep_variants(self, database, pass)
@@ -1542,7 +1500,7 @@ where
             false
         }
     }
-    fn verify_persisted_by_closure(&self, own: crate::ingredient::OwnDatabase<'_>) {
+    fn verify_persisted_by_closure(&self, own: &Db) {
         // Flattened value dependencies cannot update accumulator summaries. Use
         // native verification without running queries when accumulators are enabled.
         #[cfg(feature = "accumulator")]
@@ -1553,20 +1511,14 @@ where
             });
             return;
         }
-        let Some(db) = own.view(&self.view_caster) else {
-            return;
-        };
-        persistence::verify_by_closure(self, db);
+        persistence::verify_by_closure(self, own);
     }
-    fn verify_persisted(&self, db: crate::ingredient::OwnDatabase<'_>, part: usize, parts: usize) {
+    fn verify_persisted(&self, db: &Db, part: usize, parts: usize) {
         let zalsa = db.storage();
         if !C::PERSIST {
             return;
         }
         let own = db;
-        let Some(db) = db.view(&self.view_caster) else {
-            return;
-        };
         let started = std::time::Instant::now();
         let (mut memos, mut current, mut unchanged, mut changed) = (0u64, 0u64, 0u64, 0u64);
         for entry in <C::SalsaStruct<'_> as SalsaStructInDb>::entries(zalsa) {
@@ -1634,7 +1586,7 @@ where
             }
         }
     }
-    fn verify_persisted_key(&self, db: crate::ingredient::OwnDatabase<'_>, input: Id) {
+    fn verify_persisted_key(&self, db: &Db, input: Id) {
         let zalsa = db.storage();
         let Some(input_ingredient) = zalsa.memo_key_input(self.database_key_index(input)) else {
             return;
@@ -1651,9 +1603,6 @@ where
             return;
         }
         let own = db;
-        let Some(db) = db.view(&self.view_caster) else {
-            return;
-        };
         Self::maybe_changed_after(Bound::of_own(own, self), db, input, verified_at);
     }
     fn all_verified_now(&self, zalsa: &Zalsa) -> bool {
@@ -1701,7 +1650,6 @@ where
         let target = target.assert_type_mut::<Self>();
         target.eviction = C::Eviction::new(self.eviction_capacity);
         target.eviction_capacity = self.eviction_capacity;
-        target.view_caster = self.view_caster.clone();
     }
 }
 

@@ -42,15 +42,15 @@ pub(super) trait KeepSource {
         reentrant: Reentrancy,
     ) -> Option<ClaimResult<'db, L>>;
     /// Whether the database can be asked about this query at all.
-    fn has_view(&self, database: crate::ingredient::OwnDatabase<'_>) -> bool;
+    fn has_view(&self, database: &Db) -> bool;
     /// Verify, running nothing, that the result of `id` is the answer to the values in force.
-    fn verify(&self, database: crate::ingredient::OwnDatabase<'_>, id: Id);
+    fn verify(&self, database: &Db, id: Id);
     fn memo<'z>(&'z self, zalsa: &'z Zalsa, id: Id) -> Option<&'z dyn KeptMemo>;
 }
 
 pub(super) fn keep_variants(
     source: &dyn KeepSource,
-    own: crate::ingredient::OwnDatabase<'_>,
+    own: &Db,
     pass: &crate::variants::KeepPass,
 ) -> (u64, u64) {
     let (persist, name, layers) = (source.persists(), source.name(), source.layers());
@@ -375,19 +375,13 @@ impl<C: super::Configuration> KeepSource for super::IngredientImpl<C> {
         )
     }
 
-    fn has_view(&self, database: crate::ingredient::OwnDatabase<'_>) -> bool {
-        database.view(&self.view_caster).is_some()
-    }
-
-    fn verify(&self, database: crate::ingredient::OwnDatabase<'_>, id: Id) {
-        if let Some(view) = database.view(&self.view_caster) {
-            Self::maybe_changed_after(
-                Bound::of_own(database, self),
-                view,
-                id,
-                database.storage().current_revision(),
-            );
-        }
+    fn verify(&self, database: &Db, id: Id) {
+        Self::maybe_changed_after(
+            Bound::of_own(database, self),
+            database,
+            id,
+            database.zalsa().current_revision(),
+        );
     }
 
     fn memo<'z>(&'z self, zalsa: &'z Zalsa, id: Id) -> Option<&'z dyn KeptMemo> {

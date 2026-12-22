@@ -45,7 +45,6 @@ use crate::plumbing::SalsaStructInDb;
 use crate::runtime::Runtime;
 use crate::table::Table;
 use crate::table::column::SlotGuard;
-use crate::views::Views;
 use crate::zalsa_local::ZalsaLocal;
 use crate::{Database, Durability, Id, Revision};
 
@@ -74,12 +73,6 @@ pub unsafe trait ZalsaDatabase: Any + crate::storage_layout::HasJars {
     #[doc(hidden)]
     fn zalsa(&self) -> &Zalsa<Self::Jars>;
 
-    /// Plumbing method: the registry of views of the storage of this database, for this type: what its storage was made for.
-    #[doc(hidden)]
-    fn views_of(&self) -> crate::views::ViewsOf<'_, Self>
-    where
-        Self: Sized + Database;
-
     /// Plumbing method: Access the internal salsa methods for mutating the database.
     ///
     /// **WARNING:** Triggers cancellation to other database handles.
@@ -106,10 +99,6 @@ pub unsafe trait ZalsaDatabase: Any + crate::storage_layout::HasJars {
     fn zalsa_local(&self) -> &ZalsaLocal;
 }
 
-/// The registry of views of the storage of `db`, for the type of `db`: what a cast registered in it is of.
-pub fn views<Db: Database>(db: &Db) -> crate::views::ViewsOf<'_, Db> {
-    db.views_of()
-}
 /// Nonce type representing the underlying database storage.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StorageNonce;
@@ -423,8 +412,6 @@ impl Decoding<'_> {
 }
 
 pub struct Zalsa<L: Jars> {
-    views_of: Views,
-
     /// This storage, counted among the databases that exist (see [`crate::Sole`]).
     _exists: crate::database::Exists,
 
@@ -502,10 +489,6 @@ impl<L: Jars> Zalsa<L> {
         event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
         jars: Vec<ErasedJar>,
     ) -> Self {
-        // Made before the jars are collected, as upstream does, so that a database's
-        // allocations are laid out as upstream's are.
-        let views_of = Views::new::<Db>();
-
         // Collect and initialize all registered ingredients.
         #[cfg(feature = "inventory")]
         let mut jars = inventory::iter::<ErasedJar>()
@@ -529,11 +512,10 @@ impl<L: Jars> Zalsa<L> {
         // jars of its structs before its own, if they are not in (`Jar::dependencies`).
         jars.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.type_name().cmp(b.type_name())));
 
-        Self::with_views(views_of, event_callback, jars)
+        Self::with_views(event_callback, jars)
     }
 
     fn with_views(
-        views_of: Views,
         event_callback: Option<Box<dyn Fn(crate::Event) + Send + Sync + 'static>>,
         jars: Vec<ErasedJar>,
     ) -> Self {
@@ -551,7 +533,6 @@ impl<L: Jars> Zalsa<L> {
 
         Self {
             _exists: crate::database::Exists::new(),
-            views_of,
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
             has_accumulators,
             jar_map: sealed.jar_map,
@@ -596,7 +577,7 @@ impl<L: Jars> Zalsa<L> {
     /// Build empty storage with the same ingredient layout and host policies.
     #[cfg(feature = "persistence")]
     pub(crate) fn stage_restore(&self) -> Self {
-        let mut staged = Self::with_views(self.views_of.clone(), None, self.jars.clone());
+        let mut staged = Self::with_views(None, self.jars.clone());
         for (source, target) in self
             .store
             .ingredients_vec
@@ -1019,11 +1000,6 @@ impl<L: Jars> Zalsa<L> {
 
 /// Semver unstable APIs used by the macro expansions
 impl<L: Jars> Zalsa<L> {
-    /// **NOT SEMVER STABLE**
-    pub fn views(&self) -> &Views {
-        &self.views_of
-    }
-
     /// **NOT SEMVER STABLE**
     #[inline]
     pub fn lookup_page_type_id(&self, id: Id) -> TypeId {

@@ -1,3 +1,4 @@
+use crate::Database;
 use crate::storage_layout::Jars;
 use std::any::Any;
 use std::fmt;
@@ -433,7 +434,7 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
 
     fn maybe_changed_after(
         &self,
-        _at: crate::key::Resident<'_, Db::Jars>,
+        _db: &Db,
         _input: Id,
         _revision: Revision,
     ) -> VerifyResult {
@@ -516,7 +517,6 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
         serde::de::DeserializeSeed::deserialize(deserialize, deserializer)
     }
 
-    #[cfg(feature = "persistence")]
 }
 
 #[cfg(feature = "persistence")]

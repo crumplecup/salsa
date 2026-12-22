@@ -549,9 +549,9 @@ pub mod plumbing {
     pub use crate::tracked_struct::{TrackedStructInDb, update_field};
     #[cfg(feature = "persistence")]
     pub use crate::variants::{KeepPass, KeepWork};
-    pub use crate::views::DatabaseDownCaster;
+    
     #[cfg(feature = "persistence")]
-    pub use crate::views::try_view;
+    
     #[cfg(feature = "persistence")]
     pub use crate::zalsa::MemoMutation;
     #[cfg(feature = "persistence")]
@@ -560,7 +560,7 @@ pub mod plumbing {
     pub use crate::zalsa::OwnMemo;
     pub use crate::zalsa::{
         ErasedJar, HasJar, IngredientIndex, JarKind, Registrar, StoresJar, Zalsa, ZalsaDatabase,
-        register_jar, views,
+        register_jar,
     };
     #[cfg(feature = "persistence")]
     pub use crate::zalsa::{ExclusiveMemo, ExclusiveMemos, MemoInspection};

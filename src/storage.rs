@@ -117,12 +117,6 @@ impl<Db: HasStorage> Default for Storage<Db> {
 }
 
 impl<Db: HasStorage> Storage<Db> {
-    /// The registry of views of this storage, which was made with it for `Db`.
-    #[doc(hidden)]
-    pub fn views_of(&self) -> crate::views::ViewsOf<'_, Db> {
-        crate::views::ViewsOf::of_storage(self.handle.zalsa_impl.views())
-    }
-
     /// Create a new database storage.
     ///
     /// The `event_callback` function is invoked by the salsa runtime at various points during execution.
@@ -255,13 +249,6 @@ unsafe impl<T: HasStorage> ZalsaDatabase for T {
     #[inline(always)]
     fn zalsa(&self) -> &Zalsa<<T as crate::storage_layout::HasJars>::Jars> {
         &self.storage().handle.zalsa_impl
-    }
-
-    fn views_of(&self) -> crate::views::ViewsOf<'_, Self>
-    where
-        Self: Sized + Database,
-    {
-        self.storage().views_of()
     }
 
     fn zalsa_mut(&mut self) -> &mut Zalsa<<T as crate::storage_layout::HasJars>::Jars> {
