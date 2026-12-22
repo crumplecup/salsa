@@ -70,12 +70,13 @@ pub(crate) struct OwnedPage<T> {
 impl<T> OwnedPage<T> {
     fn new(ingredient: IngredientIndex, local: u32) -> Self {
         Self {
-            // Collected on the heap, and then given its length as a type: a page of large slots is not built on the stack.
+            // Collected on the heap, and then given its length as a type, so that a page of large slots is not built on the stack. The
+            // length is `PAGE_LEN`, so the fallback (the same page, built in place) is not taken.
             slots: (0..PAGE_LEN)
                 .map(|_| OnceLock::new())
                 .collect::<Box<[_]>>()
                 .try_into()
-                .unwrap_or_else(|_| unreachable!("a page has exactly `PAGE_LEN` slots")),
+                .unwrap_or_else(|_| Box::new(std::array::from_fn(|_| OnceLock::new()))),
             ingredient,
             local,
         }

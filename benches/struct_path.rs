@@ -1,10 +1,12 @@
 //! What a cached fetch of a query keyed by a tracked or interned struct costs, and what a field read of one costs.
 //!
 //! A plain `main`, as `fetch_path` is, for callgrind: the mode is the first argument (`tracked_fetch`, `tracked_field`,
-//! `interned_fetch`, `interned_field`, `intern_hit`) and the number of rounds is the second (default 1); the difference between two numbers of
+//! `interned_fetch`, `interned_field`, `intern_hit`, `lru_bump`) and the number of rounds is the second (default 1); the difference between two numbers of
 //! rounds is the cost of the rounds in the difference. `fetch_*`, `field_*` and `intern_hit` are the functions to `--toggle-collect`.
 
 use std::hint::black_box;
+
+use salsa::Setter;
 
 const COUNT: usize = 256;
 
@@ -14,12 +16,13 @@ trait Needs:
     + salsa::Has<Made<'static>>
     + salsa::Has<Name<'static>>
     + salsa::Has<make>
+    + salsa::Has<make_names>
     + salsa::Has<read_made>
     + salsa::Has<read_name>
 {
 }
 
-#[salsa::db(jars(Seed, Made<'static>, Name<'static>, make, read_made, read_name))]
+#[salsa::db(jars(Seed, Made<'static>, Name<'static>, make, make_names, read_made, read_name))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -54,6 +57,14 @@ fn make<'db>(db: &'db impl Needs, seed: Seed) -> Vec<Made<'db>> {
     (0..COUNT)
         .map(|i| Made::new(db, seed.value(db) + i))
         .collect()
+}
+
+/// Interns the same values from a query: each is a value that can be reused, which is in the LRU list.
+#[salsa::tracked(returns(clone))]
+#[inline(never)]
+fn make_names<'db>(db: &'db impl Needs, seed: Seed) -> Vec<Name<'db>> {
+    let _ = seed.value(db);
+    (0..COUNT).map(|i| Name::new(db, i)).collect()
 }
 
 #[salsa::tracked(returns(copy))]
@@ -124,11 +135,25 @@ fn intern_hit(db: &TestDb, rounds: usize) -> usize {
     sum
 }
 
+/// Each round is a new revision in which the query interns its values again: every one is found, and (the first time in the
+/// revision) moved to the front of the LRU list.
+#[inline(never)]
+fn lru_bump(db: &mut TestDb, seed: Seed, rounds: usize) -> usize {
+    let mut sum = 0;
+    for round in 0..rounds {
+        seed.set_value(db).to(round + 1);
+        for name in make_names(&*db, seed) {
+            sum += name.value(&*db) + 1;
+        }
+    }
+    sum
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let mode = args.next().unwrap_or_else(|| "tracked_fetch".into());
     let rounds: usize = args.next().and_then(|it| it.parse().ok()).unwrap_or(1);
-    let db = TestDb::default();
+    let mut db = TestDb::default();
     let seed = Seed::new(&db, 0);
     let made = make(&db, seed);
     let names: Vec<Name<'_>> = (0..COUNT).map(|i| Name::new(&db, i)).collect();
@@ -144,6 +169,11 @@ fn main() {
         "interned_fetch" => fetch_interned(&db, &names, rounds),
         "interned_field" => field_interned(&db, &names, rounds) + rounds * COUNT,
         "intern_hit" => intern_hit(&db, rounds),
+        "lru_bump" => {
+            drop(made);
+            drop(names);
+            lru_bump(&mut db, seed, rounds)
+        }
         other => panic!("unknown mode {other}"),
     };
     assert_eq!(black_box(sum), expected * rounds);

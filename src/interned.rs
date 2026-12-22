@@ -8,7 +8,6 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use crossbeam_utils::CachePadded;
-use intrusive_collections::{LinkedList, LinkedListLink, UnsafeRef, intrusive_adapter};
 use rustc_hash::FxBuildHasher;
 use smallvec::SmallVec;
 
@@ -26,6 +25,7 @@ use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
 use crate::{DatabaseKeyIndex, Event, EventKind, Id, Revision};
 
+mod lru;
 mod slot;
 use slot::ValidatedSlot;
 
@@ -130,35 +130,27 @@ pub struct IngredientImpl<C: Configuration> {
 struct IngredientShard {
     /// Maps from data to the existing interned value for that data.
     ///
-    /// The pointer is stable for the lifetime of the database. Storing it directly avoids a table
-    /// lookup when hashing or comparing an existing entry.
+    /// It holds the slot and the hash of each value, and the values are found through the ingredient's pages.
     key_map: KeyMap,
 
-    /// An intrusive linked list for LRU.
-    lru: LinkedList<LruEntryAdapter>,
+    /// The ends of the list of values that can be reused, least recently used at the back: the links are in the values.
+    lru: lru::Ends,
 }
 
 impl Default for IngredientShard {
     fn default() -> Self {
         Self {
-            lru: LinkedList::default(),
+            lru: lru::Ends::empty(),
             key_map: KeyMap::new(),
         }
     }
 }
 
-// SAFETY: `IngredientShard` is only accessed through its mutex. Its LRU contains pointers to live,
-// stable values from this ingredient, and those pointers and their links are accessed only while
-// holding that mutex.
-unsafe impl Send for IngredientShard {}
-
-// SAFETY: `shard` is immutable. LRU links and IDs are protected by the shard lock.
+// SAFETY: `shard` is immutable. IDs are protected by the shard lock.
 // Revision and durability are atomic and only published after the fields are ready.
 // `fields` is mutated only while holding that lock after stale-slot reuse guarantees no references
 // remain, and is read only while holding the lock or after `assert_validated` prevents reuse.
 unsafe impl<C: Configuration> Sync for Value<C> {}
-
-intrusive_adapter!(LruEntryAdapter = UnsafeRef<LruEntry>: LruEntry { link => LinkedListLink });
 
 /// The slot of an interned value that was validated in the current revision, which the database borrow
 /// does not let end: it is not reused for as long as it is held, and its fields can be read.
@@ -197,14 +189,14 @@ impl<'db, C: Configuration> Resolved<'db, C> {
 
 /// Struct storing the interned fields.
 ///
-/// `lru` is first: the LRU list holds the entries of values of every configuration alike, and a value is its entry's address (see
-/// `LRU_IS_FIRST`), so that nothing has to know the offset of the entry in a value of its configuration to find the value.
+/// `lru` is first, and the order of the fields is kept by `repr(C)`: a field that is out of place costs every value of every
+/// configuration padding (an earlier order cost 24 bytes each), which `SIZE_IS_PACKED` checks.
 #[repr(C)]
 pub struct Value<C>
 where
     C: Configuration,
 {
-    /// Type-erased state used by the LRU scan.
+    /// The state used by the LRU scan.
     lru: LruEntry,
 
     /// The index of the shard containing this value.
@@ -234,10 +226,12 @@ where
     fields: UnsafeCell<C::Fields<'static>>,
 }
 
-/// Type-erased state stored in the intrusive LRU list.
+/// The state of a value in the LRU list.
 struct LruEntry {
-    /// Intrusive links, accessed only while holding the owning shard lock.
-    link: LinkedListLink,
+    /// The neighbours towards the front and the back of the list, or `Unlinked` for both when the value is not in it. Accessed
+    /// only while holding the owning shard lock.
+    prev: lru::AtomicLink,
+    next: lru::AtomicLink,
 
     /// The interned ID for this value.
     ///
@@ -261,11 +255,8 @@ struct LruEntry {
 }
 
 impl<C: Configuration> Value<C> {
-    /// The entry is at the start of the value, which is what makes the address of one the address of the other, and the value is
-    /// the entry, the small fields in the eight bytes after it, and the fields: `repr(C)` keeps the order that is written, so a
-    /// field that is out of place here costs every value of every configuration padding (an earlier order cost 24 bytes each).
-    const LRU_IS_FIRST: () = {
-        assert!(std::mem::offset_of!(Value<C>, lru) == 0);
+    /// The value is the entry, the small fields in the eight bytes after it, and the fields.
+    const SIZE_IS_PACKED: () = {
         let align = if std::mem::align_of::<C::Fields<'static>>() > 8 {
             std::mem::align_of::<C::Fields<'static>>()
         } else {
@@ -277,29 +268,6 @@ impl<C: Configuration> Value<C> {
                 <= head + std::mem::size_of::<C::Fields<'static>>().next_multiple_of(align)
         );
     };
-}
-
-impl LruEntry {
-    /// The entry of `value`, which is at its address.
-    #[inline]
-    fn ptr_from_value<C: Configuration>(value: &Value<C>) -> *const Self {
-        let () = Value::<C>::LRU_IS_FIRST;
-        std::ptr::from_ref(value).cast()
-    }
-
-    /// Recovers a value from its LRU entry.
-    ///
-    /// # Safety
-    ///
-    /// `entry` must have been produced by `Self::ptr_from_value` for the same configuration, and
-    /// its value must remain live for the returned lifetime.
-    #[inline]
-    unsafe fn value_from_ptr<'a, C: Configuration>(entry: *const Self) -> &'a Value<C> {
-        let () = Value::<C>::LRU_IS_FIRST;
-        // SAFETY: `ptr_from_value` made `entry` from the address of the value, and the entry is at the start of the value, so it is the
-        // address of the value. The other requirements are guaranteed by the caller.
-        unsafe { &*entry.cast::<Value<C>>() }
-    }
 }
 
 /// Returns `true` if a value slot with the given durability can be reused when interning.
@@ -726,6 +694,7 @@ where
         Key: Lookup<C::Fields<'db>>,
     {
         self.touched.touch();
+        let () = Value::<C>::SIZE_IS_PACKED;
         let current_revision = zalsa.current_revision();
 
         // Record the durability of the current query on the interned value.
@@ -750,7 +719,8 @@ where
                 Value::<C> {
                     shard,
                     lru: LruEntry {
-                        link: LinkedListLink::new(),
+                        prev: lru::AtomicLink::new(lru::Link::Unlinked),
+                        next: lru::AtomicLink::new(lru::Link::Unlinked),
                         id: crate::id::AtomicId::new(id),
                         last_interned_at: AtomicRevision::new(last_interned_at),
                     },
@@ -1097,18 +1067,37 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
         self.ingredient.hasher.hash_one(self.fields_of(member))
     }
 
+    /// The entry of a value of this ingredient that a link names.
+    #[inline]
+    fn entry(&self, id: Id) -> Option<&'db LruEntry> {
+        self.ingredient.pages.get(id).map(|value| &value.lru)
+    }
+
     /// Takes the value out of the LRU list, if it is in it: a value that can never be reused is not.
     fn unlink(&mut self, member: &Member<'g, 'db, C>) {
-        if member.value.lru.link.is_linked() {
-            // SAFETY: The value is in the shard of this lock, and its link is linked, so it is in this shard's list,
-            // the only list that a value of the shard is in. The lock protects the list.
-            unsafe {
-                self.shard
-                    .lru
-                    .cursor_mut_from_ptr(&member.value.lru)
-                    .remove()
-            };
+        let entry = &member.value.lru;
+        let (prev, next) = (entry.prev.load(), entry.next.load());
+        if prev == lru::Link::Unlinked {
+            return;
         }
+        match prev {
+            lru::Link::To(id) => {
+                if let Some(before) = self.entry(id) {
+                    before.next.store(next);
+                }
+            }
+            _ => self.shard.lru.front = next,
+        }
+        match next {
+            lru::Link::To(id) => {
+                if let Some(after) = self.entry(id) {
+                    after.prev.store(prev);
+                }
+            }
+            _ => self.shard.lru.back = prev,
+        }
+        entry.prev.store(lru::Link::Unlinked);
+        entry.next.store(lru::Link::Unlinked);
     }
 
     /// Puts the value at the front of the LRU list.
@@ -1116,21 +1105,26 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
         self.link_front(member.value);
     }
 
-    /// Puts a value of the shard at the front of the LRU list.
+    /// Puts a value of the shard, that is not in the list, at the front of it.
     fn link_front(&mut self, value: &Value<C>) {
-        // SAFETY: The entry was made from the value, which is good for as long as the ingredient is, which the
-        // list is part of, and it is taken out of the list before the value is taken from the table. The lock
-        // protects the list.
-        unsafe {
-            self.shard
-                .lru
-                .push_front(UnsafeRef::from_raw(LruEntry::ptr_from_value(value)))
-        };
+        let me = lru::Link::To(value.lru.id.load());
+        let old = self.shard.lru.front;
+        value.lru.prev.store(lru::Link::End);
+        value.lru.next.store(old);
+        match old {
+            lru::Link::To(id) => {
+                if let Some(first) = self.entry(id) {
+                    first.prev.store(me);
+                }
+            }
+            _ => self.shard.lru.back = me,
+        }
+        self.shard.lru.front = me;
     }
 
     /// Moves the value to the front of the LRU list, if it is in it.
     fn bump(&mut self, member: &Member<'g, 'db, C>) {
-        if member.value.lru.link.is_linked() {
+        if member.value.lru.prev.load() != lru::Link::Unlinked {
             self.unlink(member);
             self.push_front(member);
         }
@@ -1144,15 +1138,9 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
         revision_queue: &RevisionQueue,
         current_revision: Revision,
     ) -> Option<Stale<'g, 'db, C>> {
-        let mut cursor = self.shard.lru.back_mut();
-
-        while let Some(entry) = cursor.as_cursor().clone_pointer() {
-            let entry = UnsafeRef::into_raw(entry);
-
-            // SAFETY: Every entry of the list was made from a value of the shard, which is good for as long as the
-            // ingredient is.
-            let entry_ref = unsafe { &*entry };
-            let last_interned_at = entry_ref.last_interned_at.load();
+        while let lru::Link::To(back) = self.shard.lru.back {
+            let value = self.ingredient.pages.get(back)?;
+            let last_interned_at = value.lru.last_interned_at.load();
 
             // The value must not have been read in the current revision to be collected
             // soundly, but we also do not want to collect values that have been read recently.
@@ -1166,28 +1154,25 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
             // We should never reuse a value that was accessed in the current revision.
             assert!(last_interned_at < current_revision);
 
-            let old_id = entry_ref.id.load();
+            let old_id = value.lru.id.load();
+            let member = Member {
+                value,
+                brand: PhantomData,
+            };
 
             // Increment the generation of the ID, as if we allocated a new slot.
             //
             // If the ID is at its maximum generation, we are forced to leak the slot.
             if let Some(new_id) = old_id.next_generation() {
-                // SAFETY: The entry was made by `ptr_from_value` from a value of this ingredient
-                // (`push_front`, `insert`), which is good for as long as it is.
-                let value = unsafe { LruEntry::value_from_ptr::<C>(entry) };
                 return Some(Stale {
-                    member: Member {
-                        value,
-                        brand: PhantomData,
-                    },
+                    member,
                     old_id,
                     new_id,
                 });
             }
 
             // This slot can never be reused. Remove it and retry with the previous element.
-            cursor.remove().unwrap();
-            cursor = self.shard.lru.back_mut();
+            self.unlink(&member);
         }
 
         None
@@ -1959,7 +1944,6 @@ mod persistence {
     use std::fmt;
     use std::hash::BuildHasher;
 
-    use intrusive_collections::LinkedListLink;
     use serde::ser::{SerializeMap, SerializeStruct};
     use serde::{Deserialize, de};
 
@@ -2081,7 +2065,8 @@ mod persistence {
                 changed: _,
             } = self.0;
             let LruEntry {
-                link: _,
+                prev: _,
+                next: _,
                 id: _,
                 last_interned_at,
             } = lru;
@@ -2176,7 +2161,8 @@ mod persistence {
                 let value = Value::<C> {
                     shard: shard_index.as_u16(),
                     lru: LruEntry {
-                        link: LinkedListLink::new(),
+                        prev: super::lru::AtomicLink::new(super::lru::Link::Unlinked),
+                        next: super::lru::AtomicLink::new(super::lru::Link::Unlinked),
                         id: crate::id::AtomicId::new(id),
                         // A value that never expires stays so; any other was interned as of the
                         // save, in a state saved with canonical stamps.
