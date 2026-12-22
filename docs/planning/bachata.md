@@ -620,6 +620,15 @@ panics behind them go. Inventory cannot do this (the set is the linker's), so th
 one implementation and a named tuple as the other. Order: the six static sites first (they own the `unsafe`), then the kinds as arms (functions,
 structs, accumulators) so `as_function` and friends become arm facts, then the walks.
 
+Typed storage, the storage boundary too (2026-12-21, the user's question): the erasure is not only in how an ingredient is found but in what it
+stores. `table.rs` has 45 `unsafe` and 32 `TypeId` mentions (pages of different types in one table, checked and cast on every access),
+`table/column.rs` 13 `dyn` and 8 `unsafe` (columns of memos without their type), and the memo tables hold `dyn` memos per slot. With the ingredient
+types known, the list owns typed pages: each struct ingredient holds its own `Pages<T>`, an `Id` finds its owner by the page-owner map that restore
+already made first-class (`page_owners`), and under closed-world dispatch the owner is an arm, so `get::<T>(id)` is typed by the arm with no `TypeId`
+compare and no cast. A function's own memo for a struct is likewise typed where the function body reads it. The bare-`Id` door is the one place the
+owner arrives as data from outside, which is why it needs the brand. So storage and dispatch are one change: the arm is what knows the type that
+the page and the memo hold.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
