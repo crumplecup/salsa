@@ -586,6 +586,17 @@ Typed storage: what was found while starting it (2026-12-21), which changes the 
 - The guarantee RA needs is the point, not the speedup: with the proof in the type, the lookups behind it have no failure to handle, and the
   panics and `unsafe` that stand in for "the ingredient is there" (`lookup_jar_*`, `assert_type`, `downcast`) have nothing left to guard.
 
+Typed storage, the ingredient cache (2026-12-21): the cache's `shown_to_be::<I>` is the only runtime evidence under the `unsafe`
+`assert_type_unchecked::<I>()` ("the ingredient at `first_index + OFFSET` of jar `J` is an `I`"). `Jar::Ingredients` now names those types, so
+the fact is a type equation (`JarIngredient<OFFSET>: Jar { type Ingredient }`, offset 0 for every jar, offset 1 the interner of a tracked
+function), but the equation does not by itself say the registry holds an `I` at that index: that link is the registrar pushing in
+`IngredientSet` order, checked today only at run time. Removing the check on the strength of the type alone would trade evidence for
+argument, which is the wrong direction. The shape that closes it: the registrar mints, for each ingredient it pushes, a placement
+(`Placed<J, OFFSET>`, carrying the index) from the same `IngredientSet` that names the type, and the cache and its `Bound` hold that. Then
+`shown_to_be` and the `unsafe` downcast have nothing left to check or to trust. Needs: `IngredientSet::into_registry_order` returning the
+placements with the boxes; `Registered<'b, J>` (built) yielding `Placed` for the jar's ingredients; the cache taking `Placed` in place of its two
+`lookup_jar_by_type` sites. The brand is the session's, as `Registered`'s is.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
