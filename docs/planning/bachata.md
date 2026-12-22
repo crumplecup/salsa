@@ -656,6 +656,19 @@ page headers without data in `Table`; `Pages<T>` for inputs; allocation, reads, 
 walks that touch input pages through the header only (`dyn_guard` on an input has nothing to lock). Gate: `set_field`'s `unsafe` and the input half of
 `table.rs` `view_as` use gone, and the field-read bench within noise.
 
+Typed storage, what the input slice needs first (2026-12-21): worked through, not built. (1) `set_field`'s `unsafe` cannot become a safe `&mut`
+on the shared table: the page memory is `MaybeUninit` behind a raw pointer, so a `Table::get_mut` only moves the `unsafe` into the table
+(still a gain in proof: `&mut Table` is a borrow, not an argument, but not a removal). Removing it takes ingredient-owned pages whose slots are
+`OnceLock<Value<C>>` (safe to write once under the page writer, safe to read, `get_mut` under `&mut self`). (2) Those pages are only cost neutral
+when the id's owner is proven (prototype 5: +7 instructions per read to check it). A read with a bare `Id` must check, and a missing check turns a
+foreign id from a panic into a wrong-but-valid slot of the right type: not acceptable. So the proof has to exist before the pages move, and it
+exists: `Branded`/`Slotted`/`Resolved`/`field_in` are the session door, which checks once at `adopt`/`attach`. Decision: every internal read takes the
+proof (`Resolved`, `Branded`, an entry token); the bare `&Db` getter becomes a thin wrapper that attaches once and then reads through the proof
+(the check it has today, no more), and is removed when its users (tests, examples, RA) have moved to the session door. Typed pages then sit
+under proof-taking reads only. Order: (a) make the proof-taking reads the only implementation of the getters (the wrapper calls them); (b) typed
+`OnceLock` pages for inputs under them; (c) `set_field` on `&mut` owned pages; (d) the same for interned and tracked structs, whose locks (the
+revision read lock, validation) become methods of the owner's typed page; (e) delete the wrapper door as users move.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
