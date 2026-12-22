@@ -864,7 +864,7 @@ The interned LRU list is linked by id (no intrusive collections), and `Scratch` 
 `jars(..)`): each kind is a typed field of the handle's storage, reached through `HasScratch<S>`; the one unsafe left is the lifetime
 shortening in `ScratchCell::with` (a 33.8-instruction reach against 37.8 for the erased table).
 
-Still erased: the proc-macros (unaudited). The persistence codec is concrete: `Ingredient::serialize`/`deserialize` take the caller's serializer or deserializer (no `erased_serde`, no `restore/deserializer.rs`), and `save_segments` takes a `SegmentSink` (`ingredient_sizes` a `Measure`). Typed now: the event sink (`events(Sink)`), `KeptFieldSet`, `keep_fields_with`, layer memo slots (a nest of the jars), the keep and save passes, struct columns (by query index; each query takes its own memo), the tracer (a generic parameter), the replaced-memo log and publication (`SharedBox<T>` in the query's own queue; `OwnedMemo` and its vtable are gone), and `ErasedMemo` (a header and a flag). The ingredient nest is balanced. Gone since: the storage extension map (`TypeId` to `Arc<dyn Any>`), the `dyn ErasedSlot` of the cold `maybe_changed_after`, the boxed ownership resolver (a `fn` pointer now). Left on purpose, each with its reason: `rows.rs` keeps a table and scratch by `TypeId` in a thread-local, because the derived `Serialize`/`Deserialize` of a value is given no database to hold them (serde has no channel for one but a thread-local); the accumulated map is not left on purpose: it is next (see "The accumulated map" below); `SpillStore` is one process-wide `Arc<dyn SpillStore>`, and making it the database's would put a `Zalsa` into `Memo::value`, which has none (a hot-path signature change, to be costed when it is done).
+Still erased: the proc-macros (unaudited). The persistence codec is concrete: `Ingredient::serialize`/`deserialize` take the caller's serializer or deserializer (no `erased_serde`, no `restore/deserializer.rs`), and `save_segments` takes a `SegmentSink` (`ingredient_sizes` a `Measure`). Typed now: the event sink (`events(Sink)`), `KeptFieldSet`, `keep_fields_with`, layer memo slots (a nest of the jars), the keep and save passes, struct columns (by query index; each query takes its own memo), the tracer (a generic parameter), the replaced-memo log and publication (`SharedBox<T>` in the query's own queue; `OwnedMemo` and its vtable are gone), and `ErasedMemo` (a header and a flag). The ingredient nest is balanced. Gone since: the storage extension map (`TypeId` to `Arc<dyn Any>`), the `dyn ErasedSlot` of the cold `maybe_changed_after`, the boxed ownership resolver (a `fn` pointer now). Left on purpose, each with its reason: `rows.rs` keeps a table and scratch by `TypeId` in a thread-local, because the derived `Serialize`/`Deserialize` of a value is given no database to hold them (serde has no channel for one but a thread-local); the accumulated map is not left on purpose: it is next (see "The accumulated map" below); `SpillStore` is not left on purpose: it is wave 4 (see "The spill store" below), and the rows thread-local is a named floor with a stated trigger (see "The rows context" below).
 
 ### The accumulated map (2026-12-22): pillar 3, the last erased per-memo store
 
@@ -884,6 +884,55 @@ memo's save and restore), and nothing above waits for it. It is placed before wa
 `ActiveQuery`, `QueryRevisions`, `MemoHeader` and `ContributionSnapshot`, and pillar 5 (`Origin<'a>` in `zalsa_local`, 30 unsafe) and the
 typed output edge (which changes the packed edge in `QueryRevisions`) edit those same types: the parameter is paid once, first, not threaded
 through twice. Measured by `struct_path` (no accumulators: cells are zero-sized, expect no change) and an accumulator-heavy bench.
+
+### The spill store (2026-12-22): wave 4, with the `Held` proof
+
+Today the store is `static STORE: RwLock<Option<Arc<dyn SpillStore>>>`, shared by every database of the process, set at run time by
+`set_spill_store`. A memo that was spilled holds `SpilledAt::Stored(key)`, so the store can be swapped or unset under live memos; `SpillKey`
+carries a process-wide `storage: u32` only to keep databases apart in the shared store; `StoreUnavailable` is an error that exists only
+because the global can be `None`; and every cold read takes the `RwLock` and clones the `Arc`.
+
+The design is the events design: `spill(Store)` next to `jars(..)` and `events(..)`, `HasJars::Spill: SpillStore` (default `NoSpill`),
+owned by the storage like the sink. A read takes the store as a token: `Memo::value(&self, spill: &S)` with `S = <C::DbView as HasJars>::Spill`
+(`Memo<C>` gets no new parameter: `C` names its database view). Every caller has a `Zalsa` or a `Bound` (fetch has `zalsa` at the
+`value().unwrap_unchecked()`), and the in-memory branch never touches the argument. `SpillBatch<'a, S>` takes `&Db::Spill` from the zalsa, so
+`Ingredient::spill_persisted` names it through `Db`. For `NoSpill` the stored location is `Infallible`: a database that does not spill cannot
+hold a stored memo, so `StoreUnavailable` and the read path are unrepresentable for it. `SpillKey::storage` goes: the store is the database's.
+
+`value()` splits into the no-token accessor for a value that is in memory and the token-taking one that loads it. The first is the proof
+that removes the `unwrap_unchecked` at `fetch.rs:118`, so `fetch.rs` is edited once for both.
+
+What it does not remove: a real store can fail to read, and `value()` reports that as a typed `SpillError` thrown at the cold door (making
+`fetch` return a `Result` is a far larger public change); and decoding still enters `rows::Scope::reading_attached()`, which is the rows
+item below. Cost: neutral on the hot path (confirm with `struct_path` tracked fetch, 146); the cold read loses a lock and an `Arc` clone.
+API: `set_spill_store(Some(arc))` becomes `spill(Store)` and a store that is set and unset at run time holds its own `RwLock<Option<_>>`
+(cordial; port item). Not a blocker for anything above: nothing waits on the store, and RA does not spill.
+
+### The rows context: a named floor, and what promotes it (2026-12-22)
+
+`rows.rs` is a thread-local `Context { table, writing, scratch }`, entered by a `Scope` (a save, a restore, or the decode of a memo value,
+where the table is the attached database's: `Scope::reading_attached`), and reached by free functions (`intern`, `read`, `cached`, `shared`,
+`known`/`remember`, `with_scratch`) that return `None` when there is no scope. Rust-analyzer uses it: `next_solver/saved.rs` writes a type as
+a row from inside its `Serialize`, and `hir-ide` toggles `set_writing`. It is cold (save and restore only), has no `unsafe`, no panic a caller
+can reach (four `expect`s on limits and internals), and is covered by `rows_threads` and `salsa_rows`.
+
+Why it is a thread-local: a `Serialize` impl is given a serializer and nothing else. serde has no channel for a database, so the value's own
+code has no way to be handed the table. And a `thread_local!` cannot hold a `Db`-typed value, so the typed parts (`shared<T>`,
+`with_scratch<T>` by `TypeId`, the address-keyed `known`) are erased by necessity, not by choice.
+
+Pragmatic concession, and what it costs today: (1) a `RowId` is a bare number, so a row of one state read in the scope of another reads
+the wrong bytes, which then fail to decode: an identity gap of pillar 1 that no check closes; (2) a decode of a memo value depends on the
+attached database, so `attach` (wave 4: "attach misuse becomes a typed error") cannot be removed while a value can be decoded; (3) `known`
+keys by address and `TypeId`, correct only because what RA asks about is interned and outlives the save epoch.
+
+It becomes a blocker when one of these is decided, and not before: the plan removes `attach` as ambient state; or pillar 1 is declared
+complete for the persistence path (a branded `RowId<'table>`); or a `Db`-typed rows context is wanted (typed row tables by kind, declared on
+the database as `scratch(..)` is). All three need the same thing: the context passed through the codec call instead of found. The shape is
+`Accumulator::CODEC`'s: a salsa-owned codec trait for persisted outputs, `save(&self, ctx: &RowWriter<'_, Db>, serializer)` and
+`load(ctx: &RowReader<'_, Db>, deserializer)`, opt-in per query (`persist(codec = ..)`), with a blanket adapter so a plain
+`Serialize + Deserialize` output keeps working with no rows. RA's `SavedTy` would implement it (an RA change, which we own). Until then the
+rule is containment: nothing new in salsa may depend on the context, `restore` enters its own scope (the spill token design does), and the
+decision that promotes it is taken at the start of wave 4, not at the end.
 
 ### Done so far
 
