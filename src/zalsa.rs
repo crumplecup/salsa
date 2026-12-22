@@ -1161,7 +1161,7 @@ impl<Db: Database> Zalsa<Db> {
     /// every tracked and interned struct. Nothing is run, decoded or changed.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    pub fn trace_handles(&mut self, tracer: &mut dyn crate::Tracer) {
+    pub fn trace_handles(&mut self, tracer: &mut impl crate::Tracer) {
         self.exclusive_memos().trace_handles(tracer);
     }
 

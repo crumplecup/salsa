@@ -23,7 +23,7 @@ pub trait Tracer {
 /// A value that says which handles it holds, to a [`Tracer`].
 pub trait Trace {
     /// Says each handle that `self` holds to `tracer`, and traces what `self` holds that holds handles.
-    fn trace(&self, tracer: &mut dyn Tracer);
+    fn trace(&self, tracer: &mut impl Tracer);
 }
 
 /// A handle to something that a collection frees.
@@ -43,7 +43,7 @@ macro_rules! handle {
         $(
             impl<$($lt),*> $crate::Trace for $ty {
                 #[inline(always)]
-                fn trace(&self, tracer: &mut dyn $crate::Tracer) {
+                fn trace(&self, tracer: &mut impl $crate::Tracer) {
                     tracer.mark($crate::Handle::address(self));
                 }
             }
@@ -61,7 +61,7 @@ macro_rules! trace_nothing {
         $(
             impl Trace for $ty {
                 #[inline(always)]
-                fn trace(&self, _tracer: &mut dyn Tracer) {}
+                fn trace(&self, _tracer: &mut impl Tracer) {}
             }
 
             // SAFETY: A value of this type holds no handle, so there is nothing for `trace` to leave out.
@@ -81,7 +81,7 @@ trace_nothing! {
 
 impl<T> Trace for std::hash::BuildHasherDefault<T> {
     #[inline(always)]
-    fn trace(&self, _tracer: &mut dyn Tracer) {}
+    fn trace(&self, _tracer: &mut impl Tracer) {}
 }
 
 #[cfg(feature = "compact_str")]
@@ -89,34 +89,34 @@ trace_nothing!(compact_str::CompactString);
 
 impl<T: ?Sized> Trace for std::marker::PhantomData<T> {
     #[inline(always)]
-    fn trace(&self, _tracer: &mut dyn Tracer) {}
+    fn trace(&self, _tracer: &mut impl Tracer) {}
 }
 
 impl<T: ?Sized> Trace for &'static T {
     #[inline(always)]
-    fn trace(&self, _tracer: &mut dyn Tracer) {}
+    fn trace(&self, _tracer: &mut impl Tracer) {}
 }
 
 impl<T: Trace> Trace for [T] {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         self.iter().for_each(|it| it.trace(tracer));
     }
 }
 
 impl<T: Trace, const N: usize> Trace for [T; N] {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         self.as_slice().trace(tracer);
     }
 }
 
 impl<T: Trace> Trace for Vec<T> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         self.as_slice().trace(tracer);
     }
 }
 
 impl<T: Trace> Trace for Option<T> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         if let Some(it) = self {
             it.trace(tracer);
         }
@@ -124,7 +124,7 @@ impl<T: Trace> Trace for Option<T> {
 }
 
 impl<T: Trace, E: Trace> Trace for Result<T, E> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         match self {
             Ok(it) => it.trace(tracer),
             Err(it) => it.trace(tracer),
@@ -133,25 +133,25 @@ impl<T: Trace, E: Trace> Trace for Result<T, E> {
 }
 
 impl<T: ?Sized + Trace> Trace for Box<T> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         (**self).trace(tracer);
     }
 }
 
 impl<T: ?Sized + Trace> Trace for Arc<T> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         (**self).trace(tracer);
     }
 }
 
 impl<T: ?Sized + Trace> Trace for Rc<T> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         (**self).trace(tracer);
     }
 }
 
 impl<K: Trace, V: Trace, S> Trace for HashMap<K, V, S> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         for (key, value) in self {
             key.trace(tracer);
             value.trace(tracer);
@@ -160,13 +160,13 @@ impl<K: Trace, V: Trace, S> Trace for HashMap<K, V, S> {
 }
 
 impl<K: Trace, S> Trace for HashSet<K, S> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         self.iter().for_each(|it| it.trace(tracer));
     }
 }
 
 impl<K: Trace, V: Trace> Trace for BTreeMap<K, V> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         for (key, value) in self {
             key.trace(tracer);
             value.trace(tracer);
@@ -175,26 +175,26 @@ impl<K: Trace, V: Trace> Trace for BTreeMap<K, V> {
 }
 
 impl<K: Trace> Trace for BTreeSet<K> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         self.iter().for_each(|it| it.trace(tracer));
     }
 }
 
 impl<T: Trace> Trace for thin_vec::ThinVec<T> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         self.as_slice().trace(tracer);
     }
 }
 
 impl<T: Trace> Trace for std::ops::Range<T> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         self.start.trace(tracer);
         self.end.trace(tracer);
     }
 }
 
 impl<T: Trace> Trace for std::ops::RangeInclusive<T> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         self.start().trace(tracer);
         self.end().trace(tracer);
     }
@@ -207,13 +207,13 @@ impl<A: smallvec::Array> Trace for smallvec::SmallVec<A>
 where
     A::Item: Trace,
 {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         self.as_slice().trace(tracer);
     }
 }
 
 impl<K: Trace, V: Trace, S> Trace for hashbrown::HashMap<K, V, S> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         for (key, value) in self {
             key.trace(tracer);
             value.trace(tracer);
@@ -222,13 +222,13 @@ impl<K: Trace, V: Trace, S> Trace for hashbrown::HashMap<K, V, S> {
 }
 
 impl<K: Trace, S> Trace for hashbrown::HashSet<K, S> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         self.iter().for_each(|it| it.trace(tracer));
     }
 }
 
 impl<K: Trace, V: Trace, S> Trace for indexmap::IndexMap<K, V, S> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         for (key, value) in self {
             key.trace(tracer);
             value.trace(tracer);
@@ -237,14 +237,14 @@ impl<K: Trace, V: Trace, S> Trace for indexmap::IndexMap<K, V, S> {
 }
 
 impl<K: Trace, S> Trace for indexmap::IndexSet<K, S> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         self.iter().for_each(|it| it.trace(tracer));
     }
 }
 
 #[cfg(feature = "ordermap")]
 impl<K: Trace, V: Trace, S> Trace for ordermap::OrderMap<K, V, S> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         for (key, value) in self {
             key.trace(tracer);
             value.trace(tracer);
@@ -254,14 +254,14 @@ impl<K: Trace, V: Trace, S> Trace for ordermap::OrderMap<K, V, S> {
 
 #[cfg(feature = "ordermap")]
 impl<K: Trace, S> Trace for ordermap::OrderSet<K, S> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         self.iter().for_each(|it| it.trace(tracer));
     }
 }
 
 #[cfg(feature = "rayon")]
 impl<L: Trace, R: Trace> Trace for rayon::iter::Either<L, R> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         match self {
             rayon::iter::Either::Left(it) => it.trace(tracer),
             rayon::iter::Either::Right(it) => it.trace(tracer),
@@ -271,7 +271,7 @@ impl<L: Trace, R: Trace> Trace for rayon::iter::Either<L, R> {
 
 #[cfg(feature = "triomphe")]
 impl<T: ?Sized + Trace> Trace for triomphe::Arc<T> {
-    fn trace(&self, tracer: &mut dyn Tracer) {
+    fn trace(&self, tracer: &mut impl Tracer) {
         (**self).trace(tracer);
     }
 }
@@ -365,7 +365,7 @@ macro_rules! trace_tuple {
 
         impl<$($t: Trace),+> Trace for ($($t,)+) {
             #[allow(non_snake_case)]
-            fn trace(&self, tracer: &mut dyn Tracer) {
+            fn trace(&self, tracer: &mut impl Tracer) {
                 let ($($t,)+) = self;
                 $($t.trace(tracer);)+
             }
@@ -397,17 +397,17 @@ pub mod dispatch {
     pub struct Dispatch<T>(PhantomData<T>);
 
     impl<T: Trace> Dispatch<T> {
-        pub fn trace(value: &T, tracer: &mut dyn Tracer) {
+        pub fn trace(value: &T, tracer: &mut impl Tracer) {
             value.trace(tracer);
         }
     }
 
     pub trait Fallback<T> {
-        fn trace(value: &T, tracer: &mut dyn Tracer);
+        fn trace(value: &T, tracer: &mut impl Tracer);
     }
 
     impl<T> Fallback<T> for Dispatch<T> {
-        fn trace(_: &T, _: &mut dyn Tracer) {}
+        fn trace(_: &T, _: &mut impl Tracer) {}
     }
 }
 

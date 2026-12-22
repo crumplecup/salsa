@@ -11,7 +11,6 @@ use rustc_hash::FxHashMap;
 
 use super::{Configuration, Memo};
 use crate::table::column::Column;
-use crate::table::memo::Memo as _;
 use crate::variants::Read;
 use crate::zalsa::{ExclusiveMemos, MemoSlotSet};
 use crate::{DatabaseKeyIndex, Id, IngredientIndex};
@@ -61,7 +60,7 @@ impl<C: Configuration> MemoSlotSet<C::DbView> for MemoSlots<C> {
         self.entries.len()
     }
 
-    fn trace(&self, tracer: &mut dyn crate::Tracer) {
+    fn trace(&self, tracer: &mut impl crate::Tracer) {
         for (_, memo) in &self.entries {
             if let Some(memo) = memo {
                 memo.trace_value(tracer);

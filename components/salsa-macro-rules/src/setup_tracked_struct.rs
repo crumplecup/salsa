@@ -230,7 +230,7 @@ macro_rules! setup_tracked_struct {
                     ($($($field_erasure)*,)*).all().retype::<$zalsa::TrackedFieldsOf<Self>>()
                 }
 
-                fn trace_fields<$db_lt>(fields: &Self::Fields<$db_lt>, tracer: &mut dyn ::salsa::Tracer) {
+                fn trace_fields<$db_lt>(fields: &Self::Fields<$db_lt>, tracer: &mut impl ::salsa::Tracer) {
                     use $zalsa::{TraceDispatch, TraceFallback as _};
                     $( TraceDispatch::<$field_ty>::trace(&fields.$field_index, tracer); )*
                 }
@@ -414,7 +414,7 @@ macro_rules! setup_tracked_struct {
 
             impl $zalsa::Trace for $Struct<'_> {
                 #[inline(always)]
-                fn trace(&self, _tracer: &mut dyn $zalsa::Tracer) {}
+                fn trace(&self, _tracer: &mut impl $zalsa::Tracer) {}
             }
 
             // SAFETY: An id holds no handle.

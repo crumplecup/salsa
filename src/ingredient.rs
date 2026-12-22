@@ -282,7 +282,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn trace_memo(
         &self,
         _guard: &crate::table::column::SlotGuard<'_, crate::table::column::Erased>,
-        _tracer: &mut dyn crate::Tracer,
+        _tracer: &mut impl crate::Tracer,
     ) {
     }
 
@@ -513,7 +513,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn trace_values(
         &self,
         _inspection: crate::zalsa::IngredientInspection<'_, Db>,
-        _tracer: &mut dyn crate::Tracer,
+        _tracer: &mut impl crate::Tracer,
     ) {
     }
 
@@ -693,7 +693,7 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
 pub trait KeptFieldSet<Db>: Send {
     /// Says every handle that the fields hold to `tracer`.
     #[doc(hidden)]
-    fn trace_fields(&self, tracer: &mut dyn crate::Tracer);
+    fn trace_fields(&self, tracer: &mut impl crate::Tracer);
 
     /// Exchange what the structs hold with what the set holds of them: the same whichever way it goes. The set is only ever offered the
     /// table of the storage that made it, as a layer is only put back into that storage.
@@ -706,7 +706,7 @@ pub trait KeptFieldSet<Db>: Send {
 /// What an ingredient that keeps no fields holds of them.
 #[cfg(feature = "persistence")]
 impl<Db> KeptFieldSet<Db> for () {
-    fn trace_fields(&self, _tracer: &mut dyn crate::Tracer) {}
+    fn trace_fields(&self, _tracer: &mut impl crate::Tracer) {}
 
     fn exchange(&mut self, _access: &mut crate::zalsa::TrackedFieldMutation<'_, Db>)
     where
@@ -718,7 +718,7 @@ impl<Db> KeptFieldSet<Db> for () {
 /// An ingredient's set, when it has kept anything.
 #[cfg(feature = "persistence")]
 impl<Db, T: KeptFieldSet<Db>> KeptFieldSet<Db> for Option<T> {
-    fn trace_fields(&self, tracer: &mut dyn crate::Tracer) {
+    fn trace_fields(&self, tracer: &mut impl crate::Tracer) {
         if let Some(set) = self {
             set.trace_fields(tracer);
         }
@@ -737,7 +737,7 @@ impl<Db, T: KeptFieldSet<Db>> KeptFieldSet<Db> for Option<T> {
 /// The sets of two parts of the layout, the first before the second.
 #[cfg(feature = "persistence")]
 impl<Db, A: KeptFieldSet<Db>, B: KeptFieldSet<Db>> KeptFieldSet<Db> for (A, B) {
-    fn trace_fields(&self, tracer: &mut dyn crate::Tracer) {
+    fn trace_fields(&self, tracer: &mut impl crate::Tracer) {
         self.0.trace_fields(tracer);
         self.1.trace_fields(tracer);
     }

@@ -66,7 +66,7 @@ pub trait Configuration: Sized + 'static {
 
     /// Says every handle that `fields` holds to `tracer`. There is no default: the macros generate this from
     /// the field types, so a field that holds handles is not left out.
-    fn trace_fields<'db>(fields: &Self::Fields<'db>, tracer: &mut dyn crate::Tracer);
+    fn trace_fields<'db>(fields: &Self::Fields<'db>, tracer: &mut impl crate::Tracer);
 
     /// Returns the size of any heap allocations in the output value, in bytes.
     fn heap_size(_value: &Self::Fields<'_>) -> Option<usize> {
@@ -1337,7 +1337,7 @@ where
     fn trace_values(
         &self,
         inspection: crate::zalsa::IngredientInspection<'_, Db>,
-        tracer: &mut dyn crate::Tracer,
+        tracer: &mut impl crate::Tracer,
     ) {
         // Only initialized slots, whose fields the inspection keeps from being reused.
         for (id, value) in Value::<C>::inspected(&self.pages, &inspection) {
@@ -2261,7 +2261,7 @@ mod _static_assertions {
             crate::erasure::Erasure::lifetime_free()
         }
 
-        fn trace_fields<'db>(_: &Self::Fields<'db>, _: &mut dyn crate::Tracer) {}
+        fn trace_fields<'db>(_: &Self::Fields<'db>, _: &mut impl crate::Tracer) {}
         type Struct<'db> = Id;
 
         fn serialize<S>(_: &Self::Fields<'_>, _: S) -> Result<S::Ok, S::Error>
@@ -2302,7 +2302,7 @@ mod tests {
             crate::erasure::Erasure::lifetime_free()
         }
 
-        fn trace_fields<'db>(_: &Self::Fields<'db>, _: &mut dyn crate::Tracer) {}
+        fn trace_fields<'db>(_: &Self::Fields<'db>, _: &mut impl crate::Tracer) {}
 
         fn serialize<S>(_value: &Self::Fields<'_>, _serializer: S) -> Result<S::Ok, S::Error>
         where

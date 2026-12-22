@@ -31,7 +31,7 @@ pub trait MemoSlotSet<Db>: Send {
     fn len(&self) -> usize;
 
     /// Says every handle that the memos it holds hold.
-    fn trace(&self, tracer: &mut dyn crate::Tracer);
+    fn trace(&self, tracer: &mut impl crate::Tracer);
 
     /// Puts each entry in its slot (an entry with no memo empties it), and keeps what was there in its place. An entry whose key is no
     /// longer a slot of a live struct is dropped.
@@ -55,7 +55,7 @@ impl<Db> MemoSlotSet<Db> for () {
         0
     }
 
-    fn trace(&self, _tracer: &mut dyn crate::Tracer) {}
+    fn trace(&self, _tracer: &mut impl crate::Tracer) {}
 
     fn swap(&mut self, _memos: &mut ExclusiveMemos<'_, Db>)
     where
@@ -78,7 +78,7 @@ impl<Db, S: MemoSlotSet<Db>> MemoSlotSet<Db> for Vec<S> {
         self.iter().map(|set| set.len()).sum()
     }
 
-    fn trace(&self, tracer: &mut dyn crate::Tracer) {
+    fn trace(&self, tracer: &mut impl crate::Tracer) {
         for set in self {
             set.trace(tracer);
         }
@@ -111,7 +111,7 @@ impl<Db, A: MemoSlotSet<Db>, B: MemoSlotSet<Db>> MemoSlotSet<Db> for (A, B) {
         self.0.len() + self.1.len()
     }
 
-    fn trace(&self, tracer: &mut dyn crate::Tracer) {
+    fn trace(&self, tracer: &mut impl crate::Tracer) {
         self.0.trace(tracer);
         self.1.trace(tracer);
     }
@@ -291,7 +291,7 @@ impl<'a, Db: Database> Inspected<'a, Db> {
 
     #[cfg(feature = "persistence")]
     #[inline]
-    pub(crate) fn trace_values(&self, tracer: &mut dyn crate::Tracer) {
+    pub(crate) fn trace_values(&self, tracer: &mut impl crate::Tracer) {
         self.ingredient.trace_values(self.inspection, tracer);
     }
 
@@ -1022,7 +1022,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     }
 
     #[cfg(feature = "persistence")]
-    pub(super) fn trace_handles(&self, tracer: &mut dyn crate::Tracer) {
+    pub(super) fn trace_handles(&self, tracer: &mut impl crate::Tracer) {
         let inspection = self.inspection();
         for ingredient in inspection.ingredients() {
             ingredient.trace_values(tracer);

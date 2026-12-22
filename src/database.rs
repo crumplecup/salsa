@@ -63,7 +63,7 @@ pub trait Database: Send + ZalsaDatabase {
     /// inspection does not advance cancellation state or the database revision.
     #[cfg(feature = "persistence")]
     #[doc(hidden)]
-    fn trace_handles(&mut self, tracer: &mut dyn crate::Tracer) {
+    fn trace_handles(&mut self, tracer: &mut impl crate::Tracer) {
         self.zalsa_mut_for_inspection().trace_handles(tracer);
     }
 
@@ -1969,7 +1969,7 @@ impl<Db: Database> Exclusive<'_, Db> {
     /// Taken before [`Self::sole`], the handles it says are the ones that exist when the sole proof is held,
     /// since neither the database nor any other can be used in between.
     #[cfg(feature = "persistence")]
-    pub fn trace_handles(&mut self, tracer: &mut dyn crate::Tracer) {
+    pub fn trace_handles(&mut self, tracer: &mut impl crate::Tracer) {
         self.zalsa.trace_handles(tracer);
     }
 

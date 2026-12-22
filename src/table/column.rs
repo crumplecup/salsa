@@ -547,7 +547,7 @@ impl StructColumns {
         &self,
         zalsa: &crate::zalsa::Zalsa<Db>,
         guard: &SlotGuard<'_, Erased>,
-        tracer: &mut dyn crate::Tracer,
+        tracer: &mut impl crate::Tracer,
     ) {
         for &query in self.queries() {
             zalsa.ingredient_at(query).trace_memo(guard, tracer);

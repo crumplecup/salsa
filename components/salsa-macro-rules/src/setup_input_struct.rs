@@ -193,7 +193,7 @@ macro_rules! setup_input_struct {
 
             impl $zalsa::Trace for $Struct {
                 #[inline(always)]
-                fn trace(&self, _tracer: &mut dyn $zalsa::Tracer) {}
+                fn trace(&self, _tracer: &mut impl $zalsa::Tracer) {}
             }
 
             // SAFETY: An id holds no handle.

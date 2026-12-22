@@ -28,7 +28,7 @@ pub(crate) fn retained_derive(input: syn::DeriveInput) -> syn::Result<TokenStrea
     Ok(quote! {
         #[automatically_derived]
         impl #impl_generics ::salsa::Trace for #ident #type_generics #where_clause {
-            fn trace(&self, tracer: &mut dyn ::salsa::Tracer) {
+            fn trace(&self, tracer: &mut impl ::salsa::Tracer) {
                 #trace_body
             }
         }

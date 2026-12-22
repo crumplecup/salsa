@@ -1743,15 +1743,15 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn trace_memo(
         &self,
         _guard: &crate::table::column::SlotGuard<'_, crate::table::column::Erased>,
-        _tracer: &mut dyn crate::Tracer,
+        _tracer: &mut impl crate::Tracer,
     ) {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, 'p0, Db: Database> {
+        struct Op<'o, 'p0, Db: Database, T: crate::Tracer> {
             _guard: &'o crate::table::column::SlotGuard<'p0, crate::table::column::Erased>,
-            _tracer: &'o mut dyn crate::Tracer,
+            _tracer: &'o mut T,
             _o: Marker<'o, Db>,
         }
-        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
+        impl<'o, 'p0, Db: Database, T: crate::Tracer> Dispatch<Db> for Op<'o, 'p0, Db, T> {
             type Out<'a>
                 = ()
             where
@@ -2326,15 +2326,15 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn trace_values(
         &self,
         _inspection: crate::zalsa::IngredientInspection<'_, Db>,
-        _tracer: &mut dyn crate::Tracer,
+        _tracer: &mut impl crate::Tracer,
     ) {
         // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, 'p0, Db: Database> {
+        struct Op<'o, 'p0, Db: Database, T: crate::Tracer> {
             _inspection: crate::zalsa::IngredientInspection<'p0, Db>,
-            _tracer: &'o mut dyn crate::Tracer,
+            _tracer: &'o mut T,
             _o: Marker<'o, Db>,
         }
-        impl<'o, 'p0, Db: Database> Dispatch<Db> for Op<'o, 'p0, Db> {
+        impl<'o, 'p0, Db: Database, T: crate::Tracer> Dispatch<Db> for Op<'o, 'p0, Db, T> {
             type Out<'a>
                 = ()
             where

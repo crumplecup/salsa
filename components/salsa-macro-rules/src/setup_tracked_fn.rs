@@ -293,7 +293,7 @@ macro_rules! setup_tracked_fn {
                                 .retype::<$zalsa::InternedFieldsOf<Self>>()
                         }
 
-                        fn trace_fields<$db_lt>(fields: &Self::Fields<$db_lt>, tracer: &mut dyn ::salsa::Tracer) {
+                        fn trace_fields<$db_lt>(fields: &Self::Fields<$db_lt>, tracer: &mut impl ::salsa::Tracer) {
                             use $zalsa::{TraceDispatch, TraceFallback as _};
                             let ($($input_id),*) = fields;
                             $( TraceDispatch::<$interned_input_ty>::trace($input_id, tracer); )*
@@ -491,7 +491,7 @@ macro_rules! setup_tracked_fn {
                     $($output_erasure)*
                 }
 
-                fn trace_output(output: &Self::Output<'_>, tracer: &mut dyn ::salsa::Tracer) {
+                fn trace_output(output: &Self::Output<'_>, tracer: &mut impl ::salsa::Tracer) {
                     use $zalsa::{TraceDispatch, TraceFallback as _};
                     TraceDispatch::<Self::Output<'_>>::trace(output, tracer)
                 }

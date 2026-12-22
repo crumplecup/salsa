@@ -439,7 +439,7 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
     fn trace_values(
         &self,
         inspection: crate::zalsa::IngredientInspection<'_, Db>,
-        tracer: &mut dyn crate::Tracer,
+        tracer: &mut impl crate::Tracer,
     ) {
         // An input holds no handle (its fields are `'static`), and queries of it keep their memos in its slot.
         for entry in self.entries() {

@@ -85,7 +85,7 @@ pub(crate) fn salsa_value_derive(input: syn::DeriveInput) -> syn::Result<TokenSt
         // with a manual proof is the one thing left out, which its proof is for.
         #[automatically_derived]
         impl #impl_generics ::salsa::Trace for #derived_type #where_clause {
-            fn trace(&self, tracer: &mut dyn ::salsa::Tracer) {
+            fn trace(&self, tracer: &mut impl ::salsa::Tracer) {
                 use ::salsa::plumbing::{TraceDispatch, TraceFallback as _};
                 let _ = &tracer;
                 #trace_body

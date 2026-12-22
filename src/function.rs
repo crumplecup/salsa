@@ -138,7 +138,7 @@ pub trait Configuration: Any {
 
     /// Says every handle that `output` holds to `tracer`. There is no default: a query that keeps handles
     /// has to say them, and the macros generate this from the output's type, so none is left out.
-    fn trace_output(output: &Self::Output<'_>, tracer: &mut dyn crate::Tracer);
+    fn trace_output(output: &Self::Output<'_>, tracer: &mut impl crate::Tracer);
 
     /// Returns the size of any heap allocations in the output value, in bytes.
     fn heap_size(_value: &Self::Output<'_>) -> Option<usize> {
@@ -835,9 +835,8 @@ where
     fn trace_values(
         &self,
         _inspection: crate::zalsa::IngredientInspection<'_, C::DbView>,
-        tracer: &mut dyn crate::Tracer,
+        tracer: &mut impl crate::Tracer,
     ) {
-        use crate::table::memo::Memo as _;
         self.deleted_entries.trace_recorded(tracer);
         let kept = self
             .variants
@@ -1020,9 +1019,8 @@ where
     fn trace_memo(
         &self,
         guard: &crate::table::column::SlotGuard<'_, crate::table::column::Erased>,
-        tracer: &mut dyn crate::Tracer,
+        tracer: &mut impl crate::Tracer,
     ) {
-        use crate::table::memo::Memo as _;
         if let Some(memo) = self.column.get_checked(guard) {
             memo.trace_value(tracer);
         }

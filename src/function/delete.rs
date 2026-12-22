@@ -326,7 +326,7 @@ impl<T: Send + Sync + 'static> DeletedEntries<T> {
 
     /// Says every handle the log's memos hold: each is a memo of this queue's type, which says its own.
     #[cfg(feature = "persistence")]
-    pub(super) fn trace_recorded(&self, tracer: &mut dyn crate::Tracer)
+    pub(super) fn trace_recorded(&self, tracer: &mut impl crate::Tracer)
     where
         T: Headed + crate::table::memo::Memo,
     {
@@ -640,7 +640,7 @@ struct OwnedVTable {
 pub(super) trait Headed {
     fn header(&self) -> &super::memo::MemoHeader;
 
-    fn trace_handles(&self, tracer: &mut dyn crate::Tracer);
+    fn trace_handles(&self, tracer: &mut impl crate::Tracer);
 }
 
 #[cfg(feature = "persistence")]

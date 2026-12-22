@@ -102,7 +102,7 @@ pub trait Configuration: Sized + 'static {
     /// Returns the size of any heap allocations in the output value, in bytes.
     /// Says every handle that `fields` holds to `tracer`. There is no default: the macros generate this from
     /// the field types, so a field that holds handles is not left out.
-    fn trace_fields<'db>(fields: &Self::Fields<'db>, tracer: &mut dyn crate::Tracer);
+    fn trace_fields<'db>(fields: &Self::Fields<'db>, tracer: &mut impl crate::Tracer);
 
     fn heap_size(_value: &Self::Fields<'_>) -> Option<usize> {
         None
@@ -299,7 +299,7 @@ where
     C: Configuration,
     Db: Database + crate::zalsa::StoresJar<JarImpl<C>>,
 {
-    fn trace_fields(&self, tracer: &mut dyn crate::Tracer) {
+    fn trace_fields(&self, tracer: &mut impl crate::Tracer) {
         for (_, kept) in &self.entries {
             C::trace_fields(&kept.fields, tracer);
         }
@@ -1450,7 +1450,7 @@ where
     fn trace_values(
         &self,
         inspection: crate::zalsa::IngredientInspection<'_, Db>,
-        tracer: &mut dyn crate::Tracer,
+        tracer: &mut impl crate::Tracer,
     ) {
         // The inspection excludes writers and slot reuse, so no field is read while it changes.
         for entry in Self::entries(crate::ingredient_cache::Bound::of_own(inspection, self)) {

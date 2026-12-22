@@ -12,10 +12,6 @@ pub trait Memo: Any + Send + Sync {
     /// Returns memory usage information about the memoized value.
     #[cfg(feature = "salsa_unstable")]
     fn memory_usage(&self) -> crate::database::MemoInfo;
-
-    /// Says every handle the memoized value holds, if it holds one.
-    #[cfg(feature = "persistence")]
-    fn trace_value(&self, _tracer: &mut dyn crate::Tracer) {}
 }
 
 /// An ingredient whose memos are in a column of its own: the typed way to them, which a [`TypedSlot`] is made with.

@@ -622,6 +622,16 @@ impl MemoHeader {
 }
 
 impl<C: Configuration> Memo<C> {
+    /// Says every handle the memoized value holds, if it holds one.
+    #[cfg(feature = "persistence")]
+    pub(crate) fn trace_value(&self, tracer: &mut impl crate::Tracer) {
+        // Bytes hold no handle: a memo that was restored and not read is not decoded to say so (that would decode the
+        // whole restored database, and a decode of a type needs a database attached, which the collection has not).
+        if let Some(output) = self.value_in_memory() {
+            C::trace_output(output, tracer);
+        }
+    }
+
     pub(super) fn new(
         value: Option<C::Output<'_>>,
         revision_now: Revision,
@@ -962,15 +972,6 @@ fn restore<C: Configuration>(at: &SpilledAt) -> Result<C::Output<'static>, crate
 impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
     fn has_value(&self) -> bool {
         self.holds_value()
-    }
-
-    #[cfg(feature = "persistence")]
-    fn trace_value(&self, tracer: &mut dyn crate::Tracer) {
-        // Bytes hold no handle: a memo that was restored and not read is not decoded to say so (that would decode the
-        // whole restored database, and a decode of a type needs a database attached, which the collection has not).
-        if let Some(output) = self.value_in_memory() {
-            C::trace_output(output, tracer);
-        }
     }
 
     #[cfg(feature = "salsa_unstable")]
@@ -1535,7 +1536,7 @@ mod _memory_usage {
             crate::erasure::Erasure::lifetime_free()
         }
 
-        fn trace_output(_: &Self::Output<'_>, _: &mut dyn crate::Tracer) {}
+        fn trace_output(_: &Self::Output<'_>, _: &mut impl crate::Tracer) {}
 
         fn execute<'db>(_: &'db Self::DbView, _: Self::Input<'db>) -> Self::Output<'db> {
             unimplemented!()
@@ -1603,8 +1604,7 @@ impl<C: Configuration> super::delete::Headed for Memo<C> {
         &self.header
     }
 
-    fn trace_handles(&self, tracer: &mut dyn crate::Tracer) {
-        use crate::table::memo::Memo as _;
+    fn trace_handles(&self, tracer: &mut impl crate::Tracer) {
         self.trace_value(tracer);
     }
 }
