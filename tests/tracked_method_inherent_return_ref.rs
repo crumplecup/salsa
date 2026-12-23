@@ -1,5 +1,3 @@
-use salsa::Database;
-
 trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Input_test> {}
 
 #[salsa::db(jars(Input, Input_test))]
