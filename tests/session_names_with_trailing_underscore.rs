@@ -38,9 +38,12 @@ struct Node<'db> {
 #[test]
 fn names_with_a_trailing_underscore_compile_under_deny() {
     let db = TestDb::default();
-    let input = Input::new_(&db, 1, 2);
-    assert_eq!(*input.count(&db), 1);
-    assert_eq!(*input.size_(&db), 2);
-    let name = Name::new_(&db, "a".to_string());
-    assert_eq!(name.text_(&db), "a");
+    salsa::with_session(&db, |session| {
+        let input = Input::new__in(session, 1, 2);
+        assert_eq!(*Input::count_in(input, session), 1);
+        assert_eq!(*Input::size__in(input, session), 2);
+        let name = Name::new__in(session, "a".to_string());
+        assert_eq!(Name::text__in(name, session), "a");
+    })
+    .unwrap();
 }

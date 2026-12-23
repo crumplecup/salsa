@@ -1282,3 +1282,15 @@ Lease fallout, again: 19 tests in `salsa_container`, `salsa_container_sets`, `sa
 `salsa_rows`, `session_cancellation`) kept two databases of one type alive; fixed with `drop(db)`. The full suite (917 tests, all features) passes.
 
 Left: the plain doors; `frozen::shrink` and `scratch` casts; `Detached` Debug naming the struct.
+
+## Plain-door sweep: triage and ports (2026-12-23)
+
+Rule for every test file: ask whether it still tests something that can go wrong. Delete what tested an invalid state we made
+unrepresentable (`plain_door.rs`: a forged or foreign handle read through `&Db`; it goes with the door); turn "this misuse is
+refused" into a trybuild case; merge files that are one test in several spellings; port the rest to the session/query form
+(`with_session`, `Query`-form tracked fns with `Branded` keys, `_in` getters, `Detached` + `to_db` only where a setter needs a plain
+handle). Added `Input::new_in(session, ..)` (the session form of the constructor) so a port reads like the original.
+
+Batch 1 (ported): `tracked_fn_on_input`, `tracked_fn_on_interned`, `tracked_fn_on_tracked`, `tracked_fn_constant` (the
+`tracked_custom_db` fn was a duplicate of `tracked_fn`: merged), `tracked_fn_return_ref`, `input_default`, `mutate_in_place`,
+`input_setter_preserves_durability`, `session_names_with_trailing_underscore`.

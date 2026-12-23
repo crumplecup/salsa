@@ -1,6 +1,6 @@
-//! Test that a `tracked` fn on a `salsa::input`
-//! compiles and executes successfully.
-#![allow(warnings)]
+//! A tracked fn on a `salsa::input`, written for a query and called from a session.
+
+use salsa::{Branded, Query};
 
 trait Needs: salsa::Database + salsa::Has<MyInput> + salsa::Has<tracked_fn> {}
 
@@ -20,13 +20,20 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &impl Needs, input: MyInput) -> u32 {
-    input.field(db) * 2
+fn tracked_fn<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, MyInput>,
+) -> u32 {
+    MyInput::field_in(query.slotted(input), query) * 2
 }
 
 #[test]
 fn execute() {
-    let mut db = TestDb::default();
-    let input = MyInput::new(&db, 22);
-    assert_eq!(tracked_fn(&db, input), 44);
+    let db = TestDb::default();
+    let doubled = salsa::with_session(&db, |session| {
+        let input = MyInput::new_in(session, 22);
+        tracked_fn::in_session(session, input.key())
+    })
+    .unwrap();
+    assert_eq!(doubled, 44);
 }

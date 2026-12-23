@@ -24,9 +24,14 @@ struct MyInput {
 fn execute() {
     let mut db = TestDb::default();
 
-    let input = MyInput::builder(true)
-        .required_field_durability(Durability::HIGH)
-        .new(&db);
+    let input = salsa::with_session(&db, |session| {
+        let input = MyInput::builder(true)
+            .required_field_durability(Durability::HIGH)
+            .new_in(session);
+        session.detach(input.key())
+    })
+    .unwrap()
+    .to_db(&db);
 
     // Change the field value. It should preserve high durability.
     input.set_required_field(&mut db).to(false);

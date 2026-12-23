@@ -97,6 +97,7 @@ impl Macro {
         let vis = &self.struct_item.vis;
         let struct_ident = &self.struct_item.ident;
         let new_fn = salsa_struct.constructor_name();
+        let new_fn_in = quote::format_ident!("{}_in", new_fn);
         let field_ids = salsa_struct.field_ids();
         let field_indices = salsa_struct.field_indices();
         let num_fields = salsa_struct.num_fields();
@@ -132,6 +133,7 @@ impl Macro {
                     vis: #vis,
                     Struct: #struct_ident,
                     new_fn: #new_fn,
+                    new_fn_in: #new_fn_in,
                     field_options: [#(#field_options),*],
                     field_ids: [#(#field_ids),*],
                     field_getters: [#(#field_vis #field_getter_ids),*],

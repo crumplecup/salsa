@@ -21,7 +21,11 @@ struct MyInput {
 fn execute() {
     let mut db = TestDb::default();
 
-    let input = MyInput::new(&db, "Hello".to_string());
+    let input = salsa::with_session(&db, |session| {
+        session.detach(MyInput::new_in(session, "Hello".to_string()).key())
+    })
+    .unwrap()
+    .to_db(&db);
 
     // Overwrite field with an empty String
     // and store the old value in my_string
@@ -33,5 +37,9 @@ fn execute() {
     assert_eq!(input.set_field(&mut db).to(my_string), "");
 
     // Check if the stored String is the one we expected
-    assert_eq!(input.field(&db), "Hello World!");
+    salsa::with_session(&db, |session| {
+        let slot = session.adopt_slot(input).unwrap();
+        assert_eq!(MyInput::field_in(slot, session), "Hello World!");
+    })
+    .unwrap();
 }

@@ -1,8 +1,13 @@
-//! Test that a `tracked` fn on a `salsa::input`
-//! compiles and executes successfully.
+//! A `tracked` fn that makes a tracked struct, and one that reads it, in a session.
+
+use salsa::{Branded, Detached, Query};
 
 trait Needs:
-    salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<tracked_fn>
+    salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<MyInput>
+    + salsa::Has<MyTracked<'static>>
+    + salsa::Has<tracked_fn>
 {
 }
 
@@ -28,20 +33,25 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ MyTracked::new(db, input.field(db) * 2) })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn tracked_fn<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, MyInput>,
+) -> Detached<MyTracked<'static>, TestDb> {
+    let made = MyTracked::new_in(query, MyInput::field_in(query.slotted(input), query) * 2);
+    query.detach(made.key())
 }
 
 #[test]
 fn execute() {
     let db = TestDb::default();
-    let input = MyInput::new(&db, 22);
-    assert_eq!(tracked_fn(&db, input).to_db(&db).field(&db), 44);
+    let made = salsa::with_session(&db, |session| {
+        let input = MyInput::new_in(session, 22);
+        tracked_fn::in_session(session, input.key())
+    })
+    .unwrap();
+    salsa::with_session(&db, |session| {
+        let node = session.slotted(session.attach::<MyTracked<'_>>(made).unwrap());
+        assert_eq!(MyTracked::field_in(node, session), 44);
+    })
+    .unwrap();
 }

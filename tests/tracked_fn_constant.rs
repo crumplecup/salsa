@@ -1,38 +1,25 @@
-//! Test that a constant `tracked` fn (has no inputs)
-//! compiles and executes successfully.
-#![allow(warnings)]
+//! A constant `tracked` fn (it has no inputs) is written for a query and run from a session.
+
+use salsa::Query;
 
 use crate::common::LogDatabase;
 
 mod common;
 
-trait Needs:
-    salsa::Database + LogDatabase + salsa::Has<tracked_fn> + salsa::Has<tracked_custom_db>
-{
-}
+trait Needs: salsa::Database + LogDatabase + salsa::Has<tracked_fn> {}
 
-common::logger_database!(jars(tracked_fn, tracked_custom_db));
+common::logger_database!(jars(tracked_fn));
 
 impl Needs for LoggerDatabase {}
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &impl Needs) -> u32 {
-    44
-}
-
-#[salsa::tracked(returns(copy))]
-fn tracked_custom_db(db: &impl Needs) -> u32 {
+fn tracked_fn<'db, 'b>(_query: &Query<'db, 'b, impl Needs>) -> u32 {
     44
 }
 
 #[test]
 fn execute() {
-    let mut db = LoggerDatabase::default();
-    assert_eq!(tracked_fn(&db), 44);
-}
-
-#[test]
-fn execute_custom() {
-    let mut db = LoggerDatabase::default();
-    assert_eq!(tracked_custom_db(&db), 44);
+    let db = LoggerDatabase::default();
+    let out = salsa::with_session(&db, |session| tracked_fn::in_session(session)).unwrap();
+    assert_eq!(out, 44);
 }

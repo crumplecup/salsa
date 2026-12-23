@@ -1,4 +1,4 @@
-use salsa::Database;
+use salsa::{Branded, Query};
 
 trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<test> {}
 
@@ -19,15 +19,21 @@ struct Input {
 }
 
 #[salsa::tracked(returns(ref))]
-fn test(db: &impl Needs, input: Input) -> Vec<String> {
-    (0..input.number(db)).map(|i| format!("test {i}")).collect()
+fn test<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, Input>,
+) -> Vec<String> {
+    (0..Input::number_in(query.slotted(input), query))
+        .map(|i| format!("test {i}"))
+        .collect()
 }
 
 #[test]
 fn invoke() {
-    TestDb::default().attach(|db| {
-        let input = Input::new(db, 3);
-        let x: &Vec<String> = test(db, input);
+    let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        let input = Input::new_in(session, 3);
+        let x: &Vec<String> = test::in_session(session, input.key());
         expect_test::expect![[r#"
             [
                 "test 0",
@@ -37,4 +43,5 @@ fn invoke() {
         "#]]
         .assert_debug_eq(x);
     })
+    .unwrap();
 }

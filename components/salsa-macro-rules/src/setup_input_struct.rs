@@ -13,6 +13,7 @@ macro_rules! setup_input_struct {
 
         // Name user gave for `new`
         new_fn: $new_fn:ident,
+        new_fn_in: $new_fn_in:ident,
 
         // A series of option tuples; see `setup_tracked_struct` macro
         field_options: [$($field_option:tt),*],
@@ -286,6 +287,17 @@ macro_rules! setup_input_struct {
                     $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
                 {
                     Self::builder($($required_field_id,)*).new(db)
+                }
+
+                /// [`Self::new`] in a session: what is made is of the session's storage, which its type
+                /// says, so it is not adopted before it is read.
+                #[inline]
+                #[allow(non_snake_case)]
+                pub fn $new_fn_in<'s, 'b, $Db>(session: &$zalsa::Session<'s, 'b, $Db>, $($required_field_id: $required_field_ty),*) -> $zalsa::Slotted<'s, 'b, Self>
+                where
+                    $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
+                {
+                    Self::builder($($required_field_id,)*).new_in(session)
                 }
 
                 pub fn builder($($required_field_id: $required_field_ty),*) -> <Self as $zalsa_struct::HasBuilder>::Builder

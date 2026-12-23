@@ -1,5 +1,6 @@
-//! Test that a `tracked` fn on a `salsa::interned`
-//! compiles and executes successfully.
+//! A tracked fn on a `salsa::interned`, written for a query and called from a session.
+
+use salsa::{Branded, Query};
 
 trait Needs: salsa::Database + salsa::Has<Name<'static>> + salsa::Has<tracked_fn> {}
 
@@ -18,14 +19,20 @@ struct Name<'db> {
 }
 
 #[salsa::tracked(returns(clone))]
-fn tracked_fn<'db>(db: &'db impl Needs, name: Name<'db>) -> String {
-    name.name(db).clone()
+fn tracked_fn<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    name: Branded<'db, 'b, Name<'db>>,
+) -> String {
+    Name::name_in(query.slotted(name), query).clone()
 }
 
 #[test]
 fn execute() {
     let db = TestDb::default();
-    let name = Name::new(&db, "Salsa".to_string());
-
-    assert_eq!(tracked_fn(&db, name), "Salsa");
+    let out = salsa::with_session(&db, |session| {
+        let name = Name::new_in(session, "Salsa".to_string());
+        tracked_fn::in_session(session, name.key())
+    })
+    .unwrap();
+    assert_eq!(out, "Salsa");
 }
