@@ -262,3 +262,7 @@ shuttle = "0.9.1"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(shuttle)'] }
+
+[[bench]]
+name = "multi_key"
+harness = false

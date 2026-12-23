@@ -1326,3 +1326,6 @@ key's interner is the storage's own and the jar of a function is generic over th
 `Query::reopen`, which looks nothing up but the slot (`S::guard`) and is bounded to immortal kinds (inputs, interned): a tracked struct can
 be gone when a key naming it is run again, so tracked arguments stay in the `db` form. `in_session`/`in_query` of such a function take the
 arguments `Branded`. Test: `tests/query_form_keys.rs`. Not yet measured in instructions against the `db`-form call.
+
+**Multi-key measured (`benches/multi_key.rs`, callgrind, 1024 cold pairs, toggle-collect on the run fns):** db form 2,366,884 instructions,
+Query form 2,304,468 (-2.6%, 2250 vs 2311 per pair), including the two adopts per call that the Query form needs. Cost neutral or better.
