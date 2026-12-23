@@ -3,7 +3,7 @@
 //! Optimizations must preserve the native accumulator graph independently of
 //! return-value equality: appearance, removal, execution order and DAG deduplication.
 
-use salsa::{Accumulator, Database, Setter, Storage};
+use salsa::{Accumulator, Branded, Database, Query, Setter, Slotted, Storage};
 use std::sync::{Arc, Mutex};
 
 trait Needs:
@@ -62,78 +62,141 @@ struct Key<'db> {
     n: u32,
 }
 
-fn leaf(db: &impl Needs, n: u32) -> u32 {
-    leaf_query(db, Key::new(db, n))
+fn leaf<'db, 'b>(query: &Query<'db, 'b, impl Needs>, n: u32) -> u32 {
+    *leaf_query::in_query(query, Key::new_in(query, n).key())
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn leaf_query<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
-    let n = key.n(db);
-    db.record("leaf");
-    if State::get(db).diagnostics(db) & (1 << n) != 0 {
-        Diagnostic(n).accumulate(db);
+fn leaf_query<'db, 'b>(query: &Query<'db, 'b, impl Needs>, key: Branded<'db, 'b, Key<'db>>) -> u32 {
+    let n = Key::n_in(query.slotted(key), query);
+    query.db().record("leaf");
+    if diagnostics_wanted(query) & (1 << n) != 0 {
+        Diagnostic(n).accumulate_in(query);
     }
     0
 }
 
+fn state<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> Slotted<'db, 'b, State> {
+    State::get_in(query).unwrap()
+}
+
+fn diagnostics_wanted<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> u32 {
+    State::diagnostics_in(state(query), query)
+}
+
+fn reversed<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> bool {
+    State::reversed_in(state(query), query)
+}
+
 #[salsa::tracked(returns(copy))]
-fn transient(db: &impl Needs) -> u32 {
-    db.record("transient");
-    leaf(db, 0) + leaf(db, 1)
+fn transient<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().record("transient");
+    leaf(query, 0) + leaf(query, 1)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn root(db: &impl Needs) -> u32 {
-    db.record("root");
+fn root<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().record("root");
     // Call order decides contribution order.
-    if State::get(db).reversed(db) {
-        let leaf = leaf(db, 1);
-        leaf + transient(db)
+    if reversed(query) {
+        let leaf = leaf(query, 1);
+        leaf + *transient::in_query(query)
     } else {
-        let transient = transient(db);
-        transient + leaf(db, 1)
+        let transient = *transient::in_query(query);
+        transient + leaf(query, 1)
     }
 }
 
 #[salsa::tracked(returns(copy))]
-fn unsaved_producer(db: &impl Needs) -> u32 {
-    if State::get(db).diagnostics(db) != 0 {
-        Diagnostic(10).accumulate(db);
+fn unsaved_producer<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> u32 {
+    if diagnostics_wanted(query) != 0 {
+        Diagnostic(10).accumulate_in(query);
     }
-    leaf(db, 0)
+    leaf(query, 0)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn unsaved_parent(db: &impl Needs) -> u32 {
-    unsaved_producer(db)
+fn unsaved_parent<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> u32 {
+    *unsaved_producer::in_query(query)
 }
 
 /// No transient links: an empty diagnostic graph can be reused across a restore.
 #[salsa::tracked(persist, returns(copy))]
-fn direct(db: &impl Needs) -> u32 {
-    db.record("direct");
-    leaf(db, 0)
+fn direct<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().record("direct");
+    leaf(query, 0)
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn optional(db: &impl Needs) -> u32 {
-    if State::get(db).reversed(db) {
-        leaf(db, 1)
+fn optional<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> u32 {
+    if reversed(query) {
+        leaf(query, 1)
     } else {
-        leaf(db, 0) + leaf(db, 1)
+        leaf(query, 0) + leaf(query, 1)
     }
 }
 
+/// The entries from outside a query.
+fn run_leaf(db: &Db, n: u32) -> u32 {
+    salsa::with_session(db, |session| {
+        leaf_query::in_session(session, Key::new_in(session, n).key())
+    })
+    .unwrap()
+}
+
+fn run_root(db: &Db) -> u32 {
+    salsa::with_session(db, |session| root::in_session(session)).unwrap()
+}
+
+fn run_direct(db: &Db) -> u32 {
+    salsa::with_session(db, |session| direct::in_session(session)).unwrap()
+}
+
+fn run_unsaved_parent(db: &Db) -> u32 {
+    salsa::with_session(db, |session| unsaved_parent::in_session(session)).unwrap()
+}
+
+/// The singleton, as a plain handle to set it with.
+fn state_of(db: &Db) -> State {
+    salsa::with_session(db, |session| {
+        session
+            .detach(State::get_in(session).unwrap().key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
+fn collect(diagnostics: Vec<&Diagnostic>) -> Vec<u32> {
+    diagnostics.iter().map(|d| d.0).collect()
+}
+
 fn diagnostics(db: &Db) -> Vec<u32> {
-    root::accumulated::<Diagnostic>(db)
-        .iter()
-        .map(|d| d.0)
-        .collect()
+    salsa::with_session(db, |session| {
+        collect(root::accumulated_in::<Diagnostic, _>(session))
+    })
+    .unwrap()
+}
+
+fn direct_diagnostics(db: &Db) -> Vec<u32> {
+    salsa::with_session(db, |session| {
+        collect(direct::accumulated_in::<Diagnostic, _>(session))
+    })
+    .unwrap()
+}
+
+fn optional_diagnostics(db: &Db) -> Vec<u32> {
+    salsa::with_session(db, |session| {
+        collect(optional::accumulated_in::<Diagnostic, _>(session))
+    })
+    .unwrap()
 }
 
 fn new_db(bits: u32) -> Db {
     let db = Db::default();
-    State::new(&db, bits, false);
+    salsa::with_session(&db, |session| {
+        State::new_in(session, bits, false);
+    })
+    .unwrap();
     db
 }
 
@@ -156,11 +219,11 @@ fn certification_propagates_diagnostic_changes_through_backdated_values() {
     let mut db = new_db(0);
     assert!(diagnostics(&db).is_empty());
     for bits in [3, 1, 0, 2] {
-        State::get(&db).set_diagnostics(&mut db).to(bits);
+        state_of(&db).set_diagnostics(&mut db).to(bits);
         // Both values backdate. Certification may spare their callers, but must
         // refresh the callers' accumulator summaries before marking them current.
-        assert_eq!(leaf(&db, 0), 0);
-        assert_eq!(leaf(&db, 1), 0);
+        assert_eq!(run_leaf(&db, 0), 0);
+        assert_eq!(run_leaf(&db, 1), 0);
         db.executed.lock().unwrap().clear();
         let report = db.certify_unchanged_memos();
         assert!(report.certified >= 2, "{report:?}");
@@ -183,11 +246,11 @@ fn restore_reconstructs_diagnostics_in_native_order_without_duplicates() {
             .any(|(why, _)| why.contains("requires reexecution")),
         "{report:?}"
     );
-    assert_eq!(root(&db), 0); // A plain value read must also restore side outputs.
+    assert_eq!(run_root(&db), 0); // A plain value read must also restore side outputs.
     assert_eq!(diagnostics(&db), [0, 1]);
-    State::get(&db).set_reversed(&mut db).to(true);
+    state_of(&db).set_reversed(&mut db).to(true);
     assert_eq!(diagnostics(&db), [1, 0]);
-    State::get(&db).set_diagnostics(&mut db).to(0);
+    state_of(&db).set_diagnostics(&mut db).to(0);
     assert!(diagnostics(&db).is_empty());
 }
 
@@ -197,12 +260,12 @@ fn an_initially_empty_flattened_graph_can_later_produce_diagnostics() {
     assert!(diagnostics(&db).is_empty());
     let mut db = restore(db);
     assert!(diagnostics(&db).is_empty());
-    State::get(&db).set_diagnostics(&mut db).to(3);
+    state_of(&db).set_diagnostics(&mut db).to(3);
     // The children backdate after diagnostics appear. A flattened set of value
     // dependencies cannot replace the original contributor links, even if it
     // held no diagnostics at save time.
-    leaf(&db, 0);
-    leaf(&db, 1);
+    run_leaf(&db, 0);
+    run_leaf(&db, 1);
     db.certify_unchanged_memos();
     assert_eq!(diagnostics(&db), [0, 1]);
 }
@@ -210,30 +273,24 @@ fn an_initially_empty_flattened_graph_can_later_produce_diagnostics() {
 #[test]
 fn empty_accumulators_with_a_persisted_query_graph_reuse_their_values() {
     let db = new_db(0);
-    direct(&db);
+    run_direct(&db);
     let mut db = restore(db);
-    assert_eq!(direct(&db), 0);
+    assert_eq!(run_direct(&db), 0);
     assert!(db.executed.lock().unwrap().is_empty());
-    State::get(&db).set_diagnostics(&mut db).to(1);
-    leaf(&db, 0);
+    state_of(&db).set_diagnostics(&mut db).to(1);
+    run_leaf(&db, 0);
     let report = db.certify_unchanged_memos();
     assert!(report.certified >= 1, "{report:?}");
-    assert_eq!(
-        direct::accumulated::<Diagnostic>(&db)
-            .iter()
-            .map(|d| d.0)
-            .collect::<Vec<_>>(),
-        [0]
-    );
+    assert_eq!(direct_diagnostics(&db), [0]);
 }
 
 #[test]
 fn closure_verification_refreshes_diagnostics_without_executing_callers() {
     let mut db = new_db(0);
     assert!(diagnostics(&db).is_empty());
-    State::get(&db).set_diagnostics(&mut db).to(3);
-    leaf(&db, 0);
-    leaf(&db, 1);
+    state_of(&db).set_diagnostics(&mut db).to(3);
+    run_leaf(&db, 0);
+    run_leaf(&db, 1);
     db.executed.lock().unwrap().clear();
     salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
     assert_eq!(diagnostics(&db), [0, 1]);
@@ -243,20 +300,20 @@ fn closure_verification_refreshes_diagnostics_without_executing_callers() {
 #[test]
 fn empty_variant_cannot_hide_later_contributions_behind_an_equal_child_value() {
     let mut db = new_db(1);
-    assert_eq!(direct::accumulated::<Diagnostic>(&db).len(), 1);
+    assert_eq!(direct_diagnostics(&db).len(), 1);
     salsa::Database::record_memo_layer(&mut db);
-    State::get(&db).set_diagnostics(&mut db).to(0);
-    assert!(direct::accumulated::<Diagnostic>(&db).is_empty());
+    state_of(&db).set_diagnostics(&mut db).to(0);
+    assert!(direct_diagnostics(&db).is_empty());
     salsa::PersistenceExt::keep_variants(&db);
-    State::get(&db).set_diagnostics(&mut db).to(1);
+    state_of(&db).set_diagnostics(&mut db).to(1);
     let _layer = salsa::Database::end_memo_layer(&mut db);
     // The child still returns zero, but its diagnostic stream has changed.
     // A value fingerprint cannot stand in for that child's contributor link.
-    assert_eq!(direct::accumulated::<Diagnostic>(&db).len(), 1);
-    State::get(&db).set_diagnostics(&mut db).to(0);
-    assert!(direct::accumulated::<Diagnostic>(&db).is_empty());
-    State::get(&db).set_diagnostics(&mut db).to(1);
-    assert_eq!(direct::accumulated::<Diagnostic>(&db).len(), 1);
+    assert_eq!(direct_diagnostics(&db).len(), 1);
+    state_of(&db).set_diagnostics(&mut db).to(0);
+    assert!(direct_diagnostics(&db).is_empty());
+    state_of(&db).set_diagnostics(&mut db).to(1);
+    assert_eq!(direct_diagnostics(&db).len(), 1);
 }
 
 #[test]
@@ -293,19 +350,16 @@ fn bulk_verification_reconstructs_diagnostics_before_reporting_memos_current() {
 #[test]
 fn changing_a_branch_retires_its_contributions_after_restore() {
     fn collected(db: &Db) -> Vec<u32> {
-        optional::accumulated::<Diagnostic>(db)
-            .iter()
-            .map(|d| d.0)
-            .collect()
+        optional_diagnostics(db)
     }
     let db = new_db(3);
     assert_eq!(collected(&db), [0, 1]);
     let mut db = restore(db);
     assert_eq!(collected(&db), [0, 1]);
-    State::get(&db).set_reversed(&mut db).to(true);
+    state_of(&db).set_reversed(&mut db).to(true);
     db.certify_unchanged_memos();
     assert_eq!(collected(&db), [1]);
-    State::get(&db).set_reversed(&mut db).to(false);
+    state_of(&db).set_reversed(&mut db).to(false);
     assert_eq!(collected(&db), [0, 1]);
 }
 
@@ -367,8 +421,8 @@ fn save_reports_distinguish_missing_payloads_from_unsaved_contributors() {
     for (bits, payloads) in [(0, 0), (3, 2)] {
         reports.0.lock().unwrap().clear();
         let mut db = new_db(bits);
-        root(&db);
-        unsaved_parent(&db);
+        run_root(&db);
+        run_unsaved_parent(&db);
         serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
         let reports = reports.0.lock().unwrap();
         let root = reports
