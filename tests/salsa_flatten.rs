@@ -12,6 +12,7 @@ use tracing_subscriber::layer::SubscriberExt as _;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Source>
     + salsa::Has<Key<'static>>
     + salsa::Has<Library>
@@ -640,7 +641,9 @@ static MEMBER_EXECUTIONS: [AtomicUsize; 2] = [AtomicUsize::new(0), AtomicUsize::
 
 /// Persisted, and reads its group's cells (through `total`) and its own number.
 #[salsa::tracked(returns(copy), persist)]
-fn member<'db>(db: &'db impl Needs, group: Group, key: Key<'db>) -> usize {
+fn member<'db>(db: &'db impl Needs, group: Group, key: salsa::Detached<Key<'static>, Db>) -> usize {
+    let key = key.to_db(db);
+
     MEMBER_EXECUTIONS[*key.n(db) % 2].fetch_add(1, Ordering::SeqCst);
     total(db, group) + key.n(db)
 }
@@ -686,7 +689,14 @@ impl Fixture {
     fn ask_all(&self, db: &Db) -> [usize; 2] {
         let mut answers = [0, 0];
         for n in 0..MEMBERS * 2 {
-            answers[n % 2] += member(db, self.groups[n % 2], Key::new(db, n));
+            answers[n % 2] += member(
+                db,
+                self.groups[n % 2],
+                salsa::with_session(db, |session| {
+                    session.detach(session.adopt(Key::new(db, n)).unwrap())
+                })
+                .unwrap(),
+            );
         }
         answers
     }
@@ -1291,7 +1301,9 @@ static SIZED_EXECUTIONS: AtomicUsize = AtomicUsize::new(0);
 
 /// Persisted, and reads only the shape of its group: not the cells.
 #[salsa::tracked(returns(copy), persist)]
-fn sized<'db>(db: &'db impl Needs, group: Group, key: Key<'db>) -> usize {
+fn sized<'db>(db: &'db impl Needs, group: Group, key: salsa::Detached<Key<'static>, Db>) -> usize {
+    let key = key.to_db(db);
+
     SIZED_EXECUTIONS.fetch_add(1, Ordering::SeqCst);
     shape(db, group) + key.n(db)
 }
@@ -1317,7 +1329,14 @@ enum Edit {
 /// The queries asked for, for each of the groups.
 fn ask_sizes(db: &Db, fixture: &Fixture) {
     for n in 0..MEMBERS * 2 {
-        sized(db, fixture.groups[n % 2], Key::new(db, n));
+        sized(
+            db,
+            fixture.groups[n % 2],
+            salsa::with_session(db, |session| {
+                session.detach(session.adopt(Key::new(db, n)).unwrap())
+            })
+            .unwrap(),
+        );
     }
 }
 
@@ -1461,9 +1480,7 @@ struct Shaped<'db> {
 #[salsa::tracked(returns(copy))]
 fn shaped<'db>(db: &'db impl Needs, group: Group) -> salsa::Detached<Shaped<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    Shaped::new(db, shape(db, group))
-}).unwrap())
+        query.detach(query.adopt({ Shaped::new(db, shape(db, group)) }).unwrap())
     })
     .unwrap()
 }
@@ -1477,7 +1494,13 @@ static READ_THROUGH_A_STRUCT: AtomicUsize = AtomicUsize::new(0);
 
 /// Persisted, and reads the field of the tracked struct `shaped` makes.
 #[salsa::tracked(returns(copy), persist)]
-fn sized_through_a_struct<'db>(db: &'db impl Needs, group: Group, key: Key<'db>) -> usize {
+fn sized_through_a_struct<'db>(
+    db: &'db impl Needs,
+    group: Group,
+    key: salsa::Detached<Key<'static>, Db>,
+) -> usize {
+    let key = key.to_db(db);
+
     READ_THROUGH_A_STRUCT.fetch_add(1, Ordering::SeqCst);
     *shaped(db, group).to_db(db).count(db) + key.n(db)
 }
@@ -1489,7 +1512,14 @@ fn read_through_a_struct_after(cutoff: Cutoff, format: Format, edit: Edit) -> us
     let fixture = Fixture::new(&db);
     let ask = |db: &Db| {
         for n in 0..MEMBERS * 2 {
-            sized_through_a_struct(db, fixture.groups[n % 2], Key::new(db, n));
+            sized_through_a_struct(
+                db,
+                fixture.groups[n % 2],
+                salsa::with_session(db, |session| {
+                    session.detach(session.adopt(Key::new(db, n)).unwrap())
+                })
+                .unwrap(),
+            );
         }
         for group in fixture.groups {
             shaped_fingerprint(db, group);

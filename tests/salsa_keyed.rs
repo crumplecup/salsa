@@ -14,6 +14,7 @@ use salsa::{Database, Durability, Setter, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Name<'static>>
     + salsa::Has<Held>
     + salsa::Has<SavedName<'static>>
@@ -159,7 +160,14 @@ struct Held {
 
 /// A reader that says which name it read and takes the field without depending on it, or depends on all of it.
 #[salsa::tracked]
-fn contains<'db>(db: &'db impl Needs, held: Held, name: Name<'db>, whole: bool) -> bool {
+fn contains<'db>(
+    db: &'db impl Needs,
+    held: Held,
+    name: salsa::Detached<Name<'static>, Db>,
+    whole: bool,
+) -> bool {
+    let name = name.to_db(db);
+
     RAN.with(|ran| ran.borrow_mut().push(name.text(db).clone()));
     if whole {
         return held.names(db).contains(name.text(db));
@@ -177,7 +185,9 @@ fn reader_of_twice_after_adding_tests(whole: bool) -> Vec<String> {
     assert!(contains(
         &db,
         held,
-        Name::new(&db, "twice".to_owned()),
+        salsa::with_session(&db, |session| session
+            .detach(session.adopt(Name::new(&db, "twice".to_owned())).unwrap()))
+        .unwrap(),
         whole
     ));
     let _ = RAN.with(|ran| std::mem::take(&mut *ran.borrow_mut()));
@@ -189,7 +199,9 @@ fn reader_of_twice_after_adding_tests(whole: bool) -> Vec<String> {
     assert!(contains(
         &db,
         held,
-        Name::new(&db, "twice".to_owned()),
+        salsa::with_session(&db, |session| session
+            .detach(session.adopt(Name::new(&db, "twice".to_owned())).unwrap()))
+        .unwrap(),
         whole
     ));
     RAN.with(|ran| std::mem::take(&mut *ran.borrow_mut()))

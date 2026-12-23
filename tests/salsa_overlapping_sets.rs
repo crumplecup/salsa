@@ -11,6 +11,7 @@ use salsa::{Database, Setter, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Library>
     + salsa::Has<Cell>
     + salsa::Has<Group>
@@ -63,7 +64,9 @@ fn total(db: &impl Needs, group: Group) -> usize {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn member<'db>(db: &'db impl Needs, group: Group, key: Key<'db>) -> usize {
+fn member<'db>(db: &'db impl Needs, group: Group, key: salsa::Detached<Key<'static>, Db>) -> usize {
+    let key = key.to_db(db);
+
     total(db, group) + key.n(db)
 }
 
@@ -98,7 +101,14 @@ impl Fixture {
     fn ask_all(&self, db: &Db) {
         for (group, handle) in self.groups.iter().enumerate() {
             for n in 0..2 {
-                member(db, *handle, Key::new(db, group * 2 + n));
+                member(
+                    db,
+                    *handle,
+                    salsa::with_session(db, |session| {
+                        session.detach(session.adopt(Key::new(db, group * 2 + n)).unwrap())
+                    })
+                    .unwrap(),
+                );
             }
         }
     }

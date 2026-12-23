@@ -2,7 +2,11 @@
 //! compiles and executes successfully.
 
 trait Needs:
-    salsa::Database + salsa::Has<MyInput> + salsa::Has<MyInterned<'static>> + salsa::Has<tracked_fn>
+    salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<MyInput>
+    + salsa::Has<MyInterned<'static>>
+    + salsa::Has<tracked_fn>
 {
 }
 
@@ -28,7 +32,13 @@ struct MyInterned<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn<'db>(db: &'db impl Needs, input: MyInput, interned: MyInterned<'db>) -> u32 {
+fn tracked_fn<'db>(
+    db: &'db impl Needs,
+    input: MyInput,
+    interned: salsa::Detached<MyInterned<'static>, TestDb>,
+) -> u32 {
+    let interned = interned.to_db(db);
+
     input.field(db) + interned.field(db)
 }
 
@@ -37,5 +47,14 @@ fn execute() {
     let db = TestDb::default();
     let input = MyInput::new(&db, 22);
     let interned = MyInterned::new(&db, 33);
-    assert_eq!(tracked_fn(&db, input, interned), 55);
+    assert_eq!(
+        tracked_fn(
+            &db,
+            input,
+            salsa::with_session(&db, |session| session
+                .detach(session.adopt(interned).unwrap()))
+            .unwrap()
+        ),
+        55
+    );
 }

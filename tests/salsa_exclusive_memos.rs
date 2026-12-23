@@ -7,6 +7,7 @@ use salsa::{Database, EventKind, Setter, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Setting>
     + salsa::Has<Key<'static>>
     + salsa::Has<Cell<'static>>
@@ -59,9 +60,11 @@ fn payload<'db>(db: &'db impl Needs, key: Key<'db>) -> Vec<u32> {
 #[salsa::tracked(persist, returns(copy))]
 fn maker(db: &impl Needs) -> salsa::Detached<Cell<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    Cell::new(db, 0, Setting::get(db).value(db) / 10)
-}).unwrap())
+        query.detach(
+            query
+                .adopt({ Cell::new(db, 0, Setting::get(db).value(db) / 10) })
+                .unwrap(),
+        )
     })
     .unwrap()
 }
@@ -304,9 +307,11 @@ struct ReusableKey<'db> {
 #[salsa::tracked(returns(copy))]
 fn reusable_key(db: &impl Needs) -> salsa::Detached<ReusableKey<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    ReusableKey::new(db, ReusableNumber(Setting::get(db).value(db)))
-}).unwrap())
+        query.detach(
+            query
+                .adopt({ ReusableKey::new(db, ReusableNumber(Setting::get(db).value(db))) })
+                .unwrap(),
+        )
     })
     .unwrap()
 }
@@ -435,7 +440,9 @@ fn bulk_payload_access_preserves_idle_slot_reuse_and_rejects_stale_generations()
 }
 
 #[salsa::tracked(returns(copy))]
-fn paired_value(db: &impl Needs, setting: Setting, key: Key<'_>) -> u32 {
+fn paired_value(db: &impl Needs, setting: Setting, key: salsa::Detached<Key<'static>, Db>) -> u32 {
+    let key = key.to_db(db);
+
     setting.value(db) + key.n(db)
 }
 
@@ -449,7 +456,15 @@ fn bulk_payload_access_covers_supertype_leaves_and_generated_argument_keys() {
     assert_eq!(mixed_value(&db, MixedKey::Setting(setting)), 10);
     assert_eq!(mixed_value(&db, MixedKey::Key(key)), 7);
     assert_eq!(mixed_value(&db, MixedKey::Cell(cell.to_db(&db))), 1);
-    assert_eq!(paired_value(&db, setting, key), 17);
+    assert_eq!(
+        paired_value(
+            &db,
+            setting,
+            salsa::with_session(&db, |session| session.detach(session.adopt(key).unwrap()))
+                .unwrap()
+        ),
+        17
+    );
     let executions = db.execution_count();
     let queries = &["mixed_value", "paired_value"];
     let mut found = Vec::new();
@@ -481,7 +496,16 @@ fn bulk_payload_access_covers_supertype_leaves_and_generated_argument_keys() {
         dropped.push((query, count));
     });
     assert_eq!(dropped, [("paired_value", 1)]);
-    assert_eq!(paired_value(&db, setting, Key::new(&db, 7)), 17);
+    assert_eq!(
+        paired_value(
+            &db,
+            setting,
+            salsa::with_session(&db, |session| session
+                .detach(session.adopt(Key::new(&db, 7)).unwrap()))
+            .unwrap()
+        ),
+        17
+    );
     assert_eq!(db.execution_count(), executions + 1);
 }
 
@@ -522,11 +546,15 @@ fn assigned_value(_db: &impl Needs, _cell: Cell<'_>) -> u32 {
 #[salsa::tracked(returns(copy))]
 fn assigned_cell(db: &impl Needs) -> salsa::Detached<Cell<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    let cell = Cell::new(db, 1, 0);
-    assigned_value::specify(db, cell, 17);
-    cell
-}).unwrap())
+        query.detach(
+            query
+                .adopt({
+                    let cell = Cell::new(db, 1, 0);
+                    assigned_value::specify(db, cell, 17);
+                    cell
+                })
+                .unwrap(),
+        )
     })
     .unwrap()
 }

@@ -7,6 +7,7 @@ use test_log::test;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<MyInput>
     + salsa::Has<MyTracked<'static>>
     + salsa::Has<MyInterned<'static>>
@@ -32,7 +33,7 @@ struct MyInput {
 #[salsa::tracked]
 struct MyTracked<'db> {
     #[returns(copy)]
-    field: MyInterned<'db>,
+    field: salsa::Detached<MyInterned<'static>, TestDb>,
 }
 
 #[salsa::interned]
@@ -44,7 +45,11 @@ struct MyInterned<'db> {
 fn test(db: &impl Needs, input: MyInput) {
     let input = is_send(is_sync(input));
     let interned = is_send(is_sync(MyInterned::new(db, input.field(db).clone())));
-    let _tracked_struct = is_send(is_sync(MyTracked::new(db, interned)));
+    let kept = salsa::with_session(db, |session| {
+        session.detach(session.adopt(interned).unwrap())
+    })
+    .unwrap();
+    let _tracked_struct = is_send(is_sync(MyTracked::new(db, kept)));
 }
 
 fn is_send<T: Send>(t: T) -> T {
