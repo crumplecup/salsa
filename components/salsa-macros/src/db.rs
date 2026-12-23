@@ -227,7 +227,7 @@ impl DbMacro {
             const _: () = {
                 use salsa::plumbing as #zalsa;
 
-                unsafe impl #zalsa::HasStorage for #db {
+                impl #zalsa::HasStorage for #db {
                     #[inline(always)]
                     fn storage(&self) -> &#zalsa::Storage<Self> {
                         &self.#storage

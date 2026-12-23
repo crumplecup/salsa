@@ -48,13 +48,9 @@ use crate::{Database, Durability, Id, Revision};
 /// is attached to a database struct. it Contains methods that give access
 /// to the internal data from the `storage` field.
 ///
-/// # Safety
-///
-/// The system assumes this is implemented by a salsa procedural macro
-/// which makes use of private data from the [`Storage`](`crate::storage::Storage`) struct.
-/// Do not implement this yourself, instead, apply the [`#[salsa::db]`](`crate::db`) macro
-/// to your database.
-pub unsafe trait ZalsaDatabase: Any + Sized + crate::storage_layout::HasJars {
+/// It is implemented for every [`HasStorage`](crate::storage::HasStorage), which the [`#[salsa::db]`](`crate::db`) macro implements
+/// for your database: do not implement this yourself.
+pub trait ZalsaDatabase: Any + Sized + crate::storage_layout::HasJars {
     /// Plumbing method: access both zalsa and zalsa-local at once.
     /// More efficient if you need both as it does only a single vtable dispatch.
     #[doc(hidden)]

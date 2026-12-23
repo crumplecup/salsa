@@ -1019,9 +1019,8 @@ Generated `unsafe`, by kind:
   (`salsa_value.rs`, `tracked_fn.rs`). The user writes `unsafe`; the macro only forwards it.
 - **Removed:** `unsafe impl Send` and `Sync` for every interned struct. The struct is an id and `PhantomData<fn() -> &'db ()>`, which are both
   already, so the impls added nothing and could only have made a wrong one possible.
-- **One left, a contract and not a check:** `unsafe impl HasStorage for Db` (`db.rs`): the trait is unsafe because two methods must return the same
-  storage. The macro's body is `&self.storage` and `&mut self.storage`. Closing it means one accessor with the shared and exclusive views derived from
-  it, so it is a change to `HasStorage` itself, listed with the foundations (not a macro change).
+- **Removed (2026-12-23):** `unsafe` on `HasStorage` and `ZalsaDatabase`, with its three impls (`db.rs`, `DatabaseImpl`, the blanket). See the
+  audit below: no `unsafe` block relies on it.
 
 Generated panics a caller can reach:
 - **`unexpected_cycle_initial!`: `panic!("no cycle initial value")`.** Unreachable by the strategy invariant (a query with no `cycle_initial` has the
@@ -1132,8 +1131,13 @@ Closed after the wrap-up (2026-12-22):
 What `HasStorage`'s `unsafe` guards (audited, not assumed): not that `storage()` and `storage_mut()` are one field (a mismatch makes mutations
 invisible, which is a logic bug: `Storage` is `!Sync` and `cancel_others` enforces uniqueness at run time), and not ownership. It is
 **stability**: two calls of `zalsa()` on one `&Db` return the same `Zalsa`, because a handle or id made from the first is used with the second.
-That is the same contract as the plain door's `foreign_handle`, so the storage brand on the plain path closes both, and `HasStorage` does not
-close on its own. The session path already has the shape (`Session` makes one `zalsa()` call and everything downstream derives from it, with
+That is the same contract as the plain door's `foreign_handle`. **Superseded (2026-12-23):** it is not a *soundness* contract either. Every
+`unsafe` block that mentions the database rests on one of three things, none of which the trait provides: the borrow (a read is of the `&self` it was
+asked of, and a `&mut` write cannot overlap a live `&'db`), the `Arc` count (`cancel_others` waits for every other handle of the runtime, so
+`&mut Zalsa` is exclusive whatever `storage_mut` returned), and the thread-local attach pointer, which is derived from a borrow that lives for
+the whole scope. A wrong impl makes writes invisible to reads, or an id of one storage meet another, which the table answers with the typed
+`foreign_handle` panic. So `unsafe trait HasStorage`/`ZalsaDatabase` were a promise nothing used, and are plain traits now (3 `unsafe impl`
+fewer, one `allow(undocumented_unsafe_blocks)` fewer). What remains of the plain door is the panic, not the unsafe. The session path already has the shape (`Session` makes one `zalsa()` call and everything downstream derives from it, with
 `'b`); the plain path calls `db.zalsa()` at every use.
 
 Prototype of the proof riding (2026-12-22, `benches/query_body.rs`, persistence, cgu=1, callgrind on `rerun` only): a parent query that reads 256
@@ -1158,8 +1162,8 @@ The 3.3% of the first prototype did not survive a rebuild (plain got cheaper, `w
 **neutral** at this size, and what it buys is type safety (no `zalsa()` call, no `Result` on the key), not instructions.
 
 What cannot ride in a plain `&Db` is a generative brand: `'b` has to be fresh per door, which is a closure (`with_session`, `with_query`) and
-not a value, so a plain `&Db` can only be turned into a proof at an entry, never carry one. `HasStorage`'s `unsafe` therefore goes with the
-last plain door (a read that takes `&Db` and calls `zalsa()` itself), not before.
+not a value, so a plain `&Db` can only be turned into a proof at an entry, never carry one. What that leaves for the plain door is the
+`foreign_handle`/`foreign_struct` panic, which goes with the last plain door (a read that takes `&Db`), and not an `unsafe`.
 
 Still open, by name:
 - **`Held` proper** (the spill table returns the stored value): internal.

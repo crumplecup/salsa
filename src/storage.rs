@@ -79,11 +79,11 @@ impl<Db: HasStorage> StorageHandle<Db> {
 /// Access the "storage" of a Salsa database: this is an internal plumbing trait
 /// automatically implemented by `#[salsa::db]` applied to a struct.
 ///
-/// # Safety
-///
-/// The `storage` and `storage_mut` fields must both return a reference to the same
-/// storage field which must be owned by `self`.
-pub unsafe trait HasStorage: Database + crate::storage_layout::HasJars + Sized {
+/// `storage` and `storage_mut` are meant to return the same storage field, owned by `self`. Nothing relies on it for memory safety: the
+/// exclusivity that a write needs is counted (`Storage::cancel_others` waits for every other handle of the runtime), and what a read
+/// returns is borrowed from the `&self` it was asked of. An implementation that returns something else makes writes invisible to reads,
+/// or ids of one storage meet another, which is a typed panic at the table and not undefined behaviour.
+pub trait HasStorage: Database + crate::storage_layout::HasJars + Sized {
     fn storage(&self) -> &Storage<Self>;
     fn storage_mut(&mut self) -> &mut Storage<Self>;
 }
@@ -282,8 +282,7 @@ impl<Db: HasStorage> StorageBuilder<Db> {
     }
 }
 
-#[allow(clippy::undocumented_unsafe_blocks)] // TODO(#697) document safety
-unsafe impl<T: HasStorage> ZalsaDatabase for T {
+impl<T: HasStorage> ZalsaDatabase for T {
     #[inline(always)]
     fn zalsa(&self) -> &Zalsa<T> {
         &self.storage().handle.zalsa_impl
