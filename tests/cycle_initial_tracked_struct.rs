@@ -9,6 +9,7 @@ use salsa::Setter;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Item<'static>>
     + salsa::Has<Input>
     + salsa::Has<cycle>
@@ -39,34 +40,35 @@ fn initial<D: Needs>(
     db: &D,
     _id: salsa::Id,
 ) -> salsa::Detached<Item<'static>, <D as salsa::Identity>::Is> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt(Item::new(db, 42)).unwrap())
-    })
-    .unwrap()
+    salsa::with_query(db, |query| query.detach(Item::new_in(query, 42).key())).unwrap()
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |db, id, _| initial(db, id))]
-fn cycle(db: &impl Needs) -> salsa::Detached<Item<'static>, _> {
-    cycle(db)
+fn cycle<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> salsa::Detached<Item<'static>, TestDb> {
+    *cycle::in_query(query)
 }
 
 #[test]
 #[should_panic(expected = "cycle initializers cannot directly create tracked structs")]
 fn initializer_cannot_create_tracked_structs() {
     let db = TestDb::default();
-    cycle(&db);
+    salsa::with_session(&db, |session| cycle::in_session(session)).unwrap();
 }
 
 #[salsa::tracked(returns(copy), cycle_result = initial)]
-fn fallback(db: &impl Needs) -> salsa::Detached<Item<'static>, _> {
-    fallback(db)
+fn fallback<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> salsa::Detached<Item<'static>, TestDb> {
+    *fallback::in_query(query)
 }
 
 #[test]
 #[should_panic(expected = "cycle initializers cannot directly create tracked structs")]
 fn fallback_initializer_cannot_create_tracked_structs() {
     let db = TestDb::default();
-    fallback(&db);
+    salsa::with_session(&db, |session| fallback::in_session(session)).unwrap();
 }
 
 #[salsa::input]
@@ -76,44 +78,55 @@ struct Input {
 }
 
 #[salsa::tracked(returns(copy), specify)]
-fn specified(_db: &impl Needs, _item: Item<'_>) -> u32 {
+fn specified<'db, 'b>(
+    _query: &salsa::Query<'db, 'b, impl Needs>,
+    _item: salsa::Branded<'db, 'b, Item<'db>>,
+) -> u32 {
     100
 }
 
 #[salsa::tracked(returns(copy))]
-fn initial_item(db: &impl Needs, input: Input) -> salsa::Detached<Item<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({
-                    let revision = input.revision(db);
-                    let item = Item::new(db, 42);
-                    specified::specify(db, item, revision);
-                    item
-                })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn initial_item<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> salsa::Detached<Item<'static>, TestDb> {
+    let revision = Input::revision_in(query.slotted(input), query);
+    let item = Item::new_in(query, 42);
+    specified::specify_in(query, item, revision);
+    query.detach(item.key())
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input| initial_item(db, input))]
-fn cycle_with_helper(db: &impl Needs, input: Input) -> salsa::Detached<Item<'static>, _> {
-    cycle_with_helper(db, input)
+#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| salsa::with_query(db, |query| *initial_item::in_query(query, query.adopt(input).unwrap())).unwrap())]
+fn cycle_with_helper<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> salsa::Detached<Item<'static>, TestDb> {
+    *cycle_with_helper::in_query(query, input)
 }
 
 #[test]
 fn initializer_can_return_tracked_structs_from_a_query() {
     let mut db = TestDb::default();
-    let input = Input::new(&db, 0);
-    let first = cycle_with_helper(&db, input);
-    let first_id = first.id();
-    assert_eq!(first.to_db(&db).value(&db), 42);
-    assert_eq!(specified(&db, first.to_db(&db)), 0);
+    let input = salsa::with_session(&db, |session| {
+        session.detach(Input::new_in(session, 0).key()).to_db(&db)
+    })
+    .unwrap();
+    // The item and what is specified of it, as of the revision the query ran in.
+    let read = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            let first = cycle_with_helper::in_session(session, session.adopt(input).unwrap());
+            let item = session.attach::<Item<'static>>(first).unwrap();
+            let value = Item::value_in(session.slotted(item), session);
+            (first.id(), value, specified::in_session(session, item))
+        })
+        .unwrap()
+    };
+
+    let (first_id, value, specified) = read(&db);
+    assert_eq!((value, specified), (42, 0));
 
     input.set_revision(&mut db).to(1);
-    let second = cycle_with_helper(&db, input);
-    assert_eq!(second.id(), first_id);
-    assert_eq!(second.to_db(&db).value(&db), 42);
-    assert_eq!(specified(&db, second.to_db(&db)), 1);
+    let (second_id, value, specified) = read(&db);
+    assert_eq!(second_id, first_id);
+    assert_eq!((value, specified), (42, 1));
 }
