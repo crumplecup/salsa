@@ -30,46 +30,75 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn result_depends_on_x(db: &impl Needs, input: MyInput) -> u32 {
-    db.push_log(format!("result_depends_on_x({input:?})"));
-    input.x(db) + 1
+fn result_depends_on_x<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    query
+        .db()
+        .push_log(format!("result_depends_on_x({:?})", input.id()));
+    MyInput::x_in(query.slotted(input), query) + 1
 }
 
 #[salsa::tracked(returns(copy))]
-fn result_depends_on_y(db: &impl Needs, input: MyInput) -> u32 {
-    db.push_log(format!("result_depends_on_y({input:?})"));
-    input.y(db) - 1
+fn result_depends_on_y<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    query
+        .db()
+        .push_log(format!("result_depends_on_y({:?})", input.id()));
+    MyInput::y_in(query.slotted(input), query) - 1
 }
 
 #[test]
 fn execute() {
     // result_depends_on_x = x + 1
     // result_depends_on_y = y - 1
-    let mut db = LoggerDatabase::default();
 
-    let input = MyInput::new(&db, 22, 33);
-    assert_eq!(result_depends_on_x(&db, input), 23);
+    let mut db = LoggerDatabase::default();
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(MyInput::new_in(session, 22, 33).key())
+            .to_db(&db)
+    })
+    .unwrap();
+    let x = |db: &LoggerDatabase| {
+        salsa::with_session(db, |session| {
+            result_depends_on_x::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
+    let y = |db: &LoggerDatabase| {
+        salsa::with_session(db, |session| {
+            result_depends_on_y::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
+
+    assert_eq!(x(&db), 23);
     db.assert_logs(expect![[r#"
         [
-            "result_depends_on_x(MyInput { [salsa id]: Id(0) })",
+            "result_depends_on_x(Id(0))",
         ]"#]]);
 
-    assert_eq!(result_depends_on_y(&db, input), 32);
+    assert_eq!(y(&db), 32);
     db.assert_logs(expect![[r#"
         [
-            "result_depends_on_y(MyInput { [salsa id]: Id(0) })",
+            "result_depends_on_y(Id(0))",
         ]"#]]);
 
     input.set_x(&mut db).to(23);
+
     // input x changes, so result depends on x needs to be recomputed;
-    assert_eq!(result_depends_on_x(&db, input), 24);
+    assert_eq!(x(&db), 24);
     db.assert_logs(expect![[r#"
         [
-            "result_depends_on_x(MyInput { [salsa id]: Id(0) })",
+            "result_depends_on_x(Id(0))",
         ]"#]]);
 
     // input y is the same, so result depends on y
     // does not need to be recomputed;
-    assert_eq!(result_depends_on_y(&db, input), 32);
+    assert_eq!(y(&db), 32);
     db.assert_logs(expect!["[]"]);
 }

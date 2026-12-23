@@ -11,6 +11,7 @@ use salsa::Setter;
 trait Needs:
     salsa::Database
     + LogDatabase
+    + salsa::Identity<Is = LoggerDatabase>
     + salsa::Has<MyInput>
     + salsa::Has<MyTracked<'static>>
     + salsa::Has<final_result_depends_on_x>
@@ -38,15 +39,29 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn final_result_depends_on_x(db: &impl Needs, input: MyInput) -> u32 {
-    db.push_log(format!("final_result_depends_on_x({input:?})"));
-    intermediate_result(db, input).to_db(db).x(db) * 2
+fn final_result_depends_on_x<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    query
+        .db()
+        .push_log(format!("final_result_depends_on_x({:?})", input.id()));
+    let tracked = *intermediate_result::in_query(query, input);
+    let tracked = query.slotted(query.attach::<MyTracked<'static>>(tracked).unwrap());
+    MyTracked::x_in(tracked, query) * 2
 }
 
 #[salsa::tracked(returns(copy))]
-fn final_result_depends_on_y(db: &impl Needs, input: MyInput) -> u32 {
-    db.push_log(format!("final_result_depends_on_y({input:?})"));
-    intermediate_result(db, input).to_db(db).y(db) * 2
+fn final_result_depends_on_y<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    query
+        .db()
+        .push_log(format!("final_result_depends_on_y({:?})", input.id()));
+    let tracked = *intermediate_result::in_query(query, input);
+    let tracked = query.slotted(query.attach::<MyTracked<'static>>(tracked).unwrap());
+    MyTracked::y_in(tracked, query) * 2
 }
 
 #[salsa::tracked]
@@ -60,15 +75,16 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn intermediate_result(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ MyTracked::new(db, input.field(db).div_ceil(2), input.field(db) / 2) })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn intermediate_result<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> salsa::Detached<MyTracked<'static>, LoggerDatabase> {
+    let field = MyInput::field_in(query.slotted(input), query);
+    query.detach(
+        MyTracked::new_in(query, field.div_ceil(2), field / 2)
+            .slotted()
+            .key(),
+    )
 }
 
 #[test]
@@ -77,37 +93,57 @@ fn execute() {
     // y = input.field / 2
     // final_result_depends_on_x = x * 2 = (input.field + 1) / 2 * 2
     // final_result_depends_on_y = y * 2 = input.field / 2 * 2
+
     let mut db = LoggerDatabase::default();
 
     // intermediate results:
     // x = (22 + 1) / 2 = 11
     // y = 22 / 2 = 11
-    let input = MyInput::new(&db, 22);
-    assert_eq!(final_result_depends_on_x(&db, input), 22);
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(MyInput::new_in(session, 22).key())
+            .to_db(&db)
+    })
+    .unwrap();
+    let x = |db: &LoggerDatabase| {
+        salsa::with_session(db, |session| {
+            final_result_depends_on_x::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
+    let y = |db: &LoggerDatabase| {
+        salsa::with_session(db, |session| {
+            final_result_depends_on_y::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
+
+    assert_eq!(x(&db), 22);
     db.assert_logs(expect![[r#"
         [
-            "final_result_depends_on_x(MyInput { [salsa id]: Id(0) })",
+            "final_result_depends_on_x(Id(0))",
         ]"#]]);
 
-    assert_eq!(final_result_depends_on_y(&db, input), 22);
+    assert_eq!(y(&db), 22);
     db.assert_logs(expect![[r#"
         [
-            "final_result_depends_on_y(MyInput { [salsa id]: Id(0) })",
+            "final_result_depends_on_y(Id(0))",
         ]"#]]);
 
     input.set_field(&mut db).to(23);
+
     // x = (23 + 1) / 2 = 12
     // Intermediate result x changes, so final result depends on x
     // needs to be recomputed;
-    assert_eq!(final_result_depends_on_x(&db, input), 24);
+    assert_eq!(x(&db), 24);
     db.assert_logs(expect![[r#"
         [
-            "final_result_depends_on_x(MyInput { [salsa id]: Id(0) })",
+            "final_result_depends_on_x(Id(0))",
         ]"#]]);
 
     // y = 23 / 2 = 11
     // Intermediate result y is the same, so final result depends on y
     // does not need to be recomputed;
-    assert_eq!(final_result_depends_on_y(&db, input), 22);
+    assert_eq!(y(&db), 22);
     db.assert_logs(expect!["[]"]);
 }
