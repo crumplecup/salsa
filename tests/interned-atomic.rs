@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crossbeam_channel::bounded;
-use salsa::plumbing::{AsId, FromId};
 use salsa::{Database, Setter};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Input>
     + salsa::Has<Value<'static>>
     + salsa::Has<intern>
@@ -63,26 +63,71 @@ fn reuse_publishes_durability_after_memo_cleanup() {
     assert_unpublished_during_cleanup(true);
 }
 
+/// A new input of the value.
+fn new_input(db: &TestDb, value: u32) -> Input {
+    salsa::with_session(db, |session| {
+        session
+            .detach(Input::new_in(session, value).key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
+/// What `intern` gives for the input.
+fn intern_of(db: &TestDb, input: Input) -> salsa::Detached<Value<'static>, TestDb> {
+    salsa::with_session(db, |session| {
+        intern::in_session(session, session.adopt(input).unwrap())
+    })
+    .unwrap()
+}
+
+/// What `payload` gives for the value, and nothing else is read.
+fn payload_of(db: &TestDb, value: salsa::Detached<Value<'static>, TestDb>) {
+    salsa::with_session(db, |session| {
+        payload::in_session(session, session.attach::<Value<'static>>(value).unwrap());
+    })
+    .unwrap();
+}
+
+/// What `shared_payload` gives for the value, as a handle that does not keep it alive.
+fn shared_payload_of(
+    db: &TestDb,
+    value: salsa::Detached<Value<'static>, TestDb>,
+) -> (std::sync::Weak<str>, String) {
+    salsa::with_session(db, |session| {
+        let payload =
+            shared_payload::in_session(session, session.attach::<Value<'static>>(value).unwrap());
+        (Arc::downgrade(payload), payload.to_string())
+    })
+    .unwrap()
+}
+
 #[test]
 fn panic_during_memo_cleanup_leaves_slot_reusable() {
     let panic_once = AtomicBool::new(true);
     let mut db = database(OnDiscard::PanicOnce(panic_once));
-    let input = Input::new(&db, 0);
-    let old = intern(&db, input);
+    let input = new_input(&db, 0);
+    let old = intern_of(&db, input);
     let old_id = old.id();
+
     // Both memos own the same payload. Whichever callback panics first,
     // unwinding must also drop the memo that hasn't been visited.
-    let old_payload = Arc::downgrade(shared_payload(&db, old.to_db(&db)));
+    let (old_payload, _) = shared_payload_of(&db, old);
     assert_eq!(old_payload.strong_count(), 2);
-    input.set_value(&mut db).to(1);
 
-    assert!(catch_unwind(AssertUnwindSafe(|| intern(&db, input))).is_err());
+    input.set_value(&mut db).to(1);
+    assert!(catch_unwind(AssertUnwindSafe(|| intern_of(&db, input))).is_err());
     assert_eq!(old_payload.strong_count(), 0);
 
-    let replacement = intern(&db, input);
+    let replacement = intern_of(&db, input);
     assert_eq!(replacement.id(), old_id.next_generation().unwrap());
-    assert_eq!(replacement.to_db(&db).value(&db), SameShard(1));
-    assert_eq!(shared_payload(&db, replacement.to_db(&db)).as_ref(), "1");
+    let value = salsa::with_session(&db, |session| {
+        let value = session.slotted(session.attach::<Value<'static>>(replacement).unwrap());
+        Value::value_in(value, session)
+    })
+    .unwrap();
+    assert_eq!(value, SameShard(1));
+    assert_eq!(shared_payload_of(&db, replacement).1, "1");
 }
 
 fn assert_unpublished_during_cleanup(non_reusable: bool) {
@@ -92,34 +137,48 @@ fn assert_unpublished_during_cleanup(non_reusable: bool) {
         entered: entered_send,
         resume: resume_receive,
     });
-    let input = Input::new(&db, 0);
-    let old = intern(&db, input);
+    let input = new_input(&db, 0);
+    let old = intern_of(&db, input);
     let old_id = old.id();
-    payload(&db, old.to_db(&db));
+    payload_of(&db, old);
     input.set_value(&mut db).to(1);
 
     let writer_db = db.clone();
     let writer = std::thread::spawn(move || {
         let replacement = if non_reusable {
             // Values interned outside queries are non-reusable.
-            Value::new(&writer_db, SameShard(1))
+            salsa::with_session(&writer_db, |session| {
+                session.detach(Value::new_in(session, SameShard(1)).key())
+            })
+            .unwrap()
         } else {
-            intern(&writer_db, input).to_db(&writer_db)
+            intern_of(&writer_db, input)
         };
-        assert_eq!(replacement.value(&writer_db), SameShard(1));
-        replacement.as_id()
+        let value = salsa::with_session(&writer_db, |session| {
+            let value = session.slotted(session.attach::<Value<'static>>(replacement).unwrap());
+            Value::value_in(value, session)
+        })
+        .unwrap();
+        assert_eq!(value, SameShard(1));
+        replacement.id()
     });
-
     entered_receive
         .recv_timeout(Duration::from_secs(5))
         .expect("writer did not reach memo cleanup");
+
     let reader_db = db.clone();
     let (send, receive) = bounded(1);
     let reader = std::thread::spawn(move || {
-        // Simulate a stale ID returned by a cached query without validating its producer.
-        let stale = Value::from_id(old_id);
-        let result = catch_unwind(AssertUnwindSafe(|| stale.value(&reader_db)));
-        send.send(result.is_err()).unwrap();
+        // A stale ID returned by a cached query without validating its producer is not let in: the slot is not
+        // published until its old memos are cleared.
+        let attached = catch_unwind(AssertUnwindSafe(|| {
+            salsa::with_session(&reader_db, |session| {
+                session.attach::<Value<'static>>(old).is_ok()
+            })
+        }));
+        // It is refused by the door (an `Err`), or by the check of the slot (a panic): it is not let in.
+        let refused = !matches!(attached, Ok(Ok(true)));
+        send.send(refused).unwrap();
     });
 
     // The reader must reject the slot even while the writer holds its shard lock. Release
@@ -128,7 +187,6 @@ fn assert_unpublished_during_cleanup(non_reusable: bool) {
     drop(resume_send);
     reader.join().unwrap();
     let new_id = writer.join().unwrap();
-
     assert!(rejected.expect("reader waited for the shard lock"));
     assert_eq!(new_id, old_id.next_generation().unwrap());
 }
@@ -174,23 +232,29 @@ fn database(on_discard: OnDiscard) -> TestDb {
 }
 
 #[salsa::tracked(returns(copy))]
-fn intern(db: &impl Needs, input: Input) -> salsa::Detached<Value<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ Value::new(db, SameShard(input.value(db))) })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn intern<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> salsa::Detached<Value<'static>, TestDb> {
+    let value = Input::value_in(query.slotted(input), query);
+    query.detach(Value::new_in(query, SameShard(value)).key())
 }
 
 #[salsa::tracked(returns(ref))]
-fn payload<'db>(db: &'db impl Needs, value: Value<'db>) -> Arc<str> {
-    value.value(db).0.to_string().into()
+fn payload<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    value: salsa::Branded<'db, 'b, Value<'db>>,
+) -> Arc<str> {
+    Value::value_in(query.slotted(value), query)
+        .0
+        .to_string()
+        .into()
 }
 
 #[salsa::tracked(returns(ref))]
-fn shared_payload<'db>(db: &'db impl Needs, value: Value<'db>) -> Arc<str> {
-    Arc::clone(payload(db, value))
+fn shared_payload<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    value: salsa::Branded<'db, 'b, Value<'db>>,
+) -> Arc<str> {
+    Arc::clone(&payload::in_query(query, value))
 }

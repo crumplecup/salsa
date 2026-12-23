@@ -10,6 +10,7 @@ use salsa::{Database, Setter, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Source>
     + salsa::Has<Key<'static>>
     + salsa::Has<derived>
@@ -41,26 +42,58 @@ impl Database for Db {}
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(ref), persist)]
-fn derived<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
+fn derived<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> String {
     EXECUTED.fetch_add(1, Ordering::SeqCst);
-    format!("{}:{}", key.n(db), Source::get(db).value(db))
+    let source = Source::get_in(query).unwrap();
+    format!(
+        "{}:{}",
+        Key::n_in(query.slotted(key), query),
+        Source::value_in(source, query)
+    )
 }
 
 #[salsa::tracked(returns(ref))]
-fn keys(db: &impl Needs) -> Vec<salsa::Detached<Key<'static>, _>> {
-    salsa::with_query(db, |query| {
-        { (0..5).map(|n| Key::new(db, n)).collect::<Vec<_>>() }
-            .into_iter()
-            .map(|made| query.detach(query.adopt(made).unwrap()))
-            .collect()
+fn keys<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Vec<salsa::Detached<Key<'static>, Db>> {
+    (0..5)
+        .map(|n| Key::new_in(query, n))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|made| query.detach(made.key()))
+        .collect()
+}
+
+fn populate(db: &Db) {
+    salsa::with_session(db, |session| {
+        for key in keys::in_session(session) {
+            derived::in_session(session, session.attach::<Key<'static>>(*key).unwrap());
+        }
+    })
+    .unwrap();
+}
+
+/// What `derived` gives for the key that `keys` has at the position.
+fn derived_of(db: &Db, position: usize) -> String {
+    salsa::with_session(db, |session| {
+        let key = keys::in_session(session)[position];
+        derived::in_session(session, session.attach::<Key<'static>>(key).unwrap()).clone()
     })
     .unwrap()
 }
 
-fn populate(db: &Db) {
-    for key in keys(db) {
-        derived(db, key.to_db(db));
-    }
+/// A database with the source, and what is derived of the keys.
+fn populated() -> Db {
+    let db = Db::default();
+    salsa::with_session(&db, |session| {
+        Source::new_in(session, 1);
+    })
+    .unwrap();
+    populate(&db);
+    db
 }
 
 /// The header and each ingredient, as the bytes a file would hold.
@@ -104,9 +137,7 @@ fn restore(saved: &Saved) -> Db {
 
 #[test]
 fn a_state_restored_from_segments_reuses_what_it_saved() {
-    let db = Db::default();
-    Source::new(&db, 1);
-    populate(&db);
+    let db = populated();
     let saved = save(db);
     assert!(
         saved.segments.len() >= 3,
@@ -122,17 +153,12 @@ fn a_state_restored_from_segments_reuses_what_it_saved() {
         executed,
         "every memo came from the segments"
     );
-    assert_eq!(
-        derived(&restored, keys(&restored)[3].to_db(&restored)).as_str(),
-        "3:1"
-    );
+    assert_eq!(derived_of(&restored, 3), "3:1");
 }
 
 #[test]
 fn a_state_saved_again_from_a_restore_is_the_same_bytes() {
-    let db = Db::default();
-    Source::new(&db, 1);
-    populate(&db);
+    let db = populated();
     let first = save(db);
 
     let restored = restore(&first);
@@ -149,18 +175,19 @@ fn a_state_saved_again_from_a_restore_is_the_same_bytes() {
 
 #[test]
 fn a_change_after_a_segmented_restore_finds_what_depends_on_it_out_of_date() {
-    let db = Db::default();
-    Source::new(&db, 1);
-    populate(&db);
+    let db = populated();
     let saved = save(db);
 
     let mut restored = restore(&saved);
-    Source::get(&restored).set_value(&mut restored).to(2);
+    let source = salsa::with_session(&restored, |session| {
+        session
+            .detach(Source::get_in(session).unwrap().key())
+            .to_db(&restored)
+    })
+    .unwrap();
+    source.set_value(&mut restored).to(2);
     let executed = EXECUTED.load(Ordering::SeqCst);
-    assert_eq!(
-        derived(&restored, keys(&restored)[3].to_db(&restored)).as_str(),
-        "3:2"
-    );
+    assert_eq!(derived_of(&restored, 3), "3:2");
     assert!(EXECUTED.load(Ordering::SeqCst) > executed, "it ran again");
 }
 
