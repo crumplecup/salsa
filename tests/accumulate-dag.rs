@@ -3,7 +3,7 @@
 mod common;
 
 use expect_test::expect;
-use salsa::{Accumulator, Database};
+use salsa::{Accumulator, Branded, Query};
 use test_log::test;
 
 trait Needs:
@@ -39,34 +39,35 @@ struct MyInput {
 struct Log(#[allow(dead_code)] String);
 
 #[salsa::tracked(returns(copy))]
-fn push_logs(db: &impl Needs, input: MyInput) {
-    push_a_logs(db, input);
-    push_b_logs(db, input);
+fn push_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, MyInput>) {
+    push_a_logs::in_query(query, input);
+    push_b_logs::in_query(query, input);
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_a_logs(db: &impl Needs, input: MyInput) {
-    let count = input.field_a(db);
+fn push_a_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, MyInput>) {
+    let count = MyInput::field_a_in(query.slotted(input), query);
     for i in 0..count {
-        Log(format!("log_a({i} of {count})")).accumulate(db);
+        Log(format!("log_a({i} of {count})")).accumulate_in(query);
     }
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_b_logs(db: &impl Needs, input: MyInput) {
+fn push_b_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, MyInput>) {
     // Note that b calls a
-    push_a_logs(db, input);
-    let count = input.field_b(db);
+    push_a_logs::in_query(query, input);
+    let count = MyInput::field_b_in(query.slotted(input), query);
     for i in 0..count {
-        Log(format!("log_b({i} of {count})")).accumulate(db);
+        Log(format!("log_b({i} of {count})")).accumulate_in(query);
     }
 }
 
 #[test]
 fn accumulate_a_called_twice() {
-    TestDb::default().attach(|db| {
-        let input = MyInput::new(db, 2, 3);
-        let logs = push_logs::accumulated::<Log>(db, input);
+    let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        let input = MyInput::new_in(session, 2, 3).key();
+        let logs = push_logs::accumulated_in::<Log, _>(session, input);
         // Check that we don't see logs from `a` appearing twice in the input.
         expect![[r#"
             [
@@ -88,4 +89,5 @@ fn accumulate_a_called_twice() {
             ]"#]]
         .assert_eq(&format!("{logs:#?}"));
     })
+    .unwrap();
 }

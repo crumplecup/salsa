@@ -7,7 +7,7 @@
 mod common;
 use common::LogDatabase;
 use expect_test::expect;
-use salsa::{Accumulator, Setter};
+use salsa::{Accumulator, Branded, Query, Setter};
 use test_log::test;
 
 trait Needs:
@@ -37,25 +37,31 @@ struct List {
 struct Integers(u32);
 
 #[salsa::tracked(returns(copy))]
-fn compute(db: &impl Needs, input: List) -> u32 {
-    db.push_log(format!("compute({input:?})",));
+fn compute<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, List>) -> u32 {
+    let input = query.slotted(input);
+    query.db().push_log(format!("compute({:?})", input.id()));
 
     // always pushes 0
-    Integers(0).accumulate(db);
+    Integers(0).accumulate_in(query);
 
     // return value changes
-    if let Some(next) = input.next(db) {
-        let next_integers = accumulated(db, next);
-        input.value(db) + next_integers.iter().sum::<u32>()
+    if let Some(next) = List::next_in(input, query) {
+        let next_integers = accumulated::in_query(query, query.adopt(next).unwrap());
+        List::value_in(input, query) + next_integers.iter().sum::<u32>()
     } else {
-        input.value(db)
+        List::value_in(input, query)
     }
 }
 
 #[salsa::tracked(returns(ref))]
-fn accumulated(db: &impl Needs, input: List) -> Vec<u32> {
-    db.push_log(format!("accumulated({input:?})"));
-    compute::accumulated::<Integers>(db, input)
+fn accumulated<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, List>,
+) -> Vec<u32> {
+    query
+        .db()
+        .push_log(format!("accumulated({:?})", input.id()));
+    compute::accumulated_in::<Integers, _>(query, input)
         .into_iter()
         .map(|a| a.0)
         .collect()
@@ -65,25 +71,37 @@ fn accumulated(db: &impl Needs, input: List) -> Vec<u32> {
 fn test1() {
     let mut db = LoggerDatabase::default();
 
-    let l1 = List::new(&db, 1, None);
-    let l2 = List::new(&db, 2, Some(l1));
+    let [l1, l2] = salsa::with_session(&db, |session| {
+        let l1 = session
+            .detach(List::new_in(session, 1, None).key())
+            .to_db(session.db());
+        let l2 = List::new_in(session, 2, Some(l1));
+        [l1, session.detach(l2.key()).to_db(session.db())]
+    })
+    .unwrap();
+    let run = |db: &LoggerDatabase| {
+        salsa::with_session(db, |session| {
+            compute::in_session(session, session.adopt(l2).unwrap())
+        })
+        .unwrap()
+    };
 
-    assert_eq!(compute(&db, l2), 2);
+    assert_eq!(run(&db), 2);
     db.assert_logs(expect![[r#"
         [
-            "compute(List { [salsa id]: Id(1) })",
-            "accumulated(List { [salsa id]: Id(0) })",
-            "compute(List { [salsa id]: Id(0) })",
+            "compute(Id(1))",
+            "accumulated(Id(0))",
+            "compute(Id(0))",
         ]"#]]);
 
     // When we mutate `l1`, we should re-execute `compute` for `l1`,
     // and we re-execute accumulated for `l1`, but we do NOT re-execute
     // `compute` for `l2`.
     l1.set_value(&mut db).to(2);
-    assert_eq!(compute(&db, l2), 2);
+    assert_eq!(run(&db), 2);
     db.assert_logs(expect![[r#"
         [
-            "accumulated(List { [salsa id]: Id(0) })",
-            "compute(List { [salsa id]: Id(0) })",
+            "accumulated(Id(0))",
+            "compute(Id(0))",
         ]"#]]);
 }
