@@ -39,24 +39,37 @@ struct StableInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn read_value<'db>(db: &'db impl Needs, output: Output<'db>) -> u32 {
-    StableInput::get(db).value(db);
-    output.value(db)
+fn read_value<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    output: salsa::Branded<'db, 'b, Output<'db>>,
+) -> u32 {
+    StableInput::value_in(StableInput::get_in(query).unwrap(), query);
+    Output::value_in(query.slotted(output), query)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_a(db: &impl Needs, input: InputValue) -> u32 {
-    let val = query_b(db, input);
-    let output = Output::new(db, val);
-    let read = read_value(db, output);
+fn query_a<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, InputValue>,
+) -> u32 {
+    let val = *query_b::in_query(query, input);
+    let output = Output::new_in(query, val);
+    let read = *read_value::in_query(query, output.key());
     assert_eq!(read, val);
-    query_d(db);
-    if val > 2 { val } else { val + input.value(db) }
+    query_d::in_query(query);
+    if val > 2 {
+        val
+    } else {
+        val + InputValue::value_in(query.slotted(input), query)
+    }
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_b(db: &impl Needs, input: InputValue) -> u32 {
-    query_a(db, input)
+fn query_b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, InputValue>,
+) -> u32 {
+    *query_a::in_query(query, input)
 }
 
 fn cycle_initial(
@@ -69,14 +82,21 @@ fn cycle_initial(
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c(db: &impl Needs, input: InputValue) -> u32 {
-    input.value(db)
+fn query_c<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, InputValue>,
+) -> u32 {
+    InputValue::value_in(query.slotted(input), query)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_d(db: &impl Needs) -> u32 {
-    StableInput::get(db).value(db);
-    db.get_input().map(|input| input.value(db)).unwrap_or(0)
+fn query_d<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    StableInput::value_in(StableInput::get_in(query).unwrap(), query);
+    query
+        .db()
+        .get_input()
+        .map(|input| InputValue::value_in(query.slotted(query.adopt(input).unwrap()), query))
+        .unwrap_or(0)
 }
 
 trait HasOptionInput {
@@ -140,35 +160,63 @@ impl salsa::Database for Database {}
 
 impl Db for Database {}
 
+fn stable_input(db: &Database) {
+    salsa::with_session(db, |session| {
+        StableInput::builder(())
+            .durability(salsa::Durability::HIGH)
+            .new_in(session);
+    })
+    .unwrap();
+}
+
+fn new_input(db: &Database, value: u32) -> InputValue {
+    salsa::with_session(db, |session| {
+        session
+            .detach(InputValue::new_in(session, value).key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
+fn run_b(db: &Database, input: InputValue) -> u32 {
+    salsa::with_session(db, |session| {
+        query_b::in_session(session, session.adopt(input).unwrap())
+    })
+    .unwrap()
+}
+
+fn run_c(db: &Database, input: InputValue) -> u32 {
+    salsa::with_session(db, |session| {
+        query_c::in_session(session, session.adopt(input).unwrap())
+    })
+    .unwrap()
+}
+
 #[test_log::test]
 fn single_revision() {
     let db = Database::default();
-    let _ = StableInput::builder(())
-        .durability(salsa::Durability::HIGH)
-        .new(&db);
-    let input = InputValue::new(&db, 1);
+    stable_input(&db);
+    let input = new_input(&db, 1);
 
-    assert_eq!(query_b(&db, input), 3);
+    assert_eq!(run_b(&db, input), 3);
 }
 
 #[test_log::test]
 fn revalidate_no_changes() {
     let mut db = Database::default();
-    let _ = StableInput::builder(())
-        .durability(salsa::Durability::HIGH)
-        .new(&db);
+    stable_input(&db);
 
-    let ab_input = InputValue::new(&db, 1);
-    let c_input = InputValue::new(&db, 10);
-    assert_eq!(query_c(&db, c_input), 10);
-    assert_eq!(query_b(&db, ab_input), 3);
+    let ab_input = new_input(&db, 1);
+    let c_input = new_input(&db, 10);
+    assert_eq!(run_c(&db, c_input), 10);
+    assert_eq!(run_b(&db, ab_input), 3);
 
     db.assert_logs_len(16);
 
     // trigger a new revision, but one that doesn't touch the query_a/query_b cycle
     c_input.set_value(&mut db).to(20);
 
-    assert_eq!(query_b(&db, ab_input), 3);
+    assert_eq!(run_b(&db, ab_input), 3);
 
     db.assert_logs(expect![[r#"
         [
@@ -185,22 +233,20 @@ fn revalidate_no_changes() {
 #[test_log::test]
 fn revalidate_with_change_after_output_read() {
     let mut db = Database::default();
-    let _ = StableInput::builder(())
-        .durability(salsa::Durability::HIGH)
-        .new(&db);
+    stable_input(&db);
 
-    let ab_input = InputValue::new(&db, 1);
-    let d_input = InputValue::new(&db, 10);
+    let ab_input = new_input(&db, 1);
+    let d_input = new_input(&db, 10);
     db.set_input(d_input);
 
-    assert_eq!(query_b(&db, ab_input), 3);
+    assert_eq!(run_b(&db, ab_input), 3);
 
     db.assert_logs_len(15);
 
     // trigger a new revision that changes the output of query_d
     d_input.set_value(&mut db).to(20);
 
-    assert_eq!(query_b(&db, ab_input), 3);
+    assert_eq!(run_b(&db, ab_input), 3);
 
     db.assert_logs(expect![[r#"
         [
