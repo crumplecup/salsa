@@ -6,6 +6,7 @@ use salsa::{Database, Setter};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = DiscardLoggerDatabase>
     + salsa::Has<Owner<'static>>
     + salsa::Has<Input>
     + salsa::Has<AssignInput>
@@ -55,100 +56,125 @@ struct Child<'db> {
 }
 
 #[salsa::tracked(returns(copy), specify)]
-fn overridable<'db>(db: &'db impl Needs, owner: Owner<'db>) -> salsa::Detached<Child<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ Child::new(db, owner.value(db) + 10) })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn overridable<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    owner: salsa::Branded<'db, 'b, Owner<'db>>,
+) -> salsa::Detached<Child<'static>, DiscardLoggerDatabase> {
+    let value = Owner::value_in(query.slotted(owner), query);
+    query.detach(Child::new_in(query, value + 10).slotted().key())
 }
 
 #[salsa::tracked(returns(copy))]
-fn specify_over_derived_memo(
-    db: &impl Needs,
-    input: Input,
+fn specify_over_derived_memo<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
 ) -> (
-    salsa::Detached<Child<'static>, _>,
-    salsa::Detached<Child<'static>, _>,
+    salsa::Detached<Child<'static>, DiscardLoggerDatabase>,
+    salsa::Detached<Child<'static>, DiscardLoggerDatabase>,
 ) {
-    let owner = Owner::new(db, 1);
-    let derived = overridable(db, owner);
-    if input.specify(db) {
-        salsa::with_query(db, |query| {
-            let replacement = query.detach(query.adopt(Child::new(db, 99)).unwrap());
-            overridable::specify(db, owner, replacement);
-            (replacement, overridable(db, owner))
-        })
-        .unwrap()
+    let owner = Owner::new_in(query, 1);
+    let derived = *overridable::in_query(query, owner.slotted().key());
+    if Input::specify_in(query.slotted(input), query) {
+        let replacement = Child::new_in(query, 99);
+        overridable::specify_in(query, owner, query.detach(replacement.slotted().key()));
+        (
+            query.detach(replacement.slotted().key()),
+            *overridable::in_query(query, owner.slotted().key()),
+        )
     } else {
         (derived, derived)
     }
 }
 
 #[salsa::tracked(returns(copy))]
-fn assign_before_later_input(
-    db: &impl Needs,
-    input: AssignInput,
+fn assign_before_later_input<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, AssignInput>,
 ) -> (
-    salsa::Detached<Owner<'static>, _>,
-    salsa::Detached<Child<'static>, _>,
+    salsa::Detached<Owner<'static>, DiscardLoggerDatabase>,
+    salsa::Detached<Child<'static>, DiscardLoggerDatabase>,
 ) {
-    salsa::with_query(db, |query| {
-        let owner = Owner::new(db, 2);
-        let child = query.detach(query.adopt(Child::new(db, 77)).unwrap());
-        overridable::specify(db, owner, child);
-        input.later(db);
-        (query.detach(query.adopt(owner).unwrap()), child)
-    })
-    .unwrap()
+    let owner = Owner::new_in(query, 2);
+    let child = query.detach(Child::new_in(query, 77).slotted().key());
+    overridable::specify_in(query, owner, child);
+    AssignInput::later_in(query.slotted(input), query);
+    (query.detach(owner.slotted().key()), child)
+}
+
+/// The value of a child that a query kept.
+fn value_of(
+    session: &salsa::Session<'_, '_, DiscardLoggerDatabase>,
+    child: salsa::Detached<Child<'static>, DiscardLoggerDatabase>,
+) -> u32 {
+    Child::value_in(
+        session.slotted(session.attach::<Child<'static>>(child).unwrap()),
+        session,
+    )
 }
 
 #[test]
 fn specify_preserves_current_derived_memo() {
     let mut db = DiscardLoggerDatabase::default();
-    let input = Input::new(&db, false);
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(Input::new_in(session, false).key())
+            .to_db(&db)
+    })
+    .unwrap();
+    // The values of what the query returned and what it stored.
+    let run = |db: &DiscardLoggerDatabase| {
+        salsa::with_session(db, |session| {
+            let (returned, stored) =
+                specify_over_derived_memo::in_session(session, session.adopt(input).unwrap());
+            (value_of(session, returned), value_of(session, stored))
+        })
+        .unwrap()
+    };
 
-    let (returned, stored) = specify_over_derived_memo(&db, input);
-    assert_eq!(returned.to_db(&db).value(&db), 11);
-    assert_eq!(stored.to_db(&db).value(&db), 11);
+    assert_eq!(run(&db), (11, 11));
     db.assert_logs(expect!["[]"]);
 
     input.set_specify(&mut db).to(true);
 
-    let (returned, stored) = specify_over_derived_memo(&db, input);
-    assert_eq!(returned.to_db(&db).value(&db), 99);
-    assert_eq!(stored.to_db(&db).value(&db), 11);
+    assert_eq!(run(&db), (99, 11));
     db.assert_logs(expect!["[]"]);
 
     db.synthetic_write(salsa::Durability::LOW);
 
-    let (returned, stored) = specify_over_derived_memo(&db, input);
-    assert_eq!(returned.to_db(&db).value(&db), 99);
-    assert_eq!(stored.to_db(&db).value(&db), 11);
+    assert_eq!(run(&db), (99, 11));
     db.assert_logs(expect!["[]"]);
 }
 
 #[test]
 fn unconditional_specify_retains_output_ownership() {
     let mut db = DiscardLoggerDatabase::default();
-    let input = AssignInput::new(&db, 0);
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(AssignInput::new_in(session, 0).key())
+            .to_db(&db)
+    })
+    .unwrap();
+    // Whether what `overridable` reads for the owner is the child that was specified.
+    let specified = |db: &DiscardLoggerDatabase| {
+        salsa::with_session(db, |session| {
+            let (owner, child) =
+                assign_before_later_input::in_session(session, session.adopt(input).unwrap());
+            let owner = session.attach::<Owner<'static>>(owner).unwrap();
+            overridable::in_session(session, owner) == child
+        })
+        .unwrap()
+    };
 
-    let (owner, child) = assign_before_later_input(&db, input);
-    assert!(overridable(&db, owner.to_db(&db)) == child);
+    assert!(specified(&db));
 
     // Validation marks `overridable` current before discovering that `later` changed.
     // Re-execution must be able to call `specify` unconditionally without replacing the memo,
     // while still recording that `assign_before_later_input` owns the specified output.
     input.set_later(&mut db).to(1);
-    let (owner, child) = assign_before_later_input(&db, input);
-    assert!(overridable(&db, owner.to_db(&db)) == child);
+    assert!(specified(&db));
 
     // If the no-op `specify` above failed to re-record its output, validating the outer query
     // would not validate `overridable`, which would then execute its one-shot implementation.
     db.synthetic_write(salsa::Durability::LOW);
-    let (owner, child) = assign_before_later_input(&db, input);
-    assert!(overridable(&db, owner.to_db(&db)) == child);
+    assert!(specified(&db));
 }
