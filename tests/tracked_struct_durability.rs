@@ -75,46 +75,69 @@ struct Inference<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn index(db: &impl Needs, file: File) -> salsa::Detached<Index<'static>, _> {
-    let _ = file.field(db);
-    salsa::with_query(db, |query| {
-        let definition = query.detach(query.adopt(Definition::new(db, file)).unwrap());
-        let definitions = query.detach(query.adopt(Definitions::new(db, definition)).unwrap());
-        query.detach(query.adopt(Index::new(db, definitions)).unwrap())
-    })
-    .unwrap()
+fn index<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    file: salsa::Branded<'db, 'b, File>,
+) -> salsa::Detached<Index<'static>, Database> {
+    let _ = File::field_in(query.slotted(file), query);
+    let plain = query.detach(file).to_db(query.db());
+    let definition = query.detach(Definition::new_in(query, plain).slotted().key());
+    let definitions = query.detach(Definitions::new_in(query, definition).slotted().key());
+    query.detach(Index::new_in(query, definitions).slotted().key())
 }
 
 #[salsa::tracked(returns(copy))]
-fn definitions(db: &impl Needs, file: File) -> salsa::Detached<Definitions<'static>, _> {
-    index(db, file).to_db(db).definitions(db)
+fn definitions<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    file: salsa::Branded<'db, 'b, File>,
+) -> salsa::Detached<Definitions<'static>, Database> {
+    let index = *index::in_query(query, file);
+    Index::definitions_in(
+        query.slotted(query.attach::<Index<'static>>(index).unwrap()),
+        query,
+    )
 }
 
 #[salsa::tracked(returns(copy))]
-fn infer<'db>(
-    db: &'db impl Needs,
-    definition: Definition<'db>,
-) -> salsa::Detached<Inference<'static>, _> {
-    let file = definition.file(db);
-    if file.field(db) < 1 {
-        let dependent_file = db.file(1);
-        let next = definitions(db, dependent_file).to_db(db).definition(db);
-        infer(db, next.to_db(db))
+fn infer<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    definition: salsa::Branded<'db, 'b, Definition<'db>>,
+) -> salsa::Detached<Inference<'static>, Database> {
+    let file = Definition::file_in(query.slotted(definition), query);
+    let file = query.adopt(file).unwrap();
+    if File::field_in(query.slotted(file), query) < 1 {
+        let dependent_file = query.adopt(query.db().file(1)).unwrap();
+        let defs = *definitions::in_query(query, dependent_file);
+        let next = Definitions::definition_in(
+            query.slotted(query.attach::<Definitions<'static>>(defs).unwrap()),
+            query,
+        );
+        *infer::in_query(query, query.attach::<Definition<'static>>(next).unwrap())
     } else {
-        db.file(0).field(db);
-        index(db, file);
-        salsa::with_query(db, |query| {
-            let kept = query.detach(query.adopt(definition).unwrap());
-            query.detach(query.adopt(Inference::new(db, kept)).unwrap())
-        })
-        .unwrap()
+        File::field_in(
+            query.slotted(query.adopt(query.db().file(0)).unwrap()),
+            query,
+        );
+        index::in_query(query, file);
+        let kept = query.detach(definition);
+        query.detach(Inference::new_in(query, kept).slotted().key())
     }
 }
 
 #[salsa::tracked(returns(copy))]
-fn check(db: &impl Needs, file: File) -> salsa::Detached<Inference<'static>, _> {
-    let defs = definitions(db, file);
-    infer(db, defs.to_db(db).definition(db).to_db(db))
+fn check<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    file: salsa::Branded<'db, 'b, File>,
+) -> salsa::Detached<Inference<'static>, Database> {
+    let defs = *definitions::in_query(query, file);
+    let definition = Definitions::definition_in(
+        query.slotted(query.attach::<Definitions<'static>>(defs).unwrap()),
+        query,
+    );
+    *infer::in_query(
+        query,
+        query.attach::<Definition<'static>>(definition).unwrap(),
+    )
 }
 
 #[salsa::db(jars(File, Definition<'static>, Index<'static>, Definitions<'static>, Inference<'static>, index, definitions, infer, check))]
@@ -134,15 +157,35 @@ impl Db for Database {
     }
 }
 
+/// What checking the file gives: the field of the file of the definition that it was inferred of.
+fn checked(db: &Database, file: File) -> usize {
+    salsa::with_session(db, |session| {
+        let inference = check::in_session(session, session.adopt(file).unwrap());
+        let inference = session.slotted(session.attach::<Inference<'static>>(inference).unwrap());
+        let definition = Inference::definition_in(inference, session);
+        let definition =
+            session.slotted(session.attach::<Definition<'static>>(definition).unwrap());
+        let file = Definition::file_in(definition, session);
+        File::field_in(session.slotted(session.adopt(file).unwrap()), session)
+    })
+    .unwrap()
+}
+
 #[test]
 fn execute() {
     let mut db = Database::default();
-    // Create a file 0 with low durability, and a file 1 with high durability.
 
-    let file0 = File::new(&db, 0);
+    // Create a file 0 with low durability, and a file 1 with high durability.
+    let file0 = salsa::with_session(&db, |session| {
+        session.detach(File::new_in(session, 0).key()).to_db(&db)
+    })
+    .unwrap();
     db.files.push(file0);
 
-    let file1 = File::new(&db, 1);
+    let file1 = salsa::with_session(&db, |session| {
+        session.detach(File::new_in(session, 1).key()).to_db(&db)
+    })
+    .unwrap();
     file1
         .set_field(&mut db)
         .with_durability(Durability::HIGH)
@@ -151,16 +194,7 @@ fn execute() {
 
     // check(0) -> infer(0) -> definitions(0) -> index(0)
     //                     \-> infer(1) -> definitions(1) -> index(1)
-
-    assert_eq!(
-        check(&db, file0)
-            .to_db(&db)
-            .definition(&db)
-            .to_db(&db)
-            .file(&db)
-            .field(&db),
-        1
-    );
+    assert_eq!(checked(&db, file0), 1);
 
     // update the low durability file 0
     file0.set_field(&mut db).to(0);
@@ -170,5 +204,5 @@ fn execute() {
     // Definition(1), so we never validate Definition(1) in R2, so when we try to verify
     // Definition.file(1) (as an input of infer(1) ) we hit a panic for trying to use a struct that
     // isn't validated in R2.
-    check(&db, file0);
+    checked(&db, file0);
 }

@@ -4,6 +4,7 @@ use salsa::Setter;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Tracked<'static>>
     + salsa::Has<MyInput>
     + salsa::Has<intermediate>
@@ -57,48 +58,75 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn intermediate(db: &impl Needs, input: MyInput) -> salsa::Detached<Tracked<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ Tracked::new(db, 0, input.field1(db), 0, 0, input.field2(db), 0) })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn intermediate<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> salsa::Detached<Tracked<'static>, TestDb> {
+    let input = query.slotted(input);
+    let tracked = Tracked::new_in(
+        query,
+        0,
+        MyInput::field1_in(input, query),
+        0,
+        0,
+        MyInput::field2_in(input, query),
+        0,
+    );
+    query.detach(tracked.slotted().key())
 }
 
 #[salsa::tracked(returns(copy))]
-fn accumulate(db: &impl Needs, input: MyInput) -> (usize, usize) {
-    let tracked = intermediate(db, input);
-    let one = read_tracked_1(db, tracked.to_db(db));
-    let two = read_tracked_2(db, tracked.to_db(db));
-
+fn accumulate<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> (usize, usize) {
+    let tracked = *intermediate::in_query(query, input);
+    let tracked = query.attach::<Tracked<'static>>(tracked).unwrap();
+    let one = *read_tracked_1::in_query(query, tracked);
+    let two = *read_tracked_2::in_query(query, tracked);
     (one, two)
 }
 
 #[salsa::tracked(returns(copy))]
-fn read_tracked_1<'db>(db: &'db impl Needs, tracked: Tracked<'db>) -> usize {
-    tracked.tracked_1(db)
+fn read_tracked_1<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    tracked: salsa::Branded<'db, 'b, Tracked<'db>>,
+) -> usize {
+    Tracked::tracked_1_in(query.slotted(tracked), query)
 }
 
 #[salsa::tracked(returns(copy))]
-fn read_tracked_2<'db>(db: &'db impl Needs, tracked: Tracked<'db>) -> usize {
-    tracked.tracked_2(db)
+fn read_tracked_2<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    tracked: salsa::Branded<'db, 'b, Tracked<'db>>,
+) -> usize {
+    Tracked::tracked_2_in(query.slotted(tracked), query)
 }
 
 #[test]
 fn execute() {
     let mut db = TestDb::default();
-    let input = MyInput::new(&db, 1, 1);
 
-    assert_eq!(accumulate(&db, input), (1, 1));
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(MyInput::new_in(session, 1, 1).key())
+            .to_db(&db)
+    })
+    .unwrap();
+    let run = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            accumulate::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
+
+    assert_eq!(run(&db), (1, 1));
 
     // Should only re-execute `read_tracked_1`.
     input.set_field1(&mut db).to(2);
-    assert_eq!(accumulate(&db, input), (2, 1));
+    assert_eq!(run(&db), (2, 1));
 
     // Should only re-execute `read_tracked_2`.
     input.set_field2(&mut db).to(2);
-    assert_eq!(accumulate(&db, input), (2, 2));
+    assert_eq!(run(&db), (2, 2));
 }

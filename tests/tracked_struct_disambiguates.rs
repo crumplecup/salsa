@@ -9,6 +9,7 @@ use salsa::Setter;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<MyInput>
     + salsa::Has<MyInputs>
     + salsa::Has<TrackedStruct<'static>>
@@ -69,62 +70,69 @@ impl Hash for DumbHashable {
     }
 }
 
-fn alternate(db: &impl Needs, input: MyInput) -> Either<TrackedStruct<'_>, TrackedStruct2<'_>> {
-    if input.field(db) % 2 == 0 {
-        Either::Left(TrackedStruct::new(
-            db,
-            DumbHashable {
-                field: input.field(db),
-            },
-        ))
+fn alternate<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Slotted<'db, 'b, MyInput>,
+) -> Either<salsa::Made<'db, 'b, TrackedStruct<'db>>, salsa::Made<'db, 'b, TrackedStruct2<'db>>> {
+    let field = MyInput::field_in(input, query);
+    if field % 2 == 0 {
+        Either::Left(TrackedStruct::new_in(query, DumbHashable { field }))
     } else {
-        Either::Right(TrackedStruct2::new(
-            db,
-            DumbHashable {
-                field: input.field(db),
-            },
-        ))
+        Either::Right(TrackedStruct2::new_in(query, DumbHashable { field }))
     }
 }
 
 #[salsa::tracked(returns(clone))]
-fn batch(
-    db: &impl Needs,
-    inputs: MyInputs,
+fn batch<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    inputs: salsa::Branded<'db, 'b, MyInputs>,
 ) -> Vec<
-    Either<salsa::Detached<TrackedStruct<'static>, _>, salsa::Detached<TrackedStruct2<'static>, _>>,
+    Either<
+        salsa::Detached<TrackedStruct<'static>, TestDb>,
+        salsa::Detached<TrackedStruct2<'static>, TestDb>,
+    >,
 > {
-    salsa::with_query(db, |query| {
-        inputs
-            .field(db)
-            .iter()
-            .map(|input| match alternate(db, input.clone()) {
-                Either::Left(made) => Either::Left(query.detach(query.adopt(made).unwrap())),
-                Either::Right(made) => Either::Right(query.detach(query.adopt(made).unwrap())),
-            })
-            .collect()
-    })
-    .unwrap()
+    MyInputs::field_in(query.slotted(inputs), query)
+        .iter()
+        .map(|input| {
+            let input = query.slotted(query.adopt(*input).unwrap());
+            match alternate(query, input) {
+                Either::Left(made) => Either::Left(query.detach(made.slotted().key())),
+                Either::Right(made) => Either::Right(query.detach(made.slotted().key())),
+            }
+        })
+        .collect()
 }
 
 #[test]
 fn execute() {
     let mut db = TestDb::default();
-    let inputs = MyInputs::new(
-        &db,
-        (0..64).into_iter().map(|i| MyInput::new(&db, i)).collect(),
-    );
-    let trackeds = batch(&db, inputs);
-    for (id, tracked) in trackeds.into_iter().enumerate() {
+
+    let (inputs, inner) = salsa::with_session(&db, |session| {
+        let inner: Vec<MyInput> = (0..64)
+            .map(|i| session.detach(MyInput::new_in(session, i).key()).to_db(&db))
+            .collect();
+        let inputs = MyInputs::new_in(session, inner.clone()).key();
+        (session.detach(inputs).to_db(&db), inner)
+    })
+    .unwrap();
+    let run = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            batch::in_session(session, session.adopt(inputs).unwrap())
+        })
+        .unwrap()
+    };
+
+    for (id, tracked) in run(&db).into_iter().enumerate() {
         assert_eq!(id % 2 == 0, tracked.is_left());
         assert_eq!(id % 2 != 0, tracked.is_right());
     }
-    for input in inputs.field(&db) {
-        let prev = input.field(&db);
-        input.set_field(&mut db).to(prev);
+
+    for (i, input) in inner.iter().enumerate() {
+        input.set_field(&mut db).to(i as u32);
     }
-    let trackeds = batch(&db, inputs);
-    for (id, tracked) in trackeds.into_iter().enumerate() {
+
+    for (id, tracked) in run(&db).into_iter().enumerate() {
         assert_eq!(id % 2 == 0, tracked.is_left());
         assert_eq!(id % 2 != 0, tracked.is_right());
     }
