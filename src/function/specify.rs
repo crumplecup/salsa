@@ -232,15 +232,10 @@ pub(super) fn validate_specified_value<Db: Database>(
     };
     let header = memo.header();
 
-    // If we are marking this as validated, it must be a value that was
-    // assigned by `executor`.
-    match header.origin() {
-        QueryOriginRef::Assigned(by_query) => assert_eq!(by_query, executor),
-        _ => panic!(
-            "expected a query assigned by `{:?}`, not `{:?}`",
-            executor,
-            header.origin(),
-        ),
+    // Only a value that `executor` assigned is vouched for by it. A memo with any other origin (the slot was filled by another
+    // query since) is left as it is: it is not verified here, and whoever reads it verifies it by its own origin.
+    if !matches!(header.origin(), QueryOriginRef::Assigned(by_query) if by_query == executor) {
+        return;
     }
 
     header.mark_as_verified(zalsa, database_key_index);

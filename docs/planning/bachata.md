@@ -1003,6 +1003,23 @@ header if any), and `origin()` and `extra()` are safe matches on it. `unsafe` bl
 `struct_path` rerun, tracked_fetch and discard are unchanged (2879.5 -> 2881.5, 216, 2917.6). The typed output edge (step 2) is next; it changes
 `PackedQueryEdge` and so is measured on `persistence_gain` and `wide_queries` before it is kept.
 
+### Wave 3, step 2: the origin's panics made total, the output edge's token (2026-12-22)
+
+The pattern here is a ZST that says what the code that holds it already knows, not a wider representation: no discriminant is added and no bits are
+packed. Three panics in the origin code had no fact to hold, only a shape that the caller could not state, and are gone:
+
+- `get_or_insert_extra().unwrap()` became `with_extra(f)`: when there is no header, `f` runs on the new header before it is installed, so nothing
+  looks the header up afterwards.
+- `clear_edges`'s `panic!("assigned query origins have no edges")` returns: an assigned origin has no edges, so clearing them is done.
+- `validate_specified_value`'s `assert_eq!`/`panic!` on the origin shape: the memo at an output key is a shared slot, so its owner is data and no
+  type can state it. The function is total: only a memo that `executor` assigned is verified by it; any other is left for its own origin to verify.
+
+What a token can say is the output edge's kind, and that is not done: outputs are only ever made from a function's key (`specify`), so
+`QueryEdge::output` can take a `DatabaseKeyIndex<Function>`. What stops the typed read is a saved edge: `QueryEdge::saved` reads the tag and the
+ingredient from a file, with no `Zalsa` to say it is a function. The kind of a restored output has to be admitted once, at restore, where the
+registry is in hand, and that is the next piece: it changes restore and not the packed edge, so `persistence_gain` and `wide_queries` are not touched by
+it.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);

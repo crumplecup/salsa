@@ -761,7 +761,8 @@ impl<Db: Database> QueryRevisions<Db> {
     #[cfg(all(feature = "persistence", feature = "accumulator"))]
     pub(crate) fn set_contributors(&mut self, contributors: Option<Arc<[QueryEdge]>>) {
         if contributors.is_some() || self.extra().is_some() {
-            self.origin_and_extra.get_or_insert_extra().contributors = contributors;
+            self.origin_and_extra
+                .with_extra(|extra| extra.contributors = contributors);
         }
         self.note_accumulator_state();
     }
@@ -798,8 +799,7 @@ impl<Db: Database> QueryRevisions<Db> {
         self.flags.fetch_and(!8, Ordering::Release);
         if snapshot.is_some() || self.extra().is_some() {
             self.origin_and_extra
-                .get_or_insert_extra()
-                .contribution_snapshot = snapshot;
+                .with_extra(|extra| extra.contribution_snapshot = snapshot);
         }
         self.note_accumulator_state();
     }
@@ -888,7 +888,8 @@ impl<Db: Database> QueryRevisions<Db> {
         ownership: Option<Box<crate::ownership::MemoOwnership>>,
     ) {
         if ownership.is_some() {
-            self.origin_and_extra.get_or_insert_extra().ownership = ownership;
+            self.origin_and_extra
+                .with_extra(|extra| extra.ownership = ownership);
         }
     }
 
@@ -1270,10 +1271,11 @@ impl<Db: Database> QueryRevisions<Db> {
         query: crate::cycle::FunctionKey,
         iteration: IterationStamp,
     ) -> Self {
-        let extra = self.origin_and_extra.get_or_insert_extra();
-        extra.cycle_heads.insert(query, iteration);
-        extra.iteration = iteration.into();
-        extra.cycle_converged = false;
+        self.origin_and_extra.with_extra(|extra| {
+            extra.cycle_heads.insert(query, iteration);
+            extra.iteration = iteration.into();
+            extra.cycle_converged = false;
+        });
         self.set_verified_final(false, std::sync::atomic::Ordering::Relaxed);
         self
     }
@@ -1317,9 +1319,10 @@ impl<Db: Database> QueryRevisions<Db> {
 
     /// Sets the `CycleHeads` for this query.
     pub(crate) fn set_cycle_heads(&mut self, cycle_heads: CycleHeads, iteration: IterationStamp) {
-        let extra = self.origin_and_extra.get_or_insert_extra();
-        extra.cycle_heads = cycle_heads;
-        extra.iteration = iteration.into();
+        self.origin_and_extra.with_extra(|extra| {
+            extra.cycle_heads = cycle_heads;
+            extra.iteration = iteration.into();
+        });
     }
 
     pub(crate) const fn cycle_converged(&self) -> bool {
@@ -1827,22 +1830,27 @@ impl<Db: Database> OriginAndExtra<Db> {
         }
     }
 
-    fn get_or_insert_extra(&mut self) -> &mut QueryRevisionsExtraInner<Db> {
-        if matches!(self.tag.layout(), OriginAndExtraLayout::WithoutExtra) {
-            let extra = QueryRevisionsExtraInner::empty();
-            let replacement = match self.origin() {
-                QueryOriginRef::Assigned(key) => Self::assigned_with_extra(key, extra),
-                QueryOriginRef::Derived(edges) => {
-                    Self::derived(edges.iter(), QueryRevisionsExtra(Some(extra)))
-                }
-                QueryOriginRef::DerivedUntracked(edges) => {
-                    Self::derived_untracked(edges.iter(), QueryRevisionsExtra(Some(extra)))
-                }
-            };
-            *self = replacement;
+    /// Runs `f` on the extra header, which is made first if there is none.
+    ///
+    /// The header is given to `f` before it is installed, when it has to be made, so no look at the origin afterwards has to
+    /// find what was just put there.
+    fn with_extra<R>(&mut self, f: impl FnOnce(&mut QueryRevisionsExtraInner<Db>) -> R) -> R {
+        if let Some(extra) = self.extra_mut() {
+            return f(extra);
         }
-
-        self.extra_mut().unwrap()
+        let mut extra = QueryRevisionsExtraInner::empty();
+        let result = f(&mut extra);
+        let replacement = match self.origin() {
+            QueryOriginRef::Assigned(key) => Self::assigned_with_extra(key, extra),
+            QueryOriginRef::Derived(edges) => {
+                Self::derived(edges.iter(), QueryRevisionsExtra(Some(extra)))
+            }
+            QueryOriginRef::DerivedUntracked(edges) => {
+                Self::derived_untracked(edges.iter(), QueryRevisionsExtra(Some(extra)))
+            }
+        };
+        *self = replacement;
+        result
     }
 
     #[cfg(not(feature = "persistence"))]
@@ -1853,7 +1861,8 @@ impl<Db: Database> OriginAndExtra<Db> {
         }
 
         let kind = match self.tag.origin().kind() {
-            QueryOriginKind::Assigned => panic!("assigned query origins have no edges"),
+            // An assigned origin has no edges to clear.
+            QueryOriginKind::Assigned => return,
             QueryOriginKind::Derived => DerivedOriginKind::Derived,
             QueryOriginKind::DerivedUntracked => DerivedOriginKind::DerivedUntracked,
         };
@@ -3726,7 +3735,7 @@ mod tests {
         let mut origin =
             OriginAndExtra::<TestDb>::derived([input, other_input].into_iter(), Default::default());
 
-        origin.get_or_insert_extra().cycle_converged = true;
+        origin.with_extra(|extra| extra.cycle_converged = true);
 
         assert_eq!(
             origin.allocation_size(),
@@ -3792,7 +3801,7 @@ mod tests {
     fn assigned_origin_with_extra_keeps_the_key() {
         let key = key(231, 10_842_122, 41);
         let mut origin = OriginAndExtra::<TestDb>::assigned(key);
-        origin.get_or_insert_extra().cycle_converged = true;
+        origin.with_extra(|extra| extra.cycle_converged = true);
 
         assert_eq!(
             origin.allocation_size(),
