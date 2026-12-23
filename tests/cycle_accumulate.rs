@@ -53,28 +53,52 @@ struct File {
 struct Diagnostic(#[allow(dead_code)] String);
 
 #[salsa::tracked(returns(clone), cycle_fn = cycle_fn, cycle_initial = cycle_initial)]
-fn check_file(db: &impl Needs, file: File) -> Vec<u32> {
-    db.push_log(format!(
-        "check_file(name = {}, issues = {:?})",
-        file.name(db),
-        file.issues(db)
-    ));
+fn check_file<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    file: salsa::Branded<'db, 'b, File>,
+) -> Vec<u32> {
+    let file = query.slotted(file);
+    let name = File::name_in(file, query);
+    let issues = File::issues_in(file, query);
+    query
+        .db()
+        .push_log(format!("check_file(name = {name}, issues = {issues:?})"));
 
-    let mut collected_issues = HashSet::<u32>::from_iter(file.issues(db).iter().copied());
+    let mut collected_issues = HashSet::<u32>::from_iter(issues.iter().copied());
 
-    for &dep in file.dependencies(db) {
-        let issues = check_file(db, dep);
-        collected_issues.extend(issues);
+    for &dep in File::dependencies_in(file, query) {
+        let issues = check_file::in_query(query, query.adopt(dep).unwrap());
+        collected_issues.extend(issues.iter().copied());
     }
 
     let mut sorted_issues = collected_issues.iter().copied().collect::<Vec<_>>();
     sorted_issues.sort();
 
     for issue in &sorted_issues {
-        Diagnostic(format!("file {}: issue {}", file.name(db), issue)).accumulate(db);
+        Diagnostic(format!("file {name}: issue {issue}")).accumulate_in(query);
     }
 
     sorted_issues
+}
+
+/// A new file, as a plain handle to set it with.
+fn file(db: &LoggerDatabase, name: &str, dependencies: Vec<File>, issues: Vec<u32>) -> File {
+    salsa::with_session(db, |session| {
+        session
+            .detach(File::new_in(session, name.to_string(), dependencies, issues).key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
+/// What checking `file` accumulates, as the tests print it.
+fn diagnostics_of(db: &LoggerDatabase, file: File) -> String {
+    salsa::with_session(db, |session| {
+        let diagnostics =
+            check_file::accumulated_in::<Diagnostic, _>(session, session.adopt(file).unwrap());
+        format!("{diagnostics:#?}")
+    })
+    .unwrap()
 }
 
 fn cycle_initial(
@@ -100,8 +124,8 @@ fn cycle_fn(
 fn accumulate_once() {
     let db = LoggerDatabase::default();
 
-    let file = File::new(&db, "fn".to_string(), vec![], vec![1]);
-    let diagnostics = check_file::accumulated::<Diagnostic>(&db, file);
+    let file = file(&db, "fn", vec![], vec![1]);
+    let diagnostics = diagnostics_of(&db, file);
     db.assert_logs(expect![[r#"
         [
             "check_file(name = fn, issues = [1])",
@@ -113,17 +137,17 @@ fn accumulate_once() {
                 "file fn: issue 1",
             ),
         ]"#]]
-    .assert_eq(&format!("{diagnostics:#?}"));
+    .assert_eq(&diagnostics);
 }
 
 #[test]
 fn accumulate_with_dep() {
     let db = LoggerDatabase::default();
 
-    let file_a = File::new(&db, "file_a".to_string(), vec![], vec![1]);
-    let file_b = File::new(&db, "file_b".to_string(), vec![file_a], vec![2]);
+    let file_a = file(&db, "file_a", vec![], vec![1]);
+    let file_b = file(&db, "file_b", vec![file_a], vec![2]);
 
-    let diagnostics = check_file::accumulated::<Diagnostic>(&db, file_b);
+    let diagnostics = diagnostics_of(&db, file_b);
     db.assert_logs(expect![[r#"
         [
             "check_file(name = file_b, issues = [2])",
@@ -142,7 +166,7 @@ fn accumulate_with_dep() {
                 "file file_a: issue 1",
             ),
         ]"#]]
-    .assert_eq(&format!("{diagnostics:#?}"));
+    .assert_eq(&diagnostics);
 }
 
 #[test]
@@ -150,11 +174,11 @@ fn accumulate_with_dep() {
 fn accumulate_with_cycle() {
     let mut db = LoggerDatabase::default();
 
-    let file_a = File::new(&db, "file_a".to_string(), vec![], vec![1]);
-    let file_b = File::new(&db, "file_b".to_string(), vec![file_a], vec![2]);
+    let file_a = file(&db, "file_a", vec![], vec![1]);
+    let file_b = file(&db, "file_b", vec![file_a], vec![2]);
     file_a.set_dependencies(&mut db).to(vec![file_b]);
 
-    let diagnostics = check_file::accumulated::<Diagnostic>(&db, file_b);
+    let diagnostics = diagnostics_of(&db, file_b);
     db.assert_logs(expect![[r#"
         [
             "check_file(name = file_b, issues = [2])",
@@ -178,7 +202,7 @@ fn accumulate_with_cycle() {
                 "file file_a: issue 2",
             ),
         ]"#]]
-    .assert_eq(&format!("{diagnostics:#?}"));
+    .assert_eq(&diagnostics);
 }
 
 #[test]
@@ -186,11 +210,11 @@ fn accumulate_with_cycle() {
 fn accumulate_with_cycle_second_revision() {
     let mut db = LoggerDatabase::default();
 
-    let file_a = File::new(&db, "file_a".to_string(), vec![], vec![1]);
-    let file_b = File::new(&db, "file_b".to_string(), vec![file_a], vec![2]);
+    let file_a = file(&db, "file_a", vec![], vec![1]);
+    let file_b = file(&db, "file_b", vec![file_a], vec![2]);
     file_a.set_dependencies(&mut db).to(vec![file_b]);
 
-    let diagnostics = check_file::accumulated::<Diagnostic>(&db, file_b);
+    let diagnostics = diagnostics_of(&db, file_b);
     db.assert_logs(expect![[r#"
         [
             "check_file(name = file_b, issues = [2])",
@@ -214,11 +238,11 @@ fn accumulate_with_cycle_second_revision() {
                 "file file_a: issue 2",
             ),
         ]"#]]
-    .assert_eq(&format!("{diagnostics:#?}"));
+    .assert_eq(&diagnostics);
 
     file_b.set_issues(&mut db).to(vec![2, 3]);
 
-    let diagnostics = check_file::accumulated::<Diagnostic>(&db, file_a);
+    let diagnostics = diagnostics_of(&db, file_a);
     db.assert_logs(expect![[r#"
         [
             "check_file(name = file_a, issues = [1])",
@@ -248,7 +272,7 @@ fn accumulate_with_cycle_second_revision() {
                 "file file_b: issue 3",
             ),
         ]"#]]
-    .assert_eq(&format!("{diagnostics:#?}"));
+    .assert_eq(&diagnostics);
 }
 
 #[test]
@@ -256,10 +280,10 @@ fn accumulate_with_cycle_second_revision() {
 fn accumulate_add_cycle() {
     let mut db = LoggerDatabase::default();
 
-    let file_a = File::new(&db, "file_a".to_string(), vec![], vec![1]);
-    let file_b = File::new(&db, "file_b".to_string(), vec![file_a], vec![2]);
+    let file_a = file(&db, "file_a", vec![], vec![1]);
+    let file_b = file(&db, "file_b", vec![file_a], vec![2]);
 
-    let diagnostics = check_file::accumulated::<Diagnostic>(&db, file_b);
+    let diagnostics = diagnostics_of(&db, file_b);
     db.assert_logs(expect![[r#"
         [
             "check_file(name = file_b, issues = [2])",
@@ -278,11 +302,11 @@ fn accumulate_add_cycle() {
                 "file file_a: issue 1",
             ),
         ]"#]]
-    .assert_eq(&format!("{diagnostics:#?}"));
+    .assert_eq(&diagnostics);
 
     file_a.set_dependencies(&mut db).to(vec![file_b]);
 
-    let diagnostics = check_file::accumulated::<Diagnostic>(&db, file_a);
+    let diagnostics = diagnostics_of(&db, file_a);
     db.assert_logs(expect![[r#"
         [
             "check_file(name = file_a, issues = [1])",
@@ -306,7 +330,7 @@ fn accumulate_add_cycle() {
                 "file file_b: issue 2",
             ),
         ]"#]]
-    .assert_eq(&format!("{diagnostics:#?}"));
+    .assert_eq(&diagnostics);
 }
 
 #[test]
@@ -314,11 +338,11 @@ fn accumulate_add_cycle() {
 fn accumulate_remove_cycle() {
     let mut db = LoggerDatabase::default();
 
-    let file_a = File::new(&db, "file_a".to_string(), vec![], vec![1]);
-    let file_b = File::new(&db, "file_b".to_string(), vec![file_a], vec![2]);
+    let file_a = file(&db, "file_a", vec![], vec![1]);
+    let file_b = file(&db, "file_b", vec![file_a], vec![2]);
     file_a.set_dependencies(&mut db).to(vec![file_b]);
 
-    let diagnostics = check_file::accumulated::<Diagnostic>(&db, file_b);
+    let diagnostics = diagnostics_of(&db, file_b);
     db.assert_logs(expect![[r#"
         [
             "check_file(name = file_b, issues = [2])",
@@ -342,11 +366,11 @@ fn accumulate_remove_cycle() {
                 "file file_a: issue 2",
             ),
         ]"#]]
-    .assert_eq(&format!("{diagnostics:#?}"));
+    .assert_eq(&diagnostics);
 
     file_a.set_dependencies(&mut db).to(vec![]);
 
-    let diagnostics = check_file::accumulated::<Diagnostic>(&db, file_b);
+    let diagnostics = diagnostics_of(&db, file_b);
     db.assert_logs(expect![[r#"
         [
             "check_file(name = file_b, issues = [2])",
@@ -365,5 +389,5 @@ fn accumulate_remove_cycle() {
                 "file file_a: issue 1",
             ),
         ]"#]]
-    .assert_eq(&format!("{diagnostics:#?}"));
+    .assert_eq(&diagnostics);
 }
