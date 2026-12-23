@@ -961,6 +961,39 @@ Order: A with the spill store; B and C after the accumulated map and wave 3, sin
 settled. Containment until C: nothing new in salsa depends on the thread-local, and each stage is measured in instructions on `persistence`
 and `rows_threads` before it is kept.
 
+### The proc-macro audit (2026-12-22)
+
+Scope: `components/salsa-macros` and `components/salsa-macro-rules`: what the code they generate holds of `unsafe`, panics a caller can reach, and
+erasure. Nothing in the macro crates themselves is unsafe (the `unsafe` in `lib.rs` and `options.rs` is the user-facing `unsafe(..)` option syntax).
+
+Generated `unsafe`, by kind:
+- **Markers, structural, kept:** `unsafe impl Retained` and `SalsaValue` for input, interned and tracked structs and for the derives (`retained.rs`,
+  `salsa_value.rs`). One per type, and each is a statement about the type's own fields, which the derive checks; they are the census's `unsafe_marker`.
+- **Opt-in by the user, kept and named:** `Erasure::unchecked()` under `unsafe(non_salsa_values)` and `prove_safe_to_retain_manually`
+  (`salsa_value.rs`, `tracked_fn.rs`). The user writes `unsafe`; the macro only forwards it.
+- **Removed:** `unsafe impl Send` and `Sync` for every interned struct. The struct is an id and `PhantomData<fn() -> &'db ()>`, which are both
+  already, so the impls added nothing and could only have made a wrong one possible.
+- **One left, a contract and not a check:** `unsafe impl HasStorage for Db` (`db.rs`): the trait is unsafe because two methods must return the same
+  storage. The macro's body is `&self.storage` and `&mut self.storage`. Closing it means one accessor with the shared and exclusive views derived from
+  it, so it is a change to `HasStorage` itself, listed with the foundations (not a macro change).
+
+Generated panics a caller can reach:
+- **`unexpected_cycle_initial!`: `panic!("no cycle initial value")`.** Unreachable by the strategy invariant (a query with no `cycle_initial` has the
+  `Panic` strategy, and its cycle is reported before `cycle_initial` is asked), but not by type: three call sites (`fetch.rs`, two in `execute.rs`)
+  call `C::cycle_initial` and rely on the strategy const. The typed form: the strategy is an associated type that carries the recovery functions
+  (`Panic`, `Fixpoint<initial, recover>`, `FallbackImmediate<initial>`), and only the last two have an `initial`. That touches `Configuration` and every
+  `CYCLE_STRATEGY` read; it belongs with wave 3 (the cycle subsystem), measured by the cycle tests and `struct_path` rerun.
+- **`supertype` `from_id`: `.expect("invalid enum variant")`.** An id that is none of the variants. The page's type id is looked up at run time
+  (`lookup_page_type_id`) and matched against `TypeId`s (`LEAF_TYPE_IDS`, `cast`), the same for each struct kind. This is the one erased identity left in
+  the macros: an `Id` is a bare number. It is the identity pillar's last item (ids that carry the ingredient they were made by), and cannot be closed
+  inside the macros.
+- **`get().unwrap()` for a singleton input:** the documented panicking form of `try_get`; the user chooses it. Kept.
+- Macro-time panics (`xform.rs` parse, `tracked_fn.rs` `unreachable!`, `debug.rs` rustfmt pipe, `REVISIONS` const `NonZero`): they fail the build of the
+  user's crate with a span or at const evaluation, not a running program. Kept.
+
+Erasure: only `TypeId` as above, and `&dyn Fn` closures inside the macro crate's own code generation (not generated). No `Any`, no `dyn` in
+generated code.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
