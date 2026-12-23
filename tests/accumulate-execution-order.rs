@@ -6,7 +6,7 @@
 mod common;
 
 use expect_test::expect;
-use salsa::{Accumulator, Database};
+use salsa::{Accumulator, Query};
 use test_log::test;
 
 trait Needs:
@@ -35,38 +35,39 @@ impl Needs for TestDb {}
 struct Log(#[allow(dead_code)] String);
 
 #[salsa::tracked(returns(copy))]
-fn push_logs(db: &impl Needs) {
-    push_a_logs(db);
+fn push_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) {
+    push_a_logs::in_query(query);
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_a_logs(db: &impl Needs) {
-    Log("log a".to_string()).accumulate(db);
-    push_b_logs(db);
-    push_c_logs(db);
-    push_d_logs(db);
+fn push_a_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) {
+    Log("log a".to_string()).accumulate_in(query);
+    push_b_logs::in_query(query);
+    push_c_logs::in_query(query);
+    push_d_logs::in_query(query);
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_b_logs(db: &impl Needs) {
-    Log("log b".to_string()).accumulate(db);
-    push_d_logs(db);
+fn push_b_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) {
+    Log("log b".to_string()).accumulate_in(query);
+    push_d_logs::in_query(query);
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_c_logs(db: &impl Needs) {
-    Log("log c".to_string()).accumulate(db);
+fn push_c_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) {
+    Log("log c".to_string()).accumulate_in(query);
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_d_logs(db: &impl Needs) {
-    Log("log d".to_string()).accumulate(db);
+fn push_d_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) {
+    Log("log d".to_string()).accumulate_in(query);
 }
 
 #[test]
 fn accumulate_execution_order() {
-    TestDb::default().attach(|db| {
-        let logs = push_logs::accumulated::<Log>(db);
+    let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        let logs = push_logs::accumulated_in::<Log, _>(session);
         // Check that we get logs in execution order
         expect![[r#"
             [
@@ -85,4 +86,5 @@ fn accumulate_execution_order() {
             ]"#]]
         .assert_eq(&format!("{logs:#?}"));
     })
+    .unwrap();
 }

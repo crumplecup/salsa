@@ -5,7 +5,7 @@
 //! Check that we accumulate the appropriate, new values.
 
 use expect_test::expect;
-use salsa::{Accumulator, Setter};
+use salsa::{Accumulator, Branded, Query, Setter};
 use test_log::test;
 
 trait Needs: salsa::Database + salsa::Has<List> + salsa::Has<Integers> + salsa::Has<compute> {}
@@ -33,23 +33,21 @@ struct List {
 struct Integers(u32);
 
 #[salsa::tracked(returns(copy))]
-fn compute(db: &impl Needs, input: List) {
-    eprintln!(
-        "{:?}(value={:?}, next={:?})",
-        input,
-        input.value(db),
-        input.next(db)
-    );
-    let result = if let Some(next) = input.next(db) {
-        let next_integers = compute::accumulated::<Integers>(db, next);
+fn compute<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, List>) {
+    let slot = query.slotted(input);
+    let (value, next) = (List::value_in(slot, query), List::next_in(slot, query));
+    eprintln!("{:?}(value={value:?}, next={next:?})", slot.id());
+    let result = if let Some(next) = next {
+        let next_integers =
+            compute::accumulated_in::<Integers, _>(query, query.adopt(next).unwrap());
         eprintln!("{next_integers:?}");
-        let v = input.value(db) + next_integers.iter().map(|a| a.0).sum::<u32>();
-        eprintln!("input={:?} v={:?}", input.value(db), v);
+        let v = value + next_integers.iter().map(|a| a.0).sum::<u32>();
+        eprintln!("input={value:?} v={v:?}");
         v
     } else {
-        input.value(db)
+        value
     };
-    Integers(result).accumulate(db);
+    Integers(result).accumulate_in(query);
     eprintln!("pushed result {result:?}");
 }
 
@@ -57,10 +55,26 @@ fn compute(db: &impl Needs, input: List) {
 fn test1() {
     let mut db = TestDb::default();
 
-    let l0 = List::new(&db, 1, None);
-    let l1 = List::new(&db, 10, Some(l0));
+    let [l0, l1] = salsa::with_session(&db, |session| {
+        let l0 = session
+            .detach(List::new_in(session, 1, None).key())
+            .to_db(session.db());
+        let l1 = List::new_in(session, 10, Some(l0));
+        [l0, session.detach(l1.key()).to_db(session.db())]
+    })
+    .unwrap();
+    let accumulated = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            let l1 = session.adopt(l1).unwrap();
+            compute::in_session(session, l1);
+            compute::accumulated_in::<Integers, _>(session, l1)
+                .into_iter()
+                .copied()
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
 
-    compute(&db, l1);
     expect![[r#"
         [
             Integers(
@@ -71,10 +85,9 @@ fn test1() {
             ),
         ]
     "#]]
-    .assert_debug_eq(&compute::accumulated::<Integers>(&db, l1));
+    .assert_debug_eq(&accumulated(&db));
 
     l0.set_value(&mut db).to(2);
-    compute(&db, l1);
     expect![[r#"
         [
             Integers(
@@ -85,5 +98,5 @@ fn test1() {
             ),
         ]
     "#]]
-    .assert_debug_eq(&compute::accumulated::<Integers>(&db, l1));
+    .assert_debug_eq(&accumulated(&db));
 }
