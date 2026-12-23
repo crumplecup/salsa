@@ -142,8 +142,12 @@ mod tests {
     impl Needs for TestDb {}
 
     #[salsa::tracked]
-    fn make(db: &impl Needs, source: Source) -> Output<'_> {
-        Output::new(db, "output".into(), source.value(db).clone())
+    fn make(db: &impl Needs, source: Source) -> salsa::Detached<Output<'static>, _> {
+        salsa::with_query(db, |query| {
+            let value = source.value(db).clone();
+            query.detach(Output::new_in(query, "output".into(), value).key())
+        })
+        .unwrap()
     }
 
     /// The database of these tests.
@@ -192,7 +196,7 @@ mod tests {
         crate::in_execution(|| {
             let mut db = TestDb::default();
             let source = Source::new(&db, "first".into());
-            let old = make(&db, source).as_id();
+            let old = make(&db, source).id();
             source.set_value(&mut db).to("second".into());
             {
                 let claim = claim(&db, source);
@@ -201,8 +205,8 @@ mod tests {
                 assert!(outputs.get(0).unwrap().fingerprint().is_some());
             }
             let updated = make(&db, source);
-            assert_eq!(updated.as_id(), old);
-            assert_eq!(updated.value(&db), "second");
+            assert_eq!(updated.id(), old);
+            assert_eq!(updated.to_db(&db).value(&db), "second");
         });
     }
 
@@ -211,7 +215,7 @@ mod tests {
         crate::in_execution(|| {
             let db = TestDb::default();
             let source = Source::new(&db, "first".into());
-            let id = make(&db, source).as_id();
+            let id = make(&db, source).id();
             let ingredient = db.zalsa().ingredient_at(
                 crate::ingredient::Ingredient::<TestDb>::ingredient_index(Output::ingredient(&db)),
             );

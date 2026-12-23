@@ -1221,3 +1221,19 @@ hir-ide hits +0.5% to +2.8% per item, colds -1.4% to +1.0%, `.text` +1.6%; the w
 - No new `unsafe`; if a step needs one it is stopped and discussed. Panics and checks count in the census as much as `unsafe`.
 - Focused tests per step (`--lib`, `--test NAME`); the whole suite and Miri at the end of the plan.
 - Each step is committed with its census and instruction numbers; checkpoints are tagged only when asked.
+
+
+## The sweep that removes `SalsaValue`/`Retained` for salsa's own handles (2026-12-23)
+
+Measured by removing the six macro-generated impls (inputs, interned, tracked): **93 test/bench/example targets** (95 files; 401 errors, 211 of them
+"can't be kept across revisions", 188 "higher-ranked lifetime error") stop compiling, and 6 of those files are already session-based. What breaks
+is a tracked fn whose output is a salsa struct (~170 fns) and a struct field that holds another struct's handle (~40). The unchecked impls on the
+macro-generated structs are not the claim to remove (an id-only newtype is what a macro can state); what goes is what lets a `'db` handle be
+*stored*: the derives, the 45 container impls, and the dispatch arm `Erasure::retained` for salsa's own handles. Stored, a handle is
+`Detached<S<'static>, Is>` (`'static`, so the compiler proves the memo holds no borrow) and is opened by the query that read it with its `Seared`
+(`Query::open`, built, tested against a maker that stops making the struct), or by the checked `attach`.
+
+This is the same sweep as removing the plain doors: the call sites that change are the same ones. So each file is ported once, to the session
+or query form, with its stored handles `Detached`, and the impls are deleted in the last commit of the sweep. A tracked fn in the crate's own unit
+tests cannot take the query form (`Session` in its signature makes a variance cycle in the crate that defines it): it is written in the ordinary
+form with `with_query` inside, as `tests/session_query.rs::make_node` is. Ported: `function/outputs.rs`.
