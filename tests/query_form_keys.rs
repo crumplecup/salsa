@@ -1,0 +1,69 @@
+//! A tracked function written for a `Query` with several arguments: each salsa struct is `Branded` in the body, and the key is made of
+//! their `Detached` ids.
+
+use salsa::{Branded, Query, Setter};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+trait Needs: salsa::Database + salsa::Has<N> + salsa::Has<add3> + salsa::Has<add> {}
+
+#[salsa::db(jars(N, add3, add))]
+#[derive(Default, Clone)]
+struct TestDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for TestDb {}
+
+impl Needs for TestDb {}
+
+static ADDED: AtomicUsize = AtomicUsize::new(0);
+
+#[salsa::input]
+struct N {
+    #[returns(copy)]
+    value: u32,
+}
+
+#[salsa::tracked(returns(copy))]
+fn add3<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    a: Branded<'db, 'b, N>,
+    b: Branded<'db, 'b, N>,
+    c: Branded<'db, 'b, N>,
+    scale: u32,
+) -> u32 {
+    (*add::in_query(query, a, b) + N::value_in(query.slotted(c), query)) * scale
+}
+
+#[salsa::tracked(returns(copy))]
+fn add<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    a: Branded<'db, 'b, N>,
+    b: Branded<'db, 'b, N>,
+) -> u32 {
+    ADDED.fetch_add(1, Ordering::SeqCst);
+    N::value_in(query.slotted(a), query) + N::value_in(query.slotted(b), query)
+}
+
+#[test]
+fn a_query_with_several_keys_is_given_them_branded_and_depends_on_what_it_reads() {
+    let mut db = TestDb::default();
+    let [a, b, c] = salsa::with_session(&db, |session| {
+        [1, 2, 3].map(|value| session.detach(N::new_in(session, value).key()))
+    })
+    .unwrap();
+    let run = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            let [a, b, c] = [a, b, c].map(|key| session.attach::<N>(key).unwrap());
+            add3::in_session(session, a, b, c, 10)
+        })
+        .unwrap()
+    };
+    assert_eq!(run(&db), 60);
+    assert_eq!(run(&db), 60);
+    assert_eq!(ADDED.load(Ordering::SeqCst), 1);
+
+    a.to_db(&db).set_value(&mut db).to(5);
+    assert_eq!(run(&db), 100);
+    assert_eq!(ADDED.load(Ordering::SeqCst), 2);
+}

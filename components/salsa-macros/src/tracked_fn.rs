@@ -98,9 +98,9 @@ impl Macro {
         let fn_name = &item.sig.ident;
         let vis = &item.vis;
         let db_lt = db_lifetime::db_lifetime(&item.sig.generics);
+        let DB = self.hygiene.scoped_ident(fn_name, "DB");
         let input_ids = self.input_ids(&item);
         let input_tys = self.input_tys(&item)?;
-        let DB = self.hygiene.scoped_ident(fn_name, "DB");
         let with_db_lifetime =
             |ty: &syn::Type| InferToDb(&DB).in_type(&ChangeLt::elided_to(&db_lt).in_type(ty));
         let interned_input_tys = input_tys
@@ -137,6 +137,65 @@ impl Macro {
                 #eq
             }
         };
+
+        // What a body written for the query is given for each of its arguments, when there are several: a salsa struct is `Branded` again
+        // from its key (it is of the storage that the query runs in, and an immortal kind is live), and anything else is itself.
+        let query_args: Vec<TokenStream> = if query_form && original.sig.inputs.len() > 2 {
+            original
+                .sig
+                .inputs
+                .iter()
+                .skip(1)
+                .zip(&input_ids)
+                .map(|(arg, id)| {
+                    let syn::FnArg::Typed(typed) = arg else {
+                        return quote!(#id);
+                    };
+                    match generic_args_of(&typed.ty, "Branded").and_then(|args| args.get(2)) {
+                        Some(syn::GenericArgument::Type(key_ty)) => {
+                            quote!(#db_ident.reopen::<#key_ty>(#id))
+                        }
+                        _ => quote!(#id),
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        // What a session or a query is given for each argument, and what the key is made of: a salsa struct of a query written for the
+        // proof is given `Branded`, and is kept as its `keyed`; anything else is itself.
+        let (in_tys, key_exprs): (Vec<TokenStream>, Vec<TokenStream>) =
+            if query_form && original.sig.inputs.len() > 2 {
+                original
+                    .sig
+                    .inputs
+                    .iter()
+                    .skip(1)
+                    .zip(&input_ids)
+                    .zip(&input_tys)
+                    .map(|((arg, id), ty)| {
+                        let branded = match arg {
+                            syn::FnArg::Typed(typed) => generic_args_of(&typed.ty, "Branded")
+                                .and_then(|args| args.get(2))
+                                .map(|arg| (typed, arg)),
+                            _ => None,
+                        };
+                        match branded {
+                            Some((_, syn::GenericArgument::Type(key_ty))) => (
+                                quote!(::salsa::Branded<#db_lt, '__salsa_b, #key_ty>),
+                                quote!(#id.keyed()),
+                            ),
+                            _ => (quote!(#ty), quote!(#id)),
+                        }
+                    })
+                    .unzip()
+            } else {
+                (
+                    input_tys.iter().map(|ty| quote!(#ty)).collect(),
+                    input_ids.iter().map(|id| quote!(#id)).collect(),
+                )
+            };
 
         let mut inner_fn = original;
         inner_fn.attrs.retain_mut(fn_util::retain_body_attr);
@@ -258,6 +317,8 @@ impl Macro {
                 db: #db_ident,
                 input_ids: [#(#input_ids),*],
                 input_tys: [#(#input_tys),*],
+                in_tys: [#({ #in_tys }),*],
+                key_exprs: [#({ #key_exprs }),*],
                 interned_input_tys: [#(#interned_input_tys),*],
                 output_ty: #output_ty,
                 inner_fn: { #inner_fn },
@@ -268,6 +329,7 @@ impl Macro {
                 values_equal: {#eq},
                 needs_interner: #needs_interner,
                 query_form: #query_form,
+                query_args: [#({ #query_args }),*],
                 expose: #expose,
                 handle: #handle,
                 track_sites: #track_sites,
@@ -416,12 +478,6 @@ fn query_view(item: &syn::ItemFn) -> syn::Result<Option<syn::ItemFn>> {
     if args.len() != 3 || !matches!(db_ty, syn::Type::ImplTrait(_)) {
         return Err(syn::Error::new_spanned(&first.ty, shape));
     }
-    if item.sig.inputs.len() > 2 {
-        return Err(syn::Error::new_spanned(
-            &item.sig.inputs,
-            "a tracked function written for a `Query` takes the query, and at most one `Branded` salsa struct",
-        ));
-    }
     let strip_brand = |view: &mut syn::ItemFn| {
         view.sig.generics.params = view
             .sig
@@ -434,6 +490,42 @@ fn query_view(item: &syn::ItemFn) -> syn::Result<Option<syn::ItemFn>> {
             .cloned()
             .collect();
     };
+    if item.sig.inputs.len() > 2 {
+        // Several arguments are interned, so each is `'static` in the key: a salsa struct is its `Detached`, and the body is given
+        // it `Branded` again (`Query::reopen`). Any other argument is the value itself.
+        let mut view = item.clone();
+        if let syn::FnArg::Typed(first) = &mut view.sig.inputs[0] {
+            *first.ty = syn::parse_quote!(& #db_lt #db_ty);
+        }
+        for arg in view.sig.inputs.iter_mut().skip(1) {
+            let syn::FnArg::Typed(typed) = arg else {
+                return Err(syn::Error::new_spanned(arg, "unexpected receiver"));
+            };
+            if let Some(key_args) = generic_args_of(&typed.ty, "Branded") {
+                let (
+                    Some(syn::GenericArgument::Lifetime(key_brand)),
+                    Some(syn::GenericArgument::Type(key_ty)),
+                ) = (key_args.get(1), key_args.get(2))
+                else {
+                    return Err(syn::Error::new_spanned(
+                        &typed.ty,
+                        "must be `Branded<'db, 'b, S>`, with the `'b` of the query",
+                    ));
+                };
+                if key_brand.ident != brand.ident {
+                    return Err(syn::Error::new_spanned(
+                        &typed.ty,
+                        "must be `Branded<'db, 'b, S>`, with the `'b` of the query",
+                    ));
+                }
+                *typed.ty = syn::parse_quote!(
+                    ::salsa::Detached<<#key_ty as ::salsa::plumbing::Detachable>::Static, ()>
+                );
+            }
+        }
+        strip_brand(&mut view);
+        return Ok(Some(view));
+    }
     if item.sig.inputs.len() == 1 {
         let mut view = item.clone();
         if let syn::FnArg::Typed(first) = &mut view.sig.inputs[0] {

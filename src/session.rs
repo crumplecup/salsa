@@ -103,6 +103,21 @@ impl<S: SalsaStructInDb, Sh> Clone for Branded<'_, '_, S, Sh> {
 
 impl<S: SalsaStructInDb, Sh> Copy for Branded<'_, '_, S, Sh> {}
 
+impl<S: Detachable, Sh> Branded<'_, '_, S, Sh> {
+    /// The part of this key that a query with several arguments keeps in its own key: `'static`, and of no database in its type, since the
+    /// interner it is kept in is the storage's own and it is opened again only by the query that runs with it ([`Query::reopen`]).
+    ///
+    /// For the code that the macros write.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn keyed(self) -> Detached<S::Static, ()> {
+        Detached {
+            id: self.id,
+            _of: PhantomData,
+        }
+    }
+}
+
 /// A salsa struct named with no session and no borrow: `'static`, `Copy` and `Send`, so it can be kept
 /// in a memo, sent to a thread, or kept until a later revision. It says which database it is of (its type, `Db`), and where, and
 /// nothing else; what is found at that slot is for the session that [`Session::attach`]es it.
@@ -268,6 +283,29 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
         Branded {
             id,
             guard: S::guard(self.session.zalsa, id),
+            _brand: Brand(PhantomData),
+            _of: PhantomData,
+        }
+    }
+
+    /// The struct that a key of the running query names, `Branded` with the query again: for the body of a query that has several
+    /// arguments, which are kept in its key as [`Branded::keyed`] made them. For the code that the macros write: the key is the one
+    /// of the query that is running, which is in the interner of this storage.
+    ///
+    /// Only a kind that is never reclaimed (an input or an interned struct) is given back so: its slot is live whenever the key that
+    /// names it is, so nothing is looked for. A tracked struct can be gone by the time a key that names it is run again, which a
+    /// query written for the proof does not take as an argument.
+    #[doc(hidden)]
+    #[inline]
+    pub fn reopen<S>(&self, key: Detached<S::Static, ()>) -> Branded<'s, 'b, S>
+    where
+        S: Detachable
+            + crate::salsa_struct::InDb<Db>
+            + crate::salsa_struct::SalsaStructInDb<Fate = crate::salsa_struct::Immortal>,
+    {
+        Branded {
+            id: key.id,
+            guard: S::guard(self.session.zalsa, key.id),
             _brand: Brand(PhantomData),
             _of: PhantomData,
         }

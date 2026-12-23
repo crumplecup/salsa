@@ -27,6 +27,8 @@ macro_rules! setup_tracked_fn {
 
         // Types of the function arguments (may reference `$generics`).
         input_tys: [$($input_ty:ty),*],
+        in_tys: [$({$($in_ty:tt)*}),*],
+        key_exprs: [$({$($key_expr:tt)*}),*],
 
         // Types of the function arguments as should be put in interned struct.
         interned_input_tys: [$($interned_input_ty:ty),*],
@@ -55,6 +57,7 @@ macro_rules! setup_tracked_fn {
         // If true, the input needs an interner (because it has >1 argument).
         needs_interner: $needs_interner:tt,
         query_form: $query_form:tt,
+        query_args: [$({$($query_arg:tt)*}),*],
 
         // Whether the function is given out as a value that can be called, read by a session, or read by a query,
         // for a function that is defined where nothing outside can name it: a tracked method.
@@ -305,14 +308,14 @@ macro_rules! setup_tracked_fn {
                         #[allow(clippy::needless_lifetimes)]
                         pub fn in_session<$db_lt, '__salsa_b, $DB>(
                             session: &$zalsa::Session<$db_lt, '__salsa_b, $DB>,
-                            $($input_id: $input_ty,)*
+                            $($input_id: $($in_ty)*,)*
                         ) -> $zalsa::return_mode_ty!(($return_mode, __), $db_lt, $output_ty)
                         where
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
                             let key = session.intern::<$Configuration, _>(
                                 $fn_name::intern_ingredient_::<$DB>,
-                                ($($input_id),*),
+                                ($($($key_expr)*),*),
                             );
                             let result = session.fetch::<$FnConfiguration<$DB>>($fn_name::fn_ingredient_::<$DB>, key);
                             $zalsa::return_mode_expression!(($return_mode, __), $output_ty, result,)
@@ -323,14 +326,14 @@ macro_rules! setup_tracked_fn {
                         #[allow(clippy::needless_lifetimes)]
                         pub fn in_query<$db_lt, '__salsa_b, $DB>(
                             query: &$zalsa::Query<$db_lt, '__salsa_b, $DB>,
-                            $($input_id: $input_ty,)*
+                            $($input_id: $($in_ty)*,)*
                         ) -> $zalsa::Seared<$db_lt, '__salsa_b, $output_ty>
                         where
                             $DB: $($Db)+ + $zalsa::StoresJar<$fn_name>,
                         {
                             let key = query.intern::<$Configuration, _>(
                                 $fn_name::intern_ingredient_::<$DB>,
-                                ($($input_id),*),
+                                ($($($key_expr)*),*),
                             );
                             query.read::<$FnConfiguration<$DB>>($fn_name::fn_ingredient_::<$DB>, key)
                         }
@@ -478,7 +481,8 @@ macro_rules! setup_tracked_fn {
                         if $query_form {
                             $zalsa::macro_if! {
                                 if $needs_interner {
-                                    run.in_query_keyless(|$db| $inner($db))
+                                    let ($($input_id),*): ($($interned_input_ty),*) = run.input();
+                                    run.in_query_keyless(|$db| $inner($db, $($($query_arg)*),*))
                                 } else {
                                     run.in_query(|$db, $($input_id),*| $inner($db, $($input_id),*))
                                 }

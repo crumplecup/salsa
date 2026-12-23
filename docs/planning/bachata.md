@@ -1319,3 +1319,10 @@ body reads its arguments with the plain getters. The plain getters, and so the `
 macros until a multi-argument query has a Query form: its arguments are `Detached` (they are interned, so they are `'static`), opened in the
 body by `query.attach`, which is total for the immortal kinds. That is the next macro change (`query_view` in `tracked_fn.rs` accepts
 only one `Branded` argument; `Run::in_query_keyless` is the body runner to extend).
+
+**Multi-key Query form built (2026-12-23).** `fn f<'db,'b>(query: &Query<..>, a: Branded<'db,'b,S>, .., n: u32)`: the macro's view of the
+function keeps each salsa-struct argument in the interned key as `Detached<S::Static, ()>` (made by `Branded::keyed`; `()` because the
+key's interner is the storage's own and the jar of a function is generic over the database), and the body is given each `Branded` again by
+`Query::reopen`, which looks nothing up but the slot (`S::guard`) and is bounded to immortal kinds (inputs, interned): a tracked struct can
+be gone when a key naming it is run again, so tracked arguments stay in the `db` form. `in_session`/`in_query` of such a function take the
+arguments `Branded`. Test: `tests/query_form_keys.rs`. Not yet measured in instructions against the `db`-form call.
