@@ -1329,3 +1329,13 @@ arguments `Branded`. Test: `tests/query_form_keys.rs`. Not yet measured in instr
 
 **Multi-key measured (`benches/multi_key.rs`, callgrind, 1024 cold pairs, toggle-collect on the run fns):** db form 2,366,884 instructions,
 Query form 2,304,468 (-2.6%, 2250 vs 2311 per pair), including the two adopts per call that the Query form needs. Cost neutral or better.
+
+**Sweep, 2026-12-23 (batches 4 on).** Added `get_in` (singleton input in a session), `accumulated_in`/`try_accumulated_in` (read accumulated
+values in a session or query; arguments as `in_session` takes them), multi-key Query form, `Branded::id`/`keyed`. Ported: the whole `cycle_*`
+family (callbacks that are given plain keys open them with `with_query` + `query.adopt`), the `accumulate*` family, `salsa_accumulators`,
+singleton, hash_collision, database-drop-panic and others. Triage outcomes: `panic-when-creating-tracked-struct-outside-of-tracked-fn`
+became a compile-fail (`tracked_struct_new_outside_a_query`: `new_in` needs a `Query`); `cycle_specify` can no longer re-specify the kept
+item of the previous iteration (specify needs the `Made` proof), so it converges on the value read through the specified item instead; the
+exact-id event logs of the cycle tests were unchanged by the port. Still on the plain doors: ~130 test files, the large persistence/
+accumulator-reuse/spill files, benches and examples. A `sub()` that silently misses (a replace with no assert) leaves the plain call in a test;
+the compiler will find those when the plain doors are deleted.

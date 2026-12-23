@@ -58,57 +58,64 @@ struct Literal<'db> {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
-fn u(db: &impl Needs, input: Input) -> u32 {
-    let w = w(db, input);
+fn u<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    let w = *w::in_query(query, input);
     if w == 1 {
-        c(db, input);
+        c::in_query(query, input);
     }
-    input.phase(db)
+    Input::phase_in(query.slotted(input), query)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
-fn w(db: &impl Needs, input: Input) -> u32 {
-    u(db, input).max(1)
+fn w<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    (*u::in_query(query, input)).max(1)
 }
 
 #[salsa::tracked(cycle_initial = |_, _, _, _| ())]
-fn c(db: &impl Needs, input: Input) {
-    if input.phase(db) == 3 {
+fn c<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, input: salsa::Branded<'db, 'b, Input>) {
+    if Input::phase_in(query.slotted(input), query) == 3 {
         // b finishes before c discovers its dependency on the outer a.
-        b(db, input);
-        a(db, input);
+        b::in_query(query, input);
+        a::in_query(query, input);
     }
 }
 
 #[salsa::tracked(cycle_initial = |_, _, _, _| ())]
-fn b(db: &impl Needs, input: Input) {
-    c(db, input);
+fn b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, input: salsa::Branded<'db, 'b, Input>) {
+    c::in_query(query, input);
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| None, cycle_fn = recover)]
-fn a(db: &impl Needs, input: Input) -> Option<salsa::Detached<Literal<'static>, _>> {
-    salsa::with_query(db, |query| {
-        {
-            if choose(db, input) == 0 {
-                a(db, input);
-                Some(Literal::new(db, input.payload(db)))
-            } else {
-                // w's old dependencies validate c, but its fresh execution omits c.
-                // b then adds a as a cycle head without carrying a's previous inputs.
-                w(db, input);
-                b(db, input);
-                None
-            }
-        }
-        .map(|made| query.detach(query.adopt(made).unwrap()))
-    })
-    .unwrap()
+fn a<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> Option<salsa::Detached<Literal<'static>, TestDb>> {
+    if *choose::in_query(query, input) == 0 {
+        a::in_query(query, input);
+        let payload = Input::payload_in(query.slotted(input), query);
+        Some(query.detach(Literal::new_in(query, payload).key()))
+    } else {
+        // w's old dependencies validate c, but its fresh execution omits c.
+        // b then adds a as a cycle head without carrying a's previous inputs.
+        w::in_query(query, input);
+        b::in_query(query, input);
+        None
+    }
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 99)]
-fn choose(db: &impl Needs, input: Input) -> u32 {
-    if choose(db, input) == 99 {
-        a(db, input);
+fn choose<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    if *choose::in_query(query, input) == 99 {
+        a::in_query(query, input);
         0
     } else {
         1
@@ -122,26 +129,32 @@ fn recover(
     current: Option<salsa::Detached<Literal<'static>, TestDb>>,
     input: Input,
 ) -> Option<salsa::Detached<Literal<'static>, TestDb>> {
-    if input.read_previous_in_recovery(db)
-        && let Some(previous) = previous
-    {
-        read_previous_literal(db, input, *previous);
-    }
+    salsa::with_query(db, |query| {
+        let input = query.adopt(input).unwrap();
+        if Input::read_previous_in_recovery_in(query.slotted(input), query)
+            && let Some(previous) = previous
+        {
+            read_previous_literal::in_query(
+                query,
+                input,
+                query.attach::<Literal<'static>>(*previous).unwrap(),
+            );
+        }
+    })
+    .unwrap();
     current.or(*previous)
 }
 
 #[salsa::tracked(returns(copy))]
-fn read_previous_literal(
-    db: &impl Needs,
-    input: Input,
-    literal: salsa::Detached<Literal<'static>, TestDb>,
+fn read_previous_literal<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+    literal: salsa::Branded<'db, 'b, Literal<'db>>,
 ) -> u32 {
-    let literal = literal.to_db(db);
-
     // Changing the payload forces this query to execute during validation. The
     // previous result's dependencies must be validated before it reads the literal.
-    input.payload(db);
-    literal.value(db)
+    Input::payload_in(query.slotted(input), query);
+    Literal::value_in(query.slotted(literal), query)
 }
 
 #[test]
@@ -156,15 +169,33 @@ fn recovery_validates_previous_inputs_before_tracked_reads() {
 
 fn check_recovery_retains_inputs(read_previous_in_recovery: bool) {
     let mut db = TestDb::default();
-    let input = Input::new(&db, 1, 666, read_previous_in_recovery);
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(Input::new_in(session, 1, 666, read_previous_in_recovery).key())
+            .to_db(&db)
+    })
+    .unwrap();
 
     // Warm from u, then enter the old cycle from w through a.
-    u(&db, input);
+    salsa::with_session(&db, |session| {
+        u::in_session(session, session.adopt(input).unwrap());
+    })
+    .unwrap();
     input.set_phase(&mut db).to(3);
-    assert!(a(&db, input).is_some());
+    let a = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            a::in_session(session, session.adopt(input).unwrap()).map(|literal| {
+                Literal::value_in(
+                    session.slotted(session.attach::<Literal<'static>>(literal).unwrap()),
+                    session,
+                )
+            })
+        })
+        .unwrap()
+    };
+    assert!(a(&db).is_some());
 
     // Recovery retained the old literal; its dependency must be revalidated.
     input.set_payload(&mut db).to(444);
-    let result = a(&db, input).map(|literal| literal.to_db(&db).value(&db));
-    assert_eq!(result, None);
+    assert_eq!(a(&db), None);
 }
