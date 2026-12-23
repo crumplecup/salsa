@@ -27,18 +27,25 @@ struct Output<'db> {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=query_a_initial)]
-fn query_c(db: &impl Needs, input: Input) -> u32 {
-    query_d(db, input)
+fn query_c<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    *query_d::in_query(query, input)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_d(db: &impl Needs, input: Input) -> u32 {
-    let value = query_c(db, input);
-    if value < input.max(db) * 2 {
+fn query_d<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    let value = *query_c::in_query(query, input);
+    let slot = query.slotted(input);
+    if value < Input::max_in(slot, query) * 2 {
         // Only the first iteration depends on value but the entire
         // cycle must re-run if input changes.
-        let result = value + input.value(db);
-        Output::new(db, result);
+        let result = value + Input::value_in(slot, query);
+        Output::new_in(query, result);
         result
     } else {
         value
@@ -68,18 +75,25 @@ fn first_iteration_input_only() {
     impl LocalNeeds for EventLoggerDatabase {}
 
     #[salsa::tracked(returns(copy), cycle_initial=query_a_initial)]
-    fn query_a(db: &impl LocalNeeds, input: Input) -> u32 {
-        query_b(db, input)
+    fn query_a<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> u32 {
+        *query_b::in_query(query, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn query_b(db: &impl LocalNeeds, input: Input) -> u32 {
-        let value = query_a(db, input);
+    fn query_b<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> u32 {
+        let value = *query_a::in_query(query, input);
+        let slot = query.slotted(input);
 
-        if value < input.max(db) {
+        if value < Input::max_in(slot, query) {
             // Only the first iteration depends on value but the entire
             // cycle must re-run if input changes.
-            value + input.value(db)
+            value + Input::value_in(slot, query)
         } else {
             value
         }
@@ -87,19 +101,32 @@ fn first_iteration_input_only() {
 
     let mut db = EventLoggerDatabase::default();
 
-    let input = Input::builder(4, 5).durability(Durability::MEDIUM).new(&db);
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(
+                Input::builder(4, 5)
+                    .durability(Durability::MEDIUM)
+                    .new_in(session)
+                    .key(),
+            )
+            .to_db(&db)
+    })
+    .unwrap();
+    let run = |db: &EventLoggerDatabase| {
+        salsa::with_session(db, |session| {
+            query_a::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
 
     {
-        let result = query_a(&db, input);
-
-        assert_eq!(result, 8);
+        assert_eq!(run(&db), 8);
     }
 
     {
         input.set_value(&mut db).to(3);
 
-        let result = query_a(&db, input);
-        assert_eq!(result, 6);
+        assert_eq!(run(&db), 6);
     }
 }
 
@@ -153,10 +180,16 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     impl<'db> ClassLiteral<'db> {
         #[salsa::tracked(returns(copy))]
         fn context(self, db: &'db impl LocalNeeds) -> u32 {
-            let scope = self.scope(db).to_db(db);
-
-            // Access a field on `scope` that changed in the new revision.
-            scope.field(db)
+            salsa::with_query(db, |query| {
+                let this = query.slotted(query.adopt(self).unwrap());
+                let scope = ClassLiteral::scope_in(this, query);
+                // Access a field on `scope` that changed in the new revision.
+                Scope::field_in(
+                    query.slotted(query.attach::<Scope<'static>>(scope).unwrap()),
+                    query,
+                )
+            })
+            .unwrap()
         }
     }
 
@@ -167,15 +200,12 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     }
 
     #[salsa::tracked(returns(copy))]
-    fn create_interned<'db>(
-        db: &'db impl LocalNeeds,
-        scope: Scope<'db>,
-    ) -> salsa::Detached<ClassLiteral<'static>, _> {
-        salsa::with_query(db, |query| {
-            let scope = query.detach(query.adopt(scope).unwrap());
-            query.detach(query.adopt(ClassLiteral::new(db, scope)).unwrap())
-        })
-        .unwrap()
+    fn create_interned<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        scope: salsa::Branded<'db, 'b, Scope<'db>>,
+    ) -> salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase> {
+        let scope = query.detach(scope);
+        query.detach(ClassLiteral::new_in(query, scope).key())
     }
 
     #[derive(Eq, PartialEq, Debug)]
@@ -184,16 +214,19 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     }
 
     #[salsa::tracked(returns(copy), cycle_initial=head_initial)]
-    fn cycle_head(
-        db: &impl LocalNeeds,
-        input: Input,
-    ) -> Option<salsa::Detached<ClassLiteral<'static>, _>> {
-        let b = cycle_outer(db, input);
+    fn cycle_head<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> Option<salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase>> {
+        let b = *cycle_outer::in_query(query, input);
         tracing::info!("query_b = {b:?}");
 
         b.or_else(|| {
-            let index = index(db, input);
-            Some(create_interned(db, index.scope.to_db(db)))
+            let scope = index::in_query(query, input).scope;
+            Some(*create_interned::in_query(
+                query,
+                query.attach::<Scope<'static>>(scope).unwrap(),
+            ))
         })
     }
 
@@ -209,23 +242,24 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     }
 
     #[salsa::tracked(returns(copy))]
-    fn cycle_outer(
-        db: &impl LocalNeeds,
-        input: Input,
-    ) -> Option<salsa::Detached<ClassLiteral<'static>, _>> {
-        cycle_participant(db, input)
+    fn cycle_outer<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> Option<salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase>> {
+        *cycle_participant::in_query(query, input)
     }
 
     #[salsa::tracked(returns(copy))]
-    fn cycle_participant(
-        db: &impl LocalNeeds,
-        input: Input,
-    ) -> Option<salsa::Detached<ClassLiteral<'static>, _>> {
-        let value = cycle_head(db, input);
+    fn cycle_participant<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> Option<salsa::Detached<ClassLiteral<'static>, EventLoggerDatabase>> {
+        let value = *cycle_head::in_query(query, input);
         tracing::info!("cycle_head = {value:?}");
 
         if let Some(value) = value {
-            value.to_db(db).context(db);
+            let class = query.attach::<ClassLiteral<'static>>(value).unwrap();
+            salsa::plumbing::KeyedFn::read(&ClassLiteral_context::handle(), query, class);
             Some(value)
         } else {
             None
@@ -233,45 +267,69 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     }
 
     #[salsa::tracked(returns(ref))]
-    fn index(db: &impl LocalNeeds, input: Input) -> Index {
-        let scope = Scope::new(db, input.value(db) * 2);
+    fn index<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> Index {
+        let value = Input::value_in(query.slotted(input), query);
+        let scope = Scope::new_in(query, value * 2);
         Index {
-            scope: salsa::with_query(db, |query| query.detach(query.adopt(scope).unwrap()))
-                .unwrap(),
+            scope: query.detach(scope.key()),
         }
     }
 
     #[salsa::tracked(returns(copy))]
-    fn entry(db: &impl LocalNeeds, input: Input) -> u32 {
-        let _ = input.value(db);
-        let head = cycle_head(db, input);
+    fn entry<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> u32 {
+        let _ = Input::value_in(query.slotted(input), query);
+        let head = *cycle_head::in_query(query, input);
 
-        let participant = cycle_participant(db, input);
+        let participant = *cycle_participant::in_query(query, input);
         tracing::debug!("head: {head:?}, participant: {participant:?}");
 
         head.or(participant)
-            .map(|class| class.to_db(db).scope(db).to_db(db).field(db))
+            .map(|class| {
+                let class = query.slotted(query.attach::<ClassLiteral<'static>>(class).unwrap());
+                let scope = ClassLiteral::scope_in(class, query);
+                Scope::field_in(
+                    query.slotted(query.attach::<Scope<'static>>(scope).unwrap()),
+                    query,
+                )
+            })
             .unwrap_or(0)
     }
 
     let mut db = EventLoggerDatabase::default();
 
-    let input = Input::builder(3, 5)
-        .max_durability(Durability::HIGH)
-        .value_durability(Durability::LOW)
-        .new(&db);
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(
+                Input::builder(3, 5)
+                    .max_durability(Durability::HIGH)
+                    .value_durability(Durability::LOW)
+                    .new_in(session)
+                    .key(),
+            )
+            .to_db(&db)
+    })
+    .unwrap();
+    let run = |db: &EventLoggerDatabase| {
+        salsa::with_session(db, |session| {
+            entry::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
 
     {
-        let result = entry(&db, input);
-
-        assert_eq!(result, 6);
+        assert_eq!(run(&db), 6);
     }
 
     db.synthetic_write(Durability::MEDIUM);
 
     {
         input.set_value(&mut db).to(4);
-        let result = entry(&db, input);
-        assert_eq!(result, 8);
+        assert_eq!(run(&db), 8);
     }
 }
