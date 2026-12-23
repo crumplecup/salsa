@@ -3,7 +3,7 @@
 mod common;
 
 use common::LogDatabase;
-use salsa::{Accumulator, Setter};
+use salsa::{Accumulator, Branded, Query, Setter};
 
 trait Needs:
     salsa::Database
@@ -31,36 +31,46 @@ struct List {
 struct Values(u32);
 
 #[salsa::tracked(returns(copy))]
-fn compute_single(db: &impl Needs, input: List) {
-    Values(input.value(db)).accumulate(db);
+fn compute_single<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, List>) {
+    Values(List::value_in(query.slotted(input), query)).accumulate_in(query);
 }
 
 #[salsa::tracked(returns(copy))]
-fn compute(db: &impl Needs, input: List) {
-    compute_single(db, input);
-    if let Some(next) = input.next(db) {
-        compute(db, next);
+fn compute<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, List>) {
+    compute_single::in_query(query, input);
+    if let Some(next) = List::next_in(query.slotted(input), query) {
+        compute::in_query(query, query.adopt(next).unwrap());
     }
 }
 
 #[test]
 fn shallow_verification_preserves_accumulated_values() {
     let mut db = LoggerDatabase::default();
-    let tail = List::new(&db, 1, None);
-    let head = List::new(&db, 10, Some(tail));
-
-    let values = compute::accumulated::<Values>(&db, head);
-    assert_eq!(
-        values.iter().map(|value| value.0).collect::<Vec<_>>(),
-        [10, 1]
-    );
+    let (tail, head) = salsa::with_session(&db, |session| {
+        let tail = session.detach(List::new_in(session, 1, None).key());
+        let head = List::new_in(session, 10, Some(tail.to_db(session.db())));
+        (
+            tail.to_db(session.db()),
+            session.detach(head.key()).to_db(session.db()),
+        )
+    })
+    .unwrap();
+    let values = |db: &LoggerDatabase| {
+        salsa::with_session(db, |session| {
+            let head = session.adopt(head).unwrap();
+            compute::accumulated_in::<Values, _>(session, head)
+                .iter()
+                .map(|value| value.0)
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
+    assert_eq!(values(&db), [10, 1]);
 
     head.set_value(&mut db).to(11);
-    compute_single(&db, tail);
-
-    let values = compute::accumulated::<Values>(&db, head);
-    assert_eq!(
-        values.iter().map(|value| value.0).collect::<Vec<_>>(),
-        [11, 1]
-    );
+    salsa::with_session(&db, |session| {
+        compute_single::in_session(session, session.adopt(tail).unwrap());
+    })
+    .unwrap();
+    assert_eq!(values(&db), [11, 1]);
 }
