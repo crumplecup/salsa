@@ -984,6 +984,31 @@ What RA does with rows is small and sits in leaf types: `Symbol` (`intern/symbol
 Route 1 closes pillar 1 for the row number in the type of every container and is the larger port by two orders; route 2 closes the same
 hole at the serializer, and keeps serde's derives. Neither is started: they differ in what RA becomes, so this is decided before the first line.
 
+### Rows Stage B, route 1 chosen; first stage built (2026-12-22)
+
+Decided: route 1. The point of the plan is guarantees that salsa passes up to RA, and a serializer that smuggles the context (route 2) leaves
+the client's types as unguarded as they were. Argument for it beyond taste: only a context in the call can carry a lifetime brand (RA builds
+a row's type with `Ty::leak` to `'static` and `alive` back, because nothing says the database is the same), and a context in the call is what
+removes the thread-local's lookups from a restore.
+
+Built, with the thread-local still underneath so that nothing in RA breaks until it is ported:
+
+- `rows::RowWriter<'t>` and `rows::RowReader<'t>`: the capabilities of a save and of a read (`intern`, `known`, `remember`; `read`, `cached`).
+  The writer holds what its save decided of the things it met, so that is a field of the context and not an address map on the thread.
+- `salsa::Persist`: `save(&self, &RowWriter, serializer)` and `load(&RowReader, deserializer)`, with `Saving` and `Loading` as what a serde
+  container is given in place of a part, impls for the std containers (`Option`, `Vec`, `Box`, `Arc`, tuples, the primitives, `String`) and `Serde<T>`
+  for a part that names no rows.
+- `#[derive(Persist)]` (structs of every shape, enums of every variant shape, generics): every field is `Persist` (a bound, so a field that is not
+  is an error and never a part silently written without rows), or `#[persist(serde)]`. Read back from the fields in order, as `rmp_serde` writes them.
+- `function::Configuration::serialize`/`deserialize` take the context, and the macro picks `Persist` for an output that has it and serde for one
+  that does not (an `&self` method on the value is found before an `&&self` one), so a persisted query whose output has no serde at all works.
+  The six call sites pass a writer (with the table where the save has one, `into_nothing` for a spill or a comparison) or a reader of the database's table.
+
+`tests/salsa_persist.rs`: a query whose output has no `Serialize`, whose leaf `Tree` writes rows through the writer it is given, is saved at
+under a third of its size in full and restores, including after an edit and a second save. Next: the rest of the codec that rows reach (tracked-struct
+and input fields are written in full and are not rows' business), the RA port of `Symbol`, `Interned` and `Ty` to the context, then Stage C: the
+brand `RowId<'t>`, and `CONTEXT`, `Scope`, `LOCAL` and the free functions deleted.
+
 ### The proc-macro audit (2026-12-22)
 
 Scope: `components/salsa-macros` and `components/salsa-macro-rules`: what the code they generate holds of `unsafe`, panics a caller can reach, and

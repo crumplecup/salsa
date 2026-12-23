@@ -350,10 +350,14 @@ pub mod keyed;
 mod memo_ingredient_indices;
 #[cfg(feature = "persistence")]
 mod ownership;
+#[cfg(feature = "persistence")]
+mod persist;
 mod return_mode;
 mod revision;
 #[cfg(feature = "persistence")]
 pub mod rows;
+#[cfg(feature = "persistence")]
+pub use persist::{Loading, Persist, Saving, Serde};
 mod runtime;
 mod salsa_struct;
 mod salsa_value;
@@ -381,6 +385,9 @@ mod nonce;
 pub use salsa_macros::{
     Immutable, Retained, SalsaValue, Supertype, accumulator, db, input, interned, tracked,
 };
+
+#[cfg(all(feature = "macros", feature = "persistence"))]
+pub use salsa_macros::Persist;
 
 #[cfg(feature = "salsa_unstable")]
 pub use self::database::{IngredientInfo, PageInfo};
@@ -577,6 +584,19 @@ pub mod plumbing {
 
     #[cfg(feature = "persistence")]
     pub use serde;
+
+    #[cfg(feature = "persistence")]
+    pub use crate::persist::dispatch as persist_dispatch;
+    #[cfg(feature = "persistence")]
+    pub use crate::rows::{RowReader, RowWriter};
+
+    /// The context of a save and of a restore, which a build with no persistence has none of: the types are here so that what the macros
+    /// write names them whatever the features are.
+    #[cfg(not(feature = "persistence"))]
+    pub struct RowWriter<'t>(std::marker::PhantomData<&'t ()>);
+
+    #[cfg(not(feature = "persistence"))]
+    pub struct RowReader<'t>(std::marker::PhantomData<&'t ()>);
 
     // A stub for `serde` used when persistence is disabled.
     //

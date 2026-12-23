@@ -160,14 +160,25 @@ pub trait Configuration: Any + Sized {
     /// Serialize the output type using `serde`.
     ///
     /// Panics if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
-    fn serialize<S>(value: &Self::Output<'_>, serializer: S) -> Result<S::Ok, S::Error>
+    ///
+    /// `rows` is where the value names parts as rows (see [`crate::rows`]).
+    fn serialize<S>(
+        value: &Self::Output<'_>,
+        rows: &plumbing::RowWriter<'_>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
     where
         S: plumbing::serde::Serializer;
 
     /// Deserialize the output type using `serde`.
     ///
     /// Panics if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
-    fn deserialize<'de, D>(deserializer: D) -> Result<Self::Output<'static>, D::Error>
+    ///
+    /// `rows` is where the rows that the value names are found.
+    fn deserialize<'de, D>(
+        rows: &plumbing::RowReader<'_>,
+        deserializer: D,
+    ) -> Result<Self::Output<'static>, D::Error>
     where
         D: plumbing::serde::Deserializer<'de>;
 }
@@ -853,7 +864,11 @@ where
             return Some(crate::variants::of_bytes(&bytes));
         }
         let value = memo.value(zalsa)?;
-        crate::variants::of_serialized(|serializer| C::serialize(value, serializer))
+        {
+            // Compared as bytes: what is written is written in full, with no table of rows.
+            let rows = crate::rows::RowWriter::new(None);
+            crate::variants::of_serialized(|serializer| C::serialize(value, &rows, serializer))
+        }
     }
 
     fn location(&self) -> &'static crate::ingredient::Location {

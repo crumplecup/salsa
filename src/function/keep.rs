@@ -328,16 +328,21 @@ impl<C: super::Configuration> KeptMemo for super::memo::Memo<C> {
     fn written(&self, zalsa: &Zalsa<C::DbView>) -> Option<Vec<Id>> {
         match self.value(zalsa) {
             Some(value) => {
-                crate::variants::ids_written(|serializer| C::serialize(value, serializer))
+                let rows = crate::rows::RowWriter::new(None);
+                crate::variants::ids_written(|serializer| C::serialize(value, &rows, serializer))
             }
             None => {
-                let _rows =
-                    crate::rows::Scope::reading(&crate::rows::RowsIngredient::table_of(zalsa));
-                let decoded = C::deserialize(&mut rmp_serde::Deserializer::from_read_ref(
-                    self.encoded(zalsa.spill())?.as_ref(),
-                ))
+                let table = crate::rows::RowsIngredient::table_of(zalsa);
+                let _rows = crate::rows::Scope::reading(&table);
+                let decoded = C::deserialize(
+                    &crate::rows::RowReader::new(&table),
+                    &mut rmp_serde::Deserializer::from_read_ref(
+                        self.encoded(zalsa.spill())?.as_ref(),
+                    ),
+                )
                 .ok()?;
-                crate::variants::ids_written(|serializer| C::serialize(&decoded, serializer))
+                let rows = crate::rows::RowWriter::new(None);
+                crate::variants::ids_written(|serializer| C::serialize(&decoded, &rows, serializer))
             }
         }
     }

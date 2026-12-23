@@ -48,6 +48,7 @@ mod hygiene;
 mod input;
 mod interned;
 mod options;
+mod persist;
 mod retained;
 mod salsa_struct;
 mod salsa_value;
@@ -613,6 +614,19 @@ pub fn derive_retained(input: TokenStream) -> TokenStream {
 pub fn derive_immutable(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as syn::DeriveInput);
     match retained::immutable_derive(input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.into_compile_error().into(),
+    }
+}
+
+/// Derives [`salsa::Persist`]: the type is saved and restored with the rows of its database, each field given the context of the save
+/// or the restore. Every field is `Persist`; a field written `#[persist(serde)]` is written as serde writes it, for a part that names no rows.
+///
+/// [`salsa::Persist`]: https://docs.rs/salsa/latest/salsa/trait.Persist.html
+#[proc_macro_derive(Persist, attributes(persist))]
+pub fn derive_persist(input: TokenStream) -> TokenStream {
+    let input = syn::parse_macro_input!(input as syn::DeriveInput);
+    match persist::persist_derive(input) {
         Ok(tokens) => tokens.into(),
         Err(error) => error.into_compile_error().into(),
     }

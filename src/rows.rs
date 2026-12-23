@@ -795,6 +795,128 @@ pub fn with_scratch<T: Default + 'static, R>(then: impl FnOnce(&mut T) -> R) -> 
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// The capabilities of a save and of a read
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// What the code that saves a value is given to make rows with: the table of the database it is saving, for as long as `'t` is.
+///
+/// This is the context that [`Persist::save`](crate::Persist::save) takes in place of the thread's scope: a value that is
+/// saved is given the writer of the save, and passes it to the parts that it is made of, so the parts cannot be written to the table of
+/// another save, and a value that is written with no table is written with no writer.
+pub struct RowWriter<'t> {
+    table: &'t RowTable,
+    /// Whether rows are made: they are not where a save turned them off ([`set_writing`]) or where the save has no table.
+    enabled: bool,
+    /// What this save has decided of the things it met, by kind and address: found without asking the table's lock.
+    decided: RefCell<FxHashMap<(std::any::TypeId, usize), u32>>,
+}
+
+impl<'t> RowWriter<'t> {
+    /// A writer into `table`. `None` has the writer write everything in full.
+    pub(crate) fn new(table: Option<&'t RowTable>) -> RowWriter<'t> {
+        static NONE: std::sync::OnceLock<RowTable> = std::sync::OnceLock::new();
+        RowWriter {
+            enabled: table.is_some() && writing_enabled(),
+            table: table.unwrap_or_else(|| NONE.get_or_init(RowTable::default)),
+            decided: RefCell::default(),
+        }
+    }
+
+    /// A writer that has no table: what is written with it is written in full.
+    pub fn into_nothing() -> RowWriter<'static> {
+        RowWriter::new(None)
+    }
+
+    /// A writer into `table`, for a state that is saved outside a database (a test of how a value is written, say).
+    pub fn into_table(table: &'t RowTable) -> RowWriter<'t> {
+        Self::new(Some(table))
+    }
+
+    /// Whether [`intern`](Self::intern) gives rows: what is worth writing as a row is a question that costs something to ask, and
+    /// is not asked where there is no table.
+    pub fn is_writing(&self) -> bool {
+        self.enabled
+    }
+
+    /// The number of a row that holds `bytes`, made if there is none: `None` where rows are not made, where what is written has to
+    /// be the whole of it. A value that is written with rows must be read with them.
+    pub fn intern(&self, bytes: &[u8]) -> Option<RowId> {
+        self.enabled.then(|| self.table.intern(bytes))
+    }
+
+    /// What this save decided of the thing of kind `K` that is at `address`: see [`known`].
+    pub fn known<K: 'static>(&self, address: usize) -> Known {
+        if !self.enabled {
+            return Known::NoRows;
+        }
+        let key = (std::any::TypeId::of::<K>(), address);
+        if let Some(&value) = self.decided.borrow().get(&key) {
+            return Self::known_of(value);
+        }
+        match self.table.shared::<Remembered<K>>().get(address) {
+            None => Known::Unknown,
+            Some(row) => {
+                let value = row.unwrap_or(local::INLINE);
+                self.decided.borrow_mut().insert(key, value);
+                Self::known_of(value)
+            }
+        }
+    }
+
+    fn known_of(value: u32) -> Known {
+        if value == local::INLINE {
+            Known::Inline
+        } else {
+            Known::Row(RowId(value))
+        }
+    }
+
+    /// What was decided of the thing of kind `K` at `address`: that it is `row`, or that it is too small to be one (`None`).
+    pub fn remember<K: 'static>(&self, address: usize, row: Option<RowId>) {
+        if !self.enabled {
+            return;
+        }
+        let row = row.map(|row| row.0);
+        self.table.shared::<Remembered<K>>().insert(address, row);
+        self.decided.borrow_mut().insert(
+            (std::any::TypeId::of::<K>(), address),
+            row.unwrap_or(local::INLINE),
+        );
+    }
+}
+
+/// What the code that reads a value is given to find rows with: the table of the database that it is reading, for as long as `'t` is.
+pub struct RowReader<'t> {
+    table: &'t RowTable,
+}
+
+impl<'t> RowReader<'t> {
+    pub(crate) fn new(table: &'t RowTable) -> RowReader<'t> {
+        RowReader { table }
+    }
+
+    /// A reader of `table`, for a state that is restored outside a database.
+    pub fn of_table(table: &'t RowTable) -> RowReader<'t> {
+        Self::new(table)
+    }
+
+    /// What the row `row` holds, given to `then`: `None` if it has no such row, which a value that was not made by a save of this state
+    /// or one that it was restored from does not name.
+    pub fn read<R>(&self, row: RowId, then: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        self.table.read(row, then)
+    }
+
+    /// What `make` makes of the bytes of the row `row`, made once for the database and kept: see [`cached`].
+    pub fn cached<T: Clone + Send + Sync + 'static>(
+        &self,
+        row: RowId,
+        make: impl FnOnce(&[u8]) -> Option<T>,
+    ) -> Option<T> {
+        self.table.cached(row, make)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // The table as an ingredient of the database
 // ---------------------------------------------------------------------------------------------------------------------
 

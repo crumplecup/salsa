@@ -522,12 +522,17 @@ macro_rules! setup_tracked_fn {
 
                 fn serialize<S: $zalsa::serde::Serializer>(
                     value: &Self::Output<'_>,
+                    rows: &$zalsa::RowWriter<'_>,
                     serializer: S,
                 ) -> ::std::result::Result<S::Ok, S::Error> {
                     $zalsa::macro_if! {
                         if $persist {
-                            $zalsa::serde::Serialize::serialize(value, serializer)
+                            {
+                                use $zalsa::persist_dispatch::{SaveByPersist as _, SaveBySerde as _, SaveOf};
+                                (&SaveOf(value)).save_value(rows, serializer)
+                            }
                         } else {
+                            let _ = (rows, value, serializer);
                             ::std::result::Result::Err(<S::Error as $zalsa::serde::ser::Error>::custom(
 "this value is not marked with the `persist` attribute, so it cannot be serialized"))
                         }
@@ -535,12 +540,17 @@ macro_rules! setup_tracked_fn {
                 }
 
                 fn deserialize<'de, D: $zalsa::serde::Deserializer<'de>>(
+                    rows: &$zalsa::RowReader<'_>,
                     deserializer: D,
                 ) -> ::std::result::Result<Self::Output<'static>, D::Error> {
                     $zalsa::macro_if! {
                         if $persist {
-                            $zalsa::serde::Deserialize::deserialize(deserializer)
+                            {
+                                use $zalsa::persist_dispatch::{LoadByPersist as _, LoadBySerde as _, LoadOf};
+                                (&LoadOf::<Self::Output<'static>>::new()).load_value(rows, deserializer)
+                            }
                         } else {
+                            let _ = (rows, deserializer);
                             ::std::result::Result::Err(<D::Error as $zalsa::serde::de::Error>::custom(
 "this value is not marked with the `persist` attribute, so it cannot be deserialized"))
                         }

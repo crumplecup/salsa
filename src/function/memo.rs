@@ -796,7 +796,11 @@ impl<C: Configuration> Memo<C> {
         }
         if let Some(value) = self.value.as_ref() {
             let mut bytes = Vec::new();
-            if let Err(source) = C::serialize(value, &mut rmp_serde::Serializer::new(&mut bytes)) {
+            // A spilled value is written in full: the store holds no table.
+            let rows = crate::rows::RowWriter::new(None);
+            if let Err(source) =
+                C::serialize(value, &rows, &mut rmp_serde::Serializer::new(&mut bytes))
+            {
                 if batch.ignore_encode_errors {
                     return Ok(false);
                 }
@@ -899,10 +903,14 @@ fn restore<C: Configuration>(
         }
     };
     // The value may name rows of the table of the database that is reading it: the one `zalsa` is the state of.
-    let _rows = crate::rows::Scope::reading(&crate::rows::RowsIngredient::table_of(zalsa));
+    let table = crate::rows::RowsIngredient::table_of(zalsa);
+    let _rows = crate::rows::Scope::reading(&table);
     // What is decoded is the value of a memo, which the walk of the memos keeps the handles of.
     let _decoding = crate::restoring::Decoding::of_a_value_the_walk_keeps();
-    match C::deserialize(&mut rmp_serde::Deserializer::from_read_ref(bytes)) {
+    match C::deserialize(
+        &crate::rows::RowReader::new(&table),
+        &mut rmp_serde::Deserializer::from_read_ref(bytes),
+    ) {
         Ok(value) => Ok(value),
         Err(source) => Err(crate::SpillError::new(
             crate::SpillErrorKind::Decode,
@@ -1164,9 +1172,12 @@ pub(crate) mod persistence {
         where
             S: serde::Serializer,
         {
-            struct SerializeValue<'me, 'db, C: Configuration>(&'me C::Output<'db>);
+            struct SerializeValue<'me, 'db, 't, C: Configuration>(
+                &'me C::Output<'db>,
+                &'me crate::rows::RowWriter<'t>,
+            );
 
-            impl<C> serde::Serialize for SerializeValue<'_, '_, C>
+            impl<C> serde::Serialize for SerializeValue<'_, '_, '_, C>
             where
                 C: Configuration,
             {
@@ -1174,7 +1185,7 @@ pub(crate) mod persistence {
                 where
                     S: serde::Serializer,
                 {
-                    C::serialize(self.0, serializer)
+                    C::serialize(self.0, self.1, serializer)
                 }
             }
 
@@ -1215,7 +1226,8 @@ pub(crate) mod persistence {
                         }
                         _ => crate::rows::Scope::none(),
                     };
-                    SerializeValue::<C>(value)
+                    let writer = crate::rows::RowWriter::new(rows.map(|table| &**table));
+                    SerializeValue::<C>(value, &writer)
                         .serialize(&mut rmp_serde::Serializer::new(&mut *owned))
                         .map_err(|source| {
                             crate::save::encode_error(
@@ -1496,14 +1508,21 @@ mod _memory_usage {
             unimplemented!()
         }
 
-        fn serialize<S>(_: &Self::Output<'_>, _: S) -> Result<S::Ok, S::Error>
+        fn serialize<S>(
+            _: &Self::Output<'_>,
+            _: &plumbing::RowWriter<'_>,
+            _: S,
+        ) -> Result<S::Ok, S::Error>
         where
             S: plumbing::serde::Serializer,
         {
             unimplemented!()
         }
 
-        fn deserialize<'de, D>(_: D) -> Result<Self::Output<'static>, D::Error>
+        fn deserialize<'de, D>(
+            _: &plumbing::RowReader<'_>,
+            _: D,
+        ) -> Result<Self::Output<'static>, D::Error>
         where
             D: plumbing::serde::Deserializer<'de>,
         {
