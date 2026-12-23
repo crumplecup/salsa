@@ -42,7 +42,6 @@ returned_by_pointer!(
 held_to!(
     // Returned by the door of a detached handle, which is cold.
     crate::AttachError => 1,
-    crate::OtherStorage => 1,
     crate::UnknownStruct => 1,
     crate::NoQueryRunning => 1,
     crate::OwnershipRegistrationError => 1,

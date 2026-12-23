@@ -1176,6 +1176,19 @@ inlining the immortal-kind open. Design consequence for the macros: a handle tha
 is generic over its database, so the macro writes the `Db` where the user wrote `_` (as it already writes `'db` for an elided lifetime).
 One live storage per `Db` type (a lease taken where the storage is made, not by the staged storage of a restore) is what makes the type an identity.
 
+**Built (2026-12-23): storage identity as a type.** `Detached<D, Db>` names its database by type and holds only the id (8 bytes, was 12); the
+storage nonce is gone from it, and with it `OtherStorage`, `AttachError::OtherStorage`, `to_db`'s `Result`, the `INTO` thread-local of a
+restore, the attach nonce and `attached_nonce`, and the assert in `Movement::player` that a player's handle is of the movement's storage.
+What makes the type an identity is a `Lease<Db>` taken where a storage is made (`Zalsa::new`; the storage a restore stages takes none): one
+cold check, at the one place, replaces every per-use comparison, and a second live storage of one `Db` type is a panic at its creation that
+says to give it a type of its own. A tracked fn that returns a handle writes `_` for its database (`-> Detached<Node<'static>, _>`) and the
+macro writes the `Db` there, as it writes `'db` for an elided lifetime. Misuse that was a runtime `Err` is a type error
+(`tests/compile-fail/detached_of_another_database.rs`); the tests that built a second database of one type to see that error now use a type
+of their own, or are gone where the case cannot be built. Open: a struct field that names a handle names the concrete database, and a query
+generic over `impl Needs` cannot read it (E0308), so a query that reads such a field is written over the one database it is of; the
+`SharedBox` publication check (`delete.rs`) still compares a nonce and can become a type the same way; the interned kind's fields and
+memos holding lifetime-free handles, which is what removes `Retained`/`SalsaValue`, is next.
+
 What cannot ride in a plain `&Db` is a generative brand: `'b` has to be fresh per door, which is a closure (`with_session`, `with_query`) and
 not a value, so a plain `&Db` can only be turned into a proof at an entry, never carry one. What that leaves for the plain door is the
 `foreign_handle`/`foreign_struct` panic, which goes with the last plain door (a read that takes `&Db`), and not an `unsafe`.

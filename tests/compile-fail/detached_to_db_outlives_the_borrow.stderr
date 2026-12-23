@@ -1,8 +1,8 @@
 error[E0515]: cannot return value referencing local variable `db`
   --> tests/compile-fail/detached_to_db_outlives_the_borrow.rs:23:5
    |
-23 |     kept.to_db(&db).unwrap()
-   |     ^^^^^^^^^^^---^^^^^^^^^^
+23 |     kept.to_db(&db)
+   |     ^^^^^^^^^^^---^
    |     |          |
    |     |          `db` is borrowed here
    |     returns a value referencing data owned by the current function

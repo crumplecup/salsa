@@ -170,18 +170,13 @@ mod tests {
         claim
     }
 
-    /// An output is read by the ingredient it was found in and no other: the ingredient is not an argument that could be another, so
-    /// what remains to check is that a second database with its own output of the same kind does not change what the first reads.
+    /// An output is read by the ingredient it was found in and no other: the ingredient is not an argument that could be another.
     #[test]
     fn output_fingerprint_is_of_its_own_ingredient() {
         crate::in_execution(|| {
             let db = TestDb::default();
             let source = Source::new(&db, "first".into());
             make(&db, source);
-            let other = TestDb::default();
-            let other_source = Source::new(&other, "other".into());
-            let other_output = make(&other, other_source);
-            let borrowed = other_output.value(&other);
 
             let claim = claim(&db, source);
             let outputs = ClaimedOutputs::new(&claim).unwrap();
@@ -189,7 +184,6 @@ mod tests {
             let output = outputs.get(0).unwrap();
             let fingerprint = output.fingerprint().unwrap();
             assert_eq!(output.fingerprint(), Some(fingerprint));
-            assert_eq!(borrowed, "other");
         });
     }
 
@@ -209,31 +203,6 @@ mod tests {
             let updated = make(&db, source);
             assert_eq!(updated.as_id(), old);
             assert_eq!(updated.value(&db), "second");
-        });
-    }
-
-    #[test]
-    fn output_membership_rejects_a_claim_from_foreign_synchronization() {
-        crate::in_execution(|| {
-            let db = TestDb::default();
-            let source = Source::new(&db, "first".into());
-            make(&db, source);
-            let other = TestDb::default();
-            let other_source = Source::new(&other, "other".into());
-            make(&other, other_source);
-            let foreign = make::fn_ingredient_(&other, other.zalsa());
-            let own = make::fn_ingredient_(&db, db.zalsa()).ingredient();
-            let slot = own.memo_slot(db.zalsa(), source.as_id()).unwrap();
-            let ClaimResult::Claimed(claim) = foreign.sync_table.try_claim(
-                db.zalsa(),
-                db.zalsa_local(),
-                source.as_id(),
-                slot.claim_cell(),
-                Reentrancy::Deny,
-            ) else {
-                panic!("the fixture query is idle");
-            };
-            assert!(ClaimedOutputs::new(&claim).is_none());
         });
     }
 

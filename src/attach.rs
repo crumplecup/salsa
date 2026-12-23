@@ -5,8 +5,6 @@
 use std::cell::Cell;
 use std::ptr::NonNull;
 
-use crate::nonce::Nonce;
-use crate::zalsa::StorageNonce;
 use crate::{
     Database,
     zalsa::Zalsa,
@@ -38,7 +36,6 @@ struct Attached {
 #[derive(Clone, Copy)]
 struct Handle {
     local: NonNull<ZalsaLocal>,
-    nonce: Nonce<StorageNonce>,
 }
 
 /// Clears an attachment installed on a previously empty thread.
@@ -83,11 +80,7 @@ impl Attached {
     }
 
     #[inline]
-    fn attach<'db, Db: Database>(
-        &self,
-        db: &'db Db,
-        local: &'db ZalsaLocal,
-    ) -> Option<RootGuard<'db>> {
+    fn attach<'db>(&self, local: &'db ZalsaLocal) -> Option<RootGuard<'db>> {
         // HasStorage requires an owned Storage<Self>, and its ZalsaLocal is unique.
         // A borrowed local is never null, so one comparison covers an empty slot.
         let current = self
@@ -99,17 +92,13 @@ impl Attached {
         }
 
         std::hint::cold_path();
-        self.attach_unattached(db, local)
+        self.attach_unattached(local)
     }
 
     /// [`Self::attach`] once the thread is known not to be attached to `local`'s database: it may be
     /// attached to another, or to none.
     #[inline]
-    fn attach_unattached<'db, Db: Database>(
-        &self,
-        db: &'db Db,
-        local: &'db ZalsaLocal,
-    ) -> Option<RootGuard<'db>> {
+    fn attach_unattached<'db>(&self, local: &'db ZalsaLocal) -> Option<RootGuard<'db>> {
         if let Some(current) = self.database.get() {
             panic!(
                 "Cannot change database mid-query. current: {:?}, new: {:?}",
@@ -119,7 +108,6 @@ impl Attached {
         }
         self.database.set(Some(Handle {
             local: NonNull::from(local),
-            nonce: db.zalsa().nonce(),
         }));
         Some(RootGuard(local))
     }
@@ -148,7 +136,6 @@ impl Attached {
 
         let handle = Handle {
             local: NonNull::from(local),
-            nonce: db.zalsa().nonce(),
         };
         let _guard = DbGuard {
             attached: self,
@@ -179,7 +166,7 @@ impl Attached {
 /// Panics if a different database has already been attached.
 #[inline]
 pub fn attach<R, Db: Database>(db: &Db, op: impl FnOnce() -> R) -> R {
-    let _guard = ATTACHED.with(|a| a.attach(db, db.zalsa_local()));
+    let _guard = ATTACHED.with(|a| a.attach(db.zalsa_local()));
     op()
 }
 
@@ -191,7 +178,7 @@ pub fn attach_query<'db, R, Db: Database>(
     op: impl FnOnce(&'db Zalsa<Db>, &'db DbLocal<Db>) -> R,
 ) -> R {
     let (zalsa, local) = db.zalsas();
-    let _guard = ATTACHED.with(|a| a.attach(db, local));
+    let _guard = ATTACHED.with(|a| a.attach(local));
     op(zalsa, local)
 }
 
@@ -211,7 +198,7 @@ pub fn attach_query<'db, R, Db: Database>(
         if a.is_attached_to(local) {
             None
         } else {
-            attach_root(a, db, local)
+            attach_root(a, local)
         }
     });
     op(zalsa, local)
@@ -220,12 +207,8 @@ pub fn attach_query<'db, R, Db: Database>(
 /// Attaches a thread that has no database.
 #[cfg(feature = "persistence")]
 #[inline(never)]
-fn attach_root<'db, Db: Database>(
-    attached: &Attached,
-    db: &'db Db,
-    local: &'db ZalsaLocal,
-) -> Option<RootGuard<'db>> {
-    attached.attach_unattached(db, local)
+fn attach_root<'db>(attached: &Attached, local: &'db ZalsaLocal) -> Option<RootGuard<'db>> {
+    attached.attach_unattached(local)
 }
 
 /// Attach the database to the current thread and execute `op`.
@@ -248,14 +231,5 @@ pub fn with_attached_local<R>(op: impl FnOnce(&ZalsaLocal) -> R) -> Option<R> {
     ATTACHED.with(
         #[inline]
         |a| a.with_local(op),
-    )
-}
-
-/// The nonce of the storage that is attached to this thread, if one is.
-#[inline]
-pub fn attached_nonce() -> Option<Nonce<StorageNonce>> {
-    ATTACHED.with(
-        #[inline]
-        |a| a.database.get().map(|handle| handle.nonce),
     )
 }

@@ -1,0 +1,15 @@
+error[E0308]: mismatched types
+  --> tests/compile-fail/detached_of_another_database.rs:26:69
+   |
+26 |     let _ = salsa::with_session(b, |session| session.attach::<Cell>(kept));
+   |                                                      -------------- ^^^^ expected `Detached<Cell, DbB>`, found `Detached<Cell, DbA>`
+   |                                                      |
+   |                                                      arguments to this method are incorrect
+   |
+   = note: expected struct `Detached<Cell, DbB>`
+              found struct `Detached<Cell, DbA>`
+note: method defined here
+  --> src/session.rs
+   |
+   |     pub fn attach<S: Detachable + crate::salsa_struct::InDb<Db>>(
+   |            ^^^^^^

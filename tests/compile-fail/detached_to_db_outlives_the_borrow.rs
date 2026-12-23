@@ -17,10 +17,10 @@ struct Node<'db> {
     weight: u32,
 }
 
-fn escape(kept: Detached<Node<'static>>) -> Node<'static> {
+fn escape(kept: Detached<Node<'static>, TestDb>) -> Node<'static> {
     let db = TestDb::default();
     // What is found again is for as long as the database is borrowed, and no longer.
-    kept.to_db(&db).unwrap()
+    kept.to_db(&db)
 }
 
 fn main() {}

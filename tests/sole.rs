@@ -12,6 +12,23 @@ struct TestDb {
 
 impl salsa::Database for TestDb {}
 
+/// Other databases that exist beside it: a storage is one for each type of database.
+#[salsa::db(jars())]
+#[derive(Default, Clone)]
+struct OtherDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for OtherDb {}
+
+#[salsa::db(jars())]
+#[derive(Default, Clone)]
+struct MakerDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for MakerDb {}
+
 #[test]
 fn sole_is_given_only_to_the_one_database() {
     let mut db = TestDb::default();
@@ -20,7 +37,7 @@ fn sole_is_given_only_to_the_one_database() {
         assert!(exclusive.sole().is_some(), "the only database is sole");
     }
 
-    let other = TestDb::default();
+    let other = OtherDb::default();
     {
         let exclusive = db.exclusive();
         assert!(exclusive.sole().is_none(), "another database exists");
@@ -33,7 +50,7 @@ fn sole_is_given_only_to_the_one_database() {
         // While it is held, a database cannot be made: do it from another thread and see that it waits.
         let (sender, receiver) = std::sync::mpsc::channel();
         let maker = std::thread::spawn(move || {
-            let made = TestDb::default();
+            let made = MakerDb::default();
             sender.send(()).unwrap();
             drop(made);
         });

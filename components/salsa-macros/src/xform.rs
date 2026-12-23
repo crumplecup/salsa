@@ -6,6 +6,49 @@ use syn::spanned::Spanned;
 use syn::visit::Visit;
 use syn::visit_mut::VisitMut;
 
+/// Writes the database where a type says `_`: a type that names the database it is of (a kept handle, `Detached<S, _>`) is written in a
+/// function that is generic over its database, so the function says it, the way it says `'db` where a lifetime is elided.
+pub(crate) struct InferToDb<'a>(pub(crate) &'a syn::Ident);
+
+impl InferToDb<'_> {
+    pub fn in_type(mut self, ty: &syn::Type) -> syn::Type {
+        let mut ty = ty.clone();
+        self.visit_type_mut(&mut ty);
+        ty
+    }
+}
+
+impl syn::visit_mut::VisitMut for InferToDb<'_> {
+    fn visit_type_mut(&mut self, ty: &mut syn::Type) {
+        if matches!(ty, syn::Type::Infer(_)) {
+            let db = self.0;
+            *ty = syn::parse_quote!(#db);
+        } else {
+            syn::visit_mut::visit_type_mut(self, ty);
+        }
+    }
+}
+
+/// Whether a function's types (its arguments after the database, and its output) say `_` for the database.
+pub(crate) fn says_infer_db(sig: &syn::Signature) -> bool {
+    struct Finder(bool);
+    impl<'ast> Visit<'ast> for Finder {
+        fn visit_type_infer(&mut self, _: &'ast syn::TypeInfer) {
+            self.0 = true;
+        }
+    }
+    let mut finder = Finder(false);
+    for arg in sig.inputs.iter().skip(1) {
+        if let syn::FnArg::Typed(typed) = arg {
+            finder.visit_type(&typed.ty);
+        }
+    }
+    if let syn::ReturnType::Type(_, ty) = &sig.output {
+        finder.visit_type(ty);
+    }
+    finder.0
+}
+
 /// Rewrites elided lifetimes (`'_`) to a concrete `'db` lifetime.
 ///
 /// Higher-ranked lifetimes introduced by `for<..>` binders on function pointers

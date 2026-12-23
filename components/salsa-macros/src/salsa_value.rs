@@ -302,21 +302,22 @@ fn replace_self_type(ty: &syn::Type, self_type: &syn::Type) -> syn::Type {
 pub(crate) fn assert_salsa_value_or_static(
     db_lt: &syn::Lifetime,
     zalsa: &syn::Ident,
+    db: &syn::Ident,
     ty: &syn::Type,
 ) -> TokenStream {
     // Prefer the direct bound when the return type names the database lifetime,
     // so rustc reports a missing `SalsaValue` impl instead of a failed `'static` fallback.
     if crate::xform::uses_lifetime(ty, db_lt) {
-        return assert_tracked_output_is_salsa_value(db_lt, zalsa, ty);
+        return assert_tracked_output_is_salsa_value(db_lt, zalsa, db, ty);
     }
 
     let assertion = assert_salsa_value_or_static_expr(db_lt, zalsa, ty);
     quote! {
-        fn _assert_output_is_salsa_value_or_static() {
+        fn _assert_output_is_salsa_value_or_static<#db: 'static>() {
             use #zalsa::{SalsaValueDispatch, SalsaValueFallback as _};
             #assertion
         }
-        let _ = _assert_output_is_salsa_value_or_static;
+        let _ = _assert_output_is_salsa_value_or_static::<()>;
     }
 }
 
@@ -382,6 +383,7 @@ pub(crate) fn assert_salsa_value_field_with_proof(
 fn assert_tracked_output_is_salsa_value(
     db_lt: &syn::Lifetime,
     zalsa: &syn::Ident,
+    db: &syn::Ident,
     ty: &syn::Type,
 ) -> TokenStream {
     if is_db_reference(ty, db_lt) {
@@ -398,10 +400,10 @@ fn assert_tracked_output_is_salsa_value(
         #zalsa::assert_salsa_value::<#ty>();
     };
     quote! {
-        fn _assert_output_is_salsa_value<#assertion_lifetime>() {
+        fn _assert_output_is_salsa_value<#assertion_lifetime, #db: 'static>() {
             #assertion
         }
-        let _ = _assert_output_is_salsa_value;
+        let _ = _assert_output_is_salsa_value::<()>;
     }
 }
 

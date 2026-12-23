@@ -38,7 +38,7 @@ struct Node<'db> {
 
 /// What rust-analyzer does with a lifetime-erased id: makes the struct and keeps the name of it as data.
 #[salsa::tracked(returns(copy))]
-fn make_node(db: &impl Needs, cell: Cell) -> Detached<Node<'static>> {
+fn make_node(db: &impl Needs, cell: Cell) -> Detached<Node<'static>, _> {
     salsa::with_query(db, |query| {
         MADE.fetch_add(1, Ordering::SeqCst);
         let node = Node::new_in(query, *cell.value(db) + 100);
@@ -56,7 +56,7 @@ fn make_node(db: &impl Needs, cell: Cell) -> Detached<Node<'static>> {
 #[salsa::tracked(returns(copy))]
 fn read_node(db: &impl Needs, cell: Cell) -> u32 {
     let handle = make_node(db, cell);
-    *handle.to_db(db).unwrap().weight(db)
+    *handle.to_db(db).weight(db)
 }
 
 #[test]
@@ -67,7 +67,7 @@ fn a_query_makes_a_struct_and_gives_back_a_handle_that_is_found_again() {
 
     // Found again with no session and no query, as the handle is data.
     let dyn_db = &db;
-    assert_eq!(*handle.to_db(dyn_db).unwrap().weight(dyn_db), 105);
+    assert_eq!(*handle.to_db(dyn_db).weight(dyn_db), 105);
 
     // And in a session, where it is a key.
     let got = salsa::with_session(dyn_db, |session| {

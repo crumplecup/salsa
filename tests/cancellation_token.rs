@@ -208,7 +208,7 @@ fn switching_to_a_database_at_the_same_address() {
     let inner = &outer.inner;
     assert!(std::ptr::addr_eq(&outer, inner));
 
-    let nonce = || salsa::attached_nonce().unwrap();
+    let nonce = || salsa::with_attached_local(|local| std::ptr::from_ref(local) as usize).unwrap();
     salsa::attach(&outer, || {
         let outer_nonce = nonce();
         outer.cancellation_token().cancel();
@@ -256,14 +256,22 @@ fn nested_attachment_keeps_cancellation_until_outer_detach() {
     });
 
     assert!(!token.is_cancelled());
-    assert!(salsa::attached_nonce().is_none());
+    assert!(salsa::with_attached_local(|_| ()).is_none());
 }
 
 #[test]
 #[should_panic(expected = "Cannot change database mid-query")]
 fn nested_attachment_rejects_another_database() {
+    #[salsa::db]
+    #[derive(Default)]
+    struct Another {
+        storage: salsa::Storage<Self>,
+    }
+
+    impl salsa::Database for Another {}
+
     let db = LoggerDatabase::default();
-    let other = LoggerDatabase::default();
+    let other = Another::default();
     let view = &db;
 
     salsa::attach(view, || salsa::attach(&other, || ()));

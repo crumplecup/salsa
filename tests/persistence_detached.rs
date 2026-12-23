@@ -22,7 +22,7 @@ struct Number {
 static RUNS: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(persist)]
-fn kept(db: &impl Needs, number: Number) -> Detached<Number> {
+fn kept(db: &impl Needs, number: Number) -> Detached<Number, _> {
     RUNS.fetch_add(1, Ordering::Relaxed);
     salsa::with_session(db, |session| session.detach(session.adopt(number).unwrap())).unwrap()
 }
@@ -44,6 +44,8 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
 
     let json = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
 
+    // A storage is one for each type of database, so the saved one ends before the one it is restored into begins.
+    drop(db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
@@ -51,11 +53,11 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
     )
     .unwrap();
 
-    // The memo was restored, so the query does not run again, and what it gave is of this storage and not of the saved one.
+    // The memo was restored, so the query does not run again, and what it gave is the handle of the storage of its type, as it was.
     let after = *kept(&restored, number);
     assert_eq!(RUNS.load(Ordering::Relaxed), 1, "the memo was restored");
     assert_eq!(after.id(), before.id());
-    assert_ne!(after, before, "the saved storage is not the restored one");
+    assert_eq!(after, before, "the handle is of the type's storage");
     let value = salsa::with_session(&restored, |session| {
         let slot = session.slotted(session.attach::<Number>(after).unwrap());
         *Number::value_in(slot, session)
@@ -66,7 +68,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own() {
 static SEGMENT_RUNS: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(persist)]
-fn kept_in_segments(db: &impl Needs, number: Number) -> Detached<Number> {
+fn kept_in_segments(db: &impl Needs, number: Number) -> Detached<Number, _> {
     SEGMENT_RUNS.fetch_add(1, Ordering::Relaxed);
     salsa::with_session(db, |session| session.detach(session.adopt(number).unwrap())).unwrap()
 }
@@ -89,6 +91,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
     )
     .unwrap();
 
+    drop(db);
     let mut restored = Db::default();
     let header: salsa::SegmentHeader = rmp_serde::from_slice(&header).unwrap();
     for (index, bytes) in &segments {
@@ -109,7 +112,7 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
         "the memo was restored"
     );
     assert_eq!(after.id(), before.id());
-    assert_ne!(after, before);
+    assert_eq!(after, before);
     let value = salsa::with_session(&restored, |session| {
         let slot = session.slotted(session.attach::<Number>(after).unwrap());
         *Number::value_in(slot, session)
@@ -120,9 +123,10 @@ fn a_detached_handle_in_a_memo_is_the_restored_storages_own_when_restored_in_seg
 /// A handle is of a storage, and is read only where there is one: from bytes with no state restored and no database attached it is
 /// an error, not a handle of nowhere.
 #[test]
-fn a_detached_handle_is_not_read_where_there_is_no_storage() {
-    let error = serde_json::from_str::<Detached<Number>>("1").unwrap_err();
-    assert!(error.to_string().contains("detached handle"), "{error}");
+fn a_detached_handle_is_read_as_its_id_with_no_storage_to_say() {
+    // Which storage a handle is of is its type, so reading one asks nothing of the thread.
+    let kept = serde_json::from_str::<Detached<Number, Db>>("1").unwrap();
+    assert_eq!(serde_json::to_string(&kept).unwrap(), "1");
 }
 
 /// Collects the header and each ingredient as the bytes MessagePack writes.

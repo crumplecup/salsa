@@ -98,10 +98,12 @@ pub trait ZalsaDatabase: Any + Sized + crate::storage_layout::HasJars {
 type PendingReads<Db> = Vec<(IngredientIndex, Vec<(Id, crate::variants::Read<Db>)>)>;
 
 /// Nonce type representing the underlying database storage.
+#[cfg(feature = "persistence")]
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StorageNonce;
 
 // Generator for storage nonces.
+#[cfg(feature = "persistence")]
 static NONCE: crate::nonce::NonceGenerator<StorageNonce> = crate::nonce::NonceGenerator::new();
 
 /// What an [`IngredientIndex`] says of the ingredient it names.
@@ -307,8 +309,9 @@ pub(crate) struct Store<Db: crate::storage_layout::HasJars> {
     /// Each handle gets its own runtime, but the runtimes have shared state between them.
     runtime: Runtime,
 
-    /// Storages are told apart by it: by the memos and free slots that restoration can move between them with `persistence`,
-    /// and by a [`Detached`](crate::Detached) handle, which says whose it is.
+    /// Storages are told apart by it: by the memos and free slots that restoration can move between them with `persistence`. (A
+    /// [`Detached`](crate::Detached) handle does not use it: it names its storage by the type of its database.)
+    #[cfg(feature = "persistence")]
     nonce: crate::nonce::Nonce<StorageNonce>,
 
     /// Strong ownership of all tables referenced by this runtime. The global
@@ -418,6 +421,10 @@ pub struct Zalsa<Db: crate::storage_layout::HasJars> {
     /// This storage, counted among the databases that exist (see [`crate::Sole`]).
     _exists: crate::database::Exists,
 
+    /// The one storage of this type of database that is alive: what makes a handle of `Db` a handle of this storage. A storage that a
+    /// restore stages has none, and is never alive beside this one.
+    _lease: Option<crate::database::Lease<Db>>,
+
     /// Registered accumulator types can emit values on a later execution even
     /// when every currently cached query has an empty accumulator map.
     #[cfg(all(feature = "accumulator", feature = "persistence"))]
@@ -506,14 +513,25 @@ impl<Db: Database> Zalsa<Db> {
         events: <Db as crate::storage_layout::HasJars>::Events,
         spill: <Db as crate::storage_layout::HasJars>::Spill,
     ) -> Self {
-        Self::with_events(Some(events), spill)
+        Self::with_events(Some(events), spill, true)
+    }
+
+    /// A storage that takes no lease, for a test that needs two of one type of database beside each other (what the types otherwise
+    /// make unrepresentable): the internal checks that are meant for it are made on storages that are not of one database.
+    #[cfg(all(test, feature = "persistence"))]
+    pub(crate) fn new_unleased(
+        events: <Db as crate::storage_layout::HasJars>::Events,
+        spill: <Db as crate::storage_layout::HasJars>::Spill,
+    ) -> Self {
+        Self::with_events(Some(events), spill, false)
     }
 
     fn with_events(
         events: Option<<Db as crate::storage_layout::HasJars>::Events>,
         spill: <Db as crate::storage_layout::HasJars>::Spill,
+        lease: bool,
     ) -> Self {
-        let this = Self::with_jars(events, spill, <Db::Jars as Jars<Db>>::build());
+        let this = Self::with_jars(events, spill, lease, <Db::Jars as Jars<Db>>::build());
         #[cfg(feature = "statistics")]
         for at in 0..<Db::Jars as Jars<Db>>::COUNT {
             let index = IngredientIndex::at(at);
@@ -525,6 +543,7 @@ impl<Db: Database> Zalsa<Db> {
     fn with_jars(
         events: Option<<Db as crate::storage_layout::HasJars>::Events>,
         spill: <Db as crate::storage_layout::HasJars>::Spill,
+        lease: bool,
         jars: Db::Jars,
     ) -> Self {
         #[cfg(not(feature = "persistence"))]
@@ -538,11 +557,13 @@ impl<Db: Database> Zalsa<Db> {
 
         Self {
             _exists: crate::database::Exists::new(),
+            _lease: lease.then(crate::database::Lease::take),
             #[cfg(all(feature = "accumulator", feature = "persistence"))]
             has_accumulators,
             store: Store {
                 ingredients_vec: jars,
                 runtime: Runtime::default(),
+                #[cfg(feature = "persistence")]
                 nonce: NONCE.nonce(),
                 #[cfg(feature = "persistence")]
                 restored_dependency_sets: Vec::new(),
@@ -579,7 +600,7 @@ impl<Db: Database> Zalsa<Db> {
     /// Build empty storage with the same ingredient layout and host policies.
     #[cfg(feature = "persistence")]
     pub(crate) fn stage_restore(&self) -> Self {
-        let mut staged = Self::with_events(None, self.spill.clone());
+        let mut staged = Self::with_events(None, self.spill.clone(), false);
         self.store.ingredients_vec.zip_each_mut(
             &mut staged.store.ingredients_vec,
             &mut CopyRestoreConfiguration,
@@ -608,6 +629,7 @@ impl<Db: Database> Zalsa<Db> {
         staged
     }
 
+    #[cfg(feature = "persistence")]
     pub(crate) fn nonce(&self) -> crate::nonce::Nonce<StorageNonce> {
         self.store.nonce
     }

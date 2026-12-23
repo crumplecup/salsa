@@ -857,8 +857,7 @@ mod persistence {
         {
             let _blobs = crate::blob::Reading::enter(header._format.blobs());
             let zalsa = self.zalsa_mut();
-            let _restoring =
-                crate::stamps::Restoring::enter(header.runtime.current_revision(), zalsa.nonce());
+            let _restoring = crate::stamps::Restoring::enter(header.runtime.current_revision());
             // The pages the header lists are made before the first slot is written; once they are, this finds them there, so each segment
             // may be the first this database is given.
             zalsa
@@ -1189,10 +1188,8 @@ mod persistence {
                     actual: index,
                 }));
             }
-            let _restoring = crate::stamps::Restoring::enter(
-                self.header.runtime.current_revision(),
-                staged.nonce(),
-            );
+            let _restoring =
+                crate::stamps::Restoring::enter(self.header.runtime.current_revision());
             let _blobs = crate::blob::Reading::enter(self.header._format.blobs());
             let index = IngredientIndex::from_stored(index); // validated by begin_restore
             let result = staged
@@ -1377,8 +1374,7 @@ mod persistence {
             self.0
                 .restore_pages(&pages)
                 .map_err(crate::restore::state_error)?;
-            let _restoring =
-                crate::stamps::Restoring::enter(runtime.current_revision(), self.0.nonce());
+            let _restoring = crate::stamps::Restoring::enter(runtime.current_revision());
             let _blobs = crate::blob::Reading::enter(format.blobs());
             let () = seq
                 .next_element_seed(DeserializeIngredients(self.0))?
@@ -1442,10 +1438,8 @@ mod persistence {
                                 "the runtime must come before the ingredients",
                             ));
                         };
-                        let _restoring = crate::stamps::Restoring::enter(
-                            Runtime::current_revision(runtime),
-                            self.0.nonce(),
-                        );
+                        let _restoring =
+                            crate::stamps::Restoring::enter(Runtime::current_revision(runtime));
                         let _blobs =
                             crate::blob::Reading::enter(format.is_some_and(FormatVersion::blobs));
                         ingredients = Some(map.next_value_seed(DeserializeIngredients(self.0))?);
@@ -1927,6 +1921,50 @@ pub struct Exclusive<'db, Db: Database> {
 impl<Db: Database> std::fmt::Debug for Exclusive<'_, Db> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("Exclusive").finish()
+    }
+}
+
+/// The storages that are alive, by the type of their database: at most one of each.
+///
+/// What a handle names is a storage of a database *type*, which is a fact of the type only if there is not another alive: with one,
+/// a handle of `Db` is of the storage of `Db`, and nothing is compared where one is read. It is taken where a storage is made, the one cold
+/// place, and the storage that a restore stages does not take it (it becomes the storage's contents and never exists beside it).
+pub(crate) struct Lease<Db>(std::any::TypeId, std::marker::PhantomData<fn() -> Db>);
+
+static LEASED: std::sync::Mutex<Vec<std::any::TypeId>> = std::sync::Mutex::new(Vec::new());
+
+impl<Db: 'static> Lease<Db> {
+    /// The lease of `Db`'s storage.
+    ///
+    /// # Panics
+    ///
+    /// If a storage of `Db` is alive: a database that is made while another of its type exists names handles that the first one's do not
+    /// tell apart, so it is a type of its own (a tag in the type, for as many as are alive together).
+    #[track_caller]
+    pub(crate) fn take() -> Self {
+        let id = std::any::TypeId::of::<Db>();
+        let mut leased = LEASED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(
+            !leased.contains(&id),
+            "a storage of `{}` is alive: give each database that is alive together its own type",
+            std::any::type_name::<Db>()
+        );
+        leased.push(id);
+        Self(id, std::marker::PhantomData)
+    }
+}
+
+impl<Db> Drop for Lease<Db> {
+    fn drop(&mut self) {
+        let id = self.0;
+        let mut leased = LEASED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(at) = leased.iter().position(|it| *it == id) {
+            leased.swap_remove(at);
+        }
     }
 }
 

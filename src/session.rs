@@ -21,11 +21,10 @@ use crate::id::AsId;
 use crate::ingredient::Jar;
 use crate::ingredient_cache::Bound;
 use crate::input;
-use crate::nonce::Nonce;
 use crate::salsa_struct::{Detachable, ResolveIn, SalsaStructInDb, SlotStruct};
 use crate::storage_layout::Headed;
 use crate::table::column::SlotGuard;
-use crate::zalsa::{IngredientIndex, StorageNonce, StoresJar, Zalsa};
+use crate::zalsa::{IngredientIndex, StoresJar, Zalsa};
 use crate::zalsa_local::DbLocal;
 use crate::{Database, Id};
 
@@ -105,105 +104,81 @@ impl<S: SalsaStructInDb, Sh> Clone for Branded<'_, '_, S, Sh> {
 impl<S: SalsaStructInDb, Sh> Copy for Branded<'_, '_, S, Sh> {}
 
 /// A salsa struct named with no session and no borrow: `'static`, `Copy` and `Send`, so it can be kept
-/// in a memo, sent to a thread, or kept until a later revision. It says which storage it is of, and
-/// where, and nothing else; what is found at that slot is for the session that [`Session::attach`]es it.
+/// in a memo, sent to a thread, or kept until a later revision. It says which database it is of (its type, `Db`), and where, and
+/// nothing else; what is found at that slot is for the session that [`Session::attach`]es it.
 ///
 /// It is made by [`Session::detach`] and [`Movement::detach`] from a key that was found to be live, and
-/// by nothing else, so its id was a real slot of the storage it names. A session of another storage does
-/// not take it, and one that finds the slot gone does not either.
-pub struct Detached<D> {
+/// by nothing else, so its id was a real slot of the storage of `Db`, of which there is one alive at a time (the lease taken where a
+/// storage is made): the storage it names is a fact of its type, and nothing is compared where it is read. A session of another
+/// database does not take it because it does not type-check; one that finds the slot gone does not take it either.
+pub struct Detached<D, Db> {
     id: Id,
-    storage: Nonce<StorageNonce>,
-    _of: PhantomData<fn() -> D>,
+    _of: PhantomData<fn() -> (D, Db)>,
 }
 
-impl<D> Clone for Detached<D> {
+impl<D, Db> Clone for Detached<D, Db> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<D> Copy for Detached<D> {}
+impl<D, Db> Copy for Detached<D, Db> {}
 
-/// A kept handle is saved as its id: the storage it names is the one it was made in, which a file does not hold.
+/// A kept handle is saved as its id: the storage it names is its type's, which a file does not hold.
 #[cfg(feature = "persistence")]
-impl<D> serde::Serialize for Detached<D> {
+impl<D, Db> serde::Serialize for Detached<D, Db> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         self.id.serialize(serializer)
     }
 }
 
-/// A kept handle is restored as the handle of the storage the state is restored into, which is whose slot its id names there, and it
-/// is read only where there is such a storage to say: while a state is restored, or in a database that is attached to the thread.
+/// A kept handle is restored as the handle of the storage the state is restored into, which is its type's: nothing but the id is read.
 #[cfg(feature = "persistence")]
-impl<'de, D> serde::Deserialize<'de> for Detached<D> {
+impl<'de, D, Db> serde::Deserialize<'de> for Detached<D, Db> {
     fn deserialize<De: serde::Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
         let id = <Id as serde::Deserialize>::deserialize(deserializer)?;
-        // While a state is restored it is the storage it is restored into; a value that is decoded when it is first read (a memo's) is the
-        // storage of the database that reads it, which is attached to the thread.
-        let storage = crate::stamps::restoring_into()
-            .or_else(crate::attach::attached_nonce)
-            .ok_or_else(|| {
-                serde::de::Error::custom(
-                    "a detached handle can only be read while a state is restored or a query is running",
-                )
-            })?;
         Ok(Self {
             id,
-            storage,
             _of: PhantomData,
         })
     }
 }
 
-impl<D> PartialEq for Detached<D> {
+impl<D, Db> PartialEq for Detached<D, Db> {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id && self.storage == other.storage
+        self.id == other.id
     }
 }
 
-impl<D> Eq for Detached<D> {}
+impl<D, Db> Eq for Detached<D, Db> {}
 
-impl<D> std::hash::Hash for Detached<D> {
+impl<D, Db> std::hash::Hash for Detached<D, Db> {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.id.hash(state);
-        self.storage.hash(state);
     }
 }
 
-impl<D> std::fmt::Debug for Detached<D> {
+impl<D, Db> std::fmt::Debug for Detached<D, Db> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("Detached").field(&self.id).finish()
     }
 }
 
-impl<D> Detached<D> {
+impl<D, Db> Detached<D, Db> {
     /// The id, for a key that is kept as a number.
     pub fn id(self) -> Id {
         self.id
     }
-
-    /// Whether the handle is of the storage of `zalsa`, which is all that a handle says of where it is from.
-    #[inline(always)]
-    fn of_storage<Db: Database>(&self, zalsa: &Zalsa<Db>) -> Result<(), OtherStorage> {
-        if self.storage == zalsa.nonce() {
-            Ok(())
-        } else {
-            Err(OtherStorage)
-        }
-    }
 }
 
-impl<D: Detachable> Detached<D> {
+impl<D: Detachable, Db: Database> Detached<D, Db> {
     /// The struct, for as long as `db` is borrowed, when there is no session to attach it in (a query
-    /// body, for one). The storage is looked at, and what is at the slot is looked at when it is read, as
-    /// for any key.
-    ///
-    /// The handle is of another storage than `db`'s: that is the error.
+    /// body, for one). The database is the one the handle is of, which its type says, so nothing is
+    /// looked at; what is at the slot is looked at when it is read, as for any key.
     #[inline]
-    pub fn to_db<'db, Db: Database>(self, db: &'db Db) -> Result<D::At<'db>, OtherStorage> {
-        self.of_storage(db.zalsa())?;
-        Ok(<D::At<'db> as crate::id::FromId>::from_id(self.id))
+    pub fn to_db<'db>(self, db: &'db Db) -> D::At<'db> {
+        let _ = db;
+        <D::At<'db> as crate::id::FromId>::from_id(self.id)
     }
 }
 
@@ -506,29 +481,6 @@ pub fn with_movement<'s, R, Db: Database>(
     }
 }
 
-/// The door of a detached handle, which is the same for a session and a movement: it is of this storage,
-/// and what is at its slot is looked at once.
-/// The handle of a detached struct is of another storage than the one that was asked to find it: all that a handle says of where it is
-/// from is the identity of its storage, so no other storage can have it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OtherStorage;
-
-impl std::fmt::Display for OtherStorage {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(
-            "a detached handle is of another storage than the one that was asked to find it",
-        )
-    }
-}
-
-impl std::error::Error for OtherStorage {}
-
-impl From<OtherStorage> for AttachError {
-    fn from(_: OtherStorage) -> Self {
-        Self::OtherStorage
-    }
-}
-
 /// The struct that was offered to a door is not one of this storage: its id names no slot of its kind here, so it was made by another
 /// database. What is of this storage and gone is for [`AttachError`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -543,11 +495,9 @@ impl std::fmt::Display for UnknownStruct {
 impl std::error::Error for UnknownStruct {}
 
 /// Why a detached handle was not let in: what it names is not there to be found by the storage that was asked, as the handle may have
-/// been kept for longer than the struct was, or taken to another storage.
+/// been kept for longer than the struct was.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttachError {
-    /// The handle is of another storage than the one that was asked to attach it.
-    OtherStorage,
     /// The query that made the struct ran again and did not make it again.
     Deleted,
     /// The slot of the struct was reused for another struct.
@@ -557,9 +507,6 @@ pub enum AttachError {
 impl std::fmt::Display for AttachError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::OtherStorage => {
-                "a detached handle is of another storage than the one that was asked to attach it"
-            }
             Self::Deleted => "a detached handle names a struct that was deleted",
             Self::Replaced => "a detached handle names a slot that was reused for another struct",
         })
@@ -596,9 +543,8 @@ fn adopt_to<'s, 'b, S: crate::salsa_struct::InDb<Db> + AsId, Db: Database>(
 #[inline]
 fn attach_to<'s, 'b, S: Detachable + crate::salsa_struct::InDb<Db>, Db: Database>(
     zalsa: &'s Zalsa<Db>,
-    detached: Detached<S::Static>,
+    detached: Detached<S::Static, Db>,
 ) -> Result<Branded<'s, 'b, S>, AttachError> {
-    detached.of_storage(zalsa)?;
     Ok(Branded {
         id: detached.id,
         guard: zalsa.open_for::<S>(detached.id)?,
@@ -643,10 +589,9 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
 
     /// Names a key of this movement with no borrow, to keep or to send.
     #[inline]
-    pub fn detach<S: Detachable>(&self, key: Branded<'s, 'b, S>) -> Detached<S::Static> {
+    pub fn detach<S: Detachable>(&self, key: Branded<'s, 'b, S>) -> Detached<S::Static, Db> {
         Detached {
             id: key.id,
-            storage: self.zalsa.nonce(),
             _of: PhantomData,
         }
     }
@@ -656,7 +601,7 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
     #[inline]
     pub fn attach<S: Detachable + crate::salsa_struct::InDb<Db>>(
         &self,
-        detached: Detached<S::Static>,
+        detached: Detached<S::Static, Db>,
     ) -> Result<Branded<'s, 'b, S>, AttachError> {
         attach_to(self.zalsa, detached)
     }
@@ -675,10 +620,6 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
         let mark = Cancelled::mark();
         let ran = Cancelled::catch(AssertUnwindSafe(|| {
             crate::attach::attach_query(handle, |zalsa, zalsa_local| {
-                assert!(
-                    std::ptr::eq(zalsa, self.zalsa),
-                    "the handle of a player is not of the storage of its movement"
-                );
                 player(&Session {
                     db: handle,
                     zalsa,
@@ -960,10 +901,9 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
 
     /// Names a key of this session with no borrow, to keep or to send.
     #[inline]
-    pub fn detach<S: Detachable>(&self, key: Branded<'s, 'b, S>) -> Detached<S::Static> {
+    pub fn detach<S: Detachable>(&self, key: Branded<'s, 'b, S>) -> Detached<S::Static, Db> {
         Detached {
             id: key.id,
-            storage: self.zalsa.nonce(),
             _of: PhantomData,
         }
     }
@@ -973,7 +913,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     #[inline]
     pub fn attach<S: Detachable + crate::salsa_struct::InDb<Db>>(
         &self,
-        detached: Detached<S::Static>,
+        detached: Detached<S::Static, Db>,
     ) -> Result<Branded<'s, 'b, S>, AttachError> {
         attach_to(self.zalsa, detached)
     }

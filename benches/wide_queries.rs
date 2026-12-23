@@ -291,7 +291,7 @@ fn run_all_in(db: &TestDb, cells: &[Cell], types: usize) -> u32 {
 }
 
 /// [`run_all_in`] for cells that were detached, which a session attaches instead of adopting.
-fn run_attached(db: &TestDb, kept: &[salsa::Detached<Cell>], types: usize) -> u32 {
+fn run_attached(db: &TestDb, kept: &[salsa::Detached<Cell, TestDb>], types: usize) -> u32 {
     salsa::with_session(db, |session| {
         let mut sum = 0_u32;
         for &detached in kept {
@@ -331,7 +331,7 @@ fn attach_cells(bencher: divan::Bencher) {
             let db = TestDb::default();
             let cells = cells(&db);
             let expected = run_all(&db, &cells, PLAYER_TYPES);
-            let kept: Vec<salsa::Detached<Cell>> = salsa::with_session(&db, |session| {
+            let kept: Vec<salsa::Detached<Cell, TestDb>> = salsa::with_session(&db, |session| {
                 cells
                     .iter()
                     .map(|&cell| session.detach(session.adopt(cell).unwrap()))

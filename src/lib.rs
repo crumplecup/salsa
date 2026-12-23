@@ -379,6 +379,7 @@ mod tracked_struct;
 mod zalsa;
 mod zalsa_local;
 
+#[cfg(feature = "persistence")]
 mod nonce;
 
 #[cfg(feature = "macros")]
@@ -474,8 +475,8 @@ pub use self::salsa_value::{Retained, SalsaValue};
 pub use self::save::{SaveError, SaveErrorKind};
 pub use self::scratch::{HasScratch, Scratch};
 pub use self::session::{
-    AttachError, Branded, Detached, Made, Movement, NoQueryRunning, OtherStorage, Query, Seared,
-    Session, Slotted, UnknownStruct, with_movement, with_query, with_session,
+    AttachError, Branded, Detached, Made, Movement, NoQueryRunning, Query, Seared, Session,
+    Slotted, UnknownStruct, with_movement, with_query, with_session,
 };
 pub use self::storage::{Storage, StorageHandle};
 pub use self::trace::{Handle, Trace, Tracer};
@@ -485,7 +486,7 @@ pub use self::zalsa::IngredientIndex;
 #[cfg(feature = "persistence")]
 pub use self::zalsa::{MemoLayer, MemoLayerSwapError};
 pub use self::zalsa_local::CancellationToken;
-pub use crate::attach::{attach, attach_allow_change, attached_nonce, with_attached_local};
+pub use crate::attach::{attach, attach_allow_change, with_attached_local};
 pub use crate::interned::{HashEqLike, Lookup};
 
 pub mod prelude {
@@ -518,7 +519,7 @@ pub mod plumbing {
     pub use crate::SalsaValue;
     #[cfg(feature = "accumulator")]
     pub use crate::accumulator::Accumulator;
-    pub use crate::attach::{attach, attach_query, attached_nonce, with_attached_local};
+    pub use crate::attach::{attach, attach_query, with_attached_local};
     pub use crate::cycle::CycleRecoveryStrategy;
     #[cfg(feature = "persistence")]
     pub use crate::database::live_struct_ids;

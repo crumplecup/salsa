@@ -1,5 +1,5 @@
 //! A detached handle names a salsa struct with no session and no borrow, and is found again only in a
-//! session of the storage it names, and only while its slot is live.
+//! session of the database it names (its type says which), and only while its slot is live.
 
 use std::collections::HashSet;
 use std::thread;
@@ -25,6 +25,27 @@ struct TestDb {
 impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
+
+/// Databases with the same jars that are alive beside `TestDb`: a storage is one for each type, so another storage is another type.
+#[salsa::db(jars(Cell, Node<'static>, Name<'static>, node_of, double))]
+#[derive(Default, Clone)]
+struct OtherDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for OtherDb {}
+
+impl Needs for OtherDb {}
+
+#[salsa::db(jars(Cell, Node<'static>, Name<'static>, node_of, double))]
+#[derive(Default, Clone)]
+struct ThirdDb {
+    storage: salsa::Storage<Self>,
+}
+
+impl salsa::Database for ThirdDb {}
+
+impl Needs for ThirdDb {}
 
 #[salsa::input]
 struct Cell {
@@ -56,11 +77,11 @@ struct Name<'db> {
 #[test]
 fn a_detached_handle_is_static_send_copy_and_small() {
     fn is_static_send<T: Send + Sync + Copy + 'static>() {}
-    is_static_send::<Detached<Cell>>();
-    is_static_send::<Detached<Node<'static>>>();
-    is_static_send::<Detached<Name<'static>>>();
-    // An id and the identity of the storage.
-    assert_eq!(std::mem::size_of::<Detached<Cell>>(), 12);
+    is_static_send::<Detached<Cell, TestDb>>();
+    is_static_send::<Detached<Node<'static>, TestDb>>();
+    is_static_send::<Detached<Name<'static>, TestDb>>();
+    // An id, and nothing else: the storage it is of is its type.
+    assert_eq!(std::mem::size_of::<Detached<Cell, TestDb>>(), 8);
 }
 
 #[test]
@@ -69,7 +90,7 @@ fn what_was_detached_is_found_again_in_a_later_session() {
     let cell = Cell::new(&db, 21);
 
     // Nothing of the first session is kept but the handle.
-    let kept: Detached<Cell> =
+    let kept: Detached<Cell, TestDb> =
         salsa::with_session(&db, |session| session.detach(session.adopt(cell).unwrap())).unwrap();
 
     let got = salsa::with_session(&db, |session| {
@@ -110,14 +131,16 @@ fn a_handle_of_a_tracked_and_an_interned_struct_is_found_again() {
     let cell = Cell::new(&db, 5);
     let node = node_of(&db, cell).unwrap();
     let name = Name::new(&db, "hello".to_string());
-    let (node_kept, name_kept): (Detached<Node<'static>>, Detached<Name<'static>>) =
-        salsa::with_session(&db, |session| {
-            (
-                session.detach(session.adopt(node).unwrap()),
-                session.detach(session.adopt(name).unwrap()),
-            )
-        })
-        .unwrap();
+    let (node_kept, name_kept): (
+        Detached<Node<'static>, TestDb>,
+        Detached<Name<'static>, TestDb>,
+    ) = salsa::with_session(&db, |session| {
+        (
+            session.detach(session.adopt(node).unwrap()),
+            session.detach(session.adopt(name).unwrap()),
+        )
+    })
+    .unwrap();
     salsa::with_session(&db, |session| {
         let node_slot = session.slotted(session.attach::<Node<'_>>(node_kept).unwrap());
         assert_eq!(*Node::weight_in(node_slot, session), 105);
@@ -144,19 +167,6 @@ fn the_same_struct_is_the_same_handle() {
     assert_ne!(da, db_);
     let set: HashSet<_> = [da, da_again, db_].into_iter().collect();
     assert_eq!(set.len(), 2);
-}
-
-#[test]
-fn a_handle_of_one_storage_is_not_attached_in_another() {
-    let a = TestDb::default();
-    let b = TestDb::default();
-    let cell = Cell::new(&a, 1);
-    // The same slot exists in the other storage, so only the storage can tell them apart.
-    let _same_slot = Cell::new(&b, 1);
-    let kept =
-        salsa::with_session(&a, |session| session.detach(session.adopt(cell).unwrap())).unwrap();
-    let attached = salsa::with_session(&b, |session| session.attach::<Cell>(kept).err()).unwrap();
-    assert_eq!(attached, Some(salsa::AttachError::OtherStorage));
 }
 
 #[test]
@@ -193,36 +203,25 @@ fn a_handle_is_found_again_for_a_database_with_no_session() {
 
     // As a query body has it: a database, and no session.
     let dyn_db = &db;
-    let node = node_kept.to_db(dyn_db).unwrap();
+    let node = node_kept.to_db(dyn_db);
     assert_eq!(*node.weight(dyn_db), 105);
-    assert_eq!(name_kept.to_db(dyn_db).unwrap().text(dyn_db), "hello");
-    assert_eq!(*cell_kept.to_db(dyn_db).unwrap().value(dyn_db), 5);
-}
-
-#[test]
-fn a_handle_is_not_found_again_for_the_database_of_another_storage() {
-    let a = TestDb::default();
-    let b = TestDb::default();
-    let cell = Cell::new(&a, 1);
-    let _same_slot = Cell::new(&b, 1);
-    let kept =
-        salsa::with_session(&a, |session| session.detach(session.adopt(cell).unwrap())).unwrap();
-    assert!(matches!(kept.to_db(&b), Err(salsa::OtherStorage)));
+    assert_eq!(name_kept.to_db(dyn_db).text(dyn_db), "hello");
+    assert_eq!(*cell_kept.to_db(dyn_db).value(dyn_db), 5);
 }
 
 #[test]
 fn a_struct_of_another_database_is_not_adopted() {
     let a = TestDb::default();
-    let empty = TestDb::default();
-    let other_kind = TestDb::default();
+    let empty = OtherDb::default();
+    let other_kind = ThirdDb::default();
     let cell = Cell::new(&a, 1);
     // A database that has made nothing has no slot for the id; one that made a struct of another kind has a slot of another type.
     let _name = Name::new(&other_kind, "x".to_string());
 
-    for db in [&empty, &other_kind] {
-        let adopted = salsa::with_session(db, |session| session.adopt(cell).err()).unwrap();
-        assert_eq!(adopted, Some(salsa::UnknownStruct));
-    }
+    let adopted = salsa::with_session(&empty, |session| session.adopt(cell).err()).unwrap();
+    assert_eq!(adopted, Some(salsa::UnknownStruct));
+    let adopted = salsa::with_session(&other_kind, |session| session.adopt(cell).err()).unwrap();
+    assert_eq!(adopted, Some(salsa::UnknownStruct));
 }
 
 #[derive(Clone, Copy, salsa::Supertype)]
@@ -234,7 +233,7 @@ enum Either<'db> {
 #[test]
 fn a_supertype_is_adopted_for_the_slots_of_any_variant_and_no_other() {
     let a = TestDb::default();
-    let b = TestDb::default();
+    let b = OtherDb::default();
     let cell = Cell::new(&a, 1);
     let name = Name::new(&a, "n".to_string());
     // In `b` the slot of the same id is of a kind that is not a variant, or there is none.

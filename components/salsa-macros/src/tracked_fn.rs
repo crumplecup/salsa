@@ -5,7 +5,7 @@ use syn::{Ident, ItemFn};
 
 use crate::hygiene::Hygiene;
 use crate::options::{AllowedOptions, AllowedPersistOptions, Eviction, Options};
-use crate::xform::ChangeLt;
+use crate::xform::{ChangeLt, InferToDb};
 use crate::{db_lifetime, fn_util};
 
 // Source:
@@ -102,7 +102,9 @@ impl Macro {
         let db_lt = db_lifetime::db_lifetime(&item.sig.generics);
         let input_ids = self.input_ids(&item);
         let input_tys = self.input_tys(&item)?;
-        let with_db_lifetime = |ty: &syn::Type| ChangeLt::elided_to(&db_lt).in_type(ty);
+        let DB = self.hygiene.scoped_ident(fn_name, "DB");
+        let with_db_lifetime =
+            |ty: &syn::Type| InferToDb(&DB).in_type(&ChangeLt::elided_to(&db_lt).in_type(ty));
         let interned_input_tys = input_tys
             .iter()
             .map(|&ty| with_db_lifetime(ty))
@@ -142,12 +144,42 @@ impl Macro {
         inner_fn.attrs.retain_mut(fn_util::retain_body_attr);
         inner_fn.vis = syn::Visibility::Inherited;
         inner_fn.sig.ident = self.hygiene.ident("inner");
+        // A function that names the database it is generic over (`_` in a type) is written with it named: its `impl Db` becomes a
+        // parameter, which the `_` is.
+        {
+            let db_arg = inner_fn.sig.inputs[0].clone();
+            if crate::xform::says_infer_db(&inner_fn.sig)
+                && let syn::FnArg::Typed(typed) = &db_arg
+                && let syn::Type::Reference(reference) = &*typed.ty
+                && let syn::Type::ImplTrait(impl_trait) = &*reference.elem
+            {
+                let bounds = &impl_trait.bounds;
+                let named: syn::Type = syn::parse_quote!(#DB);
+                if let syn::FnArg::Typed(first) = &mut inner_fn.sig.inputs[0]
+                    && let syn::Type::Reference(reference) = &mut *first.ty
+                {
+                    *reference.elem = named;
+                }
+                inner_fn
+                    .sig
+                    .generics
+                    .params
+                    .push(syn::parse_quote!(#DB: #bounds));
+                for arg in inner_fn.sig.inputs.iter_mut().skip(1) {
+                    if let syn::FnArg::Typed(typed) = arg {
+                        *typed.ty = InferToDb(&DB).in_type(&typed.ty);
+                    }
+                }
+                if let syn::ReturnType::Type(_, ty) = &mut inner_fn.sig.output {
+                    **ty = InferToDb(&DB).in_type(ty);
+                }
+            }
+        }
 
         let zalsa = self.hygiene.ident("zalsa");
         let Configuration = self.hygiene.scoped_ident(fn_name, "Configuration");
         let InternedData = self.hygiene.scoped_ident(fn_name, "InternedData");
         let FnConfiguration = self.hygiene.scoped_ident(fn_name, "FnConfiguration");
-        let DB = self.hygiene.scoped_ident(fn_name, "DB");
         let inner = &inner_fn.sig.ident;
 
         let function_type = function_type(&item);
@@ -213,7 +245,7 @@ impl Macro {
             || (cfg!(feature = "persistence") && matches!(function_type, FunctionType::Constant));
 
         let assert_output_is_salsa_value_or_static = if requires_salsa_value {
-            crate::salsa_value::assert_salsa_value_or_static(&db_lt, &zalsa, &output_ty)
+            crate::salsa_value::assert_salsa_value_or_static(&db_lt, &zalsa, &DB, &output_ty)
         } else {
             quote! {}
         };

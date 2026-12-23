@@ -767,7 +767,7 @@ mod tests {
                 crate::NoSpill,
             );
         let mut foreign =
-            crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(
+            crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new_unleased(
                 crate::event::TraceEvents,
                 crate::NoSpill,
             );

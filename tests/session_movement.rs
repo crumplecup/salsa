@@ -127,16 +127,6 @@ fn a_tracked_struct_the_conductor_admitted_is_read_by_players() {
 }
 
 #[test]
-#[should_panic(expected = "not of the storage of its movement")]
-fn a_player_of_another_storage_is_not_let_in() {
-    let db = TestDb::default();
-    let other = TestDb::default();
-    let _ = salsa::with_movement(&db, |movement| {
-        let _ = movement.player(&other, |_session| ());
-    });
-}
-
-#[test]
 fn a_player_that_was_cancelled_cancels_the_movement_whatever_the_conductor_does() {
     let db = TestDb::default();
     let cell = Cell::new(&db, 4);
