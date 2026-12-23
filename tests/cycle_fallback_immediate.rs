@@ -16,8 +16,8 @@ impl salsa::Database for TestDb {}
 
 impl Needs for TestDb {}
 #[salsa::tracked(returns(copy), cycle_result=db_)]
-fn one_o_one(db: &impl Needs) -> u32 {
-    let val = one_o_one(db);
+fn one_o_one<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    let val = *one_o_one::in_query(query);
     val + 1
 }
 
@@ -30,17 +30,20 @@ fn db_(_db: &impl Needs, _id: salsa::Id) -> u32 {
 fn simple() {
     let db = TestDb::default();
 
-    assert_eq!(one_o_one(&db), 100);
+    assert_eq!(
+        salsa::with_session(&db, |session| one_o_one::in_session(session)).unwrap(),
+        100
+    );
 }
 
 #[salsa::tracked(returns(copy), cycle_result=id_)]
-fn two_queries1(db: &impl Needs) -> i32 {
-    two_queries2(db) + 1
+fn two_queries1<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> i32 {
+    *two_queries2::in_query(query) + 1
 }
 
 #[salsa::tracked(returns(copy), cycle_result=id_)]
-fn two_queries2(db: &impl Needs) -> i32 {
-    two_queries1(db)
+fn two_queries2<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> i32 {
+    *two_queries1::in_query(query)
 }
 
 fn id_(_db: &impl Needs, _id: salsa::Id) -> i32 {
@@ -51,6 +54,9 @@ fn id_(_db: &impl Needs, _id: salsa::Id) -> i32 {
 fn two_queries() {
     let db = TestDb::default();
 
-    assert_eq!(two_queries1(&db), 1);
-    assert_eq!(two_queries2(&db), 1);
+    salsa::with_session(&db, |session| {
+        assert_eq!(two_queries1::in_session(session), 1);
+        assert_eq!(two_queries2::in_session(session), 1);
+    })
+    .unwrap();
 }

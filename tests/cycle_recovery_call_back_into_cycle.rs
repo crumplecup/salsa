@@ -11,13 +11,13 @@ common::value_database!(jars(fallback_value, query));
 impl Needs for DatabaseWithValue {}
 
 #[salsa::tracked(returns(copy))]
-fn fallback_value(db: &impl Needs) -> u32 {
-    query(db) + db.get_value()
+fn fallback_value<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    *self::query::in_query(query) + query.db().get_value()
 }
 
 #[salsa::tracked(returns(copy), cycle_fn=cycle_fn, cycle_initial=cycle_initial)]
-fn query(db: &impl Needs) -> u32 {
-    let val = query(db);
+fn query<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    let val = *self::query::in_query(query);
     if val < 5 { val + 1 } else { val }
 }
 
@@ -34,7 +34,7 @@ fn cycle_fn(
     if &value == last_provisional_value {
         value
     } else {
-        fallback_value(db)
+        salsa::with_query(db, |query| *fallback_value::in_query(query)).unwrap()
     }
 }
 
@@ -42,12 +42,15 @@ fn cycle_fn(
 fn converges() {
     let db = DatabaseWithValue::new(10);
 
-    assert_eq!(query(&db), 10);
+    assert_eq!(
+        salsa::with_session(&db, |session| query::in_session(session)).unwrap(),
+        10
+    );
 }
 
 #[test]
 fn diverges() {
     let db = DatabaseWithValue::new(3);
 
-    query(&db);
+    salsa::with_session(&db, |session| query::in_session(session)).unwrap();
 }
