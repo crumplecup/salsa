@@ -45,36 +45,62 @@ impl PartialEq for Wrapper {
     }
 }
 
+#[salsa::tracked(returns(copy))]
+fn consumer<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> salsa::Detached<Value<'static>, TestDb> {
+    producer::in_query(query, input).value
+}
+
+#[salsa::tracked(returns(copy))]
+fn producer<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> Wrapper {
+    let value = Input::value_in(query.slotted(input), query);
+    Wrapper {
+        value: query.detach(Value::new_in(query, value).key()),
+    }
+}
+
 #[test]
 #[should_panic(expected = "was not interned in the latest revision for its durability")]
 fn bad_equality_cannot_expose_unvalidated_interned_data() {
     let mut db = TestDb::default();
-    let input = Input::new(&db, 0);
-    let a = consumer(&db, input);
-    assert_eq!(a.to_db(&db).value(&db), 0);
+    let input = salsa::with_session(&db, |session| {
+        session.detach(Input::new_in(session, 0).key()).to_db(&db)
+    })
+    .unwrap();
+    let consumed = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            consumer::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
+    let value_of = |db: &TestDb, value: salsa::Detached<Value<'static>, TestDb>| {
+        salsa::with_session(db, |session| {
+            let value = session.slotted(session.attach::<Value<'static>>(value).unwrap());
+            Value::value_in(value, session)
+        })
+        .unwrap()
+    };
+
+    let a = consumed(&db);
+    assert_eq!(value_of(&db, a), 0);
     let a_id = a.id();
 
     // The producer now interns B instead of A, but the wrappers compare equal.
     input.set_value(&mut db).to(1);
-    let b = producer(&db, input).value;
-    assert_eq!(b.to_db(&db).value(&db), 1);
+    let b = salsa::with_session(&db, |session| {
+        producer::in_session(session, session.adopt(input).unwrap()).value
+    })
+    .unwrap();
+    assert_eq!(value_of(&db, b), 1);
     assert_ne!(b.id(), a_id);
 
     // Backdating preserves the consumer's cached A without validating A in this revision.
-    let cached_a = consumer(&db, input);
+    let cached_a = consumed(&db);
     assert_eq!(cached_a.id(), a_id);
-    cached_a.to_db(&db).value(&db);
-}
-
-#[salsa::tracked(returns(copy))]
-fn consumer(db: &impl Needs, input: Input) -> salsa::Detached<Value<'static>, _> {
-    producer(db, input).value
-}
-
-#[salsa::tracked(returns(copy))]
-fn producer(db: &impl Needs, input: Input) -> Wrapper {
-    salsa::with_query(db, |query| Wrapper {
-        value: query.detach(query.adopt(Value::new(db, input.value(db))).unwrap()),
-    })
-    .unwrap()
+    value_of(&db, cached_a);
 }

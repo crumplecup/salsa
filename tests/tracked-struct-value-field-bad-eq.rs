@@ -10,6 +10,7 @@ use test_log::test;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = ExecuteValidateLoggerDatabase>
     + salsa::Has<MyInput>
     + salsa::Has<MyTracked<'static>>
     + salsa::Has<the_fn>
@@ -55,36 +56,51 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn the_fn(db: &impl Needs, input: MyInput) -> bool {
-    let tracked = make_tracked_struct(db, input);
-    read_tracked_struct(db, tracked.to_db(db))
+fn the_fn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> bool {
+    let tracked = *make_tracked_struct::in_query(query, input);
+    let tracked = query.attach::<MyTracked<'static>>(tracked).unwrap();
+    *read_tracked_struct::in_query(query, tracked)
 }
 
 #[salsa::tracked(returns(copy))]
-fn make_tracked_struct(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ MyTracked::new(db, BadEq::from(input.field(db))) })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn make_tracked_struct<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> salsa::Detached<MyTracked<'static>, ExecuteValidateLoggerDatabase> {
+    let field = MyInput::field_in(query.slotted(input), query);
+    query.detach(MyTracked::new_in(query, BadEq::from(field)).slotted().key())
 }
 
 #[salsa::tracked(returns(copy))]
-fn read_tracked_struct<'db>(db: &'db impl Needs, tracked: MyTracked<'db>) -> bool {
-    tracked.field(db).field
+fn read_tracked_struct<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
+) -> bool {
+    MyTracked::field_in(query.slotted(tracked), query).field
 }
 
 #[test]
 fn execute() {
     let mut db = ExecuteValidateLoggerDatabase::default();
 
-    let input = MyInput::new(&db, true);
-    let result = the_fn(&db, input);
-    assert!(result);
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(MyInput::new_in(session, true).key())
+            .to_db(&db)
+    })
+    .unwrap();
+    let run = |db: &ExecuteValidateLoggerDatabase| {
+        salsa::with_session(db, |session| {
+            the_fn::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
 
+    let result = run(&db);
+    assert!(result);
     db.assert_logs(expect![[r#"
         [
             "salsa_event(WillExecute { database_key: the_fn(Id(0)) })",
@@ -94,13 +110,12 @@ fn execute() {
 
     // Update the input to `false` and re-execute.
     input.set_field(&mut db).to(false);
-    let result = the_fn(&db, input);
+    let result = run(&db);
 
     // If the `Eq` impl were working properly, we would
     // now return `false`. But because the `Eq` is considered
     // equal we re-use memoized results and so we get true.
     assert!(result);
-
     db.assert_logs(expect![[r#"
         [
             "salsa_event(WillExecute { database_key: make_tracked_struct(Id(0)) })",

@@ -4,7 +4,11 @@ mod deleted {
     use super::*;
 
     trait Needs:
-        salsa::Database + salsa::Has<Input> + salsa::Has<Entity<'static>> + salsa::Has<maybe_entity>
+        salsa::Database
+        + salsa::Identity<Is = TestDb>
+        + salsa::Has<Input>
+        + salsa::Has<Entity<'static>>
+        + salsa::Has<maybe_entity>
     {
     }
 
@@ -31,12 +35,12 @@ mod deleted {
     }
 
     #[salsa::tracked(returns(copy))]
-    fn maybe_entity(db: &impl Needs, input: Input) -> Option<salsa::Detached<Entity<'static>, _>> {
-        salsa::with_query(db, |query| {
-            { input.enabled(db).then(|| Entity::new(db, 22)) }
-                .map(|made| query.detach(query.adopt(made).unwrap()))
-        })
-        .unwrap()
+    fn maybe_entity<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> Option<salsa::Detached<Entity<'static>, TestDb>> {
+        Input::enabled_in(query.slotted(input), query)
+            .then(|| query.detach(Entity::new_in(query, 22).slotted().key()))
     }
 
     #[test]
@@ -62,7 +66,11 @@ mod stale {
     use super::*;
 
     trait Needs:
-        salsa::Database + salsa::Has<Input> + salsa::Has<Entity<'static>> + salsa::Has<make_entity>
+        salsa::Database
+        + salsa::Identity<Is = TestDb>
+        + salsa::Has<Input>
+        + salsa::Has<Entity<'static>>
+        + salsa::Has<make_entity>
     {
     }
 
@@ -89,18 +97,30 @@ mod stale {
     }
 
     #[salsa::tracked(returns(copy))]
-    fn make_entity(db: &impl Needs, input: Input) -> salsa::Detached<Entity<'static>, _> {
-        salsa::with_query(db, |query| {
-            query.detach(query.adopt({ Entity::new(db, input.value(db)) }).unwrap())
-        })
-        .unwrap()
+    fn make_entity<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        input: salsa::Branded<'db, 'b, Input>,
+    ) -> salsa::Detached<Entity<'static>, TestDb> {
+        let value = Input::value_in(query.slotted(input), query);
+        query.detach(Entity::new_in(query, value).slotted().key())
     }
 
     #[test]
     fn stale_tracked_structs_remain_enumerated() {
         let mut db = TestDb::default();
-        let input = Input::new(&db, 1);
-        assert_eq!(make_entity(&db, input).to_db(&db).value(&db), 1);
+        let input = salsa::with_session(&db, |session| {
+            session.detach(Input::new_in(session, 1).key()).to_db(&db)
+        })
+        .unwrap();
+        let made = |db: &TestDb| {
+            salsa::with_session(db, |session| {
+                let entity = make_entity::in_session(session, session.adopt(input).unwrap());
+                let entity = session.slotted(session.attach::<Entity<'static>>(entity).unwrap());
+                Entity::value_in(entity, session)
+            })
+            .unwrap()
+        };
+        assert_eq!(made(&db), 1);
 
         input.set_value(&mut db).to(2);
 
@@ -111,6 +131,6 @@ mod stale {
             .count(),
             1
         );
-        assert_eq!(make_entity(&db, input).to_db(&db).value(&db), 2);
+        assert_eq!(made(&db), 2);
     }
 }

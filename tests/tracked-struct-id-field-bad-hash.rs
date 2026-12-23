@@ -11,6 +11,7 @@ use test_log::test;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + Db
     + salsa::Has<MyInput>
     + salsa::Has<MyTracked<'static>>
@@ -59,45 +60,81 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn the_fn(db: &impl Needs, input: MyInput) {
-    let tracked0 = MyTracked::new(db, BadHash::from(input.field(db)));
-    assert_eq!(tracked0.field(db).field, input.field(db));
+fn the_fn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) {
+    let field = MyInput::field_in(query.slotted(input), query);
+    let tracked0 = MyTracked::new_in(query, BadHash::from(field));
+    assert_eq!(MyTracked::field_in(tracked0.slotted(), query).field, field);
 }
 
 #[test]
 fn execute() {
     let mut db = TestDb::default();
 
-    let input = MyInput::new(&db, 1);
-    the_fn(&db, input);
+    let input = new_input(&db, 1);
+
+    run(&db, input);
+
     input.set_field(&mut db).to(0);
-    the_fn(&db, input);
+
+    run(&db, input);
 }
 
-#[salsa::tracked(returns(copy))]
-fn create_tracked(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ MyTracked::new(db, BadHash::from(input.field(db))) })
-                .unwrap(),
-        )
+fn new_input(db: &TestDb, field: u64) -> MyInput {
+    salsa::with_session(db, |session| {
+        session
+            .detach(MyInput::new_in(session, field).key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
+fn run(db: &TestDb, input: MyInput) {
+    salsa::with_session(db, |session| {
+        the_fn::in_session(session, session.adopt(input).unwrap());
     })
     .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
-fn with_tracked<'db>(db: &'db impl Needs, tracked: MyTracked<'db>) -> u64 {
-    tracked.field(db).field
+fn create_tracked<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> salsa::Detached<MyTracked<'static>, TestDb> {
+    let field = MyInput::field_in(query.slotted(input), query);
+    query.detach(
+        MyTracked::new_in(query, BadHash::from(field))
+            .slotted()
+            .key(),
+    )
+}
+
+#[salsa::tracked(returns(copy))]
+fn with_tracked<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
+) -> u64 {
+    MyTracked::field_in(query.slotted(tracked), query).field
 }
 
 #[test]
 fn dependent_query() {
     let mut db = TestDb::default();
+    let input = new_input(&db, 1);
+    let with = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            let tracked = create_tracked::in_session(session, session.adopt(input).unwrap());
+            with_tracked::in_session(
+                session,
+                session.attach::<MyTracked<'static>>(tracked).unwrap(),
+            )
+        })
+        .unwrap()
+    };
 
-    let input = MyInput::new(&db, 1);
-    let tracked = create_tracked(&db, input);
-    assert_eq!(with_tracked(&db, tracked.to_db(&db)), 1);
+    assert_eq!(with(&db), 1);
 
     input.set_field(&mut db).to(0);
 
@@ -105,9 +142,8 @@ fn dependent_query() {
     //
     // Salsa will re-use the `MyTracked` struct from the previous revision,
     // but practically it has been re-created due to generational ids.
-    let tracked = create_tracked(&db, input);
-    assert_eq!(with_tracked(&db, tracked.to_db(&db)), 0);
+    assert_eq!(with(&db), 0);
+
     input.set_field(&mut db).to(2);
-    let tracked = create_tracked(&db, input);
-    assert_eq!(with_tracked(&db, tracked.to_db(&db)), 2);
+    assert_eq!(with(&db), 2);
 }
