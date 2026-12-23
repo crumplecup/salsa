@@ -10,7 +10,7 @@ trait Needs:
 {
 }
 
-#[salsa::db(jars(Cell, double, many_doubles))]
+#[salsa::db(jars(Cell, double, many_doubles, answer))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -55,4 +55,16 @@ fn a_function_written_for_a_query_is_called_as_any_is_and_is_run_with_the_proof(
     assert_eq!(many_doubles(&db, cell), 10 * 1000);
     assert_eq!(RAN.load(Ordering::SeqCst), 2);
     assert_eq!(DOUBLED.load(Ordering::SeqCst), 2);
+}
+
+#[salsa::tracked(returns(copy))]
+fn answer<'db, 'b>(query: &Query<'db, 'b, impl Needs>) -> u32 {
+    let _ = query.running();
+    42
+}
+
+#[test]
+fn a_function_written_for_a_query_may_have_no_key() {
+    let db = TestDb::default();
+    assert_eq!(answer(&db), 42);
 }

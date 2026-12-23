@@ -430,6 +430,26 @@ pub(crate) fn run_query<'s, Db: Database, S: SalsaStructInDb, R>(
     )
 }
 
+/// [`run_query`] for a query that has no key: there is the query that is running, and nothing else for it to be the proof of.
+#[inline(always)]
+pub(crate) fn run_query_keyless<'s, Db: Database, R>(
+    db: &'s Db,
+    zalsa: &'s Zalsa<Db>,
+    zalsa_local: &'s DbLocal<Db>,
+    running: crate::DatabaseKeyIndex,
+    body: impl for<'b> FnOnce(&Query<'s, 'b, Db>) -> R,
+) -> R {
+    body(&Query {
+        session: Session {
+            db,
+            zalsa,
+            zalsa_local,
+            _brand: Brand(PhantomData),
+        },
+        running,
+    })
+}
+
 /// [`with_query`] was asked outside of a tracked function: no query is running on this thread, so there is nothing for a [`Query`] to be
 /// the proof of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -422,11 +422,31 @@ fn query_view(item: &syn::ItemFn) -> syn::Result<Option<syn::ItemFn>> {
     if args.len() != 3 || !matches!(db_ty, syn::Type::ImplTrait(_)) {
         return Err(syn::Error::new_spanned(&first.ty, shape));
     }
-    if item.sig.inputs.len() != 2 {
+    if item.sig.inputs.len() > 2 {
         return Err(syn::Error::new_spanned(
             &item.sig.inputs,
-            "a tracked function written for a `Query` takes the query and one `Branded` salsa struct",
+            "a tracked function written for a `Query` takes the query, and at most one `Branded` salsa struct",
         ));
+    }
+    let strip_brand = |view: &mut syn::ItemFn| {
+        view.sig.generics.params = view
+            .sig
+            .generics
+            .params
+            .iter()
+            .filter(|param| {
+                !matches!(param, syn::GenericParam::Lifetime(lt) if lt.lifetime.ident == brand.ident)
+            })
+            .cloned()
+            .collect();
+    };
+    if item.sig.inputs.len() == 1 {
+        let mut view = item.clone();
+        if let syn::FnArg::Typed(first) = &mut view.sig.inputs[0] {
+            *first.ty = syn::parse_quote!(& #db_lt #db_ty);
+        }
+        strip_brand(&mut view);
+        return Ok(Some(view));
     }
     let syn::FnArg::Typed(second) = &item.sig.inputs[1] else {
         return Err(syn::Error::new_spanned(
@@ -455,16 +475,7 @@ fn query_view(item: &syn::ItemFn) -> syn::Result<Option<syn::ItemFn>> {
     if let syn::FnArg::Typed(second) = &mut view.sig.inputs[1] {
         *second.ty = key_ty.clone();
     }
-    view.sig.generics.params = view
-        .sig
-        .generics
-        .params
-        .iter()
-        .filter(|param| {
-            !matches!(param, syn::GenericParam::Lifetime(lt) if lt.lifetime.ident == brand.ident)
-        })
-        .cloned()
-        .collect();
+    strip_brand(&mut view);
     Ok(Some(view))
 }
 

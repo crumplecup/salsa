@@ -511,7 +511,13 @@ macro_rules! setup_tracked_fn {
 
                     $zalsa::macro_if! {
                         if $query_form {
-                            run.in_query(|$db, $($input_id),*| $inner($db, $($input_id),*))
+                            $zalsa::macro_if! {
+                                if $needs_interner {
+                                    run.in_query_keyless(|$db| $inner($db))
+                                } else {
+                                    run.in_query(|$db, $($input_id),*| $inner($db, $($input_id),*))
+                                }
+                            }
                         } else {
                             let $db = run.db();
                             let ($($input_id),*): ($($interned_input_ty),*) = run.input();

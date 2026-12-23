@@ -105,6 +105,15 @@ impl<'db, C: Inputs> Run<'db, C> {
 }
 
 impl<'db, C: Configuration> Run<'db, C> {
+    /// The body of a query that has no key, run as the running query.
+    #[inline(always)]
+    pub fn in_query_keyless<R>(
+        self,
+        body: impl for<'b> FnOnce(&crate::session::Query<'db, 'b, C::DbView>) -> R,
+    ) -> R {
+        crate::session::run_query_keyless(self.db, self.zalsa, self.zalsa_local, self.running, body)
+    }
+
     /// The input, as a body that takes the plain door has it.
     #[inline(always)]
     pub fn input(&self) -> C::Input<'db> {
