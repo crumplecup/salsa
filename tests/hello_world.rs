@@ -10,6 +10,7 @@ use test_log::test;
 trait Needs:
     salsa::Database
     + LogDatabase
+    + salsa::Identity<Is = LoggerDatabase>
     + salsa::Has<MyInput>
     + salsa::Has<MyTracked<'static>>
     + salsa::Has<final_result>
@@ -28,9 +29,16 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn final_result(db: &impl Needs, input: MyInput) -> u32 {
-    db.push_log(format!("final_result({input:?})"));
-    intermediate_result(db, input).to_db(db).field(db) * 2
+fn final_result<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    query
+        .db()
+        .push_log(format!("final_result({:?})", input.id()));
+    let tracked = *intermediate_result::in_query(query, input);
+    let tracked = query.slotted(query.attach::<MyTracked<'static>>(tracked).unwrap());
+    MyTracked::field_in(tracked, query) * 2
 }
 
 #[salsa::tracked]
@@ -40,16 +48,29 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn intermediate_result(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({
-                    db.push_log(format!("intermediate_result({input:?})"));
-                    MyTracked::new(db, input.field(db) / 2)
-                })
-                .unwrap(),
-        )
+fn intermediate_result<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> salsa::Detached<MyTracked<'static>, LoggerDatabase> {
+    query
+        .db()
+        .push_log(format!("intermediate_result({:?})", input.id()));
+    let field = MyInput::field_in(query.slotted(input), query);
+    query.detach(MyTracked::new_in(query, field / 2).slotted().key())
+}
+
+fn new_input(db: &LoggerDatabase, field: u32) -> MyInput {
+    salsa::with_session(db, |session| {
+        session
+            .detach(MyInput::new_in(session, field).key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
+fn run(db: &LoggerDatabase, input: MyInput) -> u32 {
+    salsa::with_session(db, |session| {
+        final_result::in_session(session, session.adopt(input).unwrap())
     })
     .unwrap()
 }
@@ -57,30 +78,30 @@ fn intermediate_result(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTra
 #[test]
 fn execute() {
     let mut db = LoggerDatabase::default();
+    let input = new_input(&db, 22);
 
-    let input = MyInput::new(&db, 22);
-    assert_eq!(final_result(&db, input), 22);
+    assert_eq!(run(&db, input), 22);
     db.assert_logs(expect![[r#"
         [
-            "final_result(MyInput { [salsa id]: Id(0) })",
-            "intermediate_result(MyInput { [salsa id]: Id(0) })",
+            "final_result(Id(0))",
+            "intermediate_result(Id(0))",
         ]"#]]);
 
     // Intermediate result is the same, so final result does
     // not need to be recomputed:
     input.set_field(&mut db).to(23);
-    assert_eq!(final_result(&db, input), 22);
+    assert_eq!(run(&db, input), 22);
     db.assert_logs(expect![[r#"
         [
-            "intermediate_result(MyInput { [salsa id]: Id(0) })",
+            "intermediate_result(Id(0))",
         ]"#]]);
 
     input.set_field(&mut db).to(24);
-    assert_eq!(final_result(&db, input), 24);
+    assert_eq!(run(&db, input), 24);
     db.assert_logs(expect![[r#"
         [
-            "intermediate_result(MyInput { [salsa id]: Id(0) })",
-            "final_result(MyInput { [salsa id]: Id(0) })",
+            "intermediate_result(Id(0))",
+            "final_result(Id(0))",
         ]"#]]);
 }
 
@@ -88,23 +109,23 @@ fn execute() {
 #[test]
 fn red_herring() {
     let mut db = LoggerDatabase::default();
+    let input = new_input(&db, 22);
 
-    let input = MyInput::new(&db, 22);
-    assert_eq!(final_result(&db, input), 22);
+    assert_eq!(run(&db, input), 22);
     db.assert_logs(expect![[r#"
         [
-            "final_result(MyInput { [salsa id]: Id(0) })",
-            "intermediate_result(MyInput { [salsa id]: Id(0) })",
+            "final_result(Id(0))",
+            "intermediate_result(Id(0))",
         ]"#]]);
 
     // Create a distinct input and mutate it.
     // This will trigger a new revision in the database
     // but shouldn't actually invalidate our existing ones.
-    let input2 = MyInput::new(&db, 44);
+    let input2 = new_input(&db, 44);
     input2.set_field(&mut db).to(66);
 
     // Re-run the query on the original input. Nothing re-executes!
-    assert_eq!(final_result(&db, input), 22);
+    assert_eq!(run(&db, input), 22);
     db.assert_logs(expect![[r#"
         []"#]]);
 }

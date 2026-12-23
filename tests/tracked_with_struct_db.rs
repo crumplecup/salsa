@@ -44,36 +44,34 @@ enum MyList {
 }
 
 #[salsa::tracked(returns(copy))]
-fn create_tracked_list(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({
-                    let t0 = MyTracked::new(db, input, MyList::None);
-                    MyTracked::new(
-                        db,
-                        input,
-                        MyList::Next(query.detach(query.adopt(t0).unwrap())),
-                    )
-                })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn create_tracked_list<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> salsa::Detached<MyTracked<'static>, TestDb> {
+    let input = query.detach(input).to_db(query.db());
+    let t0 = MyTracked::new_in(query, input, MyList::None);
+    let t1 = MyTracked::new_in(query, input, MyList::Next(query.detach(t0.slotted().key())));
+    query.detach(t1.slotted().key())
 }
 
 #[test]
 fn execute() {
-    TestDb::default().attach(|db| {
-        let input = MyInput::new(db, "foo".to_string());
-        let t0: MyTracked = create_tracked_list(db, input).to_db(db);
-        let t1 = create_tracked_list(db, input);
+    let db = TestDb::default();
+    let (t0, t1) = salsa::with_session(&db, |session| {
+        let input = MyInput::new_in(session, "foo".to_string()).key();
+        let t0 = create_tracked_list::in_session(session, input);
+        let t1 = create_tracked_list::in_session(session, input);
+        (t0.to_db(&db), t1.to_db(&db))
+    })
+    .unwrap();
+    // Printing needs the database attached.
+    db.attach(|_| {
         expect_test::expect![[r#"
             MyTracked {
                 [salsa id]: Id(81),
             }
         "#]]
         .assert_debug_eq(&t0);
-        assert_eq!(t0, t1.to_db(db));
-    })
+    });
+    assert_eq!(t0, t1);
 }

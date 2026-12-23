@@ -1339,3 +1339,9 @@ item of the previous iteration (specify needs the `Made` proof), so it converges
 exact-id event logs of the cycle tests were unchanged by the port. Still on the plain doors: ~130 test files, the large persistence/
 accumulator-reuse/spill files, benches and examples. A `sub()` that silently misses (a replace with no assert) leaves the plain call in a test;
 the compiler will find those when the plain doors are deleted.
+
+**Open, found in the sweep:** a tracked struct among several arguments cannot use the multi-key Query form: `Query::reopen` is bounded to
+immortal kinds, and a tracked struct can be gone when a key that names it is run again. `tracked_struct_with_interned_query::join` stays in
+the `db` form (it was the test for a freed tracked id reused by a new struct). The way to close it is an `open` that returns `Gone` at the
+runner plus a rule for what a dead key means to the runner (the single-key path already treats a gone key as changed in
+`maybe_changed_after`).
