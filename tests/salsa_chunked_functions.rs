@@ -97,7 +97,8 @@ struct Saved {
     segments: Vec<(salsa::Segment, String)>,
 }
 
-fn save(db: &mut Db) -> Saved {
+fn save(mut db: Db) -> Saved {
+    let db = &mut db;
     salsa::PersistenceExt::verify_persisted_memos(db);
     let mut header = String::new();
     let mut segments = Vec::new();
@@ -160,10 +161,10 @@ fn markers_and_written(saved: &Saved) -> (usize, usize) {
 
 #[test]
 fn memos_that_were_read_after_a_restore_and_did_not_change_are_not_encoded_again() {
-    let mut db = Db::default();
+    let db = Db::default();
     Source::new(&db, 1);
     read_all(&db);
-    let first = save(&mut db);
+    let first = save(db);
     let (segment, text) = first
         .segments
         .iter()
@@ -186,7 +187,7 @@ fn memos_that_were_read_after_a_restore_and_did_not_change_are_not_encoded_again
     Source::get(&restored).set_value(&mut restored).to(2);
     read_all(&restored);
     salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan)]);
-    let second = save(&mut restored);
+    let second = save(restored);
 
     assert_eq!(
         markers_and_written(&second),
@@ -240,10 +241,10 @@ fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
     let counts = Counts::default();
     let subscriber = tracing_subscriber::registry().with(counts.clone());
     tracing::subscriber::with_default(subscriber, || {
-        let mut db = Db::default();
+        let db = Db::default();
         Source::new(&db, 1);
         read_all(&db);
-        let first = save(&mut db);
+        let first = save(db);
         let (segment, text) = first
             .segments
             .iter()
@@ -256,7 +257,7 @@ fn the_flatten_says_how_many_memos_were_not_as_the_state_had_them_and_why() {
         Source::get(&restored).set_value(&mut restored).to(2);
         read_all(&restored);
         salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan)]);
-        save(&mut restored);
+        save(restored);
     });
     let seen = counts.0.lock().expect("a lock").clone();
     assert_eq!(seen.get("memos").copied(), Some(KEYS as u64), "{seen:?}");

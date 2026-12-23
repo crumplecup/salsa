@@ -89,6 +89,7 @@ fn after(slot: Slot) -> (Option<usize>, usize, bool) {
     let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .expect("the database is saved");
 
+    drop(db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,

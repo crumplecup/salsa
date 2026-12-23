@@ -91,17 +91,35 @@ struct Output<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn output(db: &impl Needs, input: MyInput) -> Output<'_> {
-    let output = Output::new(db, input.value(db));
-    specified::specify(db, output, input.value(db) + 1);
-    output
+fn output(db: &impl Needs, input: MyInput) -> salsa::Detached<Output<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({
+                    let output = Output::new(db, input.value(db));
+                    specified::specify(db, output, input.value(db) + 1);
+                    output
+                })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy), lru = 1)]
-fn output_with_lru(db: &impl Needs, input: MyInput) -> Output<'_> {
-    let output = Output::new(db, input.value(db));
-    specified::specify(db, output, input.value(db) + 1);
-    output
+fn output_with_lru(db: &impl Needs, input: MyInput) -> salsa::Detached<Output<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({
+                    let output = Output::new(db, input.value(db));
+                    specified::specify(db, output, input.value(db) + 1);
+                    output
+                })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy), specify)]
@@ -203,21 +221,21 @@ fn never_change_lru_query_recreates_outputs_after_eviction() {
 
     {
         let output1 = output_with_lru(&db, input1);
-        assert_eq!(output1.value(&db), 10);
-        assert_eq!(specified(&db, output1), 11);
+        assert_eq!(output1.to_db(&db).value(&db), 10);
+        assert_eq!(specified(&db, output1.to_db(&db)), 11);
     }
 
     {
         let output2 = output_with_lru(&db, input2);
-        assert_eq!(output2.value(&db), 20);
-        assert_eq!(specified(&db, output2), 21);
+        assert_eq!(output2.to_db(&db).value(&db), 20);
+        assert_eq!(specified(&db, output2.to_db(&db)), 21);
     }
 
     db.synthetic_write(Durability::HIGH);
 
     let recreated_output = output_with_lru(&db, input1);
-    assert_eq!(recreated_output.value(&db), 10);
-    assert_eq!(specified(&db, recreated_output), 11);
+    assert_eq!(recreated_output.to_db(&db).value(&db), 10);
+    assert_eq!(specified(&db, recreated_output.to_db(&db)), 11);
 }
 
 #[test]
@@ -226,8 +244,8 @@ fn becoming_never_change_preserves_recreated_outputs() {
     let input = MyInput::new(&db, 10);
 
     let initial_output = output(&db, input);
-    assert_eq!(initial_output.value(&db), 10);
-    assert_eq!(specified(&db, initial_output), 11);
+    assert_eq!(initial_output.to_db(&db).value(&db), 10);
+    assert_eq!(specified(&db, initial_output.to_db(&db)), 11);
 
     input
         .set_value(&mut db)
@@ -235,13 +253,13 @@ fn becoming_never_change_preserves_recreated_outputs() {
         .to(10);
 
     let recreated_output = output(&db, input);
-    assert_eq!(recreated_output.value(&db), 10);
-    assert_eq!(specified(&db, recreated_output), 11);
+    assert_eq!(recreated_output.to_db(&db).value(&db), 10);
+    assert_eq!(specified(&db, recreated_output.to_db(&db)), 11);
 
     db.synthetic_write(Durability::LOW);
 
     let retained_output = output(&db, input);
-    assert_eq!(retained_output.value(&db), 10);
-    assert_eq!(specified(&db, retained_output), 11);
+    assert_eq!(retained_output.to_db(&db).value(&db), 10);
+    assert_eq!(specified(&db, retained_output.to_db(&db)), 11);
     db.assert_logs(expect!["[]"]);
 }

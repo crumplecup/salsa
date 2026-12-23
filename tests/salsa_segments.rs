@@ -63,7 +63,8 @@ struct Saved {
     segments: Vec<(u32, &'static str, Vec<u8>)>,
 }
 
-fn save(db: &mut Db) -> Saved {
+fn save(mut db: Db) -> Saved {
+    let db = &mut db;
     salsa::PersistenceExt::verify_persisted_memos(db);
     let mut header = Vec::new();
     let mut segments = Vec::new();
@@ -97,10 +98,10 @@ fn restore(saved: &Saved) -> Db {
 
 #[test]
 fn a_state_restored_from_segments_reuses_what_it_saved() {
-    let mut db = Db::default();
+    let db = Db::default();
     Source::new(&db, 1);
     populate(&db);
-    let saved = save(&mut db);
+    let saved = save(db);
     assert!(
         saved.segments.len() >= 3,
         "the input, the interned keys and the memos are each a segment: {:?}",
@@ -120,14 +121,14 @@ fn a_state_restored_from_segments_reuses_what_it_saved() {
 
 #[test]
 fn a_state_saved_again_from_a_restore_is_the_same_bytes() {
-    let mut db = Db::default();
+    let db = Db::default();
     Source::new(&db, 1);
     populate(&db);
-    let first = save(&mut db);
+    let first = save(db);
 
-    let mut restored = restore(&first);
+    let restored = restore(&first);
     populate(&restored);
-    let second = save(&mut restored);
+    let second = save(restored);
 
     assert_eq!(first.header, second.header, "the runtime is the same");
     let names = |saved: &Saved| -> Vec<_> { saved.segments.iter().map(|s| (s.0, s.1)).collect() };
@@ -139,10 +140,10 @@ fn a_state_saved_again_from_a_restore_is_the_same_bytes() {
 
 #[test]
 fn a_change_after_a_segmented_restore_finds_what_depends_on_it_out_of_date() {
-    let mut db = Db::default();
+    let db = Db::default();
     Source::new(&db, 1);
     populate(&db);
-    let saved = save(&mut db);
+    let saved = save(db);
 
     let mut restored = restore(&saved);
     Source::get(&restored).set_value(&mut restored).to(2);

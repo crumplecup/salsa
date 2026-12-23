@@ -218,6 +218,7 @@ fn spill_fetch_and_restore_track_encoded_and_decoded_ram_without_reclassificatio
     assert_eq!(DECODES.load(Ordering::SeqCst), before.2 + 1);
     let encoded = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     let before_decode = DECODES.load(Ordering::SeqCst);
+    drop(db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
@@ -647,6 +648,7 @@ fn restored_encoded_population_retires_by_owner_without_decoding_or_scanning_nei
                 EXECUTIONS.load(Ordering::SeqCst),
                 CLASSIFICATIONS.load(Ordering::SeqCst),
             );
+            drop(db);
             let mut restored = Db::default();
             salsa::PersistenceExt::deserialize(
                 &mut restored,

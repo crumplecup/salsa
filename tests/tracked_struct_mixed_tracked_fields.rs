@@ -57,15 +57,22 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn intermediate(db: &impl Needs, input: MyInput) -> Tracked<'_> {
-    Tracked::new(db, 0, input.field1(db), 0, 0, input.field2(db), 0)
+fn intermediate(db: &impl Needs, input: MyInput) -> salsa::Detached<Tracked<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({ Tracked::new(db, 0, input.field1(db), 0, 0, input.field2(db), 0) })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
 fn accumulate(db: &impl Needs, input: MyInput) -> (usize, usize) {
     let tracked = intermediate(db, input);
-    let one = read_tracked_1(db, tracked);
-    let two = read_tracked_2(db, tracked);
+    let one = read_tracked_1(db, tracked.to_db(db));
+    let two = read_tracked_2(db, tracked.to_db(db));
 
     (one, two)
 }

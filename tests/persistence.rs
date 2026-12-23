@@ -406,6 +406,7 @@ fn everything() {
 
     assert_serialized(expected, &serialized);
 
+    drop(db);
     let mut db = EventLoggerDatabase::default();
     salsa::PersistenceExt::deserialize(
         &mut db,
@@ -538,6 +539,7 @@ fn partial_query() {
         }"#]];
     assert_serialized(expected, &serialized);
 
+    drop(db);
     let mut db = EventLoggerDatabase::default();
     salsa::PersistenceExt::deserialize(
         &mut db,
@@ -717,6 +719,7 @@ fn partial_query_interned() {
         }"#]];
     assert_serialized(expected, &serialized);
 
+    drop(db);
     let mut db = EventLoggerDatabase::default();
     salsa::PersistenceExt::deserialize(
         &mut db,

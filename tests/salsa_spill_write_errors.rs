@@ -262,7 +262,11 @@ struct Fixture {
     inputs: [Input; 2],
     alive: [Weak<()>; 2],
     _guard: MutexGuard<'static, ()>,
+    _reset: Reset,
 }
+
+/// What a fixture sets in statics, put back when it ends: not a `Drop` of the fixture, so a test can end its database alone.
+struct Reset;
 
 impl Fixture {
     fn new() -> Self {
@@ -299,6 +303,7 @@ impl Fixture {
             inputs,
             alive,
             _guard: guard,
+            _reset: Reset,
         }
     }
     fn mode(&self, mode: Mode) {
@@ -326,7 +331,7 @@ impl Fixture {
         assert_eq!(EXECUTED.load(Ordering::SeqCst), 2);
     }
 }
-impl Drop for Fixture {
+impl Drop for Reset {
     fn drop(&mut self) {
         REJECT_ENCODING.store(false, Ordering::SeqCst);
         common::set_spill_store(None);
@@ -584,13 +589,15 @@ fn snapshot_bytes_survive_flush_failure_without_decoding_or_recomputing() {
     let mut fixture = Fixture::new();
     let snapshot =
         rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut fixture.db)).unwrap();
+    // A storage is the only one of its type alive: the saved one ends before the restored one begins.
+    drop(fixture.db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
         &mut rmp_serde::Deserializer::new(snapshot.as_slice()),
     )
     .unwrap();
-    fixture.mode(Mode::FlushIo);
+    *fixture.store.mode.lock().unwrap() = Mode::FlushIo;
     let error = restored.try_spill_persisted().unwrap_err();
     assert_eq!(error.kind(), SpillWriteErrorKind::Flush);
     assert_eq!(fixture.store.reads.load(Ordering::SeqCst), 0);
@@ -598,7 +605,7 @@ fn snapshot_bytes_survive_flush_failure_without_decoding_or_recomputing() {
     // Decoding one held snapshot payload after the failure needs no store read.
     assert_eq!(memo(&restored, fixture.inputs[0]).value, 1);
     assert_eq!(DECODED.load(Ordering::SeqCst), 1);
-    fixture.mode(Mode::Normal);
+    *fixture.store.mode.lock().unwrap() = Mode::Normal;
     let report = restored.try_spill_persisted().unwrap();
     assert_eq!(
         report.written, 2,

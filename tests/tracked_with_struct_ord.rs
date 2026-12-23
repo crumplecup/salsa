@@ -33,8 +33,15 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn create_tracked(db: &impl Needs, input: Input) -> MyTracked<'_> {
-    MyTracked::new(db, input.value(db))
+fn create_tracked(db: &impl Needs, input: Input) -> salsa::Detached<MyTracked<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({ MyTracked::new(db, input.value(db)) })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 #[test]
@@ -46,8 +53,8 @@ fn execute() {
         // Compares by ID and not by value.
         assert!(input1 <= input2);
 
-        let t0: MyTracked = create_tracked(db, input1);
-        let t1: MyTracked = create_tracked(db, input2);
+        let t0: MyTracked = create_tracked(db, input1).to_db(db);
+        let t1: MyTracked = create_tracked(db, input2).to_db(db);
 
         assert!(t0 <= t1);
     })

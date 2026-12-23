@@ -124,6 +124,7 @@ fn retained_variant_errors_keep_the_inner_memo_error() {
     );
     // A failed variant encoding must be retriable, without changing the live result.
     let saved = save(&mut db).unwrap();
+    drop(db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,

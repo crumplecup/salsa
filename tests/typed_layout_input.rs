@@ -73,15 +73,22 @@ struct Out<'db> {
 }
 
 #[salsa::tracked]
-fn make_out<'db>(db: &'db impl Db, input: Input) -> Out<'db> {
-    Out::new(db, *double(db, input) + 1)
+fn make_out<'db>(db: &'db impl Db, input: Input) -> salsa::Detached<Out<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({ Out::new(db, *double(db, input) + 1) })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 #[test]
 fn tracked_structs_are_made_in_queries() {
     let mut db = TestDb::default();
     let a = Input::new(&db, 5);
-    assert_eq!(*make_out(&db, a).v(&db), 11);
+    assert_eq!(*make_out(&db, a).to_db(&db).v(&db), 11);
     a.set_x(&mut db).to(7);
-    assert_eq!(*make_out(&db, a).v(&db), 15);
+    assert_eq!(*make_out(&db, a).to_db(&db).v(&db), 15);
 }

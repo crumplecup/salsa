@@ -145,6 +145,7 @@ fn cached_keys_include_encoded_values_without_decoding_them() {
     saved(&db, source);
     transient(&db, source);
     let encoded = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+    drop(db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,

@@ -588,6 +588,11 @@ fn diagnostics(db: &Db) -> Vec<u32> {
         .collect()
 }
 
+/// Saves a database and ends it, so that the one restored from the save is the only storage of its type alive.
+fn save_closing(mut db: Db) -> String {
+    save(&mut db)
+}
+
 fn save(db: &mut Db) -> String {
     salsa::PersistenceExt::verify_persisted_memos(db);
     serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).unwrap()
@@ -612,9 +617,9 @@ fn accumulator_codecs_do_not_shadow_serde_methods() {
 
 #[test]
 fn restore_reuses_contributions_in_execution_order_with_dag_deduplication() {
-    let mut db = new_db(3);
+    let db = new_db(3);
     assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
-    let mut db = restore(&save(&mut db));
+    let mut db = restore(&save_closing(db));
     assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
     assert!(db.executed.lock().unwrap().is_empty());
     Order::get(&db).set_reversed(&mut db).to(true);
@@ -624,9 +629,9 @@ fn restore_reuses_contributions_in_execution_order_with_dag_deduplication() {
 
 #[test]
 fn custom_payloads_decode_once_on_first_accumulated_read() {
-    let mut db = new_db(3);
+    let db = new_db(3);
     root(&db);
-    let mut db = restore(&save(&mut db));
+    let mut db = restore(&save_closing(db));
     DECODED.with(|count| count.set(0));
     root(&db);
     diagnostics(&db);
@@ -664,9 +669,9 @@ fn codec_errors_report_the_read_call_site_through_tracked_helpers() {
         (error, line)
     }
 
-    let mut db = new_db(3);
+    let db = new_db(3);
     root(&db);
-    let db = restore(&save(&mut db));
+    let db = restore(&save_closing(db));
     REJECT_DECODE.set(Some(1));
     let direct_line = line!() + 1;
     let direct = root::try_accumulated::<Opaque>(&db).err().unwrap();
@@ -712,9 +717,9 @@ fn infallible_reads_preserve_typed_codec_errors_and_tracked_call_sites() {
         outer(db, keyed)
     }
 
-    let mut db = new_db(3);
+    let db = new_db(3);
     root(&db);
-    let db = restore(&save(&mut db));
+    let db = restore(&save_closing(db));
     REJECT_DECODE.set(Some(1));
     let mut failures = vec![];
     for keyed in [false, true] {
@@ -758,6 +763,7 @@ fn fallible_reads_return_codec_errors_without_poisoning_payloads() {
     let mut db = new_db(3);
     root(&db);
     let saved = save(&mut db);
+    drop(db);
     let mut db = restore(&saved);
     DECODED.set(0);
     REJECT_DECODE.set(Some(1));
@@ -865,6 +871,7 @@ fn typed_saves_preserve_accumulator_codec_errors_in_live_and_retained_memos() {
         // The failure leaves the live memo or held variant available for retry.
         let saved = save(&mut db);
         assert!(db.executed.lock().unwrap().is_empty());
+        drop(db);
         let mut restored = restore(&saved);
         if retained {
             State::get(&restored).set_bits(&mut restored).to(1);
@@ -898,6 +905,7 @@ fn typed_saves_keep_accumulator_bytes_identical_and_restored_payloads_lazy() {
         .unwrap();
     assert_eq!(binary, legacy_binary);
 
+    drop(db);
     let mut restored = restore(&legacy_json);
     ENCODED.set(0);
     DECODED.set(0);
@@ -929,6 +937,7 @@ fn malformed_payloads_return_decode_errors_without_reexecuting_queries() {
         })
         .collect();
     assert_eq!(offsets.len(), 1);
+    drop(db);
     for (payload, has_io_source) in [("[193]", false), ("[]", true)] {
         let mut malformed = saved.clone();
         malformed.replace_range(offsets[0]..offsets[0] + "[145,0]".len(), payload);
@@ -961,6 +970,7 @@ fn concurrent_restored_reads_share_one_decoded_payload_per_contributor() {
     let mut db = new_db(3);
     root(&db);
     let saved = save(&mut db);
+    drop(db);
     let mut db = restore(&saved);
     let readers = 8;
     let barrier = Arc::new(std::sync::Barrier::new(readers));
@@ -1021,7 +1031,7 @@ fn failed_executions_do_not_publish_partial_contributions_or_poison_restored_mem
             if previous {
                 State::get(&db).set_bits(&mut db).to(0);
                 assert_eq!(interruptible::accumulated::<Diagnostic>(&db).len(), 1);
-                db = restore(&save(&mut db));
+                db = restore(&save_closing(db));
                 State::get(&db).set_bits(&mut db).to(failure);
             }
             let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1033,6 +1043,7 @@ fn failed_executions_do_not_publish_partial_contributions_or_poison_restored_mem
             // not verify here: verification would retry the failing query.
             let text =
                 serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+            drop(db);
             let mut db = restore(&text);
             State::get(&db).set_bits(&mut db).to(1);
             assert_eq!(
@@ -1042,7 +1053,7 @@ fn failed_executions_do_not_publish_partial_contributions_or_poison_restored_mem
                     .collect::<Vec<_>>(),
                 [1, 0, 10]
             );
-            let db = restore(&save(&mut db));
+            let db = restore(&save_closing(db));
             assert_eq!(
                 interruptible::accumulated::<Opaque>(&db)
                     .iter()
@@ -1060,9 +1071,11 @@ fn unread_payloads_survive_repeated_saves() {
     let mut db = new_db(3);
     root(&db);
     let first = save(&mut db);
+    drop(db);
     let mut db = restore(&first);
     let second = save(&mut db);
     assert_eq!(first, second);
+    drop(db);
     let db = restore(&second);
     assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
     assert!(db.executed.lock().unwrap().is_empty());
@@ -1070,9 +1083,9 @@ fn unread_payloads_survive_repeated_saves() {
 
 #[test]
 fn restored_summaries_follow_diagnostic_changes_when_return_values_backdate() {
-    let mut db = new_db(0);
+    let db = new_db(0);
     assert_eq!(diagnostics(&db), [99]);
-    let mut db = restore(&save(&mut db));
+    let mut db = restore(&save_closing(db));
     for bits in [3, 1, 0, 2] {
         State::get(&db).set_bits(&mut db).to(bits);
         leaf(&db, Key::new(&db, 0));
@@ -1088,7 +1101,7 @@ fn restored_summaries_follow_diagnostic_changes_when_return_values_backdate() {
         }
         assert_eq!(diagnostics(&db), expected);
         assert!(db.executed.lock().unwrap().is_empty());
-        db = restore(&save(&mut db));
+        db = restore(&save_closing(db));
         assert_eq!(diagnostics(&db), expected);
         assert!(db.executed.lock().unwrap().is_empty());
     }
@@ -1096,9 +1109,9 @@ fn restored_summaries_follow_diagnostic_changes_when_return_values_backdate() {
 
 #[test]
 fn mixed_codecs_refresh_only_the_child_without_a_codec() {
-    let mut db = new_db(1);
+    let db = new_db(1);
     mixed(&db);
-    let mut db = restore(&save(&mut db));
+    let mut db = restore(&save_closing(db));
     assert_eq!(
         mixed::accumulated::<Diagnostic>(&db)
             .iter()
@@ -1120,9 +1133,9 @@ fn mixed_codecs_refresh_only_the_child_without_a_codec() {
 
 #[test]
 fn transparent_contributor_links_restore_without_replay() {
-    let mut db = new_db(3);
+    let db = new_db(3);
     flattened(&db);
-    let db = restore(&save(&mut db));
+    let db = restore(&save_closing(db));
     assert_eq!(
         flattened::accumulated::<Diagnostic>(&db)
             .iter()
@@ -1141,6 +1154,7 @@ fn saving_forwarded_contributors_does_not_require_idle_interned_keys_to_be_curre
     // Neither this key nor its forwarding query is persisted or enumerated by
     // the save. Inspecting the contributor graph must tolerate its idle key.
     let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+    drop(db);
     let mut db = restore(&text);
     assert_eq!(
         keyed_forwarded::accumulated::<Diagnostic>(&db)
@@ -1175,6 +1189,7 @@ fn unordered_restored_sets_cannot_stand_in_for_ordered_contributor_links() {
     // unread must demand replay rather than invent order from set members.
     origin[1] = serde_json::json!([]);
     *text = serde_json::to_string(&entries).unwrap();
+    drop(db);
     let direct = saved.restore();
     assert_eq!(
         flattened::accumulated::<Diagnostic>(&direct)
@@ -1183,9 +1198,11 @@ fn unordered_restored_sets_cannot_stand_in_for_ordered_contributor_links() {
             .collect::<Vec<_>>(),
         [0, 10, 1, 11]
     );
+    drop(direct);
     let mut db = saved.restore();
     let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     assert!(db.executed.lock().unwrap().is_empty());
+    drop(db);
     let db = restore(&text);
     assert_eq!(
         flattened::accumulated::<Diagnostic>(&db)
@@ -1222,6 +1239,7 @@ fn missing_restored_contributor_links_replay_in_every_restore_api() {
                     *text = serde_json::to_string(&entries).unwrap();
 
                     DECODED.set(0);
+                    drop(source);
                     let mut db = saved.restore_via(format);
                     assert_eq!(DECODED.get(), 0);
                     assert!(db.executed.lock().unwrap().is_empty());
@@ -1259,7 +1277,7 @@ fn missing_restored_contributor_links_replay_in_every_restore_api() {
                         );
                     }
                     // A repaired graph remains reusable after another save.
-                    let db = SegmentSnapshot::save(&mut db).restore_via(format);
+                    let db = SegmentSnapshot::save_closing(db).restore_via(format);
                     let mut expected = vec![90];
                     if bits != 0 {
                         expected.extend(if reversed {
@@ -1300,19 +1318,20 @@ fn forwarded_contributors_preserve_order_deduplication_and_lazy_codecs_across_re
                 .collect::<Vec<_>>(),
             expected
         );
-        let mut db = restore(&save(&mut db));
+        let mut db = restore(&save_closing(db));
         ENCODED.set(0);
         DECODED.set(0);
         // Save unread maps twice, including a binary round trip: neither the
         // value sets nor the ordered contributor lane may replace the other.
         let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+        drop(db);
         let mut db = Db::default();
         salsa::PersistenceExt::deserialize(
             &mut db,
             &mut rmp_serde::Deserializer::new(bytes.as_slice()),
         )
         .unwrap();
-        let db = SegmentSnapshot::save(&mut db).restore();
+        let db = SegmentSnapshot::save_closing(db).restore();
         assert_eq!(ENCODED.get(), 0);
         assert_eq!(DECODED.get(), 0);
         assert_eq!(
@@ -1338,9 +1357,9 @@ fn forwarded_contributors_preserve_order_deduplication_and_lazy_codecs_across_re
 fn forwarded_summaries_follow_backdated_values_without_reexecuting_parents() {
     for certify in [false, true] {
         for before in [0, 3] {
-            let mut db = new_db(before);
+            let db = new_db(before);
             forwarded(&db);
-            let mut db = restore(&save(&mut db));
+            let mut db = restore(&save_closing(db));
             assert_eq!(forwarded(&db), 0);
             assert!(db.executed.lock().unwrap().is_empty());
             for bits in [3, 0, 2, 1] {
@@ -1359,7 +1378,7 @@ fn forwarded_summaries_follow_backdated_values_without_reexecuting_parents() {
                     expected
                 );
                 assert!(db.executed.lock().unwrap().is_empty());
-                db = SegmentSnapshot::save(&mut db).restore();
+                db = SegmentSnapshot::save_closing(db).restore();
                 assert_eq!(
                     forwarded::accumulated::<Diagnostic>(&db)
                         .iter()
@@ -1375,9 +1394,9 @@ fn forwarded_summaries_follow_backdated_values_without_reexecuting_parents() {
 
 #[test]
 fn forwarding_value_dependencies_still_invalidate_execution_order() {
-    let mut db = new_db(3);
+    let db = new_db(3);
     forwarded(&db);
-    let mut db = restore(&save(&mut db));
+    let mut db = restore(&save_closing(db));
     Order::get(&db).set_reversed(&mut db).to(true);
     assert_eq!(
         forwarded::accumulated::<Diagnostic>(&db)
@@ -1395,9 +1414,9 @@ fn forwarding_value_dependencies_still_invalidate_execution_order() {
 #[test]
 fn native_side_outputs_restore_without_replay_and_can_start_accumulating() {
     for bits in [0, 3] {
-        let mut db = new_db(bits);
+        let db = new_db(bits);
         unsaved_parent(&db);
-        let mut db = restore(&save(&mut db));
+        let mut db = restore(&save_closing(db));
         let expected = if bits == 0 {
             vec![]
         } else {
@@ -1429,9 +1448,9 @@ fn native_side_outputs_restore_without_replay_and_can_start_accumulating() {
 
 #[test]
 fn untracked_forwarding_queries_keep_the_replay_requirement() {
-    let mut db = new_db(3);
+    let db = new_db(3);
     untracked_parent(&db);
-    let db = restore(&save(&mut db));
+    let db = restore(&save_closing(db));
     assert_eq!(untracked_parent::accumulated::<Diagnostic>(&db).len(), 4);
     assert!(
         db.executed
@@ -1443,16 +1462,16 @@ fn untracked_forwarding_queries_keep_the_replay_requirement() {
 
 #[test]
 fn forwarding_queries_with_specified_outputs_preserve_persisted_contributors() {
-    let mut db = new_db(3);
+    let db = new_db(3);
     outputs_parent(&db);
-    let db = restore(&save(&mut db));
+    let db = restore(&save_closing(db));
     assert_eq!(outputs_parent::accumulated::<Diagnostic>(&db).len(), 4);
     assert!(db.executed.lock().unwrap().is_empty());
 }
 
 #[test]
 fn value_fingerprint_cutoffs_cannot_hide_new_contributions_in_forwarding_queries() {
-    let mut db = new_db(0);
+    let db = new_db(0);
     assert!(salsa::PersistenceExt::register_cutoff(
         &db,
         "cutoff_producer",
@@ -1460,7 +1479,7 @@ fn value_fingerprint_cutoffs_cannot_hide_new_contributions_in_forwarding_queries
     ));
     cutoff_parent(&db);
     producer_fingerprint(&db, State::get(&db));
-    let mut db = restore(&save(&mut db));
+    let mut db = restore(&save_closing(db));
     State::get(&db).set_bits(&mut db).to(3);
     // Its value fingerprint stays zero while the unsaved query starts producing
     // diagnostics. Its separate contribution record must still refresh.
@@ -1475,12 +1494,13 @@ fn value_fingerprint_cutoffs_cannot_hide_new_contributions_in_forwarding_queries
 
 #[test]
 fn a_partially_serialized_map_replays_before_exposing_any_values() {
-    let mut db = new_db(3);
+    let db = new_db(3);
     mixed_own(&db);
-    let mut db = restore(&save(&mut db));
+    let mut db = restore(&save_closing(db));
     // A second save must not turn the partial map into a valid memo.
     let second = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     assert!(db.executed.lock().unwrap().is_empty());
+    drop(db);
     let db = restore(&second);
     assert_eq!(
         mixed_own::accumulated::<Diagnostic>(&db)
@@ -1507,6 +1527,7 @@ fn saving_stale_memos_preserves_diagnostic_invalidation() {
     // Save without verifying: restored contributors must still notice the edit,
     // even though every query's return value remains zero.
     let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+    drop(db);
     let db = restore(&text);
     assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
 }
@@ -1523,7 +1544,7 @@ fn durability_watermarks_preserve_contributors_through_backdating_and_resaves() 
                     .to(before);
                 Order::get(&db).set_reversed(&mut db).to(reversed);
                 forwarded(&db);
-                db = SegmentSnapshot::save(&mut db).restore_via(format);
+                db = SegmentSnapshot::save_closing(db).restore_via(format);
                 for bits in [before, 3 - before, before, 1, 0] {
                     if State::get(&db).bits(&db) != bits {
                         State::get(&db)
@@ -1552,7 +1573,7 @@ fn durability_watermarks_preserve_contributors_through_backdating_and_resaves() 
                         !db.executed.lock().unwrap().contains(&"forwarded"),
                         "equal-valued children backdate independently of their contributions"
                     );
-                    db = SegmentSnapshot::save(&mut db).restore_via(format);
+                    db = SegmentSnapshot::save_closing(db).restore_via(format);
                     assert_eq!(
                         forwarded::accumulated::<Diagnostic>(&db)
                             .iter()
@@ -1577,7 +1598,7 @@ fn restored_durability_summaries_cannot_hide_new_native_contributions_in_variant
             .to(0);
         Order::get(&db).set_reversed(&mut db).to(true);
         assert!(scalar_variant(&db));
-        db = SegmentSnapshot::save(&mut db).restore_via(format);
+        db = SegmentSnapshot::save_closing(db).restore_via(format);
         // The initially empty native producer's high-durability input has become
         // a summary. It cannot supply an exact fingerprint for variant reuse.
         capture_restored_variant(&mut db, scalar_variant, "scalar_variant");
@@ -1597,7 +1618,7 @@ fn restored_durability_summaries_cannot_hide_new_native_contributions_in_variant
         assert!(db.executed.lock().unwrap().contains(&"scalar_variant"));
         // The populated native producer has a persistent argument identity;
         // preserve its diagnostics independently of its unsaved return value.
-        db = SegmentSnapshot::save(&mut db).restore_via(format);
+        db = SegmentSnapshot::save_closing(db).restore_via(format);
         assert_eq!(
             scalar_variant::accumulated::<Diagnostic>(&db)
                 .iter()
@@ -1625,8 +1646,8 @@ fn forwarding_variants_keep_the_captured_order_and_refresh_contributions() {
             if restart {
                 // Serialize while the live forwarding graph has the opposite
                 // order. A variant must retain the graph captured under true.
-                db = restore(&save(&mut db));
-                db = SegmentSnapshot::save(&mut db).restore();
+                db = restore(&save_closing(db));
+                db = SegmentSnapshot::save_closing(db).restore();
             }
             for (turn, bits) in [before, 3 - before, before, 1].into_iter().enumerate() {
                 salsa::Database::record_memo_layer(&mut db);
@@ -1681,7 +1702,7 @@ fn forwarding_variants_keep_the_captured_order_and_refresh_contributions() {
                 let _layer = salsa::Database::end_memo_layer(&mut db);
                 assert!(!variant_forwarded(&db));
                 if restart {
-                    db = restore(&save(&mut db));
+                    db = restore(&save_closing(db));
                 }
             }
         }
@@ -1727,9 +1748,9 @@ fn variants_capture_restored_sets_without_reconstructing_the_contributor_order()
             Order::get(&db).set_reversed(&mut db).to(true);
             assert!(variant_restored(&db));
             db = if segmented {
-                SegmentSnapshot::save(&mut db).restore()
+                SegmentSnapshot::save_closing(db).restore()
             } else {
-                restore(&save(&mut db))
+                restore(&save_closing(db))
             };
 
             capture_restored_variant(&mut db, variant_restored, "variant_restored");
@@ -1738,7 +1759,7 @@ fn variants_capture_restored_sets_without_reconstructing_the_contributor_order()
             // Refresh the captured result in memory and after saving it again.
             for (restart, current_bits) in [(false, bits), (true, 3 - bits), (true, bits)] {
                 if restart {
-                    db = restore(&save(&mut db));
+                    db = restore(&save_closing(db));
                 }
                 salsa::Database::record_memo_layer(&mut db);
                 if State::get(&db).bits(&db) != current_bits {
@@ -1791,10 +1812,10 @@ fn restored_variant_sets_keep_scalar_reads_of_initially_empty_producers() {
         let mut db = new_db(0);
         Order::get(&db).set_reversed(&mut db).to(true);
         assert!(scalar_variant(&db));
-        let mut db = SegmentSnapshot::save(&mut db).restore();
+        let mut db = SegmentSnapshot::save_closing(db).restore();
         capture_restored_variant(&mut db, scalar_variant, "scalar_variant");
         if restart {
-            db = restore(&save(&mut db));
+            db = restore(&save_closing(db));
         }
         // Prove capture retained a usable variant before testing its invalidation.
         salsa::Database::record_memo_layer(&mut db);
@@ -1904,11 +1925,12 @@ fn native_producer_variants_fall_back_to_replay_after_restart() {
         let mut db = new_db(3);
         capture_native_variant(&mut db);
         let mut db = match format {
-            "json" => restore(&save(&mut db)),
+            "json" => restore(&save_closing(db)),
             "binary" => {
                 salsa::PersistenceExt::verify_persisted_memos(&db);
                 let bytes =
                     rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+                drop(db);
                 let mut restored = Db::default();
                 salsa::PersistenceExt::deserialize(
                     &mut restored,
@@ -1917,7 +1939,7 @@ fn native_producer_variants_fall_back_to_replay_after_restart() {
                 .unwrap();
                 restored
             }
-            _ => SegmentSnapshot::save(&mut db).restore(),
+            _ => SegmentSnapshot::save_closing(db).restore(),
         };
         Order::get(&db).set_reversed(&mut db).to(true);
         db.executed.lock().unwrap().clear();
@@ -1978,7 +2000,7 @@ fn variants_keep_untracked_reads_conservative_and_output_owners_native() {
             Order::get(&db).set_reversed(&mut db).to(false);
             let _layer = salsa::Database::end_memo_layer(&mut db);
             if restart {
-                db = restore(&save(&mut db));
+                db = restore(&save_closing(db));
             }
             Order::get(&db).set_reversed(&mut db).to(true);
             db.executed.lock().unwrap().clear();
@@ -2176,11 +2198,12 @@ fn restored_output_owner_variants_reuse_persisted_field_guards() {
             );
             capture_output_owner(&mut db, mode);
             let mut db = match format {
-                "json" => restore(&save(&mut db)),
+                "json" => restore(&save_closing(db)),
                 "binary" => {
                     salsa::PersistenceExt::verify_persisted_memos(&db);
                     let bytes =
                         rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+                    drop(db);
                     let mut restored = Db::default();
                     salsa::PersistenceExt::deserialize(
                         &mut restored,
@@ -2189,7 +2212,7 @@ fn restored_output_owner_variants_reuse_persisted_field_guards() {
                     .unwrap();
                     restored
                 }
-                _ => SegmentSnapshot::save(&mut db).restore(),
+                _ => SegmentSnapshot::save_closing(db).restore(),
             };
             Order::get(&db).set_reversed(&mut db).to(true);
             db.executed.lock().unwrap().clear();
@@ -2294,11 +2317,12 @@ fn restored_variants_replay_native_output_owners_and_their_diagnostics() {
             let mut db = new_db(bits);
             capture_side_output_variant(&mut db);
             let mut db = match format {
-                "json" => restore(&save(&mut db)),
+                "json" => restore(&save_closing(db)),
                 "binary" => {
                     salsa::PersistenceExt::verify_persisted_memos(&db);
                     let bytes =
                         rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+                    drop(db);
                     let mut restored = Db::default();
                     salsa::PersistenceExt::deserialize(
                         &mut restored,
@@ -2307,7 +2331,7 @@ fn restored_variants_replay_native_output_owners_and_their_diagnostics() {
                     .unwrap();
                     restored
                 }
-                _ => SegmentSnapshot::save(&mut db).restore(),
+                _ => SegmentSnapshot::save_closing(db).restore(),
             };
             Order::get(&db).set_reversed(&mut db).to(true);
             db.executed.lock().unwrap().clear();
@@ -2459,11 +2483,12 @@ fn cutoff_variants_reuse_after_restart_in_all_snapshot_formats() {
             Order::get(&db).set_reversed(&mut db).to(false);
             let _layer = salsa::Database::end_memo_layer(&mut db);
             let mut db = match format {
-                "json" => restore(&save(&mut db)),
+                "json" => restore(&save_closing(db)),
                 "binary" => {
                     salsa::PersistenceExt::verify_persisted_memos(&db);
                     let bytes =
                         rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+                    drop(db);
                     let mut restored = Db::default();
                     salsa::PersistenceExt::deserialize(
                         &mut restored,
@@ -2472,7 +2497,7 @@ fn cutoff_variants_reuse_after_restart_in_all_snapshot_formats() {
                     .unwrap();
                     restored
                 }
-                _ => SegmentSnapshot::save(&mut db).restore(),
+                _ => SegmentSnapshot::save_closing(db).restore(),
             };
             Order::get(&db).set_reversed(&mut db).to(true);
             db.executed.lock().unwrap().clear();
@@ -2539,9 +2564,9 @@ fn variants_reuse_their_own_payloads_without_codecs() {
         }
 
         let mut db = if segmented {
-            SegmentSnapshot::save(&mut db).restore()
+            SegmentSnapshot::save_closing(db).restore()
         } else {
-            restore(&save(&mut db))
+            restore(&save_closing(db))
         };
         State::get(&db).set_bits(&mut db).to(1);
         assert_eq!(
@@ -2568,7 +2593,7 @@ fn native_own_payload_variants_refresh_forwarded_children() {
         Order::get(&db).set_reversed(&mut db).to(false);
         let _layer = salsa::Database::end_memo_layer(&mut db);
         if restart {
-            db = restore(&save(&mut db));
+            db = restore(&save_closing(db));
         }
         State::get(&db).set_bits(&mut db).to(3);
         Order::get(&db).set_reversed(&mut db).to(true);
@@ -2616,7 +2641,7 @@ fn native_own_payloads_do_not_bypass_variant_graph_validation() {
             Order::get(&db).set_reversed(&mut db).to(false);
             let _layer = salsa::Database::end_memo_layer(&mut db);
             if restart {
-                db = restore(&save(&mut db));
+                db = restore(&save_closing(db));
             }
             State::get(&db).set_bits(&mut db).to(3);
             Order::get(&db).set_reversed(&mut db).to(true);
@@ -2697,7 +2722,7 @@ fn forwarding_variants_still_observe_initially_empty_unsaved_producers() {
         Order::get(&db).set_reversed(&mut db).to(false);
         let _layer = salsa::Database::end_memo_layer(&mut db);
         if restart {
-            db = restore(&save(&mut db));
+            db = restore(&save_closing(db));
         }
         State::get(&db).set_bits(&mut db).to(3);
         Order::get(&db).set_reversed(&mut db).to(true);
@@ -2739,7 +2764,7 @@ fn variants_cannot_drop_their_own_persistable_contributions() {
         2
     );
     assert!(db.executed.lock().unwrap().is_empty(), "reuse the variant");
-    let mut db = restore(&save(&mut db));
+    let mut db = restore(&save_closing(db));
     State::get(&db).set_bits(&mut db).to(0);
     assert!(leaf::accumulated::<Diagnostic>(&db, Key::new(&db, 0)).is_empty());
 }
@@ -2755,8 +2780,8 @@ fn restored_variants_keep_custom_payloads_lazy() {
     State::get(&db).set_bits(&mut db).to(0);
     let _layer = salsa::Database::end_memo_layer(&mut db);
 
-    let mut db = restore(&save(&mut db));
-    let mut db = restore(&save(&mut db));
+    let db = restore(&save_closing(db));
+    let mut db = restore(&save_closing(db));
     DECODED.with(|count| count.set(0));
     State::get(&db).set_bits(&mut db).to(1);
     leaf(&db, Key::new(&db, 0));
@@ -2786,7 +2811,7 @@ fn variants_preserve_the_contributor_graph_and_refresh_empty_summaries() {
         Order::get(&db).set_reversed(&mut db).to(false);
         let _layer = salsa::Database::end_memo_layer(&mut db);
         if restart {
-            db = restore(&save(&mut db));
+            db = restore(&save_closing(db));
         }
 
         // Every child still returns zero, but its previously empty side outputs
@@ -2798,7 +2823,7 @@ fn variants_preserve_the_contributor_graph_and_refresh_empty_summaries() {
         assert_eq!(diagnostics(&db), [99, 1, 11, 0, 10]);
         assert_eq!(*db.executed.lock().unwrap(), ["leaf", "leaf"]);
 
-        let mut db = restore(&save(&mut db));
+        let mut db = restore(&save_closing(db));
         assert_eq!(diagnostics(&db), [99, 1, 11, 0, 10]);
         assert!(db.executed.lock().unwrap().is_empty());
         State::get(&db).set_bits(&mut db).to(0);
@@ -2911,14 +2936,14 @@ fn spilled_values_keep_diagnostics_through_restore_and_backdating() {
     assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
     assert!(db.executed.lock().unwrap().is_empty());
 
-    let mut db = restore(&save(&mut db));
+    let mut db = restore(&save_closing(db));
     assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
     assert!(db.executed.lock().unwrap().is_empty());
     db.spill_persisted();
     State::get(&db).set_bits(&mut db).to(0);
     assert_eq!(diagnostics(&db), [99]);
     assert_eq!(*db.executed.lock().unwrap(), ["leaf", "leaf"]);
-    let db = restore(&save(&mut db));
+    let db = restore(&save_closing(db));
     assert_eq!(diagnostics(&db), [99]);
     assert!(db.executed.lock().unwrap().is_empty());
 }
@@ -2938,7 +2963,7 @@ fn evicting_return_values_preserves_contributions_without_reexecution() {
     State::get(&db).set_bits(&mut db).to(0);
     db.values_in_memory(true, true, &[], &mut |_, _| {});
     assert_eq!(diagnostics(&db), [99]);
-    let db = restore(&save(&mut db));
+    let db = restore(&save_closing(db));
     assert_eq!(diagnostics(&db), [99]);
     assert!(db.executed.lock().unwrap().is_empty());
 }
@@ -3154,7 +3179,7 @@ fn retiring_owned_values_preserves_native_contributions_and_reentry() {
         assert_eq!(salsa::owner_index_stats(&mut db).memberships, 2);
         State::get(&db).set_bits(&mut db).to(0);
         assert_eq!(diagnostics(&db), [99]);
-        let db = restore(&save(&mut db));
+        let db = restore(&save_closing(db));
         assert_eq!(diagnostics(&db), [99]);
         assert!(db.executed.lock().unwrap().is_empty());
     }
@@ -3193,7 +3218,7 @@ fn restore_preserves_upstreams_rejection_of_accumulators_in_fixpoint_cycles() {
             1
         );
         if restart {
-            db = restore(&save(&mut db));
+            db = restore(&save_closing(db));
             assert_eq!(
                 cyclic::accumulated::<Diagnostic>(&db, Key::new(&db, 0)).len(),
                 1
@@ -3231,6 +3256,7 @@ fn segmented_snapshots_restore_accumulators_without_replay() {
     )
     .unwrap();
     let header: salsa::SegmentHeader = rmp_serde::from_slice(&header).unwrap();
+    drop(db);
     let mut db = Db::default();
     for (index, bytes) in segments {
         salsa::PersistenceExt::restore_segment(
@@ -3258,6 +3284,7 @@ fn binary_snapshots_preserve_payloads_and_summaries() {
     let mut db = new_db(3);
     root(&db);
     let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+    drop(db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
@@ -3273,6 +3300,7 @@ fn atomic_restores_preserve_live_diagnostics_on_failure_and_keep_incoming_payloa
     let mut source = new_db(3);
     assert_eq!(diagnostics(&source), [99, 0, 10, 1, 11]);
     let text = save(&mut source);
+    drop(source);
     let mut target = new_db(0);
     assert_eq!(diagnostics(&target), [99]);
     target.executed.lock().unwrap().clear();
@@ -3318,6 +3346,7 @@ fn atomic_segmented_restores_preserve_native_diagnostics_without_replay() {
         },
     )
     .unwrap();
+    drop(source);
     let mut target = new_db(0);
     assert_eq!(diagnostics(&target), [99]);
     target.executed.lock().unwrap().clear();
@@ -3403,6 +3432,11 @@ impl SegmentSnapshot {
         Self { header, parts }
     }
 
+    /// Saves a database and ends it, so that what is restored from the save is the only storage of its type alive.
+    fn save_closing(mut db: Db) -> Self {
+        Self::save(&mut db)
+    }
+
     fn restore(&self) -> Db {
         let mut db = Db::default();
         let mut txn = salsa::PersistenceExt::begin_restore(
@@ -3480,6 +3514,7 @@ fn diagnostic_summary_changes_invalidate_unchanged_segment_claims() {
             let mut db = new_db(before);
             branch(&db);
             let saved = SegmentSnapshot::save(&mut db);
+            drop(db);
             let mut db = saved.restore();
             change_diagnostics_without_changing_parent_values(&mut db, after, certify);
             let changed = SegmentSnapshot::save(&mut db);
@@ -3489,6 +3524,7 @@ fn diagnostic_summary_changes_invalidate_unchanged_segment_claims() {
                 !segment.unchanged,
                 "a changed accumulator summary must be saved"
             );
+            drop(db);
             let db = changed.restore();
             let expected = if after == 0 {
                 vec![]
@@ -3522,6 +3558,7 @@ fn chunk_reuse_does_not_restore_an_old_accumulator_summary() {
                 entries: entries.0.len() as u64,
                 keys: salsa::key_digest(entries.0.iter().map(|(key, _)| key.as_str())),
             }];
+            drop(db);
             let mut db = saved.restore();
             change_diagnostics_without_changing_parent_values(&mut db, after, certify);
             salsa::PersistenceExt::set_chunk_plan(&mut db, vec![(segment.index, plan)]);
@@ -3547,6 +3584,7 @@ fn chunk_reuse_does_not_restore_an_old_accumulator_summary() {
                 next.0 = entries.0;
                 *text = serde_json::to_string(&next).unwrap();
             }
+            drop(db);
             let db = changed.restore();
             let expected = match after {
                 0 => vec![],
@@ -3569,9 +3607,9 @@ fn chunk_reuse_does_not_restore_an_old_accumulator_summary() {
 fn keyed_invalidations_refresh_diagnostics_without_executing_equal_valued_parents() {
     for touch_scope in [false, true] {
         for certify in [false, true] {
-            let mut db = new_db(0);
+            let db = new_db(0);
             keyed_branch(&db);
-            let mut db = SegmentSnapshot::save(&mut db).restore();
+            let mut db = SegmentSnapshot::save_closing(db).restore();
             for (bits, n, expected) in [
                 (1, 0, vec![20]),
                 (3, 1, vec![20, 21]),
@@ -3612,7 +3650,7 @@ fn keyed_invalidations_refresh_diagnostics_without_executing_equal_valued_parent
                     }],
                     "neither the other scope nor the backdated parent should execute"
                 );
-                db = SegmentSnapshot::save(&mut db).restore();
+                db = SegmentSnapshot::save_closing(db).restore();
                 assert_eq!(
                     keyed_branch::accumulated::<Diagnostic>(&db)
                         .iter()
@@ -3632,7 +3670,7 @@ fn memo_layer_swaps_keep_diagnostics_with_their_contributors() {
         let mut db = new_db(1);
         assert_eq!(diagnostics(&db), [99, 0, 10]);
         if restart {
-            db = SegmentSnapshot::save(&mut db).restore();
+            db = SegmentSnapshot::save_closing(db).restore();
         }
         salsa::Database::record_memo_layer(&mut db);
         State::get(&db).set_bits(&mut db).to(2);
@@ -3659,11 +3697,12 @@ fn memo_layer_swaps_keep_diagnostics_with_their_contributors() {
                     .iter()
                     .all(|query| *query == "leaf")
             );
-            let saved = SegmentSnapshot::save(&mut db);
-            let restored = saved.restore();
-            assert_eq!(diagnostics(&restored), expected);
-            assert!(restored.executed.lock().unwrap().is_empty());
         }
+        // A layer is bound to its storage, so what is saved and restored is the database as the loop leaves it (the last bits were 1).
+        let saved = SegmentSnapshot::save_closing(db);
+        let restored = saved.restore();
+        assert_eq!(diagnostics(&restored), [99, 0, 10]);
+        assert!(restored.executed.lock().unwrap().is_empty());
     }
 }
 
@@ -3753,8 +3792,8 @@ fn historical_snapshot_decoding_preserves_typed_errors_and_call_sites() {
         }
     }
     for adopted in [false, true] {
-        let mut db = diagnostic_history();
-        let mut restored = restore(&save(&mut db));
+        let db = diagnostic_history();
+        let mut restored = restore(&save_closing(db));
         State::get(&restored).set_bits(&mut restored).to(1);
         if adopted {
             assert_eq!(diagnostic_history_root(&restored), 1);

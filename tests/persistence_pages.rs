@@ -65,6 +65,7 @@ fn a_whole_state_whose_pages_interleave_restores_without_holes() {
     assert_eq!(pages[0], pages[2]);
     assert_ne!(pages[0], pages[1]);
 
+    drop(db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
@@ -96,6 +97,7 @@ fn a_segmented_state_whose_pages_interleave_restores_without_holes() {
     )
     .unwrap();
 
+    drop(db);
     let mut restored = Db::default();
     let header: salsa::SegmentHeader = rmp_serde::from_slice(&header).unwrap();
     for (index, bytes) in &segments {
@@ -118,6 +120,7 @@ fn a_state_that_says_an_ingredient_that_does_not_exist_owns_a_page_is_refused() 
     let _ = populate(&db);
     let json = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     let broken = json.replacen("\"pages\":[", "\"pages\":[9999,", 1);
+    drop(db);
     let mut restored = Db::default();
     let error = salsa::PersistenceExt::try_deserialize(
         &mut restored,

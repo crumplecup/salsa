@@ -323,7 +323,7 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
 
         for restored in [false, true] {
             if restored {
-                db = restore(&save(&mut db));
+                db = restore(&save_closing(db));
             }
             let producers = MODULE_PRODUCERS.load(Ordering::SeqCst);
             let owners = OWNERS.load(Ordering::SeqCst);
@@ -441,6 +441,7 @@ fn context_keyed_payloads_can_have_no_input_dependencies() {
         }
 
         let saved = save(&mut db);
+        drop(db);
         let mut restored = restore(&saved);
         for context in inputs {
             let module = maps(&restored, context).module;
@@ -536,7 +537,7 @@ fn direct_input_retirement_releases_maps_and_preserves_shared_work() {
 
         for restored in [false, true] {
             if restored {
-                db = restore(&save(&mut db));
+                db = restore(&save_closing(db));
             }
             let owners = OWNERS.load(Ordering::SeqCst);
             for (context, module) in &expected {
@@ -582,7 +583,7 @@ fn empty_selection_drops_nothing_and_without_a_store_persisted_owners_remain() {
     assert_eq!(held_for(&mut db, &[inputs.as_id()], "external_map"), 0);
     assert_eq!(held_for(&mut db, &[inputs.as_id()], "local_map"), 0);
     let owners = OWNERS.load(Ordering::SeqCst);
-    let mut restored = restore(&save(&mut db));
+    let mut restored = restore(&save_closing(db));
     assert_eq!(external_map(&restored, inputs).bytes[0], 2);
     assert_eq!(local_map(&restored, inputs).bytes[0], 3);
     assert_eq!(OWNERS.load(Ordering::SeqCst), owners);
@@ -637,6 +638,11 @@ fn spilling_the_owner_leaves_projection_references_until_they_are_evicted() {
     assert_eq!(live(&originals), 0, "the last map references were released");
 }
 
+/// Saves a database and ends it, so that the one restored from the save is the only storage of its type alive.
+fn save_closing(mut db: Db) -> String {
+    save(&mut db)
+}
+
 fn save(db: &mut Db) -> String {
     serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).unwrap()
 }
@@ -658,7 +664,7 @@ fn module_identity_survives_owner_recomputation_in_cold_and_restored_databases()
     let module = remembered_module(&db, inputs).as_id().as_bits();
     for restored in [false, true] {
         if restored {
-            db = restore(&save(&mut db));
+            db = restore(&save_closing(db));
         }
         let originals = markers(&db, inputs);
         db.drop_regenerable_values();
@@ -705,6 +711,7 @@ fn independent_projections_preserve_invalidation_and_module_identity() {
             if restored {
                 let saved = save(&mut db);
                 let owners = OWNERS.load(Ordering::SeqCst);
+                drop(db);
                 db = restore(&saved);
                 assert_eq!(maps(&db, inputs).module.as_id().as_bits(), module);
                 assert_eq!(remembered_module(&db, inputs).as_id().as_bits(), module);

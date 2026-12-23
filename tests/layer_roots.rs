@@ -152,15 +152,22 @@ struct Holder<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn holder_of<'db>(db: &'db impl Needs, input: Input) -> Holder<'db> {
-    Holder::new(db, Token(*input.value(db), PhantomData))
+fn holder_of<'db>(db: &'db impl Needs, input: Input) -> salsa::Detached<Holder<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({ Holder::new(db, Token(*input.value(db), PhantomData)) })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 fn database_that_keeps_fields() -> (TestDb, Input) {
     let mut db = TestDb::default();
     let input = Input::new(&db, 100);
     salsa::PersistenceExt::keep_fields_over_layers::<Holder<'static>, (Token<'static>,)>(&mut db);
-    assert_eq!(holder_of(&db, input).token(&db).0, 100);
+    assert_eq!(holder_of(&db, input).to_db(&db).token(&db).0, 100);
     (db, input)
 }
 
@@ -170,7 +177,7 @@ fn the_fields_a_recording_keeps_are_roots_before_it_ends() {
     assert_eq!(roots(&mut db), set([100]));
     db.record_memo_layer();
     input.set_value(&mut db).to(200);
-    assert_eq!(holder_of(&db, input).token(&db).0, 200);
+    assert_eq!(holder_of(&db, input).to_db(&db).token(&db).0, 200);
     // The struct holds 200 now, and the recording keeps the 100 that it held to put back.
     assert_eq!(roots(&mut db), set([100, 200]));
     input.set_value(&mut db).to(100);
@@ -182,7 +189,7 @@ fn the_fields_a_layer_holds_are_roots_while_it_is_held() {
     let (mut db, input) = database_that_keeps_fields();
     db.record_memo_layer();
     input.set_value(&mut db).to(200);
-    assert_eq!(holder_of(&db, input).token(&db).0, 200);
+    assert_eq!(holder_of(&db, input).to_db(&db).token(&db).0, 200);
     input.set_value(&mut db).to(100);
     let layer = db.end_memo_layer();
     // The struct is as it was, and the layer holds the fields that the flip wrote.

@@ -28,13 +28,20 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &impl Needs, input: MyInput) -> MyTracked<'_> {
-    MyTracked::new(db, input.field(db) * 2)
+fn tracked_fn(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({ MyTracked::new(db, input.field(db) * 2) })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 #[test]
 fn execute() {
     let db = TestDb::default();
     let input = MyInput::new(&db, 22);
-    assert_eq!(tracked_fn(&db, input).field(&db), 44);
+    assert_eq!(tracked_fn(&db, input).to_db(&db).field(&db), 44);
 }

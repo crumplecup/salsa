@@ -115,6 +115,7 @@ fn a_memo_saved_unasked_after_its_input_was_written_is_stale_to_every_process_af
     let first = save(&mut db);
 
     // The process after writes one input and asks nothing before it saves.
+    drop(db);
     let mut second = restore(&first);
     Edited::get(&second).set_value(&mut second).to(2);
     let runs = RUNS.load(Ordering::Relaxed);
@@ -133,9 +134,11 @@ fn a_memo_saved_unasked_after_its_input_was_written_is_stale_to_every_process_af
     );
 
     // And the one after that asks nothing either, and saves what it holds.
+    drop(second);
     let mut third = restore(&after_the_write);
     let passed_on = save(&mut third);
 
+    drop(third);
     let fourth = restore(&passed_on);
     let runs = RUNS.load(Ordering::Relaxed);
     assert_eq!(of_the_untouched(&fourth), 10);
@@ -167,8 +170,11 @@ fn setting(db: &impl Needs) -> usize {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn make(db: &impl Needs) -> Made<'_> {
-    Made::new(db, 0, setting(db))
+fn make(db: &impl Needs) -> salsa::Detached<Made<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({ Made::new(db, 0, setting(db)) }).unwrap())
+    })
+    .unwrap()
 }
 
 static READS: AtomicUsize = AtomicUsize::new(0);
@@ -176,7 +182,7 @@ static READS: AtomicUsize = AtomicUsize::new(0);
 #[salsa::tracked(returns(copy), persist)]
 fn what_it_says(db: &impl Needs) -> usize {
     READS.fetch_add(1, Ordering::Relaxed);
-    *make(db).says(db)
+    *make(db).to_db(db).says(db)
 }
 
 /// A flip writes a field of the struct, and the swap that ends it leaves the maker to be run again. A save that runs nothing, with nothing having asked for the maker since,
@@ -201,6 +207,7 @@ fn a_struct_a_flip_wrote_is_not_read_as_the_ordinary_one_by_the_process_after_a_
         "not vacuous: the maker is left to be run again: {layer:?}"
     );
     let saved = save(&mut db);
+    drop(db);
     let restored = restore(&saved);
     assert_eq!(
         what_it_says(&restored),
@@ -241,7 +248,11 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
     // The other way: the flip swapped in again holds the flip's field, and swapped out the ordinary one.
     Edited::get(&db).set_value(&mut db).to(2);
     let ordinary = salsa::Database::swap_memo_layer(&mut db, layer);
-    assert_eq!(*make(&db).says(&db), 2, "the flip's field is swapped in");
+    assert_eq!(
+        *make(&db).to_db(&db).says(&db),
+        2,
+        "the flip's field is swapped in"
+    );
     Edited::get(&db).set_value(&mut db).to(1);
     let _flip = salsa::Database::swap_memo_layer(&mut db, ordinary);
     assert_eq!(what_it_says(&db), 1, "and the ordinary one back");
@@ -251,6 +262,7 @@ fn what_read_a_field_a_flip_wrote_and_wrote_back_does_not_run_again() {
         "the reader ran again after the swaps"
     );
     let saved = save(&mut db);
+    drop(db);
     let restored = restore(&saved);
     assert_eq!(what_it_says(&restored), 1);
     assert_eq!(

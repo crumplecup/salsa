@@ -148,9 +148,22 @@ impl std::hash::Hash for SameShard {
 }
 
 #[salsa::tracked(returns(copy))]
-fn transient_key(db: &impl Needs, state: State, n: u32) -> TransientKey<'_> {
-    let _ = state.bits(db);
-    TransientKey::new(db, SameShard(n))
+fn transient_key(
+    db: &impl Needs,
+    state: State,
+    n: u32,
+) -> salsa::Detached<TransientKey<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({
+                    let _ = state.bits(db);
+                    TransientKey::new(db, SameShard(n))
+                })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 #[cfg(feature = "accumulator")]
@@ -250,20 +263,27 @@ fn root<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
     forwarding(db, key) + leaf(db, Key::new(db, 1))
 }
 
-fn roundtrip(db: &mut Db, binary: bool) -> Db {
+/// Saves a database and ends it, then restores what was saved into a new one: a storage is the only one of its type alive.
+fn roundtrip(mut db: Db, binary: bool) -> Db {
+    let bytes = if binary {
+        rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap()
+    } else {
+        serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
+            .unwrap()
+            .into_bytes()
+    };
+    drop(db);
     let mut restored = Db::default();
     if binary {
-        let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(db)).unwrap();
         salsa::PersistenceExt::deserialize(
             &mut restored,
             &mut rmp_serde::Deserializer::new(&bytes[..]),
         )
         .unwrap();
     } else {
-        let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).unwrap();
         salsa::PersistenceExt::deserialize(
             &mut restored,
-            &mut serde_json::Deserializer::from_str(&text),
+            &mut serde_json::Deserializer::from_slice(&bytes),
         )
         .unwrap();
     }
@@ -322,7 +342,7 @@ fn persisted_reuse_is_independent_of_accumulator_instrumentation() {
                 assert_executed(&db, &expected);
 
                 for _ in 0..2 {
-                    db = roundtrip(&mut db, binary);
+                    db = roundtrip(db, binary);
                     read(&db, outputs, &[0, 1]);
                     assert!(
                         db.executed.lock().unwrap().is_empty(),
@@ -349,7 +369,7 @@ fn persisted_reuse_is_independent_of_accumulator_instrumentation() {
                     read(&db, outputs, &expected);
                     assert_executed(&db, &["leaf_0", "leaf_1"]);
                 }
-                db = roundtrip(&mut db, binary);
+                db = roundtrip(db, binary);
                 read(&db, outputs, &[1, 0]);
                 assert!(db.executed.lock().unwrap().is_empty());
             }
@@ -425,20 +445,21 @@ fn read_native(db: &Db, expected: &[u32]) {
 }
 
 // Exercise both monolithic encodings and every segmented/typed restore entry.
-fn native_roundtrip(db: &mut Db, format: usize) -> Db {
+fn native_roundtrip(mut db: Db, format: usize) -> Db {
     if format < 2 {
         return roundtrip(db, format == 1);
     }
     let mut header = String::new();
     let mut parts = Vec::new();
     salsa::PersistenceExt::try_save_segments(
-        db,
+        &mut db,
         &mut JsonSink {
             header: &mut header,
             parts: &mut parts,
         },
     )
     .unwrap();
+    drop(db);
     let mut restored = Db::default();
     if format == 2 {
         let mut txn = salsa::PersistenceExt::begin_restore(
@@ -513,7 +534,7 @@ fn native_payloads_reuse_without_persisting_return_values() {
                 ],
             );
             for _ in 0..2 {
-                db = native_roundtrip(&mut db, format);
+                db = native_roundtrip(db, format);
                 read_native(&db, &[20, 30]);
                 assert_executed(&db, &[]);
             }
@@ -532,7 +553,7 @@ fn native_payloads_reuse_without_persisting_return_values() {
                         "native_constant",
                     ],
                 );
-                db = native_roundtrip(&mut db, format);
+                db = native_roundtrip(db, format);
                 read_native(&db, if bits == 0 { &[] } else { &[20, 30] });
                 assert_executed(&db, &[]);
             }
@@ -561,13 +582,13 @@ fn retained_native_contributors_reuse_across_restarts() {
             let _layer = salsa::Database::end_memo_layer(&mut db);
             // Resave the retained variant unread as well as after publication.
             for _ in 0..2 {
-                db = native_roundtrip(&mut db, format);
+                db = native_roundtrip(db, format);
                 assert_executed(&db, &[]);
             }
             Order::get(&db).set_reversed(&mut db).to(true);
             read_native(&db, expected);
             assert_executed(&db, &[]);
-            db = native_roundtrip(&mut db, format);
+            db = native_roundtrip(db, format);
             read_native(&db, expected);
             assert_executed(&db, &[]);
             // A real value read reconstructs only that value, while keeping the
@@ -617,8 +638,8 @@ fn retained_native_payloads_reuse_after_input_changes() {
             let _layer = salsa::Database::end_memo_layer(&mut db);
             read_native_changing(&db, 0, &[]);
             if restart {
-                db = native_roundtrip(&mut db, format);
-                db = native_roundtrip(&mut db, format);
+                db = native_roundtrip(db, format);
+                db = native_roundtrip(db, format);
             }
             State::get(&db).set_bits(&mut db).to(1);
             db.executed.lock().unwrap().clear();
@@ -630,7 +651,7 @@ fn retained_native_payloads_reuse_after_input_changes() {
             db.executed.lock().unwrap().clear();
             read_native_changing(&db, 1, &[20, 30]);
             assert_executed(&db, &[]);
-            db = native_roundtrip(&mut db, format);
+            db = native_roundtrip(db, format);
             read_native_changing(&db, 1, &[20, 30]);
             assert_executed(&db, &[]);
             // Reusing a native header never publishes an unguarded old return
@@ -656,7 +677,7 @@ fn native_cutoff_root<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
     native_producer(db, key).0
 }
 
-fn cutoff_roundtrip(db: &mut Db, format: usize) -> Db {
+fn cutoff_roundtrip(db: Db, format: usize) -> Db {
     let restored = native_roundtrip(db, format);
     // Cutoffs are host policy, so install them on each fresh database too.
     assert!(salsa::PersistenceExt::register_cutoff(
@@ -681,13 +702,13 @@ fn native_cutoffs_preserve_reuse_through_stale_saves() {
                 ));
                 assert_eq!(native_cutoff_root(&db, Key::new(&db, 0)), 0);
                 native_fingerprint(&db, Key::new(&db, 0));
-                db = cutoff_roundtrip(&mut db, format);
+                db = cutoff_roundtrip(db, format);
                 for bits in [initially, 1 - initially, initially] {
                     if *State::get(&db).bits(&db) != bits {
                         State::get(&db).set_bits(&mut db).to(bits);
                         // Save without bringing scalar values or diagnostics
                         // current; restore must still see the changed input.
-                        db = cutoff_roundtrip(&mut db, format);
+                        db = cutoff_roundtrip(db, format);
                         assert_eq!(native_cutoff_root(&db, Key::new(&db, 0)), 0);
                         assert_executed(&db, &["native_fingerprint", "native_producer"]);
                     } else {
@@ -704,7 +725,7 @@ fn native_cutoffs_preserve_reuse_through_stale_saves() {
                         if bits == 0 { vec![] } else { vec![20] }
                     );
                     assert_executed(&db, &[]);
-                    db = cutoff_roundtrip(&mut db, format);
+                    db = cutoff_roundtrip(db, format);
                 }
             }
         }
@@ -758,13 +779,13 @@ fn native_persisted_output_owners_preserve_snapshot_reuse() {
             let _ = State::builder(1).durability(durability).new(&db);
             read_native_output(&db, 1);
             for _ in 0..2 {
-                db = native_roundtrip(&mut db, format);
+                db = native_roundtrip(db, format);
                 read_native_output(&db, 1);
                 assert_executed(&db, &[]);
             }
             for bits in [0, 2, 1] {
                 State::get(&db).set_bits(&mut db).to(bits);
-                db = native_roundtrip(&mut db, format);
+                db = native_roundtrip(db, format);
                 read_native_output(&db, bits);
                 assert_executed(
                     &db,
@@ -775,7 +796,7 @@ fn native_persisted_output_owners_preserve_snapshot_reuse() {
                         "native_output_consumer",
                     ],
                 );
-                db = native_roundtrip(&mut db, format);
+                db = native_roundtrip(db, format);
                 read_native_output(&db, bits);
                 assert_executed(&db, &[]);
             }
@@ -824,16 +845,16 @@ fn native_tracked_arguments_preserve_snapshot_reuse() {
             let _ = State::builder(1).durability(durability).new(&db);
             read_persisted_output(&db, 1);
             for _ in 0..2 {
-                db = native_roundtrip(&mut db, format);
+                db = native_roundtrip(db, format);
                 read_persisted_output(&db, 1);
                 assert_executed(&db, &[]);
             }
             for bits in [0, 2, 1] {
                 State::get(&db).set_bits(&mut db).to(bits);
-                db = native_roundtrip(&mut db, format);
+                db = native_roundtrip(db, format);
                 read_persisted_output(&db, bits);
                 assert_executed(&db, &["persisted_output_root", "native_output_consumer"]);
-                db = native_roundtrip(&mut db, format);
+                db = native_roundtrip(db, format);
                 read_persisted_output(&db, bits);
                 assert_executed(&db, &[]);
             }
@@ -882,13 +903,13 @@ fn retained_native_output_contributors_preserve_snapshot_reuse() {
             Order::get(&db).set_reversed(&mut db).to(false);
             let _layer = salsa::Database::end_memo_layer(&mut db);
             read_native_output_variant(&db, mode, false, 0);
-            db = native_roundtrip(&mut db, format);
-            db = native_roundtrip(&mut db, format);
+            db = native_roundtrip(db, format);
+            db = native_roundtrip(db, format);
             Order::get(&db).set_reversed(&mut db).to(true);
             db.executed.lock().unwrap().clear();
             read_native_output_variant(&db, mode, true, 0);
             assert_executed(&db, &[]);
-            db = native_roundtrip(&mut db, format);
+            db = native_roundtrip(db, format);
             read_native_output_variant(&db, mode, true, 0);
             assert_executed(&db, &[]);
             // The reused graph still observes changed fields in later revisions.
@@ -966,7 +987,8 @@ fn transient_key_producer<'db>(db: &'db impl Needs, key: TransientKey<'db>) -> N
 #[salsa::tracked(persist, returns(copy))]
 fn transient_key_root(db: &impl Needs) -> u32 {
     db.record("transient_key_root");
-    *State::get(db).bits(db) + transient_key_producer(db, transient_key(db, State::get(db), 7)).0
+    *State::get(db).bits(db)
+        + transient_key_producer(db, transient_key(db, State::get(db), 7).to_db(db)).0
 }
 
 #[test]
@@ -997,11 +1019,10 @@ fn live_native_payload_variants_do_not_require_an_argument_codec() {
 
 #[test]
 fn native_argument_variants_reject_reused_slots_and_restart() {
-    use salsa::plumbing::AsId;
     for restart in [false, true] {
         let mut db = Db::default();
         State::new(&db, 0);
-        let original = transient_key(&db, State::get(&db), 7).as_id();
+        let original = transient_key(&db, State::get(&db), 7).id();
         assert_eq!(transient_key_root(&db), 0);
         salsa::Database::record_memo_layer(&mut db);
         State::get(&db).set_bits(&mut db).to(1);
@@ -1012,13 +1033,13 @@ fn native_argument_variants_reject_reused_slots_and_restart() {
         assert_eq!(transient_key_root(&db), 0);
         if restart {
             // Native identity guards must never be written into disk variants.
-            db = native_roundtrip(&mut db, 1);
+            db = native_roundtrip(db, 1);
         } else {
             for n in 10..30 {
                 State::get(&db).set_bits(&mut db).to(n);
                 transient_key(&db, State::get(&db), n);
             }
-            assert_ne!(transient_key(&db, State::get(&db), 7).as_id(), original);
+            assert_ne!(transient_key(&db, State::get(&db), 7).id(), original);
         }
         State::get(&db).set_bits(&mut db).to(1);
         db.executed.lock().unwrap().clear();
@@ -1080,7 +1101,7 @@ fn retained_diagnostics_reuse_despite_changed_unobserved_fields() {
         State::get(&db).set_bits(&mut db).to(2);
         read_output_only(&db, 2);
         if format < 6 {
-            db = native_roundtrip(&mut db, format);
+            db = native_roundtrip(db, format);
         }
         State::get(&db).set_bits(&mut db).to(1);
         db.executed.lock().unwrap().clear();
@@ -1132,12 +1153,12 @@ fn native_output_variants_reuse_equal_fields_after_restart() {
         }
         // Re-saving an unread variant must retain the guards as well.
         for _ in 0..2 {
-            db = native_roundtrip(&mut db, format);
+            db = native_roundtrip(db, format);
         }
         State::get(&db).set_bits(&mut db).to(1);
         read_output_only(&db, 1);
         assert_executed(&db, &[]);
-        db = native_roundtrip(&mut db, format);
+        db = native_roundtrip(db, format);
         read_output_only(&db, 1);
         assert_executed(&db, &[]);
     }
@@ -1213,6 +1234,7 @@ fn damaged_creator_guards_preserve_independent_diagnostics() {
             &serde_json::to_string(&original).unwrap(),
             &serde_json::to_string(&bytes).unwrap(),
         );
+        drop(db);
         let mut restored = Db::default();
         salsa::PersistenceExt::deserialize(
             &mut restored,
@@ -1301,7 +1323,7 @@ fn retained_descendant_diagnostics_do_not_require_live_fields() {
         assert_eq!(native_output_with_reader_root(&db), 0);
         State::get(&db).set_bits(&mut db).to(2);
         assert_eq!(native_output_with_reader_root(&db), 2);
-        db = native_roundtrip(&mut db, format);
+        db = native_roundtrip(db, format);
         State::get(&db).set_bits(&mut db).to(1);
         assert_eq!(native_output_with_reader_root(&db), 1);
         #[cfg(feature = "accumulator")]
@@ -1429,7 +1451,7 @@ fn changed_historical_diagnostics_preserve_scalar_parent_reuse() {
             State::get(&db).set_bits(&mut db).to(2);
             assert!(!historical_value_parent(&db));
             if format < 6 {
-                db = native_roundtrip(&mut db, format);
+                db = native_roundtrip(db, format);
             }
             // First adopt the exact historical graph. Its scalar dependency on the
             // equal-valued child must survive adoption and another restart.
@@ -1453,7 +1475,7 @@ fn changed_historical_diagnostics_preserve_scalar_parent_reuse() {
                         .contains(&"historical_value_parent")
                 );
                 if format < 6 {
-                    db = native_roundtrip(&mut db, format);
+                    db = native_roundtrip(db, format);
                 }
             }
             State::get(&db).set_bits(&mut db).to(3);
@@ -1518,7 +1540,7 @@ fn historical_diagnostics_survive_replaced_outputs_and_shared_descendants() {
         if format < 6 {
             // Preserve unread snapshots without looking up deleted node keys.
             for _ in 0..2 {
-                db = native_roundtrip(&mut db, format);
+                db = native_roundtrip(db, format);
             }
         }
         State::get(&db).set_bits(&mut db).to(1);
@@ -1590,7 +1612,7 @@ fn retained_snapshots_can_be_captured_by_new_callers() {
     State::get(&db).set_bits(&mut db).to(2);
     let _layer = salsa::Database::end_memo_layer(&mut db);
     historical_root(&db);
-    db = native_roundtrip(&mut db, 1);
+    db = native_roundtrip(db, 1);
     State::get(&db).set_bits(&mut db).to(1);
     assert_eq!(historical_wrapper(&db), 1);
     #[cfg(feature = "accumulator")]
@@ -1640,7 +1662,7 @@ fn historical_diagnostics_without_codecs_reuse_live_and_replay_after_restart() {
         State::get(&db).set_bits(&mut db).to(2);
         historical_transient_root(&db);
         if restart {
-            db = native_roundtrip(&mut db, 1);
+            db = native_roundtrip(db, 1);
         }
         State::get(&db).set_bits(&mut db).to(1);
         db.executed.lock().unwrap().clear();

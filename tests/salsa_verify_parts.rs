@@ -90,6 +90,7 @@ fn executions_after_a_restore(second_key_has_a_memo_when_the_first_part_runs: bo
     )
     .expect("the database is saved");
 
+    drop(db);
     let mut restored = Db::default();
     let header: salsa::SegmentHeader = serde_json::from_str(&header).expect("the header restores");
     for (index, text) in &parts {

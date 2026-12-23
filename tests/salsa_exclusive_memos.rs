@@ -148,6 +148,7 @@ fn guard_inspection_keeps_restored_payloads_encoded() {
     assert_eq!(payload(&original, key), &[6; 8]);
     let memo_key = original.execution_key("payload");
     let saved = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut original)).unwrap();
+    drop(original);
     let mut db = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut db,
@@ -199,6 +200,7 @@ fn invalidation_retains_output_identity_but_requires_replay_after_save_and_resto
     );
 
     let saved = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+    drop(db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,

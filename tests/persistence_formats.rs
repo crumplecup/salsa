@@ -114,6 +114,7 @@ fn a_state_restores_through_a_deserializer_of_either_kind() {
             let bytes = write(&salsa::PersistenceExt::as_serialize(&mut db), saved_as)
                 .expect("the state is saved");
 
+            drop(db);
             let mut restored = Db::default();
             read_as!(
                 &bytes[..],
@@ -150,6 +151,7 @@ fn segments_saved_by_other_serializers_than_the_header_restore_as_the_header_say
                 )
                 .expect("the state is saved");
 
+                drop(db);
                 let mut restored = Db::default();
                 let header: salsa::SegmentHeader =
                     rmp_serde::from_slice(&header).expect("the header restores");

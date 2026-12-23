@@ -105,7 +105,8 @@ struct Saved {
     segments: Vec<(u32, Vec<u8>)>,
 }
 
-fn save(db: &mut Db) -> Saved {
+fn save(mut db: Db) -> Saved {
+    let db = &mut db;
     salsa::PersistenceExt::verify_persisted_memos_by_closure_part(db, 0, 1);
     salsa::PersistenceExt::verify_persisted_memos_without_running_part(db, 0, 1);
     let mut header = Vec::new();
@@ -165,7 +166,7 @@ fn flipped_once() -> Db {
 
 /// What `derived` says in a restored process under `setting`, and how many times it ran to say it.
 fn asked_after_a_restore(setting: usize) -> (usize, usize) {
-    let saved = save(&mut flipped_once());
+    let saved = save(flipped_once());
     let mut db = restore(&saved);
     Setting::get(&db).set_value(&mut db).to(setting);
     let before = RUNS.load(Ordering::Relaxed);
@@ -209,10 +210,10 @@ fn a_result_of_a_flip_is_given_back_to_the_next_flip_of_the_same_values() {
 #[test]
 fn a_restored_result_can_be_captured_as_a_variant() {
     let _serial = serial();
-    let mut db = Db::default();
+    let db = Db::default();
     Setting::new(&db, 1);
     assert_eq!(derived(&db), 10);
-    let mut db = restore(&save(&mut db));
+    let mut db = restore(&save(db));
     let setting = Setting::get(&db);
 
     // Separate the restored memo, whose unsaved reads became shared sets,
@@ -235,7 +236,7 @@ fn a_restored_result_can_be_captured_as_a_variant() {
     let _layer = salsa::Database::end_memo_layer(&mut db);
     assert_eq!(derived(&db), 20);
 
-    let mut db = restore(&save(&mut db));
+    let mut db = restore(&save(db));
     Setting::get(&db).set_value(&mut db).to(1);
     let before = RUNS.load(Ordering::Relaxed);
     assert_eq!(derived(&db), 10);
@@ -515,7 +516,7 @@ fn a_result_first_computed_in_a_flip_is_given_back_to_a_later_process() {
         10,
         "what the ordinary state computes is its own, and replaces what is in the slot"
     );
-    let saved = save(&mut db);
+    let saved = save(db);
     let mut restored = restore(&saved);
     Setting::get(&restored).set_value(&mut restored).to(2);
     let before = RUNS.load(Ordering::Relaxed);
@@ -558,7 +559,7 @@ fn a_result_that_read_a_value_a_restored_process_has_not_decoded_is_given_back()
     salsa::PersistenceExt::keep_variants(&db);
     setting.set_value(&mut db).to(1);
     let _layer = salsa::Database::end_memo_layer(&mut db);
-    let saved = save(&mut db);
+    let saved = save(db);
     let mut restored = restore(&saved);
     Setting::get(&restored).set_value(&mut restored).to(2);
     let before = BOTH.load(Ordering::Relaxed);
@@ -857,7 +858,7 @@ fn what_read_a_value_a_kept_result_leaves_as_it_was_is_not_run_again_after_a_res
     salsa::PersistenceExt::keep_variants(&db);
     setting.set_value(&mut db).to(1);
     let _layer = salsa::Database::end_memo_layer(&mut db);
-    let saved = save(&mut db);
+    let saved = save(db);
     let mut db = restore(&saved);
     Setting::get(&db).set_value(&mut db).to(2);
     let before = READER_RUNS.load(Ordering::Relaxed);
@@ -874,7 +875,7 @@ fn what_read_a_value_a_kept_result_leaves_as_it_was_is_not_run_again_after_a_res
 #[test]
 fn a_restore_decodes_no_kept_result_until_one_is_asked_for() {
     let _serial = serial();
-    let saved = save(&mut flipped_once());
+    let saved = save(flipped_once());
     let before = salsa::kept_results().decoded;
     let mut db = restore(&saved);
     assert_eq!(
@@ -894,15 +895,15 @@ fn a_restore_decodes_no_kept_result_until_one_is_asked_for() {
 fn a_save_encodes_only_the_kept_results_that_are_not_what_the_state_had() {
     let _serial = serial();
     let before = salsa::kept_results().encoded;
-    let saved = save(&mut flipped_once());
+    let saved = save(flipped_once());
     assert!(
         salsa::kept_results().encoded > before,
         "not vacuous: a new kept result is encoded"
     );
     // Nothing asked: what was restored is written as it was.
-    let mut db = restore(&saved);
+    let db = restore(&saved);
     let before = salsa::kept_results().encoded;
-    let again = save(&mut db);
+    let again = save(db);
     assert_eq!(
         salsa::kept_results().encoded - before,
         0,
@@ -912,7 +913,7 @@ fn a_save_encodes_only_the_kept_results_that_are_not_what_the_state_had() {
     let mut db = restore(&again);
     flip(&mut db, 2);
     let before = salsa::kept_results().encoded;
-    let third = save(&mut db);
+    let third = save(db);
     assert_eq!(
         salsa::kept_results().encoded - before,
         0,
@@ -930,7 +931,7 @@ fn a_save_encodes_only_the_kept_results_that_are_not_what_the_state_had() {
 #[test]
 fn a_kept_result_is_marked_idle_once_and_unmarked_when_it_is_of_use() {
     let _serial = serial();
-    let mut db = flipped_once();
+    let db = flipped_once();
     assert_eq!(
         salsa::PersistenceExt::age_kept_results(&db),
         0,
@@ -938,10 +939,10 @@ fn a_kept_result_is_marked_idle_once_and_unmarked_when_it_is_of_use() {
     );
     let kept = salsa::PersistenceExt::kept_idle_since(&db).len();
     assert!(kept > 0, "not vacuous: results are kept");
-    let saved = save(&mut db);
+    let saved = save(db);
 
     // A pass that asks for none of them marks each, once.
-    let mut db = restore(&saved);
+    let db = restore(&saved);
     let counts = salsa::kept_results();
     assert_eq!(salsa::PersistenceExt::age_kept_results(&db), kept as u64);
     assert_eq!(
@@ -954,7 +955,7 @@ fn a_kept_result_is_marked_idle_once_and_unmarked_when_it_is_of_use() {
             .iter()
             .all(Option::is_some)
     );
-    let marked = save(&mut db);
+    let marked = save(db);
     let after = salsa::kept_results();
     assert_eq!(
         (after.decoded, after.encoded),
@@ -993,7 +994,7 @@ fn a_kept_result_is_compared_with_a_query_nothing_has_set_up() {
     salsa::PersistenceExt::keep_variants(&db);
     setting.set_value(&mut db).to(1);
     let _layer = salsa::Database::end_memo_layer(&mut db);
-    let saved = save(&mut db);
+    let saved = save(db);
     // Restored as `restore` does, and no view set up for what nothing calls.
     let mut db = Db::default();
     let header: salsa::SegmentHeader = rmp_serde::from_slice(&saved.header).expect("a header");
@@ -1085,10 +1086,10 @@ fn one_chunk(keys: &[String]) -> Vec<salsa::PlannedChunk> {
 #[test]
 fn the_table_of_sets_is_taken_from_the_last_state_when_no_set_is_new() {
     let _serial = serial();
-    let mut db = Db::default();
+    let db = Db::default();
     Setting::new(&db, 1);
     assert_eq!(derived(&db), 10);
-    let first = save(&mut db);
+    let first = save(db);
     // As the tool says it cut them: each ingredient that has a table, as one chunk of all its entries.
     let planned: Vec<(u32, Vec<salsa::PlannedChunk>)> = first
         .segments
@@ -1112,7 +1113,7 @@ fn the_table_of_sets_is_taken_from_the_last_state_when_no_set_is_new() {
     );
     let mut db = restore(&first);
     salsa::PersistenceExt::set_chunk_plan(&mut db, planned.clone());
-    let again = save(&mut db);
+    let again = save(db);
     for (index, _) in &planned {
         let written = again
             .segments
@@ -1167,11 +1168,11 @@ fn names_of(saved: &Saved) -> Vec<(u32, Vec<String>)> {
 #[test]
 fn interned_values_that_nothing_changed_are_taken_from_the_last_state() {
     let _serial = serial();
-    let mut db = Db::default();
+    let db = Db::default();
     Setting::new(&db, 1);
     let count = Count::new(&db, 3);
     assert_eq!(names(&db), 3);
-    let first = save(&mut db);
+    let first = save(db);
     let found = names_of(&first);
     assert_eq!(
         found.len(),
@@ -1184,7 +1185,7 @@ fn interned_values_that_nothing_changed_are_taken_from_the_last_state() {
     Count::get(&db).set_value(&mut db).to(4);
     let _ = count;
     assert_eq!(names(&db), 4);
-    let again = save(&mut db);
+    let again = save(db);
     let written = again
         .segments
         .iter()
@@ -1202,11 +1203,11 @@ fn interned_values_that_nothing_changed_are_taken_from_the_last_state() {
 #[test]
 fn an_interned_value_whose_durability_rose_is_written_again() {
     let _serial = serial();
-    let mut db = Db::default();
+    let db = Db::default();
     let setting = Setting::new(&db, 1);
     let count = Count::new(&db, 3);
     assert_eq!(names(&db), 3);
-    let first = save(&mut db);
+    let first = save(db);
     let (index, keys) = names_of(&first).remove(0);
     let mut db = restore(&first);
     salsa::PersistenceExt::set_chunk_plan(&mut db, vec![(index, one_chunk(&keys))]);
@@ -1217,7 +1218,7 @@ fn an_interned_value_whose_durability_rose_is_written_again() {
         .to(2);
     let _ = (setting, count);
     assert_eq!(the_first_name(&db), 2);
-    let again = save(&mut db);
+    let again = save(db);
     let written = again
         .segments
         .iter()
@@ -1284,7 +1285,7 @@ fn what_read_a_struct_only_a_flip_makes_is_given_back_to_a_later_process() {
         (30, 1),
         "not vacuous: the reader runs in the first flip"
     );
-    let saved = save(&mut db);
+    let saved = save(db);
     let mut db = restore(&saved);
     let setting = Setting::get(&db);
     assert_eq!(

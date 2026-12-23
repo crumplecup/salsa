@@ -137,9 +137,11 @@ fn new_db(bits: u32) -> Db {
     db
 }
 
-fn restore(db: &mut Db) -> Db {
+fn restore(mut owned: Db) -> Db {
+    let db = &mut owned;
     salsa::PersistenceExt::verify_persisted_memos(db);
     let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).unwrap();
+    drop(owned);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
@@ -170,9 +172,9 @@ fn certification_propagates_diagnostic_changes_through_backdated_values() {
 
 #[test]
 fn restore_reconstructs_diagnostics_in_native_order_without_duplicates() {
-    let mut db = new_db(3);
+    let db = new_db(3);
     assert_eq!(diagnostics(&db), [0, 1]);
-    let mut db = restore(&mut db);
+    let mut db = restore(db);
     let report = db.certify_unchanged_memos();
     assert!(
         report
@@ -191,9 +193,9 @@ fn restore_reconstructs_diagnostics_in_native_order_without_duplicates() {
 
 #[test]
 fn an_initially_empty_flattened_graph_can_later_produce_diagnostics() {
-    let mut db = new_db(0);
+    let db = new_db(0);
     assert!(diagnostics(&db).is_empty());
-    let mut db = restore(&mut db);
+    let mut db = restore(db);
     assert!(diagnostics(&db).is_empty());
     State::get(&db).set_diagnostics(&mut db).to(3);
     // The children backdate after diagnostics appear. A flattened set of value
@@ -207,9 +209,9 @@ fn an_initially_empty_flattened_graph_can_later_produce_diagnostics() {
 
 #[test]
 fn empty_accumulators_with_a_persisted_query_graph_reuse_their_values() {
-    let mut db = new_db(0);
+    let db = new_db(0);
     direct(&db);
-    let mut db = restore(&mut db);
+    let mut db = restore(db);
     assert_eq!(direct(&db), 0);
     assert!(db.executed.lock().unwrap().is_empty());
     State::get(&db).set_diagnostics(&mut db).to(1);
@@ -259,12 +261,13 @@ fn empty_variant_cannot_hide_later_contributions_behind_an_equal_child_value() {
 
 #[test]
 fn saving_again_before_reading_restored_memos_retains_the_replay_requirement() {
-    let mut db = new_db(3);
+    let db = new_db(3);
     assert_eq!(diagnostics(&db), [0, 1]);
-    let mut db = restore(&mut db);
+    let mut db = restore(db);
     // Serialize without verification or reads. Encoded values may be reused,
     // but their out-of-date marker must survive this second save.
     let text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+    drop(db);
     let mut db = Db::default();
     salsa::PersistenceExt::deserialize(&mut db, &mut serde_json::Deserializer::from_str(&text))
         .unwrap();
@@ -275,9 +278,9 @@ fn saving_again_before_reading_restored_memos_retains_the_replay_requirement() {
 
 #[test]
 fn bulk_verification_reconstructs_diagnostics_before_reporting_memos_current() {
-    let mut db = new_db(3);
+    let db = new_db(3);
     assert_eq!(diagnostics(&db), [0, 1]);
-    let db = restore(&mut db);
+    let db = restore(db);
     assert!(!salsa::PersistenceExt::unverified_persisted_memos(&db).is_empty());
     salsa::PersistenceExt::verify_persisted_memos(&db);
     assert!(salsa::PersistenceExt::unverified_persisted_memos(&db).is_empty());
@@ -295,9 +298,9 @@ fn changing_a_branch_retires_its_contributions_after_restore() {
             .map(|d| d.0)
             .collect()
     }
-    let mut db = new_db(3);
+    let db = new_db(3);
     assert_eq!(collected(&db), [0, 1]);
-    let mut db = restore(&mut db);
+    let mut db = restore(db);
     assert_eq!(collected(&db), [0, 1]);
     State::get(&db).set_reversed(&mut db).to(true);
     db.certify_unchanged_memos();

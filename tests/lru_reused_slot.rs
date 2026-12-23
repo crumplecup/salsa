@@ -36,8 +36,11 @@ struct Node<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn make<'db>(db: &'db impl Needs, input: MyInput) -> Node<'db> {
-    Node::new(db, input.field(db))
+fn make<'db>(db: &'db impl Needs, input: MyInput) -> salsa::Detached<Node<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({ Node::new(db, input.field(db)) }).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy), lru = 2)]
@@ -54,12 +57,12 @@ fn lru_does_not_evict_live_value_through_stale_generation() {
     // Each change replaces the node; the third reuses the first node's slot.
     for value in 1..=3 {
         input.set_field(&mut db).to(value);
-        assert_eq!(eval(&db, make(&db, input)), value);
+        assert_eq!(eval(&db, make(&db, input).to_db(&db)), value);
     }
     db.clear_logs();
 
     // Only one node is live and the capacity is two, so nothing may be evicted.
     db.trigger_eviction();
-    assert_eq!(eval(&db, make(&db, input)), 3);
+    assert_eq!(eval(&db, make(&db, input).to_db(&db)), 3);
     db.assert_logs_len(0);
 }

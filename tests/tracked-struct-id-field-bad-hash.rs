@@ -75,8 +75,15 @@ fn execute() {
 }
 
 #[salsa::tracked(returns(copy))]
-fn create_tracked(db: &impl Needs, input: MyInput) -> MyTracked<'_> {
-    MyTracked::new(db, BadHash::from(input.field(db)))
+fn create_tracked(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({ MyTracked::new(db, BadHash::from(input.field(db))) })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
@@ -90,7 +97,7 @@ fn dependent_query() {
 
     let input = MyInput::new(&db, 1);
     let tracked = create_tracked(&db, input);
-    assert_eq!(with_tracked(&db, tracked), 1);
+    assert_eq!(with_tracked(&db, tracked.to_db(&db)), 1);
 
     input.set_field(&mut db).to(0);
 
@@ -99,8 +106,8 @@ fn dependent_query() {
     // Salsa will re-use the `MyTracked` struct from the previous revision,
     // but practically it has been re-created due to generational ids.
     let tracked = create_tracked(&db, input);
-    assert_eq!(with_tracked(&db, tracked), 0);
+    assert_eq!(with_tracked(&db, tracked.to_db(&db)), 0);
     input.set_field(&mut db).to(2);
     let tracked = create_tracked(&db, input);
-    assert_eq!(with_tracked(&db, tracked), 2);
+    assert_eq!(with_tracked(&db, tracked.to_db(&db)), 2);
 }

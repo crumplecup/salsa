@@ -36,8 +36,15 @@ struct TrackedStruct<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &impl Needs, input: InputStruct) -> TrackedStruct<'_> {
-    TrackedStruct::new(db, input.field(db) * 2)
+fn tracked_fn(db: &impl Needs, input: InputStruct) -> salsa::Detached<TrackedStruct<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({ TrackedStruct::new(db, input.field(db) * 2) })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 #[test]
@@ -71,7 +78,7 @@ fn execute() {
 
     // test tracked structs
     let tracked1 = tracked_fn(&db, input1);
-    assert_eq!(tracked1.field(&db), 44);
+    assert_eq!(tracked1.to_db(&db).field(&db), 44);
 
     let tracked = salsa::plumbing::tracked_struct::IngredientImpl::entries(
         TrackedStruct::ingredient_bound(db.zalsa()),
@@ -79,6 +86,6 @@ fn execute() {
     .collect::<Vec<_>>();
 
     assert_eq!(tracked.len(), 1);
-    assert_eq!(tracked[0].as_struct(), tracked1);
-    assert_eq!(tracked[0].fields().0, tracked1.field(&db));
+    assert_eq!(tracked[0].as_struct(), tracked1.to_db(&db));
+    assert_eq!(tracked[0].fields().0, tracked1.to_db(&db).field(&db));
 }

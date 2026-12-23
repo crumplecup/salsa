@@ -30,7 +30,7 @@ struct MyInput {
 #[salsa::tracked(returns(copy))]
 fn final_result(db: &impl Needs, input: MyInput) -> u32 {
     db.push_log(format!("final_result({input:?})"));
-    intermediate_result(db, input).field(db) * 2
+    intermediate_result(db, input).to_db(db).field(db) * 2
 }
 
 #[salsa::tracked]
@@ -40,11 +40,20 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn intermediate_result(db: &impl Needs, input: MyInput) -> MyTracked<'_> {
-    db.push_log(format!("intermediate_result({input:?})"));
-    let tracked = MyTracked::new(db, input.field(db) / 2);
-    let _ = tracked.field(db); // read the field of an entity we created
-    tracked
+fn intermediate_result(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({
+                    db.push_log(format!("intermediate_result({input:?})"));
+                    let tracked = MyTracked::new(db, input.field(db) / 2);
+                    let _ = tracked.field(db); // read the field of an entity we created
+                    tracked
+                })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 #[test]

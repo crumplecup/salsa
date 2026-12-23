@@ -144,6 +144,7 @@ fn a_restored_database_that_changed_nothing_says_every_ingredient_is_unchanged()
     populate(&db);
     let first = save(&mut db);
 
+    drop(db);
     let mut restored = restore(&first);
     let second = save(&mut restored);
     assert!(
@@ -166,6 +167,7 @@ fn a_write_changes_the_ingredients_it_reaches_and_no_others() {
     populate(&db);
     let first = save(&mut db);
 
+    drop(db);
     let mut restored = restore(&first);
     Source::get(&restored).set_value(&mut restored).to(2);
     // Run the queries again: the ones that read what was written run again, and the others are as they were.
@@ -191,6 +193,7 @@ fn a_new_value_in_an_interner_changes_it() {
     populate(&db);
     let first = save(&mut db);
 
+    drop(db);
     let mut restored = restore(&first);
     populate(&restored);
     Key::new(&restored, 99);

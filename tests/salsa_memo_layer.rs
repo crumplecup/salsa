@@ -106,13 +106,20 @@ struct Cell<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn made(db: &impl Needs) -> Cell<'_> {
-    Cell::new(db, 0, Setting::get(db).value(db) / 10)
+fn made(db: &impl Needs) -> salsa::Detached<Cell<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({ Cell::new(db, 0, Setting::get(db).value(db) / 10) })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
 fn tens(db: &impl Needs) -> usize {
-    *made(db).tens(db)
+    *made(db).to_db(db).tens(db)
 }
 
 /// How many struct makers a flip that sets the setting to `flipped` leaves to be run again, for a layer that is ended after the flip is written back.
@@ -178,9 +185,11 @@ fn try_swap_through_helper<Db: Needs>(
 }
 
 #[test]
-fn foreign_layers_are_rejected_before_mutation_and_can_return_to_their_owner() {
+fn a_layer_of_a_storage_that_ended_is_rejected_before_mutation() {
     let mut owner = Db::default();
-    let (setting, layer) = recorded_fields(&mut owner);
+    let (_, layer) = recorded_fields(&mut owner);
+    // One storage of a type is alive at a time, so the layer's storage is gone when another is made.
+    drop(owner);
     let mut foreign = Db::default();
     Setting::new(&foreign, 77);
     assert_eq!(tens(&foreign), 7);
@@ -193,21 +202,17 @@ fn foreign_layers_are_rejected_before_mutation_and_can_return_to_their_owner() {
     assert!(std::error::Error::source(&error).is_none());
     assert_eq!(tens(&foreign), 7);
     assert_eq!(outer(&foreign), 82);
-
-    setting.set_value(&mut owner).to(20);
-    let layer = owner.try_swap_memo_layer(error.into_layer()).unwrap();
-    assert_eq!(tens(&owner), 2);
-    assert_eq!(outer(&owner), 25);
-    setting.set_value(&mut owner).to(1);
-    owner.try_swap_memo_layer(layer).unwrap();
-    assert_eq!(tens(&owner), 0);
-    assert_eq!(outer(&owner), 6);
+    assert!(
+        !error.into_layer().is_empty(),
+        "the rejected layer is given back whole"
+    );
 }
 
 #[test]
 fn infallible_layer_swap_preserves_the_typed_error_and_call_site() {
     let mut owner = Db::default();
     let (_, layer) = recorded_fields(&mut owner);
+    drop(owner);
     let mut foreign = Db::default();
     let mut caller = 0;
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -218,7 +223,7 @@ fn infallible_layer_swap_preserves_the_typed_error_and_call_site() {
     let error = panic.downcast::<salsa::MemoLayerSwapError<Db>>().unwrap();
     assert_eq!(error.location().file(), file!());
     assert_eq!(error.location().line(), caller);
-    owner.try_swap_memo_layer(error.into_layer()).unwrap();
+    assert!(!error.into_layer().is_empty());
 }
 
 #[test]
@@ -231,6 +236,7 @@ fn default_layers_bind_to_storage_and_shared_handles_keep_the_same_owner() {
     let mut clone = owner.clone();
     drop(owner);
     let empty = clone.try_swap_memo_layer(empty).unwrap();
+    drop(clone);
     let mut foreign = Db::default();
     assert!(foreign.try_swap_memo_layer(empty).is_err());
 }

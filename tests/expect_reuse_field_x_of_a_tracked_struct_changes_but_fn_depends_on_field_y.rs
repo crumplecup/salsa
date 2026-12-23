@@ -40,13 +40,13 @@ struct MyInput {
 #[salsa::tracked(returns(copy))]
 fn final_result_depends_on_x(db: &impl Needs, input: MyInput) -> u32 {
     db.push_log(format!("final_result_depends_on_x({input:?})"));
-    intermediate_result(db, input).x(db) * 2
+    intermediate_result(db, input).to_db(db).x(db) * 2
 }
 
 #[salsa::tracked(returns(copy))]
 fn final_result_depends_on_y(db: &impl Needs, input: MyInput) -> u32 {
     db.push_log(format!("final_result_depends_on_y({input:?})"));
-    intermediate_result(db, input).y(db) * 2
+    intermediate_result(db, input).to_db(db).y(db) * 2
 }
 
 #[salsa::tracked]
@@ -60,8 +60,15 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn intermediate_result(db: &impl Needs, input: MyInput) -> MyTracked<'_> {
-    MyTracked::new(db, input.field(db).div_ceil(2), input.field(db) / 2)
+fn intermediate_result(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({ MyTracked::new(db, input.field(db).div_ceil(2), input.field(db) / 2) })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 #[test]

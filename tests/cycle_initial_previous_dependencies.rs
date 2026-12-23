@@ -68,8 +68,11 @@ fn initial_value_retains_previous_result_dependencies() {
     // must not hide changes to inputs used by `value`'s previous result.
     assert_eq!(choose(&db, input), 1);
 
+    let incremental = value(&db, input);
+    // A storage is the only one of its type alive: the fresh one is made when the incremental one is gone.
+    drop(db);
     let fresh_db = TestDb::default();
     let fresh_input = Input::new(&fresh_db, 1, 444);
     assert_eq!(value(&fresh_db, fresh_input), 0);
-    assert_eq!(value(&db, input), 0);
+    assert_eq!(incremental, 0);
 }

@@ -84,7 +84,8 @@ struct Saved {
     segments: Vec<(salsa::Segment, String)>,
 }
 
-fn save(db: &mut Db) -> Saved {
+fn save(mut db: Db) -> Saved {
+    let db = &mut db;
     let mut header = String::new();
     let mut segments = Vec::new();
     salsa::PersistenceExt::save_segments(
@@ -131,10 +132,10 @@ fn plan_of(entries: &Ordered) -> Vec<salsa::PlannedChunk> {
 
 #[test]
 fn a_run_of_structs_that_is_a_chunk_of_the_last_state_and_unchanged_is_not_encoded_again() {
-    let mut db = Db::default();
+    let db = Db::default();
     Source::new(&db, 1);
     cells(&db);
-    let first = save(&mut db);
+    let first = save(db);
     let (segment, text) = first
         .segments
         .iter()
@@ -153,7 +154,7 @@ fn a_run_of_structs_that_is_a_chunk_of_the_last_state_and_unchanged_is_not_encod
     Source::get(&restored).set_value(&mut restored).to(2);
     cells(&restored);
     salsa::PersistenceExt::set_chunk_plan(&mut restored, vec![(index, plan.clone())]);
-    let second = save(&mut restored);
+    let second = save(restored);
     let (_, text) = second
         .segments
         .iter()

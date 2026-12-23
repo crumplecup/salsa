@@ -168,6 +168,7 @@ fn a_restored_memo_decodes_again_after_a_drop_and_computes_nothing() {
     read(&db);
     let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .unwrap_or_else(|error| panic!("serializing: {error}"));
+    drop(db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
@@ -236,6 +237,7 @@ fn the_regenerable_values_are_dropped_and_the_persisted_ones_are_kept_for_the_sa
     // The state saved now has every persisted memo, and a restore computes none of them again.
     let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .unwrap_or_else(|error| panic!("serializing: {error}"));
+    drop(db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,

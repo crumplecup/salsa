@@ -187,6 +187,7 @@ fn a_save_after_an_unrelated_write_differs_only_where_something_changed() {
     populate(&db);
     let (first_text, first) = saved(&mut db);
 
+    drop(db);
     let mut restored = restore_text(&first_text);
     Right::get(&restored).set_value(&mut restored).to(2);
     populate(&restored);
@@ -211,12 +212,14 @@ fn a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it() {
     populate(&db);
     let (first_text, _) = saved(&mut db);
 
+    drop(db);
     let mut restored = restore_text(&first_text);
     Left::get(&restored).set_value(&mut restored).to(2);
     // Saved without verifying: the memos that read the left input are out of date.
     let stale_text = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut restored))
         .expect("serializing");
 
+    drop(restored);
     let again = restore_text(&stale_text);
     let executed = EXECUTED.load(Ordering::SeqCst);
     let value = from_left(&again, keys(&again)[3]).clone();
@@ -239,6 +242,7 @@ fn a_change_after_a_restore_finds_what_depends_on_it_out_of_date() {
     let expected_before = sized(&db);
     let (text, _) = saved(&mut db);
 
+    drop(db);
     let mut restored = restore_text(&text);
     Left::get(&restored).set_value(&mut restored).to(2);
     let executed = EXECUTED.load(Ordering::SeqCst);

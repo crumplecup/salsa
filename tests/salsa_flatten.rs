@@ -250,6 +250,7 @@ fn a_shared_graph_is_walked_once_and_what_is_saved_still_covers_it() {
 
     // Restored: nothing is computed again, because nothing changed...
     let before = EXECUTED.load(Ordering::SeqCst);
+    drop(db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
@@ -323,6 +324,7 @@ fn what_rarely_changes_is_one_edge_and_still_invalidates_what_read_it() {
         "no edge names the library input: {saved}"
     );
 
+    drop(db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
@@ -418,6 +420,7 @@ fn save_and_restore(scenario: Scenario) -> usize {
     let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .unwrap_or_else(|error| panic!("serializing {scenario:?}: {error}"));
 
+    drop(db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
@@ -505,6 +508,7 @@ fn outer_runs_again(before: BeforeSaving) -> bool {
 
     let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .unwrap_or_else(|error| panic!("serializing {before:?}: {error}"));
+    drop(db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
@@ -575,6 +579,7 @@ fn verify_restored(pages: usize, readers: usize) -> (std::time::Duration, usize)
     }
     let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
         .unwrap_or_else(|error| panic!("serializing: {error}"));
+    drop(db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
@@ -744,9 +749,11 @@ impl Format {
     ];
 }
 
-fn round_trip(db: &mut Db) -> (Db, String) {
+fn round_trip(mut owned: Db) -> (Db, String) {
+    let db = &mut owned;
     let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(db))
         .unwrap_or_else(|error| panic!("serializing: {error}"));
+    drop(owned);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
@@ -757,15 +764,17 @@ fn round_trip(db: &mut Db) -> (Db, String) {
 }
 
 /// Saved and restored in `format`: the restored database and the number of bytes.
-fn round_trip_in(db: &mut Db, format: Format) -> (Db, usize) {
+fn round_trip_in(mut owned: Db, format: Format) -> (Db, usize) {
+    let db = &mut owned;
     match format {
         Format::Json => {
-            let (restored, saved) = round_trip(db);
+            let (restored, saved) = round_trip(owned);
             (restored, saved.len())
         }
         Format::MessagePack => {
             let saved = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(db))
                 .unwrap_or_else(|error| panic!("serializing: {error}"));
+            drop(owned);
             let mut restored = Db::default();
             salsa::PersistenceExt::deserialize(
                 &mut restored,
@@ -777,6 +786,7 @@ fn round_trip_in(db: &mut Db, format: Format) -> (Db, usize) {
         Format::JsonReader => {
             let saved = serde_json::to_vec(&salsa::PersistenceExt::as_serialize(db))
                 .unwrap_or_else(|error| panic!("serializing: {error}"));
+            drop(owned);
             let mut restored = Db::default();
             let reader = std::io::BufReader::with_capacity(7, saved.as_slice());
             salsa::PersistenceExt::deserialize(
@@ -789,6 +799,7 @@ fn round_trip_in(db: &mut Db, format: Format) -> (Db, usize) {
         Format::MessagePackReader => {
             let saved = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(db))
                 .unwrap_or_else(|error| panic!("serializing: {error}"));
+            drop(owned);
             let mut restored = Db::default();
             let reader = std::io::BufReader::with_capacity(7, saved.as_slice());
             salsa::PersistenceExt::deserialize(
@@ -819,14 +830,14 @@ fn executions() -> [usize; 2] {
 /// A restored database, after `trips`, given each of `changes` in turn and asked for every query
 /// after each: the queries of each group that computed again for each change, and the answers.
 fn after(format: Format, trips: Trips, changes: &[Change]) -> (Vec<[usize; 2]>, Vec<[usize; 2]>) {
-    let mut db = Db::default();
+    let db = Db::default();
     let fixture = Fixture::new(&db);
     let first = fixture.ask_all(&db);
-    let (mut restored, first_saved) = round_trip_in(&mut db, format);
+    let (mut restored, first_saved) = round_trip_in(db, format);
     if let Trips::Twice = trips {
         // Asking for every query makes each one verified, so each is saved again.
         assert_eq!(fixture.ask_all(&restored), first);
-        let (again, second_saved) = round_trip_in(&mut restored, format);
+        let (again, second_saved) = round_trip_in(restored, format);
         // What a restored memo is saved as is what it was restored as: the sets stay sets.
         assert!(
             second_saved <= first_saved + first_saved / 10,
@@ -947,11 +958,11 @@ fn a_change_after_another_is_noticed_by_what_was_verified_in_between() {
 #[cfg(feature = "statistics")]
 #[test]
 fn memos_that_read_the_same_cells_do_not_each_take_a_copy_of_them() {
-    let mut db = Db::default();
+    let db = Db::default();
     let fixture = Fixture::new(&db);
     fixture.ask_all(&db);
     let before = salsa::edges_expanded();
-    let _restored = round_trip(&mut db);
+    let _restored = round_trip(db);
     let given = salsa::edges_expanded() - before;
     // A memo is given a reference to its group's set, and what it reads itself: not a copy of
     // the set's CELLS edges. Copies would be CELLS for each of the 2 x MEMBERS queries.
@@ -972,10 +983,10 @@ fn set_work_since(before: (u64, u64, u64)) -> (u64, u64) {
 #[cfg(feature = "statistics")]
 #[test]
 fn a_set_is_checked_once_for_all_the_memos_that_share_it_in_a_revision() {
-    let mut db = Db::default();
+    let db = Db::default();
     let fixture = Fixture::new(&db);
     fixture.ask_all(&db);
-    let (mut restored, _) = round_trip(&mut db);
+    let (mut restored, _) = round_trip(db);
 
     // Nothing changed since the save, so no memo is verified by looking at its dependencies at
     // all: the sets are not checked.
@@ -1041,10 +1052,10 @@ fn saved_sets(saved: &str) -> Vec<Vec<(u64, u64)>> {
 
 #[test]
 fn what_the_memos_share_is_saved_as_runs_of_positions_not_as_edges() {
-    let mut db = Db::default();
+    let db = Db::default();
     let fixture = Fixture::new(&db);
     fixture.ask_all(&db);
-    let (_, saved) = round_trip(&mut db);
+    let (_, saved) = round_trip(db);
     let sets = saved_sets(&saved);
     // The two groups' sets: the cells each reads (hundreds of them, in a few runs of consecutive positions)
     // and the few other edges they share between them, which fall where the edges' keys put them (the
@@ -1321,7 +1332,7 @@ fn ask_fingerprints(db: &Db, fixture: &Fixture) {
 /// How many `sized` queries ran again after `edit`, in a database saved and restored `trips` times
 /// in `format`, with `shape` declared as `cutoff` says.
 fn sized_after(cutoff: Cutoff, format: Format, trips: Trips, edit: Edit) -> usize {
-    let mut db = Db::default();
+    let db = Db::default();
     let fixture = Fixture::new(&db);
     ask_sizes(&db, &fixture);
     ask_fingerprints(&db, &fixture);
@@ -1334,12 +1345,12 @@ fn sized_after(cutoff: Cutoff, format: Format, trips: Trips, edit: Edit) -> usiz
         }
     };
     declare(&db);
-    let (mut restored, _) = round_trip_in(&mut db, format);
+    let (mut restored, _) = round_trip_in(db, format);
     declare(&restored);
     ask_fingerprints(&restored, &fixture);
     if let Trips::Twice = trips {
         ask_sizes(&restored, &fixture);
-        let (again, _) = round_trip_in(&mut restored, format);
+        let (again, _) = round_trip_in(restored, format);
         restored = again;
         declare(&restored);
         ask_fingerprints(&restored, &fixture);
@@ -1394,7 +1405,7 @@ enum Asked {
 /// How many `sized` queries ran again after an edit to a cell of the second group that leaves its
 /// shape as it was, in a database saved and restored in `format` with `asked` fingerprints.
 fn sized_after_an_edit_to_the_second_group(asked: Asked, format: Format) -> usize {
-    let mut db = Db::default();
+    let db = Db::default();
     let fixture = Fixture::new(&db);
     ask_sizes(&db, &fixture);
     match asked {
@@ -1408,7 +1419,7 @@ fn sized_after_an_edit_to_the_second_group(asked: Asked, format: Format) -> usiz
         "shape",
         "shape_fingerprint"
     ));
-    let (mut restored, _) = round_trip_in(&mut db, format);
+    let (mut restored, _) = round_trip_in(db, format);
     assert!(salsa::PersistenceExt::register_cutoff(
         &restored,
         "shape",
@@ -1469,7 +1480,7 @@ fn sized_through_a_struct<'db>(db: &'db impl Needs, group: Group, key: Key<'db>)
 /// How many queries that read a tracked struct's field ran again after `edit`, with `shaped`
 /// declared as `cutoff` says, in a database saved and restored in `format`.
 fn read_through_a_struct_after(cutoff: Cutoff, format: Format, edit: Edit) -> usize {
-    let mut db = Db::default();
+    let db = Db::default();
     let fixture = Fixture::new(&db);
     let ask = |db: &Db| {
         for n in 0..MEMBERS * 2 {
@@ -1490,7 +1501,7 @@ fn read_through_a_struct_after(cutoff: Cutoff, format: Format, edit: Edit) -> us
         }
     };
     declare(&db);
-    let (mut restored, _) = round_trip_in(&mut db, format);
+    let (mut restored, _) = round_trip_in(db, format);
     declare(&restored);
     for group in fixture.groups {
         shaped_fingerprint(&restored, group);
@@ -1541,7 +1552,7 @@ enum Setup {
 /// How many `sized` queries ran after an edit to a database restored with `setup`, and `None` when
 /// verifying them panicked: they depend on `shape_fingerprint`, which nothing has called.
 fn sized_after_a_restore_with(setup: Setup) -> Option<usize> {
-    let mut db = Db::default();
+    let db = Db::default();
     let fixture = Fixture::new(&db);
     ask_sizes(&db, &fixture);
     ask_fingerprints(&db, &fixture);
@@ -1550,7 +1561,7 @@ fn sized_after_a_restore_with(setup: Setup) -> Option<usize> {
         "shape",
         "shape_fingerprint"
     ));
-    let (mut restored, _) = round_trip_in(&mut db, Format::MessagePack);
+    let (mut restored, _) = round_trip_in(db, Format::MessagePack);
     assert!(salsa::PersistenceExt::register_cutoff(
         &restored,
         "shape",

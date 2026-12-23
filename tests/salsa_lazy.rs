@@ -69,7 +69,8 @@ fn read(db: &Db, count: usize) -> Vec<String> {
         .collect()
 }
 
-fn save(db: &mut Db) -> String {
+fn save(mut db: Db) -> String {
+    let db = &mut db;
     serde_json::to_string(&salsa::PersistenceExt::as_serialize(db))
         .unwrap_or_else(|error| panic!("serializing: {error}"))
 }
@@ -100,21 +101,21 @@ struct Run {
 }
 
 fn run(read_count: usize) -> Run {
-    let mut db = Db::default();
+    let db = Db::default();
     Source::new(&db, 1);
     read(&db, KEYS);
-    let first = save(&mut db);
+    let first = save(db);
 
     let (decoded, executed) = (
         DECODED.load(Ordering::SeqCst),
         EXECUTED.load(Ordering::SeqCst),
     );
-    let mut restored = restore(&first);
+    let restored = restore(&first);
     let decoded_by_restore = DECODED.load(Ordering::SeqCst) - decoded;
     let values = read(&restored, read_count);
     let decoded_after_reading = DECODED.load(Ordering::SeqCst) - decoded;
     let encoded = ENCODED.load(Ordering::SeqCst);
-    let second = save(&mut restored);
+    let second = save(restored);
     Run {
         decoded_by_restore,
         decoded_after_reading,
@@ -151,10 +152,10 @@ fn a_restored_value_is_saved_again_as_the_bytes_it_was() {
 /// An edit reaches a memo whose value was never decoded.
 #[test]
 fn an_edit_reaches_a_value_that_was_never_decoded() {
-    let mut db = Db::default();
+    let db = Db::default();
     let source = Source::new(&db, 1);
     read(&db, KEYS);
-    let saved = save(&mut db);
+    let saved = save(db);
     let mut restored = restore(&saved);
     let before = EXECUTED.load(Ordering::SeqCst);
     Source::get(&restored).set_value(&mut restored).to(2);

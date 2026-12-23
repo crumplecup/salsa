@@ -29,8 +29,15 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &impl Needs, input: MyInput) -> MyTracked<'_> {
-    MyTracked::new(db, input.field(db) / 2)
+fn tracked_fn(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({ MyTracked::new(db, input.field(db) / 2) })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 #[test]
@@ -47,5 +54,5 @@ fn execute() {
     let tracked2 = tracked_fn(&db, input2);
 
     // this should not panic
-    tracked2.field(&db);
+    tracked2.to_db(&db).field(&db);
 }

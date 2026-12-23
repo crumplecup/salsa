@@ -73,6 +73,26 @@ struct Db {
 
 impl Database for Db {}
 
+/// The database that a snapshot is made in: a storage is the only one of its type alive, and a test holds its own `Db` while it makes one.
+#[salsa::db(jars(Setting, Droppable, Entry, Token<'static>, Node<'static>, intermediate, read, node, lru_value))]
+#[derive(Default, Clone)]
+struct SnapshotDb {
+    storage: Storage<Self>,
+    calls: std::sync::Arc<Calls>,
+    lru_calls: std::sync::Arc<LruCalls>,
+}
+
+impl Database for SnapshotDb {}
+
+impl Needs for SnapshotDb {
+    fn calls_of(&self) -> &std::sync::Arc<Calls> {
+        &self.calls
+    }
+    fn lru_calls_of(&self) -> &std::sync::Arc<LruCalls> {
+        &self.lru_calls
+    }
+}
+
 #[derive(Default)]
 struct Calls(std::sync::atomic::AtomicUsize);
 
@@ -130,7 +150,7 @@ impl serde::Serialize for Snapshot {
 
 impl Snapshot {
     fn new() -> Self {
-        let mut db = Db::default();
+        let mut db = SnapshotDb::default();
         Setting::new(&db, 41);
         assert_eq!(read(&db), 42);
         let mut header = Value::Null;
@@ -471,6 +491,7 @@ fn a_damaged_memo_in_a_binary_snapshot_fails_with_the_error_of_the_format() {
     };
     bytes[start] = 0xc1;
 
+    drop(db);
     let mut restored = Db::default();
     let error = salsa::PersistenceExt::try_deserialize(
         &mut restored,
@@ -950,6 +971,7 @@ fn replacement_retains_host_eviction_policy_and_rebuilds_allocation_caches() {
     assert_eq!(node(&source, first).value(&source), 41);
     Token::new(&source, "incoming");
     let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut source)).unwrap();
+    drop(source);
     let mut db = Db::default();
     // Populate both the old input and interned per-thread page caches.
     let old = Entry::new(&db, 7);

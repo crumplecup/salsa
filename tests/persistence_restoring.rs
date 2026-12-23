@@ -45,6 +45,7 @@ fn the_evidence_is_given_while_a_memo_is_decoded_and_not_after() {
     assert_eq!(held(&db), Held(7));
     let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
 
+    drop(db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
@@ -79,6 +80,7 @@ fn the_evidence_is_given_while_the_fields_of_an_interned_value_are_decoded() {
     Keyed::new(&db, Held(9));
     let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
 
+    drop(db);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,

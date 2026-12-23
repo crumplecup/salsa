@@ -57,12 +57,19 @@ struct MyTracked<'db> {
 #[salsa::tracked(returns(copy))]
 fn the_fn(db: &impl Needs, input: MyInput) -> bool {
     let tracked = make_tracked_struct(db, input);
-    read_tracked_struct(db, tracked)
+    read_tracked_struct(db, tracked.to_db(db))
 }
 
 #[salsa::tracked(returns(copy))]
-fn make_tracked_struct(db: &impl Needs, input: MyInput) -> MyTracked<'_> {
-    MyTracked::new(db, BadEq::from(input.field(db)))
+fn make_tracked_struct(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({ MyTracked::new(db, BadEq::from(input.field(db))) })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]

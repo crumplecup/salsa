@@ -276,7 +276,8 @@ fn read_saved(db: &Db, text: &str) -> Option<u32> {
     *saved_lookup(db, SavedName::new(db, text.to_owned()))
 }
 
-fn save(db: &mut Db) -> String {
+fn save(mut db: Db) -> String {
+    let db = &mut db;
     serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).unwrap()
 }
 
@@ -289,7 +290,7 @@ fn restore(saved: &str) -> Db {
 
 #[test]
 fn a_reader_of_a_key_that_was_saved_is_not_run_again_when_nothing_touched_the_key() {
-    let mut db = Db::default();
+    let db = Db::default();
     SCOPE.with(|scope| {
         *scope.borrow_mut() = [("twice".to_owned(), 1), ("plain".to_owned(), 2)].into()
     });
@@ -298,7 +299,7 @@ fn a_reader_of_a_key_that_was_saved_is_not_run_again_when_nothing_touched_the_ke
     assert_eq!(read_saved(&db, "tests"), None);
     let _ = db.ran();
 
-    let restored = restore(&save(&mut db));
+    let restored = restore(&save(db));
     assert_eq!(read_saved(&restored, "twice"), Some(1));
     assert_eq!(read_saved(&restored, "plain"), Some(2));
     assert_eq!(read_saved(&restored, "tests"), None);
@@ -311,14 +312,14 @@ fn a_reader_of_a_key_that_was_saved_is_not_run_again_when_nothing_touched_the_ke
 
 #[test]
 fn a_key_touched_after_a_restore_runs_its_reader_and_no_other() {
-    let mut db = Db::default();
+    let db = Db::default();
     SCOPE.with(|scope| {
         *scope.borrow_mut() = [("twice".to_owned(), 1), ("plain".to_owned(), 2)].into()
     });
     for name in ["twice", "plain", "tests"] {
         let _ = read_saved(&db, name);
     }
-    let mut restored = restore(&save(&mut db));
+    let mut restored = restore(&save(db));
     let _ = restored.ran();
 
     SCOPE.with(|scope| scope.borrow_mut().insert("tests".to_owned(), 3));
@@ -350,7 +351,7 @@ fn a_reader_that_was_stale_when_the_state_was_saved_is_not_taken_as_current_afte
     let tests = SavedName::new(&db, "tests".to_owned());
     salsa::keyed::touch(&db, tests.as_id());
 
-    let restored = restore(&save(&mut db));
+    let restored = restore(&save(db));
     assert_eq!(
         read_saved(&restored, "tests"),
         Some(3),
@@ -383,11 +384,11 @@ fn saved_far_lookup<'db>(db: &'db impl Needs, name: SavedName<'db>) -> Option<u3
 /// what it holds, and what was verified is not run again.
 #[test]
 fn a_reader_of_a_key_that_is_no_slot_is_verified_after_a_restore_by_the_key_and_not_run_again() {
-    let mut db = Db::default();
+    let db = Db::default();
     SCOPE.with(|scope| *scope.borrow_mut() = [("twice".to_owned(), 1)].into());
     let name = SavedName::new(&db, "twice".to_owned());
     assert_eq!(*saved_far_lookup(&db, name), Some(1));
-    let mut restored = restore(&save(&mut db));
+    let mut restored = restore(&save(db));
     let _ = restored.ran();
 
     restored.synthetic_write(Durability::LOW);

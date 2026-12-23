@@ -59,6 +59,7 @@ fn serialize_through_stale_nonpersistent_key() {
     // Flattening the dependency on `inner` reads a memo whose key wasn't enumerated:
     // neither `TransientValue` nor `inner` is persisted.
     let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+    drop(db);
     let mut restored = TestDb::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
@@ -77,6 +78,7 @@ fn restored_flattened_queries_validate_idle_interned_keys_before_reading_their_m
     let input = Input::new(&db, 1);
     assert_eq!(flattened_value(&db, input), 1);
     let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
+    drop(db);
     let mut db = TestDb::default();
     salsa::PersistenceExt::deserialize(
         &mut db,
@@ -100,6 +102,7 @@ fn restore_into_a_later_revision() {
     let serialized =
         serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut source)).unwrap();
 
+    drop(source);
     let mut restored = TestDb::default();
     restored.synthetic_write(salsa::Durability::LOW);
     // Memos are restored before the saved runtime revision replaces the destination's revision.

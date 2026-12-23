@@ -38,6 +38,8 @@ trait Needs:
 
 impl Needs for Db {}
 
+impl Needs for OracleDb {}
+
 /// Values are kept small so that what a query computes is often what it computed: backdating, which is what verification has to be able to
 /// see through and certification must not mistake.
 const MODULUS: usize = 3;
@@ -133,7 +135,7 @@ fn run(db: &impl Needs, node: usize) -> usize {
             Read::InternedByCell(c) => (0..64)
                 .map(|i| *Expiring::new(db, 1000 + 64 * cell(db, c) + i).n(db))
                 .sum(),
-            Read::Made(k) => made(db, Slot::new(db, k)).weight(db),
+            Read::Made(k) => made(db, Slot::new(db, k)).to_db(db).weight(db),
         };
     }
     total % MODULUS
@@ -150,9 +152,18 @@ fn kept<'db>(db: &'db impl Needs, node: Slot<'db>) -> usize {
 }
 
 #[salsa::tracked]
-fn made<'db>(db: &'db impl Needs, slot: Slot<'db>) -> Made<'db> {
-    let n = *slot.n(db);
-    Made::new(db, n, cell(db, n))
+fn made<'db>(db: &'db impl Needs, slot: Slot<'db>) -> salsa::Detached<Made<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({
+                    let n = *slot.n(db);
+                    Made::new(db, n, cell(db, n))
+                })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 /// What a database ran, as the events say it, for each read.
@@ -187,104 +198,125 @@ impl<Db> salsa::EventSink<Db> for Watch {
     }
 }
 
-#[salsa::db(jars(Cell, World, Library, Slot<'static>, Expiring<'static>, Made<'static>, transient, kept, made), events(Watch))]
-#[derive(Clone)]
-struct Db {
-    storage: Storage<Self>,
-}
+/// The database of a subject, made twice: a storage is the only one of its type alive, and the subject and its oracle are alive together.
+macro_rules! database_and_subject {
+    ($Db:ident, $Subject:ident) => {
+    #[salsa::db(jars(Cell, World, Library, Slot<'static>, Expiring<'static>, Made<'static>, transient, kept, made), events(Watch))]
+    #[derive(Clone)]
+    struct $Db {
+        storage: Storage<Self>,
+    }
 
-impl Database for Db {}
+    impl Database for $Db {}
 
-struct Subject {
-    db: Db,
-    ran: Ran,
-    /// How many interned slots were given to a new value.
-    reused: Arc<std::sync::atomic::AtomicU64>,
-    cells: Vec<Cell>,
-}
+    struct $Subject {
+        db: $Db,
+        ran: Ran,
+        /// How many interned slots were given to a new value.
+        reused: Arc<std::sync::atomic::AtomicU64>,
+        cells: Vec<Cell>,
+    }
 
-impl Subject {
-    /// An empty database that says what it runs and which interned slots it reuses.
-    fn empty(ran: &Ran, reused: &Arc<std::sync::atomic::AtomicU64>) -> Db {
-        Db {
-            storage: Storage::new(Watch {
-                ran: ran.clone(),
-                reused: Arc::clone(reused),
-            }),
+    impl $Subject {
+        /// An empty database that says what it runs and which interned slots it reuses.
+        fn empty(ran: &Ran, reused: &Arc<std::sync::atomic::AtomicU64>) -> $Db {
+            $Db {
+                storage: Storage::new(Watch {
+                    ran: ran.clone(),
+                    reused: Arc::clone(reused),
+                }),
+            }
+        }
+
+        fn new() -> Self {
+            let ran = Ran::default();
+            let reused = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let db = Self::empty(&ran, &reused);
+            let cells: Vec<Cell> = (0..CELLS).map(|n| Cell::new(&db, n % MODULUS)).collect();
+            World::new(&db, cells.clone());
+            let _library = Library::builder(0).durability(Durability::HIGH).new(&db);
+            Self {
+                db,
+                ran,
+                reused,
+                cells,
+            }
+        }
+
+        fn write_library(&mut self, value: usize) {
+            Library::get(&self.db)
+                .set_value(&mut self.db)
+                .with_durability(Durability::HIGH)
+                .to(value);
+        }
+
+        /// Save the database and restore it, as a run that is saved and a run that restores it do: what is persisted comes back as the
+        /// memos a state held, with their dependencies as shared sets, and what is not comes back as nothing.
+        fn round_trip(self) -> Self {
+            let Self {
+                mut db,
+                ran,
+                reused,
+                cells,
+            } = self;
+            // Every persisted memo is verified before a save, as cordial does: a memo saved out of date would be restored with its dependencies
+            // flattened to what they read, and would run again for a change that its own dependencies backdated.
+            salsa::PersistenceExt::verify_persisted_memos(&db);
+            let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db))
+                .expect("serializing");
+            // A storage is the only one of its type alive, so the saved one ends before the restored one begins.
+            drop(db);
+            let mut restored = Self::empty(&ran, &reused);
+            salsa::PersistenceExt::deserialize(
+                &mut restored,
+                &mut serde_json::Deserializer::from_str(&saved),
+            )
+            .expect("deserializing");
+            // A tracked function is set up the first time it is called, and a restored memo is verified before anything has called it.
+            Self {
+                db: restored,
+                ran,
+                reused,
+                cells,
+            }
+        }
+
+        fn write(&mut self, cell: usize, value: usize) {
+            self.cells[cell % CELLS].set_value(&mut self.db).to(value);
+        }
+
+        fn touch(&mut self, key: usize) {
+            self.db.synthetic_write(Durability::LOW);
+            let key = Slot::new(&self.db, usize::MAX - 1 - key % KEYS).as_id();
+            salsa::keyed::touch(&self.db, key);
+        }
+
+        /// The answer for a node, what ran to give it (sorted), and how many memos were verified by walking.
+        fn read(&mut self, node: usize, persisted: bool) -> (usize, Vec<String>, u64) {
+            self.ran.0.lock().expect("a lock").clear();
+            #[cfg(feature = "statistics")]
+            let before = salsa::deep_verifications().0;
+            let slot = Slot::new(&self.db, node);
+            let answer = if persisted {
+                kept(&self.db, slot)
+            } else {
+                transient(&self.db, slot)
+            };
+            // Without the counts every read says it verified nothing, and the comparison of what was walked is left out.
+            #[cfg(feature = "statistics")]
+            let verified = salsa::deep_verifications().0 - before;
+            #[cfg(not(feature = "statistics"))]
+            let verified = 0;
+            let mut ran = std::mem::take(&mut *self.ran.0.lock().expect("a lock"));
+            ran.sort();
+            (answer, ran, verified)
         }
     }
-
-    fn new() -> Self {
-        let ran = Ran::default();
-        let reused = Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let db = Self::empty(&ran, &reused);
-        let cells: Vec<Cell> = (0..CELLS).map(|n| Cell::new(&db, n % MODULUS)).collect();
-        World::new(&db, cells.clone());
-        let _library = Library::builder(0).durability(Durability::HIGH).new(&db);
-        Self {
-            db,
-            ran,
-            reused,
-            cells,
-        }
-    }
-
-    fn write_library(&mut self, value: usize) {
-        Library::get(&self.db)
-            .set_value(&mut self.db)
-            .with_durability(Durability::HIGH)
-            .to(value);
-    }
-
-    /// Save the database and restore it, as a run that is saved and a run that restores it do: what is persisted comes back as the
-    /// memos a state held, with their dependencies as shared sets, and what is not comes back as nothing.
-    fn round_trip(&mut self) {
-        // Every persisted memo is verified before a save, as cordial does: a memo saved out of date would be restored with its dependencies
-        // flattened to what they read, and would run again for a change that its own dependencies backdated.
-        salsa::PersistenceExt::verify_persisted_memos(&self.db);
-        let saved = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut self.db))
-            .expect("serializing");
-        let mut restored = Self::empty(&self.ran, &self.reused);
-        salsa::PersistenceExt::deserialize(
-            &mut restored,
-            &mut serde_json::Deserializer::from_str(&saved),
-        )
-        .expect("deserializing");
-        // A tracked function is set up the first time it is called, and a restored memo is verified before anything has called it.
-        self.db = restored;
-    }
-
-    fn write(&mut self, cell: usize, value: usize) {
-        self.cells[cell % CELLS].set_value(&mut self.db).to(value);
-    }
-
-    fn touch(&mut self, key: usize) {
-        self.db.synthetic_write(Durability::LOW);
-        let key = Slot::new(&self.db, usize::MAX - 1 - key % KEYS).as_id();
-        salsa::keyed::touch(&self.db, key);
-    }
-
-    /// The answer for a node, what ran to give it (sorted), and how many memos were verified by walking.
-    fn read(&mut self, node: usize, persisted: bool) -> (usize, Vec<String>, u64) {
-        self.ran.0.lock().expect("a lock").clear();
-        #[cfg(feature = "statistics")]
-        let before = salsa::deep_verifications().0;
-        let slot = Slot::new(&self.db, node);
-        let answer = if persisted {
-            kept(&self.db, slot)
-        } else {
-            transient(&self.db, slot)
-        };
-        // Without the counts every read says it verified nothing, and the comparison of what was walked is left out.
-        #[cfg(feature = "statistics")]
-        let verified = salsa::deep_verifications().0 - before;
-        #[cfg(not(feature = "statistics"))]
-        let verified = 0;
-        let mut ran = std::mem::take(&mut *self.ran.0.lock().expect("a lock"));
-        ran.sort();
-        (answer, ran, verified)
-    }
+    };
 }
+
+database_and_subject!(Db, Subject);
+database_and_subject!(OracleDb, Oracle);
 
 /// A repeatable sequence of numbers.
 struct Sequence(u64);
@@ -401,7 +433,7 @@ fn differ(
 fn run_case(name: &str, program: &Program, ops: &[Op], saved: &mut Saved) -> Result<(), String> {
     PROGRAM.with(|held| *held.borrow_mut() = program.clone());
     KEYED.with(|keyed| *keyed.borrow_mut() = [0; KEYS]);
-    let (mut subject, mut oracle) = (Subject::new(), Subject::new());
+    let (mut subject, mut oracle) = (Subject::new(), Oracle::new());
     let replay = |at: usize, what: &str| {
         format!(
             "{name}: {what} at operation {at}\n  program: {program:?}\n  operations: {:?}",
@@ -424,8 +456,8 @@ fn run_case(name: &str, program: &Program, ops: &[Op], saved: &mut Saved) -> Res
                 oracle.write_library(*value);
             }
             Op::RoundTrip => {
-                subject.round_trip();
-                oracle.round_trip();
+                subject = subject.round_trip();
+                oracle = oracle.round_trip();
             }
             Op::Certify => {
                 let report = salsa::Database::certify_unchanged_memos(&mut subject.db);

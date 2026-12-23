@@ -104,9 +104,11 @@ impl Fixture {
     }
 }
 
-fn round_trip(db: &mut Db) -> Db {
+fn round_trip(mut owned: Db) -> Db {
+    let db = &mut owned;
     let saved =
         serde_json::to_string(&salsa::PersistenceExt::as_serialize(db)).expect("serializing");
+    drop(owned);
     let mut restored = Db::default();
     salsa::PersistenceExt::deserialize(
         &mut restored,
@@ -118,10 +120,10 @@ fn round_trip(db: &mut Db) -> Db {
 
 #[test]
 fn what_overlapping_sets_share_is_looked_at_once_in_a_revision() {
-    let mut db = Db::default();
+    let db = Db::default();
     let fixture = Fixture::new(&db);
     fixture.ask_all(&db);
-    let mut restored = round_trip(&mut db);
+    let mut restored = round_trip(db);
 
     // A write that nothing reads is a new revision: every memo is verified through its set, and none finds anything changed.
     fixture.unread.set_value(&mut restored).to(6);
@@ -154,10 +156,10 @@ fn what_overlapping_sets_share_is_looked_at_once_in_a_revision() {
 /// about 122 edges, each walked in all three passes, for a restored database that nothing had changed.
 #[test]
 fn what_is_known_of_a_list_is_stepped_over_and_not_walked() {
-    let mut db = Db::default();
+    let db = Db::default();
     let fixture = Fixture::new(&db);
     fixture.ask_all(&db);
-    let mut restored = round_trip(&mut db);
+    let mut restored = round_trip(db);
 
     fixture.unread.set_value(&mut restored).to(6);
     let before = salsa::set_positions_scanned();
