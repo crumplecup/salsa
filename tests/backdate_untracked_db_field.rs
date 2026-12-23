@@ -45,22 +45,41 @@ impl ExtraFieldDatabase {
 }
 
 #[salsa::tracked(returns(copy))]
-fn dep_a_db(db: &impl Needs, input: MyInput) -> u32 {
-    input.field(db)
+fn dep_a_db<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    MyInput::field_in(query.slotted(input), query)
 }
 
 #[salsa::tracked(returns(copy))]
-fn dep_b_db(db: &impl Needs, input: MyInput) -> u32 {
-    input.field(db)
+fn dep_b_db<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    MyInput::field_in(query.slotted(input), query)
 }
 
 #[salsa::tracked(returns(copy))]
-fn db_field_branch_query(db: &impl Needs, a: MyInput, b: MyInput) -> u32 {
-    if db.extra() == 0 {
-        dep_a_db(db, a)
+fn db_field_branch_query<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    a: salsa::Branded<'db, 'b, MyInput>,
+    b: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    if query.db().extra() == 0 {
+        *dep_a_db::in_query(query, a)
     } else {
-        dep_b_db(db, b)
+        *dep_b_db::in_query(query, b)
     }
+}
+
+/// The entry from outside a query, for inputs that are found live.
+fn branch(db: &ExtraFieldDatabase, a: MyInput, b: MyInput) -> u32 {
+    salsa::with_session(db, |session| {
+        let (a, b) = (session.adopt(a).unwrap(), session.adopt(b).unwrap());
+        db_field_branch_query::in_session(session, a, b)
+    })
+    .unwrap()
 }
 
 #[test]
@@ -73,19 +92,19 @@ fn db_field_branch_can_trip_backdate_assertion() {
     let b = MyInput::new(&db, 0);
 
     // R1: depends on `a`, returns 0
-    assert_eq!(db_field_branch_query(&db, a, b), 0);
+    assert_eq!(branch(&db, a, b), 0);
 
     // R2: force the memo to have a recent changed_at.
     a.set_field(&mut db).to(1);
-    assert_eq!(db_field_branch_query(&db, a, b), 1);
+    assert_eq!(branch(&db, a, b), 1);
 
     // R3: return to 0 (still depending on `a`).
     a.set_field(&mut db).to(0);
-    assert_eq!(db_field_branch_query(&db, a, b), 0);
+    assert_eq!(branch(&db, a, b), 0);
 
     // R4/R5: switch branch via untracked db field, and force re-execution by changing `a`.
     // New execution returns 0 (equal) but depends only on older `b`, triggering the backdate check.
     db.set_extra(1);
     a.set_field(&mut db).to(1);
-    let _ = db_field_branch_query(&db, a, b);
+    let _ = branch(&db, a, b);
 }
