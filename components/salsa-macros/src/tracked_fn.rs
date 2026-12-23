@@ -37,8 +37,6 @@ impl AllowedOptions for TrackedFn {
 
     const NO_LIFETIME: bool = false;
 
-    const NON_SALSA_VALUES: bool = true;
-
     const SINGLETON: bool = false;
 
     const DATA: bool = false;
@@ -110,13 +108,10 @@ impl Macro {
             .map(|&ty| with_db_lifetime(ty))
             .collect::<Vec<_>>();
         let output_as_written = self.output_ty(&db_lt, &item)?;
-        // What a check of the output that does not depend on the database is made of: the type with `_` written as `()`.
-        let assert_ty = crate::xform::infer_to_unit(&output_as_written);
         let output_ty = with_db_lifetime(&output_as_written);
         let (cycle_recovery_fn, cycle_recovery_initial, cycle_recovery_strategy) =
             self.cycle_recovery()?;
         let is_specifiable = self.args.specify.is_some();
-        let requires_salsa_value = self.args.non_salsa_values.is_none();
         let heap_size_fn = self.args.heap_size_fn.iter();
         let eq = if let Some(token) = &self.args.no_eq {
             if self.args.cycle_fn.is_some() {
@@ -247,37 +242,11 @@ impl Macro {
         let persist_arguments = persist
             || (cfg!(feature = "persistence") && matches!(function_type, FunctionType::Constant));
 
-        let assert_output_is_salsa_value_or_static = if requires_salsa_value {
-            crate::salsa_value::assert_salsa_value_or_static(&db_lt, &zalsa, &assert_ty)
-        } else {
-            quote! {}
-        };
-        let output_erasure = if requires_salsa_value {
-            quote! {
-                use #zalsa::{ErasureDispatch, ErasureFallback as _};
-                ErasureDispatch::<#zalsa::OutputOf<Self>>::erasure()
-            }
-        } else {
-            quote! {
-                // SAFETY: `unsafe(non_salsa_values)` makes it the caller's responsibility that the output is
-                // safe to hold across revisions.
-                unsafe { #zalsa::Erasure::<#zalsa::OutputOf<Self>>::unchecked() }
-            }
-        };
+        let output_erasure = quote! { #zalsa::Erasure::<#zalsa::OutputOf<Self>>::lifetime_free() };
         let interned_input_indices = (0..interned_input_tys.len()).collect::<Vec<_>>();
         let interned_input_erasures = (0..interned_input_tys.len())
-            .map(|index| crate::salsa_value::field_erasure(&zalsa, index, !requires_salsa_value))
+            .map(|index| crate::salsa_value::field_erasure(&zalsa, index))
             .collect::<Vec<_>>();
-        let assert_interned_inputs_are_salsa_values = if requires_salsa_value {
-            interned_input_tys
-                .iter()
-                .map(|input_ty| {
-                    crate::salsa_value::assert_salsa_value_field(&db_lt, &zalsa, input_ty, false)
-                })
-                .collect()
-        } else {
-            quote! {}
-        };
         let self_ty = match &self.args.self_ty {
             Some(ty) => quote! { self_ty: #ty, },
             None => quote! {},
@@ -314,8 +283,6 @@ impl Macro {
                 return_mode: #return_mode,
                 persist: #persist,
                 persist_arguments: #persist_arguments,
-                assert_interned_inputs_are_salsa_values: { #assert_interned_inputs_are_salsa_values },
-                assert_output_is_salsa_value_or_static: { #assert_output_is_salsa_value_or_static },
                 output_erasure: { #output_erasure },
                 interned_input_indices: [#(#interned_input_indices),*],
                 interned_input_erasures: [#({ #interned_input_erasures }),*],

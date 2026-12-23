@@ -31,7 +31,7 @@ struct MyInput {
 }
 
 #[allow(clippy::derived_hash_with_manual_eq)]
-#[derive(Eq, Hash, Debug, Clone, salsa::SalsaValue)]
+#[derive(Eq, Hash, Debug, Clone)]
 struct BadEq {
     field: bool,
 }

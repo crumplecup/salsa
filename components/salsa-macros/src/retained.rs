@@ -1,44 +1,6 @@
 use proc_macro2::TokenStream;
 use quote::quote;
 
-/// `derive(Retained)`: every field is `Retained`, which the bounds below require of the compiler, and `trace`
-/// traces every field, which is generated from the same list, so a field cannot be proved and then left out.
-pub(crate) fn retained_derive(input: syn::DeriveInput) -> syn::Result<TokenStream> {
-    if let syn::Data::Union(union) = &input.data {
-        return Err(syn::Error::new_spanned(
-            union.union_token,
-            "`derive(Retained)` does not support `union`",
-        ));
-    }
-
-    let ident = &input.ident;
-    let field_types = all_field_types(&input.data);
-    let trace_body = trace_body(&input.data, &|_| false, &|_, field| {
-        quote! { ::salsa::Trace::trace(#field, tracer); }
-    });
-
-    let mut generics = input.generics.clone();
-    generics.make_where_clause().predicates.extend(
-        field_types
-            .iter()
-            .map(|ty| -> syn::WherePredicate { syn::parse_quote!(#ty: ::salsa::Retained) }),
-    );
-    let (impl_generics, type_generics, where_clause) = generics.split_for_impl();
-
-    Ok(quote! {
-        #[automatically_derived]
-        impl #impl_generics ::salsa::Trace for #ident #type_generics #where_clause {
-            fn trace(&self, tracer: &mut impl ::salsa::Tracer) {
-                #trace_body
-            }
-        }
-
-        #[automatically_derived]
-        // SAFETY: Every field is `Retained`, by the bounds, and `trace` traces every field.
-        unsafe impl #impl_generics ::salsa::Retained for #ident #type_generics #where_clause {}
-    })
-}
-
 /// Every field of the data.
 fn all_fields(data: &syn::Data) -> Vec<&syn::Field> {
     match data {
@@ -119,23 +81,6 @@ fn is_plain(field: &syn::Field) -> bool {
             });
             plain
         })
-}
-
-/// The type of every field of the data.
-pub(crate) fn all_field_types(data: &syn::Data) -> Vec<syn::Type> {
-    let fields: Vec<&syn::Fields> = match data {
-        syn::Data::Struct(data) => vec![&data.fields],
-        syn::Data::Enum(data) => data
-            .variants
-            .iter()
-            .map(|variant| &variant.fields)
-            .collect(),
-        syn::Data::Union(_) => Vec::new(),
-    };
-    fields
-        .into_iter()
-        .flat_map(|fields| fields.iter().map(|field| field.ty.clone()))
-        .collect()
 }
 
 /// The body of a `trace` that says every field of the data that `skip` does not name: `call` makes the

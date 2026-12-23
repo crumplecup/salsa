@@ -44,7 +44,7 @@ struct Value<'db> {
     value: SameShard,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, salsa::SalsaValue)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SameShard(u32);
 
 impl Hash for SameShard {

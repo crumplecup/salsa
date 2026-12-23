@@ -581,47 +581,47 @@ fn parse_precedence() {
                 [salsa id]: Id(100),
                 statements: [
                     Statement {
-                        span: Span {
-                            [salsa id]: Id(8a),
-                        },
+                        span: Detached(
+                            Id(8a),
+                        ),
                         data: Print(
                             Expression {
-                                span: Span {
-                                    [salsa id]: Id(89),
-                                },
+                                span: Detached(
+                                    Id(89),
+                                ),
                                 data: Op(
                                     Expression {
-                                        span: Span {
-                                            [salsa id]: Id(86),
-                                        },
+                                        span: Detached(
+                                            Id(86),
+                                        ),
                                         data: Op(
                                             Expression {
-                                                span: Span {
-                                                    [salsa id]: Id(80),
-                                                },
+                                                span: Detached(
+                                                    Id(80),
+                                                ),
                                                 data: Number(
                                                     1.0,
                                                 ),
                                             },
                                             Add,
                                             Expression {
-                                                span: Span {
-                                                    [salsa id]: Id(85),
-                                                },
+                                                span: Detached(
+                                                    Id(85),
+                                                ),
                                                 data: Op(
                                                     Expression {
-                                                        span: Span {
-                                                            [salsa id]: Id(82),
-                                                        },
+                                                        span: Detached(
+                                                            Id(82),
+                                                        ),
                                                         data: Number(
                                                             2.0,
                                                         ),
                                                     },
                                                     Multiply,
                                                     Expression {
-                                                        span: Span {
-                                                            [salsa id]: Id(84),
-                                                        },
+                                                        span: Detached(
+                                                            Id(84),
+                                                        ),
                                                         data: Number(
                                                             3.0,
                                                         ),
@@ -632,9 +632,9 @@ fn parse_precedence() {
                                     },
                                     Add,
                                     Expression {
-                                        span: Span {
-                                            [salsa id]: Id(88),
-                                        },
+                                        span: Detached(
+                                            Id(88),
+                                        ),
                                         data: Number(
                                             4.0,
                                         ),

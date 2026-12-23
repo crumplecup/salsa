@@ -64,10 +64,6 @@ pub trait Configuration: Sized + 'static {
     /// The end user struct
     type Struct<'db>: Copy + FromId + AsId;
 
-    /// Says every handle that `fields` holds to `tracer`. There is no default: the macros generate this from
-    /// the field types, so a field that holds handles is not left out.
-    fn trace_fields<'db>(fields: &Self::Fields<'db>, tracer: &mut impl crate::Tracer);
-
     /// Returns the size of any heap allocations in the output value, in bytes.
     fn heap_size(_value: &Self::Fields<'_>) -> Option<usize> {
         None
@@ -1336,24 +1332,6 @@ where
     }
 
     #[cfg(feature = "persistence")]
-    fn trace_values(
-        &self,
-        inspection: crate::zalsa::IngredientInspection<'_, Db>,
-        tracer: &mut impl crate::Tracer,
-    ) {
-        // Only initialized slots, whose fields the inspection keeps from being reused.
-        for (id, value) in Value::<C>::inspected(&self.pages, &inspection) {
-            C::trace_fields(value.fields(), tracer);
-            // The memos of queries that are asked of this value are in its slot: found here, once, and not by each query.
-            self.columns.trace_slot(
-                inspection.zalsa(),
-                &crate::table::Table::inspected_guard(&inspection, id),
-                tracer,
-            );
-        }
-    }
-
-    #[cfg(feature = "persistence")]
     fn inspect_slot_matches(&self, _slots: crate::zalsa::SlotsStable<'_>, id: Id) -> bool {
         let Some(value) = self.pages.get(id) else {
             return false;
@@ -2266,7 +2244,6 @@ mod _static_assertions {
             crate::erasure::Erasure::lifetime_free()
         }
 
-        fn trace_fields<'db>(_: &Self::Fields<'db>, _: &mut impl crate::Tracer) {}
         type Struct<'db> = Id;
 
         fn serialize<S>(_: &Self::Fields<'_>, _: S) -> Result<S::Ok, S::Error>
@@ -2306,8 +2283,6 @@ mod tests {
         fn fields_erasure() -> crate::erasure::Erasure<crate::erasure::InternedFieldsOf<Self>> {
             crate::erasure::Erasure::lifetime_free()
         }
-
-        fn trace_fields<'db>(_: &Self::Fields<'db>, _: &mut impl crate::Tracer) {}
 
         fn serialize<S>(_value: &Self::Fields<'_>, _serializer: S) -> Result<S::Ok, S::Error>
         where

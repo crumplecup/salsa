@@ -63,7 +63,7 @@ impl Database for Db {}
 
 /// The lifetime marker is deliberately absent from encoded data. A decoded payload has its
 /// own marker, so a weak reference to the original checks whether that original was released.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, salsa::SalsaValue)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Payload {
     bytes: Vec<u8>,
     #[serde(skip)]

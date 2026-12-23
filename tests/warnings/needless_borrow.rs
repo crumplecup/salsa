@@ -1,4 +1,4 @@
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, salsa::SalsaValue)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 enum Token {}
 
 #[salsa::tracked]

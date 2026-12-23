@@ -245,19 +245,6 @@ impl<T: Send + Sync + 'static> DeletedEntries<T> {
         self.queue.push_ptr(memo.0.into_raw().cast());
     }
 
-    /// Says every handle the log's memos hold: each is a memo of this queue's type, which says its own.
-    #[cfg(feature = "persistence")]
-    pub(super) fn trace_recorded(&self, tracer: &mut impl crate::Tracer)
-    where
-        T: Headed,
-    {
-        self.log(|recorded, stale| {
-            for (_, memo) in recorded.iter().flatten().chain(stale.iter()) {
-                memo.as_ref().trace_handles(tracer);
-            }
-        });
-    }
-
     /// Free all deleted memos, keeping the list available for reuse.
     ///
     /// The queue belongs to an ingredient of the storage that published its allocations, so
@@ -530,8 +517,6 @@ pub(super) trait Headed {
     type Db: crate::Database;
 
     fn header(&self) -> &super::memo::MemoHeader<Self::Db>;
-
-    fn trace_handles(&self, tracer: &mut impl crate::Tracer);
 }
 
 impl<T> Drop for SharedBox<T> {

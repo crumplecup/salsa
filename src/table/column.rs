@@ -541,19 +541,6 @@ impl StructColumns {
         }
     }
 
-    /// Says every handle that each memo of the guarded slot holds.
-    #[cfg(feature = "persistence")]
-    pub(crate) fn trace_slot<Db: crate::Database>(
-        &self,
-        zalsa: &crate::zalsa::Zalsa<Db>,
-        guard: &SlotGuard<'_, Erased>,
-        tracer: &mut impl crate::Tracer,
-    ) {
-        for &query in self.queries() {
-            zalsa.ingredient_at(query).trace_memo(guard, tracer);
-        }
-    }
-
     /// The memory usage of each memo of the guarded slot.
     #[cfg(feature = "salsa_unstable")]
     pub(crate) fn memory_usage_of_slot<Db: crate::Database>(

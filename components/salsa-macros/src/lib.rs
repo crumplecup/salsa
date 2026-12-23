@@ -590,22 +590,6 @@ pub fn tracked(args: TokenStream, input: TokenStream) -> TokenStream {
 /// ```
 ///
 /// [`salsa::SalsaValue`]: https://docs.rs/salsa/latest/salsa/trait.SalsaValue.html
-/// Derives [`salsa::Retained`] and [`salsa::Trace`] for a type that holds handles a collection traces.
-///
-/// Every field type must be `Retained`, and the generated `trace` traces every field: neither can be
-/// left out. The handles themselves are made with `salsa::handle!`.
-///
-/// [`salsa::Retained`]: https://docs.rs/salsa/latest/salsa/trait.Retained.html
-/// [`salsa::Trace`]: https://docs.rs/salsa/latest/salsa/trait.Trace.html
-#[proc_macro_derive(Retained)]
-pub fn derive_retained(input: TokenStream) -> TokenStream {
-    let input = syn::parse_macro_input!(input as syn::DeriveInput);
-    match retained::retained_derive(input) {
-        Ok(tokens) => tokens.into(),
-        Err(error) => error.into_compile_error().into(),
-    }
-}
-
 /// Derives `salsa::frozen::Immutable` for a type none of whose fields can be written through a shared reference.
 ///
 /// Every field type must be `Immutable`, and the generated body names every field of every variant, to ask for its
@@ -632,21 +616,7 @@ pub fn derive_persist(input: TokenStream) -> TokenStream {
     }
 }
 
-#[proc_macro_derive(SalsaValue, attributes(salsa_value))]
-pub fn salsa_value(input: TokenStream) -> TokenStream {
-    let item = parse_macro_input!(input as syn::DeriveInput);
-    match salsa_value::salsa_value_derive(item) {
-        Ok(tokens) => tokens.into(),
-        Err(error) => error.into_compile_error().into(),
-    }
-}
-
 pub(crate) fn token_stream_with_error(mut tokens: TokenStream, error: syn::Error) -> TokenStream {
     tokens.extend(TokenStream::from(error.into_compile_error()));
     tokens
-}
-
-mod kw {
-    syn::custom_keyword!(prove);
-    syn::custom_keyword!(prove_safe_to_retain_manually);
 }

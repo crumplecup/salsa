@@ -85,7 +85,6 @@ macro_rules! setup_interned_struct {
         deserialize_fn: $($deserialize_fn:path)?,
 
         // Ensures that every field can be rebound to the database lifetime.
-        assert_fields_are_salsa_values: {$($assert_fields_are_salsa_values:tt)*},
 
         field_erasures: [$({$($field_erasure:tt)*}),*],
 
@@ -129,13 +128,6 @@ macro_rules! setup_interned_struct {
             impl<$($db_lt_arg,)? $Db: $zalsa::Database> $zalsa::HasJar<$Db> for $Struct<$($db_lt_arg)?> {
                 type Jar = $zalsa_struct::JarImpl<$Configuration>;
             }
-
-            #[allow(unused_lifetimes)]
-            fn _assert_fields_are_salsa_values<$db_lt>() {
-                use $zalsa::{SalsaValueDispatch, SalsaValueFallback as _};
-                $($assert_fields_are_salsa_values)*
-            }
-            let _ = _assert_fields_are_salsa_values;
 
             type $StructDataIdent<$db_lt> = ($($field_ty,)*);
 
@@ -197,11 +189,6 @@ macro_rules! setup_interned_struct {
                     )*
 
                     ($($($field_erasure)*,)*).all().retype::<$zalsa::InternedFieldsOf<Self>>()
-                }
-
-                fn trace_fields<$db_lt>(fields: &Self::Fields<$db_lt>, tracer: &mut impl ::salsa::Tracer) {
-                    use $zalsa::{TraceDispatch, TraceFallback as _};
-                    $( TraceDispatch::<$field_ty>::trace(&fields.$field_index, tracer); )*
                 }
 
                 $(
@@ -362,11 +349,6 @@ macro_rules! setup_interned_struct {
                 }
             }
 
-
-            impl< $($db_lt_arg)? > $zalsa::Trace for $Struct< $($db_lt_arg)? > {
-                #[inline(always)]
-                fn trace(&self, _tracer: &mut impl $zalsa::Tracer) {}
-            }
 
             impl<$db_lt> $Struct< $($db_lt_arg)? >  {
                 pub fn $new_fn<$Db, $($indexed_ty: $zalsa::Lookup<$field_ty> + ::std::hash::Hash,)*>(db: &$db_lt $Db,  $($field_id: $indexed_ty),*) -> Self

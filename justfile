@@ -3,11 +3,11 @@ test:
 
 # Match CI's persistence-enabled test configuration.
 test-persistence:
-    cargo nextest run --workspace --tests --examples --features persistence,statistics,compact_str,triomphe,ordermap --no-fail-fast
+    cargo nextest run --workspace --tests --examples --features persistence,statistics,compact_str,triomphe --no-fail-fast
 
 # Run the imported persistence tests without accumulators, including bulk certification.
 test-persistence-core:
-    cargo nextest run --lib --test 'salsa_*' --no-default-features --features macros,persistence,rayon,salsa_unstable --no-fail-fast
+    cargo nextest run --lib --test 'salsa_*' --no-default-features --features macros,persistence,salsa_unstable --no-fail-fast
 
 test-manual-registration:
     cargo nextest run --workspace --tests --no-fail-fast --no-default-features --features macros

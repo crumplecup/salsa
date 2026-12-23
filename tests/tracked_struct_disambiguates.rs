@@ -1,5 +1,3 @@
-#![cfg(feature = "rayon")]
-
 //! Test that disambiguation works, that is when we have a revision where we track multiple structs
 //! that have the same hash, we can still differentiate between them.
 #![allow(warnings)]
@@ -51,7 +49,7 @@ struct TrackedStruct2<'db> {
     field: DumbHashable,
 }
 
-#[derive(Debug, Clone, salsa::SalsaValue)]
+#[derive(Debug, Clone)]
 pub struct DumbHashable {
     field: u32,
 }

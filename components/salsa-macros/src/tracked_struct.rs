@@ -39,8 +39,6 @@ impl AllowedOptions for TrackedStruct {
 
     const NO_LIFETIME: bool = false;
 
-    const NON_SALSA_VALUES: bool = false;
-
     const SINGLETON: bool = false;
 
     const DATA: bool = true;
@@ -78,8 +76,6 @@ impl SalsaStructAllowedOptions for TrackedStruct {
     const ELIDABLE_LIFETIME: bool = false;
 
     const ALLOW_DEFAULT: bool = false;
-
-    const ALLOW_MANUAL_RETENTION_PROOF: bool = true;
 }
 
 struct Macro {
@@ -123,22 +119,8 @@ impl Macro {
         let untracked_options = salsa_struct.untracked_options();
 
         let field_tys = salsa_struct.field_tys();
-        let field_manual_retention_proofs = salsa_struct.field_manual_retention_proofs();
-        let self_type = syn::parse_quote!(#struct_ident<#db_lt>);
-        let assert_fields_are_salsa_values = field_tys
-            .iter()
-            .zip(&field_manual_retention_proofs)
-            .map(|(ty, proof)| {
-                let proof = *proof;
-                crate::salsa_value::assert_salsa_value_field_with_proof(
-                    &db_lt, &zalsa, ty, proof, &self_type,
-                )
-            })
-            .collect::<TokenStream>();
-        let field_erasures = field_manual_retention_proofs
-            .iter()
-            .enumerate()
-            .map(|(index, proof)| crate::salsa_value::field_erasure(&zalsa, index, proof.is_some()))
+        let field_erasures = (0..field_tys.len())
+            .map(|index| crate::salsa_value::field_erasure(&zalsa, index))
             .collect::<Vec<_>>();
         let tracked_tys = salsa_struct.tracked_tys();
         let untracked_tys = salsa_struct.untracked_tys();
@@ -194,7 +176,6 @@ impl Macro {
                     untracked_getters_in: [#(#untracked_session_getter_ids),*],
 
                     field_tys: [#(#field_tys),*],
-                    assert_fields_are_salsa_values: {#assert_fields_are_salsa_values},
                     field_erasures: [#({ #field_erasures }),*],
                     tracked_tys: [#(#tracked_tys),*],
                     untracked_tys: [#(#untracked_tys),*],

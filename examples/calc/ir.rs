@@ -87,7 +87,7 @@ pub enum ExpressionData {
     Call(Kept<FunctionId<'static>>, Vec<Expression>),
 }
 
-#[derive(Eq, PartialEq, Copy, Clone, Hash, Debug, salsa::SalsaValue)]
+#[derive(Eq, PartialEq, Copy, Clone, Hash, Debug)]
 pub enum Op {
     Add,
     Subtract,

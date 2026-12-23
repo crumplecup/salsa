@@ -1259,3 +1259,18 @@ change touched; fixed in `87fb98b5`.
 
 Left: the derives, the 45 container impls and `Erasure::retained` stay for handles into foreign collections (RA's `Symbol`/`Interned<T>`); the
 plain doors; the diagnostic for an output or field that lacks the lifetime-free proof is still "higher-ranked lifetime error".
+
+**Done (2026-12-23): the marker and tracing machinery is gone** (decision: RA, "jung", is refactored to be salsa-native, so no escape hatch is kept
+for it). Deleted: `SalsaValue`, `Retained`, `Trace`, `Tracer`, `Handle`, `Marker`, `Uncollected`, `pinned` (`Pinned`/`Shared`/`retain`), the ~50
+container/tuple/primitive impls, every `trace_*` hook (ingredient, ingredient_at, function, memo, layer_slots, column, input, interned,
+tracked_struct, database, zalsa, `Exclusive`'s walker), `Erasure::retained`/`unchecked` and the erasure dispatch, the two derives and the
+`#[salsa_value]`/`unsafe(non_salsa_values)` options, the macro-generated assertions, and the `rustc_type_ir`, `rayon`, `ordermap` features (`rayon`
+is a dev-dependency now). `Exclusive` is the borrow proof and nothing more. Every stored output and field takes `Erasure::lifetime_free()`, so
+the compiler is the check: a `'db` in a stored type is a compile error. `unsafe impl` 56 → 7 (what is left is not marker traits).
+
+Ports that were not mechanical: `compile-pass/tracked-methods.rs` outputs are `Things<'static>`; persistence tests that restore while the saving
+database is alive now `drop(db)` first (`salsa_rows`, `session_cancellation`: the lease rule, same lesson as above).
+
+Left: `Erasure`/`Family` still carry the 4 transmutes (next: make `Configuration::Output`/`Fields` lifetime-free, no GAT), `frozen.rs`/`scratch.rs`
+use `Family`; the plain doors; a diagnostic that names the field or output (the compile-fail `tracked_fn_return_ref` says "higher-ranked
+lifetime error" at the attribute).

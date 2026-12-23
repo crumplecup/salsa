@@ -36,7 +36,7 @@ fn serial() -> MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, salsa::SalsaValue)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct Value(usize);
 
 impl Serialize for Value {

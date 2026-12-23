@@ -1,6 +1,6 @@
 
 trait Needs: salsa::Database + salsa::Has<Other<'static>> + salsa::Has<Things_implicit> + salsa::Has<Things_implicit2> + salsa::Has<Things_explicit> + salsa::Has<Things_explicit2> + salsa::Has<Things_implicit3> + salsa::Has<Things_implicit4> + salsa::Has<Things_static_value> + salsa::Has<Things_static_value2> + salsa::Has<Things_body_annotation> + salsa::Has<Things_hrtb> + salsa::Has<Things_named_return> {}
-#[derive(Copy, Clone, Debug, PartialEq, Eq, salsa::SalsaValue)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Things<'db> {
     v: std::marker::PhantomData<&'db ()>,
 }
@@ -14,13 +14,13 @@ pub struct Other {
 #[salsa::tracked]
 impl Things<'_> {
     #[salsa::tracked]
-    pub fn implicit(db: &impl Needs, _: Other<'_>) -> Things<'_> {
+    pub fn implicit(db: &impl Needs, _: Other<'_>) -> Things<'static> {
         _ = db;
         todo!()
     }
 
     #[salsa::tracked(returns(copy))]
-    pub fn implicit2(db: &impl Needs, _: Other<'_>) -> Things<'_> {
+    pub fn implicit2(db: &impl Needs, _: Other<'_>) -> Things<'static> {
         _ = db;
         todo!()
     }
@@ -29,25 +29,25 @@ impl Things<'_> {
 #[salsa::tracked]
 impl<'db> Things<'db> {
     #[salsa::tracked]
-    pub fn explicit(db: &'db impl Needs, _: Other<'db>) -> Things<'db> {
+    pub fn explicit(db: &'db impl Needs, _: Other<'db>) -> Things<'static> {
         _ = db;
         todo!()
     }
 
     #[salsa::tracked(returns(copy))]
-    pub fn explicit2(db: &'db impl Needs, _: Other<'db>) -> Things<'db> {
+    pub fn explicit2(db: &'db impl Needs, _: Other<'db>) -> Things<'static> {
         _ = db;
         todo!()
     }
 
     #[salsa::tracked]
-    pub fn implicit3(db: &impl Needs, _: Other<'_>) -> Things<'_> {
+    pub fn implicit3(db: &impl Needs, _: Other<'_>) -> Things<'static> {
         _ = db;
         todo!()
     }
 
     #[salsa::tracked(returns(copy))]
-    pub fn implicit4(db: &impl Needs, _: Other<'_>) -> Things<'_> {
+    pub fn implicit4(db: &impl Needs, _: Other<'_>) -> Things<'static> {
         _ = db;
         todo!()
     }
@@ -78,8 +78,8 @@ impl<'a> Things<'a> {
     // A higher-ranked function pointer return whose binder reuses `'db`; the db
     // lifetime must not be renamed into the binder. `no_eq` avoids comparing fn
     // pointers (which is unpredictable and only incidental to this test).
-    #[salsa::tracked(returns(copy), no_eq, unsafe(non_salsa_values))]
-    fn hrtb(db: &'a impl Needs) -> for<'db> fn(&'a (), &'db ()) {
+    #[salsa::tracked(returns(copy), no_eq)]
+    fn hrtb(db: &'a impl Needs) -> for<'db> fn(&'db ()) {
         _ = db;
         unimplemented!()
     }
@@ -87,7 +87,7 @@ impl<'a> Things<'a> {
     // An elided, independent input lifetime (`Other<'_>`) must be tied to the db
     // lifetime on the outer signature so the call to the inner fn type-checks.
     #[salsa::tracked(returns(copy))]
-    fn named_return(db: &'a impl Needs, other: Other<'_>) -> Things<'a> {
+    fn named_return(db: &'a impl Needs, other: Other<'_>) -> Things<'static> {
         _ = (db, other);
         unimplemented!()
     }

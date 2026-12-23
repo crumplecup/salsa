@@ -44,14 +44,6 @@ pub(crate) struct Options<A: AllowedOptions> {
     /// If this is `Some`, the value is the `specify` identifier.
     pub specify: Option<syn::Ident>,
 
-    /// The `non_salsa_values` option asserts that a tracked function's return
-    /// type and interned parameters, or an interned struct's fields, are safe to
-    /// retain without the normal `SalsaValue` checks. This is unsafe and
-    /// generally discouraged as it allows for dangling references.
-    ///
-    /// If this is `Some`, the value is the `non_salsa_values` identifier.
-    pub non_salsa_values: Option<syn::Ident>,
-
     /// The `persist` options indicates that the ingredient should be persisted with the database.
     ///
     /// If this is `Some`, the value is optional paths to custom serialization/deserialization
@@ -202,7 +194,6 @@ impl<A: AllowedOptions> Default for Options<A> {
         Self {
             returns: Default::default(),
             specify: Default::default(),
-            non_salsa_values: Default::default(),
             no_eq: Default::default(),
             debug: Default::default(),
             no_lifetime: Default::default(),
@@ -231,7 +222,6 @@ pub(crate) trait AllowedOptions {
     const NO_EQ: bool;
     const DEBUG: bool;
     const NO_LIFETIME: bool;
-    const NON_SALSA_VALUES: bool;
     const SINGLETON: bool;
     const DATA: bool;
     const DB: bool;
@@ -320,13 +310,6 @@ impl<A: AllowedOptions> syn::parse::Parse for Options<A> {
                         return Err(syn::Error::new(
                             old.span(),
                             "option `no_lifetime` provided twice",
-                        ));
-                    }
-                } else if ident == "non_salsa_values" && A::NON_SALSA_VALUES {
-                    if let Some(old) = options.non_salsa_values.replace(ident) {
-                        return Err(syn::Error::new(
-                            old.span(),
-                            "option `non_salsa_values` provided twice",
                         ));
                     }
                 } else {
@@ -647,7 +630,6 @@ impl<A: AllowedOptions> quote::ToTokens for Options<A> {
             no_lifetime,
             singleton,
             specify,
-            non_salsa_values,
             db_path,
             cycle_fn,
             cycle_initial,
@@ -679,9 +661,6 @@ impl<A: AllowedOptions> quote::ToTokens for Options<A> {
         }
         if specify.is_some() {
             tokens.extend(quote::quote! { specify, });
-        }
-        if non_salsa_values.is_some() {
-            tokens.extend(quote::quote! { unsafe(non_salsa_values), });
         }
         if let Some(db_path) = db_path {
             tokens.extend(quote::quote! { db = #db_path, });

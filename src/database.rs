@@ -62,21 +62,6 @@ pub trait Database: Send + ZalsaDatabase + Identity {
         });
     }
 
-    /// Says to `tracer` every handle that this database keeps, in the memos of its queries and in the fields of
-    /// its tracked and interned structs, so that a collection of what the handles name can keep exactly those.
-    /// Nothing is run, decoded or changed.
-    ///
-    /// That is every place a handle tied to the database lifetime can be held: an input's fields and an
-    /// accumulator's contributions are `'static`, and the arguments of a query are `SalsaValue`s.
-    ///
-    /// **WARNING:** Cancels other database handles if any exist. With a sole handle,
-    /// inspection does not advance cancellation state or the database revision.
-    #[cfg(feature = "persistence")]
-    #[doc(hidden)]
-    fn trace_handles(&mut self, tracer: &mut impl crate::Tracer) {
-        self.zalsa_mut_for_inspection().trace_handles(tracer);
-    }
-
     /// Collect these keys and the tracked identities created by queries keyed by them,
     /// transitively. Uses existing memo producer records without executing queries or
     /// decoding values. Does not follow reads, interned fields or composite arguments.
@@ -359,12 +344,8 @@ pub trait Database: Send + ZalsaDatabase + Identity {
     /// As [`Self::trigger_cancellation`] can deadlock, so can this, if a snapshot of this database is
     /// owned by the current thread.
     fn exclusive(&mut self) -> Exclusive<'_, Self> {
-        let zalsa = self.zalsa_mut();
-        zalsa.end_scratch_epoch();
+        self.zalsa_mut().end_scratch_epoch();
         Exclusive {
-            #[cfg(feature = "persistence")]
-            zalsa,
-            #[cfg(not(feature = "persistence"))]
             _borrow: std::marker::PhantomData,
         }
     }
@@ -1890,8 +1871,7 @@ pub trait ScratchExt: crate::Database {
 
 impl<Db: crate::Database> ScratchExt for Db {}
 
-/// What the proof borrows when nothing is walked: the database, for `'db`, exclusively.
-#[cfg(not(feature = "persistence"))]
+/// What the proof borrows: the database, for `'db`, exclusively.
 type Borrow<'db, Db> = std::marker::PhantomData<(&'db mut (), fn() -> Db)>;
 
 /// The proof that a database is used by nothing else for as long as it is held: made by
@@ -1920,11 +1900,7 @@ type Borrow<'db, Db> = std::marker::PhantomData<(&'db mut (), fn() -> Db)>;
 /// drop(proof);
 /// ```
 pub struct Exclusive<'db, Db: Database> {
-    /// The borrow the proof is of, which the walker reads through.
-    #[cfg(feature = "persistence")]
-    zalsa: &'db mut crate::zalsa::Zalsa<Db>,
-    /// Without persistence there is no walker, so the proof is the borrow and nothing more.
-    #[cfg(not(feature = "persistence"))]
+    /// The proof is the borrow and nothing more.
     _borrow: Borrow<'db, Db>,
 }
 
@@ -2003,16 +1979,6 @@ impl Drop for Exists {
 }
 
 impl<Db: Database> Exclusive<'_, Db> {
-    /// Says to `tracer` every handle that the database keeps, as [`Database::trace_handles`] does, and
-    /// nothing else can run or change what it says while it does: this is the proof of that.
-    ///
-    /// Taken before [`Self::sole`], the handles it says are the ones that exist when the sole proof is held,
-    /// since neither the database nor any other can be used in between.
-    #[cfg(feature = "persistence")]
-    pub fn trace_handles(&mut self, tracer: &mut impl crate::Tracer) {
-        self.zalsa.trace_handles(tracer);
-    }
-
     /// The proof that this is the only database in the process, which no other can join for as long as it is held.
     ///
     /// [`Exclusive`] says that nothing else uses this database. It does not say that nothing else

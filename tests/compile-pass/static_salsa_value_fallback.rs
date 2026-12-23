@@ -8,7 +8,6 @@ struct StaticField;
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct StaticQueryResult;
 
-#[derive(salsa::SalsaValue)]
 struct ContainsStaticField {
     field: StaticField,
 }

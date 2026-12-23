@@ -38,7 +38,7 @@ static ENCODED: AtomicUsize = AtomicUsize::new(0);
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 /// A value that says when it is encoded and when it is decoded.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, salsa::SalsaValue)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Counted(String);
 
 impl serde::Serialize for Counted {

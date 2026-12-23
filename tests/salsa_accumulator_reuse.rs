@@ -137,7 +137,7 @@ struct TransientKey<'db> {
     n: SameShard,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, salsa::SalsaValue)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct SameShard(u32);
 
 impl std::hash::Hash for SameShard {

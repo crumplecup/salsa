@@ -80,9 +80,7 @@ macro_rules! setup_tracked_fn {
         persist: $persist:tt,
         persist_arguments: $persist_arguments:tt,
 
-        assert_interned_inputs_are_salsa_values: {$($assert_interned_inputs_are_salsa_values:tt)*},
 
-        assert_output_is_salsa_value_or_static: {$($assert_output_is_salsa_value_or_static:tt)*},
 
         output_erasure: {$($output_erasure:tt)*},
 
@@ -215,13 +213,6 @@ macro_rules! setup_tracked_fn {
 
             $zalsa::macro_if! {
                 if $needs_interner {
-                    #[allow(unused_lifetimes)]
-                    fn _assert_interned_inputs_are_salsa_values<$db_lt>() {
-                        use $zalsa::{SalsaValueDispatch, SalsaValueFallback as _};
-                        $($assert_interned_inputs_are_salsa_values)*
-                    }
-                    let _ = _assert_interned_inputs_are_salsa_values;
-
                     #[derive(Copy, Clone)]
                     #[doc(hidden)]
                     $vis struct $InternedData<$db_lt>(
@@ -266,9 +257,6 @@ macro_rules! setup_tracked_fn {
 
                         type Struct<$db_lt> = $InternedData<$db_lt>;
 
-                        // The assertion above requires every argument to be `Retained`: a handle that one
-                        // holds is said here, as the fields of an interned struct are, so the walk of the
-                        // database keeps what the key names.
                         fn fields_erasure() -> $zalsa::Erasure<$zalsa::InternedFieldsOf<Self>> {
                             use $zalsa::Erasures as _;
 
@@ -283,12 +271,6 @@ macro_rules! setup_tracked_fn {
                             ($($($interned_input_erasure)*,)*)
                                 .written()
                                 .retype::<$zalsa::InternedFieldsOf<Self>>()
-                        }
-
-                        fn trace_fields<$db_lt>(fields: &Self::Fields<$db_lt>, tracer: &mut impl ::salsa::Tracer) {
-                            use $zalsa::{TraceDispatch, TraceFallback as _};
-                            let ($($input_id),*) = fields;
-                            $( TraceDispatch::<$interned_input_ty>::trace($input_id, tracer); )*
                         }
 
                         fn serialize<S: $zalsa::serde::Serializer>(
@@ -453,8 +435,6 @@ macro_rules! setup_tracked_fn {
                 }
             }
 
-            $($assert_output_is_salsa_value_or_static)*
-
             $crate::setup_cycle_recovery! {
                 strategy: $cycle_recovery_strategy,
                 zalsa: $zalsa,
@@ -493,11 +473,6 @@ macro_rules! setup_tracked_fn {
 
                 fn output_erasure() -> $zalsa::Erasure<$zalsa::OutputOf<Self>> {
                     $($output_erasure)*
-                }
-
-                fn trace_output(output: &Self::Output<'_>, tracer: &mut impl ::salsa::Tracer) {
-                    use $zalsa::{TraceDispatch, TraceFallback as _};
-                    TraceDispatch::<Self::Output<'_>>::trace(output, tracer)
                 }
 
                 $(

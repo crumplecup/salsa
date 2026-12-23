@@ -50,7 +50,7 @@ fn dropped() -> Vec<u32> {
     DROPPED.with(|d| d.borrow().clone())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, salsa::SalsaValue)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Bomb {
     identity: u32,
 }

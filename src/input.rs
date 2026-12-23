@@ -438,19 +438,6 @@ impl<C: Configuration, Db: Database> Ingredient<Db> for IngredientImpl<C> {
     }
 
     #[cfg(feature = "persistence")]
-    fn trace_values(
-        &self,
-        inspection: crate::zalsa::IngredientInspection<'_, Db>,
-        tracer: &mut impl crate::Tracer,
-    ) {
-        // An input holds no handle (its fields are `'static`), and queries of it keep their memos in its slot.
-        for entry in self.entries() {
-            let guard = crate::table::Table::inspected_guard(&inspection, entry.key.key_index());
-            self.columns.trace_slot(inspection.zalsa(), &guard, tracer);
-        }
-    }
-
-    #[cfg(feature = "persistence")]
     fn inspect_slot_matches(&self, _slots: crate::zalsa::SlotsStable<'_>, id: Id) -> bool {
         self.pages.get(id).is_some() && id.generation() == 0
     }

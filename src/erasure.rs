@@ -17,8 +17,6 @@
 
 use std::marker::PhantomData;
 
-use crate::Retained;
-
 /// A type that has the database lifetime, and so is a type at each lifetime: `At<'db>`.
 pub trait Family {
     type At<'db>;
@@ -44,16 +42,6 @@ impl<F: Family> Erasure<F> {
         Self(PhantomData)
     }
 
-    /// The proof, without a check.
-    ///
-    /// # Safety
-    ///
-    /// The caller asserts what the other two constructors prove: a value of the family made in an older revision is
-    /// safe to hold and use in a newer one.
-    pub const unsafe fn unchecked() -> Self {
-        Self(PhantomData)
-    }
-
     /// The same proof for another family whose values are the same types at every lifetime.
     ///
     /// The compiler checks that they are: [`Is`] has one impl, for a type and itself.
@@ -62,15 +50,6 @@ impl<F: Family> Erasure<F> {
         for<'a> F::At<'a>: Is<G::At<'a>>,
     {
         Erasure(PhantomData)
-    }
-
-    /// The proof for a family whose values are [`Retained`]: what the lifetime is of in them is a handle that the
-    /// collection of the database can find, and which is not freed while the database holds the value.
-    pub const fn retained() -> Self
-    where
-        for<'a> F::At<'a>: Retained,
-    {
-        Self(PhantomData)
     }
 
     /// The value, to be held at `'static`.
@@ -133,39 +112,6 @@ pub struct TrackedFieldsOf<C>(PhantomData<fn() -> C>);
 
 impl<C: crate::tracked_struct::Configuration> Family for TrackedFieldsOf<C> {
     type At<'db> = C::Fields<'db>;
-}
-
-/// Makes the [`Erasure`] of a family that is one of the two kinds: [`Retained`] (the first impl), or without a
-/// database lifetime (the fallback). A family that is neither has none, which is the compile error that says so.
-pub mod dispatch {
-    use std::marker::PhantomData;
-
-    use super::{Erasure, Family};
-    use crate::Retained;
-
-    pub struct Dispatch<F>(PhantomData<fn() -> F>);
-
-    impl<F: Family> Dispatch<F>
-    where
-        for<'a> F::At<'a>: Retained,
-    {
-        pub fn erasure() -> Erasure<F> {
-            Erasure::retained()
-        }
-    }
-
-    pub trait Fallback<F: Family> {
-        fn erasure() -> Erasure<F>;
-    }
-
-    impl<F: Family> Fallback<F> for Dispatch<F>
-    where
-        for<'a> F::At<'a>: 'static,
-    {
-        fn erasure() -> Erasure<F> {
-            Erasure::lifetime_free()
-        }
-    }
 }
 
 /// A type and itself: the proof that two types are the same, which is only the reflexive impl.

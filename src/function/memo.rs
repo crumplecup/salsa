@@ -557,16 +557,6 @@ impl<Db: crate::Database> MemoHeader<Db> {
 }
 
 impl<C: Configuration> Memo<C> {
-    /// Says every handle the memoized value holds, if it holds one.
-    #[cfg(feature = "persistence")]
-    pub(crate) fn trace_value(&self, tracer: &mut impl crate::Tracer) {
-        // Bytes hold no handle: a memo that was restored and not read is not decoded to say so (that would decode the
-        // whole restored database, and a decode of a type needs a database attached, which the collection has not).
-        if let Some(output) = self.value_in_memory() {
-            C::trace_output(output, tracer);
-        }
-    }
-
     pub(super) fn new(
         value: Option<C::Output<'_>>,
         revision_now: Revision,
@@ -1491,8 +1481,6 @@ mod _memory_usage {
             crate::erasure::Erasure::lifetime_free()
         }
 
-        fn trace_output(_: &Self::Output<'_>, _: &mut impl crate::Tracer) {}
-
         fn execute<'db>(_: crate::function::Run<'db, Self>) -> Self::Output<'db> {
             unimplemented!()
         }
@@ -1550,9 +1538,5 @@ impl<C: Configuration> super::delete::Headed for Memo<C> {
 
     fn header(&self) -> &MemoHeader<C::DbView> {
         &self.header
-    }
-
-    fn trace_handles(&self, tracer: &mut impl crate::Tracer) {
-        self.trace_value(tracer);
     }
 }

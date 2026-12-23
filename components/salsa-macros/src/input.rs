@@ -43,8 +43,6 @@ impl AllowedOptions for InputStruct {
 
     const NO_LIFETIME: bool = false;
 
-    const NON_SALSA_VALUES: bool = false;
-
     const SINGLETON: bool = true;
 
     const DATA: bool = true;
@@ -82,8 +80,6 @@ impl SalsaStructAllowedOptions for InputStruct {
     const ELIDABLE_LIFETIME: bool = false;
 
     const ALLOW_DEFAULT: bool = true;
-
-    const ALLOW_MANUAL_RETENTION_PROOF: bool = false;
 }
 
 struct Macro {

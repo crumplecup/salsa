@@ -191,11 +191,6 @@ macro_rules! setup_input_struct {
                 }
             }
 
-            impl $zalsa::Trace for $Struct {
-                #[inline(always)]
-                fn trace(&self, _tracer: &mut impl $zalsa::Tracer) {}
-            }
-
             $zalsa::macro_if! { $generate_debug_impl =>
                 impl ::std::fmt::Debug for $Struct {
                     fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {

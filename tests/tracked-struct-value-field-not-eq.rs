@@ -26,7 +26,7 @@ struct MyInput {
     field: bool,
 }
 
-#[derive(Hash, Debug, Clone, salsa::SalsaValue)]
+#[derive(Hash, Debug, Clone)]
 struct NotEq {
     field: bool,
 }

@@ -43,8 +43,6 @@ impl AllowedOptions for InternedStruct {
 
     const NO_LIFETIME: bool = true;
 
-    const NON_SALSA_VALUES: bool = true;
-
     const SINGLETON: bool = false;
 
     const DATA: bool = true;
@@ -82,8 +80,6 @@ impl SalsaStructAllowedOptions for InternedStruct {
     const ELIDABLE_LIFETIME: bool = true;
 
     const ALLOW_DEFAULT: bool = false;
-
-    const ALLOW_MANUAL_RETENTION_PROOF: bool = true;
 }
 
 struct Macro {
@@ -112,7 +108,6 @@ impl Macro {
         let field_session_getter_ids = salsa_struct.field_session_getter_ids();
         let field_options = salsa_struct.field_options();
         let field_tys = salsa_struct.field_tys();
-        let field_manual_retention_proofs = salsa_struct.field_manual_retention_proofs();
         let field_indexed_tys = salsa_struct.field_indexed_tys();
         let field_unused_attrs = salsa_struct.field_attrs();
         let generate_debug_impl = salsa_struct.generate_debug_impl();
@@ -148,36 +143,8 @@ impl Macro {
         let CACHE = self.hygiene.ident("CACHE");
         let Db = self.hygiene.ident("Db");
 
-        let self_type = if has_lifetime {
-            syn::parse_quote!(#struct_ident<#db_lt>)
-        } else {
-            syn::parse_quote!(#struct_ident)
-        };
-        let assert_fields_are_salsa_values: TokenStream = field_tys
-            .iter()
-            .zip(&field_manual_retention_proofs)
-            .map(|(field_ty, proof)| {
-                let proof = *proof;
-                if self.args.non_salsa_values.is_some() && proof.is_none() {
-                    quote! {}
-                } else {
-                    crate::salsa_value::assert_salsa_value_field_with_proof(
-                        &db_lt, &zalsa, field_ty, proof, &self_type,
-                    )
-                }
-            })
-            .collect();
-
-        let field_erasures = field_manual_retention_proofs
-            .iter()
-            .enumerate()
-            .map(|(index, proof)| {
-                crate::salsa_value::field_erasure(
-                    &zalsa,
-                    index,
-                    proof.is_some() || self.args.non_salsa_values.is_some(),
-                )
-            })
+        let field_erasures = (0..field_tys.len())
+            .map(|index| crate::salsa_value::field_erasure(&zalsa, index))
             .collect::<Vec<_>>();
 
         Ok(crate::debug::dump_tokens(
@@ -210,7 +177,6 @@ impl Macro {
                     persist: #persist,
                     serialize_fn: #(#serialize_fn)*,
                     deserialize_fn: #(#deserialize_fn)*,
-                    assert_fields_are_salsa_values: { #assert_fields_are_salsa_values },
                     field_erasures: [#({ #field_erasures }),*],
                     unused_names: [
                         #zalsa,

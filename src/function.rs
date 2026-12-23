@@ -218,10 +218,6 @@ pub trait Configuration: Any + Sized {
     /// This invokes user code in form of the `Eq` impl.
     fn values_equal<'db>(old_value: &Self::Output<'db>, new_value: &Self::Output<'db>) -> bool;
 
-    /// Says every handle that `output` holds to `tracer`. There is no default: a query that keeps handles
-    /// has to say them, and the macros generate this from the output's type, so none is left out.
-    fn trace_output(output: &Self::Output<'_>, tracer: &mut impl crate::Tracer);
-
     /// Returns the size of any heap allocations in the output value, in bytes.
     fn heap_size(_value: &Self::Output<'_>) -> Option<usize> {
         None
@@ -883,28 +879,6 @@ where
         true
     }
 
-    /// The memos in the slots are said by the struct that holds the slots. What is said here is what this query holds outside them: the memos a
-    /// recorded layer took out of their slots to put back, and the results kept by what they read.
-    #[cfg(feature = "persistence")]
-    fn trace_values(
-        &self,
-        _inspection: crate::zalsa::IngredientInspection<'_, C::DbView>,
-        tracer: &mut impl crate::Tracer,
-    ) {
-        self.deleted_entries.trace_recorded(tracer);
-        let kept = self
-            .variants
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (_, memo) in kept
-            .values()
-            .flatten()
-            .filter_map(|kept| kept.held.as_ref())
-        {
-            memo.as_ref().trace_value(tracer);
-        }
-    }
-
     #[cfg(feature = "persistence")]
     fn fingerprint(&self, db: &C::DbView, input: Id) -> Option<u64> {
         let zalsa = db.zalsa();
@@ -1074,17 +1048,6 @@ where
             let executor = DatabaseKeyIndex::new(self.index.erase(), id);
             zalsa.event(|| crate::Event::new(crate::EventKind::DidDiscard { key: executor }));
             memo.header.remove_outputs(zalsa, executor);
-        }
-    }
-
-    #[cfg(feature = "persistence")]
-    fn trace_memo(
-        &self,
-        guard: &crate::table::column::SlotGuard<'_, crate::table::column::Erased>,
-        tracer: &mut impl crate::Tracer,
-    ) {
-        if let Some(memo) = self.column.get_checked(guard) {
-            memo.trace_value(tracer);
         }
     }
 

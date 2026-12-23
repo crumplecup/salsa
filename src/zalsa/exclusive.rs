@@ -30,9 +30,6 @@ pub trait MemoSlotSet<Db>: Send {
     /// How many entries it has.
     fn len(&self) -> usize;
 
-    /// Says every handle that the memos it holds hold.
-    fn trace(&self, tracer: &mut impl crate::Tracer);
-
     /// Puts each entry in its slot (an entry with no memo empties it), and keeps what was there in its place. An entry whose key is no
     /// longer a slot of a live struct is dropped.
     fn swap(&mut self, memos: &mut ExclusiveMemos<'_, Db>)
@@ -56,8 +53,6 @@ impl<Db> MemoSlotSet<Db> for () {
         0
     }
 
-    fn trace(&self, _tracer: &mut impl crate::Tracer) {}
-
     fn swap(&mut self, _memos: &mut ExclusiveMemos<'_, Db>)
     where
         Db: Database,
@@ -79,12 +74,6 @@ impl<Db> MemoSlotSet<Db> for () {
 impl<Db, S: MemoSlotSet<Db>> MemoSlotSet<Db> for Vec<S> {
     fn len(&self) -> usize {
         self.iter().map(|set| set.len()).sum()
-    }
-
-    fn trace(&self, tracer: &mut impl crate::Tracer) {
-        for set in self {
-            set.trace(tracer);
-        }
     }
 
     fn swap(&mut self, memos: &mut ExclusiveMemos<'_, Db>)
@@ -114,11 +103,6 @@ impl<Db, S: MemoSlotSet<Db>> MemoSlotSet<Db> for Vec<S> {
 impl<Db, A: MemoSlotSet<Db>, B: MemoSlotSet<Db>> MemoSlotSet<Db> for (A, B) {
     fn len(&self) -> usize {
         self.0.len() + self.1.len()
-    }
-
-    fn trace(&self, tracer: &mut impl crate::Tracer) {
-        self.0.trace(tracer);
-        self.1.trace(tracer);
     }
 
     fn swap(&mut self, memos: &mut ExclusiveMemos<'_, Db>)
@@ -207,14 +191,6 @@ impl<'table> SlotsStable<'table> {
 
 #[cfg(feature = "persistence")]
 impl<'storage, Db: Database> MemoInspection<'storage, Db> {
-    /// The inspected storage.
-    pub(crate) fn zalsa(&self) -> &'storage Zalsa<Db> {
-        self.zalsa
-    }
-}
-
-#[cfg(feature = "persistence")]
-impl<'storage, Db: Database> MemoInspection<'storage, Db> {
     /// The table of the inspected storage, as the guarantee that no slot of it is reused: the inspection excludes slot reuse, the only
     /// writer of a slot's id.
     #[inline]
@@ -294,12 +270,6 @@ impl<'a, Db: Database> Inspected<'a, Db> {
     #[inline]
     pub(crate) fn inspected_memo(&self, id: Id) -> Option<ErasedMemo<'a, Db>> {
         self.ingredient.inspected_memo(self.inspection, id)
-    }
-
-    #[cfg(feature = "persistence")]
-    #[inline]
-    pub(crate) fn trace_values(&self, tracer: &mut impl crate::Tracer) {
-        self.ingredient.trace_values(self.inspection, tracer);
     }
 
     #[cfg(feature = "persistence")]
@@ -1013,29 +983,6 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
         inputs: Option<&crate::hash::FxHashSet<Id>>,
     ) -> u64 {
         self.inspection().ingredient(query).values_in_memory(inputs)
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(super) fn trace_handles(&self, tracer: &mut impl crate::Tracer) {
-        let inspection = self.inspection();
-        for ingredient in inspection.ingredients() {
-            ingredient.trace_values(tracer);
-        }
-        // The layers that are held outside the storage can be put back, so what they hold is as much in use as what is in the slots. One that
-        // was dropped since is not upgraded, and holds nothing.
-        for layer in self
-            .zalsa
-            .held_layers
-            .iter()
-            .filter_map(std::sync::Weak::upgrade)
-        {
-            let layer = layer
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // Each says its own handles: there is no type to ask for, and no ingredient to find, that a held memo could be left out for.
-            layer.entries.trace(tracer);
-            crate::ingredient::KeptFieldSet::trace_fields(&layer.fields, tracer);
-        }
     }
 
     #[cfg(feature = "persistence")]

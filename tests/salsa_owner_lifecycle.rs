@@ -60,7 +60,7 @@ struct Db {
 
 impl Database for Db {}
 
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, salsa::SalsaValue)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Payload {
     #[serde(serialize_with = "encode_bytes", deserialize_with = "decode_bytes")]
     bytes: Vec<u8>,

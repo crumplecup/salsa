@@ -1739,50 +1739,6 @@ impl<'z, Db: Database> Placed<'z, Db> {
         }
     }
 
-    #[cfg(feature = "persistence")]
-    pub(crate) fn trace_memo(
-        &self,
-        _guard: &crate::table::column::SlotGuard<'_, crate::table::column::Erased>,
-        _tracer: &mut impl crate::Tracer,
-    ) {
-        // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, 'p0, Db: Database, T: crate::Tracer> {
-            _guard: &'o crate::table::column::SlotGuard<'p0, crate::table::column::Erased>,
-            _tracer: &'o mut T,
-            _o: Marker<'o, Db>,
-        }
-        impl<'o, 'p0, Db: Database, T: crate::Tracer> Dispatch<Db> for Op<'o, 'p0, Db, T> {
-            type Out<'a>
-                = ()
-            where
-                Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                ingredient.trace_memo(self._guard, self._tracer)
-            }
-            fn absent<'a>(self) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                <() as Absent>::absent()
-            }
-        }
-        match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
-                self.jars,
-                slot,
-                Op {
-                    _guard,
-                    _tracer,
-                    _o: ::std::marker::PhantomData,
-                },
-            ),
-            None => <() as Absent>::absent(),
-        }
-    }
-
     #[cfg(feature = "salsa_unstable")]
     pub(crate) fn memo_memory_usage(
         &self,
@@ -2319,50 +2275,6 @@ impl<'z, Db: Database> Placed<'z, Db> {
                 },
             ),
             None => <u64 as Absent>::absent(),
-        }
-    }
-
-    #[cfg(feature = "persistence")]
-    pub(crate) fn trace_values(
-        &self,
-        _inspection: crate::zalsa::IngredientInspection<'_, Db>,
-        _tracer: &mut impl crate::Tracer,
-    ) {
-        // The operation: what the visit does with the ingredient it is given.
-        struct Op<'o, 'p0, Db: Database, T: crate::Tracer> {
-            _inspection: crate::zalsa::IngredientInspection<'p0, Db>,
-            _tracer: &'o mut T,
-            _o: Marker<'o, Db>,
-        }
-        impl<'o, 'p0, Db: Database, T: crate::Tracer> Dispatch<Db> for Op<'o, 'p0, Db, T> {
-            type Out<'a>
-                = ()
-            where
-                Self: 'a;
-            fn ingredient<'a, I: Ingredient<Db>>(self, ingredient: &'a I) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                ingredient.trace_values(self._inspection, self._tracer)
-            }
-            fn absent<'a>(self) -> Self::Out<'a>
-            where
-                Self: 'a,
-            {
-                <() as Absent>::absent()
-            }
-        }
-        match self.slot {
-            Some(slot) => <<Db as HasJars>::Jars as Jars<Db>>::dispatch(
-                self.jars,
-                slot,
-                Op {
-                    _inspection,
-                    _tracer,
-                    _o: ::std::marker::PhantomData,
-                },
-            ),
-            None => <() as Absent>::absent(),
         }
     }
 

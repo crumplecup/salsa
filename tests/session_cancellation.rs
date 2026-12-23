@@ -74,6 +74,7 @@ fn a_cancellation_does_not_outlast_its_session() {
         double::in_session(session, session.adopt(cell).unwrap())
     });
     assert!(first.is_err());
+    drop(db);
 
     // Another database on the same thread is not cancelled, and the earlier one is not held against it.
     let other = TestDb::default();

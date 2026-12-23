@@ -45,7 +45,7 @@ static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 static DECODED: AtomicUsize = AtomicUsize::new(0);
 static REJECT_ENCODING: AtomicBool = AtomicBool::new(false);
 
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, salsa::SalsaValue)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Payload {
     #[serde(serialize_with = "encode", deserialize_with = "decode")]
     value: u32,
@@ -116,7 +116,7 @@ fn paired_payload(db: &impl Needs, first: Input, second: Input) -> Payload {
 }
 
 // Keep all keys in one shard so that reuse is deterministic in a small fixture.
-#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, salsa::SalsaValue)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ReusableNumber(u32);
 
 impl std::hash::Hash for ReusableNumber {

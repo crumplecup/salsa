@@ -151,7 +151,7 @@ struct InternedStringNoLifetime {
     data: String,
 }
 
-#[derive(Debug, Eq, PartialEq, Hash, Clone, salsa::SalsaValue)]
+#[derive(Debug, Eq, PartialEq, Hash, Clone)]
 struct Foo;
 
 #[salsa::interned(debug)]

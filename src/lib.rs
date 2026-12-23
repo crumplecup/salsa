@@ -224,16 +224,12 @@
 //! complete incremental program. Its chapter on the [`'db` database lifetime] explains why tracked
 //! and interned values cannot cross revisions.
 //!
-//! # Values retained across revisions
+//! # Values kept across revisions
 //!
-//! Salsa retains tracked and interned fields and memoized query results after the database borrow
-//! that produced them has ended. [`SalsaValue`] marks types whose database lifetime can safely be
-//! replaced with `'static` for storage and restored when the value is accessed. The derive checks
-//! this through the value's fields.
-//!
-//! A `'static` field type is accepted without a `SalsaValue` implementation. Custom field types
-//! that carry the database lifetime should normally derive `SalsaValue`. See its safety
-//! documentation before implementing it manually or exempting a field from the generated checks.
+//! Salsa keeps tracked and interned fields and memoized query results after the database borrow
+//! that produced them has ended, so each of them is `'static`: a salsa struct is kept as a
+//! [`Detached`], a lifetime-free id typed by the database it names, and opened again with
+//! [`Detached::to_db`].
 //!
 //! [`Deref`]: std::ops::Deref
 //! [`Hash`]: std::hash::Hash
@@ -290,24 +286,14 @@ mod existence;
 pub mod frozen;
 mod generation;
 mod layout;
-#[cfg(feature = "rustc_type_ir")]
-mod marker;
-#[cfg(feature = "triomphe")]
-mod pinned;
 #[cfg(feature = "persistence")]
 mod restore;
 #[cfg(feature = "persistence")]
 mod restoring;
-mod uncollected;
 pub use erasure::{Erasure, Family};
 pub use frozen::{Frozen, NoInteriorMutability};
-#[cfg(feature = "rustc_type_ir")]
-pub use marker::Marker;
-#[cfg(feature = "triomphe")]
-pub use pinned::{Pinned, Shared, Unheld, is_pinned, retain as retain_entry};
 #[cfg(feature = "persistence")]
 pub use restoring::Restoring;
-pub use uncollected::Uncollected;
 #[cfg(feature = "persistence")]
 mod save;
 #[cfg(feature = "persistence")]
@@ -360,13 +346,11 @@ pub mod rows;
 pub use persist::{Loading, Persist, Saving, Serde};
 mod runtime;
 mod salsa_struct;
-mod salsa_value;
 mod scratch;
 mod session;
 #[cfg(feature = "persistence")]
 mod set_table;
 pub mod storage_layout;
-mod trace;
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
 pub use set_table::set_packing;
@@ -383,9 +367,7 @@ mod zalsa_local;
 mod nonce;
 
 #[cfg(feature = "macros")]
-pub use salsa_macros::{
-    Immutable, Retained, SalsaValue, Supertype, accumulator, db, input, interned, tracked,
-};
+pub use salsa_macros::{Immutable, Supertype, accumulator, db, input, interned, tracked};
 
 #[cfg(all(feature = "macros", feature = "persistence"))]
 pub use salsa_macros::Persist;
@@ -470,7 +452,6 @@ pub use self::return_mode::SalsaAsDeref;
 pub use self::return_mode::SalsaAsRef;
 pub use self::revision::Revision;
 pub use self::runtime::Runtime;
-pub use self::salsa_value::{Retained, SalsaValue};
 #[cfg(feature = "persistence")]
 pub use self::save::{SaveError, SaveErrorKind};
 pub use self::scratch::{HasScratch, Scratch};
@@ -479,7 +460,6 @@ pub use self::session::{
     Slotted, UnknownStruct, with_movement, with_query, with_session,
 };
 pub use self::storage::{Storage, StorageHandle};
-pub use self::trace::{Handle, Trace, Tracer};
 #[cfg(feature = "persistence")]
 pub use self::variants::{KeptResults, kept_results};
 pub use self::zalsa::IngredientIndex;
@@ -516,7 +496,6 @@ pub mod plumbing {
         setup_tracked_struct, unexpected_cycle_recovery,
     };
 
-    pub use crate::SalsaValue;
     #[cfg(feature = "accumulator")]
     pub use crate::accumulator::Accumulator;
     pub use crate::attach::{attach, attach_query, with_attached_local};
@@ -526,7 +505,6 @@ pub mod plumbing {
     pub use crate::database::{Database, current_revision};
     pub use crate::debug_with::DebugWith;
     pub use crate::durability::Durability;
-    pub use crate::erasure::dispatch::{Dispatch as ErasureDispatch, Fallback as ErasureFallback};
     pub use crate::erasure::{
         Erasure, Erasures, Family, InternedFieldsOf, OutputOf, TrackedFieldsOf,
     };
@@ -550,10 +528,6 @@ pub mod plumbing {
         CanBeGone, Detachable, Fate, FateOf, Immortal, InDb, Mortal, ResolveIn, SalsaStructInDb,
         SlotStruct, assert_supertype_no_overlap,
     };
-    pub use crate::salsa_value::Retained;
-    pub use crate::salsa_value::helper::{
-        Dispatch as SalsaValueDispatch, Fallback as SalsaValueFallback, assert_salsa_value,
-    };
     #[cfg(feature = "persistence")]
     pub use crate::save::SaveContext;
     pub use crate::scratch::{HasScratch, ScratchCell};
@@ -567,8 +541,6 @@ pub mod plumbing {
         Wires,
     };
     pub use crate::table::column::{Many, One, Shape, SlotGuard};
-    pub use crate::trace::dispatch::{Dispatch as TraceDispatch, Fallback as TraceFallback};
-    pub use crate::trace::{Trace, Tracer};
     pub use crate::tracked_struct::{TrackedStructInDb, update_field};
     #[cfg(feature = "persistence")]
     pub use crate::variants::{KeepPass, KeepWork};

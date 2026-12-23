@@ -61,14 +61,6 @@ impl<C: Configuration> MemoSlotSet<C::DbView> for MemoSlots<C> {
         self.entries.len()
     }
 
-    fn trace(&self, tracer: &mut impl crate::Tracer) {
-        for (_, memo) in &self.entries {
-            if let Some(memo) = memo {
-                memo.trace_value(tracer);
-            }
-        }
-    }
-
     fn swap(&mut self, memos: &mut ExclusiveMemos<'_, C::DbView>) {
         for (id, slot) in std::mem::take(&mut self.entries) {
             let key = DatabaseKeyIndex::new(self.ingredient, id);

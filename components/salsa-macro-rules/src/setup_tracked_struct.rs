@@ -41,7 +41,6 @@ macro_rules! setup_tracked_struct {
         // Field types, may reference `db_lt`.
         field_tys: [$($field_ty:ty),*],
 
-        assert_fields_are_salsa_values: {$($assert_fields_are_salsa_values:tt)*},
 
         field_erasures: [$({$($field_erasure:tt)*}),*],
 
@@ -145,13 +144,6 @@ macro_rules! setup_tracked_struct {
 
             type $Configuration = $Struct<'static>;
 
-            #[allow(unused_lifetimes)]
-            fn _assert_fields_are_salsa_values<$db_lt>() {
-                use $zalsa::{SalsaValueDispatch, SalsaValueFallback as _};
-                $($assert_fields_are_salsa_values)*
-            }
-            let _ = _assert_fields_are_salsa_values;
-
             impl<$db_lt, $Db: $zalsa::Database> $zalsa::HasJar<$Db> for $Struct<$db_lt> {
                 type Jar = $zalsa_struct::JarImpl<$Configuration>;
             }
@@ -228,11 +220,6 @@ macro_rules! setup_tracked_struct {
                     )*
 
                     ($($($field_erasure)*,)*).all().retype::<$zalsa::TrackedFieldsOf<Self>>()
-                }
-
-                fn trace_fields<$db_lt>(fields: &Self::Fields<$db_lt>, tracer: &mut impl ::salsa::Tracer) {
-                    use $zalsa::{TraceDispatch, TraceFallback as _};
-                    $( TraceDispatch::<$field_ty>::trace(&fields.$field_index, tracer); )*
                 }
 
                 $(
@@ -401,11 +388,6 @@ macro_rules! setup_tracked_struct {
                             .finish()
                     }
                 }
-            }
-
-            impl $zalsa::Trace for $Struct<'_> {
-                #[inline(always)]
-                fn trace(&self, _tracer: &mut impl $zalsa::Tracer) {}
             }
 
             impl<$db_lt> $Struct<$db_lt> {

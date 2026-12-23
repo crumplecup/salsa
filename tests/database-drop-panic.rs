@@ -18,7 +18,7 @@ struct Key {}
 
 static DROPS: AtomicUsize = AtomicUsize::new(0);
 
-#[derive(PartialEq, salsa::SalsaValue)]
+#[derive(PartialEq)]
 struct Value;
 
 impl Drop for Value {

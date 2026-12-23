@@ -103,9 +103,7 @@ mod tests {
     use crate::plumbing::{AsId, ZalsaDatabase};
     use std::hash::{Hash, Hasher};
 
-    #[derive(
-        Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, salsa::SalsaValue,
-    )]
+    #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     struct SameShard(String);
 
     impl Hash for SameShard {

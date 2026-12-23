@@ -290,7 +290,7 @@ fn inspection_covers_each_supertype_leaf_and_rejects_mismatched_memo_keys() {
 }
 
 // Force one shard so that this small fixture deterministically reuses the previous slot.
-#[derive(Clone, PartialEq, Eq, salsa::SalsaValue)]
+#[derive(Clone, PartialEq, Eq)]
 struct ReusableNumber(u32);
 
 impl std::hash::Hash for ReusableNumber {

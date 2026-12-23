@@ -245,45 +245,11 @@ fn values_that_share_parts_are_saved_as_rows_and_restore_as_they_were() {
         stats.bytes
     );
 
+    drop(db);
     let file = SavedFile::open(&path).expect("the file opens");
     let ran = RAN.load(Ordering::Relaxed);
     let db = restored(&file);
     assert_eq!(answers(&db), expected());
-    assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
-    std::fs::remove_dir_all(directory).ok();
-}
-
-/// Says nothing is held: the walk is made for what it does and does not decode.
-struct Nothing;
-
-impl salsa::Tracer for Nothing {
-    fn mark(&mut self, _: usize) {}
-}
-
-/// A memo that was restored and not read is only bytes, and bytes hold no handle: the walk of the handles does not decode it. (It
-/// would decode the whole restored database to say that it holds nothing, and the decode of a value needs the database to be
-/// attached to the thread, which the collection that makes the walk has no query to do.)
-#[test]
-fn the_walk_of_the_handles_does_not_decode_a_memo_that_nothing_has_read() {
-    let _exclusive = exclusive();
-    let directory = directory("walk");
-    let path = directory.join("db.saved");
-    let mut db = live();
-    answers(&db);
-    save(&mut db, b"", None, &path).expect("the database saves");
-
-    let file = SavedFile::open(&path).expect("the file opens");
-    let mut db = restored(&file);
-    let decoded = DECODED.load(Ordering::Relaxed);
-    salsa::Database::trace_handles(&mut db, &mut Nothing);
-    assert_eq!(
-        DECODED.load(Ordering::Relaxed),
-        decoded,
-        "the walk decoded a memo"
-    );
-    let ran = RAN.load(Ordering::Relaxed);
-    assert_eq!(answers(&db), expected());
-    assert!(DECODED.load(Ordering::Relaxed) > decoded, "reading decodes");
     assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
     std::fs::remove_dir_all(directory).ok();
 }
@@ -298,12 +264,14 @@ fn a_save_of_what_nothing_changed_writes_no_rows_and_keeps_the_table() {
     let written = save(&mut db, b"", None, &first).unwrap();
     assert!(rows_bytes(&written) > 0);
 
+    drop(db);
     let file = SavedFile::open(&first).unwrap();
     let mut db = restored(&file);
     assert_eq!(answers(&db), expected());
     let stats = save(&mut db, b"", Some(&file), &second).unwrap();
     assert_eq!(rows_bytes(&stats), 0, "no row is new: {stats:?}");
 
+    drop(db);
     let again = SavedFile::open(&second).unwrap();
     let db = restored(&again);
     assert_eq!(answers(&db), expected());
@@ -323,6 +291,7 @@ fn an_edit_adds_the_rows_it_makes_and_leaves_the_rest_where_they_are() {
     answers(&db);
     let written = save(&mut db, b"", None, &first).unwrap();
 
+    drop(db);
     let file = SavedFile::open(&first).unwrap();
     let mut db = restored(&file);
     let node = All::get(&db).nodes(&db)[NODES / 2];
@@ -343,6 +312,7 @@ fn an_edit_adds_the_rows_it_makes_and_leaves_the_rest_where_they_are() {
     );
 
     // What was not edited names rows of the file it was restored from, which the file after has as they were.
+    drop(db);
     let again = SavedFile::open(&second).unwrap();
     let ran = RAN.load(Ordering::Relaxed);
     let mut db = restored(&again);
@@ -358,6 +328,7 @@ fn an_edit_adds_the_rows_it_makes_and_leaves_the_rest_where_they_are() {
     )));
     assert_eq!(answers(&db), want);
     save(&mut db, b"", Some(&again), &third).unwrap();
+    drop(db);
     let last = SavedFile::open(&third).unwrap();
     assert_eq!(answers(&restored(&last)), want);
     std::fs::remove_dir_all(directory).ok();
@@ -389,6 +360,7 @@ fn memos_that_are_decoded_on_many_threads_at_once_read_the_same_rows() {
     answers(&db);
     save(&mut db, b"", None, &path).unwrap();
 
+    drop(db);
     let file = SavedFile::open(&path).unwrap();
     let db = restored(&file);
     let want = expected();
@@ -436,11 +408,13 @@ fn a_save_with_rows_turned_off_writes_the_values_in_full_and_restores_as_any_oth
     let mut db = live();
     answers(&db);
     save(&mut db, b"", None, &with).unwrap();
+    drop(db);
     rows::set_writing(false);
     let mut db = live();
     answers(&db);
     let stats = save(&mut db, b"", None, &without);
     rows::set_writing(true);
+    drop(db);
     let stats = stats.unwrap();
     assert_eq!(rows_bytes(&stats), 0, "no row was made: {stats:?}");
     assert!(

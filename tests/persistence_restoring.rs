@@ -9,7 +9,7 @@ trait Needs: salsa::Database + salsa::Has<Keyed<'static>> + salsa::Has<held> {}
 impl Needs for Db {}
 
 /// A value that can be decoded only as a memo's: its decoding asks for the evidence.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, salsa::SalsaValue, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize)]
 struct Held(u32);
 
 impl<'de> serde::Deserialize<'de> for Held {

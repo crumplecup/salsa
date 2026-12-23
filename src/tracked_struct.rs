@@ -99,11 +99,6 @@ pub trait Configuration: Sized + 'static {
         new_fields: Self::Fields<'db>,
     ) -> bool;
 
-    /// Returns the size of any heap allocations in the output value, in bytes.
-    /// Says every handle that `fields` holds to `tracer`. There is no default: the macros generate this from
-    /// the field types, so a field that holds handles is not left out.
-    fn trace_fields<'db>(fields: &Self::Fields<'db>, tracer: &mut impl crate::Tracer);
-
     fn heap_size(_value: &Self::Fields<'_>) -> Option<usize> {
         None
     }
@@ -299,12 +294,6 @@ where
     C: Configuration,
     Db: Database + crate::zalsa::StoresJar<JarImpl<C>>,
 {
-    fn trace_fields(&self, tracer: &mut impl crate::Tracer) {
-        for (_, kept) in &self.entries {
-            C::trace_fields(&kept.fields, tracer);
-        }
-    }
-
     fn exchange(&mut self, access: &mut crate::zalsa::TrackedFieldMutation<'_, Db>)
     where
         Db: Database,
@@ -1446,34 +1435,6 @@ where
         Self::entries(crate::ingredient_cache::Bound::of_own(inspection, self))
             .map(|entry| entry.key.key_index())
             .collect()
-    }
-
-    #[cfg(feature = "persistence")]
-    fn trace_values(
-        &self,
-        inspection: crate::zalsa::IngredientInspection<'_, Db>,
-        tracer: &mut impl crate::Tracer,
-    ) {
-        // The inspection excludes writers and slot reuse, so no field is read while it changes.
-        for entry in Self::entries(crate::ingredient_cache::Bound::of_own(inspection, self)) {
-            let id = entry.key.key_index();
-            let value = self.value(entry.zalsa.table(), id);
-            C::trace_fields(value.fields_in(&inspection), tracer);
-            self.columns.trace_slot(
-                inspection.zalsa(),
-                &crate::table::Table::inspected_guard(&inspection, id),
-                tracer,
-            );
-        }
-        // What a layer being recorded has taken out of the structs to put back: the fields as they were, which are not in the structs.
-        for kept in self
-            .kept
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-        {
-            C::trace_fields(&kept.fields, tracer);
-        }
     }
 
     #[cfg(feature = "persistence")]
