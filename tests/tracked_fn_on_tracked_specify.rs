@@ -4,6 +4,7 @@
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<MyInput>
     + salsa::Has<MyTracked<'static>>
     + salsa::Has<tracked_fn>
@@ -33,42 +34,48 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn<'db>(db: &'db impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({
-                    let t = MyTracked::new(db, input.field(db) * 2);
-                    if input.field(db) != 0 {
-                        tracked_fn_extra::specify(db, t, 2222);
-                    }
-                    t
-                })
-                .unwrap(),
+fn tracked_fn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> salsa::Detached<MyTracked<'static>, TestDb> {
+    let field = MyInput::field_in(query.slotted(input), query);
+    let t = MyTracked::new_in(query, field * 2);
+    if field != 0 {
+        tracked_fn_extra::specify_in(query, t, 2222);
+    }
+    query.detach(t.slotted().key())
+}
+
+#[salsa::tracked(returns(copy), specify)]
+fn tracked_fn_extra<'db, 'b>(
+    _query: &salsa::Query<'db, 'b, impl Needs>,
+    _input: salsa::Branded<'db, 'b, MyTracked<'db>>,
+) -> u32 {
+    0
+}
+
+/// What the function made for an input with the field, and what is specified of it.
+fn run(field: u32) -> (u32, u32) {
+    let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        let input = MyInput::new_in(session, field).key();
+        let tracked = session
+            .attach::<MyTracked<'static>>(tracked_fn::in_session(session, input))
+            .unwrap();
+        (
+            MyTracked::field_in(session.slotted(tracked), session),
+            tracked_fn_extra::in_session(session, tracked),
         )
     })
     .unwrap()
 }
 
-#[salsa::tracked(returns(copy), specify)]
-fn tracked_fn_extra<'db>(_db: &'db impl Needs, _input: MyTracked<'db>) -> u32 {
-    0
-}
-
 #[test]
 fn execute_when_specified() {
-    let mut db = TestDb::default();
-    let input = MyInput::new(&db, 22);
-    let tracked = tracked_fn(&db, input);
-    assert_eq!(tracked.to_db(&db).field(&db), 44);
-    assert_eq!(tracked_fn_extra(&db, tracked.to_db(&db)), 2222);
+    assert_eq!(run(22), (44, 2222));
 }
 
 #[test]
 fn execute_when_not_specified() {
-    let mut db = TestDb::default();
-    let input = MyInput::new(&db, 0);
-    let tracked = tracked_fn(&db, input);
-    assert_eq!(tracked.to_db(&db).field(&db), 0);
-    assert_eq!(tracked_fn_extra(&db, tracked.to_db(&db)), 0);
+    assert_eq!(run(0), (0, 0));
 }
