@@ -1122,16 +1122,27 @@ Done: identity of ingredients (registry, typed index); claims and blocked edges 
 the origin read once (`Decoded`) and its panics made total; the cycle strategy as a type; the accumulated map and the spill store typed;
 `Persist` and the rows context in the call, with the thread-local deleted; error sizes locked; shuttle as `--cfg`; the proc-macro audit.
 
-Open, by name, and what each would change for a client:
-- **Typed output edge** (`QueryEdge::output(DatabaseKeyIndex<Function>)`): a restored edge carries no registry proof of its kind, so the kind
-  is still checked where it is used (`mark_validated_output` is total, no longer a `debug_assert`). Needs a restore-side proof; internal.
+Closed after the wrap-up (2026-12-22):
+- **Supertype `from_id` and the `TypeId` cast.** `SalsaStructInDb::cast` is deleted from the trait and its five impls; a supertype asks each
+  variant whether the slot is its own (`names_a`) and builds the one that says yes. Its `expect("invalid enum variant")` and a test struct's
+  `unimplemented!()` are gone; an id of no variant goes to `foreign_struct`, the one door for an id of another storage.
+- **Typed output edge.** Nothing is left to type: `mark_validated_output` is total (a state that names a non-function as an output vouches
+  for nothing), no panic and no `unsafe`; a kind in the edge would be a discriminant in a packed layout that was sized to not have one.
+
+What `HasStorage`'s `unsafe` guards (audited, not assumed): not that `storage()` and `storage_mut()` are one field (a mismatch makes mutations
+invisible, which is a logic bug: `Storage` is `!Sync` and `cancel_others` enforces uniqueness at run time), and not ownership. It is
+**stability**: two calls of `zalsa()` on one `&Db` return the same `Zalsa`, because a handle or id made from the first is used with the second.
+That is the same contract as the plain door's `foreign_handle`, so the storage brand on the plain path closes both, and `HasStorage` does not
+close on its own. The session path already has the shape (`Session` makes one `zalsa()` call and everything downstream derives from it, with
+`'b`); the plain path calls `db.zalsa()` at every use.
+
+Still open, by name:
 - **`Held` proper** (the spill table returns the stored value): internal.
-- **`HasStorage` with one accessor** (the shared and exclusive views derived from it): changes the unsafe trait the derive implements; a client
-  that implements it by hand is affected, `#[salsa::db]` is not.
-- **Supertype `from_id` expect and the proc-macro `TypeId` cast / `LEAF_TYPE_IDS`** (the identity pillar): internal to the generated code.
-- **The storage brand on the plain path (pillar 1), liveness on the plain path (2), `views`/markers (3), `Reader<'e>` (6), frozen-field setters
-  and `attach` (7):** not started. Pillar 1 puts a lifetime on `Id` and the handles, which is a change to every client's types, so it is the
-  one of these that the RA port should know about before it begins; the others are inside salsa.
+- **The storage brand on the plain path (pillar 1)**, with `HasStorage`, `foreign_handle`, `foreign_struct` and `jar_not_registered` behind it;
+  then liveness on the plain path (2), `views`/markers (3), `Reader<'e>` (6), frozen-field setters and `attach` (7). Pillar 1 changes what
+  every client call takes (a session or branded handle, where `&Db` is today), so it is the one the RA port must wait for.
+- **Overlapping variants of a supertype** are found by a registration-time `assert_supertype_no_overlap` over `LEAF_TYPE_IDS`: a compile-time
+  check needs equality of `TypeId` in a `const`, which stable does not have.
 
 ## Measuring in rust-analyzer
 
