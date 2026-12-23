@@ -22,13 +22,19 @@ struct Input {
 }
 
 #[salsa::tracked(returns(copy))]
-fn entry(db: &impl Needs, input: Input) -> u32 {
-    query(db, input)
+fn entry<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    *query::in_query(query, input)
 }
 
 #[salsa::tracked(returns(copy), cycle_fn=cycle_fn, cycle_initial=cycle_initial)]
-fn query(db: &impl Needs, input: Input) -> u32 {
-    let val = query(db, input);
+fn query<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    let val = *self::query::in_query(query, input);
     if val < 5 { val + 1 } else { val }
 }
 
@@ -48,7 +54,10 @@ fn cycle_fn(
     value: u32,
     input: Input,
 ) -> u32 {
-    let _input = input.value(db);
+    salsa::with_query(db, |query| {
+        Input::value_in(query.slotted(query.adopt(input).unwrap()), query)
+    })
+    .unwrap();
     value
 }
 
@@ -56,14 +65,21 @@ fn cycle_fn(
 fn the_test() {
     let mut db = EventLoggerDatabase::default();
 
-    let input = Input::new(&db, 1);
-    assert_eq!(entry(&db, input), 5);
-
+    let input = salsa::with_session(&db, |session| {
+        session.detach(Input::new_in(session, 1).key()).to_db(&db)
+    })
+    .unwrap();
+    let run = |db: &EventLoggerDatabase| {
+        salsa::with_session(db, |session| {
+            entry::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
+    assert_eq!(run(&db), 5);
     db.assert_logs_len(16);
 
     input.set_value(&mut db).to(2);
-
-    assert_eq!(entry(&db, input), 5);
+    assert_eq!(run(&db), 5);
     db.assert_logs(expect![[r#"
         [
             "DidSetCancellationFlag",

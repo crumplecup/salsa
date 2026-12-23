@@ -22,31 +22,51 @@ struct Input {
     payload: u32,
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| input.initial(db))]
-fn choose(db: &impl Needs, input: Input) -> u32 {
-    if choose(db, input) == 0 {
-        value(db, input);
+#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| salsa::with_query(db, |query| Input::initial_in(query.slotted(query.adopt(input).unwrap()), query)).unwrap())]
+fn choose<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    if *choose::in_query(query, input) == 0 {
+        value::in_query(query, input);
     }
     1
 }
 
 #[salsa::tracked(returns(copy), cycle_result = |_, _, _: Input| 0)]
-fn value(db: &impl Needs, input: Input) -> u32 {
-    db.push_log("value".to_owned());
-    if choose(db, input) == 0 {
-        input.payload(db)
+fn value<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    query.db().push_log("value".to_owned());
+    if *choose::in_query(query, input) == 0 {
+        Input::payload_in(query.slotted(input), query)
     } else {
-        value(db, input)
+        *value::in_query(query, input)
     }
 }
 
 #[test]
 fn fallback_discards_previous_result_dependencies() {
     let mut db = LoggerDatabase::default();
-    let input = Input::new(&db, 0, 666);
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(Input::new_in(session, 0, 666).key())
+            .to_db(&db)
+    })
+    .unwrap();
+    let run = |db: &LoggerDatabase| {
+        salsa::with_session(db, |session| {
+            let input = session.adopt(input).unwrap();
+            (
+                choose::in_session(session, input),
+                value::in_session(session, input),
+            )
+        })
+        .unwrap()
+    };
 
-    assert_eq!(choose(&db, input), 1);
-    assert_eq!(value(&db, input), 0);
+    assert_eq!(run(&db), (1, 0));
     db.clear_logs();
 
     input.set_initial(&mut db).to(1);
@@ -54,7 +74,6 @@ fn fallback_discards_previous_result_dependencies() {
 
     // `choose` is backdated. The fallback must not retain the `payload` read
     // from the earlier participant value and unnecessarily execute `value`.
-    assert_eq!(choose(&db, input), 1);
-    assert_eq!(value(&db, input), 0);
+    assert_eq!(run(&db), (1, 0));
     db.assert_logs_len(0);
 }
