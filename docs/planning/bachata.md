@@ -1136,6 +1136,17 @@ That is the same contract as the plain door's `foreign_handle`, so the storage b
 close on its own. The session path already has the shape (`Session` makes one `zalsa()` call and everything downstream derives from it, with
 `'b`); the plain path calls `db.zalsa()` at every use.
 
+Prototype of the proof riding (2026-12-22, `benches/query_body.rs`, persistence, cgu=1, callgrind on `rerun` only): a parent query that reads 256
+cached children, written with the plain `&Db` and with `with_query` (the proof found once, each cell adopted once, each read `in_query`):
+239,173 against 231,277 instructions per round, -3.3% of a whole rerun (about 31 per child read, adopt included). Top-level reads through a
+session were already 17-26% cheaper than plain (`wide_queries`, `2026-12-17`). A proof that rides is cost-neutral or better in every
+measurement; what is not measured is the macro form that gives a body its `Query` and its inputs already branded (the fetch that ran the
+body already holds the guards of its inputs, so the adopt is the one cost that form may remove).
+
+What cannot ride in a plain `&Db` is a generative brand: `'b` has to be fresh per door, which is a closure (`with_session`, `with_query`) and
+not a value, so a plain `&Db` can only be turned into a proof at an entry, never carry one. `HasStorage`'s `unsafe` therefore goes with the
+last plain door (a read that takes `&Db` and calls `zalsa()` itself), not before.
+
 Still open, by name:
 - **`Held` proper** (the spill table returns the stored value): internal.
 - **The storage brand on the plain path (pillar 1)**, with `HasStorage`, `foreign_handle`, `foreign_struct` and `jar_not_registered` behind it;

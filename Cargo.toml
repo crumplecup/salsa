@@ -108,6 +108,10 @@ name = "fetch_path"
 harness = false
 
 [[bench]]
+name = "query_body"
+harness = false
+
+[[bench]]
 name = "struct_path"
 harness = false
 
