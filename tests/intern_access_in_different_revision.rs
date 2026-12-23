@@ -23,16 +23,25 @@ struct Input {
 #[test]
 fn the_test() {
     let mut db = TestDb::default();
-    let input = Input::builder(-123456)
-        .field_durability(Durability::HIGH)
-        .new(&db);
-    // Create an intern in an early revision.
-    let interned = Interned::new(&db, 0xDEADBEEF);
+    let (input, interned) = salsa::with_session(&db, |session| {
+        let input = Input::builder(-123456)
+            .field_durability(Durability::HIGH)
+            .new_in(session);
+        // Create an intern in an early revision.
+        let interned = Interned::new_in(session, 0xDEADBEEF);
+        (session.detach(input.key()), session.detach(interned.key()))
+    })
+    .unwrap();
+    let (input, interned) = (input.to_db(&db), interned.to_db(&db));
     // Trigger a new revision.
     input
         .set_field(&mut db)
         .with_durability(Durability::HIGH)
         .to(123456);
     // Read the interned value
-    let _ = interned.field(&db);
+    salsa::with_session(&db, |session| {
+        let interned = session.adopt_slot(interned).unwrap();
+        Interned::field_in(interned, session);
+    })
+    .unwrap();
 }

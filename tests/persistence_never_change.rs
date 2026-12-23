@@ -18,17 +18,23 @@ struct NonPersistedInput {
 
 #[salsa::tracked(returns(copy), persist)]
 fn query(db: &impl Needs) -> usize {
-    NonPersistedInput::get(db).value(db)
+    salsa::with_query(db, |query| {
+        NonPersistedInput::value_in(NonPersistedInput::get_in(query).unwrap(), query)
+    })
+    .unwrap()
 }
 
 #[test]
 #[should_panic(expected = "must be persistable")]
 fn never_change_dependency_must_be_persistable() {
     let mut db = LoggerDatabase::default();
-    let _ = NonPersistedInput::builder(0)
-        .durability(Durability::NEVER_CHANGE)
-        .new(&db);
-    query(&db);
+    salsa::with_session(&db, |session| {
+        NonPersistedInput::builder(0)
+            .durability(Durability::NEVER_CHANGE)
+            .new_in(session);
+        query::in_session(session);
+    })
+    .unwrap();
 
     let _serialized =
         serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();

@@ -26,11 +26,14 @@ fn hello() {
     }
 
     #[salsa::tracked(returns(copy))]
-    fn hello(db: &impl Needs, bool: Bool) {
-        if bool.value(db) {
-            True::new(db);
+    fn hello<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        bool: salsa::Branded<'db, 'b, Bool>,
+    ) {
+        if Bool::value_in(query.slotted(bool), query) {
+            True::new_in(query);
         } else {
-            False::new(db);
+            False::new_in(query);
         }
     }
 
@@ -45,8 +48,18 @@ fn hello() {
     impl Needs for TestDb {}
 
     let mut db = TestDb::default();
-    let input = Bool::new(&db, false);
-    hello(&db, input);
+    let input = salsa::with_session(&db, |session| {
+        session.detach(Bool::new_in(session, false).key())
+    })
+    .unwrap()
+    .to_db(&db);
+    let run = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            hello::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
+    run(&db);
     input.set_value(&mut db).to(true);
-    hello(&db, input);
+    run(&db);
 }

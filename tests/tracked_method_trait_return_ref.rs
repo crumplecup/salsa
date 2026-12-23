@@ -1,5 +1,3 @@
-use salsa::Database;
-
 trait Needs: salsa::Database + salsa::Has<Input> + salsa::Has<Input_Trait_test> {}
 
 #[salsa::db(jars(Input, Input_Trait_test))]
@@ -32,9 +30,13 @@ impl Trait for Input {
 
 #[test]
 fn invoke() {
-    TestDb::default().attach(|db| {
-        let input = Input::new(db, 3);
-        let x: &Vec<String> = input.test(db);
+    use salsa::plumbing::KeyedFn;
+    // The trait method has the shape that it was declared with.
+    let _: fn(Input, &TestDb) -> &Vec<String> = <Input as Trait>::test;
+    let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        let input = Input::new_in(session, 3);
+        let x: &Vec<String> = Input_Trait_test::handle().fetch(session, input.key());
         expect_test::expect![[r#"
             [
                 "test 0",
@@ -44,4 +46,5 @@ fn invoke() {
         "#]]
         .assert_debug_eq(x);
     })
+    .unwrap();
 }

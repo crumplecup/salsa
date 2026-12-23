@@ -42,9 +42,12 @@ fn second(_db: &impl Needs, _key: Key) -> Value {
 #[test]
 fn database_drop_cleans_up_memos_on_unwind() {
     let db = TestDb::default();
-    let key = Key::new(&db);
-    first(&db, key);
-    second(&db, key);
+    salsa::with_session(&db, |session| {
+        let key = Key::new_in(session).key();
+        first::in_session(session, key);
+        second::in_session(session, key);
+    })
+    .unwrap();
 
     // Whichever result drops first panics. The other must still drop,
     // and Miri checks that the pointer array is freed as well.

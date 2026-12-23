@@ -25,32 +25,39 @@ struct MyInput {
 #[test]
 fn basic() {
     let db = TestDb::default();
-    let input1 = MyInput::new(&db, 3, 4);
-    let input2 = MyInput::get(&db);
-
-    assert_eq!(input1, input2);
-
-    let input3 = MyInput::try_get(&db);
-    assert_eq!(Some(input1), input3);
+    salsa::with_session(&db, |session| {
+        assert!(MyInput::get_in(session).is_none());
+        let input1 = MyInput::new_in(session, 3, 4);
+        let input2 = MyInput::get_in(session).unwrap();
+        assert_eq!(input1.id(), input2.id());
+    })
+    .unwrap();
+    assert!(MyInput::try_get(&db).is_some());
 }
 
 #[test]
 #[should_panic]
 fn twice() {
     let db = TestDb::default();
-    let input1 = MyInput::new(&db, 3, 4);
-    let input2 = MyInput::get(&db);
+    salsa::with_session(&db, |session| {
+        let input1 = MyInput::new_in(session, 3, 4);
+        let input2 = MyInput::get_in(session).unwrap();
+        assert_eq!(input1.id(), input2.id());
 
-    assert_eq!(input1, input2);
-
-    // should panic here
-    _ = MyInput::new(&db, 3, 5);
+        // should panic here
+        _ = MyInput::new_in(session, 3, 5);
+    })
+    .unwrap();
 }
 
 #[test]
 fn debug() {
     TestDb::default().attach(|db| {
-        let input = MyInput::new(db, 3, 4);
+        let input = salsa::with_session(db, |session| {
+            session.detach(MyInput::new_in(session, 3, 4).key())
+        })
+        .unwrap()
+        .to_db(db);
         let actual = format!("{input:?}");
         let expected = expect!["MyInput { [salsa id]: Id(0) }"];
         expected.assert_eq(&actual);

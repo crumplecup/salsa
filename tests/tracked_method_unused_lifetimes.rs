@@ -38,8 +38,12 @@ impl Call {
 
 #[test]
 fn a_persisted_tracked_method_with_no_lifetime_of_its_own_compiles_under_deny() {
+    use salsa::plumbing::KeyedFn;
     let db = TestDb::default();
-    let call = Call::new(&db, 1);
-    assert_eq!(call.big(&db).len(), 1);
-    assert_eq!(*call.small(&db), 1);
+    salsa::with_session(&db, |session| {
+        let call = Call::new_in(session, 1).key();
+        assert_eq!(Call_big::handle().fetch(session, call).len(), 1);
+        assert_eq!(*Call_small::handle().fetch(session, call), 1);
+    })
+    .unwrap();
 }

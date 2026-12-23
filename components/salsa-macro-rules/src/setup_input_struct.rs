@@ -374,6 +374,16 @@ macro_rules! setup_input_struct {
                         $Configuration::ingredient_(zalsa).get_singleton_input(zalsa)
                     }
 
+                    /// The singleton in a session, if it was made: found live there, so what is read of it is read with no look.
+                    #[inline]
+                    pub fn get_in<'s, 'b, $Db>(session: &$zalsa::Session<'s, 'b, $Db>) -> Option<$zalsa::Slotted<'s, 'b, Self>>
+                    where
+                        $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
+                    {
+                        let found = Self::try_get(session.db())?;
+                        session.adopt_slot(found).ok()
+                    }
+
                     #[track_caller]
                     pub fn get<$Db>(db: &$Db) -> Self
                     where

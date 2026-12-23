@@ -2,7 +2,12 @@ use salsa::{Database as Db, Setter};
 use test_log::test;
 
 trait Needs:
-    salsa::Database + Db + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<tracked_fn>
+    salsa::Database
+    + Db
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<MyInput>
+    + salsa::Has<MyTracked<'static>>
+    + salsa::Has<tracked_fn>
 {
 }
 
@@ -29,29 +34,36 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ MyTracked::new(db, input.field(db) / 2) })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn tracked_fn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> salsa::Detached<MyTracked<'static>, TestDb> {
+    let field = MyInput::field_in(query.slotted(input), query);
+    query.detach(MyTracked::new_in(query, field / 2).key())
 }
 
 #[test]
 fn execute() {
     let mut db = TestDb::default();
 
-    let input1 = MyInput::new(&db, 22);
-    let input2 = MyInput::new(&db, 44);
-    let _tracked1 = tracked_fn(&db, input1);
-    let _tracked2 = tracked_fn(&db, input2);
+    let [input1, input2] = salsa::with_session(&db, |session| {
+        [22, 44].map(|field| session.detach(MyInput::new_in(session, field).key()))
+    })
+    .unwrap()
+    .map(|input| input.to_db(&db));
+    let run = |db: &TestDb, input: MyInput| {
+        salsa::with_session(db, |session| {
+            tracked_fn::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
+
+    let _tracked1 = run(&db, input1);
+    let _tracked2 = run(&db, input2);
 
     // modify the input and change the revision
     input1.set_field(&mut db).to(24);
-    let tracked2 = tracked_fn(&db, input2);
+    let tracked2 = run(&db, input2);
 
     // this should not panic
     tracked2.to_db(&db).field(&db);
