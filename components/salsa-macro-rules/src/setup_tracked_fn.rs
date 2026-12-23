@@ -233,15 +233,6 @@ macro_rules! setup_tracked_fn {
 
                         type Deps = ::std::boxed::Box<$fn_name>;
 
-                        #[inline]
-                        fn cast(id: $zalsa::Id, type_id: ::core::any::TypeId) -> Option<Self> {
-                            if type_id == ::core::any::TypeId::of::<$InternedData>() {
-                                Some($InternedData(id, ::core::marker::PhantomData))
-                            } else {
-                                None
-                            }
-                        }
-
                         type Shape = $zalsa::One<$zalsa::interned::Value<$Configuration>>;
 
 

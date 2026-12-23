@@ -141,6 +141,10 @@ pub trait SalsaStructInDb: Sized {
     /// (see [`crate::storage_layout::Wires`]).
     type Deps;
 
+    /// Which struct ingredient the slots of this kind are of, as a type: what the columns of its queries are laid out by, and what
+    /// says that a guard of one is read with the column of a query of it.
+    type Shape: crate::table::column::Shape;
+
     /// Plumbing to support nested salsa supertypes.
     ///
     /// In the example below, there are two supertypes: `InnerEnum` and `OuterEnum`,
@@ -170,26 +174,12 @@ pub trait SalsaStructInDb: Sized {
     /// }
     /// ```
     ///
-    /// Imagine `OuterEnum` got a [`salsa::Id`][Id] and it wants to know which variant it belongs to.
+    /// Imagine `OuterEnum` got a [`salsa::Id`][Id] and it wants to know which variant it belongs to. It cannot ask each variant "what is
+    /// your ingredient index?", because `InnerEnum` has *multiple* possible ingredient indices. It asks each variant "is this slot yours?"
+    /// ([`is_slot_type`](Self::is_slot_type), by the type of the slot), which `InnerEnum` answers by asking its own variants, and
+    /// builds the variant that says yes from the id with [`FromIdWithDb`](crate::id::FromIdWithDb). The type of a slot is a compile-time
+    /// constant, so no ingredient index is looked up.
     ///
-    /// `OuterEnum` cannot ask each variant "what is your ingredient index?" and compare because `InnerEnum`
-    /// has *multiple*, possible ingredient indices. Alternatively, `OuterEnum` could ask eaach variant
-    /// "is this value yours?" and then invoke [`FromId`][crate::id::FromId] with the correct variant,
-    /// but this duplicates work: now, `InnerEnum` will have to repeat this check-and-cast for *its*
-    /// variants.
-    ///
-    /// Instead, the implementor keeps track of the [`std::any::TypeId`] of the ID struct, and ask each
-    /// variant to "cast" to it. If it succeeds, `cast` returns that value; if not, we
-    /// go to the next variant.
-    ///
-    /// Why `TypeId` and not `IngredientIndex`? Because it's cheaper and easier: the `TypeId` is readily
-    /// available at compile time, while the `IngredientIndex` requires a runtime lookup.
-    fn cast(id: Id, type_id: TypeId) -> Option<Self>;
-
-    /// Which struct ingredient the slots of this kind are of, as a type: what the columns of its queries are laid out by, and what
-    /// says that a guard of one is read with the column of a query of it.
-    type Shape: crate::table::column::Shape;
-
     /// Whether a slot of the type `slot` holds a struct of this kind: what a slot is made of is a type of its own (`Value<C>`), which
     /// the kind alone knows. A supertype is of the slots of any of its variants.
     #[inline(always)]

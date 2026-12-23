@@ -1447,10 +1447,6 @@ mod _memory_usage {
 
         type Deps = ();
 
-        fn cast(_: Id, _: TypeId) -> Option<Self> {
-            unimplemented!()
-        }
-
         type Fate = crate::salsa_struct::Immortal;
     }
 

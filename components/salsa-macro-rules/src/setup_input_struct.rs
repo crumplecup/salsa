@@ -263,15 +263,6 @@ macro_rules! setup_input_struct {
 
                 type Deps = ::std::boxed::Box<$zalsa_struct::JarImpl<$Configuration>>;
 
-                #[inline]
-                fn cast(id: $zalsa::Id, type_id: $zalsa::TypeId) -> $zalsa::Option<Self> {
-                    if type_id == $zalsa::TypeId::of::<$Struct>() {
-                        $zalsa::Some($Struct(id))
-                    } else {
-                        $zalsa::None
-                    }
-                }
-
                 type Shape = $zalsa::One<$zalsa_struct::Value<$Configuration>>;
 
 

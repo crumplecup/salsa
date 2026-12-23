@@ -61,8 +61,13 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
         #where_clause {
             #[inline]
             fn from_id<__SalsaDb: zalsa::Database>(__id: zalsa::Id, zalsa: &zalsa::Zalsa<__SalsaDb>) -> Self {
-                let __type_id = zalsa.lookup_page_type_id(__id);
-                <Self as zalsa::SalsaStructInDb>::cast(__id, __type_id).expect("invalid enum variant")
+                // The variant whose slot it is: each is asked, by the type of the slot, and builds itself from the id.
+                #(
+                    if zalsa.names_a::<#variant_types>(__id) {
+                        return Self::#variant_names(<#variant_types as zalsa::FromIdWithDb>::from_id(__id, zalsa));
+                    }
+                )*
+                zalsa.foreign_struct(__id)
             }
         }
     };
@@ -122,20 +127,6 @@ fn enum_impl(enum_item: syn::ItemEnum) -> syn::Result<TokenStream> {
 
             // What a jar that is of the supertype is wired to: the wiring of each variant.
             type Deps = ( #( <#variant_types as zalsa::SalsaStructInDb>::Deps, )* );
-
-            #[inline]
-            fn cast(id: zalsa::Id, type_id: ::core::any::TypeId) -> Option<Self> {
-                #(
-                    // Subtle: the ingredient can be missing, but in this case the id cannot come
-                    // from it - because it wasn't initialized yet.
-                    if let Some(result) = <#variant_types as zalsa::SalsaStructInDb>::cast(id, type_id) {
-                        Some(Self::#variant_names(result))
-                    } else
-                )*
-                {
-                    None
-                }
-            }
 
             type Shape = zalsa::Many;
 
