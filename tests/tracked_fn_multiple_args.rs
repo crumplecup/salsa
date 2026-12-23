@@ -32,29 +32,23 @@ struct MyInterned<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(
-    db: &impl Needs,
-    input: MyInput,
-    interned: salsa::Detached<MyInterned<'static>, TestDb>,
+fn tracked_fn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+    interned: salsa::Branded<'db, 'b, MyInterned<'db>>,
 ) -> u32 {
-    let interned = interned.to_db(db);
-
-    input.field(db) + interned.field(db)
+    MyInput::field_in(query.slotted(input), query)
+        + MyInterned::field_in(query.slotted(interned), query)
 }
 
 #[test]
 fn execute() {
     let db = TestDb::default();
-    let input = MyInput::new(&db, 22);
-    let interned = MyInterned::new(&db, 33);
-    assert_eq!(
-        tracked_fn(
-            &db,
-            input,
-            salsa::with_session(&db, |session| session
-                .detach(session.adopt(interned).unwrap()))
-            .unwrap()
-        ),
-        55
-    );
+    let total = salsa::with_session(&db, |session| {
+        let input = MyInput::new_in(session, 22);
+        let interned = MyInterned::new_in(session, 33);
+        tracked_fn::in_session(session, input.key(), interned.key())
+    })
+    .unwrap();
+    assert_eq!(total, 55);
 }

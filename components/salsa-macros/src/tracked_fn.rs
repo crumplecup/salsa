@@ -152,8 +152,8 @@ impl Macro {
                         return quote!(#id);
                     };
                     match generic_args_of(&typed.ty, "Branded").and_then(|args| args.get(2)) {
-                        Some(syn::GenericArgument::Type(key_ty)) => {
-                            quote!(#db_ident.reopen::<#key_ty>(#id))
+                        Some(syn::GenericArgument::Type(_)) => {
+                            quote!(#db_ident.reopen(#id))
                         }
                         _ => quote!(#id),
                     }
@@ -518,6 +518,9 @@ fn query_view(item: &syn::ItemFn) -> syn::Result<Option<syn::ItemFn>> {
                         "must be `Branded<'db, 'b, S>`, with the `'b` of the query",
                     ));
                 }
+                // The key is `'static`: what the struct borrows is not named in it.
+                let mut key_ty = key_ty.clone();
+                syn::visit_mut::VisitMut::visit_type_mut(&mut StaticLifetimes, &mut key_ty);
                 *typed.ty = syn::parse_quote!(
                     ::salsa::Detached<<#key_ty as ::salsa::plumbing::Detachable>::Static, ()>
                 );
@@ -701,5 +704,14 @@ pub fn check_db_argument<'arg>(
 
             Ok((db_ident, db_path))
         }
+    }
+}
+
+/// Every lifetime of a type made `'static`.
+struct StaticLifetimes;
+
+impl syn::visit_mut::VisitMut for StaticLifetimes {
+    fn visit_lifetime_mut(&mut self, lifetime: &mut syn::Lifetime) {
+        *lifetime = syn::Lifetime::new("'static", lifetime.span());
     }
 }
