@@ -103,6 +103,15 @@ impl<S: SalsaStructInDb, Sh> Clone for Branded<'_, '_, S, Sh> {
 
 impl<S: SalsaStructInDb, Sh> Copy for Branded<'_, '_, S, Sh> {}
 
+impl<S: SalsaStructInDb, Sh> Branded<'_, '_, S, Sh> {
+    /// The id this key names: data only, which gives no access to what it names. For the code that the macros write.
+    #[doc(hidden)]
+    #[inline(always)]
+    pub fn id(self) -> Id {
+        self.id
+    }
+}
+
 impl<S: Detachable, Sh> Branded<'_, '_, S, Sh> {
     /// The part of this key that a query with several arguments keeps in its own key: `'static`, and of no database in its type, since the
     /// interner it is kept in is the storage's own and it is opened again only by the query that runs with it ([`Query::reopen`]).

@@ -34,17 +34,21 @@ impl std::fmt::Debug for Log {
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_logs(db: &impl Needs, input: MyInput) {
-    for i in 0..input.count(db) {
-        Log(format!("#{i}")).accumulate(db);
+fn push_logs<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) {
+    for i in 0..MyInput::count_in(query.slotted(input), query) {
+        Log(format!("#{i}")).accumulate_in(query);
     }
 }
 
 #[test]
 fn accumulate_custom_debug() {
-    TestDb::default().attach(|db| {
-        let input = MyInput::new(db, 2);
-        let logs = push_logs::accumulated::<Log>(db, input);
+    let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        let input = MyInput::new_in(session, 2).key();
+        let logs = push_logs::accumulated_in::<Log, _>(session, input);
         expect![[r##"
             [
                 CustomLog(
@@ -57,4 +61,5 @@ fn accumulate_custom_debug() {
         "##]]
         .assert_debug_eq(&logs);
     })
+    .unwrap();
 }

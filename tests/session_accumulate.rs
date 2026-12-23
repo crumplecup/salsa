@@ -26,41 +26,51 @@ struct MyInput {
 #[derive(Debug, PartialEq, Eq)]
 struct Note(u32);
 
-/// Accumulates one value by the token and one the plain way, in the one query.
+/// Accumulates by the token of the query that is running.
 #[salsa::tracked(returns(copy))]
-fn notes(db: &impl Needs, input: MyInput) {
-    salsa::with_query(db, |query| {
-        for i in 0..input.count(db) {
-            Note(i).accumulate_in(query);
-        }
-    })
-    .unwrap();
-    Note(100).accumulate(db);
+fn notes<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) {
+    for i in 0..MyInput::count_in(query.slotted(input), query) {
+        Note(i).accumulate_in(query);
+    }
+}
+
+fn accumulated<'s, 'b>(
+    session: &salsa::Session<'s, 'b, TestDb>,
+    input: salsa::Branded<'s, 'b, MyInput>,
+) -> Vec<u32> {
+    notes::accumulated_in::<Note, _>(session, input)
+        .into_iter()
+        .map(|note| note.0)
+        .collect()
 }
 
 #[test]
 fn what_is_accumulated_by_the_token_is_read_as_what_is_accumulated() {
     let db = TestDb::default();
-    let input = MyInput::new(&db, 3);
-    notes(&db, input);
-    let accumulated: Vec<_> = notes::accumulated::<Note>(&db, input)
-        .into_iter()
-        .map(|note| note.0)
-        .collect();
-    assert_eq!(accumulated, [0, 1, 2, 100]);
+    salsa::with_session(&db, |session| {
+        let input = MyInput::new_in(session, 3).key();
+        assert_eq!(accumulated(session, input), [0, 1, 2]);
+    })
+    .unwrap();
 }
 
 #[test]
 fn a_query_that_runs_again_replaces_what_it_accumulated_by_the_token() {
     use salsa::Setter;
     let mut db = TestDb::default();
-    let input = MyInput::new(&db, 2);
-    notes(&db, input);
+    let input = salsa::with_session(&db, |session| {
+        let input = MyInput::new_in(session, 2).key();
+        assert_eq!(accumulated(session, input), [0, 1]);
+        session.detach(input)
+    })
+    .unwrap()
+    .to_db(&db);
     input.set_count(&mut db).to(1);
-    notes(&db, input);
-    let accumulated: Vec<_> = notes::accumulated::<Note>(&db, input)
-        .into_iter()
-        .map(|note| note.0)
-        .collect();
-    assert_eq!(accumulated, [0, 100]);
+    salsa::with_session(&db, |session| {
+        assert_eq!(accumulated(session, session.adopt(input).unwrap()), [0]);
+    })
+    .unwrap();
 }
