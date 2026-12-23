@@ -22,6 +22,7 @@ use salsa::{Durability, Setter};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Database>
     + Db
     + salsa::Has<File>
     + salsa::Has<Definition<'static>>
@@ -56,92 +57,85 @@ struct Definition<'db> {
 struct Index<'db> {
     #[tracked]
     #[returns(copy)]
-    definitions: Definitions<'db>,
+    definitions: salsa::Detached<Definitions<'static>, Database>,
 }
 
 #[salsa::tracked]
 struct Definitions<'db> {
     #[tracked]
     #[returns(copy)]
-    definition: Definition<'db>,
+    definition: salsa::Detached<Definition<'static>, Database>,
 }
 
 #[salsa::tracked]
 struct Inference<'db> {
     #[tracked]
     #[returns(copy)]
-    definition: Definition<'db>,
+    definition: salsa::Detached<Definition<'static>, Database>,
 }
 
 #[salsa::tracked(returns(copy))]
 fn index(db: &impl Needs, file: File) -> salsa::Detached<Index<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
     let _ = file.field(db);
-    Index::new(db, Definitions::new(db, Definition::new(db, file)))
-}).unwrap())
+    salsa::with_query(db, |query| {
+        let definition = query.detach(query.adopt(Definition::new(db, file)).unwrap());
+        let definitions = query.detach(query.adopt(Definitions::new(db, definition)).unwrap());
+        query.detach(query.adopt(Index::new(db, definitions)).unwrap())
     })
     .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
 fn definitions(db: &impl Needs, file: File) -> salsa::Detached<Definitions<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
     index(db, file).to_db(db).definitions(db)
-}).unwrap())
-    })
-    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
-fn infer<'db>(db: &'db impl Needs, definition: Definition<'db>) -> salsa::Detached<Inference<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
+fn infer<'db>(
+    db: &'db impl Needs,
+    definition: Definition<'db>,
+) -> salsa::Detached<Inference<'static>, _> {
     let file = definition.file(db);
     if file.field(db) < 1 {
         let dependent_file = db.file(1);
-        infer(db, definitions(db, dependent_file).to_db(db).definition(db))
+        let next = definitions(db, dependent_file).to_db(db).definition(db);
+        infer(db, next.to_db(db))
     } else {
         db.file(0).field(db);
         index(db, file);
-        Inference::new(db, definition).to_db(db)
+        salsa::with_query(db, |query| {
+            let kept = query.detach(query.adopt(definition).unwrap());
+            query.detach(query.adopt(Inference::new(db, kept)).unwrap())
+        })
+        .unwrap()
     }
-}).unwrap())
-    })
-    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
 fn check(db: &impl Needs, file: File) -> salsa::Detached<Inference<'static>, _> {
-    salsa::with_query(db, |query| {
-        {
     let defs = definitions(db, file);
-    infer(db, defs.to_db(db).definition(db))
+    infer(db, defs.to_db(db).definition(db).to_db(db))
 }
-    })
-    .unwrap()
+
+#[salsa::db(jars(File, Definition<'static>, Index<'static>, Definitions<'static>, Inference<'static>, index, definitions, infer, check))]
+#[derive(Default, Clone)]
+struct Database {
+    storage: salsa::Storage<Self>,
+    files: Vec<File>,
+}
+
+impl salsa::Database for Database {}
+
+impl Needs for Database {}
+
+impl Db for Database {
+    fn file(&self, idx: usize) -> File {
+        self.files[idx]
+    }
 }
 
 #[test]
 fn execute() {
-    #[salsa::db(jars(File, Definition<'static>, Index<'static>, Definitions<'static>, Inference<'static>, index, definitions, infer, check))]
-    #[derive(Default, Clone)]
-    struct Database {
-        storage: salsa::Storage<Self>,
-        files: Vec<File>,
-    }
-
-    impl salsa::Database for Database {}
-
-    impl Needs for Database {}
-
-    impl Db for Database {
-        fn file(&self, idx: usize) -> File {
-            self.files[idx]
-        }
-    }
-
     let mut db = Database::default();
     // Create a file 0 with low durability, and a file 1 with high durability.
 
@@ -158,7 +152,15 @@ fn execute() {
     // check(0) -> infer(0) -> definitions(0) -> index(0)
     //                     \-> infer(1) -> definitions(1) -> index(1)
 
-    assert_eq!(check(&db, file0).to_db(&db).definition(&db).file(&db).field(&db), 1);
+    assert_eq!(
+        check(&db, file0)
+            .to_db(&db)
+            .definition(&db)
+            .to_db(&db)
+            .file(&db)
+            .field(&db),
+        1
+    );
 
     // update the low durability file 0
     file0.set_field(&mut db).to(0);

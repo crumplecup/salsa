@@ -13,6 +13,7 @@ use salsa::{Database, Setter, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Switch>
     + salsa::Has<Module<'static>>
     + salsa::Has<Item<'static>>
@@ -39,7 +40,7 @@ struct Module<'db> {
 /// An item of a module, as an item id holds its module.
 #[salsa::interned(persist, revisions = usize::MAX)]
 struct Item<'db> {
-    module: Module<'db>,
+    module: salsa::Detached<Module<'static>, Db>,
     n: usize,
 }
 
@@ -55,12 +56,15 @@ impl Database for Db {}
 fn modules<'db>(db: &'db impl Needs, switch: Switch) -> Vec<salsa::Detached<Module<'static>, _>> {
     salsa::with_query(db, |query| {
         {
-    let mut found = vec![Module::new(db, "a".to_owned())];
-    if switch.on(db) {
-        found.push(Module::new(db, "b".to_owned()));
-    }
-    found
-}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+            let mut found = vec![Module::new(db, "a".to_owned())];
+            if switch.on(db) {
+                found.push(Module::new(db, "b".to_owned()));
+            }
+            found
+        }
+        .into_iter()
+        .map(|made| query.detach(query.adopt(made).unwrap()))
+        .collect()
     })
     .unwrap()
 }
@@ -70,7 +74,7 @@ fn modules<'db>(db: &'db impl Needs, switch: Switch) -> Vec<salsa::Detached<Modu
 #[salsa::tracked(persist)]
 fn describe<'db>(db: &'db impl Needs, item: Item<'db>) -> String {
     let _ = Switch::get(db).on(db);
-    format!("{}:{}", item.module(db).name(db), item.n(db))
+    format!("{}:{}", item.module(db).to_db(db).name(db), item.n(db))
 }
 
 #[test]

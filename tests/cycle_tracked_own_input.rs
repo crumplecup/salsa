@@ -13,6 +13,7 @@ use salsa::Setter;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = EventLoggerDatabase>
     + salsa::Has<ClassNode>
     + salsa::Has<TypeParamNode>
     + salsa::Has<Class<'static>>
@@ -53,24 +54,24 @@ struct TypeParamNode {
 struct Class<'db> {
     name: String,
     #[returns(copy)]
-    type_params: Option<TypeParam<'db>>,
+    type_params: Option<salsa::Detached<TypeParam<'static>, EventLoggerDatabase>>,
 }
 
 #[salsa::tracked(debug)]
 struct TypeParam<'db> {
     name: String,
     #[returns(copy)]
-    constraint: Option<Type<'db>>,
+    constraint: Option<Type>,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, salsa::SalsaValue)]
-enum Type<'db> {
-    Class(Class<'db>),
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
+enum Type {
+    Class(salsa::Detached<Class<'static>, EventLoggerDatabase>),
     Unknown,
 }
 
-impl Type<'_> {
-    fn class(&self) -> Option<Class<'_>> {
+impl Type {
+    fn class(&self) -> Option<salsa::Detached<Class<'static>, EventLoggerDatabase>> {
         match self {
             Type::Class(class) => Some(*class),
             Type::Unknown => None,
@@ -79,45 +80,55 @@ impl Type<'_> {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=infer_class_initial)]
-fn infer_class(db: &impl Needs, node: ClassNode) -> Type<'_> {
-    Type::Class(Class::new(
+fn infer_class(db: &impl Needs, node: ClassNode) -> Type {
+    let class = Class::new(
         db,
         node.name(db),
         node.type_params(db).map(|tp| infer_type_param(db, tp)),
-    ))
+    );
+    Type::Class(salsa::with_query(db, |query| query.detach(query.adopt(class).unwrap())).unwrap())
 }
 
 #[salsa::tracked(returns(copy))]
-fn infer_type_param(db: &impl Needs, node: TypeParamNode) -> salsa::Detached<TypeParam<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    if let Some(constraint) = node.constraint(db) {
-        // Reuse the type param from the class if any.
-        // The example is a bit silly, because it's a reduction of what we have in Astral's type checker
-        // but including all the details doesn't make sense. What's important for the test is
-        // that this query doesn't re-create the `TypeParam` tracked struct in the second iteration
-        // and instead returns the one from the first iteration which
-        // then is returned in the overall result (Class).
-        match infer_class(db, constraint) {
-            Type::Class(class) => class
-                .type_params(db)
-                .unwrap_or_else(|| TypeParam::new(db, node.name(db).clone(), Some(Type::Unknown))),
-            Type::Unknown => TypeParam::new(db, node.name(db).clone(), Some(Type::Unknown)),
-        }
-    } else {
-        TypeParam::new(db, node.name(db).clone(), None)
+fn infer_type_param(
+    db: &impl Needs,
+    node: TypeParamNode,
+) -> salsa::Detached<TypeParam<'static>, _> {
+    fn unknown<'db>(db: &'db impl Needs, node: TypeParamNode) -> TypeParam<'db> {
+        TypeParam::new(db, node.name(db).clone(), Some(Type::Unknown))
     }
-}).unwrap())
+    salsa::with_query(db, |query| {
+        if let Some(constraint) = node.constraint(db) {
+            // Reuse the type param from the class if any.
+            // The example is a bit silly, because it's a reduction of what we have in Astral's type checker
+            // but including all the details doesn't make sense. What's important for the test is
+            // that this query doesn't re-create the `TypeParam` tracked struct in the second iteration
+            // and instead returns the one from the first iteration which
+            // then is returned in the overall result (Class).
+            match infer_class(db, constraint) {
+                Type::Class(class) => match class.to_db(db).type_params(db) {
+                    Some(kept) => kept,
+                    None => query.detach(query.adopt(unknown(db, node)).unwrap()),
+                },
+                Type::Unknown => query.detach(query.adopt(unknown(db, node)).unwrap()),
+            }
+        } else {
+            query.detach(
+                query
+                    .adopt(TypeParam::new(db, node.name(db).clone(), None))
+                    .unwrap(),
+            )
+        }
     })
     .unwrap()
 }
 
-fn infer_class_initial<'db>(
-    _db: &'db impl Needs,
+fn infer_class_initial(
+    _db: &impl Needs,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Type<'db>>,
+    _last_provisional_value: Option<&Type>,
     _node: ClassNode,
-) -> Type<'db> {
+) -> Type {
     Type::Unknown
 }
 
@@ -152,7 +163,7 @@ fn main() {
         ]"#]]);
 
     let class = ty.class().unwrap();
-    let type_param = class.type_params(&db).unwrap();
+    let type_param = class.to_db(&db).type_params(&db).unwrap().to_db(&db);
 
     // Now read the name from the type param struct that was created in the first iteration of
     // `infer_type_param`. This should not panic!
