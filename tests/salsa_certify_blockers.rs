@@ -10,6 +10,7 @@ use salsa::{Database, Durability, Setter, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Cell>
     + salsa::Has<reads_untracked>
     + salsa::Has<reads_that>
@@ -26,19 +27,28 @@ struct Cell {
 }
 
 #[salsa::tracked(returns(copy))]
-fn reads_untracked(db: &impl Needs, cell: Cell) -> usize {
-    db.report_untracked_read();
-    cell.value(db)
+fn reads_untracked<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> usize {
+    query.db().report_untracked_read();
+    Cell::value_in(query.slotted(cell), query)
 }
 
 #[salsa::tracked(returns(copy))]
-fn reads_that(db: &impl Needs, cell: Cell) -> usize {
-    reads_untracked(db, cell) + 1
+fn reads_that<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> usize {
+    *reads_untracked::in_query(query, cell) + 1
 }
 
 #[salsa::tracked(returns(copy))]
-fn reads_only_the_cell(db: &impl Needs, cell: Cell) -> usize {
-    cell.value(db) + 1
+fn reads_only_the_cell<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cell: salsa::Branded<'db, 'b, Cell>,
+) -> usize {
+    Cell::value_in(query.slotted(cell), query) + 1
 }
 
 #[salsa::db(jars(Cell, reads_untracked, reads_that, reads_only_the_cell))]
@@ -49,20 +59,41 @@ struct Db {
 
 impl Database for Db {}
 
+/// A cell of the durability, with the value.
+fn new_cell(db: &Db, value: usize, durability: Durability) -> Cell {
+    salsa::with_session(db, |session| {
+        let cell = Cell::builder(value).durability(durability).new_in(session);
+        session.detach(cell.key()).to_db(db)
+    })
+    .unwrap()
+}
+
+fn reads_that_of(db: &Db, cell: Cell) -> usize {
+    salsa::with_session(db, |session| {
+        reads_that::in_session(session, session.adopt(cell).unwrap())
+    })
+    .unwrap()
+}
+
+fn reads_only_the_cell_of(db: &Db, cell: Cell) -> usize {
+    salsa::with_session(db, |session| {
+        reads_only_the_cell::in_session(session, session.adopt(cell).unwrap())
+    })
+    .unwrap()
+}
+
 #[test]
 fn the_memo_that_read_something_untracked_is_named_and_what_read_it_is_left_for_it() {
     let mut db = Db::default();
-    let cell = Cell::builder(1).durability(Durability::LOW).new(&db);
-    let other = Cell::builder(1).durability(Durability::LOW).new(&db);
-    assert_eq!(reads_that(&db, cell), 2);
-    assert_eq!(reads_only_the_cell(&db, other), 2);
+    let cell = new_cell(&db, 1, Durability::LOW);
+    let other = new_cell(&db, 1, Durability::LOW);
+    assert_eq!(reads_that_of(&db, cell), 2);
+    assert_eq!(reads_only_the_cell_of(&db, other), 2);
+
     // A write nothing read: every memo is out of date by durability, and none by what it read.
-    Cell::builder(0)
-        .durability(Durability::LOW)
-        .new(&db)
-        .set_value(&mut db)
-        .to(9);
+    new_cell(&db, 0, Durability::LOW).set_value(&mut db).to(9);
     let report = salsa::Database::certify_unchanged_memos(&mut db);
+
     let said = |what: &str| {
         report
             .left_for
@@ -92,13 +123,15 @@ fn the_memo_that_read_something_untracked_is_named_and_what_read_it_is_left_for_
 #[test]
 fn a_memo_that_nothing_of_its_durability_reaches_is_left_to_durability_and_not_walked() {
     let mut db = Db::default();
-    let steady = Cell::builder(1).durability(Durability::HIGH).new(&db);
-    let moving = Cell::builder(1).durability(Durability::LOW).new(&db);
-    assert_eq!(reads_only_the_cell(&db, steady), 2);
-    assert_eq!(reads_only_the_cell(&db, moving), 2);
+    let steady = new_cell(&db, 1, Durability::HIGH);
+    let moving = new_cell(&db, 1, Durability::LOW);
+    assert_eq!(reads_only_the_cell_of(&db, steady), 2);
+    assert_eq!(reads_only_the_cell_of(&db, moving), 2);
+
     // A write of the lowest durability: what read the high one cannot have been reached by it.
     moving.set_value(&mut db).to(5);
     let report = salsa::Database::certify_unchanged_memos(&mut db);
+
     assert_eq!(
         report.valid_by_durability, 1,
         "the memo that read the high input is left to durability: {report:?}"

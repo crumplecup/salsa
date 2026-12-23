@@ -45,17 +45,27 @@ struct Input {
 }
 
 #[salsa::tracked(returns(copy))]
-fn read(db: &impl Needs, input: Input) -> u32 {
-    input.value(db)
+fn read<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    Input::value_in(query.slotted(input), query)
 }
 
 #[test]
 fn event_panic_does_not_leave_database_cancelled() {
     let mut db = TestDatabase::default();
-    let input = Input::new(&db, 1);
+    let input = salsa::with_session(&db, |session| {
+        session.detach(Input::new_in(session, 1).key()).to_db(&db)
+    })
+    .unwrap();
 
     let result = catch_unwind(AssertUnwindSafe(|| input.set_value(&mut db).to(2)));
     assert!(result.is_err());
 
-    assert_eq!(read(&db, input), 1);
+    let read = salsa::with_session(&db, |session| {
+        read::in_session(session, session.adopt(input).unwrap())
+    })
+    .unwrap();
+    assert_eq!(read, 1);
 }
