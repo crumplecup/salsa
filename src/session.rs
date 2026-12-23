@@ -249,6 +249,25 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
         Made(self.session.adopt_made_slot(made))
     }
 
+    /// The struct that a handle names, when the handle is in a value that this query read: it is not looked for, because what
+    /// the memo holds is not freed while it is held (a collection finds what a memo names), and the value in hand was read now.
+    ///
+    /// This is the door that a read of a field of the struct's own kind has already gone through, and it asks nothing more: the
+    /// proof is the [`Seared`], which only a read makes, so a handle kept from before (a [`Detached`] in hand) does not take it.
+    #[inline]
+    pub fn open<S: Detachable + crate::salsa_struct::InDb<Db>>(
+        &self,
+        held: Seared<'s, 'b, Detached<S::Static, <Db as crate::Identity>::Is>>,
+    ) -> Branded<'s, 'b, S> {
+        let id = held.value.id;
+        Branded {
+            id,
+            guard: S::guard(self.session.zalsa, id),
+            _brand: Brand(PhantomData),
+            _of: PhantomData,
+        }
+    }
+
     /// The value of the query of `C` for `key`, seared: kept with the proof that this query read it.
     ///
     /// A read of a value is what gives the running query a dependency on it, and a value that was read
@@ -328,6 +347,18 @@ impl<T: ?Sized> Clone for Seared<'_, '_, T> {
 }
 
 impl<T: ?Sized> Copy for Seared<'_, '_, T> {}
+
+impl<'s, 'b, T: ?Sized> Seared<'s, 'b, T> {
+    /// A part of a value that was read is read too: a field, an element, what a reference in it names. It is what a function
+    /// that wants the handle in a value passes on, and it keeps the proof of the whole.
+    #[inline(always)]
+    pub fn project<U: ?Sized>(self, part: impl FnOnce(&'s T) -> &'s U) -> Seared<'s, 'b, U> {
+        Seared {
+            value: part(self.value),
+            _brand: Brand(PhantomData),
+        }
+    }
+}
 
 impl<T: ?Sized> std::ops::Deref for Seared<'_, '_, T> {
     type Target = T;

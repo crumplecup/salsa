@@ -12,10 +12,11 @@ trait Needs:
     + salsa::Has<Node<'static>>
     + salsa::Has<make_node>
     + salsa::Has<read_node>
+    + salsa::Has<read_node_held>
 {
 }
 
-#[salsa::db(jars(Cell, Node<'static>, make_node, read_node))]
+#[salsa::db(jars(Cell, Node<'static>, make_node, read_node, read_node_held))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -58,6 +59,27 @@ fn make_node(db: &impl Needs, cell: Cell) -> Detached<Node<'static>, _> {
 fn read_node(db: &impl Needs, cell: Cell) -> u32 {
     let handle = make_node(db, cell);
     *handle.to_db(db).weight(db)
+}
+
+/// The same, with the handle left in the value that was read: what proves it live is that the query read it, and nothing is looked for.
+#[salsa::tracked(returns(copy))]
+fn read_node_held(db: &impl Needs, cell: Cell) -> u32 {
+    salsa::with_query(db, |query| {
+        let key = query.adopt(cell).unwrap();
+        let held = make_node::in_query(query, key);
+        let node = query.open::<Node<'_>>(held);
+        *Node::weight_in(query.slotted(node), query)
+    })
+    .unwrap()
+}
+
+#[test]
+fn a_handle_in_a_value_that_the_query_read_is_opened_with_no_check() {
+    let mut db = TestDb::default();
+    let cell = Cell::new(&db, 5);
+    assert_eq!(read_node_held(&db, cell), 105);
+    cell.set_value(&mut db).to(8);
+    assert_eq!(read_node_held(&db, cell), 108);
 }
 
 #[test]
