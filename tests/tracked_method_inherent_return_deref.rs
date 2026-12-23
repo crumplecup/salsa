@@ -28,9 +28,11 @@ impl Input {
 
 #[test]
 fn invoke() {
-    TestDb::default().attach(|db| {
-        let input = Input::new(db, 3);
-        let x: &[String] = input.test(db);
+    use salsa::plumbing::KeyedFn;
+    let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        let input = Input::new_in(session, 3);
+        let x: &[String] = Input_test::handle().fetch(session, input.key());
 
         assert_eq!(
             x,
@@ -41,4 +43,5 @@ fn invoke() {
             ]
         );
     })
+    .unwrap();
 }

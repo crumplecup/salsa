@@ -20,18 +20,37 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &impl Needs, input: MyInput) -> u32 {
-    input.field(db) * 2
+fn tracked_fn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    MyInput::field_in(query.slotted(input), query) * 2
+}
+
+fn run(db: &EventLoggerDatabase, input: MyInput) -> u32 {
+    salsa::with_session(db, |session| {
+        tracked_fn::in_session(session, session.adopt(input).unwrap())
+    })
+    .unwrap()
 }
 
 #[test]
 fn execute() {
     let mut db = EventLoggerDatabase::default();
-    let input_low = MyInput::new(&db, 22);
-    let input_high = MyInput::builder(2200).durability(Durability::HIGH).new(&db);
+    let [input_low, input_high] = salsa::with_session(&db, |session| {
+        [
+            MyInput::new_in(session, 22),
+            MyInput::builder(2200)
+                .durability(Durability::HIGH)
+                .new_in(session),
+        ]
+        .map(|input| session.detach(input.key()))
+    })
+    .unwrap()
+    .map(|detached| detached.to_db(&db));
 
-    assert_eq!(tracked_fn(&db, input_low), 44);
-    assert_eq!(tracked_fn(&db, input_high), 4400);
+    assert_eq!(run(&db, input_low), 44);
+    assert_eq!(run(&db, input_high), 4400);
 
     db.assert_logs(expect![[r#"
         [
@@ -43,8 +62,8 @@ fn execute() {
 
     db.synthetic_write(Durability::LOW);
 
-    assert_eq!(tracked_fn(&db, input_low), 44);
-    assert_eq!(tracked_fn(&db, input_high), 4400);
+    assert_eq!(run(&db, input_low), 44);
+    assert_eq!(run(&db, input_high), 4400);
 
     // FIXME: There's currently no good way to verify whether an input was validated using shallow or deep comparison.
     // All we can do for now is verify that the values were validated.

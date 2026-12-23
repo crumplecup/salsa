@@ -1,10 +1,14 @@
 //! Test that `PartialOrd` and `Ord` can be derived for tracked structs
 
-use salsa::Database;
+use salsa::{Branded, Detached, Query};
 use test_log::test;
 
 trait Needs:
-    salsa::Database + salsa::Has<Input> + salsa::Has<MyTracked<'static>> + salsa::Has<create_tracked>
+    salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<Input>
+    + salsa::Has<MyTracked<'static>>
+    + salsa::Has<create_tracked>
 {
 }
 
@@ -33,29 +37,35 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn create_tracked(db: &impl Needs, input: Input) -> salsa::Detached<MyTracked<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ MyTracked::new(db, input.value(db)) })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn create_tracked<'db, 'b>(
+    query: &Query<'db, 'b, impl Needs>,
+    input: Branded<'db, 'b, Input>,
+) -> Detached<MyTracked<'static>, TestDb> {
+    let made = MyTracked::new_in(query, Input::value_in(query.slotted(input), query));
+    query.detach(made.key())
 }
 
 #[test]
 fn execute() {
-    TestDb::default().attach(|db| {
-        let input1 = Input::new(db, 20);
-        let input2 = Input::new(db, 10);
-
-        // Compares by ID and not by value.
-        assert!(input1 <= input2);
-
-        let t0: MyTracked = create_tracked(db, input1).to_db(db);
-        let t1: MyTracked = create_tracked(db, input2).to_db(db);
-
-        assert!(t0 <= t1);
+    let db = TestDb::default();
+    let (input1, input2, t0, t1) = salsa::with_session(&db, |session| {
+        let input1 = Input::new_in(session, 20);
+        let input2 = Input::new_in(session, 10);
+        let t0 = create_tracked::in_session(session, input1.key());
+        let t1 = create_tracked::in_session(session, input2.key());
+        (
+            session.detach(input1.key()),
+            session.detach(input2.key()),
+            t0,
+            t1,
+        )
     })
+    .unwrap();
+    let (input1, input2): (Input, Input) = (input1.to_db(&db), input2.to_db(&db));
+
+    // Compares by ID and not by value.
+    assert!(input1 <= input2);
+
+    let (t0, t1): (MyTracked, MyTracked) = (t0.to_db(&db), t1.to_db(&db));
+    assert!(t0 <= t1);
 }

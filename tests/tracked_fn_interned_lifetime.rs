@@ -30,9 +30,9 @@ fn foo(
 #[test]
 fn the_test() {
     let db = TestDb::default();
-    let i = salsa::with_session(&db, |session| {
-        session.detach(session.adopt(Interned::new(&db, 123)).unwrap())
+    salsa::with_session(&db, |session| {
+        let i = session.detach(Interned::new_in(session, 123).key());
+        foo::in_session(session, i, i);
     })
     .unwrap();
-    foo(&db, i, i);
 }

@@ -31,16 +31,30 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &impl Needs, input: MyInput) -> u32 {
-    input.field(db) * 2
+fn tracked_fn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    MyInput::field_in(query.slotted(input), query) * 2
+}
+
+fn run(db: &ExecuteValidateLoggerDatabase, input: MyInput) -> u32 {
+    salsa::with_session(db, |session| {
+        tracked_fn::in_session(session, session.adopt(input).unwrap())
+    })
+    .unwrap()
 }
 
 #[test]
 fn execute() {
     let mut db = ExecuteValidateLoggerDatabase::default();
 
-    let input = MyInput::new(&db, 22);
-    assert_eq!(tracked_fn(&db, input), 44);
+    let input = salsa::with_session(&db, |session| {
+        session.detach(MyInput::new_in(session, 22).key())
+    })
+    .unwrap()
+    .to_db(&db);
+    assert_eq!(run(&db, input), 44);
 
     db.assert_logs(expect![[r#"
         [
@@ -51,7 +65,7 @@ fn execute() {
     db.synthetic_write(Durability::LOW);
 
     // Query should re-run
-    assert_eq!(tracked_fn(&db, input), 44);
+    assert_eq!(run(&db, input), 44);
 
     db.assert_logs(expect![[r#"
         [

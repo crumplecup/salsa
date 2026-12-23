@@ -1309,3 +1309,13 @@ That is the decision to make before the doors are removed from the macros.
 storage and the value comes back `Seared`, the same proof as the single-key form. A `db`-form body reaches it with `with_query`
 (`durability.rs`), so a body no longer needs the free fn to call another query. What is left before the plain call door can leave the
 macros is porting the remaining callers.
+
+Batch 3 (ported): `synthetic_write`, `tracked_fn_on_input_with_high_durability`, `tracked_fn_interned_lifetime`,
+`tracked_method_inherent_return_ref`/`_deref` (a method is read through `Input_test::handle().fetch(session, key)`),
+`tracked_with_struct_ord`. `tracked_struct_db1_lt` tests only that the types compile and needs no port.
+
+**What still pins the plain getters.** A multi-argument query is defined in the `db` form (the Query form takes one `Branded` key), and its
+body reads its arguments with the plain getters. The plain getters, and so the `foreign_handle` panics behind them, cannot leave the
+macros until a multi-argument query has a Query form: its arguments are `Detached` (they are interned, so they are `'static`), opened in the
+body by `query.attach`, which is total for the immortal kinds. That is the next macro change (`query_view` in `tracked_fn.rs` accepts
+only one `Branded` argument; `Run::in_query_keyless` is the body runner to extend).
