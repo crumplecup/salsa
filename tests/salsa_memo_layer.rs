@@ -10,6 +10,7 @@ use salsa::{Database, Setter, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Setting>
     + salsa::Has<PersistedMarker>
     + salsa::Has<Key<'static>>
@@ -22,6 +23,25 @@ trait Needs:
 }
 
 impl Needs for Db {}
+
+/// What a query gives, asked from outside any query.
+macro_rules! ask {
+    ($db:expr, $query:ident) => {{
+        let db: &Db = &*$db;
+        salsa::with_session(db, |session| $query::in_session(session)).unwrap()
+    }};
+}
+
+/// A new input, as the database holds it.
+macro_rules! make {
+    ($db:expr, $input:ident $(, $arg:expr)*) => {{
+        let db: &Db = &*$db;
+        salsa::with_session(db, |session| {
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+        })
+        .unwrap()
+    }};
+}
 
 #[salsa::input(singleton)]
 struct Setting {
@@ -42,8 +62,16 @@ struct Key<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn payload<'db>(db: &'db impl Needs, key: Key<'db>) -> usize {
-    Setting::get(db).value(db) + key.n(db)
+fn payload<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> usize {
+    setting_value(query) + Key::n_in(query.slotted(key), query)
+}
+
+/// The setting, read by a query.
+fn setting_value(query: &salsa::Query<'_, '_, impl Needs>) -> usize {
+    Setting::value_in(Setting::get_in(query).unwrap(), query)
 }
 
 #[salsa::db(jars(Setting, PersistedMarker, Key<'static>, Cell<'static>, payload, outer, made, tens))]
@@ -57,22 +85,22 @@ impl salsa::Database for Db {}
 /// A query that interns a key and asks for the payload of it: the key has the durability of what the query read, which is the lowest, and a key of that durability is the one a
 /// later revision may reuse.
 #[salsa::tracked(returns(copy))]
-fn outer(db: &impl Needs) -> usize {
+fn outer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
     // What was read before the key is interned is what its durability is: the lowest, as a key made after reading any input is.
-    let _read = Setting::get(db).value(db);
-    let key = Key::new(db, 5);
-    payload(db, key)
+    let _read = setting_value(query);
+    let key = Key::new_in(query, 5);
+    *payload::in_query(query, key.key())
 }
 
 /// What the query says after a layer that was kept across revisions in which nothing asked for the key was put back: what it said before the flip, and what it said in it.
 fn after_a_layer_kept_across_revisions_nothing_read_the_key_in() -> (usize, usize, usize) {
     let mut db = Db::default();
-    let setting = Setting::new(&db, 1);
-    let before = outer(&db);
+    let setting = make!(&db, Setting, 1);
+    let before = ask!(&db, outer);
     salsa::Database::record_memo_layer(&mut db);
     // The flip: the payload of the key is made again with another setting, so the memo it had is kept.
     setting.set_value(&mut db).to(2);
-    let flipped = outer(&db);
+    let flipped = ask!(&db, outer);
     // The flip is written back, and revisions pass in which nothing asks for the key.
     setting.set_value(&mut db).to(1);
     setting.set_value(&mut db).to(1);
@@ -82,7 +110,7 @@ fn after_a_layer_kept_across_revisions_nothing_read_the_key_in() -> (usize, usiz
         !layer.is_empty(),
         "not vacuous: the layer holds what the flip replaced"
     );
-    let after = outer(&db);
+    let after = ask!(&db, outer);
     (before, flipped, after)
 }
 
@@ -106,35 +134,36 @@ struct Cell<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn made(db: &impl Needs) -> salsa::Detached<Cell<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ Cell::new(db, 0, Setting::get(db).value(db) / 10) })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn made<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> salsa::Detached<Cell<'static>, Db> {
+    query.detach(
+        Cell::new_in(query, 0, setting_value(query) / 10)
+            .slotted()
+            .key(),
+    )
 }
 
 #[salsa::tracked(returns(copy))]
-fn tens(db: &impl Needs) -> usize {
-    *made(db).to_db(db).tens(db)
+fn tens<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+    let made = *made::in_query(query);
+    *Cell::tens_in(
+        query.slotted(query.attach::<Cell<'static>>(made).unwrap()),
+        query,
+    )
 }
 
 /// How many struct makers a flip that sets the setting to `flipped` leaves to be run again, for a layer that is ended after the flip is written back.
 fn makers_made_out_of_date_by_a_flip_to(flipped: usize) -> String {
     let mut db = Db::default();
-    let setting = Setting::new(&db, 1);
+    let setting = make!(&db, Setting, 1);
     assert_eq!(
-        tens(&db),
+        ask!(&db, tens),
         0,
         "not vacuous: the struct is made before the flip"
     );
     salsa::Database::record_memo_layer(&mut db);
     setting.set_value(&mut db).to(flipped);
     assert_eq!(
-        tens(&db),
+        ask!(&db, tens),
         flipped / 10,
         "not vacuous: the flip runs the maker"
     );
@@ -160,19 +189,27 @@ fn a_maker_whose_struct_the_flip_changed_a_field_of_is_run_again_by_the_swap() {
     );
 }
 
+/// What the marker holds.
+fn marker_value(db: &Db, marker: PersistedMarker) -> u32 {
+    salsa::with_session(db, |session| {
+        PersistedMarker::value_in(session.slotted(session.adopt(marker).unwrap()), session)
+    })
+    .unwrap()
+}
+
 fn recorded_fields(db: &mut Db) -> (Setting, salsa::MemoLayer<Db>) {
-    let setting = Setting::new(db, 1);
+    let setting = make!(db, Setting, 1);
     salsa::PersistenceExt::keep_fields_over_layers::<Cell<'static>, (usize, usize)>(db);
-    assert_eq!(tens(db), 0);
-    assert_eq!(outer(db), 6);
+    assert_eq!(ask!(db, tens), 0);
+    assert_eq!(ask!(db, outer), 6);
     db.record_memo_layer();
     setting.set_value(db).to(20);
-    assert_eq!(tens(db), 2);
-    assert_eq!(outer(db), 25);
+    assert_eq!(ask!(db, tens), 2);
+    assert_eq!(ask!(db, outer), 25);
     setting.set_value(db).to(1);
     let layer = db.end_memo_layer();
-    assert_eq!(tens(db), 0);
-    assert_eq!(outer(db), 6);
+    assert_eq!(ask!(db, tens), 0);
+    assert_eq!(ask!(db, outer), 6);
     (setting, layer)
 }
 
@@ -191,17 +228,17 @@ fn a_layer_of_a_storage_that_ended_is_rejected_before_mutation() {
     // One storage of a type is alive at a time, so the layer's storage is gone when another is made.
     drop(owner);
     let mut foreign = Db::default();
-    Setting::new(&foreign, 77);
-    assert_eq!(tens(&foreign), 7);
-    assert_eq!(outer(&foreign), 82);
+    make!(&foreign, Setting, 77);
+    assert_eq!(ask!(&foreign, tens), 7);
+    assert_eq!(ask!(&foreign, outer), 82);
     let caller = line!() + 1;
     let error = try_swap_through_helper(&mut foreign, layer).unwrap_err();
     assert_eq!(error.location().file(), file!());
     assert_eq!(error.location().line(), caller);
     assert!(error.to_string().contains("different database storage"));
     assert!(std::error::Error::source(&error).is_none());
-    assert_eq!(tens(&foreign), 7);
-    assert_eq!(outer(&foreign), 82);
+    assert_eq!(ask!(&foreign, tens), 7);
+    assert_eq!(ask!(&foreign, outer), 82);
     assert!(
         !error.into_layer().is_empty(),
         "the rejected layer is given back whole"
@@ -254,7 +291,7 @@ fn restored_storage_rejects_layers_from_its_previous_allocations() {
         };
         // The legacy decoder requires persisted slots to be empty. Its empty snapshot
         // still invalidates layers because it offers no atomic rollback guarantee.
-        let marker = atomic.then(|| PersistedMarker::new(&owner, 41));
+        let marker = atomic.then(|| make!(&owner, PersistedMarker, 41));
         let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut owner)).unwrap();
         let mut deserializer = rmp_serde::Deserializer::new(&bytes[..]);
         if atomic {
@@ -263,11 +300,11 @@ fn restored_storage_rejects_layers_from_its_previous_allocations() {
             salsa::PersistenceExt::deserialize(&mut owner, &mut deserializer).unwrap();
         }
         if let Some(marker) = marker {
-            assert_eq!(marker.value(&owner), 41);
+            assert_eq!(marker_value(&owner, marker), 41);
         }
         assert!(owner.try_swap_memo_layer(layer).is_err());
         if let Some(marker) = marker {
-            assert_eq!(marker.value(&owner), 41);
+            assert_eq!(marker_value(&owner, marker), 41);
         }
     }
 }
@@ -285,6 +322,6 @@ fn failed_atomic_restore_preserves_layer_ownership() {
     );
     setting.set_value(&mut owner).to(20);
     owner.try_swap_memo_layer(layer).unwrap();
-    assert_eq!(tens(&owner), 2);
-    assert_eq!(outer(&owner), 25);
+    assert_eq!(ask!(&owner, tens), 2);
+    assert_eq!(ask!(&owner, outer), 25);
 }

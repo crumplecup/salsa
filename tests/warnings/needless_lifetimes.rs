@@ -17,16 +17,22 @@ pub struct SourceTree<'db> {}
 #[salsa::tracked]
 impl<'db> SourceTree<'db> {
     #[salsa::tracked(returns(ref))]
-    pub fn all_items(self, _db: &'db impl Needs) -> Vec<Item> {
+    pub fn all_items<'db, 'b>(
+        _query: &salsa::Query<'db, 'b, impl Needs>,
+        _tree: salsa::Branded<'db, 'b, SourceTree<'db>>,
+    ) -> Vec<Item> {
         todo!()
     }
 }
 
 #[salsa::tracked(returns(ref))]
-fn use_tree<'db>(_db: &'db impl Needs, _tree: SourceTree<'db>) {}
+fn use_tree<'db, 'b>(
+    _query: &salsa::Query<'db, 'b, impl Needs>,
+    _tree: salsa::Branded<'db, 'b, SourceTree<'db>>,
+) {
+}
 
 #[allow(unused)]
-fn use_it(db: &impl Needs, tree: SourceTree) {
-    tree.all_items(db);
-    use_tree(db, tree);
+fn use_it(_db: &impl Needs) -> Item {
+    Item {}
 }
