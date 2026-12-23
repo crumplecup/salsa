@@ -42,14 +42,15 @@ struct MyInterned<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn test(db: &impl Needs, input: MyInput) {
-    let input = is_send(is_sync(input));
-    let interned = is_send(is_sync(MyInterned::new(db, input.field(db).clone())));
-    let kept = salsa::with_session(db, |session| {
-        session.detach(session.adopt(interned).unwrap())
-    })
-    .unwrap();
-    let _tracked_struct = is_send(is_sync(MyTracked::new(db, kept)));
+fn test<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) {
+    let input = is_send(is_sync(input.keyed()));
+    let field = MyInput::field_in(query.slotted(query.reopen::<MyInput>(input)), query).clone();
+    let interned = is_send(is_sync(MyInterned::new_in(query, field)));
+    let kept = is_send(is_sync(query.detach(interned.key())));
+    let _tracked_struct = is_send(is_sync(MyTracked::new_in(query, kept)));
 }
 
 fn is_send<T: Send>(t: T) -> T {
@@ -70,6 +71,10 @@ fn execute() {
     let _handle = is_send(is_sync(is_unwind_safe(
         db.storage().clone().into_zalsa_handle(),
     )));
-    let input = MyInput::new(&db, "Hello".to_string());
-    test(&db, input);
+
+    salsa::with_session(&db, |session| {
+        let input = MyInput::new_in(session, "Hello".to_string()).key();
+        test::in_session(session, input);
+    })
+    .unwrap();
 }

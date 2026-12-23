@@ -1345,3 +1345,9 @@ immortal kinds, and a tracked struct can be gone when a key that names it is run
 the `db` form (it was the test for a freed tracked id reused by a new struct). The way to close it is an `open` that returns `Gone` at the
 runner plus a rule for what a dead key means to the runner (the single-key path already treats a gone key as changed in
 `maybe_changed_after`).
+
+**Tracked methods in the Query form (2026-12-23).** A method whose first argument is a `Query` and that has no receiver is lifted by
+`#[salsa::tracked] impl` to a function of the module named as the jar of a method is (`Type_method`, `Type_Trait_method`), and the tracked
+fn macro takes it from there, so every option, key shape and return mode of a free fn works on it. It leaves the impl (a trait that the impl
+is of cannot require it), declares its own lifetimes, and `Self` in its body is the type written out. Methods with `self` are the db form
+and go with the plain doors; the tests that had them are ported to this form.

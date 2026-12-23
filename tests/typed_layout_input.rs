@@ -21,50 +21,90 @@ impl salsa::Database for TestDb {}
 #[test]
 fn reads_what_was_set() {
     let mut db = TestDb::default();
-    let input = Input::new(&db, 1);
-    assert_eq!(*input.x(&db), 1);
+    let input = salsa::with_session(&db, |session| {
+        let input = Input::new_in(session, 1);
+        assert_eq!(*Input::x_in(input, session), 1);
+        session.detach(input.key()).to_db(&db)
+    })
+    .unwrap();
+
     input.set_x(&mut db).to(2);
-    assert_eq!(*input.x(&db), 2);
+    salsa::with_session(&db, |session| {
+        let input = session.adopt_slot(input).unwrap();
+        assert_eq!(*Input::x_in(input, session), 2);
+    })
+    .unwrap();
 }
 
 #[test]
 fn interns_equal_values_to_one() {
     let db = TestDb::default();
-    let a = Name::new(&db, "a".to_string());
-    let b = Name::new(&db, "a".to_string());
-    assert_eq!(a, b);
-    assert_eq!(a.text(&db), "a");
+    salsa::with_session(&db, |session| {
+        let a = Name::new_in(session, "a".to_string());
+        let b = Name::new_in(session, "a".to_string());
+        assert_eq!(a.key().id(), b.key().id());
+        assert_eq!(Name::text_in(a, session), "a");
+    })
+    .unwrap();
 }
 
-trait Db: salsa::Database + salsa::Has<Input> + salsa::Has<Out<'static>> + salsa::Has<double> {}
+trait Db:
+    salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<Input>
+    + salsa::Has<Out<'static>>
+    + salsa::Has<double>
+{
+}
 impl Db for TestDb {}
 
 #[salsa::tracked]
-fn double(db: &impl Db, input: Input) -> u32 {
-    *input.x(db) * 2
+fn double<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Db>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    *Input::x_in(query.slotted(input), query) * 2
 }
 
 #[salsa::tracked]
-fn sum(db: &impl Db, a: Input, b: Input) -> u32 {
-    *a.x(db) + *b.x(db)
+fn sum<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Db>,
+    a: salsa::Branded<'db, 'b, Input>,
+    b: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    *Input::x_in(query.slotted(a), query) + *Input::x_in(query.slotted(b), query)
 }
 
 #[salsa::tracked]
-fn answer(_db: &impl salsa::Has<Input>) -> u32 {
+fn answer<'db, 'b>(_query: &salsa::Query<'db, 'b, impl salsa::Has<Input>>) -> u32 {
     42
 }
 
 #[test]
 fn queries_recompute_after_writes() {
     let mut db = TestDb::default();
-    let a = Input::new(&db, 1);
-    let b = Input::new(&db, 2);
-    assert_eq!(*double(&db, a), 2);
-    assert_eq!(*sum(&db, a, b), 3);
-    assert_eq!(*answer(&db), 42);
+    let (a, b) = salsa::with_session(&db, |session| {
+        let a = Input::new_in(session, 1).key();
+        let b = Input::new_in(session, 2).key();
+        (session.detach(a).to_db(&db), session.detach(b).to_db(&db))
+    })
+    .unwrap();
+    let run = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            let (a, b) = (session.adopt(a).unwrap(), session.adopt(b).unwrap());
+            (
+                *double::in_session(session, a),
+                *sum::in_session(session, a, b),
+                *answer::in_session(session),
+            )
+        })
+        .unwrap()
+    };
+
+    assert_eq!(run(&db), (2, 3, 42));
+
     a.set_x(&mut db).to(10);
-    assert_eq!(*double(&db, a), 20);
-    assert_eq!(*sum(&db, a, b), 12);
+    assert_eq!(run(&db), (20, 12, 42));
 }
 
 #[salsa::tracked(debug)]
@@ -73,22 +113,31 @@ struct Out<'db> {
 }
 
 #[salsa::tracked]
-fn make_out<'db>(db: &'db impl Db, input: Input) -> salsa::Detached<Out<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ Out::new(db, *double(db, input) + 1) })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn make_out<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Db>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> salsa::Detached<Out<'static>, TestDb> {
+    let doubled = *double::in_query(query, input);
+    query.detach(Out::new_in(query, doubled + 1).slotted().key())
 }
 
 #[test]
 fn tracked_structs_are_made_in_queries() {
     let mut db = TestDb::default();
-    let a = Input::new(&db, 5);
-    assert_eq!(*make_out(&db, a).to_db(&db).v(&db), 11);
+    let a = salsa::with_session(&db, |session| {
+        session.detach(Input::new_in(session, 5).key()).to_db(&db)
+    })
+    .unwrap();
+    let run = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            let out = *make_out::in_session(session, session.adopt(a).unwrap());
+            let out = session.slotted(session.attach::<Out<'static>>(out).unwrap());
+            *Out::v_in(out, session)
+        })
+        .unwrap()
+    };
+
+    assert_eq!(run(&db), 11);
     a.set_x(&mut db).to(7);
-    assert_eq!(*make_out(&db, a).to_db(&db).v(&db), 15);
+    assert_eq!(run(&db), 15);
 }

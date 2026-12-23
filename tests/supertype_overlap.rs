@@ -37,7 +37,10 @@ enum DirectOverlap {
 #[should_panic(expected = "overlapping variants")]
 fn direct_overlap_detected() {
     let db = TestDb::default();
-    let _name = Name::new(&db, "hello".to_string());
+    salsa::with_session(&db, |session| {
+        Name::new_in(session, "hello".to_string());
+    })
+    .unwrap();
     let _ = <DirectOverlap as salsa::plumbing::InDb<TestDb>>::indices();
 }
 
@@ -59,7 +62,10 @@ enum TransitiveOverlap {
 #[should_panic(expected = "overlapping variants")]
 fn transitive_overlap_detected() {
     let db = TestDb::default();
-    let _name = Name::new(&db, "hello".to_string());
+    salsa::with_session(&db, |session| {
+        Name::new_in(session, "hello".to_string());
+    })
+    .unwrap();
     let _ = <TransitiveOverlap as salsa::plumbing::InDb<TestDb>>::indices();
 }
 
@@ -74,7 +80,10 @@ enum NoOverlap {
 #[test]
 fn no_overlap_is_fine() {
     let db = TestDb::default();
-    let _name = Name::new(&db, "hello".to_string());
+    salsa::with_session(&db, |session| {
+        Name::new_in(session, "hello".to_string());
+    })
+    .unwrap();
     // This should NOT panic
     let _ = <NoOverlap as salsa::plumbing::InDb<TestDb>>::indices();
 }
@@ -96,7 +105,10 @@ enum DisjointOuter {
 #[test]
 fn disjoint_nesting_is_fine() {
     let db = TestDb::default();
-    let _name = Name::new(&db, "hello".to_string());
+    salsa::with_session(&db, |session| {
+        Name::new_in(session, "hello".to_string());
+    })
+    .unwrap();
     // This should NOT panic
     let _ = <DisjointOuter as salsa::plumbing::InDb<TestDb>>::indices();
 }
