@@ -1237,3 +1237,25 @@ This is the same sweep as removing the plain doors: the call sites that change a
 or query form, with its stored handles `Detached`, and the impls are deleted in the last commit of the sweep. A tracked fn in the crate's own unit
 tests cannot take the query form (`Session` in its signature makes a variance cycle in the crate that defines it): it is written in the ordinary
 form with `with_query` inside, as `tests/session_query.rs::make_node` is. Ported: `function/outputs.rs`.
+
+**Done (2026-12-23, `529159d6`).** The six impls are gone and every test, bench and example compiles and passes without them (the targets are
+ported to the ordinary form with `with_query`/`with_session` inside and `Detached` in the signatures and fields, not yet to the query form: that is
+the plain-door sweep). Shapes that were not mechanical, for the next ports:
+
+- A handle field names the database, so a file whose tests share one `Needs` across several database types must split: the field's database
+  type is in `Needs` as `Identity<Is = Db>` (`cycle_tracked`), or the struct moves into the one test whose database it names (`interned-revisions`'
+  `NestedInterned`), or the shared trait's output stops being a handle (`tracked_assoc_fn`: two database types, so a `u32`).
+- A cycle initializer or recovery function is generic over the database (`fn initial<D: Needs>(db: &D, ..) -> Detached<S, <D as Identity>::Is>`):
+  a closure cannot return a type that borrows its argument's type parameter, and `_` is only understood in the tracked fn's own signature (not in
+  a method of a `#[salsa::tracked] impl`: there the concrete database is named, and must be at least as visible as the method).
+- `Detached` is serialised only for a struct that is serialised itself (`D: Serialize`, `D: Deserialize`): a file never holds a handle of a
+  struct it does not hold. This keeps `incomplete_persistence` a compile error for a stored handle.
+- `Debug` of a `Detached` is `Detached(Id(..))`: the syntax-tree dumps in `examples/calc` lost the struct names (the ids are the same).
+
+Lesson from the lease commit (`76671090`): it was pushed after a targeted subset and 148 tests in 21 persistence targets failed with the
+lease panic ("give each database that is alive together its own type"). A change that is global in effect (a process-wide rule, an impl removed)
+needs the targets that exercise that rule, named by what they do (persistence tests keep two databases of one type alive), not by the files the
+change touched; fixed in `87fb98b5`.
+
+Left: the derives, the 45 container impls and `Erasure::retained` stay for handles into foreign collections (RA's `Symbol`/`Interned<T>`); the
+plain doors; the diagnostic for an output or field that lacks the lifetime-free proof is still "higher-ranked lifetime error".
