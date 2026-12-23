@@ -953,9 +953,7 @@ struct Node<'db> {
 #[salsa::tracked(persist, returns(copy))]
 fn node(db: &impl Needs, entry: Entry) -> salsa::Detached<Node<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    Node::new(db, entry.value(db))
-}).unwrap())
+        query.detach(query.adopt({ Node::new(db, entry.value(db)) }).unwrap())
     })
     .unwrap()
 }
@@ -973,7 +971,7 @@ fn lru_value(db: &impl Needs, entry: Entry) -> String {
 fn replacement_retains_host_eviction_policy_and_rebuilds_allocation_caches() {
     let mut source = Db::default();
     let first = Entry::new(&source, 41);
-    assert_eq!(node(&source, first).to_db(db).value(&source), 41);
+    assert_eq!(node(&source, first).to_db(&source).value(&source), 41);
     Token::new(&source, "incoming");
     let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut source)).unwrap();
     drop(source);

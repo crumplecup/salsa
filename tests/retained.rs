@@ -86,9 +86,11 @@ fn pair_of<'db>(db: &'db impl Needs, input: Input) -> Pair<'db> {
 #[salsa::tracked]
 fn holder_of<'db>(db: &'db impl Needs, input: Input) -> salsa::Detached<Holder<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    Holder::new(db, pair_of(db, input).clone())
-}).unwrap())
+        query.detach(
+            query
+                .adopt({ Holder::new(db, pair_of(db, input).clone()) })
+                .unwrap(),
+        )
     })
     .unwrap()
 }
@@ -250,9 +252,7 @@ struct Maker<'db> {
 #[salsa::tracked]
 fn make<'db>(db: &'db impl Needs, input: Input) -> salsa::Detached<Maker<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    Maker::new(db, *input.n(db))
-}).unwrap())
+        query.detach(query.adopt({ Maker::new(db, *input.n(db)) }).unwrap())
     })
     .unwrap()
 }
@@ -277,7 +277,7 @@ fn the_walker_says_the_memos_in_the_slots_of_interned_values_and_tracked_structs
     pair_of_key(&db, key);
     let input = Input::new(&db, 2000);
     let maker = make(&db, input);
-    pair_of_maker(&db, *maker.to_db(&db));
+    pair_of_maker(&db, maker.to_db(&db));
 
     let mut seen = Seen::default();
     salsa::Database::trace_handles(&mut db, &mut seen);

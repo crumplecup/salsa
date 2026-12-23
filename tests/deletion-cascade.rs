@@ -56,14 +56,20 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(clone))]
-fn create_tracked_structs(db: &impl Needs, input: MyInput) -> Vec<salsa::Detached<MyTracked<'static>, _>> {
+fn create_tracked_structs(
+    db: &impl Needs,
+    input: MyInput,
+) -> Vec<salsa::Detached<MyTracked<'static>, _>> {
     salsa::with_query(db, |query| {
         {
-    db.push_log(format!("intermediate_result({input:?})"));
-    (0..input.field(db))
-        .map(|i| MyTracked::new(db, i))
+            db.push_log(format!("intermediate_result({input:?})"));
+            (0..input.field(db))
+                .map(|i| MyTracked::new(db, i))
+                .collect::<Vec<_>>()
+        }
+        .into_iter()
+        .map(|made| query.detach(query.adopt(made).unwrap()))
         .collect()
-}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
     })
     .unwrap()
 }

@@ -49,16 +49,17 @@ fn derived<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
 #[salsa::tracked(returns(ref))]
 fn keys(db: &impl Needs) -> Vec<salsa::Detached<Key<'static>, _>> {
     salsa::with_query(db, |query| {
-        {
-    (0..5).map(|n| Key::new(db, n)).collect()
-}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+        { (0..5).map(|n| Key::new(db, n)).collect::<Vec<_>>() }
+            .into_iter()
+            .map(|made| query.detach(query.adopt(made).unwrap()))
+            .collect()
     })
     .unwrap()
 }
 
 fn populate(db: &Db) {
     for key in keys(db) {
-        derived(db, *key.to_db(db));
+        derived(db, key.to_db(db));
     }
 }
 
@@ -121,7 +122,10 @@ fn a_state_restored_from_segments_reuses_what_it_saved() {
         executed,
         "every memo came from the segments"
     );
-    assert_eq!(derived(&restored, keys(&restored)[3].to_db(&db)).as_str(), "3:1");
+    assert_eq!(
+        derived(&restored, keys(&restored)[3].to_db(&restored)).as_str(),
+        "3:1"
+    );
 }
 
 #[test]
@@ -153,7 +157,10 @@ fn a_change_after_a_segmented_restore_finds_what_depends_on_it_out_of_date() {
     let mut restored = restore(&saved);
     Source::get(&restored).set_value(&mut restored).to(2);
     let executed = EXECUTED.load(Ordering::SeqCst);
-    assert_eq!(derived(&restored, keys(&restored)[3].to_db(&db)).as_str(), "3:2");
+    assert_eq!(
+        derived(&restored, keys(&restored)[3].to_db(&restored)).as_str(),
+        "3:2"
+    );
     assert!(EXECUTED.load(Ordering::SeqCst) > executed, "it ran again");
 }
 

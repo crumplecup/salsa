@@ -11,7 +11,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use salsa::{Database, Storage};
 
 trait Needs:
-    salsa::Database + salsa::Has<Source> + salsa::Has<Key<'static>> + salsa::Has<shout>
+    salsa::Database
+    + salsa::Identity<Is = Db>
+    + salsa::Has<Source>
+    + salsa::Has<Key<'static>>
+    + salsa::Has<shout>
 {
 }
 
@@ -39,7 +43,9 @@ impl Database for Db {}
 static EXECUTED: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(ref), persist)]
-fn shout<'db>(db: &'db impl Needs, source: Source, key: Key<'db>) -> String {
+fn shout(db: &impl Needs, source: Source, key: salsa::Detached<Key<'static>, Db>) -> String {
+    let key = key.to_db(db);
+
     EXECUTED.fetch_add(1, Ordering::SeqCst);
     format!("{}{}", source.text(db).to_uppercase(), key.n(db))
 }
@@ -49,7 +55,14 @@ fn populated() -> (Db, Source) {
     let db = Db::default();
     let source = Source::new(&db, "hi".to_owned());
     for n in 0..3 {
-        shout(&db, source, Key::new(&db, n));
+        shout(
+            &db,
+            source,
+            salsa::with_session(&db, |session| {
+                session.detach(session.adopt(Key::new(&db, n)).unwrap())
+            })
+            .unwrap(),
+        );
     }
     (db, source)
 }
@@ -98,7 +111,13 @@ fn executions_after(restored: &Db) -> usize {
     let before = EXECUTED.load(Ordering::SeqCst);
     for n in 0..3 {
         assert_eq!(
-            shout(restored, source, Key::new(restored, n)),
+            shout(
+                restored,
+                source,
+                salsa::with_session(restored, |session| session
+                    .detach(session.adopt(Key::new(restored, n)).unwrap()))
+                .unwrap()
+            ),
             &format!("HI{n}")
         );
     }

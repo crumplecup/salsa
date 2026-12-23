@@ -48,11 +48,14 @@ impl Database for Db {}
 fn cells(db: &impl Needs) -> Vec<salsa::Detached<Cell<'static>, _>> {
     salsa::with_query(db, |query| {
         {
-    let source = Source::get(db).value(db);
-    (0..STRUCTS)
-        .map(|name| Cell::new(db, name, if name == CHANGING { source } else { 0 }))
+            let source = Source::get(db).value(db);
+            (0..STRUCTS)
+                .map(|name| Cell::new(db, name, if name == CHANGING { source } else { 0 }))
+                .collect::<Vec<_>>()
+        }
+        .into_iter()
+        .map(|made| query.detach(query.adopt(made).unwrap()))
         .collect()
-}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
     })
     .unwrap()
 }

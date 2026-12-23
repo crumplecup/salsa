@@ -8,7 +8,6 @@
 //! names a slot that is another struct's now. Making it again used to update that slot as if it were the old struct: the
 //! other query's struct was overwritten, and what held its id read a struct that was gone.
 
-use salsa::plumbing::AsId;
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
@@ -51,9 +50,10 @@ impl Database for Db {}
 #[salsa::tracked(persist, returns(ref))]
 fn owner(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
     salsa::with_query(db, |query| {
-        {
-    vec![Module::new(db, 1, Source::get(db).value(db))]
-}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+        { vec![Module::new(db, 1, Source::get(db).value(db))] }
+            .into_iter()
+            .map(|made| query.detach(query.adopt(made).unwrap()))
+            .collect()
     })
     .unwrap()
 }
@@ -64,12 +64,15 @@ fn owner(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
 fn thief(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
     salsa::with_query(db, |query| {
         {
-    if Source::get(db).value(db) == 1 {
-        vec![Module::new(db, 1, 0)]
-    } else {
-        Vec::new()
-    }
-}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+            if Source::get(db).value(db) == 1 {
+                vec![Module::new(db, 1, 0)]
+            } else {
+                Vec::new()
+            }
+        }
+        .into_iter()
+        .map(|made| query.detach(query.adopt(made).unwrap()))
+        .collect()
     })
     .unwrap()
 }
@@ -79,9 +82,12 @@ fn thief(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
 fn other(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
     salsa::with_query(db, |query| {
         {
-    let _ = Source::get(db).value(db);
-    vec![Module::new(db, 99, 7)]
-}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+            let _ = Source::get(db).value(db);
+            vec![Module::new(db, 99, 7)]
+        }
+        .into_iter()
+        .map(|made| query.detach(query.adopt(made).unwrap()))
+        .collect()
     })
     .unwrap()
 }
@@ -129,10 +135,10 @@ fn after(slot: Slot) -> (Option<usize>, usize, bool) {
     });
     // The owner's memo is of the revision before: it runs again and makes the module `1` again.
     let mine = owner(&restored)[0];
-    let others_size = others.map(|_| other(&restored)[0].to_db(&db).size(&restored));
+    let others_size = others.map(|_| other(&restored)[0].to_db(&restored).size(&restored));
     (
         others_size,
-        mine.to_db(&db).size(&restored),
+        mine.to_db(&restored).size(&restored),
         others.is_some_and(|taken| taken.index() == mine.id().index()),
     )
 }

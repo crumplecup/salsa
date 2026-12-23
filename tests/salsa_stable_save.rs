@@ -81,9 +81,14 @@ fn from_right<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
 fn parts(db: &impl Needs) -> Vec<salsa::Detached<Part<'static>, _>> {
     salsa::with_query(db, |query| {
         {
-    let left = Left::get(db).value(db);
-    (0..4).map(|n| Part::new(db, n, left + n)).collect()
-}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+            let left = Left::get(db).value(db);
+            (0..4)
+                .map(|n| Part::new(db, n, left + n))
+                .collect::<Vec<_>>()
+        }
+        .into_iter()
+        .map(|made| query.detach(query.adopt(made).unwrap()))
+        .collect()
     })
     .unwrap()
 }
@@ -102,17 +107,18 @@ const KEYS: usize = 10;
 #[salsa::tracked(returns(ref))]
 fn keys(db: &impl Needs) -> Vec<salsa::Detached<Key<'static>, _>> {
     salsa::with_query(db, |query| {
-        {
-    (0..KEYS).map(|n| Key::new(db, n)).collect()
-}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+        { (0..KEYS).map(|n| Key::new(db, n)).collect::<Vec<_>>() }
+            .into_iter()
+            .map(|made| query.detach(query.adopt(made).unwrap()))
+            .collect()
     })
     .unwrap()
 }
 
 fn populate(db: &Db) {
     for key in keys(db) {
-        from_left(db, *key.to_db(db));
-        from_right(db, *key.to_db(db));
+        from_left(db, key.to_db(db));
+        from_right(db, key.to_db(db));
     }
     sized(db);
 }
@@ -232,7 +238,7 @@ fn a_memo_that_was_not_verified_before_the_save_is_not_trusted_after_it() {
     drop(restored);
     let again = restore_text(&stale_text);
     let executed = EXECUTED.load(Ordering::SeqCst);
-    let value = from_left(&again, keys(&again)[3].to_db(&db)).clone();
+    let value = from_left(&again, keys(&again)[3].to_db(&again)).clone();
     assert_eq!(value, "3:2", "the memo is out of date, and runs again");
     assert!(
         EXECUTED.load(Ordering::SeqCst) > executed,
@@ -257,7 +263,7 @@ fn a_change_after_a_restore_finds_what_depends_on_it_out_of_date() {
     Left::get(&restored).set_value(&mut restored).to(2);
     let executed = EXECUTED.load(Ordering::SeqCst);
     assert_eq!(
-        from_left(&restored, keys(&restored)[3].to_db(&db)).as_str(),
+        from_left(&restored, keys(&restored)[3].to_db(&restored)).as_str(),
         "3:2",
         "read through the input directly and an interned key"
     );
@@ -266,7 +272,7 @@ fn a_change_after_a_restore_finds_what_depends_on_it_out_of_date() {
         "the memo was found out of date and ran again"
     );
     assert_eq!(
-        from_right(&restored, keys(&restored)[3].to_db(&db)).as_str(),
+        from_right(&restored, keys(&restored)[3].to_db(&restored)).as_str(),
         "3:1",
         "what did not read the left input is as it was"
     );

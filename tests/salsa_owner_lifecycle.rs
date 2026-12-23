@@ -435,11 +435,14 @@ struct Reusable<'db> {
 fn keys(db: &impl Needs, source: Source) -> Vec<salsa::Detached<Reusable<'static>, _>> {
     salsa::with_query(db, |query| {
         {
-    let revision = u32::from(source.value(db));
-    (0..1024)
-        .map(|number| Reusable::new(db, source, revision * 1024 + number))
+            let revision = u32::from(source.value(db));
+            (0..1024)
+                .map(|number| Reusable::new(db, source, revision * 1024 + number))
+                .collect::<Vec<_>>()
+        }
+        .into_iter()
+        .map(|made| query.detach(query.adopt(made).unwrap()))
         .collect()
-}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
     })
     .unwrap()
 }
@@ -469,7 +472,7 @@ fn slot_reuse_detaches_old_generations_before_indexing_new_memos() {
         db.memo_keys(&["reused_payload"]);
         for key in keys(&db, source) {
             reused |= key.id().generation() > 0;
-            markers.push(Arc::downgrade(&reused_payload(&db, *key.to_db(db)).alive));
+            markers.push(Arc::downgrade(&reused_payload(&db, key.to_db(&db)).alive));
         }
     }
     assert!(reused, "fixture must exercise real slot reclamation");
@@ -497,18 +500,22 @@ fn assigned(_db: &impl Needs, _key: Assigned<'_>) -> Payload {
 #[salsa::tracked(returns(copy))]
 fn assign(db: &impl Needs, source: Source) -> salsa::Detached<Assigned<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    let key = Assigned::new(db, source);
-    assigned::specify(
-        db,
-        key,
-        Payload {
-            bytes: vec![source.value(db); 128],
-            alive: Arc::new(()),
-        },
-    );
-    key
-}).unwrap())
+        query.detach(
+            query
+                .adopt({
+                    let key = Assigned::new(db, source);
+                    assigned::specify(
+                        db,
+                        key,
+                        Payload {
+                            bytes: vec![source.value(db); 128],
+                            alive: Arc::new(()),
+                        },
+                    );
+                    key
+                })
+                .unwrap(),
+        )
     })
     .unwrap()
 }
@@ -522,7 +529,7 @@ fn assigned_values_refuse_retirement_without_changing_revision() {
     let _fixture = FIXTURE.lock().unwrap();
     let (mut db, root, source, _) = fixture();
     salsa::register_query_ownership::<assigned, Db>(&mut db, assigned_owners).unwrap();
-    let alive = Arc::downgrade(&assigned(&db, assign(&db, source).to_db(db)).alive);
+    let alive = Arc::downgrade(&assigned(&db, assign(&db, source).to_db(&db)).alive);
     let revision = db.zalsa().current_revision();
     let report = salsa::retire_owned_values(&mut db, &[root]);
     assert_eq!(

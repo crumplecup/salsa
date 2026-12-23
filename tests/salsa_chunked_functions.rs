@@ -57,9 +57,10 @@ fn derived<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
 #[salsa::tracked(returns(ref))]
 fn keys(db: &impl Needs) -> Vec<salsa::Detached<Key<'static>, _>> {
     salsa::with_query(db, |query| {
-        {
-    (0..KEYS).map(|n| Key::new(db, n)).collect()
-}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+        { (0..KEYS).map(|n| Key::new(db, n)).collect::<Vec<_>>() }
+            .into_iter()
+            .map(|made| query.detach(query.adopt(made).unwrap()))
+            .collect()
     })
     .unwrap()
 }
@@ -67,7 +68,7 @@ fn keys(db: &impl Needs) -> Vec<salsa::Detached<Key<'static>, _>> {
 /// Every memo asked for, as the queries of a run that uses what it restored do.
 fn read_all(db: &Db) {
     for key in keys(db) {
-        derived(db, *key.to_db(db));
+        derived(db, key.to_db(db));
     }
 }
 

@@ -104,7 +104,7 @@ fn assert_unpublished_during_cleanup(non_reusable: bool) {
             // Values interned outside queries are non-reusable.
             Value::new(&writer_db, SameShard(1))
         } else {
-            intern(&writer_db, input).to_db(&db)
+            intern(&writer_db, input).to_db(&writer_db)
         };
         assert_eq!(replacement.value(&writer_db), SameShard(1));
         replacement.as_id()
@@ -176,9 +176,11 @@ fn database(on_discard: OnDiscard) -> TestDb {
 #[salsa::tracked(returns(copy))]
 fn intern(db: &impl Needs, input: Input) -> salsa::Detached<Value<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    Value::new(db, SameShard(input.value(db)))
-}).unwrap())
+        query.detach(
+            query
+                .adopt({ Value::new(db, SameShard(input.value(db))) })
+                .unwrap(),
+        )
     })
     .unwrap()
 }

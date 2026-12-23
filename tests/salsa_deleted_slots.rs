@@ -7,7 +7,6 @@
 //! and not as though the live ones were allocated one after the other, or it cannot be restored at all, and a run that
 //! flipped a cfg and put it back (which makes and deletes the modules only one cfg has) starts again from nothing.
 
-use salsa::plumbing::AsId;
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
@@ -42,13 +41,19 @@ impl Database for Db {}
 fn modules(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
     salsa::with_query(db, |query| {
         {
-    let names: &[usize] = if Source::get(db).value(db) == 2 {
-        &[0, 2, 3]
-    } else {
-        &[0, 1, 2, 3]
-    };
-    names.iter().map(|name| Module::new(db, *name)).collect()
-}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+            let names: &[usize] = if Source::get(db).value(db) == 2 {
+                &[0, 2, 3]
+            } else {
+                &[0, 1, 2, 3]
+            };
+            names
+                .iter()
+                .map(|name| Module::new(db, *name))
+                .collect::<Vec<_>>()
+        }
+        .into_iter()
+        .map(|made| query.detach(query.adopt(made).unwrap()))
+        .collect()
     })
     .unwrap()
 }

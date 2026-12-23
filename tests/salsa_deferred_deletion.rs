@@ -6,7 +6,7 @@
 //! modules the first has read in the same revision. A struct that was read in a revision cannot be deleted in it (what read
 //! it may still hold it), so the deletion is left for a later revision.
 
-use salsa::plumbing::{AsId, FromId};
+use salsa::plumbing::FromId;
 use salsa::{Database, Setter, Storage};
 
 trait Needs:
@@ -41,13 +41,19 @@ impl Database for Db {}
 fn modules(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
     salsa::with_query(db, |query| {
         {
-    let names: &[usize] = if Source::get(db).value(db) == 2 {
-        &[0, 2, 3]
-    } else {
-        &[0, 1, 2, 3]
-    };
-    names.iter().map(|name| Module::new(db, *name)).collect()
-}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+            let names: &[usize] = if Source::get(db).value(db) == 2 {
+                &[0, 2, 3]
+            } else {
+                &[0, 1, 2, 3]
+            };
+            names
+                .iter()
+                .map(|name| Module::new(db, *name))
+                .collect::<Vec<_>>()
+        }
+        .into_iter()
+        .map(|made| query.detach(query.adopt(made).unwrap()))
+        .collect()
     })
     .unwrap()
 }
