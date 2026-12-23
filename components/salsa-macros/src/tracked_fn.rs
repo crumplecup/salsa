@@ -109,7 +109,10 @@ impl Macro {
             .iter()
             .map(|&ty| with_db_lifetime(ty))
             .collect::<Vec<_>>();
-        let output_ty = with_db_lifetime(&self.output_ty(&db_lt, &item)?);
+        let output_as_written = self.output_ty(&db_lt, &item)?;
+        // What a check of the output that does not depend on the database is made of: the type with `_` written as `()`.
+        let assert_ty = crate::xform::infer_to_unit(&output_as_written);
+        let output_ty = with_db_lifetime(&output_as_written);
         let (cycle_recovery_fn, cycle_recovery_initial, cycle_recovery_strategy) =
             self.cycle_recovery()?;
         let is_specifiable = self.args.specify.is_some();
@@ -245,7 +248,7 @@ impl Macro {
             || (cfg!(feature = "persistence") && matches!(function_type, FunctionType::Constant));
 
         let assert_output_is_salsa_value_or_static = if requires_salsa_value {
-            crate::salsa_value::assert_salsa_value_or_static(&db_lt, &zalsa, &DB, &output_ty)
+            crate::salsa_value::assert_salsa_value_or_static(&db_lt, &zalsa, &assert_ty)
         } else {
             quote! {}
         };

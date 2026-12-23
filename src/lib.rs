@@ -440,7 +440,7 @@ pub use self::cycle::Cycle;
 pub use self::database::MemoryUsageExt;
 #[cfg(feature = "persistence")]
 pub use self::database::PersistenceExt;
-pub use self::database::{Database, Exclusive, ScratchExt, Sole};
+pub use self::database::{Database, Exclusive, Identity, ScratchExt, Sole};
 #[cfg(feature = "persistence")]
 pub use self::database::{
     Measure, RestoreTransaction, Segment, SegmentHeader, SegmentKind, SegmentSink,

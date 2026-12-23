@@ -769,16 +769,6 @@ impl<Db: Database> Zalsa<Db> {
             .is_some_and(T::is_slot_type)
     }
 
-    /// The guard of the slot `id` names, or why it names none now: for a caller that holds no handle of the struct, so that the id
-    /// may be stale.
-    #[cfg_attr(feature = "persistence", inline(never))]
-    pub(crate) fn open_for<T: crate::salsa_struct::InDb<Db>>(
-        &self,
-        id: Id,
-    ) -> Result<SlotGuard<'_, T::Shape>, crate::Gone> {
-        T::open(self, id)
-    }
-
     /// Says that `id` names no slot of this storage, for the one who was given it as a handle of a struct of it: it is a handle of another
     /// database, or one that was made up.
     #[cold]

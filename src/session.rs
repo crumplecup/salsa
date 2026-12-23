@@ -171,12 +171,12 @@ impl<D, Db> Detached<D, Db> {
     }
 }
 
-impl<D: Detachable, Db: Database> Detached<D, Db> {
+impl<D: Detachable, Is> Detached<D, Is> {
     /// The struct, for as long as `db` is borrowed, when there is no session to attach it in (a query
     /// body, for one). The database is the one the handle is of, which its type says, so nothing is
     /// looked at; what is at the slot is looked at when it is read, as for any key.
     #[inline]
-    pub fn to_db<'db>(self, db: &'db Db) -> D::At<'db> {
+    pub fn to_db<'db, Db: Database + crate::Identity<Is = Is>>(self, db: &'db Db) -> D::At<'db> {
         let _ = db;
         <D::At<'db> as crate::id::FromId>::from_id(self.id)
     }
@@ -543,11 +543,11 @@ fn adopt_to<'s, 'b, S: crate::salsa_struct::InDb<Db> + AsId, Db: Database>(
 #[inline]
 fn attach_to<'s, 'b, S: Detachable + crate::salsa_struct::InDb<Db>, Db: Database>(
     zalsa: &'s Zalsa<Db>,
-    detached: Detached<S::Static, Db>,
+    detached: Detached<S::Static, <Db as crate::Identity>::Is>,
 ) -> Result<Branded<'s, 'b, S>, AttachError> {
     Ok(Branded {
         id: detached.id,
-        guard: zalsa.open_for::<S>(detached.id)?,
+        guard: S::open(zalsa, detached.id)?,
         _brand: Brand(PhantomData),
         _of: PhantomData,
     })
@@ -589,7 +589,10 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
 
     /// Names a key of this movement with no borrow, to keep or to send.
     #[inline]
-    pub fn detach<S: Detachable>(&self, key: Branded<'s, 'b, S>) -> Detached<S::Static, Db> {
+    pub fn detach<S: Detachable>(
+        &self,
+        key: Branded<'s, 'b, S>,
+    ) -> Detached<S::Static, <Db as crate::Identity>::Is> {
         Detached {
             id: key.id,
             _of: PhantomData,
@@ -601,7 +604,7 @@ impl<'s, 'b, Db: Database> Movement<'s, 'b, Db> {
     #[inline]
     pub fn attach<S: Detachable + crate::salsa_struct::InDb<Db>>(
         &self,
-        detached: Detached<S::Static, Db>,
+        detached: Detached<S::Static, <Db as crate::Identity>::Is>,
     ) -> Result<Branded<'s, 'b, S>, AttachError> {
         attach_to(self.zalsa, detached)
     }
@@ -901,7 +904,10 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
 
     /// Names a key of this session with no borrow, to keep or to send.
     #[inline]
-    pub fn detach<S: Detachable>(&self, key: Branded<'s, 'b, S>) -> Detached<S::Static, Db> {
+    pub fn detach<S: Detachable>(
+        &self,
+        key: Branded<'s, 'b, S>,
+    ) -> Detached<S::Static, <Db as crate::Identity>::Is> {
         Detached {
             id: key.id,
             _of: PhantomData,
@@ -913,7 +919,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     #[inline]
     pub fn attach<S: Detachable + crate::salsa_struct::InDb<Db>>(
         &self,
-        detached: Detached<S::Static, Db>,
+        detached: Detached<S::Static, <Db as crate::Identity>::Is>,
     ) -> Result<Branded<'s, 'b, S>, AttachError> {
         attach_to(self.zalsa, detached)
     }

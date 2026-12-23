@@ -227,6 +227,10 @@ impl DbMacro {
             const _: () = {
                 use salsa::plumbing as #zalsa;
 
+                impl salsa::Identity for #db {
+                    type Is = #db;
+                }
+
                 impl #zalsa::HasStorage for #db {
                     #[inline(always)]
                     fn storage(&self) -> &#zalsa::Storage<Self> {

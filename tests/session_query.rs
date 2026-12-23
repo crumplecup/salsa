@@ -7,6 +7,7 @@ use salsa::{Detached, Setter};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Cell>
     + salsa::Has<Node<'static>>
     + salsa::Has<make_node>

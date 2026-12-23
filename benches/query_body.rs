@@ -14,6 +14,8 @@ use salsa::Setter;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<nested_kept>
     + salsa::Has<Cell>
     + salsa::Has<Round>
     + salsa::Has<Cells>
@@ -24,7 +26,16 @@ trait Needs:
 {
 }
 
-#[salsa::db(jars(Cell, Round, Cells, nested, nested_query, nested_proof, root))]
+#[salsa::db(jars(
+    Cell,
+    Round,
+    Cells,
+    nested,
+    nested_query,
+    nested_proof,
+    nested_kept,
+    root
+))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -60,6 +71,9 @@ struct Cells {
     list: Vec<Cell>,
     #[returns(copy)]
     round: usize,
+    /// The same cells, as handles with no lifetime: what a memo holds when its handles are not `'db`.
+    #[returns(ref)]
+    kept: Vec<salsa::Detached<Cell, TestDb>>,
 }
 
 #[salsa::tracked(returns(copy))]
@@ -99,6 +113,22 @@ fn nested_proof<'db, 'b>(
         .sum()
 }
 
+/// The same, with the handles kept with no lifetime: a field of a struct holds `Detached<Cell, TestDb>`, and this query is generic over its
+/// database and reads it, because its trait says which database that is (`Identity<Is = TestDb>`).
+#[salsa::tracked(returns(copy))]
+#[inline(never)]
+fn nested_kept<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    cells: salsa::Branded<'db, 'b, Cells>,
+) -> usize {
+    let cells = query.slotted(cells);
+    let _ = Cells::round_in(cells, query);
+    Cells::kept_in(cells, query)
+        .iter()
+        .map(|&kept| *root::in_query(query, query.attach::<Cell>(kept).unwrap()))
+        .sum()
+}
+
 #[inline(never)]
 fn warm(db: &TestDb, cells: &[Cell]) -> usize {
     cells.iter().map(|&cell| root(db, cell)).sum()
@@ -122,6 +152,10 @@ fn rerun(db: &mut TestDb, round: Round, cells: Cells, rounds: usize, mode: Mode)
                 cells.set_round(db).to(r + 1);
                 nested_proof(db, cells)
             }
+            Mode::Kept => {
+                cells.set_round(db).to(r + 1);
+                nested_kept(db, cells)
+            }
         };
     }
     sum
@@ -132,6 +166,7 @@ enum Mode {
     Plain,
     Query,
     Proof,
+    Kept,
 }
 
 fn main() {
@@ -139,6 +174,7 @@ fn main() {
     let mode = match args.next().as_deref() {
         Some("query") => Mode::Query,
         Some("proof") => Mode::Proof,
+        Some("kept") => Mode::Kept,
         _ => Mode::Plain,
     };
     let rounds: usize = args.next().and_then(|it| it.parse().ok()).unwrap_or(1);
@@ -149,7 +185,13 @@ fn main() {
     let expected: usize = (0..count).map(|value| value + 1).sum();
     assert_eq!(warm(&db, &list), expected);
     let round = Round::new(&db, 0);
-    let cells = Cells::new(&db, list, 0);
+    let kept: Vec<salsa::Detached<Cell, TestDb>> = salsa::with_session(&db, |session| {
+        list.iter()
+            .map(|&cell| session.detach(session.adopt(cell).unwrap()))
+            .collect()
+    })
+    .unwrap();
+    let cells = Cells::new(&db, list, 0, kept);
     assert_eq!(
         black_box(rerun(&mut db, round, cells, rounds, mode)),
         expected * rounds

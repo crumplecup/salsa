@@ -10,6 +10,23 @@ use syn::visit_mut::VisitMut;
 /// function that is generic over its database, so the function says it, the way it says `'db` where a lifetime is elided.
 pub(crate) struct InferToDb<'a>(pub(crate) &'a syn::Ident);
 
+/// The type with each `_` written as `()`: what a check of the type that does not depend on the database is made of.
+pub(crate) fn infer_to_unit(ty: &syn::Type) -> syn::Type {
+    struct Unit;
+    impl syn::visit_mut::VisitMut for Unit {
+        fn visit_type_mut(&mut self, ty: &mut syn::Type) {
+            if matches!(ty, syn::Type::Infer(_)) {
+                *ty = syn::parse_quote!(());
+            } else {
+                syn::visit_mut::visit_type_mut(self, ty);
+            }
+        }
+    }
+    let mut ty = ty.clone();
+    Unit.visit_type_mut(&mut ty);
+    ty
+}
+
 impl InferToDb<'_> {
     pub fn in_type(mut self, ty: &syn::Type) -> syn::Type {
         let mut ty = ty.clone();
@@ -22,7 +39,7 @@ impl syn::visit_mut::VisitMut for InferToDb<'_> {
     fn visit_type_mut(&mut self, ty: &mut syn::Type) {
         if matches!(ty, syn::Type::Infer(_)) {
             let db = self.0;
-            *ty = syn::parse_quote!(#db);
+            *ty = syn::parse_quote!(<#db as ::salsa::Identity>::Is);
         } else {
             syn::visit_mut::visit_type_mut(self, ty);
         }

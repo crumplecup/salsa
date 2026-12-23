@@ -4,9 +4,19 @@ use crate::zalsa::{IngredientIndex, ZalsaDatabase};
 use crate::zalsa_local::CancellationToken;
 use crate::{Durability, Revision};
 
+/// The type that names a database's storage: what a handle that is kept (a [`Detached`](crate::Detached)) says it is of.
+///
+/// It is the type of the database itself, and made by `#[salsa::db]`; it is a trait so that a trait of yours that is the bound of a function
+/// that is generic over its database can say which database that is, `trait Needs: salsa::Database + salsa::Identity<Is = MyDb>`, and a
+/// handle that the function reads from a field of a struct (`Detached<Cell, MyDb>`) is then the handle it returns (`Detached<Cell, _>`).
+pub trait Identity {
+    /// The database whose storage this is.
+    type Is: 'static;
+}
+
 /// The trait implemented by all Salsa databases.
 /// You can create your own subtraits of this trait using the `#[salsa::db]`(`crate::db`) procedural macro.
-pub trait Database: Send + ZalsaDatabase {
+pub trait Database: Send + ZalsaDatabase + Identity {
     /// Enforces the configured eviction policies for all tracked functions.
     ///
     /// Like [`Self::trigger_lru_eviction`], this cancels running queries and

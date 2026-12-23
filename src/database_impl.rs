@@ -35,6 +35,10 @@ impl<L: Jars<Self>> DatabaseImpl<L> {
     }
 }
 
+impl<L: Jars<Self>> crate::Identity for DatabaseImpl<L> {
+    type Is = Self;
+}
+
 impl<L: Jars<Self>> Database for DatabaseImpl<L> {}
 
 impl<L: Jars<Self>> crate::storage_layout::HasJars for DatabaseImpl<L> {

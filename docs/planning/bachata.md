@@ -1189,6 +1189,14 @@ generic over `impl Needs` cannot read it (E0308), so a query that reads such a f
 `SharedBox` publication check (`delete.rs`) still compares a nonce and can become a type the same way; the interned kind's fields and
 memos holding lifetime-free handles, which is what removes `Retained`/`SalsaValue`, is next.
 
+**The generic-database tension, closed (2026-12-23).** `salsa::Identity { type Is }` is made by `#[salsa::db]` (`Is` is the database's own type) and
+is a supertrait of `Database`, so a trait of yours can pin it: `trait Needs: salsa::Database + salsa::Identity<Is = MyDb>`. A field that holds
+`Detached<Cell, MyDb>` is then the handle a query generic over `impl Needs` reads and attaches (`Detached<_, <DB as Identity>::Is>`, which is
+what the macro writes for `_`), with no change to how the query is written. Measured (`nested_kept_256` against `nested_proof_256`, same
+binary, instructions per round): **240,410 for both**: a stored lifetime-free handle, attached, costs the same as the branded key. The
+15 instructions of the first measurement were the nonce compare (3) and an out-of-line `open_for` (12; attach calls the kind's own inline
+`open`, which is total for the immortal kinds and so for interned and input structs).
+
 What cannot ride in a plain `&Db` is a generative brand: `'b` has to be fresh per door, which is a closure (`with_session`, `with_query`) and
 not a value, so a plain `&Db` can only be turned into a proof at an entry, never carry one. What that leaves for the plain door is the
 `foreign_handle`/`foreign_struct` panic, which goes with the last plain door (a read that takes `&Db`), and not an `unsafe`.
