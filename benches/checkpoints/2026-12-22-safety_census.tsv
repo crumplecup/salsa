@@ -1,0 +1,10 @@
+0e74823ef5	salsa::unsafe_block	64
+0e74823ef5	salsa::unsafe_fn	9
+0e74823ef5	salsa::unsafe_trait	4
+0e74823ef5	salsa::unsafe_impl	13
+0e74823ef5	salsa::unsafe_marker	51
+0e74823ef5	salsa::panic_explicit	36
+0e74823ef5	salsa::panic_assert	28
+0e74823ef5	salsa::panic_debug	59
+0e74823ef5	salsa::panic_expect	36
+0e74823ef5	salsa::panic_unwrap	14

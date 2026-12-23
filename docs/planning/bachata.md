@@ -1112,11 +1112,26 @@ would only add that a number made by one table is not read in another, which no 
 check from `read` to a validating constructor is a move and not a removal (the rule: a check that moves is the pattern applied wrong). What
 the typed context did remove: the thread-local, three erased maps (`shared`, scratch, `local`), and the `unwrap`s of "a scope was given".
 
-### Done so far
+### Where the salsa work stands at the wrap-up (2026-12-22, `HEAD`)
 
-Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
-`Query`/`Made` (specify looks for neither query nor struct); `with_query` typed; ingredient capabilities as views
-(`Dependable`, `Deletable`, function view; 12 panics); shuttle as `--cfg`; error sizes locked.
+Census (`benches/checkpoints/2026-12-22-safety_census.tsv`, `src` and `components`), against the first count of this work (`3c35489e48`,
+`2026-12-16-safety_census.tsv`): `unsafe` blocks 179 -> 64, `unsafe impl` 25 -> 13, explicit panics 92 -> 36, `assert` 59 -> 28, `expect`
+63 -> 36, `unwrap` 42 -> 14. The step commits carry their own instruction tables (all neutral or better: see the `.tsv` files by date).
+
+Done: identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads; `Query`/`Made`; capability views;
+the origin read once (`Decoded`) and its panics made total; the cycle strategy as a type; the accumulated map and the spill store typed;
+`Persist` and the rows context in the call, with the thread-local deleted; error sizes locked; shuttle as `--cfg`; the proc-macro audit.
+
+Open, by name, and what each would change for a client:
+- **Typed output edge** (`QueryEdge::output(DatabaseKeyIndex<Function>)`): a restored edge carries no registry proof of its kind, so the kind
+  is still checked where it is used (`mark_validated_output` is total, no longer a `debug_assert`). Needs a restore-side proof; internal.
+- **`Held` proper** (the spill table returns the stored value): internal.
+- **`HasStorage` with one accessor** (the shared and exclusive views derived from it): changes the unsafe trait the derive implements; a client
+  that implements it by hand is affected, `#[salsa::db]` is not.
+- **Supertype `from_id` expect and the proc-macro `TypeId` cast / `LEAF_TYPE_IDS`** (the identity pillar): internal to the generated code.
+- **The storage brand on the plain path (pillar 1), liveness on the plain path (2), `views`/markers (3), `Reader<'e>` (6), frozen-field setters
+  and `attach` (7):** not started. Pillar 1 puts a lifetime on `Id` and the handles, which is a change to every client's types, so it is the
+  one of these that the RA port should know about before it begins; the others are inside salsa.
 
 ## Measuring in rust-analyzer
 
