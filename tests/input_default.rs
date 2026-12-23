@@ -23,31 +23,34 @@ struct MyInput {
 #[test]
 fn new_constructor() {
     let db = TestDb::default();
-
-    let input = MyInput::new(&db, true);
-
-    assert!(input.required(&db));
-    assert_eq!(input.optional(&db), 0);
+    salsa::with_session(&db, |session| {
+        let input = MyInput::new_in(session, true);
+        assert!(MyInput::required_in(input, session));
+        assert_eq!(MyInput::optional_in(input, session), 0);
+    })
+    .unwrap();
 }
 
 #[test]
 fn builder_specify_optional() {
     let db = TestDb::default();
-
-    let input = MyInput::builder(true).optional(20).new(&db);
-
-    assert!(input.required(&db));
-    assert_eq!(input.optional(&db), 20);
+    salsa::with_session(&db, |session| {
+        let input = MyInput::builder(true).optional(20).new_in(session);
+        assert!(MyInput::required_in(input, session));
+        assert_eq!(MyInput::optional_in(input, session), 20);
+    })
+    .unwrap();
 }
 
 #[test]
 fn builder_default_optional_value() {
     let db = TestDb::default();
-
-    let input = MyInput::builder(true)
-        .required_durability(Durability::HIGH)
-        .new(&db);
-
-    assert!(input.required(&db));
-    assert_eq!(input.optional(&db), 0);
+    salsa::with_session(&db, |session| {
+        let input = MyInput::builder(true)
+            .required_durability(Durability::HIGH)
+            .new_in(session);
+        assert!(MyInput::required_in(input, session));
+        assert_eq!(MyInput::optional_in(input, session), 0);
+    })
+    .unwrap();
 }

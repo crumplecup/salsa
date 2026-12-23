@@ -5,7 +5,11 @@
 use salsa::Setter;
 
 trait Needs:
-    salsa::Database + salsa::Has<MyInput> + salsa::Has<TrackedStruct<'static>> + salsa::Has<tracked_fn>
+    salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<MyInput>
+    + salsa::Has<TrackedStruct<'static>>
+    + salsa::Has<tracked_fn>
 {
 }
 
@@ -32,30 +36,37 @@ struct TrackedStruct<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(
-    db: &impl Needs,
-    input: MyInput,
-) -> Option<salsa::Detached<TrackedStruct<'static>, _>> {
-    salsa::with_query(db, |query| {
-        {
-            if input.field(db) == 1 {
-                Some(TrackedStruct::new(db, 1))
-            } else {
-                None
-            }
-        }
-        .map(|made| query.detach(query.adopt(made).unwrap()))
-    })
-    .unwrap()
+fn tracked_fn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> Option<salsa::Detached<TrackedStruct<'static>, TestDb>> {
+    if MyInput::field_in(query.slotted(input), query) == 1 {
+        Some(query.detach(TrackedStruct::new_in(query, 1).slotted().key()))
+    } else {
+        None
+    }
 }
 
 #[test]
 fn execute() {
     let mut db = TestDb::default();
-    let input = MyInput::new(&db, 1);
-    assert!(tracked_fn(&db, input).is_some());
+
+    let input = salsa::with_session(&db, |session| {
+        session.detach(MyInput::new_in(session, 1).key()).to_db(&db)
+    })
+    .unwrap();
+    let run = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            tracked_fn::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
+
+    assert!(run(&db).is_some());
+
     input.set_field(&mut db).to(0);
-    assert_eq!(tracked_fn(&db, input), None);
+    assert_eq!(run(&db), None);
+
     input.set_field(&mut db).to(1);
-    assert!(tracked_fn(&db, input).is_some());
+    assert!(run(&db).is_some());
 }

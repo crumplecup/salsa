@@ -4,7 +4,11 @@ use salsa::Setter;
 use test_log::test;
 
 trait Needs:
-    salsa::Database + salsa::Has<MyInput> + salsa::Has<MyTracked<'static>> + salsa::Has<the_fn>
+    salsa::Database
+    + salsa::Identity<Is = TestDb>
+    + salsa::Has<MyInput>
+    + salsa::Has<MyTracked<'static>>
+    + salsa::Has<the_fn>
 {
 }
 
@@ -48,16 +52,34 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn the_fn(db: &impl Needs, input: MyInput) {
-    let tracked0 = MyTracked::new(db, BadEq::from(input.field(db)));
-    assert_eq!(tracked0.field(db).field, input.field(db));
+fn the_fn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) {
+    let field = MyInput::field_in(query.slotted(input), query);
+    let tracked0 = MyTracked::new_in(query, BadEq::from(field));
+    assert_eq!(MyTracked::field_in(tracked0.slotted(), query).field, field);
 }
 
 #[test]
 fn execute() {
     let mut db = TestDb::default();
-    let input = MyInput::new(&db, true);
-    the_fn(&db, input);
+
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(MyInput::new_in(session, true).key())
+            .to_db(&db)
+    })
+    .unwrap();
+    let run = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            the_fn::in_session(session, session.adopt(input).unwrap());
+        })
+        .unwrap()
+    };
+
+    run(&db);
+
     input.set_field(&mut db).to(false);
-    the_fn(&db, input);
+    run(&db);
 }
