@@ -119,9 +119,6 @@ impl Macro {
         let untracked_options = salsa_struct.untracked_options();
 
         let field_tys = salsa_struct.field_tys();
-        let field_erasures = (0..field_tys.len())
-            .map(|index| crate::salsa_value::field_erasure(&zalsa, index))
-            .collect::<Vec<_>>();
         let tracked_tys = salsa_struct.tracked_tys();
         let untracked_tys = salsa_struct.untracked_tys();
 
@@ -176,7 +173,6 @@ impl Macro {
                     untracked_getters_in: [#(#untracked_session_getter_ids),*],
 
                     field_tys: [#(#field_tys),*],
-                    field_erasures: [#({ #field_erasures }),*],
                     tracked_tys: [#(#tracked_tys),*],
                     untracked_tys: [#(#untracked_tys),*],
 

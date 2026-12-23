@@ -1271,6 +1271,14 @@ the compiler is the check: a `'db` in a stored type is a compile error. `unsafe 
 Ports that were not mechanical: `compile-pass/tracked-methods.rs` outputs are `Things<'static>`; persistence tests that restore while the saving
 database is alive now `drop(db)` first (`salsa_rows`, `session_cancellation`: the lease rule, same lesson as above).
 
-Left: `Erasure`/`Family` still carry the 4 transmutes (next: make `Configuration::Output`/`Fields` lifetime-free, no GAT), `frozen.rs`/`scratch.rs`
-use `Family`; the plain doors; a diagnostic that names the field or output (the compile-fail `tracked_fn_return_ref` says "higher-ranked
-lifetime error" at the attribute).
+**Done (2026-12-23, erasure): `Erasure` and its four transmutes are gone.** `Configuration::Output` (function) and `Fields` (interned,
+tracked) are plain `'static` associated types, not GATs: nothing is erased or restored, `fields_erasure`/`output_erasure`, `to_internal_data`
+and `from_internal_data` are deleted, and so are the macro-generated families. `Family` lives in `frozen.rs` (its only user besides `scratch`,
+which has its own `At`). A `'db` in a stored type is now "use of undeclared lifetime" at the user's own type
+(`tests/compile-fail/tracked_fn_return_ref.stderr`), which closes the diagnostic item. `transmute` in src: 6 → 2 (`frozen::shrink`, one more).
+A tracked fn in a trait impl cannot return `Self::Output` when the trait is generic over `'db` (`tracked_assoc_fn` returns `u32`).
+
+Lease fallout, again: 19 tests in `salsa_container`, `salsa_container_sets`, `salsa_persist`, `salsa_owner_index`, `salsa_spill_errors` (and
+`salsa_rows`, `session_cancellation`) kept two databases of one type alive; fixed with `drop(db)`. The full suite (917 tests, all features) passes.
+
+Left: the plain doors; `frozen::shrink` and `scratch` casts; `Detached` Debug naming the struct.

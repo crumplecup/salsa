@@ -20,7 +20,7 @@ where
 {
     /// Specify the value for `key` *and* record that we did so.
     /// Used for explicit calls to `specify`, but not needed for pre-declared tracked struct fields.
-    pub fn specify_and_record(self, db: &'db C::DbView, key: Id, value: C::Output<'db>)
+    pub fn specify_and_record(self, db: &'db C::DbView, key: Id, value: C::Output)
     where
         C::Input<'db>: TrackedStructInDb<C::DbView>,
     {
@@ -54,7 +54,7 @@ where
         self,
         query: &crate::session::Query<'db, '_, C::DbView>,
         key: Id,
-        value: C::Output<'db>,
+        value: C::Output,
     ) where
         C::Input<'db>: TrackedStructInDb<C::DbView>,
     {
@@ -82,7 +82,7 @@ where
         self,
         zalsa_local: &'db crate::zalsa_local::DbLocal<C::DbView>,
         key: Id,
-        value: C::Output<'db>,
+        value: C::Output,
         (active_query_key, current_deps, cycle_heads): (DatabaseKeyIndex, Stamp, CycleHeads),
         #[cfg(feature = "persistence")] ownership: Option<Box<crate::ownership::MemoOwnership>>,
     ) {

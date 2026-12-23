@@ -131,6 +131,7 @@ fn the_sets_of_memos_are_not_written_again_after_no_change_a_new_memo_or_a_new_r
     );
 
     // Nothing changed, and every memo is read as a host reads them.
+    drop(db);
     let (file, mut db) = restored(&paths[0]);
     for &node in &members {
         member(&db, node);
@@ -139,6 +140,7 @@ fn the_sets_of_memos_are_not_written_again_after_no_change_a_new_memo_or_a_new_r
     eprintln!("nothing changed: {}", written(&again));
 
     // One new memo, and so one new set.
+    drop(db);
     let (file, mut db) = restored(&paths[1]);
     let extra = Node::new(&db, 7);
     member(&db, extra);
@@ -147,6 +149,7 @@ fn the_sets_of_memos_are_not_written_again_after_no_change_a_new_memo_or_a_new_r
 
     // An input that nothing reads is changed, so there is a new revision and no memo's value changes: each memo that is read
     // is verified in it, and says what it said.
+    drop(db);
     let (file, mut db) = restored(&paths[2]);
     let unrelated = Node::new(&db, 0);
     unrelated.set_value(&mut db).to(5);
@@ -220,6 +223,7 @@ fn a_save_says_why_it_encodes_what_it_does() {
     save(&mut db, b"", None, &paths[0]).unwrap();
 
     // Nothing changed: every ingredient is copied whole, so there is nothing to say of why anything was encoded.
+    drop(db);
     let (file, mut db) = restored(&paths[0]);
     for &node in &members {
         member(&db, node);
@@ -229,6 +233,7 @@ fn a_save_says_why_it_encodes_what_it_does() {
 
     // A node is made, and read through `member`: the ingredient of nodes is touched by the line that makes an input, and the
     // memos are encoded, which says whether the table of sets and each memo are as they were.
+    drop(db);
     let (file, mut db) = restored(&paths[1]);
     let extra = Node::new(&db, 7);
     member(&db, extra);
@@ -276,6 +281,7 @@ fn a_table_that_sets_were_added_to_restores_what_was_saved_over_generations() {
 
     // Each generation restores the last file, adds nodes (so memos with sets of their own, which are added to the table as a
     // piece), saves, and the next generation reads everything that was saved, and nothing runs again.
+    drop(db);
     for generation in 1..=4usize {
         let (file, mut db) = restored(&path);
         let ran = RAN.load(Ordering::Relaxed);
@@ -356,6 +362,7 @@ fn unread_memos_are_not_written_again(high: bool) {
 
     // A new revision, in which nothing is read: a host that restored a database and changed one thing it does not read
     // through the memos, and saved again.
+    drop(db);
     let (file, mut db) = restored(&paths[0]);
     unrelated.set_value(&mut db).to(5);
     let stats = save(&mut db, b"", Some(&file), &paths[1]).unwrap();
@@ -377,6 +384,7 @@ fn unread_memos_are_not_written_again(high: bool) {
     );
 
     // And what was saved is as good: nothing runs when it is read.
+    drop(db);
     let (_, db) = restored(&paths[1]);
     let ran = RAN.load(Ordering::Relaxed);
     for (n, &node) in members.iter().enumerate() {
@@ -416,6 +424,7 @@ fn certifying_memos_looks_at_each_edge_of_the_sets_once_and_not_once_for_each_se
 
     // A new revision, and nothing read: each memo has a set of its own that is the whole group and a node, and none of them has
     // been shown to be current.
+    drop(db);
     let (_, mut db) = restored(&path);
     unrelated.set_value(&mut db).to(5);
     let report = salsa::Database::certify_unchanged_memos(&mut db);
@@ -455,6 +464,7 @@ fn a_save_after_an_edit_says_where_its_time_went() {
     save(&mut db, b"", None, &paths[0]).unwrap();
 
     // One node a memo reads of its own is changed, and everything is read as a host does.
+    drop(db);
     let (file, mut db) = restored(&paths[0]);
     members[17].set_value(&mut db).to(5);
     for &node in &members {

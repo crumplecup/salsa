@@ -202,49 +202,14 @@ This reference is linked to `db` and remains valid so long as the
 ## The `'db` lifetime at rest
 
 Salsa stores tracked and interned fields and memoized query results after the particular `&'db DB`
-borrow that produced them has ended. Internally, Salsa erases that lifetime while the value is in
-storage and restores the current database lifetime when the value is accessed again. The unsafe
-ingredient `Configuration` traits guarantee that their `Output<'db>` or `Fields<'db>` associated
-types can be stored with `'db` replaced by `'static` and later restored. The generated unsafe
-implementations are justified by checking that every lifetime-dependent value implements
-`SalsaValue`. This is the boundary that makes rebranding sound: an older value must remain safe to
-retain and use in a later revision, including through safe operations such as `PartialEq`.
+borrow that produced them has ended, so everything it stores is `'static`: the `Configuration`
+traits' `Output` and `Fields` types are not generic over `'db`, and the compiler rejects a stored
+type that names it. No lifetime is erased or restored, and there is no marker trait to implement.
 
-`#[derive(salsa::SalsaValue)]` checks the guarantee structurally. A field whose type is
-unconditionally `'static` is accepted directly. A field that borrows for `'db`, or is otherwise
-not `'static`, must implement `SalsaValue`. A direct database-lifetime reference such as `&'db T`
-does not implement the trait because its referent may be changed or freed in a later revision.
-Salsa handles do implement it because access to their data goes back through the current database
-state.
-
-The derive supports types with at most one lifetime parameter, as well as type and const
-parameters. Generated implementations require generic field types to implement `SalsaValue`.
-Retention proofs are supported by `derive(SalsaValue)` and on tracked and interned struct fields;
-input fields do not support them.
-
-On a type using `derive(SalsaValue)`, conditional proofs add predicates to the generated
-`SalsaValue` implementation, narrowing the generic instantiations that implement the trait. Tracked
-and interned structs do not support type or const parameters, so their predicates are instead
-verified for every database lifetime by the generated field assertions. When an unmodifiable field
-type cannot implement `SalsaValue`, a conditional proof can replace the field check with narrower
-predicates:
-
-```rust,ignore
-#[derive(salsa::SalsaValue)]
-struct QueryValue<T> {
-    #[salsa_value(unsafe(prove(T: salsa::SalsaValue)))]
-    value: ForeignContainer<T>,
-}
-```
-
-The predicates are added to the generated implementation, so `QueryValue<T>` only implements
-`SalsaValue` when `T` does. The compiler verifies that premise; the author asserts that the premise
-implies `ForeignContainer<T>` remains valid when Salsa retains it across revisions and rebinds its
-database lifetime.
-
-An unconditional `#[salsa_value(unsafe(prove_safe_to_retain_manually))]` proof skips the structural
-check without adding predicates. The author must ensure the field is safe for every generic
-instantiation accepted by the enclosing type.
+A value that refers to a salsa struct stores a `salsa::Detached`, a lifetime-free typed handle.
+It is opened again with `Detached::to_db` (or, inside a query, `Query::open`), which goes back
+through the current database state, so a handle from an older revision is checked where it is read
+and not trusted.
 
 ## Updating tracked struct fields across revisions
 

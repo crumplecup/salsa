@@ -118,6 +118,7 @@ fn shared_and_unconfigured_queries_do_not_allocate_owner_buckets() {
     let source = Source::new(&db, vec![], 1);
     first(&db, Arguments::new(&db, source, 0));
     assert_eq!(salsa::owner_index_stats(&mut db).shared, 1);
+    drop(db);
     let mut plain = Db::default();
     let source = Source::new(&plain, vec![source.as_id()], 2);
     first(&plain, Arguments::new(&plain, source, 0));

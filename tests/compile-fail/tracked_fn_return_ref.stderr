@@ -1,23 +1,24 @@
-error: higher-ranked lifetime error
-  --> tests/compile-fail/tracked_fn_return_ref.rs:15:1
+error[E0261]: use of undeclared lifetime name `'db`
+  --> tests/compile-fail/tracked_fn_return_ref.rs:16:72
    |
 15 | #[salsa::tracked]
-   | ^^^^^^^^^^^^^^^^^
-   |
-   = note: this error originates in the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)
+   | ----------------- lifetime `'db` is missing in item created through this procedural macro
+16 | fn tracked_fn_return_ref<'db>(db: &'db impl Needs, input: MyInput) -> &'db str {
+   |                                                                        ^^^ undeclared lifetime
 
-error: higher-ranked lifetime error
-  --> tests/compile-fail/tracked_fn_return_ref.rs:20:1
+error[E0261]: use of undeclared lifetime name `'db`
+  --> tests/compile-fail/tracked_fn_return_ref.rs:24:18
    |
 20 | #[salsa::tracked]
-   | ^^^^^^^^^^^^^^^^^
-   |
-   = note: this error originates in the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)
+   | ----------------- lifetime `'db` is missing in item created through this procedural macro
+...
+24 | ) -> ContainsRef<'db> {
+   |                  ^^^ undeclared lifetime
 
-error: higher-ranked lifetime error
-  --> tests/compile-fail/tracked_fn_return_ref.rs:30:1
+error[E0261]: use of undeclared lifetime name `'db`
+  --> tests/compile-fail/tracked_fn_return_ref.rs:31:60
    |
 30 | #[salsa::tracked]
-   | ^^^^^^^^^^^^^^^^^
-   |
-   = note: this error originates in the attribute macro `salsa::tracked` (in Nightly builds, run with -Z macro-backtrace for more info)
+   | ----------------- lifetime `'db` is missing in item created through this procedural macro
+31 | fn tracked_fn_return_struct_containing_ref_elided_explicit<'db>(
+   |                                                            ^^^ undeclared lifetime

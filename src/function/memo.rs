@@ -138,7 +138,7 @@ pub struct Memo<C: Configuration> {
     pub(super) header: MemoHeader<C::DbView>,
 
     /// The result of the query, if we decide to memoize it.
-    pub(super) value: Option<C::Output<'static>>,
+    pub(super) value: Option<C::Output>,
 
     /// Where the value is kept, when it was spilled to the store (see [`crate::spill`]): the memo
     /// then has no `value` but is valid as it was, and its value is read back when asked for.
@@ -158,7 +158,7 @@ pub(super) struct Spilled<C: Configuration> {
     /// Whether the state this was restored from wrote the memo as current: its bytes say so, and are not kept once it has stopped being.
     pub(super) saved_as_current: bool,
     pub(super) at: SpilledAt,
-    pub(super) restored: std::sync::OnceLock<C::Output<'static>>,
+    pub(super) restored: std::sync::OnceLock<C::Output>,
 }
 
 /// Where an encoded value is.
@@ -558,12 +558,12 @@ impl<Db: crate::Database> MemoHeader<Db> {
 
 impl<C: Configuration> Memo<C> {
     pub(super) fn new(
-        value: Option<C::Output<'_>>,
+        value: Option<C::Output>,
         revision_now: Revision,
         revisions: QueryRevisions<C::DbView>,
     ) -> Self {
         Self {
-            value: value.map(|value| C::output_erasure().erase(value)),
+            value,
             header: MemoHeader::new(revision_now, revisions),
             #[cfg(feature = "persistence")]
             spilled: None,
@@ -621,7 +621,7 @@ impl<C: Configuration> Memo<C> {
 
     /// The value if it is in memory, as computed or already decoded; a value that is only bytes is not decoded to be looked at.
     #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
-    pub(super) fn value_in_memory(&self) -> Option<&C::Output<'_>> {
+    pub(super) fn value_in_memory(&self) -> Option<&C::Output> {
         #[cfg(feature = "persistence")]
         let value = match self.value.as_ref() {
             Some(value) => value,
@@ -629,17 +629,17 @@ impl<C: Configuration> Memo<C> {
         };
         #[cfg(not(feature = "persistence"))]
         let value = self.value.as_ref()?;
-        Some(C::output_erasure().restore(value))
+        Some(value)
     }
 
     /// The value, read back from `spill` (the database's store) if it was spilled.
     #[inline(always)]
-    pub(super) fn value(&self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&C::Output<'_>> {
+    pub(super) fn value(&self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&C::Output> {
         let value = match self.value.as_ref() {
             Some(value) => value,
             None => self.decoded(zalsa)?,
         };
-        Some(C::output_erasure().restore(value))
+        Some(value)
     }
 
     #[cfg(feature = "persistence")]
@@ -650,7 +650,7 @@ impl<C: Configuration> Memo<C> {
     /// The value decoded from its bytes, which are read back from the store if it was spilled.
     #[cfg(feature = "persistence")]
     #[inline(never)]
-    fn decoded(&self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&C::Output<'static>> {
+    fn decoded(&self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&C::Output> {
         let spilled = self.spilled.as_ref()?;
         // A failed initializer leaves OnceLock empty, so repairing a
         // transient store failure allows the same memo to be retried.
@@ -667,7 +667,7 @@ impl<C: Configuration> Memo<C> {
     /// Without persistence a value is only ever held as computed.
     #[cfg(not(feature = "persistence"))]
     #[inline(always)]
-    fn decoded(&self, _zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&C::Output<'static>> {
+    fn decoded(&self, _zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&C::Output> {
         None
     }
 
@@ -883,7 +883,7 @@ impl<C: Configuration> Memo<C> {
 fn restore<C: Configuration>(
     zalsa: &crate::zalsa::Zalsa<C::DbView>,
     at: &SpilledAt,
-) -> Result<C::Output<'static>, crate::SpillError> {
+) -> Result<C::Output, crate::SpillError> {
     let fetched;
     let bytes: &[u8] = match at {
         SpilledAt::Held(bytes) => bytes,
@@ -922,9 +922,9 @@ impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
         crate::database::MemoInfo {
             debug_name: C::DEBUG_NAME,
             output: crate::database::SlotInfo {
-                size_of_metadata: size_of - std::mem::size_of::<C::Output<'static>>(),
-                debug_name: std::any::type_name::<C::Output<'static>>(),
-                size_of_fields: std::mem::size_of::<C::Output<'static>>(),
+                size_of_metadata: size_of - std::mem::size_of::<C::Output>(),
+                debug_name: std::any::type_name::<C::Output>(),
+                size_of_fields: std::mem::size_of::<C::Output>(),
                 heap_size_of_fields: heap_size,
                 memos: Vec::new(),
             },
@@ -1161,12 +1161,12 @@ pub(crate) mod persistence {
         where
             S: serde::Serializer,
         {
-            struct SerializeValue<'me, 'db, 't, C: Configuration>(
-                &'me C::Output<'db>,
+            struct SerializeValue<'me, 't, C: Configuration>(
+                &'me C::Output,
                 &'me crate::rows::RowWriter<'t>,
             );
 
-            impl<C> serde::Serialize for SerializeValue<'_, '_, '_, C>
+            impl<C> serde::Serialize for SerializeValue<'_, '_, C>
             where
                 C: Configuration,
             {
@@ -1470,23 +1470,19 @@ mod _memory_usage {
         type SalsaStruct<'db> = DummyStruct;
         type StructShape = crate::table::column::Many;
         type Input<'db> = ();
-        type Output<'db> = NonZeroUsize;
+        type Output = NonZeroUsize;
         type Eviction = crate::function::eviction::NoopEviction;
 
-        fn values_equal<'db>(_: &Self::Output<'db>, _: &Self::Output<'db>) -> bool {
+        fn values_equal(_: &Self::Output, _: &Self::Output) -> bool {
             unimplemented!()
         }
 
-        fn output_erasure() -> crate::erasure::Erasure<crate::erasure::OutputOf<Self>> {
-            crate::erasure::Erasure::lifetime_free()
-        }
-
-        fn execute<'db>(_: crate::function::Run<'db, Self>) -> Self::Output<'db> {
+        fn execute<'db>(_: crate::function::Run<'db, Self>) -> Self::Output {
             unimplemented!()
         }
 
         fn serialize<S>(
-            _: &Self::Output<'_>,
+            _: &Self::Output,
             _: &plumbing::RowWriter<'_>,
             _: S,
         ) -> Result<S::Ok, S::Error>
@@ -1496,10 +1492,7 @@ mod _memory_usage {
             unimplemented!()
         }
 
-        fn deserialize<'de, D>(
-            _: &plumbing::RowReader<'_>,
-            _: D,
-        ) -> Result<Self::Output<'static>, D::Error>
+        fn deserialize<'de, D>(_: &plumbing::RowReader<'_>, _: D) -> Result<Self::Output, D::Error>
         where
             D: plumbing::serde::Deserializer<'de>,
         {

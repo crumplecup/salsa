@@ -297,6 +297,7 @@ fn lazy_snapshot_decode_failures_are_typed_without_a_store() {
     let payload = format!("\"value\":{encoded}");
     assert!(text.contains(&payload));
     let corrupt = text.replacen(&payload, "\"value\":[193]", 1);
+    drop(fixture);
     let mut db = Db::default();
     salsa::PersistenceExt::try_deserialize(
         &mut db,

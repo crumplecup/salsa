@@ -77,7 +77,7 @@ impl<'db> TrackedTrait<'db> for MyOutput<'db> {
     type Output = u32;
 
     #[salsa::tracked(returns(copy))]
-    fn tracked_trait_fn(db: &'db impl Needs, input: MyInput) -> Self::Output {
+    fn tracked_trait_fn(db: &'db impl Needs, input: MyInput) -> u32 {
         Self::new(db, 4 * input.field(db)).field(db)
     }
 }
@@ -90,7 +90,7 @@ impl<'db> TrackedTrait<'db> for UntrackedHelper {
     type Output = u32;
 
     #[salsa::tracked(returns(copy))]
-    fn tracked_trait_fn(db: &'db impl Needs, input: MyInput) -> Self::Output {
+    fn tracked_trait_fn(db: &'db impl Needs, input: MyInput) -> u32 {
         MyOutput::tracked_trait_fn(db, input)
     }
 }

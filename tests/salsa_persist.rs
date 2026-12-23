@@ -255,6 +255,7 @@ fn a_derived_value_is_given_the_context_and_restores_as_it_was() {
     );
 
     let file = SavedFile::open(&path).expect("the file opens");
+    drop(db);
     let db = restored(&file);
     assert_eq!(answers(&db), expected());
     std::fs::remove_dir_all(directory).ok();
@@ -269,6 +270,7 @@ fn an_edit_after_a_restore_is_saved_and_restored() {
     save(&mut db, b"", None, &first).unwrap();
 
     let file = SavedFile::open(&first).unwrap();
+    drop(db);
     let mut db = restored(&file);
     let node = All::get(&db).nodes(&db)[NODES / 2];
     node.set_value(&mut db).to(1_000_001);
@@ -278,6 +280,7 @@ fn an_edit_after_a_restore_is_saved_and_restored() {
     save(&mut db, b"", Some(&file), &second).unwrap();
 
     let again = SavedFile::open(&second).unwrap();
+    drop(db);
     let db = restored(&again);
     assert_eq!(answers(&db), want);
     std::fs::remove_dir_all(directory).ok();

@@ -40,8 +40,6 @@ const DEFAULT_REVISIONS: usize = 1;
 ///
 /// Implemented by the `#[salsa::interned]` macro when applied to
 /// a struct.
-///
-/// What may be held at `'static` is not promised by the implementor: [`Self::fields_erasure`] is the proof of it.
 pub trait Configuration: Sized + 'static {
     const LOCATION: crate::ingredient::Location;
     const DEBUG_NAME: &'static str;
@@ -53,33 +51,27 @@ pub trait Configuration: Sized + 'static {
     const REVISIONS: NonZeroUsize = NonZeroUsize::new(DEFAULT_REVISIONS).unwrap();
 
     /// The fields of the struct being interned.
-    type Fields<'db>: InternedData;
-
-    /// The proof that the fields may be held by the ingredient at `'static`, and read at the lifetime of the borrow of it
-    /// (see [`Erasure`](crate::erasure::Erasure)): the macros make it, from what each field is.
-    fn fields_erasure() -> crate::erasure::Erasure<crate::erasure::InternedFieldsOf<Self>>
-    where
-        Self: Sized;
+    type Fields: InternedData + 'static;
 
     /// The end user struct
     type Struct<'db>: Copy + FromId + AsId;
 
     /// Returns the size of any heap allocations in the output value, in bytes.
-    fn heap_size(_value: &Self::Fields<'_>) -> Option<usize> {
+    fn heap_size(_value: &Self::Fields) -> Option<usize> {
         None
     }
 
     /// Serialize the fields using `serde`.
     ///
     /// Panics if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
-    fn serialize<S>(value: &Self::Fields<'_>, serializer: S) -> Result<S::Ok, S::Error>
+    fn serialize<S>(value: &Self::Fields, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: plumbing::serde::Serializer;
 
     /// Deserialize the fields using `serde`.
     ///
     /// Panics if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
-    fn deserialize<'de, D>(deserializer: D) -> Result<Self::Fields<'static>, D::Error>
+    fn deserialize<'de, D>(deserializer: D) -> Result<Self::Fields, D::Error>
     where
         D: plumbing::serde::Deserializer<'de>;
 }
@@ -175,11 +167,11 @@ impl<'db, C: Configuration> Resolved<'db, C> {
 
     /// The fields of the value.
     #[inline(always)]
-    pub fn fields(self) -> &'db C::Fields<'db> {
+    pub fn fields(self) -> &'db C::Fields {
         // SAFETY: Reusable interned values are only exposed if they have been validated
         // in the current revision, which `resolve`, the only maker of a `Resolved`, does, so that
         // they are not reused while being accessed. Non-reusable values are never reused.
-        unsafe { IngredientImpl::<C>::from_internal_data(&*self.0.fields.get()) }
+        unsafe { &*self.0.fields.get() }
     }
 }
 
@@ -219,7 +211,7 @@ where
     ///
     /// These are valid for read-only access as long as the lock is held
     /// or the value has been validated in the current revision.
-    fields: UnsafeCell<C::Fields<'static>>,
+    fields: UnsafeCell<C::Fields>,
 }
 
 /// The state of a value in the LRU list.
@@ -253,15 +245,15 @@ struct LruEntry {
 impl<C: Configuration> Value<C> {
     /// The value is the entry, the small fields in the eight bytes after it, and the fields.
     const SIZE_IS_PACKED: () = {
-        let align = if std::mem::align_of::<C::Fields<'static>>() > 8 {
-            std::mem::align_of::<C::Fields<'static>>()
+        let align = if std::mem::align_of::<C::Fields>() > 8 {
+            std::mem::align_of::<C::Fields>()
         } else {
             8
         };
         let head = (std::mem::size_of::<LruEntry>() + 8).next_multiple_of(align);
         assert!(
             std::mem::size_of::<Self>()
-                <= head + std::mem::size_of::<C::Fields<'static>>().next_multiple_of(align)
+                <= head + std::mem::size_of::<C::Fields>().next_multiple_of(align)
         );
     };
 }
@@ -333,9 +325,8 @@ where
 
         crate::database::SlotInfo {
             debug_name: C::DEBUG_NAME,
-            size_of_metadata: std::mem::size_of::<Self>()
-                - std::mem::size_of::<C::Fields<'static>>(),
-            size_of_fields: std::mem::size_of::<C::Fields<'static>>(),
+            size_of_metadata: std::mem::size_of::<Self>() - std::mem::size_of::<C::Fields>(),
+            size_of_fields: std::mem::size_of::<C::Fields>(),
             heap_size_of_fields: heap_size,
             memos,
         }
@@ -359,14 +350,14 @@ impl<'a, C: Configuration> Inspected<'a, C> {
 
     /// The fields as they are held: the inspection holds the exclusive guard of the storage, so nothing reuses the slot or writes
     /// its fields while this lives.
-    pub(crate) fn internal_fields(&self) -> &'a C::Fields<'static> {
+    pub(crate) fn internal_fields(&self) -> &'a C::Fields {
         // SAFETY: As above: an `Inspected` is made only with an inspection.
         unsafe { &*self.0.fields.get() }
     }
 
-    /// The fields, as `from_internal_data` restores their lifetime.
-    pub(crate) fn fields(&self) -> &'a C::Fields<'a> {
-        IngredientImpl::<C>::from_internal_data(self.internal_fields())
+    /// The fields.
+    pub(crate) fn fields(&self) -> &'a C::Fields {
+        self.internal_fields()
     }
 }
 
@@ -456,18 +447,6 @@ where
         })
     }
 
-    /// # Safety
-    ///
-    /// The `from_internal_data` function must be called to restore the correct lifetime
-    /// before access.
-    unsafe fn to_internal_data<'db>(&'db self, data: C::Fields<'db>) -> C::Fields<'static> {
-        C::fields_erasure().erase(data)
-    }
-
-    fn from_internal_data<'db>(data: &'db C::Fields<'static>) -> &'db C::Fields<'db> {
-        C::fields_erasure().restore(data)
-    }
-
     /// Intern data to a unique reference.
     ///
     /// If `key` is already interned, returns the existing [`Id`] for the interned data.
@@ -479,8 +458,8 @@ where
     ) -> C::Struct<'db>
     where
         Key: Hash,
-        C::Fields<'db>: HashEqLike<Key>,
-        Key: Lookup<C::Fields<'db>>,
+        C::Fields: HashEqLike<Key>,
+        Key: Lookup<C::Fields>,
     {
         FromId::from_id(self.intern_id(zalsa, zalsa_local, key))
     }
@@ -500,8 +479,8 @@ where
         // bug
         // for<'db> C::Data<'db>: HashEqLike<Key>,
         // so instead we go with this and transmute the lifetime in the `eq` closure
-        C::Fields<'db>: HashEqLike<Key>,
-        Key: Lookup<C::Fields<'db>>,
+        C::Fields: HashEqLike<Key>,
+        Key: Lookup<C::Fields>,
     {
         // Record the current revision as active.
         let current_revision = zalsa.current_revision();
@@ -605,8 +584,7 @@ where
 
             // Assemble and hash the replacement before mutating the existing slot. Both operations
             // can invoke user code and panic.
-            // SAFETY: We call `from_internal_data` to restore the correct lifetime before access.
-            let new_fields = unsafe { self.to_internal_data(key.into_owned()) };
+            let new_fields = key.into_owned();
 
             let old_hash = locked.hash_of(&stale.member);
 
@@ -686,8 +664,8 @@ where
     ) -> crate::Id
     where
         Key: Hash,
-        C::Fields<'db>: HashEqLike<Key>,
-        Key: Lookup<C::Fields<'db>>,
+        C::Fields: HashEqLike<Key>,
+        Key: Lookup<C::Fields>,
     {
         self.touched.touch();
         let () = Value::<C>::SIZE_IS_PACKED;
@@ -711,21 +689,18 @@ where
             self.ingredient_index,
             &self.columns,
             &self.pages,
-            |id| {
-                Value::<C> {
-                    shard,
-                    lru: LruEntry {
-                        prev: lru::AtomicLink::new(lru::Link::Unlinked),
-                        next: lru::AtomicLink::new(lru::Link::Unlinked),
-                        id: crate::id::AtomicId::new(id),
-                        last_interned_at: AtomicRevision::new(last_interned_at),
-                    },
-                    // SAFETY: We call `from_internal_data` to restore the correct lifetime before access.
-                    fields: UnsafeCell::new(unsafe { self.to_internal_data(fields) }),
-                    durability: AtomicDurability::new(durability),
-                    #[cfg(feature = "persistence")]
-                    changed: std::sync::atomic::AtomicBool::new(true),
-                }
+            |id| Value::<C> {
+                shard,
+                lru: LruEntry {
+                    prev: lru::AtomicLink::new(lru::Link::Unlinked),
+                    next: lru::AtomicLink::new(lru::Link::Unlinked),
+                    id: crate::id::AtomicId::new(id),
+                    last_interned_at: AtomicRevision::new(last_interned_at),
+                },
+                fields: UnsafeCell::new(fields),
+                durability: AtomicDurability::new(durability),
+                #[cfg(feature = "persistence")]
+                changed: std::sync::atomic::AtomicBool::new(true),
             },
         );
 
@@ -776,11 +751,7 @@ where
 
     /// Lookup the data for an interned value based on its ID.
     #[inline]
-    pub fn data<'db, Db: Database>(
-        &'db self,
-        zalsa: &'db Zalsa<Db>,
-        id: Id,
-    ) -> &'db C::Fields<'db> {
+    pub fn data<'db, Db: Database>(&'db self, zalsa: &'db Zalsa<Db>, id: Id) -> &'db C::Fields {
         self.fields_by_id(zalsa, id)
     }
 
@@ -792,16 +763,12 @@ where
         &'db self,
         zalsa: &'db Zalsa<Db>,
         s: C::Struct<'db>,
-    ) -> &'db C::Fields<'db> {
+    ) -> &'db C::Fields {
         self.fields_by_id(zalsa, AsId::as_id(&s))
     }
 
     #[inline]
-    pub fn fields_by_id<'z, Db: Database>(
-        &'z self,
-        zalsa: &'z Zalsa<Db>,
-        id: Id,
-    ) -> &'z C::Fields<'z> {
+    pub fn fields_by_id<'z, Db: Database>(&'z self, zalsa: &'z Zalsa<Db>, id: Id) -> &'z C::Fields {
         self.resolve(zalsa, id).fields()
     }
 
@@ -1006,7 +973,7 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
     /// The value of the shard that has these fields.
     fn find<Key>(&self, hash: u64, key: &Key) -> Option<Member<'g, 'db, C>>
     where
-        C::Fields<'db>: HashEqLike<Key>,
+        C::Fields: HashEqLike<Key>,
     {
         let mut found = None;
         self.shard.key_map.find(hash, |slot: Id| {
@@ -1014,9 +981,9 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
                 return false;
             };
             // SAFETY: The lock of the shard of `slot` is held, since `self` is it, and the fields are read
-            // here and not kept, at the lifetime that `from_internal_data` restores for the comparison.
+            // here and not kept.
             let fields = unsafe { &*member.value.fields.get() };
-            let is = HashEqLike::eq(IngredientImpl::<C>::from_internal_data(fields), key);
+            let is = HashEqLike::eq(fields, key);
             if is {
                 found = Some(member);
             }
@@ -1038,7 +1005,7 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
     }
 
     /// The fields of the value.
-    fn fields_of(&self, member: &Member<'g, 'db, C>) -> &C::Fields<'static> {
+    fn fields_of(&self, member: &Member<'g, 'db, C>) -> &C::Fields {
         // SAFETY: The fields are protected by the lock of the shard of the value, which `self` is, and are
         // changed only through `replace_fields`, which takes `&mut self`.
         unsafe { &*member.value.fields.get() }
@@ -1192,11 +1159,7 @@ impl<'g, 'db, C: Configuration> Locked<'g, 'db, C> {
     }
 
     /// Replaces the fields of a stale value, and gives back the old.
-    fn replace_fields(
-        &mut self,
-        stale: &Stale<'g, 'db, C>,
-        fields: C::Fields<'static>,
-    ) -> C::Fields<'static> {
+    fn replace_fields(&mut self, stale: &Stale<'g, 'db, C>, fields: C::Fields) -> C::Fields {
         // SAFETY: A stale value has no references to its fields remaining, and no one can make one while this
         // lock is held, which they are protected by.
         unsafe { std::mem::replace(&mut *stale.member.value.fields.get(), fields) }
@@ -1254,7 +1217,7 @@ where
 
     /// Borrow the fields of this entry's retained generation.
     #[cfg(feature = "salsa_unstable")]
-    pub fn fields(&self) -> &'db C::Fields<'db> {
+    pub fn fields(&self) -> &'db C::Fields {
         self.slot.fields()
     }
 }
@@ -2077,7 +2040,7 @@ mod persistence {
         }
     }
 
-    struct SerializeFields<'db, C: Configuration>(&'db C::Fields<'static>);
+    struct SerializeFields<'db, C: Configuration>(&'db C::Fields);
 
     impl<C> serde::Serialize for SerializeFields<'_, C>
     where
@@ -2087,7 +2050,7 @@ mod persistence {
         where
             S: serde::Serializer,
         {
-            C::serialize(IngredientImpl::<C>::from_internal_data(self.0), serializer)
+            C::serialize(self.0, serializer)
         }
     }
 
@@ -2199,7 +2162,7 @@ mod persistence {
         fields: DeserializeFields<C>,
     }
 
-    struct DeserializeFields<C: Configuration>(C::Fields<'static>);
+    struct DeserializeFields<C: Configuration>(C::Fields);
 
     impl<'de, C> serde::Deserialize<'de> for DeserializeFields<C>
     where
@@ -2238,22 +2201,18 @@ mod _static_assertions {
         const DEBUG_NAME: &'static str = "";
         const PERSIST: bool = false;
 
-        type Fields<'db> = [u8; 1];
-
-        fn fields_erasure() -> crate::erasure::Erasure<crate::erasure::InternedFieldsOf<Self>> {
-            crate::erasure::Erasure::lifetime_free()
-        }
+        type Fields = [u8; 1];
 
         type Struct<'db> = Id;
 
-        fn serialize<S>(_: &Self::Fields<'_>, _: S) -> Result<S::Ok, S::Error>
+        fn serialize<S>(_: &Self::Fields, _: S) -> Result<S::Ok, S::Error>
         where
             S: plumbing::serde::Serializer,
         {
             unimplemented!()
         }
 
-        fn deserialize<'de, D>(_: D) -> Result<Self::Fields<'static>, D::Error>
+        fn deserialize<'de, D>(_: D) -> Result<Self::Fields, D::Error>
         where
             D: plumbing::serde::Deserializer<'de>,
         {
@@ -2277,21 +2236,17 @@ mod tests {
         const PERSIST: bool = false;
         const REVISIONS: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 
-        type Fields<'db> = ();
+        type Fields = ();
         type Struct<'db> = Id;
 
-        fn fields_erasure() -> crate::erasure::Erasure<crate::erasure::InternedFieldsOf<Self>> {
-            crate::erasure::Erasure::lifetime_free()
-        }
-
-        fn serialize<S>(_value: &Self::Fields<'_>, _serializer: S) -> Result<S::Ok, S::Error>
+        fn serialize<S>(_value: &Self::Fields, _serializer: S) -> Result<S::Ok, S::Error>
         where
             S: plumbing::serde::Serializer,
         {
             unimplemented!()
         }
 
-        fn deserialize<'de, D>(_deserializer: D) -> Result<Self::Fields<'static>, D::Error>
+        fn deserialize<'de, D>(_deserializer: D) -> Result<Self::Fields, D::Error>
         where
             D: plumbing::serde::Deserializer<'de>,
         {

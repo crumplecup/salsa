@@ -752,7 +752,7 @@ where
         opt_old_memo: Option<&'db Memo<C>>,
         claim_guard: &mut ClaimGuard<'db, C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-    ) -> (C::Output<'db>, CompletedQuery<C::DbView>) {
+    ) -> (C::Output, CompletedQuery<C::DbView>) {
         let function_key = claim_guard.database_key_index();
         let zalsa = self.zalsa();
         let zalsa_local = claim_guard.zalsa_local();
@@ -780,7 +780,7 @@ where
         opt_old_memo: Option<&'db Memo<C>>,
         claim_guard: &mut ClaimGuard<'db, C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-    ) -> (C::Output<'db>, CompletedQuery<C::DbView>) {
+    ) -> (C::Output, CompletedQuery<C::DbView>) {
         let _cancellation_guard = DisableLocalCancellationGuard::new(claim_guard.zalsa_local());
         claim_guard.set_release_mode(ReleaseMode::Default);
 
@@ -1007,7 +1007,7 @@ where
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         active_query: ActiveQueryGuard<'db, C::DbView>,
         opt_old_header: Option<&MemoHeader<C::DbView>>,
-    ) -> (C::Output<'db>, ActiveQueryGuard<'db, C::DbView>) {
+    ) -> (C::Output, ActiveQueryGuard<'db, C::DbView>) {
         if let Some(old_header) = opt_old_header {
             old_header.seed_active_query(zalsa, &active_query);
         }
@@ -1040,7 +1040,7 @@ where
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         active_query: ActiveQueryGuard<'db, C::DbView>,
         again: bool,
-    ) -> (C::Output<'db>, ActiveQueryGuard<'db, C::DbView>) {
+    ) -> (C::Output, ActiveQueryGuard<'db, C::DbView>) {
         if crate::tracing::diag_enabled!(INFO, target: "salsa::execution") {
             return Self::execute_and_say_time(db, zalsa, zalsa_local, slot, active_query, again);
         }
@@ -1065,7 +1065,7 @@ where
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         active_query: ActiveQueryGuard<'db, C::DbView>,
         again: bool,
-    ) -> (C::Output<'db>, ActiveQueryGuard<'db, C::DbView>) {
+    ) -> (C::Output, ActiveQueryGuard<'db, C::DbView>) {
         let run = TimedRun::begin();
         let new_value = C::execute(Run::new(
             db,

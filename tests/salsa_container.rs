@@ -102,6 +102,7 @@ fn a_restored_database_answers_as_it_was_saved_and_runs_nothing() {
     let file = SavedFile::open(&path).expect("the file opens");
     assert_eq!(file.host().unwrap(), b"the host");
     let ran = RAN.load(Ordering::Relaxed);
+    drop(db);
     let restored = restored(&file);
     assert_eq!(answers(&restored), expected());
     assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
@@ -122,6 +123,7 @@ fn a_save_after_a_restore_copies_what_nothing_changed() {
     let written = save(&mut db, b"", None, &first).unwrap();
 
     let file = SavedFile::open(&first).unwrap();
+    drop(db);
     let mut db = restored(&file);
     assert_eq!(answers(&db), expected());
     let ran = RAN.load(Ordering::Relaxed);
@@ -138,6 +140,7 @@ fn a_save_after_a_restore_copies_what_nothing_changed() {
 
     // What was copied is as good as what was written.
     let again = SavedFile::open(&second).unwrap();
+    drop(db);
     let mut db = restored(&again);
     assert_eq!(answers(&db), expected());
     assert_eq!(RAN.load(Ordering::Relaxed), ran);
@@ -163,6 +166,7 @@ fn a_save_after_a_change_writes_what_changed_and_copies_the_rest() {
     save(&mut db, b"", None, &first).unwrap();
 
     let file = SavedFile::open(&first).unwrap();
+    drop(db);
     let mut db = restored(&file);
     let node = All::get(&db).nodes(&db)[NODES / 2];
     node.set_value(&mut db).to(7);
@@ -181,6 +185,7 @@ fn a_save_after_a_change_writes_what_changed_and_copies_the_rest() {
 
     let again = SavedFile::open(&second).unwrap();
     let ran = RAN.load(Ordering::Relaxed);
+    drop(db);
     let db = restored(&again);
     assert_eq!(answers(&db), want);
     assert_eq!(RAN.load(Ordering::Relaxed), ran, "nothing ran again");
@@ -197,6 +202,7 @@ fn a_chunk_that_is_not_restored_is_run_again_when_it_is_read() {
     save(&mut db, b"", None, &path).unwrap();
 
     let file = SavedFile::open(&path).unwrap();
+    drop(db);
     let mut db = Db::default();
     let stats = file
         .restore(&mut db, &|chunk| {
@@ -266,10 +272,12 @@ fn a_database_is_saved_over_the_file_it_was_restored_from() {
     save(&mut db, b"first", None, &path).unwrap();
 
     let file = SavedFile::open(&path).unwrap();
+    drop(db);
     let mut db = restored(&file);
     answers(&db);
     save(&mut db, b"second", Some(&file), &path).unwrap();
     assert_eq!(SavedFile::open(&path).unwrap().host().unwrap(), b"second");
+    drop(db);
     let db = restored(&SavedFile::open(&path).unwrap());
     assert_eq!(answers(&db), expected());
     // Nothing is left beside it: not what was written, and not the file that was replaced.
@@ -293,6 +301,7 @@ fn appended_generations(
     let mut stats = vec![save(&mut db, b"", None, &path).unwrap()];
     let mut want = expected();
     let mut sizes = vec![std::fs::metadata(&path).unwrap().len() as usize];
+    drop(db);
     for generation in 1..=generations {
         let file = SavedFile::open(&path).unwrap();
         let mut db = restored(&file);
@@ -392,6 +401,7 @@ fn a_save_that_did_not_finish_leaves_the_state_before_it() {
         "the garbage is not carried"
     );
     want[21] = 154;
+    drop(db);
     assert_eq!(answers(&restored(&SavedFile::open(&path).unwrap())), want);
     std::fs::remove_dir_all(directory).ok();
 }
@@ -406,6 +416,7 @@ fn a_file_with_much_of_it_dead_is_written_whole_again() {
     let first = save(&mut db, b"", None, &path).unwrap();
     // Every node changes, so what each save writes of the memos is a file's worth, and what it leaves is dead.
     let mut modes = Vec::new();
+    drop(db);
     for generation in 1..=6 {
         let file = SavedFile::open(&path).unwrap();
         let mut db = restored(&file);

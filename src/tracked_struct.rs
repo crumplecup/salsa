@@ -39,8 +39,6 @@ use slot::{FreeSlot, ReadSlot, RetiredSlot, SlotMetadata, WriteSlot, WriteSlotEr
 ///
 /// Implemented by the `#[salsa::tracked]` macro when applied
 /// to a struct.
-///
-/// What may be held at `'static` is not promised by the implementor: [`Self::fields_erasure`] is the proof of it.
 pub trait Configuration: Sized + 'static {
     const LOCATION: crate::ingredient::Location;
 
@@ -57,13 +55,7 @@ pub trait Configuration: Sized + 'static {
     const PERSIST: bool;
 
     /// A (possibly empty) tuple of the fields for this struct.
-    type Fields<'db>: Send + Sync;
-
-    /// The proof that the fields may be held by the tracked value at `'static`, and read at the lifetime of the borrow of
-    /// it (see [`Erasure`](crate::erasure::Erasure)): the macros make it, from what each field is.
-    fn fields_erasure() -> crate::erasure::Erasure<crate::erasure::TrackedFieldsOf<Self>>
-    where
-        Self: Sized;
+    type Fields: Send + Sync + 'static;
 
     /// A array of [`AtomicRevision`][] values, one per each of the tracked value fields.
     /// When a struct is re-recreated in a new revision, the corresponding
@@ -81,7 +73,7 @@ pub trait Configuration: Sized + 'static {
 
     type Struct<'db>: Copy + FromId + AsId;
 
-    fn untracked_fields(fields: &Self::Fields<'_>) -> impl Hash;
+    fn untracked_fields(fields: &Self::Fields) -> impl Hash;
 
     /// Create a new value revision array where each element is set to `current_revision`.
     fn new_revisions(current_revision: Revision) -> Self::Revisions;
@@ -92,28 +84,28 @@ pub trait Configuration: Sized + 'static {
     /// Returns `true` if any identity field changed and the struct should be
     /// considered re-created.
     ///
-    fn update_fields<'db>(
+    fn update_fields(
         current_revision: Revision,
         revisions: &Self::Revisions,
-        old_fields: &mut Self::Fields<'db>,
-        new_fields: Self::Fields<'db>,
+        old_fields: &mut Self::Fields,
+        new_fields: Self::Fields,
     ) -> bool;
 
-    fn heap_size(_value: &Self::Fields<'_>) -> Option<usize> {
+    fn heap_size(_value: &Self::Fields) -> Option<usize> {
         None
     }
 
     /// Serialize the fields using `serde`.
     ///
     /// Panics if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
-    fn serialize<S>(value: &Self::Fields<'_>, serializer: S) -> Result<S::Ok, S::Error>
+    fn serialize<S>(value: &Self::Fields, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: plumbing::serde::Serializer;
 
     /// Deserialize the fields using `serde`.
     ///
     /// Panics if the value is not persistable, i.e. `Configuration::PERSIST` is `false`.
-    fn deserialize<'de, D>(deserializer: D) -> Result<Self::Fields<'static>, D::Error>
+    fn deserialize<'de, D>(deserializer: D) -> Result<Self::Fields, D::Error>
     where
         D: plumbing::serde::Deserializer<'de>;
 }
@@ -194,8 +186,7 @@ pub trait TrackedStructInDb<Db: Database>: SalsaStructInDb {
 
 /// How the values of a struct's fields are copied, for a struct whose fields a layer puts back.
 #[cfg(feature = "persistence")]
-type FieldCloner<C> =
-    fn(&<C as Configuration>::Fields<'static>) -> <C as Configuration>::Fields<'static>;
+type FieldCloner<C> = fn(&<C as Configuration>::Fields) -> <C as Configuration>::Fields;
 
 /// Created for each tracked struct.
 ///
@@ -270,7 +261,7 @@ where
 #[cfg(feature = "persistence")]
 struct KeptFields<C: Configuration> {
     generation: u32,
-    fields: C::Fields<'static>,
+    fields: C::Fields,
     revisions: Vec<Revision>,
     durability: Durability,
 }
@@ -635,7 +626,7 @@ struct State<C: Configuration> {
 
     /// Fields of this tracked struct. They can change across revisions,
     /// but they do not change within a particular revision.
-    fields: C::Fields<'static>,
+    fields: C::Fields,
 }
 
 /// What a slot is made of, to make one.
@@ -646,7 +637,7 @@ struct Parts<C: Configuration> {
     generation: u32,
     durability: Durability,
     revisions: C::Revisions,
-    fields: C::Fields<'static>,
+    fields: C::Fields,
     #[cfg(feature = "persistence")]
     changed: bool,
     #[cfg(feature = "persistence")]
@@ -822,7 +813,7 @@ where
     fn make_struct<'db, Db: Database>(
         bound: crate::ingredient_cache::Bound<'db, Self, Db>,
         zalsa_local: &'db ZalsaLocal,
-        mut fields: C::Fields<'db>,
+        mut fields: C::Fields,
     ) -> C::Struct<'db> {
         let (this, zalsa) = (bound.ingredient(), bound.zalsa());
         this.touched.touch();
@@ -896,7 +887,7 @@ where
         zalsa_local: &'db ZalsaLocal,
         current_deps: &Stamp,
         identity: Identity,
-        fields: C::Fields<'db>,
+        fields: C::Fields,
     ) -> Id {
         #[cfg(not(feature = "persistence"))]
         let _ = identity;
@@ -910,7 +901,7 @@ where
                 generation: id.generation(),
                 durability: current_deps.durability,
                 revisions: C::new_revisions(current_deps.changed_at),
-                fields: C::fields_erasure().erase(fields),
+                fields,
                 #[cfg(feature = "persistence")]
                 changed: true,
                 #[cfg(feature = "persistence")]
@@ -961,8 +952,8 @@ where
         bound: crate::ingredient_cache::Bound<'db, Self, Db>,
         id: Id,
         current_deps: &Stamp,
-        fields: C::Fields<'db>,
-    ) -> Result<Id, C::Fields<'db>> {
+        fields: C::Fields,
+    ) -> Result<Id, C::Fields> {
         let this = bound.ingredient();
         #[cfg(feature = "persistence")]
         let zalsa = bound.zalsa();
@@ -1210,7 +1201,7 @@ where
         &'db self,
         zalsa: &'db Zalsa<Db>,
         s: C::Struct<'db>,
-    ) -> &'db C::Fields<'db> {
+    ) -> &'db C::Fields {
         self.untracked_field(zalsa, s)
     }
 
@@ -1224,7 +1215,7 @@ where
         zalsa_local: &'db ZalsaLocal,
         s: C::Struct<'db>,
         relative_tracked_index: usize,
-    ) -> &'db C::Fields<'db> {
+    ) -> &'db C::Fields {
         let id = AsId::as_id(&s);
         let slot = self.read_slot(zalsa, id);
         Self::read_tracked_field(zalsa_local, id, slot, relative_tracked_index)
@@ -1237,7 +1228,7 @@ where
         id: Id,
         resolved: Resolved<'db, C>,
         relative_tracked_index: usize,
-    ) -> &'db C::Fields<'db> {
+    ) -> &'db C::Fields {
         Self::read_tracked_field(zalsa_local, id, resolved.0, relative_tracked_index)
     }
 
@@ -1247,7 +1238,7 @@ where
         id: Id,
         slot: ReadSlot<'db, C>,
         relative_tracked_index: usize,
-    ) -> &'db C::Fields<'db> {
+    ) -> &'db C::Fields {
         let field_ingredient_index = slot.ingredient_index.successor(relative_tracked_index);
         let field_changed_at = slot.revisions[relative_tracked_index].load();
         zalsa_local.report_tracked_read_simple(
@@ -1267,7 +1258,7 @@ where
 
     /// [`Self::untracked_field`] for a session that read-locked the slot.
     #[inline(always)]
-    pub fn untracked_field_in<'db>(resolved: Resolved<'db, C>) -> &'db C::Fields<'db> {
+    pub fn untracked_field_in<'db>(resolved: Resolved<'db, C>) -> &'db C::Fields {
         resolved.0.fields
     }
 
@@ -1279,7 +1270,7 @@ where
         &'db self,
         zalsa: &'db Zalsa<Db>,
         s: C::Struct<'db>,
-    ) -> &'db C::Fields<'db> {
+    ) -> &'db C::Fields {
         let id = AsId::as_id(&s);
 
         // A read of a tracked struct's fields locks it for the revision, and a struct that was read cannot be deleted
@@ -1370,7 +1361,7 @@ where
     #[cfg(feature = "salsa_unstable")]
     /// The fields of this entry's struct, kept alive for the database borrow.
     /// Panics if its slot was deleted or reused since enumeration.
-    pub fn fields(&self) -> &'db C::Fields<'db> {
+    pub fn fields(&self) -> &'db C::Fields {
         // Reading a value deliberately freezes its fields for this revision;
         // merely enumerating entry keys must leave its creator free to run.
         ReadSlot::<C>::new(self.ingredient, self.zalsa, self.key.key_index())
@@ -1385,11 +1376,7 @@ where
 {
     /// Makes a tracked struct with these fields in the running query. The ingredient is shown to be of the storage by
     /// being `Bound` to it.
-    pub fn new_struct(
-        self,
-        zalsa_local: &'db ZalsaLocal,
-        fields: C::Fields<'db>,
-    ) -> C::Struct<'db> {
+    pub fn new_struct(self, zalsa_local: &'db ZalsaLocal, fields: C::Fields) -> C::Struct<'db> {
         IngredientImpl::make_struct(self, zalsa_local, fields)
     }
 }
@@ -1799,8 +1786,8 @@ where
     pub(crate) fn fields_in<'a>(
         &'a self,
         quiet: &'a impl crate::table::Quiescent,
-    ) -> &'a C::Fields<'a> {
-        C::fields_erasure().restore(&self.state.peek(quiet).fields)
+    ) -> &'a C::Fields {
+        &self.state.peek(quiet).fields
     }
 }
 
@@ -1826,8 +1813,8 @@ where
 
         crate::database::SlotInfo {
             debug_name: C::DEBUG_NAME,
-            size_of_metadata: mem::size_of::<Self>() - mem::size_of::<C::Fields<'static>>(),
-            size_of_fields: mem::size_of::<C::Fields<'static>>(),
+            size_of_metadata: mem::size_of::<Self>() - mem::size_of::<C::Fields>(),
+            size_of_fields: mem::size_of::<C::Fields>(),
             heap_size_of_fields: heap_size,
             memos,
         }
@@ -2629,10 +2616,7 @@ mod persistence {
             value.serialize_field("durability", &durability.load())?;
             value.serialize_field("updated_at", &OptionalAtomicRevision::new(state.stamp()))?;
             value.serialize_field("revisions", &revisions)?;
-            value.serialize_field(
-                "fields",
-                &SerializeFields::<C>(C::fields_erasure().restore(&contents.fields)),
-            )?;
+            value.serialize_field("fields", &SerializeFields::<C>(&contents.fields))?;
             value.serialize_field(
                 "dormant",
                 &dormant.load(std::sync::atomic::Ordering::Acquire),
@@ -2642,7 +2626,7 @@ mod persistence {
         }
     }
 
-    struct SerializeFields<'db, C: Configuration>(&'db C::Fields<'db>);
+    struct SerializeFields<'db, C: Configuration>(&'db C::Fields);
 
     impl<C> serde::Serialize for SerializeFields<'_, C>
     where
@@ -2778,7 +2762,7 @@ mod persistence {
         dormant: bool,
     }
 
-    struct DeserializeFields<C: Configuration>(C::Fields<'static>);
+    struct DeserializeFields<C: Configuration>(C::Fields);
 
     impl<'de, C> serde::Deserialize<'de> for DeserializeFields<C>
     where

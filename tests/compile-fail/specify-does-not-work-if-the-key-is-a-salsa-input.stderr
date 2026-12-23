@@ -19,7 +19,7 @@ note: required by a bound in `salsa::function::specify::<impl salsa::plumbing::B
    |
    | impl<'db, C> Bound<'db, IngredientImpl<C>, C::DbView>
 ...
-   |     pub fn specify_and_record(self, db: &'db C::DbView, key: Id, value: C::Output<'db>)
+   |     pub fn specify_and_record(self, db: &'db C::DbView, key: Id, value: C::Output)
    |     where
    |         C::Input<'db>: TrackedStructInDb<C::DbView>,
    |                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^ required by this bound in `salsa::function::specify::<impl Bound<'db, IngredientImpl<C>, <C as Configuration>::DbView>>::specify_and_record`

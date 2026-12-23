@@ -89,7 +89,7 @@ impl<'db, C: Configuration> ValidatedSlot<'db, C> {
     }
 
     #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
-    pub fn fields(&self) -> &'db C::Fields<'db> {
+    pub fn fields(&self) -> &'db C::Fields {
         // Construction retained this exact generation for the current revision, which is what a `Resolved` says.
         self.value.fields()
     }

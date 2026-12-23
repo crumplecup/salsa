@@ -42,8 +42,6 @@ macro_rules! setup_tracked_struct {
         field_tys: [$($field_ty:ty),*],
 
 
-        field_erasures: [$({$($field_erasure:tt)*}),*],
-
         // Tracked field types.
         tracked_tys: [$($tracked_ty:ty),*],
 
@@ -165,13 +163,13 @@ macro_rules! setup_tracked_struct {
 
                 const PERSIST: bool = $persist;
 
-                type Fields<$db_lt> = ($($field_ty,)*);
+                type Fields = ($($field_ty,)*);
 
                 type Revisions = [$zalsa::AtomicRevision; $N];
 
                 type Struct<$db_lt> = $Struct<$db_lt>;
 
-                fn untracked_fields(fields: &Self::Fields<'_>) -> impl ::std::hash::Hash {
+                fn untracked_fields(fields: &Self::Fields) -> impl ::std::hash::Hash {
                     ( $( &fields.$absolute_untracked_index ),* )
                 }
 
@@ -179,11 +177,11 @@ macro_rules! setup_tracked_struct {
                     std::array::from_fn(|_| $zalsa::AtomicRevision::new(current_revision))
                 }
 
-                fn update_fields<$db_lt>(
+                fn update_fields(
                     current_revision: $Revision,
                     revisions: &Self::Revisions,
-                    old_fields: &mut Self::Fields<$db_lt>,
-                    new_fields: Self::Fields<$db_lt>,
+                    old_fields: &mut Self::Fields,
+                    new_fields: Self::Fields,
                 ) -> bool {
                     $(
                         if $zalsa::update_field(
@@ -208,28 +206,14 @@ macro_rules! setup_tracked_struct {
                 }
 
 
-                fn fields_erasure() -> $zalsa::Erasure<$zalsa::TrackedFieldsOf<Self>> {
-                    use $zalsa::Erasures as _;
-
-                    // One family for each field, so that the proof of a field is made from the type it is.
-                    struct __SalsaField<const N: usize>;
-                    $(
-                        impl $zalsa::Family for __SalsaField<$field_index> {
-                            type At<$db_lt> = $field_ty;
-                        }
-                    )*
-
-                    ($($($field_erasure)*,)*).all().retype::<$zalsa::TrackedFieldsOf<Self>>()
-                }
-
                 $(
-                    fn heap_size(value: &Self::Fields<'_>) -> Option<usize> {
+                    fn heap_size(value: &Self::Fields) -> Option<usize> {
                         Some($heap_size_fn(value))
                     }
                 )?
 
                 fn serialize<S: $zalsa::serde::Serializer>(
-                    fields: &Self::Fields<'_>,
+                    fields: &Self::Fields,
                     serializer: S,
                 ) -> ::std::result::Result<S::Ok, S::Error> {
                     $zalsa::macro_if! {
@@ -244,7 +228,7 @@ macro_rules! setup_tracked_struct {
 
                 fn deserialize<'de, D: $zalsa::serde::Deserializer<'de>>(
                     deserializer: D,
-                ) -> ::std::result::Result<Self::Fields<'static>, D::Error> {
+                ) -> ::std::result::Result<Self::Fields, D::Error> {
                     $zalsa::macro_if! {
                         if $persist {
                             $($deserialize_fn(deserializer))?

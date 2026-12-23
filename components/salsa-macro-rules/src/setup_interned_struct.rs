@@ -84,10 +84,6 @@ macro_rules! setup_interned_struct {
         // The path to the `serialize` function for the value's fields.
         deserialize_fn: $($deserialize_fn:path)?,
 
-        // Ensures that every field can be rebound to the database lifetime.
-
-        field_erasures: [$({$($field_erasure:tt)*}),*],
-
         // Annoyingly macro-rules hygiene does not extend to items defined in the macro.
         // We have the procedural macro generate names for those items that are
         // not used elsewhere in the user's code.
@@ -129,7 +125,7 @@ macro_rules! setup_interned_struct {
                 type Jar = $zalsa_struct::JarImpl<$Configuration>;
             }
 
-            type $StructDataIdent<$db_lt> = ($($field_ty,)*);
+            type $StructDataIdent = ($($field_ty,)*);
 
             /// Key to use during hash lookups. Each field is some type that implements `Lookup<T>`
             /// for the owned type. This permits interning with an `&str` when a `String` is required and so forth.
@@ -140,7 +136,7 @@ macro_rules! setup_interned_struct {
             );
 
             impl<$db_lt, $($indexed_ty,)*> $zalsa::HashEqLike<StructKey<$db_lt, $($indexed_ty),*>>
-                for $StructDataIdent<$db_lt>
+                for $StructDataIdent
                 where
                 $($field_ty: $zalsa::HashEqLike<$indexed_ty>),*
                 {
@@ -152,11 +148,11 @@ macro_rules! setup_interned_struct {
                 }
             }
 
-            impl<$db_lt, $($indexed_ty: $zalsa::Lookup<$field_ty>),*> $zalsa::Lookup<$StructDataIdent<$db_lt>>
+            impl<$db_lt, $($indexed_ty: $zalsa::Lookup<$field_ty>),*> $zalsa::Lookup<$StructDataIdent>
                 for StructKey<$db_lt, $($indexed_ty),*> {
 
                 #[allow(unused_unit)]
-                fn into_owned(self) -> $StructDataIdent<$db_lt> {
+                fn into_owned(self) -> $StructDataIdent {
                     ($($zalsa::Lookup::into_owned(self.$field_index),)*)
                 }
             }
@@ -173,32 +169,18 @@ macro_rules! setup_interned_struct {
                     const REVISIONS: ::core::num::NonZeroUsize = ::core::num::NonZeroUsize::new($revisions).unwrap();
                 )?
 
-                type Fields<'a> = $StructDataIdent<'a>;
+                type Fields = $StructDataIdent;
                 type Struct<'db> = $Struct< $($db_lt_arg)? >;
 
 
-                fn fields_erasure() -> $zalsa::Erasure<$zalsa::InternedFieldsOf<Self>> {
-                    use $zalsa::Erasures as _;
-
-                    // One family for each field, so that the proof of a field is made from the type it is.
-                    struct __SalsaField<const N: usize>;
-                    $(
-                        impl $zalsa::Family for __SalsaField<$field_index> {
-                            type At<$db_lt> = $field_ty;
-                        }
-                    )*
-
-                    ($($($field_erasure)*,)*).all().retype::<$zalsa::InternedFieldsOf<Self>>()
-                }
-
                 $(
-                    fn heap_size(value: &Self::Fields<'_>) -> Option<usize> {
+                    fn heap_size(value: &Self::Fields) -> Option<usize> {
                         Some($heap_size_fn(value))
                     }
                 )?
 
                 fn serialize<S: $zalsa::serde::Serializer>(
-                    fields: &Self::Fields<'_>,
+                    fields: &Self::Fields,
                     serializer: S,
                 ) -> ::std::result::Result<S::Ok, S::Error> {
                     $zalsa::macro_if! {
@@ -213,7 +195,7 @@ macro_rules! setup_interned_struct {
 
                 fn deserialize<'de, D: $zalsa::serde::Deserializer<'de>>(
                     deserializer: D,
-                ) -> ::std::result::Result<Self::Fields<'static>, D::Error> {
+                ) -> ::std::result::Result<Self::Fields, D::Error> {
                     $zalsa::macro_if! {
                         if $persist {
                             $($deserialize_fn(deserializer))?

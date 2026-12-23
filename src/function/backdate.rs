@@ -12,13 +12,13 @@ where
     /// If the value/durability of this memo is equal to what is found in `revisions`/`value`,
     /// then update `revisions.changed_at` to match `self.revisions.changed_at`. This is invoked
     /// on an old memo when a new memo has been produced to check whether there have been changed.
-    pub(super) fn backdate_if_appropriate<'db>(
+    pub(super) fn backdate_if_appropriate(
         &self,
         zalsa: &crate::zalsa::Zalsa<C::DbView>,
-        old_memo: &'db Memo<C>,
+        old_memo: &Memo<C>,
         index: DatabaseKeyIndex,
         revisions: &mut QueryRevisions<C::DbView>,
-        value: &C::Output<'db>,
+        value: &C::Output,
     ) {
         // Said as an event, so that whatever re-ran and was not found to be what it was is told by reading: a value the
         // old memo does not hold in memory cannot be compared, and a query that cannot be backdated never is.

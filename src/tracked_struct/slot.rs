@@ -91,7 +91,7 @@ impl<'db, C: Configuration> SlotMetadata<'db, C> {
 pub(super) struct ReadSlot<'db, C: Configuration> {
     /// The ingredient of the page the slot is in: what a read of a field names as the dependency, with no ingredient looked up.
     pub ingredient_index: IngredientIndex,
-    pub fields: &'db C::Fields<'db>,
+    pub fields: &'db C::Fields,
     pub revisions: &'db C::Revisions,
     pub durability: Durability,
     #[cfg(feature = "persistence")]
@@ -128,7 +128,7 @@ impl<'db, C: Configuration> ReadSlot<'db, C> {
         }
         Some(Self {
             ingredient_index,
-            fields: C::fields_erasure().restore(&state.fields),
+            fields: &state.fields,
             revisions: &value.revisions,
             durability: value.durability.load(),
             #[cfg(feature = "persistence")]
@@ -178,7 +178,7 @@ impl<C: Configuration, Db: Database> crate::table::SlotExclusion for WriteSlot<'
 }
 
 pub(super) struct WriteSlotData<'guard, 'db, C: Configuration> {
-    pub fields: &'guard mut C::Fields<'db>,
+    pub fields: &'guard mut C::Fields,
     pub durability: &'db AtomicDurability,
     pub revisions: &'db C::Revisions,
 }
@@ -228,17 +228,14 @@ impl<'db, C: Configuration, Db: Database> WriteSlot<'db, C, Db> {
         // guarantees that restoring the fields' lifetime is valid.
         let state = self.claim.contents_mut();
         WriteSlotData {
-            fields: C::fields_erasure().restore_mut_in(&mut state.fields),
+            fields: &mut state.fields,
             durability: &self.metadata.value.durability,
             revisions: self.metadata.revisions,
         }
     }
 
     #[cfg(feature = "persistence")]
-    pub fn clone_fields(
-        &self,
-        cloner: fn(&C::Fields<'static>) -> C::Fields<'static>,
-    ) -> C::Fields<'static> {
+    pub fn clone_fields(&self, cloner: fn(&C::Fields) -> C::Fields) -> C::Fields {
         cloner(&self.claim.contents().fields)
     }
 

@@ -51,7 +51,6 @@ mod options;
 mod persist;
 mod retained;
 mod salsa_struct;
-mod salsa_value;
 mod supertype;
 mod tracked;
 mod tracked_fn;
@@ -140,8 +139,8 @@ pub fn db(args: TokenStream, input: TokenStream) -> TokenStream {
 /// The annotated item must be a struct with named fields. It may declare one lifetime parameter,
 /// which Salsa treats as the database lifetime, but no type or const parameters. The generated
 /// struct is [`Copy`] and provides a constructor and field getters. Every field type must implement
-/// [`Clone`] + [`Eq`] + [`Hash`] + [`Send`] + [`Sync`]. A field whose type is unconditionally
-/// `'static` is accepted directly; any other field must implement [`salsa::SalsaValue`].
+/// [`Clone`] + [`Eq`] + [`Hash`] + [`Send`] + [`Sync`] and be `'static`: a field that holds a
+/// salsa struct holds a [`salsa::Detached`].
 ///
 /// See [interned structs in the `salsa` crate documentation] for their identity and lifecycle.
 ///
@@ -171,8 +170,7 @@ pub fn db(args: TokenStream, input: TokenStream) -> TokenStream {
 /// ## Legacy adapters
 ///
 /// These options exist to adapt older code or external representations to Salsa. New code should
-/// use the default lifetime-bearing struct and [`salsa::Id`], and its field types should implement
-/// [`salsa::SalsaValue`].
+/// use the default lifetime-bearing struct and [`salsa::Id`].
 ///
 /// - `id = PATH` uses `PATH` as a legacy ID adapter instead of [`salsa::Id`]. The custom type must
 ///   implement [`Copy`] + [`Clone`] + [`PartialEq`] + [`Eq`] + [`Hash`] as well as
@@ -181,10 +179,6 @@ pub fn db(args: TokenStream, input: TokenStream) -> TokenStream {
 ///   the database lifetime by generating a struct without one. This bypasses the compile-time
 ///   guarantee that an interned handle cannot outlive its database. It must be combined with
 ///   `revisions = usize::MAX` so that interned slots are never reclaimed or reused.
-/// - **Unsafe: `unsafe(non_salsa_values)` is strongly discouraged.** It adapts field types that do
-///   not implement [`salsa::SalsaValue`] by suppressing the generated checks. The caller becomes
-///   responsible for ensuring retained values remain valid across revisions. Prefer adapting only
-///   the affected field with `#[salsa_value(unsafe(prove_safe_to_retain_manually))]`.
 ///
 /// # Field attributes
 ///
@@ -228,7 +222,7 @@ pub fn db(args: TokenStream, input: TokenStream) -> TokenStream {
 /// [`salsa::Id`]: https://docs.rs/salsa/latest/salsa/struct.Id.html
 /// [`salsa::SalsaAsDeref`]: https://docs.rs/salsa/latest/salsa/trait.SalsaAsDeref.html
 /// [`salsa::SalsaAsRef`]: https://docs.rs/salsa/latest/salsa/trait.SalsaAsRef.html
-/// [`salsa::SalsaValue`]: https://docs.rs/salsa/latest/salsa/trait.SalsaValue.html
+/// [`salsa::Detached`]: https://docs.rs/salsa/latest/salsa/struct.Detached.html
 /// [`serde`]: https://docs.rs/serde/latest/serde/
 /// [interned structs in the `salsa` crate documentation]: https://docs.rs/salsa/latest/salsa/#interned-structs
 /// [return mode]: https://docs.rs/salsa/latest/salsa/#return-modes
@@ -365,7 +359,7 @@ pub fn input(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// The annotated item must have named fields and exactly one lifetime parameter, conventionally
 /// `'db`; type and const parameters are not supported. A field whose type is unconditionally
-/// `'static` is accepted directly; any other field must implement [`salsa::SalsaValue`].
+/// `'static`: a field that holds a salsa struct holds a [`salsa::Detached`].
 ///
 /// See [tracked structs in the `salsa` crate documentation] for their identity, change tracking,
 /// and lifecycle.
@@ -426,8 +420,8 @@ pub fn input(args: TokenStream, input: TokenStream) -> TokenStream {
 /// obtain an ID, adding an interning step to every call. Each key parameter must additionally
 /// implement [`Clone`] + [`Eq`] + [`Hash`]. Equality and hashing determine whether calls use the
 /// same memo, and Salsa always clones the stored tuple when materializing the function arguments.
-/// Interned key parameters and outputs whose types are not unconditionally `'static` must implement
-/// [`salsa::SalsaValue`].
+/// Interned key parameters and outputs must be `'static`: a salsa struct is returned as a
+/// [`salsa::Detached`].
 ///
 /// See [tracked functions in the `salsa` crate documentation] for query identity, dependency
 /// tracking, result equality, and memo lifecycle.
@@ -476,13 +470,6 @@ pub fn input(args: TokenStream, input: TokenStream) -> TokenStream {
 /// - `self_ty = TYPE` prefixes the query's debug name with `TYPE`. The impl-block form supplies
 ///   this automatically for methods and associated functions.
 ///
-/// ## Legacy function adapter
-///
-/// - **Unsafe: `unsafe(non_salsa_values)` is strongly discouraged.** It adapts output or internally
-///   interned input types that do not implement [`salsa::SalsaValue`] by suppressing the generated
-///   checks. The caller becomes responsible for ensuring retained values remain valid across
-///   revisions. Prefer deriving or implementing [`salsa::SalsaValue`] for those types.
-///
 /// # Tracked impl blocks
 ///
 /// Applying `#[salsa::tracked]` to an inherent or trait `impl` allows individual methods and
@@ -522,7 +509,7 @@ pub fn input(args: TokenStream, input: TokenStream) -> TokenStream {
 /// [`Hash`]: std::hash::Hash
 /// [`salsa::SalsaAsDeref`]: https://docs.rs/salsa/latest/salsa/trait.SalsaAsDeref.html
 /// [`salsa::SalsaAsRef`]: https://docs.rs/salsa/latest/salsa/trait.SalsaAsRef.html
-/// [`salsa::SalsaValue`]: https://docs.rs/salsa/latest/salsa/trait.SalsaValue.html
+/// [`salsa::Detached`]: https://docs.rs/salsa/latest/salsa/struct.Detached.html
 /// [`serde`]: https://docs.rs/serde/latest/serde/
 /// [`serde::Deserialize`]: https://docs.rs/serde/latest/serde/trait.Deserialize.html
 /// [`serde::Serialize`]: https://docs.rs/serde/latest/serde/trait.Serialize.html
@@ -536,60 +523,6 @@ pub fn tracked(args: TokenStream, input: TokenStream) -> TokenStream {
     tracked::tracked(args, input)
 }
 
-/// Derives the unsafe [`salsa::SalsaValue`] trait for a struct or enum.
-///
-/// A field whose type is unconditionally `'static` is accepted directly; any other field must
-/// implement [`salsa::SalsaValue`].
-///
-/// The type may declare at most one lifetime parameter. Type and const parameters are supported;
-/// unions are not. Named fields, tuple fields, unit structs, and enum variants are supported.
-///
-/// # Field attributes
-///
-/// These field attributes are supported by `derive(SalsaValue)` and by Salsa's `tracked` and
-/// `interned` struct macros. On a derived type, conditional predicates become bounds on the
-/// generated `SalsaValue` implementation. On tracked and interned structs, they must hold for every
-/// database lifetime. The `input` macro supports neither form.
-///
-/// A field accepts at most one `#[salsa_value(...)]` attribute:
-///
-/// - **Unsafe: `#[salsa_value(unsafe(prove(Predicate, ...)))]`** suppresses the generated retention
-///   check for this field and adds the predicates to the generated `SalsaValue` implementation. The
-///   compiler verifies the predicates, but the author must ensure they imply that Salsa can replace
-///   the field's database lifetime with `'static` for storage and safely restore it later.
-/// - **Unsafe: `#[salsa_value(unsafe(prove_safe_to_retain_manually))]`** suppresses the generated
-///   retention check without adding predicates. The author must ensure the field is safe for every
-///   generic instantiation accepted by the enclosing type.
-///
-/// # Safety
-///
-/// Its field checks establish the structural requirements, but cannot inspect
-/// invariants maintained by unsafe code in the derived type's methods. By
-/// deriving `SalsaValue`, the author asserts that any such invariants remain
-/// valid when Salsa retains the value across revisions and rebinds its database
-/// lifetime.
-///
-/// # Examples
-///
-/// ```ignore
-/// #[derive(salsa::SalsaValue)]
-/// struct QueryValue<'db> {
-///     item: MyInterned<'db>,
-/// }
-/// ```
-///
-/// A conditional proof narrows the generated implementation when an unmodifiable field type does
-/// not implement `SalsaValue`:
-///
-/// ```ignore
-/// #[derive(salsa::SalsaValue)]
-/// struct QueryValue<T> {
-///     #[salsa_value(unsafe(prove(T: salsa::SalsaValue)))]
-///     value: ForeignContainer<T>,
-/// }
-/// ```
-///
-/// [`salsa::SalsaValue`]: https://docs.rs/salsa/latest/salsa/trait.SalsaValue.html
 /// Derives `salsa::frozen::Immutable` for a type none of whose fields can be written through a shared reference.
 ///
 /// Every field type must be `Immutable`, and the generated body names every field of every variant, to ask for its

@@ -147,9 +147,6 @@ impl<'db, C: Configuration> Run<'db, C> {
     }
 }
 
-/// Configuration for a Salsa function ingredient.
-///
-/// What may be held at `'static` is not promised by the implementor: [`Self::output_erasure`] is the proof of it.
 /// A configuration whose input can be had from the id that a query is keyed by: what finds the struct that interns the arguments of
 /// the function is in the database's own jar of the function, which a configuration alone does not say the database has.
 pub trait Inputs: Configuration {
@@ -172,6 +169,7 @@ pub trait Inputs: Configuration {
     ) -> Result<crate::table::column::SlotGuard<'_, Self::StructShape>, crate::Gone>;
 }
 
+/// Configuration for a Salsa function ingredient.
 pub trait Configuration: Any + Sized {
     const DEBUG_NAME: &'static str;
     const LOCATION: crate::ingredient::Location;
@@ -193,13 +191,7 @@ pub trait Configuration: Any + Sized {
     type Input<'db>: Send + Sync;
 
     /// The value computed by the function.
-    type Output<'db>: Send + Sync;
-
-    /// The proof that what the function returns may be held by its memos at `'static`, and read at the lifetime of the
-    /// borrow of a memo (see [`Erasure`](crate::erasure::Erasure)): the macros make it, from what the output is.
-    fn output_erasure() -> crate::erasure::Erasure<crate::erasure::OutputOf<Self>>
-    where
-        Self: Sized;
+    type Output: Send + Sync + 'static;
 
     /// The eviction policy for this function's memoized values.
     type Eviction: EvictionPolicy;
@@ -216,10 +208,10 @@ pub trait Configuration: Any + Sized {
     /// the older one.
     ///
     /// This invokes user code in form of the `Eq` impl.
-    fn values_equal<'db>(old_value: &Self::Output<'db>, new_value: &Self::Output<'db>) -> bool;
+    fn values_equal(old_value: &Self::Output, new_value: &Self::Output) -> bool;
 
     /// Returns the size of any heap allocations in the output value, in bytes.
-    fn heap_size(_value: &Self::Output<'_>) -> Option<usize> {
+    fn heap_size(_value: &Self::Output) -> Option<usize> {
         None
     }
 
@@ -228,7 +220,7 @@ pub trait Configuration: Any + Sized {
     ///
     /// This invokes the function the user wrote, with what the fetch that is running it has: the database, the key, and the guard of
     /// the key's slot (see [`Run`]).
-    fn execute<'db>(run: Run<'db, Self>) -> Self::Output<'db>;
+    fn execute<'db>(run: Run<'db, Self>) -> Self::Output;
 
     /// Serialize the output type using `serde`.
     ///
@@ -236,7 +228,7 @@ pub trait Configuration: Any + Sized {
     ///
     /// `rows` is where the value names parts as rows (see [`crate::rows`]).
     fn serialize<S>(
-        value: &Self::Output<'_>,
+        value: &Self::Output,
         rows: &plumbing::RowWriter<'_>,
         serializer: S,
     ) -> Result<S::Ok, S::Error>
@@ -251,7 +243,7 @@ pub trait Configuration: Any + Sized {
     fn deserialize<'de, D>(
         rows: &plumbing::RowReader<'_>,
         deserializer: D,
-    ) -> Result<Self::Output<'static>, D::Error>
+    ) -> Result<Self::Output, D::Error>
     where
         D: plumbing::serde::Deserializer<'de>;
 }

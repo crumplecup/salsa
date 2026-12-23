@@ -505,7 +505,7 @@ mod persistence {
                     >,
                 >,
             <S as crate::tracked_struct::TrackedStructInDb<Self>>::Configuration:
-                crate::tracked_struct::Configuration<Fields<'static> = F>,
+                crate::tracked_struct::Configuration<Fields = F>,
         {
             let zalsa = self.zalsa_mut();
             let jar = <Self as crate::zalsa::StoresJar<

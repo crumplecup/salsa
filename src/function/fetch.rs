@@ -23,7 +23,7 @@ where
         db: &'db C::DbView,
         zalsa_local: &'db DbLocal<C::DbView>,
         id: Id,
-    ) -> &'db C::Output<'db> {
+    ) -> &'db C::Output {
         self.zalsa().unwind_if_revision_cancelled(zalsa_local);
 
         #[cfg(feature = "detailed-trace")]
@@ -46,7 +46,7 @@ where
         zalsa_local: &'db DbLocal<C::DbView>,
         id: Id,
         guard: crate::table::column::SlotGuard<'db, C::StructShape>,
-    ) -> &'db C::Output<'db> {
+    ) -> &'db C::Output {
         self.zalsa().unwind_if_revision_cancelled(zalsa_local);
 
         #[cfg(feature = "detailed-trace")]
@@ -68,7 +68,7 @@ where
         zalsa_local: &'db DbLocal<C::DbView>,
         id: Id,
         slot: TypedSlot<'db, Memo<C>, C::StructShape>,
-    ) -> &'db C::Output<'db> {
+    ) -> &'db C::Output {
         let this = self.ingredient();
         let zalsa = self.zalsa();
 
@@ -128,8 +128,8 @@ where
         zalsa_local: &'db DbLocal<C::DbView>,
         id: Id,
         memo: &'db Memo<C>,
-        memo_value: &'db C::Output<'db>,
-    ) -> &'db C::Output<'db> {
+        memo_value: &'db C::Output,
+    ) -> &'db C::Output {
         // Attach after successful decoding, before exposing a borrowed value. Exclusive
         // retirement cannot overlap fetch, and an unwinding decoder must not leave a link.
         #[cfg(feature = "persistence")]
@@ -156,7 +156,7 @@ where
         db: &'db C::DbView,
         zalsa_local: &'db DbLocal<C::DbView>,
         id: Id,
-    ) -> &'db C::Output<'db> {
+    ) -> &'db C::Output {
         let zalsa = self.zalsa();
         #[cfg(feature = "persistence")]
         let key = self.ingredient().database_key_index(id);

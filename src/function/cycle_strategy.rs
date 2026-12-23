@@ -25,9 +25,9 @@ pub trait Recovery<C: Configuration>: 'static {
     fn initial<'db>(
         db: &'db C::DbView,
         id: Id,
-        last_provisional_value: Option<&C::Output<'db>>,
+        last_provisional_value: Option<&C::Output>,
         input: C::Input<'db>,
-    ) -> C::Output<'db>;
+    ) -> C::Output;
 
     /// Decide what value to use for this cycle iteration. Takes ownership of the new value
     /// and returns an owned value to use.
@@ -63,10 +63,10 @@ pub trait Recovery<C: Configuration>: 'static {
     fn recover<'db>(
         db: &'db C::DbView,
         cycle: &Cycle,
-        last_provisional_value: &C::Output<'db>,
-        value: C::Output<'db>,
+        last_provisional_value: &C::Output,
+        value: C::Output,
         input: C::Input<'db>,
-    ) -> C::Output<'db>;
+    ) -> C::Output;
 }
 
 /// The strategy of a query that cannot recover from a cycle: it panics if there is one.
@@ -117,7 +117,7 @@ pub(crate) mod sealed {
             opt_old_memo: Option<&'db Memo<C>>,
             claim_guard: &mut ClaimGuard<'db, C::DbView>,
             slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-        ) -> (C::Output<'db>, CompletedQuery<C::DbView>)
+        ) -> (C::Output, CompletedQuery<C::DbView>)
         where
             C: Inputs;
 
@@ -142,7 +142,7 @@ pub(crate) mod sealed {
             opt_old_memo: Option<&'db Memo<C>>,
             claim_guard: &mut ClaimGuard<'db, C::DbView>,
             slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-        ) -> (C::Output<'db>, CompletedQuery<C::DbView>)
+        ) -> (C::Output, CompletedQuery<C::DbView>)
         where
             C: Inputs,
         {
@@ -172,7 +172,7 @@ pub(crate) mod sealed {
             opt_old_memo: Option<&'db Memo<C>>,
             claim_guard: &mut ClaimGuard<'db, C::DbView>,
             slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
-        ) -> (C::Output<'db>, CompletedQuery<C::DbView>)
+        ) -> (C::Output, CompletedQuery<C::DbView>)
         where
             C: Inputs,
         {

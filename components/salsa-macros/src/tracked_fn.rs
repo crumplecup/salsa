@@ -130,9 +130,9 @@ impl Macro {
         // as the locals (parameters) will have def site hygiene otherwise
         // if emitted in the decl macro
         let eq = quote! {
-            fn values_equal<#db_lt>(
-                old_value: &Self::Output<#db_lt>,
-                new_value: &Self::Output<#db_lt>,
+            fn values_equal(
+                old_value: &Self::Output,
+                new_value: &Self::Output,
             ) -> bool {
                 #eq
             }
@@ -242,11 +242,6 @@ impl Macro {
         let persist_arguments = persist
             || (cfg!(feature = "persistence") && matches!(function_type, FunctionType::Constant));
 
-        let output_erasure = quote! { #zalsa::Erasure::<#zalsa::OutputOf<Self>>::lifetime_free() };
-        let interned_input_indices = (0..interned_input_tys.len()).collect::<Vec<_>>();
-        let interned_input_erasures = (0..interned_input_tys.len())
-            .map(|index| crate::salsa_value::field_erasure(&zalsa, index))
-            .collect::<Vec<_>>();
         let self_ty = match &self.args.self_ty {
             Some(ty) => quote! { self_ty: #ty, },
             None => quote! {},
@@ -283,9 +278,6 @@ impl Macro {
                 return_mode: #return_mode,
                 persist: #persist,
                 persist_arguments: #persist_arguments,
-                output_erasure: { #output_erasure },
-                interned_input_indices: [#(#interned_input_indices),*],
-                interned_input_erasures: [#({ #interned_input_erasures }),*],
                 #self_ty
                 unused_names: [
                     #zalsa,

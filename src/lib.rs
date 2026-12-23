@@ -278,7 +278,6 @@ mod cycle;
 mod database;
 mod database_impl;
 mod durability;
-mod erasure;
 #[cfg(feature = "persistence")]
 mod error_sizes;
 mod event;
@@ -290,7 +289,6 @@ mod layout;
 mod restore;
 #[cfg(feature = "persistence")]
 mod restoring;
-pub use erasure::{Erasure, Family};
 pub use frozen::{Frozen, NoInteriorMutability};
 #[cfg(feature = "persistence")]
 pub use restoring::Restoring;
@@ -505,9 +503,6 @@ pub mod plumbing {
     pub use crate::database::{Database, current_revision};
     pub use crate::debug_with::DebugWith;
     pub use crate::durability::Durability;
-    pub use crate::erasure::{
-        Erasure, Erasures, Family, InternedFieldsOf, OutputOf, TrackedFieldsOf,
-    };
     pub use crate::event::NoEvents;
     pub use crate::existence::Gone;
     pub use crate::id::{AsId, FromId, FromIdWithDb, Id};

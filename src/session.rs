@@ -284,7 +284,7 @@ impl<'s, 'b, Db: Database> Query<'s, 'b, Db> {
         &self,
         ingredient: fn(&Db, &'s Zalsa<Db>) -> Bound<'s, IngredientImpl<C>, Db>,
         key: Branded<'s, 'b, C::SalsaStruct<'s>>,
-    ) -> Seared<'s, 'b, C::Output<'s>>
+    ) -> Seared<'s, 'b, C::Output>
     where
         C: Inputs<DbView = Db>,
     {
@@ -317,21 +317,21 @@ pub trait KeyedFn<Db: Database>: TrackedFn<Db> {
     /// The salsa struct the function is keyed by.
     type Key<'db>: SalsaStructInDb;
     /// What the function computes, which is what is read.
-    type Output<'db>;
+    type Output;
 
     /// The value for `key`, read by a session.
     fn fetch<'s, 'b>(
         &self,
         session: &Session<'s, 'b, Db>,
         key: Branded<'s, 'b, Self::Key<'s>>,
-    ) -> &'s Self::Output<'s>;
+    ) -> &'s Self::Output;
 
     /// The value for `key`, read by the running query, and held: see [`Seared`].
     fn read<'s, 'b>(
         &self,
         query: &Query<'s, 'b, Db>,
         key: Branded<'s, 'b, Self::Key<'s>>,
-    ) -> Seared<'s, 'b, Self::Output<'s>>;
+    ) -> Seared<'s, 'b, Self::Output>;
 }
 
 /// A value that the running query read, and so depends on: made by [`Query::read`] and nothing else.
@@ -722,7 +722,7 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         &self,
         ingredient: fn(&Db, &'s Zalsa<Db>) -> Bound<'s, IngredientImpl<C>, Db>,
         key: Branded<'s, 'b, C::SalsaStruct<'s>>,
-    ) -> &'s C::Output<'s>
+    ) -> &'s C::Output
     where
         C: Inputs<DbView = Db>,
     {
@@ -836,8 +836,8 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
         C::Struct<'s>: crate::salsa_struct::SalsaStructInDb<
                 Shape = crate::table::column::One<crate::interned::Value<C>>,
             >,
-        Key: std::hash::Hash + crate::interned::Lookup<C::Fields<'s>>,
-        C::Fields<'s>: crate::interned::HashEqLike<Key>,
+        Key: std::hash::Hash + crate::interned::Lookup<C::Fields>,
+        C::Fields: crate::interned::HashEqLike<Key>,
     {
         let ingredient = ingredient(self.zalsa);
         let id = ingredient.intern_id(self.zalsa, self.zalsa_local, key);
@@ -872,8 +872,8 @@ impl<'s, 'b, Db: Database> Session<'s, 'b, Db> {
     where
         C: crate::interned::Configuration,
         C::Struct<'s>: SlotStruct + ResolveIn<Db>,
-        Key: std::hash::Hash + crate::interned::Lookup<C::Fields<'s>>,
-        C::Fields<'s>: crate::interned::HashEqLike<Key>,
+        Key: std::hash::Hash + crate::interned::Lookup<C::Fields>,
+        C::Fields: crate::interned::HashEqLike<Key>,
     {
         let id = ingredient(self.zalsa).intern_id(self.zalsa, self.zalsa_local, key);
         Slotted {

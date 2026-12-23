@@ -82,11 +82,6 @@ macro_rules! setup_tracked_fn {
 
 
 
-        output_erasure: {$($output_erasure:tt)*},
-
-        interned_input_indices: [$($interned_input_index:tt),*],
-        interned_input_erasures: [$({$($interned_input_erasure:tt)*}),*],
-
         $(self_ty: $self_ty:ty,)?
 
         // Annoyingly macro-rules hygiene does not extend to items defined in the macro.
@@ -253,28 +248,12 @@ macro_rules! setup_tracked_fn {
                         const DEBUG_NAME: &'static str = concat!($(stringify!($self_ty), "::",)? stringify!($fn_name), "::interned_arguments");
                         const PERSIST: bool = $persist_arguments;
 
-                        type Fields<$db_lt> = ($($interned_input_ty),*);
+                        type Fields = ($($interned_input_ty),*);
 
                         type Struct<$db_lt> = $InternedData<$db_lt>;
 
-                        fn fields_erasure() -> $zalsa::Erasure<$zalsa::InternedFieldsOf<Self>> {
-                            use $zalsa::Erasures as _;
-
-                            // One family for each argument, so that the proof of an argument is made from its type.
-                            struct __SalsaField<const N: usize>;
-                            $(
-                                impl $zalsa::Family for __SalsaField<$interned_input_index> {
-                                    type At<$db_lt> = $interned_input_ty;
-                                }
-                            )*
-
-                            ($($($interned_input_erasure)*,)*)
-                                .written()
-                                .retype::<$zalsa::InternedFieldsOf<Self>>()
-                        }
-
                         fn serialize<S: $zalsa::serde::Serializer>(
-                            fields: &Self::Fields<'_>,
+                            fields: &Self::Fields,
                             serializer: S,
                         ) -> ::std::result::Result<S::Ok, S::Error> {
                             $zalsa::macro_if! {
@@ -289,7 +268,7 @@ macro_rules! setup_tracked_fn {
 
                         fn deserialize<'de, D: $zalsa::serde::Deserializer<'de>>(
                             deserializer: D,
-                        ) -> ::std::result::Result<Self::Fields<'static>, D::Error> {
+                        ) -> ::std::result::Result<Self::Fields, D::Error> {
                             $zalsa::macro_if! {
                                 if $persist_arguments {
                                     $zalsa::serde::Deserialize::deserialize(deserializer)
@@ -411,14 +390,14 @@ macro_rules! setup_tracked_fn {
                     } else {
                         impl<$DB: $($Db)+ + $zalsa::StoresJar<$fn_name>> $zalsa::KeyedFn<$DB> for $Handle {
                             type Key<$db_lt> = <$FnConfiguration<$DB> as $zalsa::function::Configuration>::SalsaStruct<$db_lt>;
-                            type Output<$db_lt> = <$FnConfiguration<$DB> as $zalsa::function::Configuration>::Output<$db_lt>;
+                            type Output = <$FnConfiguration<$DB> as $zalsa::function::Configuration>::Output;
 
                             #[inline(always)]
                             fn fetch<'__salsa_s, '__salsa_b>(
                                 &self,
                                 session: &$zalsa::Session<'__salsa_s, '__salsa_b, $DB>,
                                 key: $zalsa::Branded<'__salsa_s, '__salsa_b, Self::Key<'__salsa_s>>,
-                            ) -> &'__salsa_s Self::Output<'__salsa_s> {
+                            ) -> &'__salsa_s Self::Output {
                                 session.fetch::<$FnConfiguration<$DB>>($fn_name::fn_ingredient_::<$DB>, key)
                             }
 
@@ -427,7 +406,7 @@ macro_rules! setup_tracked_fn {
                                 &self,
                                 query: &$zalsa::Query<'__salsa_s, '__salsa_b, $DB>,
                                 key: $zalsa::Branded<'__salsa_s, '__salsa_b, Self::Key<'__salsa_s>>,
-                            ) -> $zalsa::Seared<'__salsa_s, '__salsa_b, Self::Output<'__salsa_s>> {
+                            ) -> $zalsa::Seared<'__salsa_s, '__salsa_b, Self::Output> {
                                 query.read::<$FnConfiguration<$DB>>($fn_name::fn_ingredient_::<$DB>, key)
                             }
                         }
@@ -463,7 +442,7 @@ macro_rules! setup_tracked_fn {
 
                 type Input<$db_lt> = ($($interned_input_ty),*);
 
-                type Output<$db_lt> = $output_ty;
+                type Output = $output_ty;
 
                 type Eviction = $Eviction;
 
@@ -471,17 +450,13 @@ macro_rules! setup_tracked_fn {
 
                 $($values_equal)+
 
-                fn output_erasure() -> $zalsa::Erasure<$zalsa::OutputOf<Self>> {
-                    $($output_erasure)*
-                }
-
                 $(
-                    fn heap_size(value: &Self::Output<'_>) -> Option<usize> {
+                    fn heap_size(value: &Self::Output) -> Option<usize> {
                         Some($heap_size_fn(value))
                     }
                 )?
 
-                fn execute<$db_lt>(run: $zalsa::function::Run<$db_lt, Self>) -> Self::Output<$db_lt> {
+                fn execute<$db_lt>(run: $zalsa::function::Run<$db_lt, Self>) -> Self::Output {
                     $($inner_fn)*
 
                     $zalsa::macro_if! {
@@ -502,7 +477,7 @@ macro_rules! setup_tracked_fn {
                 }
 
                 fn serialize<S: $zalsa::serde::Serializer>(
-                    value: &Self::Output<'_>,
+                    value: &Self::Output,
                     rows: &$zalsa::RowWriter<'_>,
                     serializer: S,
                 ) -> ::std::result::Result<S::Ok, S::Error> {
@@ -523,12 +498,12 @@ macro_rules! setup_tracked_fn {
                 fn deserialize<'de, D: $zalsa::serde::Deserializer<'de>>(
                     rows: &$zalsa::RowReader<'_>,
                     deserializer: D,
-                ) -> ::std::result::Result<Self::Output<'static>, D::Error> {
+                ) -> ::std::result::Result<Self::Output, D::Error> {
                     $zalsa::macro_if! {
                         if $persist {
                             {
                                 use $zalsa::persist_dispatch::{LoadByPersist as _, LoadBySerde as _, LoadOf};
-                                (&LoadOf::<Self::Output<'static>>::new()).load_value(rows, deserializer)
+                                (&LoadOf::<Self::Output>::new()).load_value(rows, deserializer)
                             }
                         } else {
                             let _ = (rows, deserializer);
@@ -767,9 +742,9 @@ macro_rules! setup_cycle_recovery {
             fn initial<$db_lt>(
                 db: &$db_lt $DB,
                 id: ::salsa::Id,
-                last_provisional_value: Option<&<$config as $zalsa::function::Configuration>::Output<$db_lt>>,
+                last_provisional_value: Option<&<$config as $zalsa::function::Configuration>::Output>,
                 ($($input_id),*): ($($interned_input_ty),*)
-            ) -> <$config as $zalsa::function::Configuration>::Output<$db_lt> {
+            ) -> <$config as $zalsa::function::Configuration>::Output {
                 $crate::setup_cycle_initial_body! {
                     $strategy,
                     ($($cycle_recovery_initial)*),
@@ -780,10 +755,10 @@ macro_rules! setup_cycle_recovery {
             fn recover<$db_lt>(
                 db: &$db_lt $DB,
                 cycle: &::salsa::Cycle,
-                last_provisional_value: &<$config as $zalsa::function::Configuration>::Output<$db_lt>,
-                value: <$config as $zalsa::function::Configuration>::Output<$db_lt>,
+                last_provisional_value: &<$config as $zalsa::function::Configuration>::Output,
+                value: <$config as $zalsa::function::Configuration>::Output,
                 ($($input_id),*): ($($interned_input_ty),*)
-            ) -> <$config as $zalsa::function::Configuration>::Output<$db_lt> {
+            ) -> <$config as $zalsa::function::Configuration>::Output {
                 $($cycle_recovery_fn)*(db, cycle, last_provisional_value, value, $($input_id),*)
             }
         }

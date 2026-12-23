@@ -15,8 +15,6 @@
 
 use std::marker::PhantomData;
 
-use crate::Family;
-
 /// The evidence that `T` has no interior mutability: that a shared reference to it cannot be used to write.
 pub struct NoInteriorMutability<T: ?Sized>(PhantomData<fn() -> *const T>);
 
@@ -358,6 +356,11 @@ pub const fn option<T>(_value: NoInteriorMutability<T>) -> NoInteriorMutability<
 /// A family whose value at every lifetime has no interior mutability, which the implementation says by returning the
 /// evidence: the compiler accepts it only if it is made from the evidence of the parts (or, of a type that derives
 /// `Immutable`, the type's own).
+/// A type that has a lifetime, and so is a type at each lifetime: `At<'a>`.
+pub trait Family {
+    type At<'a>;
+}
+
 pub trait Frozen: Family {
     /// The evidence for the value at `'a`.
     fn frozen<'a>() -> NoInteriorMutability<Self::At<'a>>;
