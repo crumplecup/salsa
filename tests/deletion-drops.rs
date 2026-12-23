@@ -12,11 +12,11 @@ trait Needs:
     + salsa::Identity<Is = TestDb>
     + salsa::Has<MyInput>
     + salsa::Has<MyTracked<'static>>
-    + salsa::Has<MyInput_create_tracked_struct>
+    + salsa::Has<create_tracked_struct>
 {
 }
 
-#[salsa::db(jars(MyInput, MyTracked<'static>, MyInput_create_tracked_struct))]
+#[salsa::db(jars(MyInput, MyTracked<'static>, create_tracked_struct))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -61,63 +61,67 @@ impl Drop for Bomb {
     }
 }
 
-#[salsa::tracked]
-impl MyInput {
-    #[salsa::tracked(returns(copy))]
-    fn create_tracked_struct(self, db: &impl Needs) -> salsa::Detached<MyTracked<'static>, TestDb> {
-        salsa::with_query(db, |query| {
-            let made = MyTracked::new(
-                db,
-                self.identity(db),
-                Bomb {
-                    identity: self.identity(db),
-                },
-            );
-            query.detach(query.adopt(made).unwrap())
-        })
-        .unwrap()
-    }
+#[salsa::tracked(returns(copy))]
+fn create_tracked_struct<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    this: salsa::Branded<'db, 'b, MyInput>,
+) -> salsa::Detached<MyTracked<'static>, TestDb> {
+    let identity = MyInput::identity_in(query.slotted(this), query);
+    let made = MyTracked::new_in(query, identity, Bomb { identity });
+    query.detach(made.slotted().key())
+}
+
+fn new_input(db: &TestDb, identity: u32) -> MyInput {
+    salsa::with_session(db, |session| {
+        session
+            .detach(MyInput::new_in(session, identity).key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
+/// The identity of the bomb of the struct that the input creates.
+fn create(db: &TestDb, input: MyInput) -> u32 {
+    salsa::with_session(db, |session| {
+        let tracked = create_tracked_struct::in_session(session, session.adopt(input).unwrap());
+        let tracked = session.slotted(session.attach::<MyTracked<'static>>(tracked).unwrap());
+        MyTracked::field_in(tracked, session).identity
+    })
+    .unwrap()
 }
 
 #[test]
 fn deletion_drops() {
     let mut db = TestDb::default();
 
-    let input = MyInput::new(&db, 22);
-
+    let input = new_input(&db, 22);
     expect_test::expect![[r#"
         []
     "#]]
     .assert_debug_eq(&dropped());
 
-    let tracked_struct = input.create_tracked_struct(&db);
-    assert_eq!(tracked_struct.to_db(&db).field(&db).identity, 22);
-
+    assert_eq!(create(&db, input), 22);
     expect_test::expect![[r#"
         []
     "#]]
     .assert_debug_eq(&dropped());
 
     input.set_identity(&mut db).to(44);
-
     expect_test::expect![[r#"
         []
     "#]]
     .assert_debug_eq(&dropped());
 
     // Now that we execute with rev = 44, the old id is put on the free list
-    let tracked_struct = input.create_tracked_struct(&db);
-    assert_eq!(tracked_struct.to_db(&db).field(&db).identity, 44);
-
+    assert_eq!(create(&db, input), 44);
     expect_test::expect![[r#"
         []
     "#]]
     .assert_debug_eq(&dropped());
 
     // When we execute again with `input1`, that id is re-used, so the old value is deleted
-    let input1 = MyInput::new(&db, 66);
-    let _tracked_struct1 = input1.create_tracked_struct(&db);
-
+    let input1 = new_input(&db, 66);
+    create(&db, input1);
     expect_test::expect![[r#"
         [
             22,

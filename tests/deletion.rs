@@ -10,6 +10,7 @@ use test_log::test;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = DiscardLoggerDatabase>
     + LogDatabase
     + salsa::Has<MyInput>
     + salsa::Has<MyTracked<'static>>
@@ -38,11 +39,18 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn final_result(db: &impl Needs, input: MyInput) -> u32 {
-    db.push_log(format!("final_result({input:?})"));
+fn final_result<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    query
+        .db()
+        .push_log(format!("final_result({:?})", input.id()));
+
     let mut sum = 0;
-    for tracked_struct in create_tracked_structs(db, input) {
-        sum += contribution_from_struct(db, tracked_struct.to_db(db));
+    for tracked_struct in create_tracked_structs::in_query(query, input).iter() {
+        let tracked = query.attach::<MyTracked<'static>>(*tracked_struct).unwrap();
+        sum += *contribution_from_struct::in_query(query, tracked);
     }
     sum
 }
@@ -54,27 +62,28 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(clone))]
-fn create_tracked_structs(
-    db: &impl Needs,
-    input: MyInput,
-) -> Vec<salsa::Detached<MyTracked<'static>, _>> {
-    salsa::with_query(db, |query| {
-        {
-            db.push_log(format!("intermediate_result({input:?})"));
-            (0..input.field(db))
-                .map(|i| MyTracked::new(db, i))
-                .collect::<Vec<_>>()
-        }
+fn create_tracked_structs<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> Vec<salsa::Detached<MyTracked<'static>, DiscardLoggerDatabase>> {
+    query
+        .db()
+        .push_log(format!("intermediate_result({:?})", input.id()));
+
+    (0..MyInput::field_in(query.slotted(input), query))
+        .map(|i| MyTracked::new_in(query, i))
+        .collect::<Vec<_>>()
         .into_iter()
-        .map(|made| query.detach(query.adopt(made).unwrap()))
+        .map(|made| query.detach(made.slotted().key()))
         .collect()
-    })
-    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
-fn contribution_from_struct<'db>(db: &'db impl Needs, tracked: MyTracked<'db>) -> u32 {
-    tracked.field(db) * 2
+fn contribution_from_struct<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
+) -> u32 {
+    MyTracked::field_in(query.slotted(tracked), query) * 2
 }
 
 #[test]
@@ -82,12 +91,21 @@ fn basic() {
     let mut db = DiscardLoggerDatabase::default();
 
     // Creates 3 tracked structs
-    let input = MyInput::new(&db, 3);
-    assert_eq!(final_result(&db, input), 2 * 2 + 2);
+    let input = salsa::with_session(&db, |session| {
+        session.detach(MyInput::new_in(session, 3).key()).to_db(&db)
+    })
+    .unwrap();
+    let run = |db: &DiscardLoggerDatabase| {
+        salsa::with_session(db, |session| {
+            final_result::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
+    assert_eq!(run(&db), 2 * 2 + 2);
     db.assert_logs(expect![[r#"
         [
-            "final_result(MyInput { [salsa id]: Id(0) })",
-            "intermediate_result(MyInput { [salsa id]: Id(0) })",
+            "final_result(Id(0))",
+            "intermediate_result(Id(0))",
         ]"#]]);
 
     // Creates only 2 tracked structs in this revision, should delete 1
@@ -98,13 +116,13 @@ fn basic() {
     // * the struct's field
     // * the `contribution_from_struct` result
     input.set_field(&mut db).to(2);
-    assert_eq!(final_result(&db, input), 2);
+    assert_eq!(run(&db), 2);
     db.assert_logs(expect![[r#"
         [
-            "intermediate_result(MyInput { [salsa id]: Id(0) })",
+            "intermediate_result(Id(0))",
             "salsa_event(WillDiscardStaleOutput { execute_key: create_tracked_structs(Id(0)), output_key: MyTracked(Id(82)) })",
             "salsa_event(DidDiscard { key: MyTracked(Id(82)) })",
             "salsa_event(DidDiscard { key: contribution_from_struct(Id(82)) })",
-            "final_result(MyInput { [salsa id]: Id(0) })",
+            "final_result(Id(0))",
         ]"#]]);
 }
