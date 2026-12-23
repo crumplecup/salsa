@@ -11,6 +11,7 @@ use test_log::test;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = LoggerDatabase>
     + LogDatabase
     + salsa::Has<MyInput>
     + salsa::Has<Node<'static>>
@@ -36,33 +37,50 @@ struct Node<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn make<'db>(db: &'db impl Needs, input: MyInput) -> salsa::Detached<Node<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({ Node::new(db, input.field(db)) }).unwrap())
-    })
-    .unwrap()
+fn make<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> salsa::Detached<Node<'static>, LoggerDatabase> {
+    let field = MyInput::field_in(query.slotted(input), query);
+    query.detach(Node::new_in(query, field).slotted().key())
 }
 
 #[salsa::tracked(returns(copy), lru = 2)]
-fn eval<'db>(db: &'db impl Needs, node: Node<'db>) -> u32 {
-    db.push_log(format!("eval({})", node.value(db)));
-    node.value(db)
+fn eval<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    node: salsa::Branded<'db, 'b, Node<'db>>,
+) -> u32 {
+    let value = Node::value_in(query.slotted(node), query);
+    query.db().push_log(format!("eval({value})"));
+    value
+}
+
+/// What `eval` gives for the node that `make` gives for the input.
+fn run(db: &LoggerDatabase, input: MyInput) -> u32 {
+    salsa::with_session(db, |session| {
+        let node = make::in_session(session, session.adopt(input).unwrap());
+        eval::in_session(session, session.attach::<Node<'static>>(node).unwrap())
+    })
+    .unwrap()
 }
 
 #[test]
 fn lru_does_not_evict_live_value_through_stale_generation() {
     let mut db = LoggerDatabase::default();
-    let input = MyInput::new(&db, 1);
+    let input = salsa::with_session(&db, |session| {
+        session.detach(MyInput::new_in(session, 1).key()).to_db(&db)
+    })
+    .unwrap();
 
     // Each change replaces the node; the third reuses the first node's slot.
     for value in 1..=3 {
         input.set_field(&mut db).to(value);
-        assert_eq!(eval(&db, make(&db, input).to_db(&db)), value);
+        assert_eq!(run(&db, input), value);
     }
     db.clear_logs();
 
     // Only one node is live and the capacity is two, so nothing may be evicted.
     db.trigger_eviction();
-    assert_eq!(eval(&db, make(&db, input).to_db(&db)), 3);
+    assert_eq!(run(&db, input), 3);
     db.assert_logs_len(0);
 }

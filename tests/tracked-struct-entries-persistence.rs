@@ -4,6 +4,7 @@ use salsa::Setter;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Input>
     + salsa::Has<Entity<'static>>
     + salsa::Has<maybe_entity>
@@ -35,31 +36,48 @@ struct Entity<'db> {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn maybe_entity(db: &impl Needs, input: Input) -> Option<salsa::Detached<Entity<'static>, _>> {
-    salsa::with_query(db, |query| {
-        {
-            input
-                .enabled(db)
-                .then(|| Entity::new(db, DELETED_VALUE.to_owned()))
-        }
-        .map(|made| query.detach(query.adopt(made).unwrap()))
+fn maybe_entity<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> Option<salsa::Detached<Entity<'static>, TestDb>> {
+    Input::enabled_in(query.slotted(input), query).then(|| {
+        query.detach(
+            Entity::new_in(query, DELETED_VALUE.to_owned())
+                .slotted()
+                .key(),
+        )
     })
-    .unwrap()
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn consume(db: &impl Needs, entity: Entity<'_>) -> usize {
-    entity.value(db).len()
+fn consume<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    entity: salsa::Branded<'db, 'b, Entity<'db>>,
+) -> usize {
+    Entity::value_in(query.slotted(entity), query).len()
 }
 
 #[test]
 fn deleted_tracked_structs_are_not_persisted() {
     let mut db = TestDb::default();
-    let input = Input::new(&db, true);
-    assert!(maybe_entity(&db, input).is_some());
+
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(Input::new_in(session, true).key())
+            .to_db(&db)
+    })
+    .unwrap();
+    let is_some = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            maybe_entity::in_session(session, session.adopt(input).unwrap()).is_some()
+        })
+        .unwrap()
+    };
+
+    assert!(is_some(&db));
 
     input.set_enabled(&mut db).to(false);
-    assert!(maybe_entity(&db, input).is_none());
+    assert!(!is_some(&db));
 
     let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
     assert!(!serialized.contains(DELETED_VALUE));

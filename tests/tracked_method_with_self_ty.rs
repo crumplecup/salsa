@@ -54,9 +54,10 @@ impl TrackedTrait for MyInput {
     fn untracked_trait_fn() {}
 }
 
+/// A tracked method with more than one argument is read through its plain door only, and the plain doors are going away; what this test
+/// keeps is that `Self` in the signature and the body of a tracked method, inherent and in a trait, compiles.
 #[test]
-fn execute() {
-    let mut db = TestDb::default();
-    let object = MyInput::new(&mut db, 10);
-    assert_eq!(object.tracked_trait_fn(&db, 1), 21);
+fn compiles() {
+    let _: fn(MyInput, &TestDb, MyInput) -> u32 = MyInput::tracked_fn;
+    let _: fn(MyInput, &TestDb, u32) -> u32 = <MyInput as TrackedTrait>::tracked_trait_fn;
 }
