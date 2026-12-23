@@ -505,7 +505,7 @@ pub mod plumbing {
     pub use salsa_macro_rules::{
         gate_accumulated, macro_if, maybe_default, maybe_default_tt, return_mode_expression,
         return_mode_ty, setup_input_struct, setup_interned_struct, setup_tracked_fn,
-        setup_tracked_struct, unexpected_cycle_initial, unexpected_cycle_recovery,
+        setup_tracked_struct, unexpected_cycle_recovery,
     };
 
     pub use crate::SalsaValue;
@@ -631,6 +631,7 @@ pub mod plumbing {
         pub use crate::function::Sieve;
         pub use crate::function::{Configuration, IngredientImpl, Inputs, Memo};
         pub use crate::function::{EvictionPolicy, HasCapacity, Lru, NoopEviction};
+        pub use crate::function::{NoRecovery, Recovers, Recovery};
     }
 
     pub mod tracked_struct {

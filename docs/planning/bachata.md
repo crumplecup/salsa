@@ -1020,6 +1020,17 @@ paid on every restore to remove one check on a cold path. `mark_validated_output
 gone: a saved state could reach it, and a wrong state is not a bug here. `QueryEdge::output` taking a `DatabaseKeyIndex<Function>` (outputs are
 only made by `specify`) is the producer half and is cheap, but without the consumer half it is a type that says nothing to the reader.
 
+### The cycle strategy is a type (2026-12-22)
+
+`Configuration` lost `CYCLE_STRATEGY` as a thing the macro writes, and `cycle_initial` / `recover_from_cycle`: it has `type Cycle: CycleStrategy<Self>`
+(`CYCLE_STRATEGY` is now its provided value, so every read of it is as it was). A query that cannot recover has `NoRecovery`, which has no functions
+to call; one that can has `Recovers<R>` where `R: Recovery<C>` (`initial`, `recover`, `IMMEDIATE`), which the macro implements on the configuration only
+for a function that has `cycle_fn`/`cycle_initial`/`cycle_result`. `unexpected_cycle_initial!` and its `panic!("no cycle initial value")` are gone,
+along with its identity-valued twin's use. What differs by strategy is two bodies, run through a sealed `Dispatch` of the strategy: `run` (the query
+once, or to a fixpoint) and `read_in_cycle` (the panic of a query that cannot recover from a cycle that its readers made, which is the contract and not
+a missing case, or the initial memo). `ClaimGuard`, `TypedSlot` and `CompletedQuery` became nominally `pub` (in private modules, so not nameable) because
+the sealed trait names them. `struct_path` persistence, cgu=1: `tracked_fetch` 216 -> 216, `rerun` 2884.4 -> 2885.4.
+
 ### Done so far
 
 Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);

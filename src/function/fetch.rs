@@ -1,4 +1,4 @@
-use crate::cycle::{CycleRecoveryStrategy, IterationStamp};
+use crate::cycle::IterationStamp;
 use crate::function::eviction::EvictionPolicy;
 use crate::function::execute::complete_cycle_query;
 use crate::function::memo::Memo;
@@ -378,100 +378,117 @@ where
         database_key_index: crate::cycle::FunctionKey,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> &'db Memo<C> {
+        <C::Cycle as super::cycle_strategy::sealed::Dispatch<C>>::read_in_cycle(
+            self,
+            zalsa_local,
+            db,
+            id,
+            database_key_index,
+            slot,
+        )
+    }
+
+    /// A read in a cycle of a query that cannot recover from one.
+    pub(super) fn panic_on_cycle(
+        self,
+        zalsa_local: &'db DbLocal<C::DbView>,
+        database_key_index: crate::cycle::FunctionKey,
+    ) -> ! {
+        let stack = zalsa_local.query_stack_keys();
+        panic!(
+            "dependency graph cycle when querying {database_key_index:#?}, \
+        set cycle_fn/cycle_initial to fixpoint iterate.\n\
+        Query stack:\n{stack:#?}",
+        );
+    }
+
+    /// A read in a cycle of a query that recovers from it: no provisional value of its own is there to be had, so it is made, and
+    /// inserted, from the initial value.
+    pub(super) fn recover_in_cycle<R: super::Recovery<C>>(
+        self,
+        zalsa_local: &'db DbLocal<C::DbView>,
+        db: &'db C::DbView,
+        id: Id,
+        database_key_index: crate::cycle::FunctionKey,
+        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+    ) -> &'db Memo<C> {
         let zalsa = self.zalsa();
         let this = self.ingredient();
-        // no provisional value; create/insert/return initial provisional value
-        match C::CYCLE_STRATEGY {
-            CycleRecoveryStrategy::Panic => {
-                let stack = zalsa_local.query_stack_keys();
-                panic!(
-                    "dependency graph cycle when querying {database_key_index:#?}, \
-                set cycle_fn/cycle_initial to fixpoint iterate.\n\
-                Query stack:\n{stack:#?}",
-                );
+        let cancellation_count = zalsa.runtime().cancellation_count();
+        // check if there's a provisional value for this query
+        // Note we don't `validate_may_be_provisional` the memo here as we want to reuse an
+        // existing provisional memo if it exists
+        let last_provisional_memo = this.get_memo_from_table_for(zalsa, id).filter(|memo| {
+            memo.header.verified_at.load() == zalsa.current_revision()
+                && memo.header.may_be_provisional()
+                && memo.header.revisions.iteration().cancellation_count() == cancellation_count
+        });
+        if let Some(memo) = last_provisional_memo {
+            let revisions = &memo.header.revisions;
+            // Don't replace a poisoned memo from this execution with a new initial value.
+            if !memo.holds_value() {
+                Cancelled::PropagatedPanic.throw();
             }
-            CycleRecoveryStrategy::Fixpoint | CycleRecoveryStrategy::FallbackImmediate => {
-                let cancellation_count = zalsa.runtime().cancellation_count();
-                // check if there's a provisional value for this query
-                // Note we don't `validate_may_be_provisional` the memo here as we want to reuse an
-                // existing provisional memo if it exists
-                let last_provisional_memo =
-                    this.get_memo_from_table_for(zalsa, id).filter(|memo| {
-                        memo.header.verified_at.load() == zalsa.current_revision()
-                            && memo.header.may_be_provisional()
-                            && memo.header.revisions.iteration().cancellation_count()
-                                == cancellation_count
-                    });
-                if let Some(memo) = last_provisional_memo {
-                    let revisions = &memo.header.revisions;
-                    // Don't replace a poisoned memo from this execution with a new initial value.
-                    if !memo.holds_value() {
-                        Cancelled::PropagatedPanic.throw();
-                    }
 
-                    // An existing cycle head can reuse its memo directly. Otherwise, call
-                    // `cycle_initial` below so the callback can introduce a cycle marker or
-                    // choose to preserve the previous participant value.
-                    if revisions.cycle_heads().contains(&database_key_index) {
-                        revisions
-                            .cycle_heads()
-                            .remove_all_except(database_key_index);
-
-                        crate::tracing::debug!(
-                            "hit cycle at {database_key_index:#?}, \
-                                returning last provisional value: {:#?}",
-                            revisions
-                        );
-
-                        return memo;
-                    }
-                }
+            // An existing cycle head can reuse its memo directly. Otherwise, call
+            // `cycle_initial` below so the callback can introduce a cycle marker or
+            // choose to preserve the previous participant value.
+            if revisions.cycle_heads().contains(&database_key_index) {
+                revisions
+                    .cycle_heads()
+                    .remove_all_except(database_key_index);
 
                 crate::tracing::debug!(
                     "hit cycle at {database_key_index:#?}, \
-                    inserting and returning fixpoint initial value"
-                );
-
-                let iteration = last_provisional_memo
-                    .map(|memo| memo.header.revisions.iteration())
-                    .unwrap_or_else(|| IterationStamp::initial(cancellation_count));
-                // Record reads on the initial memo so every query using the provisional value
-                // inherits them when flattening its dependencies.
-                let active_query = zalsa_local.push_query(database_key_index);
-                if C::CYCLE_STRATEGY == CycleRecoveryStrategy::Fixpoint
-                    && let Some(previous) = last_provisional_memo
-                {
-                    active_query.report_previous_result_read(&previous.header.revisions);
-                }
-                let initial_value = C::cycle_initial(
-                    db,
-                    id,
-                    last_provisional_memo.and_then(|memo| memo.value(zalsa)),
-                    C::id_to_input(zalsa, id),
-                );
-
-                let revisions = complete_cycle_query(zalsa, active_query, iteration)
-                    .revisions
-                    .into_fixpoint_initial(database_key_index, iteration);
-                #[cfg(feature = "persistence")]
-                let revisions = {
-                    let mut revisions = revisions;
-                    revisions.set_ownership(
-                        zalsa_local.copy_query_ownership(database_key_index.erase()),
-                    );
+                            returning last provisional value: {:#?}",
                     revisions
-                };
-                // The initial memo is replaced without transferring ownership of tracked structs.
-                assert!(
-                    revisions.tracked_struct_ids().is_empty(),
-                    "cycle initializers cannot directly create tracked structs; call another tracked query instead"
                 );
-                self.insert_memo(
-                    id,
-                    Memo::new(Some(initial_value), zalsa.current_revision(), revisions),
-                    slot,
-                )
+
+                return memo;
             }
         }
+
+        crate::tracing::debug!(
+            "hit cycle at {database_key_index:#?}, \
+                inserting and returning fixpoint initial value"
+        );
+
+        let iteration = last_provisional_memo
+            .map(|memo| memo.header.revisions.iteration())
+            .unwrap_or_else(|| IterationStamp::initial(cancellation_count));
+        // Record reads on the initial memo so every query using the provisional value
+        // inherits them when flattening its dependencies.
+        let active_query = zalsa_local.push_query(database_key_index);
+        if !R::IMMEDIATE
+            && let Some(previous) = last_provisional_memo
+        {
+            active_query.report_previous_result_read(&previous.header.revisions);
+        }
+        let initial_value = R::initial(
+            db,
+            id,
+            last_provisional_memo.and_then(|memo| memo.value(zalsa)),
+            C::id_to_input(zalsa, id),
+        );
+
+        let revisions = complete_cycle_query(zalsa, active_query, iteration)
+            .revisions
+            .into_fixpoint_initial(database_key_index, iteration);
+        #[cfg(feature = "persistence")]
+        let revisions = {
+            let mut revisions = revisions;
+            revisions.set_ownership(zalsa_local.copy_query_ownership(database_key_index.erase()));
+            revisions
+        };
+        // The initial memo is replaced without transferring ownership of tracked structs.
+        assert!(
+            revisions.tracked_struct_ids().is_empty(),
+            "cycle initializers cannot directly create tracked structs; call another tracked query instead"
+        );
+        self.insert_memo(
+            id,
+            Memo::new(Some(initial_value), zalsa.current_revision(), revisions),
+            slot,
+        )
     }
 }

@@ -320,11 +320,7 @@ impl Macro {
                 quote!(((#cycle_initial))),
                 quote!(Fixpoint),
             )),
-            (None, None, None) => Ok((
-                quote!((salsa::plumbing::unexpected_cycle_recovery!)),
-                quote!((salsa::plumbing::unexpected_cycle_initial!)),
-                quote!(Panic),
-            )),
+            (None, None, None) => Ok((quote!(()), quote!(()), quote!(Panic))),
             (Some(cycle_fn), None, None) => Err(syn::Error::new_spanned(
                 cycle_fn,
                 "must provide `cycle_initial` along with `cycle_fn`",

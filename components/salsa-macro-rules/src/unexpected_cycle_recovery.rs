@@ -10,13 +10,3 @@ macro_rules! unexpected_cycle_recovery {
         $new_value
     }};
 }
-
-#[macro_export]
-macro_rules! unexpected_cycle_initial {
-    ($db:ident, $id:ident, $last_provisional_value:ident, $($other_inputs:ident),*) => {{
-        let (_db, _id, _last_provisional_value) = ($db, $id, $last_provisional_value);
-        // Bind rather than `drop`: inputs without destructors would trigger `clippy::drop_non_drop`.
-        let _ = ($($other_inputs,)*);
-        panic!("no cycle initial value")
-    }};
-}

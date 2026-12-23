@@ -1401,7 +1401,6 @@ mod publication_tests {
 #[cfg(all(not(shuttle), target_pointer_width = "64"))]
 mod _memory_usage {
 
-    use crate::cycle::CycleRecoveryStrategy;
     use crate::ingredient::Location;
     use crate::plumbing::{self, SalsaStructInDb};
     use crate::table::column::SlotGuard;
@@ -1474,7 +1473,7 @@ mod _memory_usage {
         const DEBUG_NAME: &'static str = "";
         const LOCATION: Location = Location { file: "", line: 0 };
         const PERSIST: bool = false;
-        const CYCLE_STRATEGY: CycleRecoveryStrategy = CycleRecoveryStrategy::Panic;
+        type Cycle = crate::function::NoRecovery;
 
         type DbView = crate::DatabaseImpl<crate::storage_layout::Empty>;
         type SalsaStruct<'db> = DummyStruct;
@@ -1495,25 +1494,6 @@ mod _memory_usage {
 
         fn execute<'db>(_: &'db Self::DbView, _: Self::Input<'db>) -> Self::Output<'db> {
             unimplemented!()
-        }
-
-        fn cycle_initial<'db>(
-            _: &'db Self::DbView,
-            _: Id,
-            _: Option<&Self::Output<'db>>,
-            _: Self::Input<'db>,
-        ) -> Self::Output<'db> {
-            unimplemented!()
-        }
-
-        fn recover_from_cycle<'db>(
-            _: &'db Self::DbView,
-            _: &crate::Cycle,
-            _: &Self::Output<'db>,
-            value: Self::Output<'db>,
-            _: Self::Input<'db>,
-        ) -> Self::Output<'db> {
-            value
         }
 
         fn serialize<S>(_: &Self::Output<'_>, _: S) -> Result<S::Ok, S::Error>

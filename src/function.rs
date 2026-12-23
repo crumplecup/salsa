@@ -27,7 +27,7 @@ use crate::table::Table;
 use crate::table::memo::TypedSlot;
 use crate::zalsa::{IngredientIndex, JarKind, Zalsa};
 use crate::zalsa_local::QueryEdge;
-use crate::{Cycle, Id, Revision};
+use crate::{Id, Revision};
 
 #[cfg(feature = "accumulator")]
 mod accumulated;
@@ -36,6 +36,7 @@ pub(crate) mod accumulator_graph;
 mod backdate;
 #[cfg(all(feature = "accumulator", feature = "persistence"))]
 pub(crate) mod contribution_snapshot;
+mod cycle_strategy;
 pub(crate) mod delete;
 mod diff_outputs;
 mod eviction;
@@ -66,6 +67,8 @@ pub use eviction::{
     EvictionPolicy, HasCapacity, Lru, NoopEviction, cap_capacities, lift_capacities,
 };
 
+pub use cycle_strategy::{CycleStrategy, NoRecovery, Recovers, Recovery};
+
 pub type Memo<C> = memo::Memo<C>;
 
 /// Configuration for a Salsa function ingredient.
@@ -93,7 +96,7 @@ pub trait Inputs: Configuration {
     ) -> Result<crate::table::column::SlotGuard<'_, Self::StructShape>, crate::Gone>;
 }
 
-pub trait Configuration: Any {
+pub trait Configuration: Any + Sized {
     const DEBUG_NAME: &'static str;
     const LOCATION: crate::ingredient::Location;
     const PERSIST: bool;
@@ -125,9 +128,12 @@ pub trait Configuration: Any {
     /// The eviction policy for this function's memoized values.
     type Eviction: EvictionPolicy;
 
-    /// Determines whether this function can recover from being a participant in a cycle
-    /// (and, if so, how).
-    const CYCLE_STRATEGY: CycleRecoveryStrategy;
+    /// How this function is in a cycle: [`NoRecovery`] if it cannot recover from being a participant in one, and [`Recovers`] of its
+    /// [`Recovery`] if it can.
+    type Cycle: CycleStrategy<Self>;
+
+    /// What [`Self::Cycle`] is, as a value.
+    const CYCLE_STRATEGY: CycleRecoveryStrategy = <Self::Cycle as CycleStrategy<Self>>::STRATEGY;
 
     /// Invokes after a new result `new_value` has been computed for which an older memoized value
     /// existed `old_value`, or in fixpoint iteration. Returns true if the new value is equal to
@@ -150,57 +156,6 @@ pub trait Configuration: Any {
     ///
     /// This invokes the function the user wrote.
     fn execute<'db>(db: &'db Self::DbView, input: Self::Input<'db>) -> Self::Output<'db>;
-
-    /// Get the cycle recovery initial value.
-    ///
-    /// `last_provisional_value` is `Some` when this query was a participant in a broader
-    /// cycle and becomes a new cycle head. It contains the query's previous provisional
-    /// result. Otherwise, it is `None`.
-    fn cycle_initial<'db>(
-        db: &'db Self::DbView,
-        id: Id,
-        last_provisional_value: Option<&Self::Output<'db>>,
-        input: Self::Input<'db>,
-    ) -> Self::Output<'db>;
-
-    /// Decide what value to use for this cycle iteration. Takes ownership of the new value
-    /// and returns an owned value to use.
-    ///
-    /// The function is called for every iteration of the cycle head, regardless of whether the cycle
-    /// has converged (the values are equal).
-    ///
-    /// # Id
-    ///
-    /// The id can be used to uniquely identify the query instance. This can be helpful
-    /// if the cycle function has to re-identify a value it returned previously.
-    ///
-    /// # Values
-    ///
-    /// The `last_provisional_value` is the value from the previous iteration of this cycle
-    /// and `value` is the new value that was computed in the current iteration.
-    ///
-    /// # Iteration count
-    ///
-    /// The `iteration` parameter isn't guaranteed to start from zero or to be contiguous:
-    ///
-    /// * **Initial value**: `iteration` may be non-zero on the first call for a given query if that
-    ///   query becomes the outermost cycle head after a nested cycle complete a few iterations. In this case,
-    ///   `iteration` continues from the nested cycle's iteration count rather than resetting to zero.
-    /// * **Non-contiguous values**: The iteration count can be non-contigious for cycle heads
-    ///   that are only conditionally part of a cycle.
-    ///
-    /// # Return value
-    ///
-    /// The function should return the value to use for this iteration. This can be the `value`
-    /// that was computed, or a different value (e.g., a fallback value). This cycle will continue
-    /// iterating until the returned value equals the previous iteration's value.
-    fn recover_from_cycle<'db>(
-        db: &'db Self::DbView,
-        cycle: &Cycle,
-        last_provisional_value: &Self::Output<'db>,
-        value: Self::Output<'db>,
-        input: Self::Input<'db>,
-    ) -> Self::Output<'db>;
 
     /// Serialize the output type using `serde`.
     ///

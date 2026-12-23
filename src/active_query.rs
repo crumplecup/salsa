@@ -628,7 +628,7 @@ fn clear_input_outputs(edges: &mut FxIndexSet<QueryEdge>) {
 }
 
 /// The state of a completed query.
-pub(crate) struct CompletedQuery<Db: crate::Database> {
+pub struct CompletedQuery<Db: crate::Database> {
     /// Inputs and outputs accumulated during query execution.
     pub(crate) revisions: QueryRevisions<Db>,
 

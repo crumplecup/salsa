@@ -419,7 +419,7 @@ pub enum SyncOwner {
 /// Marks an active 'claim' in the synchronization map. The claim is
 /// released when this value is dropped.
 #[must_use]
-pub(crate) struct ClaimGuard<'me, Db: Database> {
+pub struct ClaimGuard<'me, Db: Database> {
     key_index: Id,
     zalsa: &'me Zalsa<Db>,
     shard: &'me SyncShard,

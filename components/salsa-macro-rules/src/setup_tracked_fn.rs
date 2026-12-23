@@ -463,6 +463,18 @@ macro_rules! setup_tracked_fn {
 
             $($assert_output_is_salsa_value_or_static)*
 
+            $crate::setup_cycle_recovery! {
+                strategy: $cycle_recovery_strategy,
+                zalsa: $zalsa,
+                config: $FnConfiguration<$DB>,
+                generics: [$DB: $($Db)+],
+                db_lt: $db_lt,
+                db: $DB,
+                inputs: [($($input_id),*): ($($interned_input_ty),*)],
+                initial: ($($cycle_recovery_initial)*),
+                recover: ($($cycle_recovery_fn)*),
+            }
+
             impl<$DB: $($Db)+> $zalsa::function::Configuration for $FnConfiguration<$DB> {
                 const LOCATION: $zalsa::Location = $zalsa::Location {
                     file: file!(),
@@ -483,7 +495,7 @@ macro_rules! setup_tracked_fn {
 
                 type Eviction = $Eviction;
 
-                const CYCLE_STRATEGY: $zalsa::CycleRecoveryStrategy = $zalsa::CycleRecoveryStrategy::$cycle_recovery_strategy;
+                type Cycle = $crate::setup_cycle_type!($cycle_recovery_strategy, $zalsa, $FnConfiguration<$DB>);
 
                 $($values_equal)+
 
@@ -506,29 +518,6 @@ macro_rules! setup_tracked_fn {
                     $($inner_fn)*
 
                     $inner($db, $($input_id),*)
-                }
-
-                fn cycle_initial<$db_lt>(
-                    db: &$db_lt Self::DbView,
-                    id: ::salsa::Id,
-                    last_provisional_value: Option<&Self::Output<$db_lt>>,
-                    ($($input_id),*): ($($interned_input_ty),*)
-                ) -> Self::Output<$db_lt> {
-                    $crate::setup_cycle_initial_body! {
-                        $cycle_recovery_strategy,
-                        ($($cycle_recovery_initial)*),
-                        (db, id, last_provisional_value $(, $input_id)*)
-                    }
-                }
-
-                fn recover_from_cycle<$db_lt>(
-                    db: &$db_lt $DB,
-                    cycle: &::salsa::Cycle,
-                    last_provisional_value: &Self::Output<$db_lt>,
-                    value: Self::Output<$db_lt>,
-                    ($($input_id),*): ($($interned_input_ty),*)
-                ) -> Self::Output<$db_lt> {
-                    $($cycle_recovery_fn)*(db, cycle, last_provisional_value, value, $($input_id),*)
                 }
 
                 fn serialize<S: $zalsa::serde::Serializer>(
@@ -748,6 +737,76 @@ macro_rules! setup_tracked_fn {
                 needs_interner: $needs_interner,
             }
         };
+    };
+}
+
+/// The type that says how a tracked function is in a cycle (see `Configuration::Cycle`).
+#[macro_export]
+macro_rules! setup_cycle_type {
+    (Panic, $zalsa:ident, $config:ty) => {
+        $zalsa::function::NoRecovery
+    };
+    ($strategy:ident, $zalsa:ident, $config:ty) => {
+        $zalsa::function::Recovers<$config>
+    };
+}
+
+/// The recovery of a tracked function that has one: what it makes of a cycle, as the functions the user gave. A function that has none
+/// has no recovery to make.
+#[macro_export]
+macro_rules! setup_cycle_recovery {
+    (
+        strategy: Panic,
+        $($rest:tt)*
+    ) => {};
+    (
+        strategy: $strategy:ident,
+        zalsa: $zalsa:ident,
+        config: $config:ty,
+        generics: [$($generics:tt)*],
+        db_lt: $db_lt:lifetime,
+        db: $DB:ident,
+        inputs: [($($input_id:ident),*): ($($interned_input_ty:ty),*)],
+        initial: ($($cycle_recovery_initial:tt)*),
+        recover: ($($cycle_recovery_fn:tt)*),
+    ) => {
+        impl<$($generics)*> $zalsa::function::Recovery<$config> for $config {
+            const IMMEDIATE: bool = $crate::setup_cycle_immediate!($strategy);
+
+            fn initial<$db_lt>(
+                db: &$db_lt $DB,
+                id: ::salsa::Id,
+                last_provisional_value: Option<&<$config as $zalsa::function::Configuration>::Output<$db_lt>>,
+                ($($input_id),*): ($($interned_input_ty),*)
+            ) -> <$config as $zalsa::function::Configuration>::Output<$db_lt> {
+                $crate::setup_cycle_initial_body! {
+                    $strategy,
+                    ($($cycle_recovery_initial)*),
+                    (db, id, last_provisional_value $(, $input_id)*)
+                }
+            }
+
+            fn recover<$db_lt>(
+                db: &$db_lt $DB,
+                cycle: &::salsa::Cycle,
+                last_provisional_value: &<$config as $zalsa::function::Configuration>::Output<$db_lt>,
+                value: <$config as $zalsa::function::Configuration>::Output<$db_lt>,
+                ($($input_id),*): ($($interned_input_ty),*)
+            ) -> <$config as $zalsa::function::Configuration>::Output<$db_lt> {
+                $($cycle_recovery_fn)*(db, cycle, last_provisional_value, value, $($input_id),*)
+            }
+        }
+    };
+}
+
+/// Whether the strategy gives every participant of a cycle its initial value.
+#[macro_export]
+macro_rules! setup_cycle_immediate {
+    (FallbackImmediate) => {
+        true
+    };
+    ($strategy:ident) => {
+        false
     };
 }
 

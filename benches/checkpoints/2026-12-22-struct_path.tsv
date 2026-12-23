@@ -64,3 +64,5 @@ spill-token-3	interned_fetch	241.0
 rows-token	tracked_fetch	216.0
 rows-token	tracked_field	78.0
 rows-token	rerun	2879.5
+cycle-strategy	tracked_fetch	216.0
+cycle-strategy	rerun	2885.4

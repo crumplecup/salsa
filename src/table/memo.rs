@@ -38,7 +38,7 @@ pub(crate) trait HasColumn<M: Memo> {
 
 /// The memo of a query for one struct: the column of the query and the guard of the struct's slot, which is all that reading, publishing
 /// or replacing it takes. Nothing is looked up by type, and nothing is checked: the column holds only memos of its query.
-pub(crate) struct TypedSlot<'a, M, Sh: Shape> {
+pub struct TypedSlot<'a, M, Sh: Shape> {
     column: &'a Column<M, Sh>,
     guard: SlotGuard<'a, Sh>,
 }

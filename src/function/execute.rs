@@ -2,7 +2,7 @@ use crate::Database;
 use indexmap::map::Entry;
 
 use crate::active_query::CompletedQuery;
-use crate::cycle::{CycleHeads, CycleRecoveryStrategy, IterationStamp, ProvisionalStatus};
+use crate::cycle::{CycleHeads, IterationStamp, ProvisionalStatus};
 use crate::function::memo::{Memo, MemoHeader};
 use crate::function::sync::ReleaseMode;
 use crate::function::{ClaimGuard, ClaimResult, IngredientImpl, Reentrancy};
@@ -688,29 +688,14 @@ where
             })
         });
 
-        let (new_value, mut completed_query) = match C::CYCLE_STRATEGY {
-            CycleRecoveryStrategy::Panic => {
-                let active_query = claim_guard.zalsa_local().push_query(function_key);
-                #[cfg(feature = "persistence")]
-                this.seed_held(zalsa, database_key_index.key_index(), &active_query);
-                let (new_value, active_query) = IngredientImpl::<C>::execute_query(
-                    db,
-                    zalsa,
-                    active_query,
-                    opt_old_memo.map(|memo| &memo.header),
-                );
-
-                // Ordinary queries don't need a cycle iteration stamp. Keeping the default avoids
-                // allocating `QueryRevisionsExtra` after a revision-preserving cancellation.
-                (new_value, active_query.pop(IterationStamp::default()))
-            }
-            CycleRecoveryStrategy::FallbackImmediate | CycleRecoveryStrategy::Fixpoint => {
-                let _cancellation_guard =
-                    DisableLocalCancellationGuard::new(claim_guard.zalsa_local());
-
-                self.execute_maybe_iterate(db, opt_old_memo, &mut claim_guard, slot)
-            }
-        };
+        let (new_value, mut completed_query) =
+            <C::Cycle as super::cycle_strategy::sealed::Dispatch<C>>::run(
+                self,
+                db,
+                opt_old_memo,
+                &mut claim_guard,
+                slot,
+            );
 
         // A struct a flip is why this run did not make is held and not deleted.
         #[cfg(feature = "persistence")]
@@ -760,13 +745,39 @@ where
         }
     }
 
-    fn execute_maybe_iterate(
+    /// Runs a query that cannot recover from a cycle: once, on the stack of the queries.
+    pub(super) fn execute_once(
+        self,
+        db: &'db C::DbView,
+        opt_old_memo: Option<&'db Memo<C>>,
+        claim_guard: &mut ClaimGuard<'db, C::DbView>,
+    ) -> (C::Output<'db>, CompletedQuery<C::DbView>) {
+        let function_key = claim_guard.database_key_index();
+        let zalsa = self.zalsa();
+        let active_query = claim_guard.zalsa_local().push_query(function_key);
+        #[cfg(feature = "persistence")]
+        self.ingredient()
+            .seed_held(zalsa, function_key.key_index(), &active_query);
+        let (new_value, active_query) = IngredientImpl::<C>::execute_query(
+            db,
+            zalsa,
+            active_query,
+            opt_old_memo.map(|memo| &memo.header),
+        );
+
+        // Ordinary queries don't need a cycle iteration stamp. Keeping the default avoids
+        // allocating `QueryRevisionsExtra` after a revision-preserving cancellation.
+        (new_value, active_query.pop(IterationStamp::default()))
+    }
+
+    pub(super) fn execute_maybe_iterate<R: super::Recovery<C>>(
         self,
         db: &'db C::DbView,
         opt_old_memo: Option<&'db Memo<C>>,
         claim_guard: &mut ClaimGuard<'db, C::DbView>,
         slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> (C::Output<'db>, CompletedQuery<C::DbView>) {
+        let _cancellation_guard = DisableLocalCancellationGuard::new(claim_guard.zalsa_local());
         claim_guard.set_release_mode(ReleaseMode::Default);
 
         let this = self.ingredient();
@@ -852,8 +863,8 @@ where
                         // For FallbackImmediate, use the fallback value instead of the computed value
                         // for all cycle participants. This ensures that the results don't depend on the query call order, see
                         // https://github.com/salsa-rs/salsa/pull/798#issuecomment-2812855285.
-                        if C::CYCLE_STRATEGY == CycleRecoveryStrategy::FallbackImmediate {
-                            new_value = C::cycle_initial(db, id, None, C::id_to_input(zalsa, id));
+                        if R::IMMEDIATE {
+                            new_value = R::initial(db, id, None, C::id_to_input(zalsa, id));
                         }
 
                         let completed_query = complete_cycle_participant(
@@ -905,9 +916,9 @@ where
             // For FallbackImmediate, the value always converges immediately (we use the
             // fallback directly). We still iterate if metadata hasn't converged.
             // For Fixpoint, ask the recovery function what value to use and check convergence.
-            let value_converged = if C::CYCLE_STRATEGY == CycleRecoveryStrategy::FallbackImmediate {
+            let value_converged = if R::IMMEDIATE {
                 // Use the fallback value instead of the computed value.
-                new_value = C::cycle_initial(db, id, None, C::id_to_input(zalsa, id));
+                new_value = R::initial(db, id, None, C::id_to_input(zalsa, id));
                 true
             } else {
                 let cycle = Cycle {
@@ -922,7 +933,7 @@ where
 
                 // We are in a cycle that hasn't converged; ask the user's
                 // cycle-recovery function what to do (it may return the same value or a different one):
-                new_value = C::recover_from_cycle(
+                new_value = R::recover(
                     db,
                     &cycle,
                     last_provisional_value,
