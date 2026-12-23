@@ -1,5 +1,4 @@
-//! Test that creating a tracked struct outside of a
-//! tracked function panics with an assert message.
+//! A tracked struct is made by a query, with the proof that one is running: a session is not one.
 
 #[salsa::db(jars(MyTracked<'static>))]
 #[derive(Default, Clone)]
@@ -15,11 +14,7 @@ struct MyTracked<'db> {
     field: u32,
 }
 
-#[test]
-#[should_panic(
-    expected = "cannot create a tracked struct disambiguator outside of a tracked function"
-)]
-fn execute() {
+fn main() {
     let db = TestDb::default();
-    MyTracked::new(&db, 0);
+    salsa::with_session(&db, |session| MyTracked::new_in(session, 0)).unwrap();
 }

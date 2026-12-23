@@ -16,7 +16,7 @@ fn fallback_value(_db: &impl Needs) -> u32 {
     10
 }
 
-#[salsa::tracked(returns(copy), cycle_fn = |db, _, _, _| fallback_value(db), cycle_initial = |_, _, _| 0)]
+#[salsa::tracked(returns(copy), cycle_fn = |db, _, _, _| salsa::with_query(db, |query| *fallback_value::in_query(query)).unwrap(), cycle_initial = |_, _, _| 0)]
 fn query(db: &impl Needs) -> u32 {
     let val = query(db);
     if val < 5 { val + 1 } else { val }
@@ -26,5 +26,8 @@ fn query(db: &impl Needs) -> u32 {
 fn the_test() {
     let db = TestDb::default();
 
-    assert_eq!(query(&db), 10);
+    assert_eq!(
+        salsa::with_session(&db, |session| query::in_session(session)).unwrap(),
+        10
+    );
 }

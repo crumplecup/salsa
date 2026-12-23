@@ -16,7 +16,7 @@ fn initial_value(_db: &impl Needs) -> u32 {
     0
 }
 
-#[salsa::tracked(returns(copy), cycle_initial= |db, _, _| initial_value(db))]
+#[salsa::tracked(returns(copy), cycle_initial= |db, _, _| salsa::with_query(db, |query| *initial_value::in_query(query)).unwrap())]
 fn query(db: &impl Needs) -> u32 {
     let val = query(db);
     if val < 5 { val + 1 } else { val }
@@ -26,5 +26,8 @@ fn query(db: &impl Needs) -> u32 {
 fn the_test() {
     let db = TestDb::default();
 
-    assert_eq!(query(&db), 5);
+    assert_eq!(
+        salsa::with_session(&db, |session| query::in_session(session)).unwrap(),
+        5
+    );
 }

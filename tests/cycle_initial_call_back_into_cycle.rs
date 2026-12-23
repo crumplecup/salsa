@@ -13,7 +13,7 @@ impl salsa::Database for TestDb {}
 impl Needs for TestDb {}
 #[salsa::tracked(returns(copy))]
 fn initial_value(db: &impl Needs) -> u32 {
-    query(db)
+    salsa::with_query(db, |query| *self::query::in_query(query)).unwrap()
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
@@ -23,7 +23,7 @@ fn query(db: &impl Needs) -> u32 {
 }
 
 fn cycle_initial(db: &impl Needs, _id: salsa::Id, _last_provisional_value: Option<&u32>) -> u32 {
-    initial_value(db)
+    salsa::with_query(db, |query| *initial_value::in_query(query)).unwrap()
 }
 
 #[test_log::test]
@@ -31,5 +31,5 @@ fn cycle_initial(db: &impl Needs, _id: salsa::Id, _last_provisional_value: Optio
 fn the_test() {
     let db = TestDb::default();
 
-    query(&db);
+    salsa::with_session(&db, |session| query::in_session(session)).unwrap();
 }
