@@ -33,34 +33,62 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &impl Needs, input: MyInput) -> u32 {
-    db.push_log(format!("tracked_fn({input:?})"));
-    let t = MyTracked::new(db, input.field(db) * 2);
-    tracked_fn_extra::specify(db, t, 2222);
-    tracked_fn_extra(db, t)
+fn tracked_fn<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    let slot = query.slotted(input);
+    query.db().push_log(format!("tracked_fn({:?})", slot.id()));
+    let t = MyTracked::new_in(query, MyInput::field_in(slot, query) * 2);
+    tracked_fn_extra::specify_in(query, t, 2222);
+    *tracked_fn_extra::in_query(query, t.slotted().key())
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn_specify_twice(db: &impl Needs, input: MyInput) {
-    let t = MyTracked::new(db, input.field(db) * 2);
-    tracked_fn_extra::specify(db, t, 1111);
-    tracked_fn_extra::specify(db, t, 2222);
+fn tracked_fn_specify_twice<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) {
+    let t = MyTracked::new_in(query, MyInput::field_in(query.slotted(input), query) * 2);
+    tracked_fn_extra::specify_in(query, t, 1111);
+    tracked_fn_extra::specify_in(query, t, 2222);
 }
 
 #[salsa::tracked(returns(copy), specify)]
-fn tracked_fn_extra<'db>(db: &'db impl Needs, input: MyTracked<'db>) -> u32 {
-    db.push_log(format!("tracked_fn_extra({input:?})"));
+fn tracked_fn_extra<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyTracked<'db>>,
+) -> u32 {
+    query
+        .db()
+        .push_log(format!("tracked_fn_extra({:?})", input.id()));
     0
+}
+
+fn new_input(db: &LoggerDatabase, field: u32) -> MyInput {
+    salsa::with_session(db, |session| {
+        session
+            .detach(MyInput::new_in(session, field).key())
+            .to_db(db)
+    })
+    .unwrap()
 }
 
 #[test]
 fn execute() {
     let mut db = LoggerDatabase::default();
-    let input = MyInput::new(&db, 22);
-    assert_eq!(tracked_fn(&db, input), 2222);
+    let input = new_input(&db, 22);
+    let run = |db: &LoggerDatabase| {
+        salsa::with_session(db, |session| {
+            tracked_fn::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
+
+    assert_eq!(run(&db), 2222);
     db.assert_logs(expect![[r#"
         [
-            "tracked_fn(MyInput { [salsa id]: Id(0) })",
+            "tracked_fn(Id(0))",
         ]"#]]);
 
     // A "synthetic write" causes the system to act *as though* some
@@ -68,7 +96,7 @@ fn execute() {
     db.synthetic_write(salsa::Durability::LOW);
 
     // Re-run the query on the original input. Nothing re-executes!
-    assert_eq!(tracked_fn(&db, input), 2222);
+    assert_eq!(run(&db), 2222);
     db.assert_logs(expect!["[]"]);
 }
 
@@ -76,6 +104,9 @@ fn execute() {
 #[should_panic(expected = "cannot call `specify` twice for the same key in one query execution")]
 fn specify_twice_panics() {
     let db = LoggerDatabase::default();
-    let input = MyInput::new(&db, 22);
-    tracked_fn_specify_twice(&db, input);
+    let input = new_input(&db, 22);
+    salsa::with_session(&db, |session| {
+        tracked_fn_specify_twice::in_session(session, session.adopt(input).unwrap());
+    })
+    .unwrap();
 }
