@@ -116,6 +116,11 @@ name = "claim_path"
 harness = false
 
 [[bench]]
+name = "accumulate_path"
+harness = false
+required-features = ["accumulator"]
+
+[[bench]]
 name = "door"
 harness = false
 

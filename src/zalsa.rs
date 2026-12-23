@@ -105,9 +105,6 @@ type PendingReads<Db> = Vec<(IngredientIndex, Vec<(Id, crate::variants::Read<Db>
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct StorageNonce;
 
-#[cfg(feature = "persistence")]
-static SPILL_STORAGES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
 // Generator for storage nonces.
 static NONCE: crate::nonce::NonceGenerator<StorageNonce> = crate::nonce::NonceGenerator::new();
 
@@ -318,10 +315,6 @@ pub(crate) struct Store<Db: crate::storage_layout::HasJars> {
     /// and by a [`Detached`](crate::Detached) handle, which says whose it is.
     nonce: crate::nonce::Nonce<StorageNonce>,
 
-    /// Tells this database's spilled values from those of the others in the process.
-    #[cfg(feature = "persistence")]
-    spill_storage: u32,
-
     /// Strong ownership of all tables referenced by this runtime. The global
     /// registry holds only weak entries, so discarded restores release their data.
     #[cfg(feature = "persistence")]
@@ -456,6 +449,9 @@ pub struct Zalsa<Db: crate::storage_layout::HasJars> {
     /// Where the events of this storage go: absent in the storage that a restore stages, which is never a database's.
     events: Option<<Db as crate::storage_layout::HasJars>::Events>,
 
+    /// Where this database spills the values of its memos: a read of one is given it.
+    spill: <Db as crate::storage_layout::HasJars>::Spill,
+
     #[cfg(feature = "persistence")]
     pub(crate) ownership_resolvers: crate::ownership::Resolvers<Db>,
 
@@ -509,12 +505,18 @@ impl<Db: Database> Zalsa<Db> {
         self.ingredient_at(index.erase())
     }
 
-    pub(crate) fn new(events: <Db as crate::storage_layout::HasJars>::Events) -> Self {
-        Self::with_events(Some(events))
+    pub(crate) fn new(
+        events: <Db as crate::storage_layout::HasJars>::Events,
+        spill: <Db as crate::storage_layout::HasJars>::Spill,
+    ) -> Self {
+        Self::with_events(Some(events), spill)
     }
 
-    fn with_events(events: Option<<Db as crate::storage_layout::HasJars>::Events>) -> Self {
-        let this = Self::with_jars(events, <Db::Jars as Jars<Db>>::build());
+    fn with_events(
+        events: Option<<Db as crate::storage_layout::HasJars>::Events>,
+        spill: <Db as crate::storage_layout::HasJars>::Spill,
+    ) -> Self {
+        let this = Self::with_jars(events, spill, <Db::Jars as Jars<Db>>::build());
         #[cfg(feature = "statistics")]
         for at in 0..<Db::Jars as Jars<Db>>::COUNT {
             let index = IngredientIndex::at(at);
@@ -525,6 +527,7 @@ impl<Db: Database> Zalsa<Db> {
 
     fn with_jars(
         events: Option<<Db as crate::storage_layout::HasJars>::Events>,
+        spill: <Db as crate::storage_layout::HasJars>::Spill,
         jars: Db::Jars,
     ) -> Self {
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
@@ -543,8 +546,6 @@ impl<Db: Database> Zalsa<Db> {
                 runtime: Runtime::default(),
                 nonce: NONCE.nonce(),
                 #[cfg(feature = "persistence")]
-                spill_storage: SPILL_STORAGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-                #[cfg(feature = "persistence")]
                 restored_dependency_sets: Vec::new(),
                 #[cfg(feature = "persistence")]
                 set_answers: Default::default(),
@@ -561,6 +562,7 @@ impl<Db: Database> Zalsa<Db> {
             #[cfg(feature = "persistence")]
             held_layers: Vec::new(),
             events,
+            spill,
             #[cfg(feature = "persistence")]
             ownership_resolvers: Default::default(),
             #[cfg(feature = "persistence")]
@@ -577,7 +579,7 @@ impl<Db: Database> Zalsa<Db> {
     /// Build empty storage with the same ingredient layout and host policies.
     #[cfg(feature = "persistence")]
     pub(crate) fn stage_restore(&self) -> Self {
-        let mut staged = Self::with_events(None);
+        let mut staged = Self::with_events(None, self.spill.clone());
         self.store.ingredients_vec.zip_each_mut(
             &mut staged.store.ingredients_vec,
             &mut CopyRestoreConfiguration,
@@ -617,9 +619,10 @@ impl<Db: Database> Zalsa<Db> {
         self.store.nonce = NONCE.nonce();
     }
 
-    #[cfg(feature = "persistence")]
-    pub(crate) fn spill_storage(&self) -> u32 {
-        self.store.spill_storage
+    /// The store that this database spills to: the token for reading a value that was spilled to it.
+    #[inline(always)]
+    pub(crate) fn spill(&self) -> &<Db as crate::storage_layout::HasJars>::Spill {
+        &self.spill
     }
 
     #[cfg(feature = "persistence")]
@@ -1583,11 +1586,12 @@ impl<Db: Database> Zalsa<Db> {
         // Capture before the closure: caller tracking does not cross closure calls.
         let location = std::panic::Location::caller();
         (|| {
-            let Some(store) = crate::spill::spill_store() else {
+            let store = self.spill.clone();
+            if !crate::SpillStore::available(&store) {
                 return Ok(crate::spill::SpillReport::default());
-            };
+            }
             let mut memos = self.exclusive_memos();
-            let mut spills = memos.spills(Some(&*store), ignore_encode_errors);
+            let mut spills = memos.spills(Some(&store), ignore_encode_errors);
             spills.prepare_all(inputs);
             Ok(spills.finish()?.report)
         })()

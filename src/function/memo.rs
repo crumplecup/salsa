@@ -172,6 +172,10 @@ pub(super) enum SpilledAt {
     Held(Box<[u8]>),
 }
 
+/// The store of the database that a query is of: what a read of a spilled value is given.
+pub(super) type SpillOf<C> =
+    <<C as Configuration>::DbView as crate::storage_layout::HasJars>::Spill;
+
 /// A shared handle to a [`Memo`] that does not say its query: the header, which every memo has, and the memo as what every memo is.
 pub struct ErasedMemo<'db, Db: crate::Database> {
     header: &'db MemoHeader<Db>,
@@ -625,20 +629,24 @@ impl<C: Configuration> Memo<C> {
     }
 
     /// The value if it is in memory, as computed or already decoded; a value that is only bytes is not decoded to be looked at.
-    #[cfg(feature = "persistence")]
-    fn value_in_memory(&self) -> Option<&C::Output<'_>> {
+    #[cfg(any(feature = "persistence", feature = "salsa_unstable"))]
+    pub(super) fn value_in_memory(&self) -> Option<&C::Output<'_>> {
+        #[cfg(feature = "persistence")]
         let value = match self.value.as_ref() {
             Some(value) => value,
             None => self.spilled.as_ref()?.restored.get()?,
         };
+        #[cfg(not(feature = "persistence"))]
+        let value = self.value.as_ref()?;
         Some(C::output_erasure().restore(value))
     }
 
-    /// The value, read back from the store if it was spilled.
-    pub(super) fn value(&self) -> Option<&C::Output<'_>> {
+    /// The value, read back from `spill` (the database's store) if it was spilled.
+    #[inline(always)]
+    pub(super) fn value(&self, spill: &SpillOf<C>) -> Option<&C::Output<'_>> {
         let value = match self.value.as_ref() {
             Some(value) => value,
-            None => self.decoded()?,
+            None => self.decoded(spill)?,
         };
         Some(C::output_erasure().restore(value))
     }
@@ -650,14 +658,15 @@ impl<C: Configuration> Memo<C> {
 
     /// The value decoded from its bytes, which are read back from the store if it was spilled.
     #[cfg(feature = "persistence")]
-    fn decoded(&self) -> Option<&C::Output<'static>> {
+    #[inline(never)]
+    fn decoded(&self, spill: &SpillOf<C>) -> Option<&C::Output<'static>> {
         let spilled = self.spilled.as_ref()?;
         // A failed initializer leaves OnceLock empty, so repairing a
         // transient store failure allows the same memo to be retried.
         Some(
             spilled
                 .restored
-                .get_or_init(|| match restore::<C>(&spilled.at) {
+                .get_or_init(|| match restore::<C>(spill, &spilled.at) {
                     Ok(value) => value,
                     Err(error) => error.throw(),
                 }),
@@ -667,7 +676,7 @@ impl<C: Configuration> Memo<C> {
     /// Without persistence a value is only ever held as computed.
     #[cfg(not(feature = "persistence"))]
     #[inline(always)]
-    fn decoded(&self) -> Option<&C::Output<'static>> {
+    fn decoded(&self, _spill: &SpillOf<C>) -> Option<&C::Output<'static>> {
         None
     }
 
@@ -776,8 +785,10 @@ impl<C: Configuration> Memo<C> {
     pub(super) fn prepare_spill(
         &self,
         key: crate::DatabaseKeyIndex,
-        storage: u32,
-        batch: &mut crate::spill::SpillBatch<'_>,
+        batch: &mut crate::spill::SpillBatch<
+            '_,
+            <C::DbView as crate::storage_layout::HasJars>::Spill,
+        >,
     ) -> Result<bool, crate::SpillWriteError> {
         if !C::PERSIST || !self.header.can_evict_value() || self.header.may_be_provisional() {
             return Ok(false);
@@ -791,15 +802,15 @@ impl<C: Configuration> Memo<C> {
                 return Err(crate::SpillWriteError::new(
                     crate::SpillWriteErrorKind::Encode {
                         query: C::DEBUG_NAME,
-                        key: crate::SpillKey::new(storage, key),
+                        key: crate::SpillKey::new(key),
                     },
                     Box::new(source),
                 ));
             }
-            batch.write(C::DEBUG_NAME, storage, key, &bytes)?;
+            batch.write(C::DEBUG_NAME, key, &bytes)?;
         } else if let Some(spilled) = self.spilled.as_ref() {
             match &spilled.at {
-                SpilledAt::Held(bytes) => batch.write(C::DEBUG_NAME, storage, key, bytes)?,
+                SpilledAt::Held(bytes) => batch.write(C::DEBUG_NAME, key, bytes)?,
                 SpilledAt::Stored(_) if spilled.restored.get().is_some() => batch.decoded(key),
                 SpilledAt::Stored(_) => return Ok(false),
             }
@@ -814,7 +825,6 @@ impl<C: Configuration> Memo<C> {
     pub(super) fn commit_spill(
         &mut self,
         key: crate::DatabaseKeyIndex,
-        storage: u32,
         flushed: &mut crate::spill::FlushedSpills,
         counters: &crate::spill::SpillCounters,
     ) {
@@ -827,12 +837,12 @@ impl<C: Configuration> Memo<C> {
             self.spilled = Some(Box::new(Spilled {
                 from_state: false,
                 saved_as_current: false,
-                at: SpilledAt::Stored(crate::SpillKey::new(storage, key)),
+                at: SpilledAt::Stored(crate::SpillKey::new(key)),
                 restored: std::sync::OnceLock::new(),
             }));
         } else if let Some(spilled) = self.spilled.as_mut() {
             if matches!(prepared, PreparedSpill::Written { .. }) {
-                spilled.at = SpilledAt::Stored(crate::SpillKey::new(storage, key));
+                spilled.at = SpilledAt::Stored(crate::SpillKey::new(key));
             }
             spilled.restored.take();
         }
@@ -848,22 +858,25 @@ impl<C: Configuration> Memo<C> {
     /// The value as bytes when it is not in memory as a value: what a saved state had it as, or
     /// what the store holds. `None` for a memo whose value is in memory.
     #[cfg(feature = "persistence")]
-    pub(super) fn encoded(&self) -> Option<std::borrow::Cow<'_, [u8]>> {
-        match self.try_encoded() {
+    pub(super) fn encoded(&self, spill: &SpillOf<C>) -> Option<std::borrow::Cow<'_, [u8]>> {
+        match self.try_encoded(spill) {
             Ok(encoded) => encoded,
             Err(error) => error.throw(),
         }
     }
 
     #[cfg(feature = "persistence")]
-    fn try_encoded(&self) -> Result<Option<std::borrow::Cow<'_, [u8]>>, crate::SpillError> {
+    fn try_encoded(
+        &self,
+        spill: &SpillOf<C>,
+    ) -> Result<Option<std::borrow::Cow<'_, [u8]>>, crate::SpillError> {
         let Some(spilled) = self.spilled.as_ref() else {
             return Ok(None);
         };
         Ok(Some(match &spilled.at {
             SpilledAt::Held(bytes) => std::borrow::Cow::Borrowed(bytes),
             SpilledAt::Stored(key) => {
-                std::borrow::Cow::Owned(crate::spill::read(C::DEBUG_NAME, *key)?)
+                std::borrow::Cow::Owned(crate::spill::read(spill, C::DEBUG_NAME, *key)?)
             }
         }))
     }
@@ -872,12 +885,15 @@ impl<C: Configuration> Memo<C> {
 /// Decode a value that was spilled or restored without being decoded.
 #[cfg(feature = "persistence")]
 #[track_caller]
-fn restore<C: Configuration>(at: &SpilledAt) -> Result<C::Output<'static>, crate::SpillError> {
+fn restore<C: Configuration>(
+    spill: &SpillOf<C>,
+    at: &SpilledAt,
+) -> Result<C::Output<'static>, crate::SpillError> {
     let fetched;
     let bytes: &[u8] = match at {
         SpilledAt::Held(bytes) => bytes,
         SpilledAt::Stored(key) => {
-            fetched = crate::spill::read(C::DEBUG_NAME, *key)?;
+            fetched = crate::spill::read(spill, C::DEBUG_NAME, *key)?;
             &fetched
         }
     };
@@ -903,7 +919,7 @@ impl<C: Configuration> crate::table::memo::Memo for Memo<C> {
     #[cfg(feature = "salsa_unstable")]
     fn memory_usage(&self) -> crate::database::MemoInfo {
         let size_of = std::mem::size_of::<Memo<C>>() + self.header.revisions.allocation_size();
-        let heap_size = self.value().map_or(Some(0), C::heap_size);
+        let heap_size = self.value_in_memory().map_or(Some(0), C::heap_size);
 
         crate::database::MemoInfo {
             debug_name: C::DEBUG_NAME,
@@ -958,6 +974,8 @@ pub(crate) mod persistence {
         pub(crate) verified_at: usize,
         pub(crate) revisions: MappedQueryRevisions<'memo, C::DbView>,
         errors: Option<&'memo crate::save::SaveContext>,
+        /// The store the value is read from if it was spilled.
+        spill: &'memo super::SpillOf<C>,
         /// The rows a value that is saved here may name parts as, or `None` where a value is written in full (see [`crate::rows`]).
         rows: Option<&'memo std::sync::Arc<crate::rows::RowTable>>,
     }
@@ -978,6 +996,7 @@ pub(crate) mod persistence {
             at_current: bool,
             reexecute: bool,
             errors: Option<&'memo crate::save::SaveContext>,
+            spill: &'memo super::SpillOf<C>,
             rows: Option<&'memo std::sync::Arc<crate::rows::RowTable>>,
         ) -> MappedMemo<'memo, C> {
             let Memo { ref header, .. } = *self;
@@ -999,6 +1018,7 @@ pub(crate) mod persistence {
                 },
                 revisions: revisions.with_origin(serialized_origin, errors),
                 errors,
+                spill,
                 rows,
             }
         }
@@ -1173,11 +1193,12 @@ pub(crate) mod persistence {
                 verified_at,
                 revisions,
                 errors,
+                spill,
                 rows,
             } = self;
 
             let encoded = memo
-                .try_encoded()
+                .try_encoded(spill)
                 .map_err(|source| crate::save::spill_error(*errors, source))?;
             // The value is saved as bytes of its own, so that a restore can keep them until a query
             // asks for the value.
@@ -1362,7 +1383,7 @@ mod publication_tests {
         }));
         assert!(failure.is_err());
         assert_eq!(original, "original");
-        assert_eq!(replacement.value().unwrap(), "replacement");
+        assert_eq!(replacement.value(&crate::NoSpill).unwrap(), "replacement");
         let memo = Box::new(Memo::new(
             Some("latest".to_owned()),
             zalsa.current_revision(),
@@ -1371,8 +1392,8 @@ mod publication_tests {
         let (latest, retired) = ingredient.insert_memo_into_table_for(key.as_id(), memo, &slot);
         drop(retired);
         assert_eq!(original, "original");
-        assert_eq!(replacement.value().unwrap(), "replacement");
-        assert_eq!(latest.value().unwrap(), "latest");
+        assert_eq!(replacement.value(&crate::NoSpill).unwrap(), "replacement");
+        assert_eq!(latest.value(&crate::NoSpill).unwrap(), "latest");
     }
 }
 

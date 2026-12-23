@@ -8,8 +8,6 @@ use super::SpillKey;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum SpillErrorKind {
-    /// No spill store is installed.
-    StoreUnavailable,
     /// The store no longer has the memo's bytes.
     MissingValue,
     /// The store failed to read the bytes.
@@ -139,7 +137,6 @@ impl SpillError {
 impl fmt::Display for SpillError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let reason = match self.inner.kind {
-            SpillErrorKind::StoreUnavailable => "no spill store is installed",
             SpillErrorKind::MissingValue => "the spilled value is missing",
             SpillErrorKind::Read => "the spill store could not read the value",
             SpillErrorKind::Decode => "the encoded value could not be decoded",

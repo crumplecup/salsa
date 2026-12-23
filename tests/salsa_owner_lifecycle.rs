@@ -2,6 +2,8 @@
 
 //! Owner links follow actual RAM representations, including delayed and encoded payloads.
 
+mod common;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -50,7 +52,7 @@ struct Arguments<'db> {
     offset: u8,
 }
 
-#[salsa::db(jars(Source, Arguments<'static>, Reusable<'static>, Assigned<'static>, transient, persisted, volatile, cycle, limited, interruptible, keys, reused_payload, assigned, assign, cancellable, immediate_fallback))]
+#[salsa::db(jars(Source, Arguments<'static>, Reusable<'static>, Assigned<'static>, transient, persisted, volatile, cycle, limited, interruptible, keys, reused_payload, assigned, assign, cancellable, immediate_fallback), spill(common::GlobalSpill))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
@@ -152,7 +154,7 @@ impl SpillStore for Store {
 struct Reset;
 impl Drop for Reset {
     fn drop(&mut self) {
-        salsa::set_spill_store(None);
+        common::set_spill_store(None);
     }
 }
 
@@ -191,7 +193,7 @@ fn spill_fetch_and_restore_track_encoded_and_decoded_ram_without_reclassificatio
     let _fixture = FIXTURE.lock().unwrap();
     let _reset = Reset;
     let store = Arc::new(Store::default());
-    salsa::set_spill_store(Some(store));
+    common::set_spill_store(Some(store));
     let (mut db, root, _, key) = fixture();
     let original = Arc::downgrade(&persisted(&db, Arguments::from_id(key)).alive);
     let before = (
@@ -256,14 +258,14 @@ fn spill_fetch_and_restore_track_encoded_and_decoded_ram_without_reclassificatio
 fn unavailable_failed_and_panicking_spills_preserve_payloads_and_retry_links() {
     let _fixture = FIXTURE.lock().unwrap();
     let _reset = Reset;
-    salsa::set_spill_store(None);
+    common::set_spill_store(None);
     let (mut db, root, source, key) = fixture();
     let alive = Arc::downgrade(&persisted(&db, Arguments::from_id(key)).alive);
     assert_eq!(salsa::retire_owned_values(&mut db, &[root]).retained, 1);
     assert_eq!(alive.strong_count(), 1);
     let store = Arc::new(Store::default());
     store.panic_put.store(true, Ordering::SeqCst);
-    salsa::set_spill_store(Some(store.clone()));
+    common::set_spill_store(Some(store.clone()));
     assert!(
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| salsa::retire_owned_values(
             &mut db,
@@ -400,7 +402,7 @@ fn decoder_panic_does_not_attach_a_disk_only_memo() {
     let _fixture = FIXTURE.lock().unwrap();
     let _reset = Reset;
     let store = Arc::new(Store::default());
-    salsa::set_spill_store(Some(store.clone()));
+    common::set_spill_store(Some(store.clone()));
     let (mut db, root, _, key) = fixture();
     persisted(&db, Arguments::from_id(key));
     assert_eq!(salsa::retire_owned_values(&mut db, &[root]).released, 1);
@@ -612,7 +614,7 @@ fn immediate_cycle_fallback_has_one_current_membership() {
 fn restored_encoded_population_retires_by_owner_without_decoding_or_scanning_neighbors() {
     let _fixture = FIXTURE.lock().unwrap();
     let _reset = Reset;
-    salsa::set_spill_store(Some(Arc::new(Store::default())));
+    common::set_spill_store(Some(Arc::new(Store::default())));
     for contexts in [1, 4, 16] {
         for shared_count in [1, 32] {
             let mut db = Db::default();

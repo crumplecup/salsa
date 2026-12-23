@@ -621,6 +621,7 @@ mod tests {
         let mut zalsa =
             crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(
                 crate::event::TraceEvents,
+                crate::NoSpill,
             );
         let drops = Arc::new(AtomicUsize::new(0));
         let owner = SharedBox::published(Box::new(CountDrop(drops.clone())), &zalsa);
@@ -661,6 +662,7 @@ mod tests {
     fn unwinding_retires_published_allocations_without_invalidating_readers() {
         let zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(
             crate::event::TraceEvents,
+            crate::NoSpill,
         );
         let drops = Arc::new(AtomicUsize::new(0));
         let owner = SharedBox::published(Box::new(CountDrop(drops.clone())), &zalsa);
@@ -683,6 +685,7 @@ mod tests {
     fn replacing_duplicate_variants_preserves_readers_until_exclusive_cleanup() {
         let zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(
             crate::event::TraceEvents,
+            crate::NoSpill,
         );
         let drops = Arc::new(AtomicUsize::new(0));
         let owner = SharedBox::published(Box::new(CountDrop(drops.clone())), &zalsa);
@@ -714,6 +717,7 @@ mod tests {
     fn dropping_a_published_owner_outside_retirement_leaks_instead_of_freeing() {
         let zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(
             crate::event::TraceEvents,
+            crate::NoSpill,
         );
         let drops = Arc::new(AtomicUsize::new(0));
         let owner = SharedBox::published(Box::new(CountDrop(drops.clone())), &zalsa);
@@ -733,6 +737,7 @@ mod tests {
     fn dropping_a_queue_frees_its_retired_allocations() {
         let zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(
             crate::event::TraceEvents,
+            crate::NoSpill,
         );
         let drops = Arc::new(AtomicUsize::new(0));
         let owner = SharedBox::published(Box::new(CountDrop(drops.clone())), &zalsa);
@@ -759,10 +764,12 @@ mod tests {
         let mut zalsa =
             crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(
                 crate::event::TraceEvents,
+                crate::NoSpill,
             );
         let mut foreign =
             crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(
                 crate::event::TraceEvents,
+                crate::NoSpill,
             );
         let owner = SharedBox::published(Box::new(String::from("still borrowed")), &zalsa);
         let pointer = owner.pointer();
@@ -792,6 +799,7 @@ mod tests {
 
         let zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(
             crate::event::TraceEvents,
+            crate::NoSpill,
         );
         let drops = Arc::new(AtomicUsize::new(0));
         let push = |queue: &DeletedEntries<CountDrop>| {

@@ -2414,13 +2414,20 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn retire_owned_value(
         &self,
         _access: crate::zalsa::OwnMemo<'_>,
-        _batch: Option<&mut crate::spill::SpillBatch<'_>>,
+        _batch: Option<
+            &mut crate::spill::SpillBatch<'_, <Db as crate::storage_layout::HasJars>::Spill>,
+        >,
         _report: &mut crate::OwnerRetirementReport,
     ) -> Result<(), crate::ownership::RetireError> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, 'p1, 'p2, Db: Database> {
             _access: crate::zalsa::OwnMemo<'p0>,
-            _batch: Option<&'p2 mut crate::spill::SpillBatch<'p1>>,
+            _batch: Option<
+                &'p2 mut crate::spill::SpillBatch<
+                    'p1,
+                    <Db as crate::storage_layout::HasJars>::Spill,
+                >,
+            >,
             _report: &'o mut crate::OwnerRetirementReport,
             _o: Marker<'o, Db>,
         }
@@ -3045,13 +3052,16 @@ impl<'z, Db: Database> Placed<'z, Db> {
     pub(crate) fn spill_persisted(
         &self,
         _inspection: crate::zalsa::IngredientInspection<'_, Db>,
-        _batch: &mut crate::spill::SpillBatch<'_>,
+        _batch: &mut crate::spill::SpillBatch<'_, <Db as crate::storage_layout::HasJars>::Spill>,
         _inputs: Option<&FxHashSet<Id>>,
     ) -> Result<(), crate::SpillWriteError> {
         // The operation: what the visit does with the ingredient it is given.
         struct Op<'o, 'p0, 'p1, 'p2, Db: Database> {
             _inspection: crate::zalsa::IngredientInspection<'p0, Db>,
-            _batch: &'o mut crate::spill::SpillBatch<'p1>,
+            _batch: &'o mut crate::spill::SpillBatch<
+                'p1,
+                <Db as crate::storage_layout::HasJars>::Spill,
+            >,
             _inputs: Option<&'p2 FxHashSet<Id>>,
             _o: Marker<'o, Db>,
         }

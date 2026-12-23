@@ -23,6 +23,7 @@ pub(crate) fn db(
         entries: jars.entries,
         scratch: jars.scratch,
         events: jars.events,
+        spill: jars.spill,
     };
     match db_macro.try_db(item) {
         Ok(v) => crate::debug::dump_tokens("db", v).into(),
@@ -37,12 +38,16 @@ pub(crate) fn db(
 /// `scratch(X, Y, ..)` names the kinds of [`Scratch`](salsa::Scratch) that a handle of the database keeps: each is a typed place in the
 /// storage of the handle, and a kind that is not named is not there to be asked for.
 ///
+/// `spill(Store)` names the type of the store that the database spills the values of its memos to (a [`SpillStore`](salsa::SpillStore)): a
+/// handle is made with a value of it. A database that names none has `salsa::NoSpill`, which holds nothing.
+///
 /// `events(Sink)` names the type that takes the events of the storage (an [`EventSink`](salsa::EventSink)): a handle is made with a value
 /// of it. A database that names none takes none, and the code that makes events is not run.
 struct Jars {
     entries: Vec<JarEntry>,
     scratch: Vec<syn::Type>,
     events: Option<syn::Type>,
+    spill: Option<syn::Type>,
 }
 
 struct JarEntry {
@@ -56,6 +61,7 @@ impl Parse for Jars {
         let mut entries = Vec::new();
         let mut scratch = Vec::new();
         let mut events = None;
+        let mut spill = None;
         let (mut seen_jars, mut seen_scratch) = (false, false);
         while !input.is_empty() {
             let keyword: syn::Ident = input.parse()?;
@@ -88,10 +94,12 @@ impl Parse for Jars {
                 scratch.extend(kinds);
             } else if keyword == "events" && events.is_none() {
                 events = Some(content.parse::<syn::Type>()?);
+            } else if keyword == "spill" && spill.is_none() {
+                spill = Some(content.parse::<syn::Type>()?);
             } else {
                 return Err(syn::Error::new_spanned(
                     keyword,
-                    "expected `jars(..)`, the salsa structs and tracked functions the database has, `scratch(..)`, the kinds of scratch its handles keep, and `events(..)`, the sink of its events, each once",
+                    "expected `jars(..)`, the salsa structs and tracked functions the database has, `scratch(..)`, the kinds of scratch its handles keep, and `events(..)`, the sink of its events, and `spill(..)`, the store its memos spill to, each once",
                 ));
             }
             if input.is_empty() {
@@ -103,6 +111,7 @@ impl Parse for Jars {
             entries,
             scratch,
             events,
+            spill,
         })
     }
 }
@@ -112,6 +121,7 @@ struct DbMacro {
     entries: Vec<JarEntry>,
     scratch: Vec<syn::Type>,
     events: Option<syn::Type>,
+    spill: Option<syn::Type>,
 }
 
 #[allow(non_snake_case)]
@@ -249,6 +259,10 @@ impl DbMacro {
         let events = match &self.events {
             Some(ty) => quote!(#ty),
             None => quote!(#zalsa::NoEvents),
+        };
+        let spill = match &self.spill {
+            Some(ty) => quote!(#ty),
+            None => quote!(#zalsa::NoSpill),
         };
         let scratch_ty = &self.scratch;
         let scratch_field: Vec<syn::Ident> = (0..scratch_ty.len())
@@ -390,6 +404,7 @@ impl DbMacro {
                 type Jars = #zalsa::Layout<Nest>;
                 type Scratches = Scratches;
                 type Events = #events;
+                type Spill = #spill;
             }
 
             #(#stores)*

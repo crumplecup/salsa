@@ -37,6 +37,7 @@ impl<Db: HasStorage> Clone for StorageHandle<Db> {
 impl<Db: HasStorage> Default for StorageHandle<Db>
 where
     <Db as crate::storage_layout::HasJars>::Events: Default,
+    <Db as crate::storage_layout::HasJars>::Spill: Default,
 {
     fn default() -> Self {
         Self::new(Default::default())
@@ -44,9 +45,20 @@ where
 }
 
 impl<Db: HasStorage> StorageHandle<Db> {
-    pub fn new(events: <Db as crate::storage_layout::HasJars>::Events) -> Self {
+    pub fn new(events: <Db as crate::storage_layout::HasJars>::Events) -> Self
+    where
+        <Db as crate::storage_layout::HasJars>::Spill: Default,
+    {
+        Self::with_spill(events, Default::default())
+    }
+
+    /// As [`Self::new`], with the store that the database spills to (the one that it names in `spill(..)`).
+    pub fn with_spill(
+        events: <Db as crate::storage_layout::HasJars>::Events,
+        spill: <Db as crate::storage_layout::HasJars>::Spill,
+    ) -> Self {
         Self {
-            zalsa_impl: Arc::new(Zalsa::new(events)),
+            zalsa_impl: Arc::new(Zalsa::new(events, spill)),
             coordinate: CoordinateDrop(Arc::new(Coordinate {
                 clones: Mutex::new(1),
                 cvar: Default::default(),
@@ -110,6 +122,7 @@ impl RefUnwindSafe for Coordinate {}
 impl<Db: HasStorage> Default for Storage<Db>
 where
     <Db as crate::storage_layout::HasJars>::Events: Default,
+    <Db as crate::storage_layout::HasJars>::Spill: Default,
 {
     fn default() -> Self {
         Self::new(Default::default())
@@ -121,9 +134,21 @@ impl<Db: HasStorage> Storage<Db> {
     ///
     /// The `events` sink is called by the salsa runtime at various points during execution: its type is the one that the database names
     /// in `events(..)`, and `salsa::NoEvents` if it names none.
-    pub fn new(events: <Db as crate::storage_layout::HasJars>::Events) -> Self {
+    pub fn new(events: <Db as crate::storage_layout::HasJars>::Events) -> Self
+    where
+        <Db as crate::storage_layout::HasJars>::Spill: Default,
+    {
+        Self::with_spill(events, Default::default())
+    }
+
+    /// As [`Self::new`], with the store that the database spills to: its type is the one that the database names in `spill(..)`, and
+    /// `salsa::NoSpill` if it names none.
+    pub fn with_spill(
+        events: <Db as crate::storage_layout::HasJars>::Events,
+        spill: <Db as crate::storage_layout::HasJars>::Spill,
+    ) -> Self {
         Self {
-            handle: StorageHandle::new(events),
+            handle: StorageHandle::with_spill(events, spill),
             zalsa_local: DbLocal::new(),
             scratches: Default::default(),
         }
@@ -139,6 +164,7 @@ impl<Db: HasStorage> Storage<Db> {
     pub fn builder() -> StorageBuilder<Db>
     where
         <Db as crate::storage_layout::HasJars>::Events: Default,
+        <Db as crate::storage_layout::HasJars>::Spill: Default,
     {
         StorageBuilder::default()
     }
@@ -215,15 +241,18 @@ impl<Db: HasStorage> Storage<Db> {
 /// This type can be created with the [`Storage::builder`] function.
 pub struct StorageBuilder<Db: crate::storage_layout::HasJars> {
     events: <Db as crate::storage_layout::HasJars>::Events,
+    spill: <Db as crate::storage_layout::HasJars>::Spill,
 }
 
 impl<Db: crate::storage_layout::HasJars> Default for StorageBuilder<Db>
 where
     <Db as crate::storage_layout::HasJars>::Events: Default,
+    <Db as crate::storage_layout::HasJars>::Spill: Default,
 {
     fn default() -> Self {
         Self {
             events: Default::default(),
+            spill: Default::default(),
         }
     }
 }
@@ -237,10 +266,16 @@ impl<Db: HasStorage> StorageBuilder<Db> {
         self
     }
 
+    /// Set the store that the database spills the values of its memos to.
+    pub fn spill(mut self, spill: <Db as crate::storage_layout::HasJars>::Spill) -> Self {
+        self.spill = spill;
+        self
+    }
+
     /// Construct the [`Storage`] using the provided builder options.
     pub fn build(self) -> Storage<Db> {
         Storage {
-            handle: StorageHandle::new(self.events),
+            handle: StorageHandle::with_spill(self.events, self.spill),
             zalsa_local: DbLocal::new(),
             scratches: Default::default(),
         }

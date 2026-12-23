@@ -547,7 +547,9 @@ pub trait Ingredient<Db: Database>: PersistBase<Db> + Any + fmt::Debug + Send + 
     fn retire_owned_value(
         &self,
         _access: crate::zalsa::OwnMemo<'_>,
-        #[cfg(feature = "persistence")] _batch: Option<&mut crate::spill::SpillBatch<'_>>,
+        #[cfg(feature = "persistence")] _batch: Option<
+            &mut crate::spill::SpillBatch<'_, <Db as crate::storage_layout::HasJars>::Spill>,
+        >,
         _report: &mut crate::OwnerRetirementReport,
     ) -> Result<(), crate::ownership::RetireError> {
         Ok(())
@@ -815,7 +817,7 @@ pub trait PersistIngredient<Db: Database> {
     fn spill_persisted(
         &self,
         _inspection: crate::zalsa::IngredientInspection<'_, Db>,
-        _batch: &mut crate::spill::SpillBatch<'_>,
+        _batch: &mut crate::spill::SpillBatch<'_, <Db as crate::storage_layout::HasJars>::Spill>,
         _inputs: Option<&FxHashSet<Id>>,
     ) -> Result<(), crate::SpillWriteError> {
         Ok(())

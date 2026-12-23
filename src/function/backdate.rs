@@ -25,7 +25,7 @@ where
         let verdict = if !old_memo.header.can_backdate(revisions) {
             "not backdated: in a cycle, provisional, or less durable than before"
         } else {
-            match old_memo.value() {
+            match old_memo.value(zalsa.spill()) {
                 None if old_memo.holds_value() => {
                     "not backdated: the old value is in the spill store, not in memory"
                 }

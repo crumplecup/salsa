@@ -1,5 +1,7 @@
 #![cfg(feature = "persistence")]
 
+mod common;
+
 use salsa::plumbing::AsId;
 use salsa::{
     Database, Id, QueryOwnership, Setter, SpillKey, SpillStore, SpillWriteError,
@@ -162,7 +164,7 @@ fn produced_payload(db: &impl Needs, key: Produced<'_>) -> Payload {
     }
 }
 
-#[salsa::db(jars(Input, Alternate<'static>, Reusable<'static>, Produced<'static>, memo, transient, either_payload, paired_payload, reusable, reusable_payload, produced, produced_payload))]
+#[salsa::db(jars(Input, Alternate<'static>, Reusable<'static>, Produced<'static>, memo, transient, either_payload, paired_payload, reusable, reusable_payload, produced, produced_payload), spill(common::GlobalSpill))]
 #[derive(Clone, Default)]
 struct Db {
     storage: salsa::Storage<Self>,
@@ -275,7 +277,7 @@ impl Fixture {
             flushes: AtomicUsize::new(0),
             reads: AtomicUsize::new(0),
         });
-        salsa::set_spill_store(Some(store.clone()));
+        common::set_spill_store(Some(store.clone()));
         let mut db = Db::default();
         fn owners(db: &impl Needs, id: Id) -> QueryOwnership {
             use salsa::plumbing::FromId;
@@ -327,7 +329,7 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         REJECT_ENCODING.store(false, Ordering::SeqCst);
-        salsa::set_spill_store(None);
+        common::set_spill_store(None);
     }
 }
 
@@ -769,7 +771,7 @@ fn compatibility_boundaries_preserve_typed_storage_errors_and_their_callers() {
 #[test]
 fn compatibility_encoding_failures_and_missing_stores_leave_values_resident() {
     let mut fixture = Fixture::new();
-    salsa::set_spill_store(None);
+    common::set_spill_store(None);
     assert_eq!(
         fixture.db.try_spill_persisted().unwrap(),
         salsa::SpillReport::default()
@@ -777,7 +779,7 @@ fn compatibility_encoding_failures_and_missing_stores_leave_values_resident() {
     let report = salsa::try_retire_owned_values(&mut fixture.db, &[fixture.root]).unwrap();
     assert_eq!((report.spill_unavailable, report.retained), (2, 2));
     fixture.resident();
-    salsa::set_spill_store(Some(fixture.store.clone()));
+    common::set_spill_store(Some(fixture.store.clone()));
     REJECT_ENCODING.store(true, Ordering::SeqCst);
     assert_eq!(
         fixture.db.spill_persisted().written,

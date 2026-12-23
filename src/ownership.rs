@@ -516,9 +516,9 @@ fn retire_owned_values_impl(
     report.selected = keys.len();
     #[cfg(feature = "persistence")]
     let (staged, result) = {
-        let store = crate::spill::spill_store();
+        let store = Some(zalsa.spill().clone()).filter(crate::SpillStore::available);
         let mut memos = zalsa.exclusive_memos();
-        let mut spills = memos.spills(store.as_deref(), ignore_encode_errors);
+        let mut spills = memos.spills(store.as_ref(), ignore_encode_errors);
         for key in keys {
             spills.retire(key, &mut report);
         }

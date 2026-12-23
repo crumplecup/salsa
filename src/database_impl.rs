@@ -42,6 +42,7 @@ impl<L: Jars<Self>> crate::storage_layout::HasJars for DatabaseImpl<L> {
     type Jars = L;
     type Scratches = ();
     type Events = crate::event::TraceEvents;
+    type Spill = crate::NoSpill;
 }
 
 // SAFETY: The `storage` and `storage_mut` fields return a reference to the same storage field owned by `self`.

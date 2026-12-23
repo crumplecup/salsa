@@ -879,11 +879,14 @@ bytes until read). The jar nest combines them as `Slots` does, so a non-accumula
 memos that already pay for the boxed `QueryRevisionsExtra`. A read or write projects to the cell through the `StoresJar` path that `Has<A>`
 already proves, as a field offset. Saving walks the nest in jar order, which is ascending ingredient index.
 
-Where it sits: not a blocker for anything above it (nothing reads the map but the accumulated reads, the contribution snapshot and the
-memo's save and restore), and nothing above waits for it. It is placed before wave 3 because the cost is a `Db` parameter on `ZalsaLocal`,
-`ActiveQuery`, `QueryRevisions`, `MemoHeader` and `ContributionSnapshot`, and pillar 5 (`Origin<'a>` in `zalsa_local`, 30 unsafe) and the
-typed output edge (which changes the packed edge in `QueryRevisions`) edit those same types: the parameter is paid once, first, not threaded
-through twice. Measured by `struct_path` (no accumulators: cells are zero-sized, expect no change) and an accumulator-heavy bench.
+Done (2026-12-22, `59c365fb`). The cell is an `AccCell<A>`, the map is `AccumulatedMap<Db>`, a nest of cells in the shape of the jars, reached by
+`StoresJar::accumulated_in`; a restored cell stays bytes until read and decodes into its cell. What the running queries have accumulated waits in
+`DbLocal<Db>` (a wrapper of the database-free `ZalsaLocal` that derefs to it), keyed by frame depth: `ActiveQuery`, the query stack and `attach.rs`
+stay non-generic, so the diagnostics path has no database in hand and no new `unsafe` was needed; a frame that accumulates nothing has no entry.
+`Db` is a parameter of `QueryRevisions`, `MemoHeader`, `ErasedMemo`, the guards, the contribution snapshot, `KeepPass` and `Read`; that was the
+large part of the work and every later pillar-5 edit starts from it. Measured (cgu=1): `accumulate_rerun` (`benches/accumulate_path.rs`) 3267 -> 3012
+instructions per query, plain `rerun` and `tracked_fetch` inside the layout noise. A memo's extra revisions are the same size for every database
+with persistence (the map is behind an `Arc`); without it the cells are inline, a word for each accumulator.
 
 ### The spill store (2026-12-22): wave 4, with the `Held` proof
 
@@ -907,6 +910,17 @@ What it does not remove: a real store can fail to read, and `value()` reports th
 item below. Cost: neutral on the hot path (confirm with `struct_path` tracked fetch, 146); the cold read loses a lock and an `Arc` clone.
 API: `set_spill_store(Some(arc))` becomes `spill(Store)` and a store that is set and unset at run time holds its own `RwLock<Option<_>>`
 (cordial; port item). Not a blocker for anything above: nothing waits on the store, and RA does not spill.
+
+Done in part (2026-12-22): `spill(Store)` on the database, `HasJars::Spill: SpillStore + Clone` (`NoSpill` if none, `Swappable<S>` for a store that
+is set and unset at run time; both typed, no `dyn`), owned by the `Zalsa` and cloned into the staged storage of a restore. `Memo::value`, `encoded`
+and `KeptMemo::written` take the store as a token (`zalsa.spill()`), so `SpillStore` is no longer a global, `SpillKey::storage`,
+`SPILL_STORAGES`, `StoreUnavailable` and `set_spill_store` are gone, and a memory-usage report no longer decodes a spilled value to size it. The
+`unwrap_unchecked` at `fetch.rs` is gone without a `Held` type: the producers of a refreshed memo (execute, cycle initial, specify, hot hit) each
+build it with `Memo::new(Some(value))`, but a `&Memo` does not remember that, so a proof would need the memo table to return the value it was
+given, a change to the table's insert. The fetch asks the memo for its value once (`value(spill)`), and a memo with none (which the producers do
+not make) is fetched again from a cold, out-of-line function; the hot path pays one branch (`tracked_fetch` 240 -> 243, 1.25%, persistence).
+Still open: `Held` proper (the table returns the stored value), and the decode token that `rows::Scope::reading_attached` needs (rows Stage A).
+
 
 ### The rows context: a named floor, and what promotes it (2026-12-22)
 

@@ -4,6 +4,8 @@
 //! the query that made them running again, and a memo that was spilled is still invalidated by what
 //! it read.
 
+mod common;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -28,7 +30,7 @@ struct Key<'db> {
     n: usize,
 }
 
-#[salsa::db(jars(Source, Key<'static>, described))]
+#[salsa::db(jars(Source, Key<'static>, described), spill(common::GlobalSpill))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
@@ -78,7 +80,7 @@ enum Between {
 /// and asked of the store by the second read.
 fn read_twice(between: Between) -> (usize, usize, usize, Vec<String>, Db, Arc<Counting>) {
     let store = Arc::new(Counting::default());
-    salsa::set_spill_store(Some(store.clone()));
+    common::set_spill_store(Some(store.clone()));
     let mut db = Db::default();
     Source::new(&db, 1);
     let read = |db: &Db| -> Vec<String> {

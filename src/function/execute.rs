@@ -620,7 +620,7 @@ where
         // Dated as the value before it when it is that value, as a computed result is.
         if let Some(old) = opt_old_memo
             // Decoded to be compared, as a run's value is compared with them: a restored memo nothing has read is still bytes.
-            && let (Some(before), Some(value)) = (old.value(), memo.value())
+            && let (Some(before), Some(value)) = (old.value(zalsa.spill()), memo.value(zalsa.spill()))
             && C::values_equal(before, value)
             && memo.header.revisions.durability >= old.header.revisions.durability
         {
@@ -891,7 +891,7 @@ where
                 memo
             });
 
-            let last_provisional_value = last_provisional_memo.value();
+            let last_provisional_value = last_provisional_memo.value(zalsa.spill());
 
             let last_provisional_value = last_provisional_value.expect(
                 "`fetch_cold_cycle` should have inserted a provisional memo with Cycle::initial",
@@ -1838,6 +1838,7 @@ mod variant_search_tests {
     fn validation_unwinding_returns_published_memos_without_freeing_them() {
         let zalsa = crate::zalsa::Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(
             crate::event::TraceEvents,
+            crate::NoSpill,
         );
         let owner = SharedBox::published(Box::new(String::from("published value")), &zalsa);
         let pointer = owner.pointer();

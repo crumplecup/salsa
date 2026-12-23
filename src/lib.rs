@@ -366,7 +366,6 @@ mod trace;
 #[cfg(feature = "persistence")]
 #[doc(hidden)]
 pub use set_table::set_packing;
-#[cfg(feature = "persistence")]
 mod spill;
 mod storage;
 mod sync;
@@ -386,10 +385,10 @@ pub use salsa_macros::{
 #[cfg(feature = "salsa_unstable")]
 pub use self::database::{IngredientInfo, PageInfo};
 
+pub use self::spill::{NoSpill, SpillKey, SpillStore, Swappable};
 #[cfg(feature = "persistence")]
 pub use self::spill::{
-    SpillError, SpillErrorKind, SpillKey, SpillReport, SpillStore, SpillWriteError,
-    SpillWriteErrorKind, SpilledQuery, set_spill_store,
+    SpillError, SpillErrorKind, SpillReport, SpillWriteError, SpillWriteErrorKind, SpilledQuery,
 };
 
 /// Keep at most `cap` values of each query that evicts the least recently used (0 to keep what
@@ -553,6 +552,7 @@ pub mod plumbing {
     pub use crate::session::{
         Branded, KeyedFn, Made, Query, Registered, Seared, Session, Slotted, TrackedFn,
     };
+    pub use crate::spill::NoSpill;
     pub use crate::storage::{HasStorage, Storage};
     pub use crate::storage_layout::{
         Construct, HasJars, Headed, IngredientSet, Jars, Layout, Pair, Universal, Wire, Wired,

@@ -114,19 +114,60 @@ where
             }
         };
 
-        // SAFETY: We just refreshed the memo so it is guaranteed to contain a value now.
-        let memo_value = unsafe { memo.value().unwrap_unchecked() };
+        // The memo that was found or refreshed holds a value, which it says: one that somehow does not is refreshed again.
+        let Some(memo_value) = memo.value(zalsa.spill()) else {
+            return self.read_slot_again(db, zalsa_local, id);
+        };
+        self.finish_read(zalsa_local, id, memo, memo_value)
+    }
+
+    /// What a fetch does once it has the memo and its value.
+    #[inline(always)]
+    fn finish_read(
+        self,
+        zalsa_local: &'db DbLocal<C::DbView>,
+        id: Id,
+        memo: &'db Memo<C>,
+        memo_value: &'db C::Output<'db>,
+    ) -> &'db C::Output<'db> {
         // Attach after successful decoding, before exposing a borrowed value. Exclusive
         // retirement cannot overlap fetch, and an unwinding decoder must not leave a link.
         #[cfg(feature = "persistence")]
         if let Some(ownership) = memo.header.revisions.ownership() {
-            ownership.attach(&zalsa.store.owner_index, key);
+            ownership.attach(
+                &self.zalsa().store.owner_index,
+                self.ingredient().database_key_index(id),
+            );
         }
 
         #[cfg(not(feature = "persistence"))]
-        this.record_memo_read(zalsa_local, id, memo);
+        self.ingredient().record_memo_read(zalsa_local, id, memo);
 
+        #[cfg(feature = "persistence")]
+        let _ = zalsa_local;
         memo_value
+    }
+
+    /// A refreshed memo has a value; if one were found that has none, the query is fetched from the start.
+    #[cold]
+    #[inline(never)]
+    fn read_slot_again(
+        self,
+        db: &'db C::DbView,
+        zalsa_local: &'db DbLocal<C::DbView>,
+        id: Id,
+    ) -> &'db C::Output<'db> {
+        let zalsa = self.zalsa();
+        #[cfg(feature = "persistence")]
+        let key = self.ingredient().database_key_index(id);
+        loop {
+            let memo = self.refresh_memo_cold::<true>(db, zalsa_local, id);
+            #[cfg(feature = "persistence")]
+            memo.header.record_read(zalsa_local, key);
+            if let Some(value) = memo.value(zalsa.spill()) {
+                return self.finish_read(zalsa_local, id, memo, value);
+            }
+        }
     }
 }
 
@@ -405,7 +446,7 @@ where
                 let initial_value = C::cycle_initial(
                     db,
                     id,
-                    last_provisional_memo.and_then(Memo::value),
+                    last_provisional_memo.and_then(|memo| memo.value(zalsa.spill())),
                     C::id_to_input(zalsa, id),
                 );
 

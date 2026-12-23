@@ -1,5 +1,7 @@
 #![cfg(feature = "persistence")]
 
+mod common;
+
 use salsa::{Database, SaveError, SaveErrorKind, SpillError, SpillErrorKind, SpillKey, SpillStore};
 use std::collections::HashMap;
 use std::error::Error;
@@ -31,7 +33,7 @@ fn outer(db: &impl Needs) -> String {
     memo(db).clone()
 }
 
-#[salsa::db(jars(Setting, memo, outer))]
+#[salsa::db(jars(Setting, memo, outer), spill(common::GlobalSpill))]
 #[derive(Clone, Default)]
 struct Db {
     storage: salsa::Storage<Self>,
@@ -119,7 +121,7 @@ impl Fixture {
             mode: Mutex::new(Mode::Normal),
             reads: AtomicUsize::new(0),
         });
-        salsa::set_spill_store(Some(store.clone()));
+        common::set_spill_store(Some(store.clone()));
         EXECUTED.store(0, Ordering::SeqCst);
         let mut db = Db::default();
         Setting::new(&db, 42);
@@ -143,7 +145,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
-        salsa::set_spill_store(None);
+        common::set_spill_store(None);
     }
 }
 
@@ -153,16 +155,17 @@ fn read(db: &Db) -> Result<&String, SpillError> {
 }
 
 #[test]
-fn absent_store_and_absent_value_are_distinct_and_retriable() {
+fn unset_store_and_absent_value_are_distinct_and_retriable() {
     let fixture = Fixture::new();
-    salsa::set_spill_store(None);
+    common::set_spill_store(None);
     let absent = read(&fixture.db).unwrap_err();
-    assert_eq!(absent.kind(), SpillErrorKind::StoreUnavailable);
+    // The database's store is a place that can be unset, and a read of it then fails as a read of any store does.
+    assert_eq!(absent.kind(), SpillErrorKind::Read);
     assert_eq!(absent.key(), Some(fixture.key()));
     assert_eq!(absent.query(), "memo");
-    assert!(absent.source().is_none());
+    assert!(absent.source().is_some());
 
-    salsa::set_spill_store(Some(fixture.store.clone()));
+    common::set_spill_store(Some(fixture.store.clone()));
     fixture.mode(Mode::Missing);
     let missing = read(&fixture.db).unwrap_err();
     assert_eq!(missing.kind(), SpillErrorKind::MissingValue);
@@ -300,7 +303,7 @@ fn lazy_snapshot_decode_failures_are_typed_without_a_store() {
         &mut serde_json::Deserializer::from_str(&corrupt),
     )
     .unwrap();
-    salsa::set_spill_store(None);
+    common::set_spill_store(None);
     let error = read(&db).unwrap_err();
     assert_eq!(error.kind(), SpillErrorKind::Decode);
     assert_eq!(error.query(), "memo");

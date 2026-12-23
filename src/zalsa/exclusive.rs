@@ -342,7 +342,7 @@ impl<'a, Db: Database> Inspected<'a, Db> {
     #[inline]
     pub(crate) fn spill_persisted(
         &self,
-        batch: &mut crate::spill::SpillBatch<'_>,
+        batch: &mut crate::spill::SpillBatch<'_, <Db as crate::storage_layout::HasJars>::Spill>,
         inputs: Option<&crate::hash::FxHashSet<Id>>,
     ) -> Result<(), crate::SpillWriteError> {
         self.ingredient
@@ -719,7 +719,6 @@ pub struct MemoMutation<'guard, Db: Database> {
     #[cfg(feature = "persistence")]
     owner_index: &'guard std::sync::Arc<crate::ownership::OwnerIndex>,
     #[cfg(feature = "persistence")]
-    storage: u32,
     key: DatabaseKeyIndex,
 }
 
@@ -731,7 +730,6 @@ pub struct MemoMutation<'guard, Db: Database> {
 pub struct OwnMemo<'guard> {
     guard: crate::table::column::SlotGuardMut<'guard>,
     owner_index: &'guard std::sync::Arc<crate::ownership::OwnerIndex>,
-    storage: u32,
     key: DatabaseKeyIndex,
 }
 
@@ -817,7 +815,9 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
     /// Calls `retire_owned_value` of the ingredient this mutation is of.
     pub(crate) fn retire_owned_value(
         self,
-        batch: Option<&mut crate::spill::SpillBatch<'_>>,
+        batch: Option<
+            &mut crate::spill::SpillBatch<'_, <Db as crate::storage_layout::HasJars>::Spill>,
+        >,
         report: &mut crate::OwnerRetirementReport,
     ) -> Result<(), crate::ownership::RetireError> {
         let (ingredient, own) = self.split();
@@ -840,7 +840,6 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
             guard,
             ingredient,
             owner_index,
-            storage,
             key,
         } = self;
         (
@@ -848,7 +847,6 @@ impl<'guard, Db: Database> MemoMutation<'guard, Db> {
             OwnMemo {
                 guard,
                 owner_index,
-                storage,
                 key,
             },
         )
@@ -872,32 +870,21 @@ impl OwnMemo<'_> {
         ingredient.column().map(&mut this.guard, action)
     }
 
-    /// [`Self::with_memo`], with the spill storage the memo's value is spilled to.
-    pub(crate) fn with_spilled_memo<C: crate::function::Inputs, R>(
-        self,
-        ingredient: &crate::function::IngredientImpl<C>,
-        action: impl FnOnce(&mut crate::function::Memo<C>, u32) -> R,
-    ) -> Option<R> {
-        let storage = self.storage;
-        self.with_memo(ingredient, |memo| action(memo, storage))
-    }
-
     /// [`Self::with_memo`], with the ownership index the memo's links are in.
     pub(crate) fn with_owned_memo<C: crate::function::Inputs, R>(
         self,
         ingredient: &crate::function::IngredientImpl<C>,
-        action: impl FnOnce(&mut crate::function::Memo<C>, &crate::ownership::OwnerIndex, u32) -> R,
+        action: impl FnOnce(&mut crate::function::Memo<C>, &crate::ownership::OwnerIndex) -> R,
     ) -> Option<R> {
         use crate::table::memo::HasColumn;
         let Self {
             mut guard,
             owner_index,
-            storage,
             ..
         } = self;
         ingredient
             .column()
-            .map(&mut guard, |memo| action(memo, owner_index, storage))
+            .map(&mut guard, |memo| action(memo, owner_index))
     }
 }
 
@@ -907,7 +894,7 @@ impl OwnMemo<'_> {
 /// another storage nor a later memo allocation can consume them.
 pub(crate) struct SpillTransaction<'guard, 'storage, 'store, Db: Database> {
     memos: &'guard mut ExclusiveMemos<'storage, Db>,
-    batch: Option<crate::spill::SpillBatch<'store>>,
+    batch: Option<crate::spill::SpillBatch<'store, <Db as crate::storage_layout::HasJars>::Spill>>,
     failure: Option<crate::SpillWriteError>,
 }
 
@@ -1077,8 +1064,6 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
         if !self.is_memo_slot(key) {
             return None;
         }
-        #[cfg(feature = "persistence")]
-        let storage = self.zalsa.spill_storage();
         // Split the storage into independent borrows. The table's safe mutation
         // API supplies the only mutable memo reference; no raw pointer is needed.
         let Zalsa {
@@ -1102,8 +1087,6 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
             ingredient,
             #[cfg(feature = "persistence")]
             owner_index,
-            #[cfg(feature = "persistence")]
-            storage,
             key,
         })
     }
@@ -1120,7 +1103,7 @@ impl<'storage, Db: Database> ExclusiveMemos<'storage, Db> {
     #[cfg(feature = "persistence")]
     pub(crate) fn spills<'guard, 'store>(
         &'guard mut self,
-        store: Option<&'store dyn crate::SpillStore>,
+        store: Option<&'store <Db as crate::storage_layout::HasJars>::Spill>,
         ignore_encode_errors: bool,
     ) -> SpillTransaction<'guard, 'storage, 'store, Db> {
         SpillTransaction {

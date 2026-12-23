@@ -4,6 +4,8 @@
 //! Persist native contributions without replacing their query graph or weakening
 //! backdating, execution order, or DAG deduplication.
 
+mod common;
+
 use salsa::plumbing::AsId;
 use salsa::{Accumulator, Database, Setter, Storage};
 use std::cell::Cell;
@@ -126,7 +128,7 @@ trait TestDb: Database {
     fn record(&self, query: &'static str);
 }
 
-#[salsa::db(jars(State, Order, Diagnostic, Opaque, TransientDiagnostic, Key<'static>, Scratch<'static>, OwnedOutput<'static>, TransientKey<'static>, leaf, branch, keyed_leaf, keyed_branch, root, inspect_diagnostics, transient, flattened, forwarding, forwarded, variant_forwarded, variant_order, summary_forwarding, variant_restored, scalar_forwarding, scalar_variant, native_producer, native_forwarding, native_variant, guarded_variant, native_guarded_variant, unsaved_producer, unsaved_parent, cutoff_producer, producer_fingerprint, cutoff_parent, untracked_forwarding, untracked_parent, forwarding_with_outputs, specified_output, side_output_producer, side_output_variant, owned_specified, observe_output, output_owner, outputs_parent, keyed_forwarding, keyed_forwarded, plain_leaf, mixed, mixed_own, interruptible, cyclic, diagnostic_history_creator, diagnostic_history_root))]
+#[salsa::db(jars(State, Order, Diagnostic, Opaque, TransientDiagnostic, Key<'static>, Scratch<'static>, OwnedOutput<'static>, TransientKey<'static>, leaf, branch, keyed_leaf, keyed_branch, root, inspect_diagnostics, transient, flattened, forwarding, forwarded, variant_forwarded, variant_order, summary_forwarding, variant_restored, scalar_forwarding, scalar_variant, native_producer, native_forwarding, native_variant, guarded_variant, native_guarded_variant, unsaved_producer, unsaved_parent, cutoff_producer, producer_fingerprint, cutoff_parent, untracked_forwarding, untracked_parent, forwarding_with_outputs, specified_output, side_output_producer, side_output_variant, owned_specified, observe_output, output_owner, outputs_parent, keyed_forwarding, keyed_forwarded, plain_leaf, mixed, mixed_own, interruptible, cyclic, diagnostic_history_creator, diagnostic_history_root), spill(common::GlobalSpill))]
 #[derive(Default, Clone)]
 struct Db {
     storage: Storage<Self>,
@@ -2209,7 +2211,7 @@ fn output_owner_variants_reattach_ownership_after_retirement() {
     let _reset = ResetStore;
     for spill in [false, true] {
         for mode in [0, 4] {
-            salsa::set_spill_store(
+            common::set_spill_store(
                 spill.then(|| Arc::new(Store::default()) as Arc<dyn salsa::SpillStore>),
             );
             let mut db = new_db(3);
@@ -2852,7 +2854,7 @@ fn diagnostic_reads_do_not_restore_spilled_return_values() {
     let _guard = STORE_FIXTURE.lock().unwrap();
     let _reset = ResetStore;
     let store = Arc::new(UnavailableStore::default());
-    salsa::set_spill_store(Some(store.clone()));
+    common::set_spill_store(Some(store.clone()));
     let mut db = new_db(3);
     assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
     assert!(db.spill_persisted().written > 0);
@@ -2891,7 +2893,7 @@ static STORE_FIXTURE: Mutex<()> = Mutex::new(());
 struct ResetStore;
 impl Drop for ResetStore {
     fn drop(&mut self) {
-        salsa::set_spill_store(None);
+        common::set_spill_store(None);
     }
 }
 
@@ -2901,7 +2903,7 @@ fn spilled_values_keep_diagnostics_through_restore_and_backdating() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _reset = ResetStore;
-    salsa::set_spill_store(Some(Arc::new(Store::default())));
+    common::set_spill_store(Some(Arc::new(Store::default())));
     let mut db = new_db(3);
     assert_eq!(diagnostics(&db), [99, 0, 10, 1, 11]);
     db.executed.lock().unwrap().clear();
@@ -3021,7 +3023,7 @@ fn native_output_owners_reenter_after_variant_retirement() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _reset = ResetStore;
     for spill in [false, true] {
-        salsa::set_spill_store(
+        common::set_spill_store(
             spill.then(|| Arc::new(Store::default()) as Arc<dyn salsa::SpillStore>),
         );
         let mut db = new_db(3);
@@ -3061,7 +3063,7 @@ fn native_variant_reuse_reattaches_ownership_after_retirement() {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _reset = ResetStore;
     for spill in [false, true] {
-        salsa::set_spill_store(
+        common::set_spill_store(
             spill.then(|| Arc::new(Store::default()) as Arc<dyn salsa::SpillStore>),
         );
         let mut db = new_db(3);
@@ -3130,7 +3132,7 @@ fn retiring_owned_values_preserves_native_contributions_and_reentry() {
     let _reset = ResetStore;
     // Persistent values are retained without a store, or spilled with one.
     for spill in [false, true] {
-        salsa::set_spill_store(
+        common::set_spill_store(
             spill.then(|| Arc::new(Store::default()) as Arc<dyn salsa::SpillStore>),
         );
         let mut db = new_db(3);

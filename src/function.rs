@@ -894,10 +894,10 @@ where
             return None;
         }
         // A value that is still the bytes it was restored as is told by them: a restored memo nothing has read is not decoded to be compared.
-        if let Some(bytes) = memo.encoded() {
+        if let Some(bytes) = memo.encoded(zalsa.spill()) {
             return Some(crate::variants::of_bytes(&bytes));
         }
-        let value = memo.value()?;
+        let value = memo.value(zalsa.spill())?;
         crate::variants::of_serialized(|serializer| C::serialize(value, serializer))
     }
 
@@ -1261,14 +1261,16 @@ where
     fn retire_owned_value(
         &self,
         access: crate::zalsa::OwnMemo<'_>,
-        #[cfg(feature = "persistence")] batch: Option<&mut crate::spill::SpillBatch<'_>>,
+        #[cfg(feature = "persistence")] batch: Option<
+            &mut crate::spill::SpillBatch<'_, <C::DbView as crate::storage_layout::HasJars>::Spill>,
+        >,
         report: &mut crate::OwnerRetirementReport,
     ) -> Result<(), crate::ownership::RetireError> {
         self.touched.touch();
         #[cfg(feature = "persistence")]
         let key = access.key();
         access
-            .with_owned_memo(self, |memo, owner_index, storage| {
+            .with_owned_memo(self, |memo, owner_index| {
                 let Some(ownership) = memo.header.revisions.ownership() else {
                     return Ok(());
                 };
@@ -1293,7 +1295,7 @@ where
                         report.spill_unavailable += 1;
                         return Ok(());
                     };
-                    match memo.prepare_spill(key, storage, batch) {
+                    match memo.prepare_spill(key, batch) {
                         Ok(true) => {}
                         Ok(false) => report.spill_failed += 1,
                         Err(error) => {
@@ -1607,7 +1609,10 @@ where
     fn spill_persisted(
         &self,
         inspection: crate::zalsa::IngredientInspection<'_, C::DbView>,
-        batch: &mut crate::spill::SpillBatch<'_>,
+        batch: &mut crate::spill::SpillBatch<
+            '_,
+            <C::DbView as crate::storage_layout::HasJars>::Spill,
+        >,
         inputs: Option<&FxHashSet<Id>>,
     ) -> Result<(), crate::SpillWriteError> {
         self.touched.touch();
@@ -1615,11 +1620,10 @@ where
             if !C::PERSIST {
                 return Ok(());
             }
-            let storage = inspection.storage().spill_storage();
             for id in inspection.keys_matching(self.ingredient_index(), inputs) {
                 let key = self.database_key_index(id);
                 if let Some(memo) = self.memo_at(inspection, id) {
-                    memo.prepare_spill(key, storage, batch)?;
+                    memo.prepare_spill(key, batch)?;
                 }
             }
         }
@@ -1636,8 +1640,8 @@ where
         {
             let key = access.key();
             access
-                .with_spilled_memo(self, |memo, storage| {
-                    memo.commit_spill(key, storage, flushed, counters);
+                .with_memo(self, |memo| {
+                    memo.commit_spill(key, flushed, counters);
                     !memo.has_ram_payload()
                 })
                 .unwrap_or(false)
@@ -2161,6 +2165,7 @@ mod persistence {
                     memo.counts_as_current(zalsa),
                     replay.is_some(),
                     *errors,
+                    zalsa.spill(),
                     Some(&rows),
                 );
                 #[cfg(feature = "accumulator")]
@@ -2313,6 +2318,7 @@ mod persistence {
                 self.counts_as_current(zalsa),
                 replays,
                 errors,
+                zalsa.spill(),
                 None,
             );
             #[cfg(feature = "accumulator")]

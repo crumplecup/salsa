@@ -4,6 +4,8 @@
 //! Weak references check original payload ownership, not heap bytes or process RSS; the store
 //! here keeps encoded test data. Direct-input selection does not imply complete context retirement.
 
+mod common;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -50,7 +52,7 @@ struct Context {
     value: usize,
 }
 
-#[salsa::db(jars(Context, Pair<'static>, MapInputs, Module<'static>, ModuleContext, pair, direct, read_map, maps, external_map, local_map, external_consumer, local_consumer, remembered_module, module_payload, referenced_module, context_module, child_module, scratch_module_payload))]
+#[salsa::db(jars(Context, Pair<'static>, MapInputs, Module<'static>, ModuleContext, pair, direct, read_map, maps, external_map, local_map, external_consumer, local_consumer, remembered_module, module_payload, referenced_module, context_module, child_module, scratch_module_payload), spill(common::GlobalSpill))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
@@ -119,7 +121,7 @@ struct ResetSpillStore;
 
 impl Drop for ResetSpillStore {
     fn drop(&mut self) {
-        salsa::set_spill_store(None);
+        common::set_spill_store(None);
     }
 }
 
@@ -137,7 +139,7 @@ fn query_eviction_and_spilling_leave_tracked_context_payloads_owned_by_the_datab
     let _fixture = FIXTURE.lock().unwrap();
     let _reset = ResetSpillStore;
     for contexts in [1, 4, 16] {
-        salsa::set_spill_store(Some(Arc::new(EncodedStore::default())));
+        common::set_spill_store(Some(Arc::new(EncodedStore::default())));
         let mut db = Db::default();
         let mut maps = Vec::new();
         let mut memos = Vec::new();
@@ -279,7 +281,7 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
     let _fixture = FIXTURE.lock().unwrap();
     let _reset = ResetSpillStore;
     for contexts in [1, 4, 16] {
-        salsa::set_spill_store(Some(Arc::new(EncodedStore::default())));
+        common::set_spill_store(Some(Arc::new(EncodedStore::default())));
         let mut db = Db::default();
         assert!(db.tracked_output_keys(&[]).is_empty());
         let ordinary = MapInputs::new(&db, 100, 101, 102);
@@ -483,7 +485,7 @@ fn direct_input_retirement_releases_maps_and_preserves_shared_work() {
     let _fixture = FIXTURE.lock().unwrap();
     let _reset = ResetSpillStore;
     for contexts in [1, 4, 16] {
-        salsa::set_spill_store(Some(Arc::new(EncodedStore::default())));
+        common::set_spill_store(Some(Arc::new(EncodedStore::default())));
         let mut db = Db::default();
         let ordinary = MapInputs::new(&db, 100, 101, 102);
         let dependency = MapInputs::new(&db, 103, 104, 105);
@@ -561,7 +563,7 @@ fn direct_input_retirement_releases_maps_and_preserves_shared_work() {
 fn empty_selection_drops_nothing_and_without_a_store_persisted_owners_remain() {
     let _fixture = FIXTURE.lock().unwrap();
     let _reset = ResetSpillStore;
-    salsa::set_spill_store(Some(Arc::new(EncodedStore::default())));
+    common::set_spill_store(Some(Arc::new(EncodedStore::default())));
     let mut db = Db::default();
     let inputs = MapInputs::new(&db, 1, 2, 3);
     let original = markers(&db, inputs);
@@ -570,7 +572,7 @@ fn empty_selection_drops_nothing_and_without_a_store_persisted_owners_remain() {
     assert_eq!(held_for(&mut db, &[inputs.as_id()], "external_map"), 1);
     assert_eq!(held_for(&mut db, &[inputs.as_id()], "local_map"), 1);
 
-    salsa::set_spill_store(None);
+    common::set_spill_store(None);
     assert_eq!(
         retire_inputs(&mut db, &[inputs.as_id()]),
         salsa::SpillReport::default()
@@ -592,7 +594,7 @@ fn query_owned_maps_release_all_payloads_and_reenter_with_the_same_modules() {
     let _fixture = FIXTURE.lock().unwrap();
     let _reset = ResetSpillStore;
     for contexts in [1, 4, 16] {
-        salsa::set_spill_store(Some(Arc::new(EncodedStore::default())));
+        common::set_spill_store(Some(Arc::new(EncodedStore::default())));
         let mut db = Db::default();
         let mut originals = Vec::new();
         let mut expected = Vec::new();
@@ -625,7 +627,7 @@ fn query_owned_maps_release_all_payloads_and_reenter_with_the_same_modules() {
 fn spilling_the_owner_leaves_projection_references_until_they_are_evicted() {
     let _fixture = FIXTURE.lock().unwrap();
     let _reset = ResetSpillStore;
-    salsa::set_spill_store(Some(Arc::new(EncodedStore::default())));
+    common::set_spill_store(Some(Arc::new(EncodedStore::default())));
     let mut db = Db::default();
     let inputs = MapInputs::new(&db, 1, 2, 3);
     let originals = markers(&db, inputs);
@@ -650,7 +652,7 @@ fn restore(saved: &str) -> Db {
 fn module_identity_survives_owner_recomputation_in_cold_and_restored_databases() {
     let _fixture = FIXTURE.lock().unwrap();
     let _reset = ResetSpillStore;
-    salsa::set_spill_store(None);
+    common::set_spill_store(None);
     let mut db = Db::default();
     let inputs = MapInputs::new(&db, 1, 2, 3);
     let module = remembered_module(&db, inputs).as_id().as_bits();
@@ -694,7 +696,7 @@ fn independent_projections_preserve_invalidation_and_module_identity() {
     let _reset = ResetSpillStore;
     for restored in [false, true] {
         for spilled in [false, true] {
-            salsa::set_spill_store(Some(Arc::new(EncodedStore::default())));
+            common::set_spill_store(Some(Arc::new(EncodedStore::default())));
             let mut db = Db::default();
             let inputs = MapInputs::new(&db, 1, 2, 3);
             let module = remembered_module(&db, inputs).as_id().as_bits();

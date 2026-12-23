@@ -2237,6 +2237,7 @@ mod restoration_tests {
         crate::in_execution(|| {
             let mut storage = Zalsa::<crate::DatabaseImpl<crate::storage_layout::Empty>>::new(
                 crate::event::TraceEvents,
+                crate::NoSpill,
             );
             let revision = storage.current_revision();
             {

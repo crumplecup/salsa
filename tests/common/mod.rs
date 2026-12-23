@@ -258,3 +258,68 @@ macro_rules! value_database {
     };
 }
 pub(crate) use value_database;
+
+/// The spill store of the databases of a test binary that are given a store at run time: every database names `spill(common::GlobalSpill)`
+/// and all of them read the one that [`set_spill_store`] last set, which is how these tests are written (they run one at a time).
+#[derive(Clone, Copy, Default, Debug)]
+pub struct GlobalSpill;
+
+static GLOBAL_SPILL: std::sync::RwLock<Option<Arc<dyn salsa::SpillStore>>> =
+    std::sync::RwLock::new(None);
+
+/// Use `store` for the values spilled from now on (and read back) by the databases that name [`GlobalSpill`], or none.
+pub fn set_spill_store(store: Option<Arc<dyn salsa::SpillStore>>) {
+    *GLOBAL_SPILL.write().unwrap_or_else(|p| p.into_inner()) = store;
+}
+
+fn current_spill() -> Option<Arc<dyn salsa::SpillStore>> {
+    GLOBAL_SPILL
+        .read()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+}
+
+fn unset() -> Box<dyn std::error::Error + Send + Sync> {
+    "the spill store was unset".into()
+}
+
+impl salsa::SpillStore for GlobalSpill {
+    fn available(&self) -> bool {
+        current_spill().is_some()
+    }
+
+    fn put(&self, key: salsa::SpillKey, bytes: &[u8]) {
+        if let Some(store) = current_spill() {
+            store.put(key, bytes);
+        }
+    }
+
+    fn try_put(
+        &self,
+        key: salsa::SpillKey,
+        bytes: &[u8],
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        current_spill().ok_or_else(unset)?.try_put(key, bytes)
+    }
+
+    fn get(&self, key: salsa::SpillKey) -> Option<Vec<u8>> {
+        current_spill()?.get(key)
+    }
+
+    fn try_get(
+        &self,
+        key: salsa::SpillKey,
+    ) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error + Send + Sync>> {
+        current_spill().ok_or_else(unset)?.try_get(key)
+    }
+
+    fn flush(&self) {
+        if let Some(store) = current_spill() {
+            store.flush();
+        }
+    }
+
+    fn try_flush(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        current_spill().ok_or_else(unset)?.try_flush()
+    }
+}

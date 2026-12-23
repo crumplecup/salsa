@@ -89,6 +89,10 @@ pub trait HasJars: Sized {
 
     /// What the database does with the events of its storage: a value of it is given when the storage is made.
     type Events: crate::event::EventSink<Self>;
+
+    /// Where the database spills the values of its memos: a value of it is given when the storage is made, and a read of a spilled value is given
+    /// it as a token. [`NoSpill`](crate::NoSpill) if the database names none.
+    type Spill: crate::SpillStore + Clone;
 }
 
 /// What a jar makes: one ingredient, or a pair of those (nested for more). The slots of the set are one for each ingredient, so a dispatch on a

@@ -17,7 +17,7 @@ use salsa::{Database, SpillKey, SpillStore};
 
 trait Needs: salsa::Database + salsa::Has<Item> + salsa::Has<described> {}
 
-#[salsa::db(jars(Item, described))]
+#[salsa::db(jars(Item, described), spill(Arc<MemoryStore>))]
 #[derive(Default, Clone)]
 struct TestDb {
     storage: salsa::Storage<Self>,
@@ -30,7 +30,6 @@ impl Needs for TestDb {}
 const KEYS: &[usize] = &[256, 2_048];
 
 fn main() {
-    salsa::set_spill_store(Some(Arc::new(MemoryStore::default())));
     divan::main();
 }
 
