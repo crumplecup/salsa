@@ -1493,7 +1493,7 @@ mod _memory_usage {
 
         fn trace_output(_: &Self::Output<'_>, _: &mut impl crate::Tracer) {}
 
-        fn execute<'db>(_: &'db Self::DbView, _: Self::Input<'db>) -> Self::Output<'db> {
+        fn execute<'db>(_: crate::function::Run<'db, Self>) -> Self::Output<'db> {
             unimplemented!()
         }
 

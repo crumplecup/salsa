@@ -80,7 +80,12 @@ const ALLOWED_RETURN_MODES: &[&str] = &["copy", "clone", "ref", "deref", "as_ref
 
 #[allow(non_snake_case)]
 impl Macro {
-    fn try_fn(&self, item: syn::ItemFn) -> syn::Result<TokenStream> {
+    fn try_fn(&self, original: syn::ItemFn) -> syn::Result<TokenStream> {
+        // A function whose first argument is a `Query` is written for the proof, and is run with it; everything else here is
+        // generated from the ordinary function that it stands for: the one that takes the database and the struct.
+        let view = query_view(&original)?;
+        let query_form = view.is_some();
+        let item = view.unwrap_or_else(|| original.clone());
         let ValidFn { db_ident, db_path } = self.validity_check(&item)?;
 
         // With the `statistics` feature, the function says where it was called from, for the counts of reads by place.
@@ -133,7 +138,7 @@ impl Macro {
             }
         };
 
-        let mut inner_fn = item.clone();
+        let mut inner_fn = original;
         inner_fn.attrs.retain_mut(fn_util::retain_body_attr);
         inner_fn.vis = syn::Visibility::Inherited;
         inner_fn.sig.ident = self.hygiene.ident("inner");
@@ -263,6 +268,7 @@ impl Macro {
                 is_specifiable: #is_specifiable,
                 values_equal: {#eq},
                 needs_interner: #needs_interner,
+                query_form: #query_form,
                 expose: #expose,
                 handle: #handle,
                 track_sites: #track_sites,
@@ -369,6 +375,97 @@ enum FunctionType {
     Constant,
     SalsaStruct,
     RequiresInterning,
+}
+
+/// The type argument that a path type has at `index` of its last segment, if it is of that name and has a type there.
+fn generic_args_of<'ty>(
+    ty: &'ty syn::Type,
+    name: &str,
+) -> Option<&'ty syn::punctuated::Punctuated<syn::GenericArgument, syn::Token![,]>> {
+    let syn::Type::Path(path) = ty else {
+        return None;
+    };
+    let segment = path.path.segments.last()?;
+    if segment.ident != name {
+        return None;
+    }
+    match &segment.arguments {
+        syn::PathArguments::AngleBracketed(args) => Some(&args.args),
+        _ => None,
+    }
+}
+
+/// The ordinary function that a function written for the proof stands for, or `None` if the function is not written for it.
+///
+/// `fn f<'db, 'b>(query: &Query<'db, 'b, impl Db>, key: Branded<'db, 'b, S<'db>>) -> T` is `fn f<'db>(query: &'db impl Db, key: S<'db>) -> T`
+/// to everything but its body: the database is what the key is looked for in, and the key is what a query is of. Its body is given the
+/// proof (that a query is running, and that the key is a live slot of this storage) by the fetch that runs it, which has both.
+fn query_view(item: &syn::ItemFn) -> syn::Result<Option<syn::ItemFn>> {
+    let Some(syn::FnArg::Typed(first)) = item.sig.inputs.first() else {
+        return Ok(None);
+    };
+    let syn::Type::Reference(reference) = &*first.ty else {
+        return Ok(None);
+    };
+    let Some(args) = generic_args_of(&reference.elem, "Query") else {
+        return Ok(None);
+    };
+    let shape = "must be `&Query<'db, 'b, impl Db>`, where `Db` is some Salsa Database trait";
+    let (
+        Some(syn::GenericArgument::Lifetime(db_lt)),
+        Some(syn::GenericArgument::Lifetime(brand)),
+        Some(syn::GenericArgument::Type(db_ty)),
+    ) = (args.get(0), args.get(1), args.get(2))
+    else {
+        return Err(syn::Error::new_spanned(&first.ty, shape));
+    };
+    if args.len() != 3 || !matches!(db_ty, syn::Type::ImplTrait(_)) {
+        return Err(syn::Error::new_spanned(&first.ty, shape));
+    }
+    if item.sig.inputs.len() != 2 {
+        return Err(syn::Error::new_spanned(
+            &item.sig.inputs,
+            "a tracked function written for a `Query` takes the query and one `Branded` salsa struct",
+        ));
+    }
+    let syn::FnArg::Typed(second) = &item.sig.inputs[1] else {
+        return Err(syn::Error::new_spanned(
+            &item.sig.inputs[1],
+            "unexpected receiver",
+        ));
+    };
+    let key_shape = "must be `Branded<'db, 'b, S>`, with the `'b` of the query";
+    let Some(key_args) = generic_args_of(&second.ty, "Branded") else {
+        return Err(syn::Error::new_spanned(&second.ty, key_shape));
+    };
+    let (Some(syn::GenericArgument::Lifetime(key_brand)), Some(syn::GenericArgument::Type(key_ty))) =
+        (key_args.get(1), key_args.get(2))
+    else {
+        return Err(syn::Error::new_spanned(&second.ty, key_shape));
+    };
+    if key_brand.ident != brand.ident {
+        return Err(syn::Error::new_spanned(&second.ty, key_shape));
+    }
+
+    let mut view = item.clone();
+    let db_ref: syn::Type = syn::parse_quote!(& #db_lt #db_ty);
+    if let syn::FnArg::Typed(first) = &mut view.sig.inputs[0] {
+        *first.ty = db_ref;
+    }
+    if let syn::FnArg::Typed(second) = &mut view.sig.inputs[1] {
+        *second.ty = key_ty.clone();
+    }
+    view.sig.generics.params = view
+        .sig
+        .generics
+        .params
+        .iter()
+        .filter(|param| {
+            !matches!(param, syn::GenericParam::Lifetime(lt) if lt.lifetime.ident == brand.ident)
+        })
+        .cloned()
+        .collect();
+    Ok(Some(view))
 }
 
 fn function_type(item_fn: &syn::ItemFn) -> FunctionType {

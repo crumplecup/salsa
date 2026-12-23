@@ -54,6 +54,7 @@ macro_rules! setup_tracked_fn {
 
         // If true, the input needs an interner (because it has >1 argument).
         needs_interner: $needs_interner:tt,
+        query_form: $query_form:tt,
 
         // Whether the function is given out as a value that can be called, read by a session, or read by a query,
         // for a function that is defined where nothing outside can name it: a tracked method.
@@ -505,10 +506,18 @@ macro_rules! setup_tracked_fn {
                     }
                 )?
 
-                fn execute<$db_lt>($db: &$db_lt Self::DbView, ($($input_id),*): ($($interned_input_ty),*)) -> Self::Output<$db_lt> {
+                fn execute<$db_lt>(run: $zalsa::function::Run<$db_lt, Self>) -> Self::Output<$db_lt> {
                     $($inner_fn)*
 
-                    $inner($db, $($input_id),*)
+                    $zalsa::macro_if! {
+                        if $query_form {
+                            run.in_query(|$db, $($input_id),*| $inner($db, $($input_id),*))
+                        } else {
+                            let $db = run.db();
+                            let ($($input_id),*): ($($interned_input_ty),*) = run.input();
+                            $inner($db, $($input_id),*)
+                        }
+                    }
                 }
 
                 fn serialize<S: $zalsa::serde::Serializer>(

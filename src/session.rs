@@ -400,6 +400,36 @@ pub fn with_query<'s, R, Db: Database>(
     })
 }
 
+/// [`with_query`] for the fetch that is running a query: it has the guard of the query's key, so the body is given the key as a [`Branded`],
+/// and nothing is looked for, attached, or checked.
+#[inline(always)]
+pub(crate) fn run_query<'s, Db: Database, S: SalsaStructInDb, R>(
+    db: &'s Db,
+    zalsa: &'s Zalsa<Db>,
+    zalsa_local: &'s DbLocal<Db>,
+    running: crate::DatabaseKeyIndex,
+    guard: SlotGuard<'s, S::Shape>,
+    body: impl for<'b> FnOnce(&Query<'s, 'b, Db>, Branded<'s, 'b, S>) -> R,
+) -> R {
+    body(
+        &Query {
+            session: Session {
+                db,
+                zalsa,
+                zalsa_local,
+                _brand: Brand(PhantomData),
+            },
+            running,
+        },
+        Branded {
+            id: running.key_index(),
+            guard,
+            _brand: Brand(PhantomData),
+            _of: PhantomData,
+        },
+    )
+}
+
 /// [`with_query`] was asked outside of a tracked function: no query is running on this thread, so there is nothing for a [`Query`] to be
 /// the proof of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

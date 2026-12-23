@@ -141,12 +141,12 @@ pub(crate) mod sealed {
             db: &'db C::DbView,
             opt_old_memo: Option<&'db Memo<C>>,
             claim_guard: &mut ClaimGuard<'db, C::DbView>,
-            _slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
+            slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         ) -> (C::Output<'db>, CompletedQuery<C::DbView>)
         where
             C: Inputs,
         {
-            this.execute_once(db, opt_old_memo, claim_guard)
+            this.execute_once(db, opt_old_memo, claim_guard, slot)
         }
 
         fn read_in_cycle<'db>(

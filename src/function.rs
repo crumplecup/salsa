@@ -71,6 +71,73 @@ pub use cycle_strategy::{CycleStrategy, NoRecovery, Recovers, Recovery};
 
 pub type Memo<C> = memo::Memo<C>;
 
+/// What a query is run with: the fetch that runs it has found the slot of its key, so a body that wants its key as a proof is given it
+/// as one, and does not look for it again.
+pub struct Run<'db, C: Configuration> {
+    db: &'db C::DbView,
+    zalsa: &'db Zalsa<C::DbView>,
+    zalsa_local: &'db crate::zalsa_local::DbLocal<C::DbView>,
+    running: DatabaseKeyIndex,
+    guard: crate::table::column::SlotGuard<'db, C::StructShape>,
+    /// What finds the input from the key: it is the configuration's, which this one cannot name (it is not known here that the database
+    /// has the jar of the function).
+    input_of: fn(&'db Zalsa<C::DbView>, Id) -> C::Input<'db>,
+}
+
+impl<'db, C: Inputs> Run<'db, C> {
+    #[inline(always)]
+    pub(crate) fn new(
+        db: &'db C::DbView,
+        zalsa: &'db Zalsa<C::DbView>,
+        zalsa_local: &'db crate::zalsa_local::DbLocal<C::DbView>,
+        running: DatabaseKeyIndex,
+        guard: crate::table::column::SlotGuard<'db, C::StructShape>,
+    ) -> Self {
+        Self {
+            db,
+            zalsa,
+            zalsa_local,
+            running,
+            guard,
+            input_of: C::id_to_input,
+        }
+    }
+}
+
+impl<'db, C: Configuration> Run<'db, C> {
+    /// The input, as a body that takes the plain door has it.
+    #[inline(always)]
+    pub fn input(&self) -> C::Input<'db> {
+        (self.input_of)(self.zalsa, self.running.key_index())
+    }
+
+    /// The database, as a body that takes the plain door has it.
+    #[inline(always)]
+    pub fn db(&self) -> &'db C::DbView {
+        self.db
+    }
+
+    /// The body, run as the running query: its [`Query`](crate::Query) is the proof that one is running, and its key is
+    /// [`Branded`](crate::Branded) with the query's identity, found in this storage (it is the slot the fetch holds).
+    #[inline(always)]
+    pub fn in_query<R>(
+        self,
+        body: impl for<'b> FnOnce(
+            &crate::session::Query<'db, 'b, C::DbView>,
+            crate::session::Branded<'db, 'b, C::SalsaStruct<'db>>,
+        ) -> R,
+    ) -> R {
+        crate::session::run_query::<C::DbView, C::SalsaStruct<'db>, R>(
+            self.db,
+            self.zalsa,
+            self.zalsa_local,
+            self.running,
+            self.guard,
+            body,
+        )
+    }
+}
+
 /// Configuration for a Salsa function ingredient.
 ///
 /// What may be held at `'static` is not promised by the implementor: [`Self::output_erasure`] is the proof of it.
@@ -154,8 +221,9 @@ pub trait Configuration: Any + Sized {
     /// Invoked when we need to compute the value for the given key, either because we've never
     /// computed it before or because the old one relied on inputs that have changed.
     ///
-    /// This invokes the function the user wrote.
-    fn execute<'db>(db: &'db Self::DbView, input: Self::Input<'db>) -> Self::Output<'db>;
+    /// This invokes the function the user wrote, with what the fetch that is running it has: the database, the key, and the guard of
+    /// the key's slot (see [`Run`]).
+    fn execute<'db>(run: Run<'db, Self>) -> Self::Output<'db>;
 
     /// Serialize the output type using `serde`.
     ///

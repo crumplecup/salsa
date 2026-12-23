@@ -5,7 +5,7 @@ use crate::active_query::CompletedQuery;
 use crate::cycle::{CycleHeads, IterationStamp, ProvisionalStatus};
 use crate::function::memo::{Memo, MemoHeader};
 use crate::function::sync::ReleaseMode;
-use crate::function::{ClaimGuard, ClaimResult, IngredientImpl, Reentrancy};
+use crate::function::{ClaimGuard, ClaimResult, IngredientImpl, Reentrancy, Run};
 use crate::hash::{FxHashSet, FxIndexMap, FxIndexSet};
 use crate::ingredient_cache::Bound;
 use crate::plumbing::ZalsaLocal;
@@ -13,7 +13,7 @@ use crate::sync::thread;
 use crate::table::memo::TypedSlot;
 use crate::tracked_struct::Identity;
 use crate::zalsa::Zalsa;
-use crate::zalsa_local::{ActiveQueryGuard, QueryEdge, QueryEdgeKind, QueryRevisions};
+use crate::zalsa_local::{ActiveQueryGuard, DbLocal, QueryEdge, QueryEdgeKind, QueryRevisions};
 use crate::{Cancelled, Cycle, tracing};
 use crate::{DatabaseKeyIndex, Event, EventKind, Id};
 
@@ -751,16 +751,20 @@ where
         db: &'db C::DbView,
         opt_old_memo: Option<&'db Memo<C>>,
         claim_guard: &mut ClaimGuard<'db, C::DbView>,
+        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
     ) -> (C::Output<'db>, CompletedQuery<C::DbView>) {
         let function_key = claim_guard.database_key_index();
         let zalsa = self.zalsa();
-        let active_query = claim_guard.zalsa_local().push_query(function_key);
+        let zalsa_local = claim_guard.zalsa_local();
+        let active_query = zalsa_local.push_query(function_key);
         #[cfg(feature = "persistence")]
         self.ingredient()
             .seed_held(zalsa, function_key.key_index(), &active_query);
         let (new_value, active_query) = IngredientImpl::<C>::execute_query(
             db,
             zalsa,
+            zalsa_local,
+            slot,
             active_query,
             opt_old_memo.map(|memo| &memo.header),
         );
@@ -836,6 +840,8 @@ where
             let (mut new_value, active_query) = IngredientImpl::<C>::execute_query(
                 db,
                 zalsa,
+                claim_guard.zalsa_local(),
+                slot,
                 active_query,
                 last_provisional_memo_opt
                     .or(opt_old_memo)
@@ -997,6 +1003,8 @@ where
     fn execute_query<'db>(
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
+        zalsa_local: &'db DbLocal<C::DbView>,
+        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         active_query: ActiveQueryGuard<'db, C::DbView>,
         opt_old_header: Option<&MemoHeader<C::DbView>>,
     ) -> (C::Output<'db>, ActiveQueryGuard<'db, C::DbView>) {
@@ -1014,23 +1022,35 @@ where
 
         // Query was not previously executed, or value is potentially
         // stale, or value is absent. Let's execute!
-        Self::execute_timed(db, zalsa, active_query, opt_old_header.is_some())
+        Self::execute_timed(
+            db,
+            zalsa,
+            zalsa_local,
+            slot,
+            active_query,
+            opt_old_header.is_some(),
+        )
     }
 
     #[inline]
     fn execute_timed<'db>(
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
+        zalsa_local: &'db DbLocal<C::DbView>,
+        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         active_query: ActiveQueryGuard<'db, C::DbView>,
         again: bool,
     ) -> (C::Output<'db>, ActiveQueryGuard<'db, C::DbView>) {
         if crate::tracing::diag_enabled!(INFO, target: "salsa::execution") {
-            return Self::execute_and_say_time(db, zalsa, active_query, again);
+            return Self::execute_and_say_time(db, zalsa, zalsa_local, slot, active_query, again);
         }
-        let new_value = C::execute(
+        let new_value = C::execute(Run::new(
             db,
-            C::id_to_input(zalsa, active_query.database_key_index.key_index()),
-        );
+            zalsa,
+            zalsa_local,
+            active_query.database_key_index.erase(),
+            slot.guard(),
+        ));
         (new_value, active_query)
     }
 
@@ -1041,17 +1061,22 @@ where
     fn execute_and_say_time<'db>(
         db: &'db C::DbView,
         zalsa: &'db Zalsa<C::DbView>,
+        zalsa_local: &'db DbLocal<C::DbView>,
+        slot: &TypedSlot<'db, Memo<C>, C::StructShape>,
         active_query: ActiveQueryGuard<'db, C::DbView>,
         again: bool,
     ) -> (C::Output<'db>, ActiveQueryGuard<'db, C::DbView>) {
         let run = TimedRun::begin();
-        let new_value = C::execute(
+        let new_value = C::execute(Run::new(
             db,
-            C::id_to_input(zalsa, active_query.database_key_index.key_index()),
-        );
+            zalsa,
+            zalsa_local,
+            active_query.database_key_index.erase(),
+            slot.guard(),
+        ));
         run.say(
             zalsa,
-            crate::plumbing::ZalsaDatabase::zalsa_local(db),
+            zalsa_local,
             C::DEBUG_NAME,
             active_query.database_key_index.erase(),
             again,

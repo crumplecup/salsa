@@ -1148,6 +1148,15 @@ door + one adopt + one `in_query`) instructions per round, so `attach_query`, th
 8 instructions net of the cheaper read. The macro form therefore changes the API (what a body is handed), not the cost: a proof that rides
 is neutral at one read and 3.3% better at 256.
 
+**The macro form, built (2026-12-23).** A tracked fn whose first argument is `&Query<'db, 'b, impl Db>` and whose key is `Branded<'db, 'b, S>`
+is a query written for the proof (`tests/query_form.rs`): the macro derives the ordinary function from the signature (the database and the
+struct) for everything but the body, and the body runs through `Run::in_query`. `Configuration::execute` now takes a `Run` (database, key,
+the guard of the key's slot, the running query): the fetch that runs the query has the slot, so the key is branded with nothing looked up and
+no `Result` to handle, and the `with_query` door (attach, `active_query`) is not entered. Limit for now: one salsa-struct input (no interned
+tuples, no unit input). Measured in one binary (`nested_*_256`, instructions per round): plain 235,019, `with_query` 234,547, Query form 234,419.
+The 3.3% of the first prototype did not survive a rebuild (plain got cheaper, `with_query` dearer between binaries): a proof that rides is
+**neutral** at this size, and what it buys is type safety (no `zalsa()` call, no `Result` on the key), not instructions.
+
 What cannot ride in a plain `&Db` is a generative brand: `'b` has to be fresh per door, which is a closure (`with_session`, `with_query`) and
 not a value, so a plain `&Db` can only be turned into a proof at an entry, never carry one. `HasStorage`'s `unsafe` therefore goes with the
 last plain door (a read that takes `&Db` and calls `zalsa()` itself), not before.

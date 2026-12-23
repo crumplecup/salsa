@@ -85,6 +85,12 @@ impl<'a, M: Memo, Sh: Shape> TypedSlot<'a, M, Sh> {
         }
     }
 
+    /// The guard of the slot: the proof that the struct is live in the storage the column is of.
+    #[inline(always)]
+    pub(crate) fn guard(&self) -> SlotGuard<'a, Sh> {
+        self.guard
+    }
+
     /// The cell of the claim of this query at this slot: the slot is held, so the struct is live, and the cell is the one of this key.
     #[inline(always)]
     pub(crate) fn claim_cell(&self) -> &'a crate::table::column::ClaimCell {
