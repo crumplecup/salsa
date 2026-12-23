@@ -7,6 +7,7 @@ use salsa::Setter;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Input>
     + salsa::Has<Name<'static>>
     + salsa::Has<Node<'static>>
@@ -43,7 +44,7 @@ struct Name<'db> {
 
 #[salsa::tracked]
 struct Node<'db> {
-    name: Name<'db>,
+    name: salsa::Detached<Name<'static>, TestDb>,
     #[tracked]
     #[returns(ref)]
     items: Vec<String>,
@@ -56,10 +57,13 @@ struct Node<'db> {
 fn names<'db>(db: &'db impl Needs, input: Input) -> Vec<salsa::Detached<Name<'static>, _>> {
     salsa::with_query(db, |query| {
         {
-    (0..*input.n(db))
-        .map(|i| Name::new(db, format!("{}{i}", input.text(db)), vec![i.to_string(); i]))
+            (0..*input.n(db))
+                .map(|i| Name::new(db, format!("{}{i}", input.text(db)), vec![i.to_string(); i]))
+                .collect::<Vec<_>>()
+        }
+        .into_iter()
+        .map(|made| query.detach(query.adopt(made).unwrap()))
         .collect()
-}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
     })
     .unwrap()
 }
@@ -67,18 +71,25 @@ fn names<'db>(db: &'db impl Needs, input: Input) -> Vec<salsa::Detached<Name<'st
 #[salsa::tracked]
 fn node<'db>(db: &'db impl Needs, input: Input) -> salsa::Detached<Node<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    let name = names(db, input)
-        .first()
-        .copied()
-        .unwrap_or_else(|| Name::new(db, String::new(), Vec::new()).to_db(db));
-    Node::new(
-        db,
-        name.to_db(db),
-        (0..*input.n(db)).map(|i| format!("item {i}")).collect(),
-        input.text(db).clone(),
-    )
-}).unwrap())
+        query.detach(
+            query
+                .adopt({
+                    let name = names(db, input).first().copied().unwrap_or_else(|| {
+                        query.detach(
+                            query
+                                .adopt(Name::new(db, String::new(), Vec::new()))
+                                .unwrap(),
+                        )
+                    });
+                    Node::new(
+                        db,
+                        name,
+                        (0..*input.n(db)).map(|i| format!("item {i}")).collect(),
+                        input.text(db).clone(),
+                    )
+                })
+                .unwrap(),
+        )
     })
     .unwrap()
 }
@@ -88,7 +99,7 @@ fn summary(db: &impl Needs, input: Input) -> String {
     let node = node(db, input);
     format!(
         "{} {} {}",
-        node.to_db(db).name(db).text(db),
+        node.to_db(db).name(db).to_db(db).text(db),
         node.to_db(db).items(db).join(","),
         node.to_db(db).label(db)
     )
@@ -131,13 +142,17 @@ struct Made<'db> {
 #[salsa::tracked(returns(copy))]
 fn maker<'db>(db: &'db impl Needs, input: Input) -> salsa::Detached<Made<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    let made = Made::new(db, input.text(db).clone());
-    if *input.n(db) != 0 {
-        specified::specify(db, made, format!("specified {}", input.text(db)));
-    }
-    made
-}).unwrap())
+        query.detach(
+            query
+                .adopt({
+                    let made = Made::new(db, input.text(db).clone());
+                    if *input.n(db) != 0 {
+                        specified::specify(db, made, format!("specified {}", input.text(db)));
+                    }
+                    made
+                })
+                .unwrap(),
+        )
     })
     .unwrap()
 }

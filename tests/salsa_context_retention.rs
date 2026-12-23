@@ -15,6 +15,7 @@ use salsa::{Database, Setter, SpillKey, SpillStore, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Context>
     + salsa::Has<Pair<'static>>
     + salsa::Has<MapInputs>
@@ -90,10 +91,14 @@ struct Pair<'db> {
 #[salsa::tracked(returns(ref), persist)]
 fn pair(db: &impl Needs, context: Context) -> salsa::Detached<Pair<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    let value = context.value(db);
-    Pair::new(db, value, Payload::new(value))
-}).unwrap())
+        query.detach(
+            query
+                .adopt({
+                    let value = context.value(db);
+                    Pair::new(db, value, Payload::new(value))
+                })
+                .unwrap(),
+        )
     })
     .unwrap()
 }
@@ -150,7 +155,9 @@ fn query_eviction_and_spilling_leave_tracked_context_payloads_owned_by_the_datab
         let mut memos = Vec::new();
         for value in 0..contexts {
             let context = Context::new(&db, value);
-            maps.push(Arc::downgrade(&pair(&db, context).to_db(&db).map(&db).alive));
+            maps.push(Arc::downgrade(
+                &pair(&db, context).to_db(&db).map(&db).alive,
+            ));
             memos.push(Arc::downgrade(&direct(&db, context).alive));
             assert_eq!(read_map(&db, context), 64 * 1024);
 
@@ -181,20 +188,23 @@ struct Module<'db> {
     name: usize,
 }
 
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, salsa::SalsaValue)]
-struct Maps<'db> {
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Maps {
     external: Arc<Payload>,
     local: Arc<Payload>,
-    module: Module<'db>,
+    module: salsa::Detached<Module<'static>, Db>,
 }
 
 #[salsa::tracked(returns(ref), persist)]
-fn maps(db: &impl Needs, inputs: MapInputs) -> Maps<'_> {
+fn maps(db: &impl Needs, inputs: MapInputs) -> Maps {
     OWNERS.fetch_add(1, Ordering::SeqCst);
     Maps {
         external: Arc::new(Payload::new(inputs.external(db))),
         local: Arc::new(Payload::new(inputs.local(db))),
-        module: Module::new(db, inputs.name(db)),
+        module: salsa::with_query(db, |query| {
+            query.detach(query.adopt(Module::new(db, inputs.name(db))).unwrap())
+        })
+        .unwrap(),
     }
 }
 
@@ -224,12 +234,7 @@ fn local_consumer(db: &impl Needs, inputs: MapInputs) -> u8 {
 /// Another persisted result can retain module identity without retaining a map.
 #[salsa::tracked(returns(copy), persist)]
 fn remembered_module(db: &impl Needs, inputs: MapInputs) -> salsa::Detached<Module<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
     maps(db, inputs).module
-}).unwrap())
-    })
-    .unwrap()
 }
 
 /// Like RA's module identity fields, `name` is immutable and reading it records no input edge.
@@ -249,35 +254,44 @@ struct ModuleContext {
 
 /// Returning another query's identity does not make it an output of this query.
 #[salsa::tracked(returns(copy), persist)]
-fn referenced_module(db: &impl Needs, context: ModuleContext) -> salsa::Detached<Module<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
+fn referenced_module(
+    db: &impl Needs,
+    context: ModuleContext,
+) -> salsa::Detached<Module<'static>, _> {
     maps(db, context.dependency(db)).module
-}).unwrap())
-    })
-    .unwrap()
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn context_module(db: &impl Needs, context: ModuleContext) -> salsa::Detached<Module<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    MODULE_PRODUCERS.fetch_add(1, Ordering::SeqCst);
-    let shared = referenced_module(db, context);
-    module_payload(db, shared.to_db(db));
-    Module::new(db, context.name(db))
-}).unwrap())
+        query.detach(
+            query
+                .adopt({
+                    MODULE_PRODUCERS.fetch_add(1, Ordering::SeqCst);
+                    let shared = referenced_module(db, context);
+                    module_payload(db, shared.to_db(db));
+                    Module::new(db, context.name(db))
+                })
+                .unwrap(),
+        )
     })
     .unwrap()
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn child_module<'db>(db: &'db impl Needs, module: Module<'db>) -> salsa::Detached<Module<'static>, _> {
+fn child_module<'db>(
+    db: &'db impl Needs,
+    module: Module<'db>,
+) -> salsa::Detached<Module<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    MODULE_PRODUCERS.fetch_add(1, Ordering::SeqCst);
-    Module::new(db, *module.name(db) + 1)
-}).unwrap())
+        query.detach(
+            query
+                .adopt({
+                    MODULE_PRODUCERS.fetch_add(1, Ordering::SeqCst);
+                    Module::new(db, *module.name(db) + 1)
+                })
+                .unwrap(),
+        )
     })
     .unwrap()
 }
@@ -287,10 +301,11 @@ fn scratch_module_payload(db: &impl Needs, module: Module<'_>) -> Payload {
     Payload::new(*module.name(db))
 }
 
-fn module_markers(db: &Db, modules: &[Module<'_>]) -> Vec<Weak<()>> {
+fn module_markers(db: &Db, modules: &[salsa::Detached<Module<'static>, Db>]) -> Vec<Weak<()>> {
     modules
         .iter()
         .flat_map(|&module| {
+            let module = module.to_db(db);
             [
                 Arc::downgrade(&module_payload(db, module).alive),
                 Arc::downgrade(&scratch_module_payload(db, module).alive),
@@ -322,7 +337,7 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
             let child = child_module(&db, root.to_db(&db));
             let grandchild = child_module(&db, child.to_db(&db));
             let modules = [root, child, grandchild];
-            let owned = module_markers(&db, &modules.to_db(&db).to_db(&db).to_db(&db).to_db(&db).to_db(&db).to_db(&db).to_db(&db).to_db(&db));
+            let owned = module_markers(&db, &modules);
             originals.extend(owned);
             let identities = modules.map(|module| module.id());
             let mut wanted: Vec<_> = std::iter::once(context.as_id()).chain(identities).collect();
@@ -366,18 +381,18 @@ fn tracked_outputs_release_nested_module_payloads_and_preserve_shared_work() {
                 let grandchild = child_module(&db, child.to_db(&db));
                 let modules = [root, child, grandchild];
                 assert_eq!(modules.map(|module| module.id()), *identities);
-                let decoded = module_markers(&db, &modules.to_db(&db).to_db(&db).to_db(&db).to_db(&db).to_db(&db).to_db(&db).to_db(&db).to_db(&db));
+                let decoded = module_markers(&db, &modules);
                 for (module, value) in modules.into_iter().zip([7, 8, 9]) {
                     assert_eq!(module_payload(&db, module.to_db(&db)).bytes[0], value);
                 }
                 retire_inputs(&mut db, &selected);
                 assert_eq!(live(&decoded), 0);
                 assert_eq!(
-                    module_payload(&db, maps(&db, ordinary).module).bytes[0],
+                    module_payload(&db, maps(&db, ordinary).module.to_db(&db)).bytes[0],
                     100
                 );
                 assert_eq!(
-                    module_payload(&db, maps(&db, dependency).module).bytes[0],
+                    module_payload(&db, maps(&db, dependency).module.to_db(&db)).bytes[0],
                     200
                 );
             }
@@ -433,7 +448,7 @@ fn context_keyed_payloads_can_have_no_input_dependencies() {
         let mut db = Db::default();
         let ordinary = MapInputs::new(&db, 7, 2, 3);
         let ordinary_marker =
-            Arc::downgrade(&module_payload(&db, maps(&db, ordinary).module).alive);
+            Arc::downgrade(&module_payload(&db, maps(&db, ordinary).module.to_db(&db)).alive);
         let mut originals = Vec::new();
         let mut identities = std::collections::HashSet::new();
         let mut inputs = Vec::new();
@@ -441,8 +456,10 @@ fn context_keyed_payloads_can_have_no_input_dependencies() {
             // Equal names still have distinct identities because their producing query keys differ.
             let context = MapInputs::new(&db, 7, value, value + 1);
             let module = maps(&db, context).module;
-            assert!(identities.insert(module.as_id().as_bits()));
-            originals.push(Arc::downgrade(&module_payload(&db, module).alive));
+            assert!(identities.insert(module.id().as_bits()));
+            originals.push(Arc::downgrade(
+                &module_payload(&db, module.to_db(&db)).alive,
+            ));
             inputs.push(context);
         }
         assert_eq!(live(&originals), contexts);
@@ -470,8 +487,11 @@ fn context_keyed_payloads_can_have_no_input_dependencies() {
         let mut restored = restore(&saved);
         for context in inputs {
             let module = maps(&restored, context).module;
-            assert!(identities.contains(&module.as_id().as_bits()));
-            assert_eq!(module_payload(&restored, module).bytes[0], 7);
+            assert!(identities.contains(&module.id().as_bits()));
+            assert_eq!(
+                module_payload(&restored, module.to_db(&restored)).bytes[0],
+                7
+            );
         }
         assert_eq!(saved_query(&mut restored, "module_payload"), query);
     }
@@ -567,7 +587,7 @@ fn direct_input_retirement_releases_maps_and_preserves_shared_work() {
             let owners = OWNERS.load(Ordering::SeqCst);
             for (context, module) in &expected {
                 let decoded = markers(&db, *context);
-                assert_eq!(maps(&db, *context).module.as_id().as_bits(), *module);
+                assert_eq!(maps(&db, *context).module.id().as_bits(), *module);
                 assert_eq!(
                     external_map(&db, *context).bytes[0],
                     (context.external(&db)) as u8
@@ -639,7 +659,7 @@ fn query_owned_maps_release_all_payloads_and_reenter_with_the_same_modules() {
         for (name, (inputs, module)) in expected.into_iter().enumerate() {
             let decoded = markers(&db, inputs);
             assert_eq!(remembered_module(&db, inputs).id().as_bits(), module);
-            assert_eq!(maps(&db, inputs).module.as_id().as_bits(), module);
+            assert_eq!(maps(&db, inputs).module.id().as_bits(), module);
             assert_eq!(external_consumer(&db, inputs), (name + 1) as u8);
             assert_eq!(local_consumer(&db, inputs), (name + 2) as u8);
             retire(&mut db);
@@ -707,7 +727,7 @@ fn module_identity_survives_owner_recomputation_in_cold_and_restored_databases()
             // input edit forces execution instead of merely decoding that value again.
             inputs.set_local(&mut db).to(4);
         }
-        assert_eq!(maps(&db, inputs).module.as_id().as_bits(), module);
+        assert_eq!(maps(&db, inputs).module.id().as_bits(), module);
         assert_eq!(remembered_module(&db, inputs).id().as_bits(), module);
         assert_eq!(
             OWNERS.load(Ordering::SeqCst),
@@ -738,7 +758,7 @@ fn independent_projections_preserve_invalidation_and_module_identity() {
                 let owners = OWNERS.load(Ordering::SeqCst);
                 drop(db);
                 db = restore(&saved);
-                assert_eq!(maps(&db, inputs).module.as_id().as_bits(), module);
+                assert_eq!(maps(&db, inputs).module.id().as_bits(), module);
                 assert_eq!(remembered_module(&db, inputs).id().as_bits(), module);
                 assert_eq!(
                     OWNERS.load(Ordering::SeqCst),
@@ -763,7 +783,7 @@ fn independent_projections_preserve_invalidation_and_module_identity() {
             assert_eq!(OWNERS.load(Ordering::SeqCst), before.0 + 1);
             assert_eq!(EXTERNAL_READS.load(Ordering::SeqCst), before.1);
             assert_eq!(LOCAL_READS.load(Ordering::SeqCst), before.2 + 1);
-            assert_eq!(maps(&db, inputs).module.as_id().as_bits(), module);
+            assert_eq!(maps(&db, inputs).module.id().as_bits(), module);
 
             let before = (
                 EXTERNAL_READS.load(Ordering::SeqCst),

@@ -12,7 +12,6 @@ trait Needs:
     + salsa::Has<Input>
     + salsa::Has<Interned<'static>>
     + salsa::Has<PanickingInterned<'static>>
-    + salsa::Has<NestedInterned<'static>>
     + salsa::Has<Immortal<'static>>
     + salsa::Has<SpilledInterned<'static>>
     + salsa::Has<intern_panicking>
@@ -24,7 +23,6 @@ common::logger_database!(
         Input,
         Interned<'static>,
         PanickingInterned<'static>,
-        NestedInterned<'static>,
         Immortal<'static>,
         SpilledInterned<'static>,
         intern_panicking,
@@ -83,11 +81,16 @@ struct PanickingInterned<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn intern_panicking(db: &impl Needs, input: Input) -> salsa::Detached<PanickingInterned<'static>, _> {
+fn intern_panicking(
+    db: &impl Needs,
+    input: Input,
+) -> salsa::Detached<PanickingInterned<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    PanickingInterned::new(db, PanickingLookup(input.field1(db)))
-}).unwrap())
+        query.detach(
+            query
+                .adopt({ PanickingInterned::new(db, PanickingLookup(input.field1(db))) })
+                .unwrap(),
+        )
     })
     .unwrap()
 }
@@ -95,8 +98,6 @@ fn intern_panicking(db: &impl Needs, input: Input) -> salsa::Detached<PanickingI
 #[test]
 fn panic_during_reuse_does_not_orphan_slot() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
-
-    use salsa::plumbing::AsId;
 
     let mut db = LoggerDatabase::default();
     let input = Input::new(&db, 0);
@@ -115,13 +116,6 @@ fn panic_during_reuse_does_not_orphan_slot() {
     assert_eq!(recovered_id, second_id.next_generation().unwrap());
 }
 
-#[salsa::interned]
-#[derive(Debug)]
-struct NestedInterned<'db> {
-    #[returns(copy)]
-    interned: Interned<'db>,
-}
-
 #[test]
 fn test_intern_new() {
     trait LocalNeeds: Needs + salsa::Has<function> {}
@@ -131,7 +125,6 @@ fn test_intern_new() {
             Input,
             Interned<'static>,
             PanickingInterned<'static>,
-            NestedInterned<'static>,
             Immortal<'static>,
             SpilledInterned<'static>,
             intern_panicking,
@@ -143,13 +136,15 @@ fn test_intern_new() {
 
     #[salsa::tracked(returns(copy))]
     fn function(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Interned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-        Interned::new(db, BadHash(input.field1(db)))
-    }).unwrap())
-    })
-    .unwrap()
-}
+        salsa::with_query(db, |query| {
+            query.detach(
+                query
+                    .adopt({ Interned::new(db, BadHash(input.field1(db))) })
+                    .unwrap(),
+            )
+        })
+        .unwrap()
+    }
 
     let mut db = EventLoggerDatabase::default();
     let input = Input::new(&db, 0);
@@ -184,7 +179,6 @@ fn test_reintern() {
             Input,
             Interned<'static>,
             PanickingInterned<'static>,
-            NestedInterned<'static>,
             Immortal<'static>,
             SpilledInterned<'static>,
             intern_panicking,
@@ -196,14 +190,18 @@ fn test_reintern() {
 
     #[salsa::tracked(returns(copy))]
     fn function(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Interned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-        let _ = input.field1(db);
-        Interned::new(db, BadHash(0))
-    }).unwrap())
-    })
-    .unwrap()
-}
+        salsa::with_query(db, |query| {
+            query.detach(
+                query
+                    .adopt({
+                        let _ = input.field1(db);
+                        Interned::new(db, BadHash(0))
+                    })
+                    .unwrap(),
+            )
+        })
+        .unwrap()
+    }
 
     let mut db = EventLoggerDatabase::default();
 
@@ -242,7 +240,6 @@ fn test_durability() {
             Input,
             Interned<'static>,
             PanickingInterned<'static>,
-            NestedInterned<'static>,
             Immortal<'static>,
             SpilledInterned<'static>,
             intern_panicking,
@@ -254,13 +251,11 @@ fn test_durability() {
 
     #[salsa::tracked(returns(copy))]
     fn function(db: &impl LocalNeeds, _input: Input) -> salsa::Detached<Interned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-        Interned::new(db, BadHash(0))
-    }).unwrap())
-    })
-    .unwrap()
-}
+        salsa::with_query(db, |query| {
+            query.detach(query.adopt({ Interned::new(db, BadHash(0)) }).unwrap())
+        })
+        .unwrap()
+    }
 
     let mut db = EventLoggerDatabase::default();
     let input = Input::new(&db, 0);
@@ -295,7 +290,6 @@ fn test_non_reusable_new_value_does_not_record_dependency() {
             Input,
             Interned<'static>,
             PanickingInterned<'static>,
-            NestedInterned<'static>,
             Immortal<'static>,
             SpilledInterned<'static>,
             intern_panicking,
@@ -307,14 +301,18 @@ fn test_non_reusable_new_value_does_not_record_dependency() {
 
     #[salsa::tracked(returns(copy))]
     fn function(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Interned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-        let _ = input.field1(db);
-        Interned::new(db, BadHash(0))
-    }).unwrap())
-    })
-    .unwrap()
-}
+        salsa::with_query(db, |query| {
+            query.detach(
+                query
+                    .adopt({
+                        let _ = input.field1(db);
+                        Interned::new(db, BadHash(0))
+                    })
+                    .unwrap(),
+            )
+        })
+        .unwrap()
+    }
 
     for durability in [Durability::MEDIUM, Durability::HIGH] {
         let mut db = EventLoggerDatabase::default();
@@ -344,7 +342,6 @@ fn test_non_reusable_existing_value_does_not_record_dependency() {
             Input,
             Interned<'static>,
             PanickingInterned<'static>,
-            NestedInterned<'static>,
             Immortal<'static>,
             SpilledInterned<'static>,
             intern_panicking,
@@ -356,14 +353,18 @@ fn test_non_reusable_existing_value_does_not_record_dependency() {
 
     #[salsa::tracked(returns(copy))]
     fn function(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Interned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-        let _ = input.field1(db);
-        Interned::new(db, BadHash(0))
-    }).unwrap())
-    })
-    .unwrap()
-}
+        salsa::with_query(db, |query| {
+            query.detach(
+                query
+                    .adopt({
+                        let _ = input.field1(db);
+                        Interned::new(db, BadHash(0))
+                    })
+                    .unwrap(),
+            )
+        })
+        .unwrap()
+    }
 
     for durability in [Durability::MEDIUM, Durability::HIGH] {
         let mut db = EventLoggerDatabase::default();
@@ -395,7 +396,6 @@ fn test_non_reusable_value_still_updates_query_stamp() {
             Input,
             Interned<'static>,
             PanickingInterned<'static>,
-            NestedInterned<'static>,
             Immortal<'static>,
             SpilledInterned<'static>,
             intern_panicking,
@@ -414,14 +414,19 @@ fn test_non_reusable_value_still_updates_query_stamp() {
     }
 
     #[salsa::tracked(returns(copy))]
-    fn intern_from_input(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Interned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-        Interned::new(db, BadHash(input.field1(db)))
-    }).unwrap())
-    })
-    .unwrap()
-}
+    fn intern_from_input(
+        db: &impl LocalNeeds,
+        input: Input,
+    ) -> salsa::Detached<Interned<'static>, _> {
+        salsa::with_query(db, |query| {
+            query.detach(
+                query
+                    .adopt({ Interned::new(db, BadHash(input.field1(db))) })
+                    .unwrap(),
+            )
+        })
+        .unwrap()
+    }
 
     let mut db = EventLoggerDatabase::default();
     let input = Input::new(&db, 0);
@@ -466,7 +471,6 @@ fn test_revisions_above_inline_capacity() {
             Input,
             Interned<'static>,
             PanickingInterned<'static>,
-            NestedInterned<'static>,
             Immortal<'static>,
             SpilledInterned<'static>,
             intern_panicking,
@@ -477,34 +481,39 @@ fn test_revisions_above_inline_capacity() {
     impl LocalNeeds for EventLoggerDatabase {}
 
     #[salsa::tracked(returns(copy))]
-    fn function(db: &impl LocalNeeds, input: Input) -> salsa::Detached<SpilledInterned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-        SpilledInterned::new(db, BadHash(input.field1(db)))
-    }).unwrap())
-    })
-    .unwrap()
-}
+    fn function(
+        db: &impl LocalNeeds,
+        input: Input,
+    ) -> salsa::Detached<SpilledInterned<'static>, _> {
+        salsa::with_query(db, |query| {
+            query.detach(
+                query
+                    .adopt({ SpilledInterned::new(db, BadHash(input.field1(db))) })
+                    .unwrap(),
+            )
+        })
+        .unwrap()
+    }
 
     let mut db = EventLoggerDatabase::default();
     let input = Input::new(&db, 0);
 
     let result = function(&db, input);
     assert_eq!(result.to_db(&db).field1(&db).0, 0);
-    assert_eq!(salsa::plumbing::AsId::as_id(&result).generation(), 0);
+    assert_eq!(result.id().generation(), 0);
 
     for i in 1..4 {
         input.set_field1(&mut db).to(i);
 
         let result = function(&db, input);
         assert_eq!(result.to_db(&db).field1(&db).0, i);
-        assert_eq!(salsa::plumbing::AsId::as_id(&result).generation(), 0);
+        assert_eq!(result.id().generation(), 0);
     }
 
     input.set_field1(&mut db).to(4);
     let result = function(&db, input);
     assert_eq!(result.to_db(&db).field1(&db).0, 4);
-    assert_eq!(salsa::plumbing::AsId::as_id(&result).generation(), 1);
+    assert_eq!(result.id().generation(), 1);
 }
 
 #[test]
@@ -516,7 +525,6 @@ fn test_immortal() {
             Input,
             Interned<'static>,
             PanickingInterned<'static>,
-            NestedInterned<'static>,
             Immortal<'static>,
             SpilledInterned<'static>,
             intern_panicking,
@@ -528,13 +536,15 @@ fn test_immortal() {
 
     #[salsa::tracked(returns(copy))]
     fn function(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Immortal<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-        Immortal::new(db, BadHash(input.field1(db)))
-    }).unwrap())
-    })
-    .unwrap()
-}
+        salsa::with_query(db, |query| {
+            query.detach(
+                query
+                    .adopt({ Immortal::new(db, BadHash(input.field1(db))) })
+                    .unwrap(),
+            )
+        })
+        .unwrap()
+    }
 
     let mut db = EventLoggerDatabase::default();
     let input = Input::new(&db, 0);
@@ -549,7 +559,7 @@ fn test_immortal() {
         input.set_field1(&mut db).to(i);
         let result = function(&db, input);
         assert_eq!(result.to_db(&db).field1(&db).0, i);
-        assert_eq!(salsa::plumbing::AsId::as_id(&result).generation(), 0);
+        assert_eq!(result.id().generation(), 0);
     }
 }
 
@@ -562,7 +572,6 @@ fn test_reuse() {
             Input,
             Interned<'static>,
             PanickingInterned<'static>,
-            NestedInterned<'static>,
             Immortal<'static>,
             SpilledInterned<'static>,
             intern_panicking,
@@ -574,13 +583,15 @@ fn test_reuse() {
 
     #[salsa::tracked(returns(copy))]
     fn function(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Interned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-        Interned::new(db, BadHash(input.field1(db)))
-    }).unwrap())
-    })
-    .unwrap()
-}
+        salsa::with_query(db, |query| {
+            query.detach(
+                query
+                    .adopt({ Interned::new(db, BadHash(input.field1(db))) })
+                    .unwrap(),
+            )
+        })
+        .unwrap()
+    }
 
     let mut db = EventLoggerDatabase::default();
     let input = Input::new(&db, 0);
@@ -684,7 +695,6 @@ fn reuse_discards_memos_for_old_generation() {
             Input,
             Interned<'static>,
             PanickingInterned<'static>,
-            NestedInterned<'static>,
             Immortal<'static>,
             SpilledInterned<'static>,
             intern_panicking,
@@ -695,17 +705,17 @@ fn reuse_discards_memos_for_old_generation() {
     impl Needs for DiscardLoggerDatabase {}
     impl LocalNeeds for DiscardLoggerDatabase {}
 
-    use salsa::plumbing::AsId;
-
     #[salsa::tracked(returns(copy))]
     fn intern(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Interned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-        Interned::new(db, BadHash(input.field1(db)))
-    }).unwrap())
-    })
-    .unwrap()
-}
+        salsa::with_query(db, |query| {
+            query.detach(
+                query
+                    .adopt({ Interned::new(db, BadHash(input.field1(db))) })
+                    .unwrap(),
+            )
+        })
+        .unwrap()
+    }
 
     #[salsa::tracked(returns(copy))]
     fn read(db: &impl LocalNeeds, interned: Interned<'_>) -> usize {
@@ -744,7 +754,6 @@ fn enumerated_entries_remain_live_during_interning() {
             Input,
             Interned<'static>,
             PanickingInterned<'static>,
-            NestedInterned<'static>,
             Immortal<'static>,
             SpilledInterned<'static>,
             intern_panicking,
@@ -754,17 +763,19 @@ fn enumerated_entries_remain_live_during_interning() {
     impl Needs for LoggerDatabase {}
     impl LocalNeeds for LoggerDatabase {}
 
-    use salsa::plumbing::{AsId, ZalsaDatabase};
+    use salsa::plumbing::ZalsaDatabase;
 
     #[salsa::tracked(returns(copy))]
     fn intern(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Interned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-        Interned::new(db, BadHash(input.field1(db)))
-    }).unwrap())
-    })
-    .unwrap()
-}
+        salsa::with_query(db, |query| {
+            query.detach(
+                query
+                    .adopt({ Interned::new(db, BadHash(input.field1(db))) })
+                    .unwrap(),
+            )
+        })
+        .unwrap()
+    }
 
     let mut db = LoggerDatabase::default();
     let first_id = intern(&db, Input::new(&db, 0)).id();
@@ -794,7 +805,6 @@ fn test_reuse_indirect() {
             Input,
             Interned<'static>,
             PanickingInterned<'static>,
-            NestedInterned<'static>,
             Immortal<'static>,
             SpilledInterned<'static>,
             intern_panicking,
@@ -806,32 +816,39 @@ fn test_reuse_indirect() {
     impl LocalNeeds for EventLoggerDatabase {}
 
     #[salsa::tracked(returns(copy))]
-    fn intern(db: &impl LocalNeeds, input: Input, value: usize) -> salsa::Detached<Interned<'static>, _> {
-    salsa::with_query(db, |query| {
-        {
-        intern_inner(db, input, value)
+    fn intern(
+        db: &impl LocalNeeds,
+        input: Input,
+        value: usize,
+    ) -> salsa::Detached<Interned<'static>, _> {
+        salsa::with_query(db, |_query| intern_inner(db, input, value)).unwrap()
     }
-    })
-    .unwrap()
-}
 
     #[salsa::tracked(returns(copy))]
-    fn intern_inner(db: &impl LocalNeeds, input: Input, value: usize) -> salsa::Detached<Interned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-        let _i = input.field1(db); // Only low durability interned values are garbage collected.
-        Interned::new(db, BadHash(value))
-    }).unwrap())
-    })
-    .unwrap()
-}
+    fn intern_inner(
+        db: &impl LocalNeeds,
+        input: Input,
+        value: usize,
+    ) -> salsa::Detached<Interned<'static>, _> {
+        salsa::with_query(db, |query| {
+            query.detach(
+                query
+                    .adopt({
+                        let _i = input.field1(db); // Only low durability interned values are garbage collected.
+                        Interned::new(db, BadHash(value))
+                    })
+                    .unwrap(),
+            )
+        })
+        .unwrap()
+    }
 
     let mut db = EventLoggerDatabase::default();
     let input = Input::builder(0).durability(Durability::LOW).new(&db);
 
     // Intern `i0`.
     let i0 = intern(&db, input, 0);
-    let i0_id = salsa::plumbing::AsId::as_id(&i0);
+    let i0_id = i0.id();
     assert_eq!(i0.to_db(&db).field1(&db).0, 0);
 
     // Get the garbage collector to consider `i0` stale.
@@ -839,7 +856,7 @@ fn test_reuse_indirect() {
         db.synthetic_write(Durability::LOW);
 
         let ix = intern(&db, input, x);
-        let ix_id = salsa::plumbing::AsId::as_id(&ix);
+        let ix_id = ix.id();
 
         // We reused the slot of `i0`.
         if ix_id.index() == i0_id.index() {
@@ -867,7 +884,6 @@ fn test_reuse_interned_input() {
             Input,
             Interned<'static>,
             PanickingInterned<'static>,
-            NestedInterned<'static>,
             Immortal<'static>,
             SpilledInterned<'static>,
             intern_panicking,
@@ -880,14 +896,19 @@ fn test_reuse_interned_input() {
 
     // A query that creates an interned value.
     #[salsa::tracked(returns(copy))]
-    fn create_interned(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Interned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-        Interned::new(db, BadHash(input.field1(db)))
-    }).unwrap())
-    })
-    .unwrap()
-}
+    fn create_interned(
+        db: &impl LocalNeeds,
+        input: Input,
+    ) -> salsa::Detached<Interned<'static>, _> {
+        salsa::with_query(db, |query| {
+            query.detach(
+                query
+                    .adopt({ Interned::new(db, BadHash(input.field1(db))) })
+                    .unwrap(),
+            )
+        })
+        .unwrap()
+    }
 
     #[salsa::tracked(returns(copy))]
     fn use_interned<'db>(db: &'db impl LocalNeeds, interned: Interned<'db>) -> usize {
@@ -925,8 +946,17 @@ fn test_reuse_interned_input() {
 
 #[test]
 fn test_reuse_multiple_interned_input() {
+    #[salsa::interned]
+    #[derive(Debug)]
+    struct NestedInterned<'db> {
+        #[returns(copy)]
+        interned: salsa::Detached<Interned<'static>, EventLoggerDatabase>,
+    }
+
     trait LocalNeeds:
         Needs
+        + salsa::Identity<Is = EventLoggerDatabase>
+        + salsa::Has<NestedInterned<'static>>
         + salsa::Has<create_interned>
         + salsa::Has<create_nested_interned>
         + salsa::Has<use_interned>
@@ -954,14 +984,19 @@ fn test_reuse_multiple_interned_input() {
 
     // A query that creates an interned value.
     #[salsa::tracked(returns(copy))]
-    fn create_interned(db: &impl LocalNeeds, input: Input) -> salsa::Detached<Interned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-        Interned::new(db, BadHash(input.field1(db)))
-    }).unwrap())
-    })
-    .unwrap()
-}
+    fn create_interned(
+        db: &impl LocalNeeds,
+        input: Input,
+    ) -> salsa::Detached<Interned<'static>, _> {
+        salsa::with_query(db, |query| {
+            query.detach(
+                query
+                    .adopt({ Interned::new(db, BadHash(input.field1(db))) })
+                    .unwrap(),
+            )
+        })
+        .unwrap()
+    }
 
     // A query that creates an interned value.
     #[salsa::tracked(returns(copy))]
@@ -969,13 +1004,17 @@ fn test_reuse_multiple_interned_input() {
         db: &'db impl LocalNeeds,
         interned: Interned<'db>,
     ) -> salsa::Detached<NestedInterned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-        NestedInterned::new(db, interned)
-    }).unwrap())
-    })
-    .unwrap()
-}
+        salsa::with_query(db, |query| {
+            query.detach(
+                query
+                    .adopt({
+                        NestedInterned::new(db, query.detach(query.adopt(interned).unwrap()))
+                    })
+                    .unwrap(),
+            )
+        })
+        .unwrap()
+    }
 
     #[salsa::tracked(returns(copy))]
     fn use_interned<'db>(db: &'db impl LocalNeeds, interned: Interned<'db>) -> usize {
@@ -988,7 +1027,7 @@ fn test_reuse_multiple_interned_input() {
         db: &'db impl LocalNeeds,
         nested_interned: NestedInterned<'db>,
     ) -> usize {
-        nested_interned.interned(db).field1(db).0
+        nested_interned.interned(db).to_db(db).field1(db).0
     }
 
     let mut db = EventLoggerDatabase::default();
@@ -996,7 +1035,7 @@ fn test_reuse_multiple_interned_input() {
 
     // Create and use NI0, which wraps I0, in R0.
     let interned = create_interned(&db, input);
-    let i0_id = salsa::plumbing::AsId::as_id(&interned);
+    let i0_id = interned.id();
     let nested_interned = create_nested_interned(&db, interned.to_db(&db));
     let result = use_nested_interned(&db, nested_interned.to_db(&db));
     assert_eq!(result, 0);
@@ -1016,7 +1055,7 @@ fn test_reuse_multiple_interned_input() {
     input.set_field1(&mut db).to(2);
     let interned = create_interned(&db, input);
 
-    let i2_id = salsa::plumbing::AsId::as_id(&interned);
+    let i2_id = interned.id();
     assert_ne!(i0_id, i2_id);
 
     // Create NI1 wrapping I2 instead of I0.
@@ -1037,7 +1076,6 @@ fn test_durability_increase() {
             Input,
             Interned<'static>,
             PanickingInterned<'static>,
-            NestedInterned<'static>,
             Immortal<'static>,
             SpilledInterned<'static>,
             intern_panicking,
@@ -1048,15 +1086,23 @@ fn test_durability_increase() {
     impl LocalNeeds for EventLoggerDatabase {}
 
     #[salsa::tracked(returns(copy))]
-    fn intern(db: &impl LocalNeeds, input: Input, value: usize) -> salsa::Detached<Interned<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-        let _f = input.field1(db);
-        Interned::new(db, BadHash(value))
-    }).unwrap())
-    })
-    .unwrap()
-}
+    fn intern(
+        db: &impl LocalNeeds,
+        input: Input,
+        value: usize,
+    ) -> salsa::Detached<Interned<'static>, _> {
+        salsa::with_query(db, |query| {
+            query.detach(
+                query
+                    .adopt({
+                        let _f = input.field1(db);
+                        Interned::new(db, BadHash(value))
+                    })
+                    .unwrap(),
+            )
+        })
+        .unwrap()
+    }
 
     let mut db = EventLoggerDatabase::default();
 

@@ -1,4 +1,7 @@
-trait Needs: salsa::Database + salsa::Has<Interned<'static>> + salsa::Has<foo> {}
+trait Needs:
+    salsa::Database + salsa::Identity<Is = TestDb> + salsa::Has<Interned<'static>> + salsa::Has<foo>
+{
+}
 
 #[salsa::db(jars(Interned<'static>, foo))]
 #[derive(Default, Clone)]
@@ -17,11 +20,19 @@ struct Interned<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn foo<'a>(_db: &'a impl Needs, _: Interned<'_>, _: Interned<'a>) {}
+fn foo(
+    _db: &impl Needs,
+    _: salsa::Detached<Interned<'static>, TestDb>,
+    _: salsa::Detached<Interned<'static>, TestDb>,
+) {
+}
 
 #[test]
 fn the_test() {
     let db = TestDb::default();
-    let i = Interned::new(&db, 123);
+    let i = salsa::with_session(&db, |session| {
+        session.detach(session.adopt(Interned::new(&db, 123)).unwrap())
+    })
+    .unwrap();
     foo(&db, i, i);
 }
