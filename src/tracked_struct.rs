@@ -2033,13 +2033,23 @@ mod slot_lifecycle_tests {
     }
 
     #[salsa::tracked]
-    fn original(db: &impl Needs, source: Source) -> Option<Output<'_>> {
-        (*source.present(db)).then(|| Output::new(db, "original".into(), "first".into()))
+    fn original(db: &impl Needs, source: Source) -> Option<salsa::Detached<Output<'static>, _>> {
+        salsa::with_query(db, |query| {
+            (*source.present(db)).then(|| {
+                let output = Output::new_in(query, "original".into(), "first".into());
+                query.detach(output.key())
+            })
+        })
+        .unwrap()
     }
 
     #[salsa::tracked]
-    fn replacement(db: &impl Needs) -> Output<'_> {
-        Output::new(db, "replacement".into(), "second".into())
+    fn replacement(db: &impl Needs) -> salsa::Detached<Output<'static>, _> {
+        salsa::with_query(db, |query| {
+            let output = Output::new_in(query, "replacement".into(), "second".into());
+            query.detach(output.key())
+        })
+        .unwrap()
     }
 
     #[salsa::tracked(returns(clone))]
@@ -2126,7 +2136,7 @@ mod slot_lifecycle_tests {
     fn free_slot_rejects_a_replacement_with_the_wrong_generation() {
         let mut db = TestDb::default();
         let source = Source::new(&db, true);
-        let id = original(&db, source).unwrap().as_id();
+        let id = original(&db, source).unwrap().id();
         source.set_present(&mut db).to(false);
         assert!(original(&db, source).is_none());
         let ingredient = Output::ingredient_bound(db.zalsa());
@@ -2146,8 +2156,8 @@ mod slot_lifecycle_tests {
         let mut db = TestDb::default();
         let source = Source::new(&db, true);
         let output = original(&db, source).unwrap();
-        let id = output.as_id();
-        assert_eq!(text_of(&db, output), "first");
+        let id = output.id();
+        assert_eq!(text_of(&db, output.to_db(&db)), "first");
         let verified = db.zalsa().current_revision();
         source.set_present(&mut db).to(false);
         assert!(original(&db, source).is_none());
@@ -2169,8 +2179,11 @@ mod slot_lifecycle_tests {
         let mut db = TestDb::default();
         let source = Source::new(&db, true);
         let output = original(&db, source).unwrap();
-        let id = output.as_id();
-        assert_eq!(text_of_either(&db, Either::Output(output)), "first");
+        let id = output.id();
+        assert_eq!(
+            text_of_either(&db, Either::Output(output.to_db(&db))),
+            "first"
+        );
         let verified = db.zalsa().current_revision();
         source.set_present(&mut db).to(false);
         assert!(original(&db, source).is_none());
@@ -2188,16 +2201,16 @@ mod slot_lifecycle_tests {
         let mut db = TestDb::default();
         let source = Source::new(&db, true);
         let output = original(&db, source).unwrap();
-        let id = output.as_id();
-        assert_eq!(text_of(&db, output), "first");
+        let id = output.id();
+        assert_eq!(text_of(&db, output.to_db(&db)), "first");
         let verified = db.zalsa().current_revision();
         source.set_present(&mut db).to(false);
         assert!(original(&db, source).is_none());
         source.set_present(&mut db).to(true);
         let again = original(&db, source).unwrap();
-        assert_eq!(again.as_id().generation(), id.generation() + 1);
+        assert_eq!(again.id().generation(), id.generation() + 1);
         // The struct that is there now has a memo of the same query, which is not the memo of the one that was.
-        assert_eq!(text_of(&db, again), "first");
+        assert_eq!(text_of(&db, again.to_db(&db)), "first");
         assert_eq!(
             Output::ingredient(&db).existence(db.zalsa(), id),
             Existence::Replaced
@@ -2235,8 +2248,8 @@ mod slot_lifecycle_tests {
             assert_eq!(ingredient.free_list.len(), 1);
         }
         let new = replacement(&db);
-        assert_eq!(new.as_id(), id.next_generation().unwrap());
-        assert_eq!(new.text(&db), "second");
+        assert_eq!(new.id(), id.next_generation().unwrap());
+        assert_eq!(new.to_db(&db).text(&db), "second");
     }
 
     /// A saved id in a page no table can have is a typed error, and restoring it does not push the
@@ -2246,7 +2259,7 @@ mod slot_lifecycle_tests {
     fn restoring_a_slot_in_a_page_no_table_has_is_refused_without_pushing_pages() {
         let mut db = TestDb::default();
         let source = Source::new(&db, true);
-        let id = original(&db, source).unwrap().as_id();
+        let id = original(&db, source).unwrap().id();
         let value = replacement_value(&db, id);
         let far = Id::from_bits(u64::from(u32::MAX));
         let zalsa = db.zalsa_mut_for_inspection();
@@ -2267,7 +2280,7 @@ mod slot_lifecycle_tests {
     fn write_guard_excludes_readers_other_writers_and_deletion_until_publication() {
         let mut db = TestDb::default();
         let source = Source::new(&db, true);
-        let id = original(&db, source).unwrap().as_id();
+        let id = original(&db, source).unwrap().id();
         source.set_present(&mut db).to(false);
         let ingredient = Output::ingredient_bound(db.zalsa());
         let mut slot = WriteSlot::new(ingredient, id).unwrap();
@@ -2301,7 +2314,7 @@ mod slot_lifecycle_tests {
     fn concurrent_field_read_and_write_acquisition_preserve_the_winning_lock() {
         let mut db = TestDb::default();
         let source = Source::new(&db, true);
-        let id = original(&db, source).unwrap().as_id();
+        let id = original(&db, source).unwrap().id();
         source.set_present(&mut db).to(false);
         let ingredient = Output::ingredient_bound(db.zalsa());
         let barrier = std::sync::Barrier::new(2);
@@ -2351,7 +2364,7 @@ mod slot_lifecycle_tests {
     fn unwinding_does_not_publish_or_recycle_partially_updated_fields() {
         let mut db = TestDb::default();
         let source = Source::new(&db, true);
-        let id = original(&db, source).unwrap().as_id();
+        let id = original(&db, source).unwrap().id();
         source.set_present(&mut db).to(false);
         let ingredient = Output::ingredient_bound(db.zalsa());
         let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2366,17 +2379,17 @@ mod slot_lifecycle_tests {
         );
         IngredientImpl::delete_entity(ingredient, id);
         assert!(ingredient.free_list.is_empty());
-        assert_ne!(replacement(&db).as_id().index(), id.index());
+        assert_ne!(replacement(&db).id().index(), id.index());
     }
 
     #[test]
     fn write_guard_rejects_missing_wrongly_typed_and_replaced_slots() {
         let mut db = TestDb::default();
         let source = Source::new(&db, true);
-        let id = original(&db, source).unwrap().as_id();
+        let id = original(&db, source).unwrap().id();
         source.set_present(&mut db).to(false);
         assert!(original(&db, source).is_none());
-        let new = replacement(&db).as_id();
+        let new = replacement(&db).id();
         assert_eq!(new.index(), id.index());
         let ingredient = Output::ingredient_bound(db.zalsa());
         assert_eq!(
@@ -2402,7 +2415,7 @@ mod slot_lifecycle_tests {
     fn metadata_borrows_survive_deletion_and_slot_reuse() {
         let mut db = TestDb::default();
         let source = Source::new(&db, true);
-        let old = original(&db, source).unwrap().as_id();
+        let old = original(&db, source).unwrap().id();
         source.set_present(&mut db).to(false);
         let ingredient = Output::ingredient_bound(db.zalsa());
         let metadata = Output::ingredient_(db.zalsa()).metadata(db.zalsa().table(), old);
@@ -2428,13 +2441,13 @@ mod slot_lifecycle_tests {
             barrier.wait();
             new
         });
-        assert_eq!(old.index(), new.as_id().index());
-        assert_ne!(old.generation(), new.as_id().generation());
+        assert_eq!(old.index(), new.id().index());
+        assert_ne!(old.generation(), new.id().generation());
         assert_eq!(
             metadata
                 .generation
                 .load(std::sync::atomic::Ordering::Acquire),
-            new.as_id().generation()
+            new.id().generation()
         );
         assert_eq!(metadata.updated_at(), Some(db.zalsa().current_revision()));
         #[cfg(feature = "persistence")]
@@ -2450,17 +2463,13 @@ mod slot_lifecycle_tests {
                 .is_none()
         );
         assert_eq!(
-            ReadSlot::<Output<'static>>::new(
-                Output::ingredient_(db.zalsa()),
-                db.zalsa(),
-                new.as_id()
-            )
-            .unwrap()
-            .fields
-            .1,
+            ReadSlot::<Output<'static>>::new(Output::ingredient_(db.zalsa()), db.zalsa(), new.id())
+                .unwrap()
+                .fields
+                .1,
             "second"
         );
-        assert_eq!(new.text(&db), "second");
+        assert_eq!(new.to_db(&db).text(&db), "second");
     }
 
     #[test]
@@ -2481,14 +2490,14 @@ mod slot_lifecycle_tests {
     fn enumerated_keys_allow_reuse_and_reject_replaced_value_access() {
         let mut db = TestDb::default();
         let source = Source::new(&db, true);
-        let old = original(&db, source).unwrap().as_id();
+        let old = original(&db, source).unwrap().id();
         source.set_present(&mut db).to(false);
         let entry = IngredientImpl::entries(Output::ingredient_bound(db.zalsa()))
             .next()
             .unwrap();
         assert_eq!(entry.key().key_index(), old);
         assert!(original(&db, source).is_none());
-        let new = replacement(&db).as_id();
+        let new = replacement(&db).id();
         assert_eq!(new.index(), old.index());
         assert_eq!(entry.key().key_index(), old);
         let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| entry.fields()));
@@ -2500,7 +2509,7 @@ mod slot_lifecycle_tests {
     fn enumerated_value_access_keeps_borrowed_fields_alive() {
         let mut db = TestDb::default();
         let source = Source::new(&db, true);
-        let old = original(&db, source).unwrap().as_id();
+        let old = original(&db, source).unwrap().id();
         source.set_present(&mut db).to(false);
         let entry = IngredientImpl::entries(Output::ingredient_bound(db.zalsa()))
             .next()
@@ -2508,7 +2517,7 @@ mod slot_lifecycle_tests {
         let fields = entry.fields();
         assert_eq!(fields.1, "first");
         assert!(original(&db, source).is_none());
-        assert_ne!(replacement(&db).as_id().index(), old.index());
+        assert_ne!(replacement(&db).id().index(), old.index());
         assert_eq!(fields.1, "first");
     }
 }

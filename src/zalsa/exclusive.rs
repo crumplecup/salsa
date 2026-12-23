@@ -1418,8 +1418,11 @@ mod field_inspection_tests {
     impl Needs for TestDb {}
 
     #[salsa::tracked]
-    fn make(db: &impl Needs, setting: Setting) -> Output<'_> {
-        Output::new(db, *setting.value(db))
+    fn make(db: &impl Needs, setting: Setting) -> salsa::Detached<Output<'static>, _> {
+        salsa::with_query(db, |query| {
+            query.detach(Output::new_in(query, *setting.value(db)).key())
+        })
+        .unwrap()
     }
 
     #[salsa::tracked(returns(ref))]
@@ -1431,7 +1434,7 @@ mod field_inspection_tests {
     fn field_inspection_checks_changes_and_rejects_invalid_slot_identities() {
         let mut db = TestDb::default();
         let setting = Setting::new(&db, 10);
-        let id = make(&db, setting).as_id();
+        let id = make(&db, setting).id();
         let index = db.zalsa().ingredient_index(id);
         let before = db.zalsa().current_revision();
         {
@@ -1445,7 +1448,7 @@ mod field_inspection_tests {
             assert!(ingredient.struct_fields_changed_after(missing, before));
         }
         setting.set_value(&mut db).to(20);
-        assert_eq!(make(&db, setting).as_id(), id);
+        assert_eq!(make(&db, setting).id(), id);
         let memos = db.zalsa_mut_for_inspection().exclusive_memos();
         let inspection = memos.inspection();
         let ingredient = inspection.ingredient(index);

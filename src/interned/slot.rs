@@ -132,8 +132,12 @@ mod tests {
     impl Needs for TestDb {}
 
     #[salsa::tracked]
-    fn intern(db: &impl Needs, source: Source) -> Symbol<'_> {
-        Symbol::new(db, SameShard(source.text(db).clone()))
+    fn intern(db: &impl Needs, source: Source) -> salsa::Detached<Symbol<'static>, _> {
+        salsa::with_query(db, |query| {
+            let symbol = Symbol::new(db, SameShard(source.text(db).clone()));
+            query.detach(query.adopt(symbol).unwrap())
+        })
+        .unwrap()
     }
 
     /// The database of these tests.
@@ -150,12 +154,12 @@ mod tests {
         crate::in_execution(|| {
             let mut db = TestDb::default();
             let source = Source::new(&db, "first".into());
-            let id = intern(&db, source).as_id();
+            let id = intern(&db, source).id();
             source.set_text(&mut db).to("second".into());
             let writer = db.clone();
             let slot = ValidatedSlot::new(Symbol::ingredient_bound(db.zalsa()), id).unwrap();
             let borrowed = &slot.fields().0.0;
-            let next = crate::sync::thread::spawn(move || intern(&writer, source).as_id())
+            let next = crate::sync::thread::spawn(move || intern(&writer, source).id())
                 .join()
                 .unwrap();
             assert_ne!(next.index(), id.index());
@@ -169,9 +173,9 @@ mod tests {
         crate::in_execution(|| {
             let mut db = TestDb::default();
             let source = Source::new(&db, "first".into());
-            let old = intern(&db, source).as_id();
+            let old = intern(&db, source).id();
             source.set_text(&mut db).to("second".into());
-            let new = intern(&db, source).as_id();
+            let new = intern(&db, source).id();
             assert_eq!(new, old.next_generation().unwrap());
             let ingredient = Symbol::ingredient_bound(db.zalsa());
             for invalid in [
@@ -210,9 +214,9 @@ mod tests {
         crate::in_execution(|| {
             let mut db = TestDb::default();
             let source = Source::new(&db, "first".into());
-            let old = intern(&db, source).as_id();
+            let old = intern(&db, source).id();
             source.set_text(&mut db).to("second".into());
-            let current = intern(&db, source).as_id();
+            let current = intern(&db, source).id();
             assert_eq!(current, old.next_generation().unwrap());
             source.set_text(&mut db).to("third".into());
             let writer = db.clone();
@@ -225,7 +229,7 @@ mod tests {
                 assert_eq!(entry.as_struct().as_id(), current);
                 entry.fields()
             };
-            let next = crate::sync::thread::spawn(move || intern(&writer, source).as_id())
+            let next = crate::sync::thread::spawn(move || intern(&writer, source).id())
                 .join()
                 .unwrap();
             assert_ne!(next.index(), current.index());
