@@ -30,7 +30,6 @@ trait Needs:
     + salsa::Has<unsaved>
     + salsa::Has<derived>
     + salsa::Has<looked_up>
-    + salsa::Has<one>
     + salsa::Has<looked_up_by_number>
     + salsa::Has<steady>
     + salsa::Has<both>
@@ -69,31 +68,76 @@ fn serial() -> MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// What a query gives, asked from outside any query.
+macro_rules! ask {
+    ($db:expr, $query:ident) => {{
+        let db: &Db = &*$db;
+        salsa::with_session(db, |session| $query::in_session(session)).unwrap()
+    }};
+}
+
+/// A new input, as the database holds it.
+macro_rules! make {
+    ($db:expr, $input:ident $(, $arg:expr)*) => {{
+        let db: &Db = &*$db;
+        salsa::with_session(db, |session| {
+            session.detach($input::new_in(session $(, $arg)*).key()).to_db(db)
+        })
+        .unwrap()
+    }};
+}
+
+/// The input there is one of, as the database holds it.
+macro_rules! the {
+    ($db:expr, $input:ident) => {{
+        let db: &Db = &*$db;
+        salsa::with_session(db, |session| {
+            session
+                .detach($input::get_in(session).unwrap().key())
+                .to_db(db)
+        })
+        .unwrap()
+    }};
+}
+
 #[salsa::input(persist, singleton)]
 struct Setting {
     #[returns(copy)]
     value: usize,
 }
 
+/// The setting, read by a query.
+fn setting_value(query: &salsa::Query<'_, '_, impl Needs>) -> usize {
+    Setting::value_in(Setting::get_in(query).unwrap(), query)
+}
+
+/// What the setting is now.
+fn setting_now(db: &Db, setting: Setting) -> usize {
+    salsa::with_session(db, |session| {
+        Setting::value_in(session.slotted(session.adopt(setting).unwrap()), session)
+    })
+    .unwrap()
+}
+
 /// What reads the setting through a query that is saved too, as results read other results.
 #[salsa::tracked(returns(copy), persist)]
-fn read(db: &impl Needs) -> usize {
-    Setting::get(db).value(db)
+fn read<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+    setting_value(query)
 }
 
 /// What is not saved is read through, as a parse is: what a result read of it is what it read.
 #[salsa::tracked(returns(copy))]
-fn unsaved(db: &impl Needs) -> usize {
-    read(db)
+fn unsaved<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+    *read::in_query(query)
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn derived(db: &impl Needs) -> usize {
+fn derived<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
     RUNS.fetch_add(1, Ordering::Relaxed);
-    unsaved(db) * 10
+    *unsaved::in_query(query) * 10
 }
 
-#[salsa::db(jars(Setting, Names, Name<'static>, Steady, Held<'static>, Holder<'static>, Size, Word<'static>, Count, Made<'static>, Asked<'static>, Of, read, unsaved, derived, looked_up, one, looked_up_by_number, steady, both, holder, the_held, identity_of_the_held, asked_by_a_describer, squares, total, only_in_the_flip, asks_in_the_flip, asked_before_the_flip_writes, is_set, reads_whether_set, names, the_first_name, made, reads_the_made, of_the_asked, asked_key, asks_in_one_context, of_the_input))]
+#[salsa::db(jars(Setting, Names, Name<'static>, Steady, Held<'static>, Holder<'static>, Size, Word<'static>, Count, Made<'static>, Asked<'static>, Of, read, unsaved, derived, looked_up, looked_up_by_number, steady, both, holder, the_held, identity_of_the_held, asked_by_a_describer, squares, total, only_in_the_flip, asks_in_the_flip, asked_before_the_flip_writes, is_set, reads_whether_set, names, the_first_name, made, reads_the_made, of_the_asked, asked_key, asks_in_one_context, of_the_input))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
@@ -141,11 +185,11 @@ fn restore(saved: &Saved) -> Db {
 
 /// A flip to `flipped` that is written back, as a pass over a context does it.
 fn flip(db: &mut Db, flipped: usize) {
-    let setting = Setting::get(db);
-    let ordinary = setting.value(db);
+    let setting = the!(db, Setting);
+    let ordinary = setting_now(db, setting);
     salsa::Database::record_memo_layer(db);
     setting.set_value(db).to(flipped);
-    assert_eq!(derived(db), flipped * 10);
+    assert_eq!(ask!(db, derived), flipped * 10);
     salsa::PersistenceExt::keep_variants(db);
     setting.set_value(db).to(ordinary);
     let _layer = salsa::Database::end_memo_layer(db);
@@ -154,11 +198,11 @@ fn flip(db: &mut Db, flipped: usize) {
 /// A database whose ordinary setting is 1 and in which a flip to 2 was made and written back.
 fn flipped_once() -> Db {
     let mut db = Db::default();
-    Setting::new(&db, 1);
-    assert_eq!(derived(&db), 10);
+    make!(&db, Setting, 1);
+    assert_eq!(ask!(&db, derived), 10);
     flip(&mut db, 2);
     assert_eq!(
-        derived(&db),
+        ask!(&db, derived),
         10,
         "not vacuous: the ordinary result is the one in force after the flip"
     );
@@ -169,9 +213,9 @@ fn flipped_once() -> Db {
 fn asked_after_a_restore(setting: usize) -> (usize, usize) {
     let saved = save(flipped_once());
     let mut db = restore(&saved);
-    Setting::get(&db).set_value(&mut db).to(setting);
+    the!(&db, Setting).set_value(&mut db).to(setting);
     let before = RUNS.load(Ordering::Relaxed);
-    let said = derived(&db);
+    let said = ask!(&db, derived);
     (said, RUNS.load(Ordering::Relaxed) - before)
 }
 
@@ -212,35 +256,35 @@ fn a_result_of_a_flip_is_given_back_to_the_next_flip_of_the_same_values() {
 fn a_restored_result_can_be_captured_as_a_variant() {
     let _serial = serial();
     let db = Db::default();
-    Setting::new(&db, 1);
-    assert_eq!(derived(&db), 10);
+    make!(&db, Setting, 1);
+    assert_eq!(ask!(&db, derived), 10);
     let mut db = restore(&save(db));
-    let setting = Setting::get(&db);
+    let setting = the!(&db, Setting);
 
     // Separate the restored memo, whose unsaved reads became shared sets,
     // from a newly computed memo for the other context.
     salsa::Database::record_memo_layer(&mut db);
     setting.set_value(&mut db).to(2);
-    assert_eq!(derived(&db), 20);
+    assert_eq!(ask!(&db, derived), 20);
     let computed = salsa::Database::end_memo_layer(&mut db);
     let restored = salsa::Database::swap_memo_layer(&mut db, computed);
 
     salsa::Database::record_memo_layer(&mut db);
     setting.set_value(&mut db).to(1);
-    assert_eq!(derived(&db), 10);
+    assert_eq!(ask!(&db, derived), 10);
     let _computed = salsa::Database::swap_memo_layer(&mut db, restored);
     let before = RUNS.load(Ordering::Relaxed);
-    assert_eq!(derived(&db), 10);
+    assert_eq!(ask!(&db, derived), 10);
     salsa::PersistenceExt::keep_variants(&db);
     assert_eq!(RUNS.load(Ordering::Relaxed), before, "capture runs nothing");
     setting.set_value(&mut db).to(2);
     let _layer = salsa::Database::end_memo_layer(&mut db);
-    assert_eq!(derived(&db), 20);
+    assert_eq!(ask!(&db, derived), 20);
 
     let mut db = restore(&save(db));
-    Setting::get(&db).set_value(&mut db).to(1);
+    the!(&db, Setting).set_value(&mut db).to(1);
     let before = RUNS.load(Ordering::Relaxed);
-    assert_eq!(derived(&db), 10);
+    assert_eq!(ask!(&db, derived), 10);
     assert_eq!(
         RUNS.load(Ordering::Relaxed),
         before,
@@ -252,10 +296,10 @@ fn a_restored_result_can_be_captured_as_a_variant() {
 fn a_result_that_was_given_back_is_computed_again_when_what_it_read_is_written() {
     let _serial = serial();
     let mut db = flipped_once();
-    let setting = Setting::get(&db);
+    let setting = the!(&db, Setting);
     setting.set_value(&mut db).to(2);
     let before = RUNS.load(Ordering::Relaxed);
-    assert_eq!(derived(&db), 20);
+    assert_eq!(ask!(&db, derived), 20);
     assert_eq!(
         RUNS.load(Ordering::Relaxed) - before,
         0,
@@ -263,7 +307,7 @@ fn a_result_that_was_given_back_is_computed_again_when_what_it_read_is_written()
     );
     setting.set_value(&mut db).to(3);
     assert_eq!(
-        (derived(&db), RUNS.load(Ordering::Relaxed) - before),
+        (ask!(&db, derived), RUNS.load(Ordering::Relaxed) - before),
         (30, 1)
     );
 }
@@ -273,12 +317,12 @@ fn a_result_that_was_given_back_is_computed_again_when_what_it_read_is_written()
 fn a_result_replaced_by_the_next_flip_of_the_same_layer_is_given_back() {
     let _serial = serial();
     let mut db = Db::default();
-    let setting = Setting::new(&db, 1);
-    assert_eq!(derived(&db), 10);
+    let setting = make!(&db, Setting, 1);
+    assert_eq!(ask!(&db, derived), 10);
     salsa::Database::record_memo_layer(&mut db);
     for value in [2, 3] {
         setting.set_value(&mut db).to(value);
-        assert_eq!(derived(&db), value * 10);
+        assert_eq!(ask!(&db, derived), value * 10);
         salsa::PersistenceExt::keep_variants(&db);
     }
     setting.set_value(&mut db).to(1);
@@ -286,7 +330,7 @@ fn a_result_replaced_by_the_next_flip_of_the_same_layer_is_given_back() {
     let before = RUNS.load(Ordering::Relaxed);
     for value in [2, 3] {
         setting.set_value(&mut db).to(value);
-        assert_eq!(derived(&db), value * 10);
+        assert_eq!(ask!(&db, derived), value * 10);
     }
     assert_eq!(
         RUNS.load(Ordering::Relaxed) - before,
@@ -312,51 +356,70 @@ static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
 /// The kind the names are read as.
 const NAMES: u32 = 1;
 
+/// What the table holds for a number, if it holds anything.
+fn held_value(db: &Db, wanted: usize) -> Option<usize> {
+    salsa::with_session(db, |session| {
+        let names = Names::get_in(session)?;
+        Names::held_in(names, session)
+            .iter()
+            .find(|(n, _)| *n == wanted)
+            .map(|(_, value)| *value)
+    })
+    .unwrap()
+}
+
 /// What one name holds, 0 for a name nothing holds: a dependency on the name and not on the table.
 #[salsa::tracked(returns(copy), persist)]
-fn looked_up<'db>(db: &'db impl Needs, name: Name<'db>) -> usize {
-    use salsa::plumbing::AsId as _;
+fn looked_up<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    name: salsa::Branded<'db, 'b, Name<'db>>,
+) -> usize {
     LOOKUPS.fetch_add(1, Ordering::Relaxed);
-    let names = Names::get(db);
-    let (found, durability) = salsa::keyed::unrecorded(db, || {
-        names
-            .held(db)
+    let names = Names::get_in(query).unwrap();
+    let wanted = *Name::n_in(query.slotted(name), query);
+    let (found, durability) = salsa::keyed::unrecorded(query.db(), || {
+        Names::held_in(names, query)
             .iter()
-            .find(|(n, _)| *n == *name.n(db))
+            .find(|(n, _)| *n == wanted)
             .map_or(0, |(_, value)| *value)
     });
-    salsa::keyed::read_of(db, NAMES, names.as_id(), name.as_id(), durability);
+    salsa::keyed::read_of(query, NAMES, names.id(), name.id(), durability);
     found
 }
 
-#[salsa::tracked(returns(copy))]
-fn one<'db>(db: &'db impl Needs) -> salsa::Detached<Name<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({ Name::new(db, 1) }).unwrap())
+/// What the name that is 1 holds, asked from outside any query.
+fn looked_up_of_one(db: &Db) -> usize {
+    salsa::with_session(db, |session| {
+        looked_up::in_session(session, Name::new_in(session, 1).key())
     })
     .unwrap()
 }
 
 /// What a name holds now, said by the owner of the keys: a name nothing holds says so too.
-fn name_holds(db: &impl Needs, _scope: salsa::Id, key: salsa::Id) -> Option<u64> {
+fn name_holds(db: &Db, _scope: salsa::Id, key: salsa::Id) -> Option<u64> {
     use salsa::plumbing::FromId as _;
-    let name = Name::from_id(key);
+    let wanted = salsa::with_session(db, |session| {
+        *Name::n_in(
+            session.slotted(session.adopt(Name::from_id(key)).unwrap()),
+            session,
+        )
+    })
+    .unwrap();
     Some(
-        salsa::keyed::unrecorded(db, || {
-            Names::get(db)
-                .held(db)
-                .iter()
-                .find(|(n, _)| *n == *name.n(db))
-                .map_or(u64::MAX, |(_, value)| *value as u64)
-        })
-        .0,
+        salsa::keyed::unrecorded(db, || held_value(db, wanted))
+            .0
+            .map_or(u64::MAX, |value| value as u64),
     )
+}
+
+/// The id of a name, as the database has it.
+fn name_id(db: &Db, n: usize) -> salsa::Id {
+    salsa::with_session(db, |session| Name::new_in(session, n).key().id()).unwrap()
 }
 
 /// Write the table and say which names are not what they were, as the owner of keys does.
 fn write(db: &mut Db, names: Names, held: Vec<(usize, usize)>) {
-    use salsa::plumbing::AsId as _;
-    let before = names.held(db).clone();
+    let before = held_of(db, names);
     names.set_held(db).to(held.clone());
     for n in 1..=3 {
         let of = |held: &[(usize, usize)]| {
@@ -365,10 +428,17 @@ fn write(db: &mut Db, names: Names, held: Vec<(usize, usize)>) {
                 .map(|(_, value)| *value)
         };
         if of(&before) != of(&held) {
-            let key = Name::new(db, n).as_id();
-            salsa::keyed::touch(db, key);
+            salsa::keyed::touch(db, name_id(db, n));
         }
     }
+}
+
+/// What the table holds.
+fn held_of(db: &Db, names: Names) -> Vec<(usize, usize)> {
+    salsa::with_session(db, |session| {
+        Names::held_in(session.slotted(session.adopt(names).unwrap()), session).clone()
+    })
+    .unwrap()
 }
 
 /// How often the name is looked up again by a second flip to `second`, after a first to `first`.
@@ -379,15 +449,15 @@ fn lookups_of_a_second_flip(
     let _serial = serial();
     let mut db = Db::default();
     salsa::PersistenceExt::describe_keys(&mut db, NAMES, name_holds);
-    let names = Names::new(&db, vec![(1, 10)]);
-    looked_up(&db, one(&db).to_db(&db));
+    let names = make!(&db, Names, vec![(1, 10)]);
+    looked_up_of_one(&db);
     let mut said = 0;
     let mut lookups = 0;
     for held in [first, second] {
         salsa::Database::record_memo_layer(&mut db);
         write(&mut db, names, held);
         let before = LOOKUPS.load(Ordering::Relaxed);
-        said = looked_up(&db, one(&db).to_db(&db));
+        said = looked_up_of_one(&db);
         lookups = LOOKUPS.load(Ordering::Relaxed) - before;
         salsa::PersistenceExt::keep_variants(&db);
         write(&mut db, names, vec![(1, 10)]);
@@ -439,40 +509,39 @@ fn number_key(n: usize) -> salsa::Id {
 
 /// What a name holds, read through the key of its number instead of the name.
 #[salsa::tracked(returns(copy), persist)]
-fn looked_up_by_number<'db>(db: &'db impl Needs, name: Name<'db>) -> usize {
-    use salsa::plumbing::AsId as _;
+fn looked_up_by_number<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    name: salsa::Branded<'db, 'b, Name<'db>>,
+) -> usize {
     LOOKUPS.fetch_add(1, Ordering::Relaxed);
-    let names = Names::get(db);
-    let (found, durability) = salsa::keyed::unrecorded(db, || {
-        names
-            .held(db)
+    let names = Names::get_in(query).unwrap();
+    let wanted = *Name::n_in(query.slotted(name), query);
+    let (found, durability) = salsa::keyed::unrecorded(query.db(), || {
+        Names::held_in(names, query)
             .iter()
-            .find(|(n, _)| *n == *name.n(db))
+            .find(|(n, _)| *n == wanted)
             .map_or(0, |(_, value)| *value)
     });
-    salsa::keyed::read_of(
-        db,
-        NUMBERS,
-        names.as_id(),
-        number_key(*name.n(db)),
-        durability,
-    );
+    salsa::keyed::read_of(query, NUMBERS, names.id(), number_key(wanted), durability);
     found
 }
 
 /// What the number says a key holds: what the name of that number holds.
-fn number_holds(db: &impl Needs, _scope: salsa::Id, key: salsa::Id) -> Option<u64> {
+fn number_holds(db: &Db, _scope: salsa::Id, key: salsa::Id) -> Option<u64> {
     let n = (key.as_bits() - 1_500_000_001) as usize;
     Some(
-        salsa::keyed::unrecorded(db, || {
-            Names::get(db)
-                .held(db)
-                .iter()
-                .find(|(name, _)| *name == n)
-                .map_or(u64::MAX, |(_, value)| *value as u64)
-        })
-        .0,
+        salsa::keyed::unrecorded(db, || held_value(db, n))
+            .0
+            .map_or(u64::MAX, |value| value as u64),
     )
+}
+
+/// What the name that is 1 holds, read through the key of its number.
+fn looked_up_by_number_of_one(db: &Db) -> usize {
+    salsa::with_session(db, |session| {
+        looked_up_by_number::in_session(session, Name::new_in(session, 1).key())
+    })
+    .unwrap()
 }
 
 /// A result that read a key that is not a slot of any struct is given back by the next flip while the key holds what it held.
@@ -481,19 +550,19 @@ fn a_result_that_read_a_key_that_is_not_a_slot_is_given_back_while_it_holds_what
     let _serial = serial();
     let mut db = Db::default();
     salsa::PersistenceExt::describe_keys(&mut db, NUMBERS, number_holds);
-    let names = Names::new(&db, vec![(1, 10)]);
-    looked_up_by_number(&db, one(&db).to_db(&db));
+    let names = make!(&db, Names, vec![(1, 10)]);
+    looked_up_by_number_of_one(&db);
     let mut said = 0;
     let mut lookups = 0;
     for held in [vec![(1, 20)], vec![(1, 20)]] {
         salsa::Database::record_memo_layer(&mut db);
-        let before = names.held(&db).clone();
+        let before = held_of(&db, names);
         names.set_held(&mut db).to(held.clone());
         if before != held {
             salsa::keyed::touch(&db, number_key(1));
         }
         let runs = LOOKUPS.load(Ordering::Relaxed);
-        said = looked_up_by_number(&db, one(&db).to_db(&db));
+        said = looked_up_by_number_of_one(&db);
         lookups = LOOKUPS.load(Ordering::Relaxed) - runs;
         salsa::PersistenceExt::keep_variants(&db);
         names.set_held(&mut db).to(vec![(1, 10)]);
@@ -508,24 +577,27 @@ fn a_result_that_read_a_key_that_is_not_a_slot_is_given_back_while_it_holds_what
 fn a_result_first_computed_in_a_flip_is_given_back_to_a_later_process() {
     let _serial = serial();
     let mut db = Db::default();
-    let setting = Setting::new(&db, 1);
+    let setting = make!(&db, Setting, 1);
     salsa::Database::record_memo_layer(&mut db);
     setting.set_value(&mut db).to(2);
-    assert_eq!(derived(&db), 20);
+    assert_eq!(ask!(&db, derived), 20);
     salsa::PersistenceExt::keep_variants(&db);
     setting.set_value(&mut db).to(1);
     let _layer = salsa::Database::end_memo_layer(&mut db);
     assert_eq!(
-        derived(&db),
+        ask!(&db, derived),
         10,
         "what the ordinary state computes is its own, and replaces what is in the slot"
     );
     let saved = save(db);
     let mut restored = restore(&saved);
-    Setting::get(&restored).set_value(&mut restored).to(2);
+    the!(&restored, Setting).set_value(&mut restored).to(2);
     let before = RUNS.load(Ordering::Relaxed);
     assert_eq!(
-        (derived(&restored), RUNS.load(Ordering::Relaxed) - before),
+        (
+            ask!(&restored, derived),
+            RUNS.load(Ordering::Relaxed) - before
+        ),
         (20, 0)
     );
 }
@@ -538,37 +610,37 @@ struct Steady {
 
 /// A saved query nothing writes under: in a process that restored it, its value is the bytes it was saved as until something asks for it.
 #[salsa::tracked(returns(copy), persist)]
-fn steady(db: &impl Needs) -> usize {
-    Steady::get(db).value(db)
+fn steady<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+    Steady::value_in(Steady::get_in(query).unwrap(), query)
 }
 
 static BOTH: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn both(db: &impl Needs) -> usize {
+fn both<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
     BOTH.fetch_add(1, Ordering::Relaxed);
-    read(db) * 10 + steady(db)
+    *read::in_query(query) * 10 + *steady::in_query(query)
 }
 
 #[test]
 fn a_result_that_read_a_value_a_restored_process_has_not_decoded_is_given_back() {
     let _serial = serial();
     let mut db = Db::default();
-    let setting = Setting::new(&db, 1);
-    Steady::new(&db, 7);
-    assert_eq!((both(&db), steady(&db)), (17, 7));
+    let setting = make!(&db, Setting, 1);
+    make!(&db, Steady, 7);
+    assert_eq!((ask!(&db, both), ask!(&db, steady)), (17, 7));
     salsa::Database::record_memo_layer(&mut db);
     setting.set_value(&mut db).to(2);
-    assert_eq!(both(&db), 27);
+    assert_eq!(ask!(&db, both), 27);
     salsa::PersistenceExt::keep_variants(&db);
     setting.set_value(&mut db).to(1);
     let _layer = salsa::Database::end_memo_layer(&mut db);
     let saved = save(db);
     let mut restored = restore(&saved);
-    Setting::get(&restored).set_value(&mut restored).to(2);
+    the!(&restored, Setting).set_value(&mut restored).to(2);
     let before = BOTH.load(Ordering::Relaxed);
     assert_eq!(
-        (both(&restored), BOTH.load(Ordering::Relaxed) - before),
+        (ask!(&restored, both), BOTH.load(Ordering::Relaxed) - before),
         (27, 0)
     );
 }
@@ -589,22 +661,11 @@ struct Holder<'db> {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn holder(db: &impl Needs) -> salsa::Detached<Holder<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({
-                    let held = query.detach(
-                        query
-                            .adopt(Held::new(db, Setting::get(db).value(db)))
-                            .unwrap(),
-                    );
-                    Holder::new(db, held)
-                })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn holder<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> salsa::Detached<Holder<'static>, Db> {
+    let held = query.detach(Held::new_in(query, setting_value(query)).slotted().key());
+    query.detach(Holder::new_in(query, held).slotted().key())
 }
 
 static HELD_RUNS: AtomicUsize = AtomicUsize::new(0);
@@ -614,29 +675,36 @@ const HELD: u32 = 2;
 
 /// The struct the holder holds, read as a module's cell is read: the handle unrecorded, and a key beside it.
 #[salsa::tracked(returns(copy), persist)]
-fn the_held(db: &impl Needs) -> salsa::Detached<Held<'static>, _> {
+fn the_held<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> salsa::Detached<Held<'static>, Db> {
     HELD_RUNS.fetch_add(1, Ordering::Relaxed);
-    let holder = holder(db);
-    let (held, durability) = salsa::keyed::unrecorded(db, || holder.to_db(db).held(db));
-    salsa::keyed::read_of(db, HELD, holder.id(), holder.id(), durability);
+    let holder = *holder::in_query(query);
+    let slot = query.slotted(query.attach::<Holder<'static>>(holder).unwrap());
+    let (held, durability) = salsa::keyed::unrecorded(query.db(), || Holder::held_in(slot, query));
+    salsa::keyed::read_of(query, HELD, holder.id(), holder.id(), durability);
     held
 }
 
 /// A describer that says too little: that there is a struct, and not which.
-fn something_is_held(_db: &impl Needs, _scope: salsa::Id, _key: salsa::Id) -> Option<u64> {
+fn something_is_held(_db: &Db, _scope: salsa::Id, _key: salsa::Id) -> Option<u64> {
     Some(1)
 }
 
 /// Write the setting, as the owner of the key does: the key changes when what is held does.
 fn write_what_is_held(db: &mut Db, setting: Setting, value: usize) {
     setting.set_value(db).to(value);
-    let key = holder(db).id();
+    let key = ask!(db, holder).id();
     salsa::keyed::touch(db, key);
 }
 
 #[salsa::tracked(returns(copy))]
-fn identity_of_the_held(db: &impl Needs) -> usize {
-    *the_held(db).to_db(db).identity(db)
+fn identity_of_the_held<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+    let held = *the_held::in_query(query);
+    *Held::identity_in(
+        query.slotted(query.attach::<Held<'static>>(held).unwrap()),
+        query,
+    )
 }
 
 #[test]
@@ -644,11 +712,11 @@ fn a_kept_result_that_is_a_handle_to_a_struct_since_replaced_is_not_given_back()
     let _serial = serial();
     let mut db = Db::default();
     salsa::PersistenceExt::describe_keys(&mut db, HELD, something_is_held);
-    let setting = Setting::new(&db, 1);
-    assert_eq!(identity_of_the_held(&db), 1);
+    let setting = make!(&db, Setting, 1);
+    assert_eq!(ask!(&db, identity_of_the_held), 1);
     salsa::Database::record_memo_layer(&mut db);
     write_what_is_held(&mut db, setting, 2);
-    assert_eq!(identity_of_the_held(&db), 2);
+    assert_eq!(ask!(&db, identity_of_the_held), 2);
     salsa::PersistenceExt::keep_variants(&db);
     write_what_is_held(&mut db, setting, 1);
     let _layer = salsa::Database::end_memo_layer(&mut db);
@@ -659,7 +727,7 @@ fn a_kept_result_that_is_a_handle_to_a_struct_since_replaced_is_not_given_back()
         write_what_is_held(&mut db, setting, value);
         let runs = HELD_RUNS.load(Ordering::Relaxed);
         assert_eq!(
-            identity_of_the_held(&db),
+            ask!(&db, identity_of_the_held),
             value,
             "the handle of a struct that is not there any more was given back"
         );
@@ -670,18 +738,18 @@ fn a_kept_result_that_is_a_handle_to_a_struct_since_replaced_is_not_given_back()
     }
     // And made again, it is the struct it was, which a flip's was kept to be.
     write_what_is_held(&mut db, setting, 2);
-    assert_eq!(identity_of_the_held(&db), 2);
+    assert_eq!(ask!(&db, identity_of_the_held), 2);
     assert_eq!(salsa::dead_reads(), gone, "a struct that is gone was read");
 }
 
 /// A describer that asks a query, which it must not: asking while a result is compared can ask for the very query being computed.
-fn describes_by_asking(db: &impl Needs, _scope: salsa::Id, _key: salsa::Id) -> Option<u64> {
-    Some(asked_by_a_describer(db) as u64)
+fn describes_by_asking(db: &Db, _scope: salsa::Id, _key: salsa::Id) -> Option<u64> {
+    Some(ask!(db, asked_by_a_describer) as u64)
 }
 
 #[salsa::tracked(returns(copy))]
-fn asked_by_a_describer(db: &impl Needs) -> usize {
-    Setting::get(db).value(db)
+fn asked_by_a_describer<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+    setting_value(query)
 }
 
 #[test]
@@ -689,17 +757,17 @@ fn a_describer_that_runs_a_query_is_counted() {
     let _serial = serial();
     let mut db = Db::default();
     salsa::PersistenceExt::describe_keys(&mut db, HELD, describes_by_asking);
-    let setting = Setting::new(&db, 1);
-    assert_eq!(identity_of_the_held(&db), 1);
+    let setting = make!(&db, Setting, 1);
+    assert_eq!(ask!(&db, identity_of_the_held), 1);
     salsa::Database::record_memo_layer(&mut db);
     write_what_is_held(&mut db, setting, 2);
-    assert_eq!(identity_of_the_held(&db), 2);
+    assert_eq!(ask!(&db, identity_of_the_held), 2);
     salsa::PersistenceExt::keep_variants(&db);
     write_what_is_held(&mut db, setting, 1);
     let _layer = salsa::Database::end_memo_layer(&mut db);
     let before = salsa::describer_executions();
     write_what_is_held(&mut db, setting, 2);
-    assert_eq!(identity_of_the_held(&db), 2);
+    assert_eq!(ask!(&db, identity_of_the_held), 2);
     assert!(
         salsa::describer_executions() > before,
         "the describer ran a query and nothing said so"
@@ -716,30 +784,38 @@ struct Size {
 
 /// A map whose entries come out in an order of its own each time it is made, as a `HashMap`'s do.
 #[salsa::tracked(returns(ref), persist)]
-fn squares(db: &impl Needs) -> std::collections::HashMap<usize, usize> {
-    (0..Size::get(db).value(db)).map(|n| (n, n * n)).collect()
+fn squares<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> std::collections::HashMap<usize, usize> {
+    let size = Size::value_in(Size::get_in(query).unwrap(), query);
+    (0..size).map(|n| (n, n * n)).collect()
+}
+
+/// How many squares there are.
+fn squares_len(db: &Db) -> usize {
+    salsa::with_session(db, |session| squares::in_session(session).len()).unwrap()
 }
 
 static TOTALS: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn total(db: &impl Needs) -> usize {
+fn total<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
     TOTALS.fetch_add(1, Ordering::Relaxed);
-    Setting::get(db).value(db) * squares(db).values().sum::<usize>()
+    setting_value(query) * squares::in_query(query).values().sum::<usize>()
 }
 
 #[test]
 fn a_result_is_given_back_when_what_it_read_was_made_again_equal_in_another_order() {
     let _serial = serial();
     let mut db = Db::default();
-    let setting = Setting::new(&db, 1);
-    let size = Size::new(&db, 64);
+    let setting = make!(&db, Setting, 1);
+    let size = make!(&db, Size, 64);
     let sum: usize = (0..64).map(|n| n * n).sum();
-    assert_eq!(total(&db), sum);
+    assert_eq!(ask!(&db, total), sum);
     let flip = |db: &mut Db| {
         salsa::Database::record_memo_layer(db);
         setting.set_value(db).to(2);
-        assert_eq!(total(db), 2 * sum);
+        assert_eq!(ask!(db, total), 2 * sum);
         salsa::PersistenceExt::keep_variants(db);
         setting.set_value(db).to(1);
         let _layer = salsa::Database::end_memo_layer(db);
@@ -747,9 +823,9 @@ fn a_result_is_given_back_when_what_it_read_was_made_again_equal_in_another_orde
     flip(&mut db);
     // The map is made again, equal to what it was and in an order of its own.
     size.set_value(&mut db).to(65);
-    assert_eq!(squares(&db).len(), 65);
+    assert_eq!(squares_len(&db), 65);
     size.set_value(&mut db).to(64);
-    assert_eq!(squares(&db).len(), 64);
+    assert_eq!(squares_len(&db), 64);
     let before = TOTALS.load(Ordering::Relaxed);
     flip(&mut db);
     assert_eq!(
@@ -765,16 +841,16 @@ static INNER_RUNS: AtomicUsize = AtomicUsize::new(0);
 static OUTER_RUNS: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn only_in_the_flip(db: &impl Needs) -> usize {
+fn only_in_the_flip<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
     INNER_RUNS.fetch_add(1, Ordering::Relaxed);
-    Setting::get(db).value(db) * 10
+    setting_value(query) * 10
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn asks_in_the_flip(db: &impl Needs) -> usize {
+fn asks_in_the_flip<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
     OUTER_RUNS.fetch_add(1, Ordering::Relaxed);
-    if Setting::get(db).value(db) == 2 {
-        only_in_the_flip(db)
+    if setting_value(query) == 2 {
+        *only_in_the_flip::in_query(query)
     } else {
         0
     }
@@ -784,8 +860,8 @@ fn asks_in_the_flip(db: &impl Needs) -> usize {
 fn a_result_is_given_back_whose_dependency_nothing_has_asked_for_yet() {
     let _serial = serial();
     let mut db = Db::default();
-    let setting = Setting::new(&db, 1);
-    assert_eq!(asks_in_the_flip(&db), 0);
+    let setting = make!(&db, Setting, 1);
+    assert_eq!(ask!(&db, asks_in_the_flip), 0);
     let runs = || {
         (
             OUTER_RUNS.load(Ordering::Relaxed),
@@ -797,12 +873,12 @@ fn a_result_is_given_back_whose_dependency_nothing_has_asked_for_yet() {
         salsa::Database::record_memo_layer(db);
         setting.set_value(db).to(2);
         let before = runs();
-        assert_eq!(asks_in_the_flip(db), 20);
+        assert_eq!(ask!(db, asks_in_the_flip), 20);
         let ran = (runs().0 - before.0, runs().1 - before.1);
         salsa::PersistenceExt::keep_variants(db);
         setting.set_value(db).to(1);
         let _layer = salsa::Database::end_memo_layer(db);
-        assert_eq!(asks_in_the_flip(db), 0);
+        assert_eq!(ask!(db, asks_in_the_flip), 0);
         ran
     };
     assert_eq!(
@@ -820,18 +896,18 @@ fn a_result_is_given_back_whose_dependency_nothing_has_asked_for_yet() {
 // A result is kept only as the answer to the values in force when it is kept.
 
 #[salsa::tracked(returns(copy), persist)]
-fn asked_before_the_flip_writes(db: &impl Needs) -> usize {
-    Setting::get(db).value(db) * 7
+fn asked_before_the_flip_writes<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+    setting_value(query) * 7
 }
 
 #[test]
 fn a_result_from_before_the_write_is_not_kept_as_the_answer_to_what_was_written() {
     let _serial = serial();
     let mut db = Db::default();
-    let setting = Setting::new(&db, 1);
+    let setting = make!(&db, Setting, 1);
     // The layer begins, a result is first computed with the ordinary value, and only then is the flip written: nothing asks again while it is on.
     salsa::Database::record_memo_layer(&mut db);
-    assert_eq!(asked_before_the_flip_writes(&db), 7);
+    assert_eq!(ask!(&db, asked_before_the_flip_writes), 7);
     setting.set_value(&mut db).to(2);
     salsa::PersistenceExt::keep_variants(&db);
     setting.set_value(&mut db).to(1);
@@ -840,7 +916,7 @@ fn a_result_from_before_the_write_is_not_kept_as_the_answer_to_what_was_written(
     salsa::Database::record_memo_layer(&mut db);
     setting.set_value(&mut db).to(2);
     assert_eq!(
-        asked_before_the_flip_writes(&db),
+        ask!(&db, asked_before_the_flip_writes),
         14,
         "the ordinary result was given as the flip's"
     );
@@ -852,33 +928,33 @@ static READER_RUNS: AtomicUsize = AtomicUsize::new(0);
 
 /// The same under every setting of the test.
 #[salsa::tracked(returns(copy), persist)]
-fn is_set(db: &impl Needs) -> bool {
-    Setting::get(db).value(db) > 0
+fn is_set<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> bool {
+    setting_value(query) > 0
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn reads_whether_set(db: &impl Needs) -> usize {
+fn reads_whether_set<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
     READER_RUNS.fetch_add(1, Ordering::Relaxed);
-    usize::from(is_set(db))
+    usize::from(*is_set::in_query(query))
 }
 
 #[test]
 fn what_read_a_value_a_kept_result_leaves_as_it_was_is_not_run_again_after_a_restore() {
     let _serial = serial();
     let mut db = Db::default();
-    let setting = Setting::new(&db, 1);
-    assert_eq!(reads_whether_set(&db), 1);
+    let setting = make!(&db, Setting, 1);
+    assert_eq!(ask!(&db, reads_whether_set), 1);
     salsa::Database::record_memo_layer(&mut db);
     setting.set_value(&mut db).to(2);
-    assert_eq!(reads_whether_set(&db), 1);
+    assert_eq!(ask!(&db, reads_whether_set), 1);
     salsa::PersistenceExt::keep_variants(&db);
     setting.set_value(&mut db).to(1);
     let _layer = salsa::Database::end_memo_layer(&mut db);
     let saved = save(db);
     let mut db = restore(&saved);
-    Setting::get(&db).set_value(&mut db).to(2);
+    the!(&db, Setting).set_value(&mut db).to(2);
     let before = READER_RUNS.load(Ordering::Relaxed);
-    assert_eq!(reads_whether_set(&db), 1);
+    assert_eq!(ask!(&db, reads_whether_set), 1);
     assert_eq!(
         READER_RUNS.load(Ordering::Relaxed) - before,
         0,
@@ -899,8 +975,8 @@ fn a_restore_decodes_no_kept_result_until_one_is_asked_for() {
         0,
         "the restore decoded a kept result"
     );
-    Setting::get(&db).set_value(&mut db).to(2);
-    assert_eq!(derived(&db), 20);
+    the!(&db, Setting).set_value(&mut db).to(2);
+    assert_eq!(ask!(&db, derived), 20);
     assert!(
         salsa::kept_results().decoded > before,
         "not vacuous: what is asked for is decoded"
@@ -937,9 +1013,12 @@ fn a_save_encodes_only_the_kept_results_that_are_not_what_the_state_had() {
     );
     // And it is still there.
     let mut db = restore(&third);
-    Setting::get(&db).set_value(&mut db).to(2);
+    the!(&db, Setting).set_value(&mut db).to(2);
     let runs = RUNS.load(Ordering::Relaxed);
-    assert_eq!((derived(&db), RUNS.load(Ordering::Relaxed) - runs), (20, 0));
+    assert_eq!(
+        (ask!(&db, derived), RUNS.load(Ordering::Relaxed) - runs),
+        (20, 0)
+    );
 }
 
 // When each kept result was last of use, said so that a run that changes nothing writes nothing.
@@ -1002,11 +1081,11 @@ fn a_kept_result_is_marked_idle_once_and_unmarked_when_it_is_of_use() {
 fn a_kept_result_is_compared_with_a_query_nothing_has_set_up() {
     let _serial = serial();
     let mut db = Db::default();
-    let setting = Setting::new(&db, 1);
-    assert_eq!(asks_in_the_flip(&db), 0);
+    let setting = make!(&db, Setting, 1);
+    assert_eq!(ask!(&db, asks_in_the_flip), 0);
     salsa::Database::record_memo_layer(&mut db);
     setting.set_value(&mut db).to(2);
-    assert_eq!(asks_in_the_flip(&db), 20);
+    assert_eq!(ask!(&db, asks_in_the_flip), 20);
     salsa::PersistenceExt::keep_variants(&db);
     setting.set_value(&mut db).to(1);
     let _layer = salsa::Database::end_memo_layer(&mut db);
@@ -1024,8 +1103,8 @@ fn a_kept_result_is_compared_with_a_query_nothing_has_set_up() {
         .expect("a segment restores");
     }
     salsa::PersistenceExt::finish_segments(&mut db, header);
-    Setting::get(&db).set_value(&mut db).to(2);
-    assert_eq!(asks_in_the_flip(&db), 20);
+    the!(&db, Setting).set_value(&mut db).to(2);
+    assert_eq!(ask!(&db, asks_in_the_flip), 20);
 }
 
 /// What a save has to walk is what is not current: found once, and only that handed out to be walked.
@@ -1033,9 +1112,9 @@ fn a_kept_result_is_compared_with_a_query_nothing_has_set_up() {
 fn only_the_memos_that_are_not_current_are_walked_before_a_save() {
     let _serial = serial();
     let mut db = Db::default();
-    let setting = Setting::new(&db, 1);
-    let size = Size::new(&db, 4);
-    assert_eq!((derived(&db), squares(&db).len()), (10, 4));
+    let setting = make!(&db, Setting, 1);
+    let size = make!(&db, Size, 4);
+    assert_eq!((ask!(&db, derived), squares_len(&db)), (10, 4));
     assert_eq!(
         salsa::PersistenceExt::unverified_persisted_memos(&db).len(),
         0,
@@ -1055,7 +1134,7 @@ fn only_the_memos_that_are_not_current_are_walked_before_a_save() {
         1,
         "the one that read what was written stays, since nothing runs: {left:?}"
     );
-    assert_eq!((setting.value(&db), derived(&db)), (1, 10));
+    assert_eq!((setting_now(&db, setting), ask!(&db, derived)), (1, 10));
 }
 
 /// The keys of the entries of a saved ingredient.
@@ -1103,8 +1182,8 @@ fn one_chunk(keys: &[String]) -> Vec<salsa::PlannedChunk> {
 fn the_table_of_sets_is_taken_from_the_last_state_when_no_set_is_new() {
     let _serial = serial();
     let db = Db::default();
-    Setting::new(&db, 1);
-    assert_eq!(derived(&db), 10);
+    make!(&db, Setting, 1);
+    assert_eq!(ask!(&db, derived), 10);
     let first = save(db);
     // As the tool says it cut them: each ingredient that has a table, as one chunk of all its entries.
     let planned: Vec<(u32, Vec<salsa::PlannedChunk>)> = first
@@ -1159,16 +1238,17 @@ struct Count {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn names(db: &impl Needs) -> usize {
+fn names<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
     // How many of the numbers their words give back.
-    (0..Count::get(db).value(db))
-        .filter(|&number| *Word::new(db, number).number(db) == number)
+    let count = Count::value_in(Count::get_in(query).unwrap(), query);
+    (0..count)
+        .filter(|&number| *Word::number_in(Word::new_in(query, number), query) == number)
         .count()
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn the_first_name(db: &impl Needs) -> usize {
-    Setting::get(db).value(db) + Word::new(db, 0).number(db)
+fn the_first_name<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+    setting_value(query) + *Word::number_in(Word::new_in(query, 0), query)
 }
 
 /// The segments of `saved` that hold the interned names, with the chunks a tool would plan for each.
@@ -1185,9 +1265,9 @@ fn names_of(saved: &Saved) -> Vec<(u32, Vec<String>)> {
 fn interned_values_that_nothing_changed_are_taken_from_the_last_state() {
     let _serial = serial();
     let db = Db::default();
-    Setting::new(&db, 1);
-    let count = Count::new(&db, 3);
-    assert_eq!(names(&db), 3);
+    make!(&db, Setting, 1);
+    let count = make!(&db, Count, 3);
+    assert_eq!(ask!(&db, names), 3);
     let first = save(db);
     let found = names_of(&first);
     assert_eq!(
@@ -1198,9 +1278,9 @@ fn interned_values_that_nothing_changed_are_taken_from_the_last_state() {
     let (index, keys) = &found[0];
     let mut db = restore(&first);
     salsa::PersistenceExt::set_chunk_plan(&mut db, vec![(*index, one_chunk(keys))]);
-    Count::get(&db).set_value(&mut db).to(4);
+    the!(&db, Count).set_value(&mut db).to(4);
     let _ = count;
-    assert_eq!(names(&db), 4);
+    assert_eq!(ask!(&db, names), 4);
     let again = save(db);
     let written = again
         .segments
@@ -1220,20 +1300,20 @@ fn interned_values_that_nothing_changed_are_taken_from_the_last_state() {
 fn an_interned_value_whose_durability_rose_is_written_again() {
     let _serial = serial();
     let db = Db::default();
-    let setting = Setting::new(&db, 1);
-    let count = Count::new(&db, 3);
-    assert_eq!(names(&db), 3);
+    let setting = make!(&db, Setting, 1);
+    let count = make!(&db, Count, 3);
+    assert_eq!(ask!(&db, names), 3);
     let first = save(db);
     let (index, keys) = names_of(&first).remove(0);
     let mut db = restore(&first);
     salsa::PersistenceExt::set_chunk_plan(&mut db, vec![(index, one_chunk(&keys))]);
     // Interned again by a query that reads only what changes seldom: the value lasts as long as that.
-    Setting::get(&db)
+    the!(&db, Setting)
         .set_value(&mut db)
         .with_durability(salsa::Durability::HIGH)
         .to(2);
     let _ = (setting, count);
-    assert_eq!(the_first_name(&db), 2);
+    assert_eq!(ask!(&db, the_first_name), 2);
     let again = save(db);
     let written = again
         .segments
@@ -1261,49 +1341,51 @@ struct Made<'db> {
 /// A struct always, and another only under the flip's setting, as a crate's map makes a cell for each module and one more under a context that declares one. Each is told
 /// apart by what it is made for, as a module cell is.
 #[salsa::tracked(persist, returns(clone))]
-fn made(db: &impl Needs) -> Vec<salsa::Detached<Made<'static>, _>> {
-    salsa::with_query(db, |query| {
-        {
-            let mut made = vec![Made::new(db, 10)];
-            if Setting::get(db).value(db) == 2 {
-                made.push(Made::new(db, 20));
-            }
-            made
-        }
-        .into_iter()
-        .map(|made| query.detach(query.adopt(made).unwrap()))
-        .collect()
-    })
-    .unwrap()
+fn made<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> Vec<salsa::Detached<Made<'static>, Db>> {
+    let mut made = vec![query.detach(Made::new_in(query, 10).slotted().key())];
+    if setting_value(query) == 2 {
+        made.push(query.detach(Made::new_in(query, 20).slotted().key()));
+    }
+    made
 }
 
 static READS_OF_THE_MADE: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn reads_the_made(db: &impl Needs) -> usize {
+fn reads_the_made<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
     READS_OF_THE_MADE.fetch_add(1, Ordering::Relaxed);
-    made(db).iter().map(|made| made.to_db(db).holds(db)).sum()
+    made::in_query(query)
+        .iter()
+        .map(|made| {
+            Made::holds_in(
+                query.slotted(query.attach::<Made<'static>>(*made).unwrap()),
+                query,
+            )
+        })
+        .sum()
 }
 
 #[test]
 fn what_read_a_struct_only_a_flip_makes_is_given_back_to_a_later_process() {
     let _serial = serial();
     let mut db = Db::default();
-    let setting = Setting::new(&db, 1);
+    let setting = make!(&db, Setting, 1);
     let flip = |db: &mut Db, setting: Setting| -> (usize, usize) {
         salsa::Database::record_memo_layer(db);
         setting.set_value(db).to(2);
         let before = READS_OF_THE_MADE.load(Ordering::Relaxed);
-        let said = reads_the_made(db);
+        let said = ask!(db, reads_the_made);
         let ran = READS_OF_THE_MADE.load(Ordering::Relaxed) - before;
         salsa::PersistenceExt::keep_variants(db);
         setting.set_value(db).to(1);
         let _layer = salsa::Database::end_memo_layer(db);
         // The ordinary state is made again once the flips are done, which deletes what only they made.
-        assert_eq!(reads_the_made(db), 10);
+        assert_eq!(ask!(db, reads_the_made), 10);
         (said, ran)
     };
-    assert_eq!(reads_the_made(&db), 10);
+    assert_eq!(ask!(&db, reads_the_made), 10);
     assert_eq!(
         flip(&mut db, setting),
         (30, 1),
@@ -1311,7 +1393,7 @@ fn what_read_a_struct_only_a_flip_makes_is_given_back_to_a_later_process() {
     );
     let saved = save(db);
     let mut db = restore(&saved);
-    let setting = Setting::get(&db);
+    let setting = the!(&db, Setting);
     assert_eq!(
         flip(&mut db, setting),
         (30, 0),
@@ -1325,20 +1407,20 @@ fn what_read_a_struct_only_a_flip_makes_is_given_back_to_a_later_process() {
 fn a_struct_only_a_flip_makes_is_not_listed_once_the_flip_is_out() {
     let _serial = serial();
     let mut db = Db::default();
-    let setting = Setting::new(&db, 1);
+    let setting = make!(&db, Setting, 1);
     // As cordial lists the module cells there are.
     let listed = |db: &Db| salsa::plumbing::live_struct_ids(db, "Made").len();
-    assert_eq!(reads_the_made(&db), 10);
+    assert_eq!(ask!(&db, reads_the_made), 10);
     salsa::Database::record_memo_layer(&mut db);
     setting.set_value(&mut db).to(2);
     assert_eq!(
-        (reads_the_made(&db), listed(&db)),
+        (ask!(&db, reads_the_made), listed(&db)),
         (30, 2),
         "not vacuous: both are there in the flip"
     );
     setting.set_value(&mut db).to(1);
     let _layer = salsa::Database::end_memo_layer(&mut db);
-    assert_eq!(reads_the_made(&db), 10);
+    assert_eq!(ask!(&db, reads_the_made), 10);
     assert_eq!(
         listed(&db),
         1,
@@ -1354,20 +1436,18 @@ struct Asked<'db> {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn of_the_asked<'db>(db: &'db impl Needs, asked: Asked<'db>) -> usize {
-    *asked.number(db)
+fn of_the_asked<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    asked: salsa::Branded<'db, 'b, Asked<'db>>,
+) -> usize {
+    *Asked::number_in(query.slotted(asked), query)
 }
 
 #[salsa::tracked(returns(copy))]
-fn asked_key(db: &impl Needs) -> salsa::Detached<Asked<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ Asked::new(db, Setting::get(db).value(db)) })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn asked_key<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> salsa::Detached<Asked<'static>, Db> {
+    query.detach(Asked::new_in(query, setting_value(query)).key())
 }
 
 #[test]
@@ -1375,9 +1455,16 @@ fn a_query_fingerprint_validates_an_idle_interned_key_first() {
     use salsa::plumbing::ZalsaDatabase;
 
     let mut db = Db::default();
-    let setting = Setting::new(&db, 7);
-    let key = asked_key(&db);
-    assert_eq!(of_the_asked(&db, key.to_db(&db)), 7);
+    let setting = make!(&db, Setting, 7);
+    let key = ask!(&db, asked_key);
+    assert_eq!(
+        salsa::with_session(&db, |session| of_the_asked::in_session(
+            session,
+            session.attach::<Asked<'static>>(key).unwrap()
+        ))
+        .unwrap(),
+        7
+    );
     let id = key.id();
     setting.set_value(&mut db).to(8);
 
@@ -1389,9 +1476,9 @@ fn a_query_fingerprint_validates_an_idle_interned_key_first() {
 
 /// Interns its key only under the first context's setting.
 #[salsa::tracked(returns(copy), persist)]
-fn asks_in_one_context(db: &impl Needs) -> usize {
-    match Setting::get(db).value(db) {
-        2 => of_the_asked(db, Asked::new(db, 7)),
+fn asks_in_one_context<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> usize {
+    match setting_value(query) {
+        2 => *of_the_asked::in_query(query, Asked::new_in(query, 7).key()),
         _ => 0,
     }
 }
@@ -1400,15 +1487,15 @@ fn asks_in_one_context(db: &impl Needs) -> usize {
 fn capture_after_a_later_context_does_not_read_a_key_only_an_earlier_one_asked_for() {
     let _serial = serial();
     let mut db = Db::default();
-    let setting = Setting::new(&db, 1);
-    assert_eq!(asks_in_one_context(&db), 0);
+    let setting = make!(&db, Setting, 1);
+    assert_eq!(ask!(&db, asks_in_one_context), 0);
     salsa::Database::record_memo_layer(&mut db);
     setting.set_value(&mut db).to(2);
-    assert_eq!(asks_in_one_context(&db), 7);
+    assert_eq!(ask!(&db, asks_in_one_context), 7);
     salsa::PersistenceExt::keep_variants(&db);
     // The next context of the same layer does not ask for the key.
     setting.set_value(&mut db).to(3);
-    assert_eq!(asks_in_one_context(&db), 0);
+    assert_eq!(ask!(&db, asks_in_one_context), 0);
     salsa::PersistenceExt::keep_variants(&db);
 }
 
@@ -1422,28 +1509,39 @@ static OF_RUNS: AtomicUsize = AtomicUsize::new(0);
 
 /// A query keyed on an input, as the queries of a crate are.
 #[salsa::tracked(returns(copy), persist)]
-fn of_the_input(db: &impl Needs, of: Of) -> usize {
+fn of_the_input<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    of: salsa::Branded<'db, 'b, Of>,
+) -> usize {
     OF_RUNS.fetch_add(1, Ordering::Relaxed);
-    of.number(db) * Setting::get(db).value(db)
+    Of::number_in(query.slotted(of), query) * setting_value(query)
+}
+
+/// What the query gives for an input.
+fn of_the_input_of(db: &Db, of: Of) -> usize {
+    salsa::with_session(db, |session| {
+        of_the_input::in_session(session, session.adopt(of).unwrap())
+    })
+    .unwrap()
 }
 
 #[test]
 fn what_a_flip_computed_of_an_input_is_kept() {
     let _serial = serial();
     let mut db = Db::default();
-    let setting = Setting::new(&db, 1);
-    let of = Of::new(&db, 5);
-    assert_eq!(of_the_input(&db, of), 5);
+    let setting = make!(&db, Setting, 1);
+    let of = make!(&db, Of, 5);
+    assert_eq!(of_the_input_of(&db, of), 5);
     let flip = |db: &mut Db| -> usize {
         salsa::Database::record_memo_layer(db);
         setting.set_value(db).to(2);
         let before = OF_RUNS.load(Ordering::Relaxed);
-        assert_eq!(of_the_input(db, of), 10);
+        assert_eq!(of_the_input_of(db, of), 10);
         let ran = OF_RUNS.load(Ordering::Relaxed) - before;
         salsa::PersistenceExt::keep_variants(db);
         setting.set_value(db).to(1);
         let _layer = salsa::Database::end_memo_layer(db);
-        assert_eq!(of_the_input(db, of), 5);
+        assert_eq!(of_the_input_of(db, of), 5);
         ran
     };
     assert_eq!(flip(&mut db), 1);

@@ -241,8 +241,14 @@ impl KeyedIngredient {
 
 /// [`read`], saying what kind of key it is: the owner of the kind says what such a key holds (see `Database::describe_keys`), so that a result that read it can be kept by
 /// what it held. A key is not a slot of the database and need not be one: its kind is not found from it.
-pub fn read_of<Db: Database>(db: &Db, kind: u32, scope: Id, key: Id, durability: Durability) {
-    let ingredient = KeyedIngredient::of(db.zalsa());
+pub fn read_of<Db: Database>(
+    query: &crate::Query<'_, '_, Db>,
+    kind: u32,
+    scope: Id,
+    key: Id,
+    durability: Durability,
+) {
+    let ingredient = KeyedIngredient::of(query.db().zalsa());
     let said = ingredient.table().kind_of.get(&key) == Some(&kind);
     if !said {
         ingredient
@@ -255,14 +261,19 @@ pub fn read_of<Db: Database>(db: &Db, kind: u32, scope: Id, key: Id, durability:
             .changed_since_restore
             .store(true, std::sync::atomic::Ordering::Release);
     }
-    read(db, scope, key, durability);
+    read(query, scope, key, durability);
 }
 
 /// Say that the running query read `key` under `scope`, whether it is there or not, and that what it read has the
 /// `durability` of what holds it.
-pub fn read<Db: Database>(db: &Db, scope: Id, key: Id, durability: Durability) {
+pub fn read<Db: Database>(
+    query: &crate::Query<'_, '_, Db>,
+    scope: Id,
+    key: Id,
+    durability: Durability,
+) {
     READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (zalsa, zalsa_local) = db.zalsas();
+    let (zalsa, zalsa_local) = query.db().zalsas();
     let ingredient = KeyedIngredient::of(zalsa);
     zalsa_local.report_tracked_read_simple(
         DatabaseKeyIndex::new(ingredient.index, key),

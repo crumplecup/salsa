@@ -9,7 +9,6 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use salsa::plumbing::AsId;
 use salsa::{Database, Durability, Setter, Storage};
 
 trait Needs:
@@ -20,6 +19,7 @@ trait Needs:
     + salsa::Has<SavedName<'static>>
     + salsa::Has<lookup>
     + salsa::Has<contains>
+    + salsa::Has<unrecorded_durability>
     + salsa::Has<saved_lookup>
     + salsa::Has<unsaved_far_lookup>
     + salsa::Has<saved_far_lookup>
@@ -41,7 +41,7 @@ thread_local! {
     static RAN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-#[salsa::db(jars(Name<'static>, Held, SavedName<'static>, lookup, contains, saved_lookup, unsaved_far_lookup, saved_far_lookup))]
+#[salsa::db(jars(Name<'static>, Held, SavedName<'static>, lookup, contains, unrecorded_durability, saved_lookup, unsaved_far_lookup, saved_far_lookup))]
 #[derive(Clone, Default)]
 struct Db {
     storage: Storage<Self>,
@@ -51,20 +51,45 @@ impl Database for Db {}
 
 /// What the scope holds for a name: a reader of exactly that name.
 #[salsa::tracked]
-fn lookup<'db>(db: &'db impl Needs, name: Name<'db>) -> Option<u32> {
-    let text = name.text(db);
-    salsa::keyed::read(db, scope_of(db, text), name.as_id(), Durability::LOW);
+fn lookup<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    name: salsa::Branded<'db, 'b, Name<'db>>,
+) -> Option<u32> {
+    let text = Name::text_in(query.slotted(name), query);
+    salsa::keyed::read(query, scope_of(query, text), name.id(), Durability::LOW);
     RAN.with(|ran| ran.borrow_mut().push(text.clone()));
     SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied())
 }
 
 /// The scope of a name: those that begin with `b.` are of one, as the names of one crate are, and the rest of another.
-fn scope_of(db: &impl Needs, text: &str) -> salsa::Id {
-    Name::new(
-        db,
+fn scope_of(query: &salsa::Query<'_, '_, impl Needs>, text: &str) -> salsa::Id {
+    Name::new_in(
+        query,
         if text.starts_with("b.") { "<b>" } else { "<a>" }.to_owned(),
     )
-    .as_id()
+    .key()
+    .id()
+}
+
+/// The scope of a name, as it is outside a query.
+fn scope_id(db: &Db, text: &str) -> salsa::Id {
+    salsa::with_session(db, |session| {
+        Name::new_in(
+            session,
+            if text.starts_with("b.") { "<b>" } else { "<a>" }.to_owned(),
+        )
+        .key()
+        .id()
+    })
+    .unwrap()
+}
+
+/// The id of a name that the database has, made if it has none.
+fn name_id(db: &Db, text: &str) -> salsa::Id {
+    salsa::with_session(db, |session| {
+        Name::new_in(session, text.to_owned()).key().id()
+    })
+    .unwrap()
 }
 
 impl Db {
@@ -79,13 +104,16 @@ impl Db {
         });
         self.synthetic_write(Durability::LOW);
         for text in touched {
-            let name = Name::new(&*self, (*text).to_owned());
-            salsa::keyed::touch(&*self, name.as_id());
+            salsa::keyed::touch(&*self, name_id(self, text));
         }
     }
 
     fn read(&self, text: &str) -> Option<u32> {
-        *lookup(self, Name::new(self, text.to_owned()))
+        salsa::with_session(self, |session| {
+            let name = Name::new_in(session, text.to_owned());
+            *lookup::in_session(session, name.key())
+        })
+        .unwrap()
     }
 
     fn ran(&self) -> Vec<String> {
@@ -160,50 +188,63 @@ struct Held {
 
 /// A reader that says which name it read and takes the field without depending on it, or depends on all of it.
 #[salsa::tracked]
-fn contains(
-    db: &impl Needs,
-    held: Held,
+fn contains<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    held: salsa::Branded<'db, 'b, Held>,
     name: salsa::Detached<Name<'static>, Db>,
     whole: bool,
 ) -> bool {
-    let name = name.to_db(db);
-
-    RAN.with(|ran| ran.borrow_mut().push(name.text(db).clone()));
+    let name = query.slotted(query.attach::<Name<'static>>(name).unwrap());
+    let text = Name::text_in(name, query);
+    RAN.with(|ran| ran.borrow_mut().push(text.clone()));
+    let held = query.slotted(held);
     if whole {
-        return held.names(db).contains(name.text(db));
+        return Held::names_in(held, query).contains(text);
     }
     let (found, durability) =
-        salsa::keyed::unrecorded(db, || held.names(db).contains(name.text(db)));
-    salsa::keyed::read(db, scope_of(db, name.text(db)), name.as_id(), durability);
+        salsa::keyed::unrecorded(query.db(), || Held::names_in(held, query).contains(text));
+    salsa::keyed::read(query, scope_of(query, text), name.key().id(), durability);
     found
+}
+
+/// The durability of what a read without a dependency read of the input.
+#[salsa::tracked(returns(copy))]
+fn unrecorded_durability<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    held: salsa::Branded<'db, 'b, Held>,
+) -> Durability {
+    let held = query.slotted(held);
+    salsa::keyed::unrecorded(query.db(), || Held::names_in(held, query)).1
+}
+
+/// A new input of the names.
+fn new_held(db: &Db, names: Vec<String>) -> Held {
+    salsa::with_session(db, |session| {
+        session.detach(Held::new_in(session, names).key()).to_db(db)
+    })
+    .unwrap()
+}
+
+/// What `contains` gives for the name.
+fn contains_of(db: &Db, held: Held, text: &str, whole: bool) -> bool {
+    salsa::with_session(db, |session| {
+        let name = session.detach(Name::new_in(session, text.to_owned()).key());
+        *contains::in_session(session, session.adopt(held).unwrap(), name, whole)
+    })
+    .unwrap()
 }
 
 /// What runs again for a reader of `twice` when `tests` is added to the field and only `tests` is touched.
 fn reader_of_twice_after_adding_tests(whole: bool) -> Vec<String> {
     let mut db = Db::default();
-    let held = Held::new(&db, vec!["twice".to_owned()]);
-    assert!(contains(
-        &db,
-        held,
-        salsa::with_session(&db, |session| session
-            .detach(session.adopt(Name::new(&db, "twice".to_owned())).unwrap()))
-        .unwrap(),
-        whole
-    ));
+    let held = new_held(&db, vec!["twice".to_owned()]);
+    assert!(contains_of(&db, held, "twice", whole));
     let _ = RAN.with(|ran| std::mem::take(&mut *ran.borrow_mut()));
 
     held.set_names(&mut db)
         .to(vec!["twice".to_owned(), "tests".to_owned()]);
-    let tests = Name::new(&db, "tests".to_owned());
-    salsa::keyed::touch(&db, tests.as_id());
-    assert!(contains(
-        &db,
-        held,
-        salsa::with_session(&db, |session| session
-            .detach(session.adopt(Name::new(&db, "twice".to_owned())).unwrap()))
-        .unwrap(),
-        whole
-    ));
+    salsa::keyed::touch(&db, name_id(&db, "tests"));
+    assert!(contains_of(&db, held, "twice", whole));
     RAN.with(|ran| std::mem::take(&mut *ran.borrow_mut()))
 }
 
@@ -228,7 +269,7 @@ fn when_what_changed_is_not_known_every_reader_runs_again() {
     assert_eq!(db.read("plain"), None);
     let _ = db.ran();
     db.synthetic_write(Durability::LOW);
-    salsa::keyed::touch_all(&db, scope_of(&db, "twice"));
+    salsa::keyed::touch_all(&db, scope_id(&db, "twice"));
     let _ = (db.read("twice"), db.read("plain"));
     let mut ran = db.ran();
     ran.sort();
@@ -246,7 +287,7 @@ fn when_what_changed_is_not_known_in_one_scope_only_the_readers_of_that_scope_ru
     let _ = db.ran();
     // A scope is made for the first time, in a later revision.
     db.synthetic_write(Durability::LOW);
-    salsa::keyed::touch_all(&db, scope_of(&db, "b.twice"));
+    salsa::keyed::touch_all(&db, scope_id(&db, "b.twice"));
     let _ = (db.read("twice"), db.read("b.twice"));
     assert_eq!(
         db.ran(),
@@ -258,15 +299,20 @@ fn when_what_changed_is_not_known_in_one_scope_only_the_readers_of_that_scope_ru
 #[test]
 fn what_is_read_without_a_dependency_says_the_durability_of_what_it_read() {
     let mut db = Db::default();
-    let held = Held::new(&db, vec![]);
+    let held = new_held(&db, vec![]);
     held.set_names(&mut db)
         .with_durability(Durability::HIGH)
         .to(vec!["a".to_owned()]);
-    let (_, read) = salsa::keyed::unrecorded(&db, || held.names(&db));
-    assert_eq!(read, Durability::HIGH);
-    let low = Held::new(&db, vec![]);
-    let (_, read) = salsa::keyed::unrecorded(&db, || low.names(&db));
-    assert_eq!(read, Durability::LOW);
+    let durability_of = |db: &Db, held: Held| {
+        salsa::with_session(db, |session| {
+            unrecorded_durability::in_session(session, session.adopt(held).unwrap())
+        })
+        .unwrap()
+    };
+    assert_eq!(durability_of(&db, held), Durability::HIGH);
+
+    let low = new_held(&db, vec![]);
+    assert_eq!(durability_of(&db, low), Durability::LOW);
 }
 
 /// A name, as a module's scope has them, in a database that is saved.
@@ -277,15 +323,30 @@ struct SavedName<'db> {
 
 /// A reader of one name that is saved with the database.
 #[salsa::tracked(persist)]
-fn saved_lookup<'db>(db: &'db impl Needs, name: SavedName<'db>) -> Option<u32> {
-    let text = name.text(db);
-    salsa::keyed::read(db, scope_of(db, text), name.as_id(), Durability::LOW);
+fn saved_lookup<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    name: salsa::Branded<'db, 'b, SavedName<'db>>,
+) -> Option<u32> {
+    let text = SavedName::text_in(query.slotted(name), query);
+    salsa::keyed::read(query, scope_of(query, text), name.id(), Durability::LOW);
     RAN.with(|ran| ran.borrow_mut().push(text.clone()));
     SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied())
 }
 
 fn read_saved(db: &Db, text: &str) -> Option<u32> {
-    *saved_lookup(db, SavedName::new(db, text.to_owned()))
+    salsa::with_session(db, |session| {
+        let name = SavedName::new_in(session, text.to_owned());
+        *saved_lookup::in_session(session, name.key())
+    })
+    .unwrap()
+}
+
+/// The id of a saved name that the database has, made if it has none.
+fn saved_name_id(db: &Db, text: &str) -> salsa::Id {
+    salsa::with_session(db, |session| {
+        SavedName::new_in(session, text.to_owned()).key().id()
+    })
+    .unwrap()
 }
 
 fn save(mut db: Db) -> String {
@@ -336,8 +397,7 @@ fn a_key_touched_after_a_restore_runs_its_reader_and_no_other() {
 
     SCOPE.with(|scope| scope.borrow_mut().insert("tests".to_owned(), 3));
     restored.synthetic_write(Durability::LOW);
-    let tests = SavedName::new(&restored, "tests".to_owned());
-    salsa::keyed::touch(&restored, tests.as_id());
+    salsa::keyed::touch(&restored, saved_name_id(&restored, "tests"));
     let found: Vec<_> = ["twice", "plain", "tests"]
         .iter()
         .map(|name| read_saved(&restored, name))
@@ -360,8 +420,7 @@ fn a_reader_that_was_stale_when_the_state_was_saved_is_not_taken_as_current_afte
     // `tests` is added and its key touched, and nothing reads it before the state is saved.
     SCOPE.with(|scope| scope.borrow_mut().insert("tests".to_owned(), 3));
     db.synthetic_write(Durability::LOW);
-    let tests = SavedName::new(&db, "tests".to_owned());
-    salsa::keyed::touch(&db, tests.as_id());
+    salsa::keyed::touch(&db, saved_name_id(&db, "tests"));
 
     let restored = restore(&save(db));
     assert_eq!(
@@ -380,16 +439,32 @@ fn far_key(n: u32) -> salsa::Id {
 /// A reader of a key that is no slot, which is not saved: what reads it through is saved with the key as an edge of a set of
 /// the edges it reaches.
 #[salsa::tracked]
-fn unsaved_far_lookup<'db>(db: &'db impl Needs, name: SavedName<'db>) -> Option<u32> {
-    let text = name.text(db);
-    salsa::keyed::read(db, scope_of(db, text), far_key(0), Durability::LOW);
+fn unsaved_far_lookup<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    name: salsa::Branded<'db, 'b, SavedName<'db>>,
+) -> Option<u32> {
+    let text = SavedName::text_in(query.slotted(name), query);
+    salsa::keyed::read(query, scope_of(query, text), far_key(0), Durability::LOW);
     SCOPE.with(|scope| scope.borrow().get(text.as_str()).copied())
 }
 
 #[salsa::tracked(persist)]
-fn saved_far_lookup<'db>(db: &'db impl Needs, name: SavedName<'db>) -> Option<u32> {
-    RAN.with(|ran| ran.borrow_mut().push(name.text(db).clone()));
-    *unsaved_far_lookup(db, name)
+fn saved_far_lookup<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    name: salsa::Branded<'db, 'b, SavedName<'db>>,
+) -> Option<u32> {
+    let text = SavedName::text_in(query.slotted(name), query);
+    RAN.with(|ran| ran.borrow_mut().push(text.clone()));
+    *unsaved_far_lookup::in_query(query, name)
+}
+
+/// What `saved_far_lookup` gives for the name.
+fn far_lookup_of(db: &Db, text: &str) -> Option<u32> {
+    salsa::with_session(db, |session| {
+        let name = SavedName::new_in(session, text.to_owned());
+        *saved_far_lookup::in_session(session, name.key())
+    })
+    .unwrap()
 }
 
 /// Verifying what was saved checks each edge it reaches, one of them a key that is not a slot of any struct: it is checked by
@@ -398,13 +473,11 @@ fn saved_far_lookup<'db>(db: &'db impl Needs, name: SavedName<'db>) -> Option<u3
 fn a_reader_of_a_key_that_is_no_slot_is_verified_after_a_restore_by_the_key_and_not_run_again() {
     let db = Db::default();
     SCOPE.with(|scope| *scope.borrow_mut() = [("twice".to_owned(), 1)].into());
-    let name = SavedName::new(&db, "twice".to_owned());
-    assert_eq!(*saved_far_lookup(&db, name), Some(1));
+    assert_eq!(far_lookup_of(&db, "twice"), Some(1));
     let mut restored = restore(&save(db));
     let _ = restored.ran();
 
     restored.synthetic_write(Durability::LOW);
-    let name = SavedName::new(&restored, "twice".to_owned());
-    assert_eq!(*saved_far_lookup(&restored, name), Some(1));
+    assert_eq!(far_lookup_of(&restored, "twice"), Some(1));
     assert_eq!(restored.ran(), Vec::<String>::new());
 }

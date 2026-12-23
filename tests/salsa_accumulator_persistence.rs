@@ -168,30 +168,36 @@ fn branch(db: &impl Needs) -> u32 {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn keyed_leaf<'db>(db: &'db impl Needs, key: Key<'db>) -> u32 {
-    let n = *key.n(db);
-    db.record(if n == 0 {
+fn keyed_leaf<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    key: salsa::Branded<'db, 'b, Key<'db>>,
+) -> u32 {
+    let n = *Key::n_in(query.slotted(key), query);
+    query.db().record(if n == 0 {
         "keyed_leaf_0"
     } else {
         "keyed_leaf_1"
     });
-    let (bits, durability) = salsa::keyed::unrecorded(db, || State::get(db).bits(db));
+    let (bits, durability) = salsa::keyed::unrecorded(query.db(), || {
+        State::bits_in(State::get_in(query).unwrap(), query)
+    });
     let scope = if n == 0 {
-        State::get(db).as_id()
+        State::get_in(query).unwrap().id()
     } else {
-        Order::get(db).as_id()
+        Order::get_in(query).unwrap().id()
     };
-    salsa::keyed::read(db, scope, key.as_id(), durability);
+    salsa::keyed::read(query, scope, key.id(), durability);
     if bits & (1 << n) != 0 {
-        Diagnostic(n + 20).accumulate(db);
+        Diagnostic(n + 20).accumulate_in(query);
     }
     0
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn keyed_branch(db: &impl Needs) -> u32 {
-    db.record("keyed_branch");
-    keyed_leaf(db, Key::new(db, 0)) + keyed_leaf(db, Key::new(db, 1))
+fn keyed_branch<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query.db().record("keyed_branch");
+    *keyed_leaf::in_query(query, Key::new_in(query, 0).key())
+        + *keyed_leaf::in_query(query, Key::new_in(query, 1).key())
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -3710,11 +3716,18 @@ fn keyed_invalidations_refresh_diagnostics_without_executing_equal_valued_parent
                     };
                     salsa::keyed::touch_all(&db, scope);
                 } else {
-                    salsa::keyed::touch(&db, Key::new(&db, n).as_id());
+                    salsa::keyed::touch(
+                        &db,
+                        salsa::with_session(&db, |session| Key::new_in(session, n).key().id())
+                            .unwrap(),
+                    );
                 }
                 // Refresh only the changed contributor before certification.
                 // Its return value backdates, but the diagnostic summary must not.
-                keyed_leaf(&db, Key::new(&db, n));
+                salsa::with_session(&db, |session| {
+                    keyed_leaf::in_session(session, Key::new_in(session, n).key())
+                })
+                .unwrap();
                 if certify {
                     assert!(db.certify_unchanged_memos().certified > 0);
                 }

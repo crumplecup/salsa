@@ -19,26 +19,7 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
-use salsa::plumbing::AsId;
 use salsa::{Database, Durability, Setter, Storage};
-
-trait Needs:
-    salsa::Database
-    + salsa::Has<Cell>
-    + salsa::Has<World>
-    + salsa::Has<Library>
-    + salsa::Has<Slot<'static>>
-    + salsa::Has<Expiring<'static>>
-    + salsa::Has<Made<'static>>
-    + salsa::Has<transient>
-    + salsa::Has<kept>
-    + salsa::Has<made>
-{
-}
-
-impl Needs for Db {}
-
-impl Needs for OracleDb {}
 
 /// Values are kept small so that what a query computes is often what it computed: backdating, which is what verification has to be able to
 /// see through and certification must not mistake.
@@ -111,61 +92,6 @@ thread_local! {
     static KEYED: RefCell<[usize; KEYS]> = const { RefCell::new([0; KEYS]) };
 }
 
-fn cell(db: &impl Needs, n: usize) -> usize {
-    World::get(db).cells(db)[n % CELLS].value(db)
-}
-
-fn run(db: &impl Needs, node: usize) -> usize {
-    let reads = PROGRAM.with(|program| program.borrow().0[node].1.clone());
-    let mut total = node;
-    for read in reads {
-        total += match read {
-            Read::Cell(n) => cell(db, n),
-            Read::Library => Library::get(db).value(db),
-            Read::Node(n, true) => kept(db, Slot::new(db, n)),
-            Read::Node(n, false) => transient(db, Slot::new(db, n)),
-            Read::Keyed(k) => {
-                let scope = Slot::new(db, usize::MAX).as_id();
-                let key = Slot::new(db, usize::MAX - 1 - k).as_id();
-                salsa::keyed::read(db, scope, key, Durability::LOW);
-                KEYED.with(|keyed| keyed.borrow()[k % KEYS])
-            }
-            Read::Interned(k) => *Expiring::new(db, k).n(db),
-            // Many values, so that some are in the shard of the one whose slot is wanted: a slot is reused only within its shard.
-            Read::InternedByCell(c) => (0..64)
-                .map(|i| *Expiring::new(db, 1000 + 64 * cell(db, c) + i).n(db))
-                .sum(),
-            Read::Made(k) => made(db, Slot::new(db, k)).to_db(db).weight(db),
-        };
-    }
-    total % MODULUS
-}
-
-#[salsa::tracked(returns(copy))]
-fn transient<'db>(db: &'db impl Needs, node: Slot<'db>) -> usize {
-    run(db, *node.n(db))
-}
-
-#[salsa::tracked(returns(copy), persist)]
-fn kept<'db>(db: &'db impl Needs, node: Slot<'db>) -> usize {
-    run(db, *node.n(db))
-}
-
-#[salsa::tracked]
-fn made<'db>(db: &'db impl Needs, slot: Slot<'db>) -> salsa::Detached<Made<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({
-                    let n = *slot.n(db);
-                    Made::new(db, n, cell(db, n))
-                })
-                .unwrap(),
-        )
-    })
-    .unwrap()
-}
-
 /// What a database ran, as the events say it, for each read.
 #[derive(Clone, Default)]
 struct Ran(Arc<Mutex<Vec<String>>>);
@@ -200,8 +126,97 @@ impl<Db> salsa::EventSink<Db> for Watch {
 
 /// The database of a subject, made twice: a storage is the only one of its type alive, and the subject and its oracle are alive together.
 macro_rules! database_and_subject {
-    ($Db:ident, $Subject:ident) => {
-    #[salsa::db(jars(Cell, World, Library, Slot<'static>, Expiring<'static>, Made<'static>, transient, kept, made), events(Watch))]
+    ($Db:ident, $Subject:ident, $queries:ident) => {
+    /// The queries of the program, of this database: what a query makes is named by the database that it is made in.
+    mod $queries {
+        use super::*;
+
+        pub(super) trait Needs:
+            salsa::Database
+            + salsa::Identity<Is = $Db>
+            + salsa::Has<Cell>
+            + salsa::Has<World>
+            + salsa::Has<Library>
+            + salsa::Has<Slot<'static>>
+            + salsa::Has<Expiring<'static>>
+            + salsa::Has<Made<'static>>
+            + salsa::Has<transient>
+            + salsa::Has<kept>
+            + salsa::Has<made>
+        {
+        }
+
+        impl Needs for $Db {}
+
+        fn cell<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, n: usize) -> usize {
+            let world = World::get_in(query).unwrap();
+            let cell = World::cells_in(world, query)[n % CELLS];
+            Cell::value_in(query.adopt_slot(cell).unwrap(), query)
+        }
+
+        fn run<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>, node: usize) -> usize {
+            let reads = PROGRAM.with(|program| program.borrow().0[node].1.clone());
+            let mut total = node;
+            for read in reads {
+                total += match read {
+                    Read::Cell(n) => cell(query, n),
+                    Read::Library => Library::value_in(Library::get_in(query).unwrap(), query),
+                    Read::Node(n, true) => *kept::in_query(query, Slot::new_in(query, n).key()),
+                    Read::Node(n, false) => {
+                        *transient::in_query(query, Slot::new_in(query, n).key())
+                    }
+                    Read::Keyed(k) => {
+                        let scope = Slot::new_in(query, usize::MAX).key().id();
+                        let key = Slot::new_in(query, usize::MAX - 1 - k).key().id();
+                        salsa::keyed::read(query, scope, key, Durability::LOW);
+                        KEYED.with(|keyed| keyed.borrow()[k % KEYS])
+                    }
+                    Read::Interned(k) => *Expiring::n_in(Expiring::new_in(query, k), query),
+                    // Many values, so that some are in the shard of the one whose slot is wanted: a slot is reused only within its shard.
+                    Read::InternedByCell(c) => (0..64)
+                        .map(|i| {
+                            let n = 1000 + 64 * cell(query, c) + i;
+                            *Expiring::n_in(Expiring::new_in(query, n), query)
+                        })
+                        .sum(),
+                    Read::Made(k) => {
+                        let made = *made::in_query(query, Slot::new_in(query, k).key());
+                        let made = query.slotted(query.attach::<Made<'static>>(made).unwrap());
+                        Made::weight_in(made, query)
+                    }
+                };
+            }
+            total % MODULUS
+        }
+
+        #[salsa::tracked(returns(copy))]
+        pub(super) fn transient<'db, 'b>(
+            query: &salsa::Query<'db, 'b, impl Needs>,
+            node: salsa::Branded<'db, 'b, Slot<'db>>,
+        ) -> usize {
+            run(query, *Slot::n_in(query.slotted(node), query))
+        }
+
+        #[salsa::tracked(returns(copy), persist)]
+        pub(super) fn kept<'db, 'b>(
+            query: &salsa::Query<'db, 'b, impl Needs>,
+            node: salsa::Branded<'db, 'b, Slot<'db>>,
+        ) -> usize {
+            run(query, *Slot::n_in(query.slotted(node), query))
+        }
+
+        #[salsa::tracked]
+        pub(super) fn made<'db, 'b>(
+            query: &salsa::Query<'db, 'b, impl Needs>,
+            slot: salsa::Branded<'db, 'b, Slot<'db>>,
+        ) -> salsa::Detached<Made<'static>, $Db> {
+            let n = *Slot::n_in(query.slotted(slot), query);
+            let weight = cell(query, n);
+            query.detach(Made::new_in(query, n, weight).slotted().key())
+        }
+    }
+
+    #[salsa::db(jars(Cell, World, Library, Slot<'static>, Expiring<'static>, Made<'static>, $queries::transient, $queries::kept, $queries::made), events(Watch))]
     #[derive(Clone)]
     struct $Db {
         storage: Storage<Self>,
@@ -232,9 +247,21 @@ macro_rules! database_and_subject {
             let ran = Ran::default();
             let reused = Arc::new(std::sync::atomic::AtomicU64::new(0));
             let db = Self::empty(&ran, &reused);
-            let cells: Vec<Cell> = (0..CELLS).map(|n| Cell::new(&db, n % MODULUS)).collect();
-            World::new(&db, cells.clone());
-            let _library = Library::builder(0).durability(Durability::HIGH).new(&db);
+            let cells: Vec<Cell> = salsa::with_session(&db, |session| {
+                let cells: Vec<Cell> = (0..CELLS)
+                    .map(|n| {
+                        session
+                            .detach(Cell::new_in(session, n % MODULUS).key())
+                            .to_db(&db)
+                    })
+                    .collect();
+                World::new_in(session, cells.clone());
+                Library::builder(0)
+                    .durability(Durability::HIGH)
+                    .new_in(session);
+                cells
+            })
+            .unwrap();
             Self {
                 db,
                 ran,
@@ -244,7 +271,13 @@ macro_rules! database_and_subject {
         }
 
         fn write_library(&mut self, value: usize) {
-            Library::get(&self.db)
+            let library = salsa::with_session(&self.db, |session| {
+                session
+                    .detach(Library::get_in(session).unwrap().key())
+                    .to_db(&self.db)
+            })
+            .unwrap();
+            library
                 .set_value(&mut self.db)
                 .with_durability(Durability::HIGH)
                 .to(value);
@@ -287,7 +320,10 @@ macro_rules! database_and_subject {
 
         fn touch(&mut self, key: usize) {
             self.db.synthetic_write(Durability::LOW);
-            let key = Slot::new(&self.db, usize::MAX - 1 - key % KEYS).as_id();
+            let key = salsa::with_session(&self.db, |session| {
+                Slot::new_in(session, usize::MAX - 1 - key % KEYS).key().id()
+            })
+            .unwrap();
             salsa::keyed::touch(&self.db, key);
         }
 
@@ -296,12 +332,15 @@ macro_rules! database_and_subject {
             self.ran.0.lock().expect("a lock").clear();
             #[cfg(feature = "statistics")]
             let before = salsa::deep_verifications().0;
-            let slot = Slot::new(&self.db, node);
-            let answer = if persisted {
-                kept(&self.db, slot)
-            } else {
-                transient(&self.db, slot)
-            };
+            let answer = salsa::with_session(&self.db, |session| {
+                let slot = Slot::new_in(session, node).key();
+                if persisted {
+                    $queries::kept::in_session(session, slot)
+                } else {
+                    $queries::transient::in_session(session, slot)
+                }
+            })
+            .unwrap();
             // Without the counts every read says it verified nothing, and the comparison of what was walked is left out.
             #[cfg(feature = "statistics")]
             let verified = salsa::deep_verifications().0 - before;
@@ -315,8 +354,8 @@ macro_rules! database_and_subject {
     };
 }
 
-database_and_subject!(Db, Subject);
-database_and_subject!(OracleDb, Oracle);
+database_and_subject!(Db, Subject, subject_queries);
+database_and_subject!(OracleDb, Oracle, oracle_queries);
 
 /// A repeatable sequence of numbers.
 struct Sequence(u64);
