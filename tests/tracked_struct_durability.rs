@@ -74,33 +74,53 @@ struct Inference<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn index(db: &impl Needs, file: File) -> Index<'_> {
+fn index(db: &impl Needs, file: File) -> salsa::Detached<Index<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     let _ = file.field(db);
     Index::new(db, Definitions::new(db, Definition::new(db, file)))
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
-fn definitions(db: &impl Needs, file: File) -> Definitions<'_> {
-    index(db, file).definitions(db)
+fn definitions(db: &impl Needs, file: File) -> salsa::Detached<Definitions<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
+    index(db, file).to_db(db).definitions(db)
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
-fn infer<'db>(db: &'db impl Needs, definition: Definition<'db>) -> Inference<'db> {
+fn infer<'db>(db: &'db impl Needs, definition: Definition<'db>) -> salsa::Detached<Inference<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     let file = definition.file(db);
     if file.field(db) < 1 {
         let dependent_file = db.file(1);
-        infer(db, definitions(db, dependent_file).definition(db))
+        infer(db, definitions(db, dependent_file).to_db(db).definition(db))
     } else {
         db.file(0).field(db);
         index(db, file);
-        Inference::new(db, definition)
+        Inference::new(db, definition).to_db(db)
     }
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
-fn check(db: &impl Needs, file: File) -> Inference<'_> {
+fn check(db: &impl Needs, file: File) -> salsa::Detached<Inference<'static>, _> {
+    salsa::with_query(db, |query| {
+        {
     let defs = definitions(db, file);
-    infer(db, defs.definition(db))
+    infer(db, defs.to_db(db).definition(db))
+}
+    })
+    .unwrap()
 }
 
 #[test]
@@ -138,7 +158,7 @@ fn execute() {
     // check(0) -> infer(0) -> definitions(0) -> index(0)
     //                     \-> infer(1) -> definitions(1) -> index(1)
 
-    assert_eq!(check(&db, file0).definition(&db).file(&db).field(&db), 1);
+    assert_eq!(check(&db, file0).to_db(&db).definition(&db).file(&db).field(&db), 1);
 
     // update the low durability file 0
     file0.set_field(&mut db).to(0);

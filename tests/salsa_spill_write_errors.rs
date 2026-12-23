@@ -131,8 +131,13 @@ struct Reusable<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn reusable(db: &impl Needs, input: Input) -> Reusable<'_> {
+fn reusable(db: &impl Needs, input: Input) -> salsa::Detached<Reusable<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     Reusable::new(db, ReusableNumber(input.value(db)))
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(persist, returns(ref))]
@@ -151,8 +156,13 @@ struct Produced<'db> {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn produced(db: &impl Needs, input: Input) -> Produced<'_> {
+fn produced(db: &impl Needs, input: Input) -> salsa::Detached<Produced<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     Produced::new(db, input.value(db))
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(persist, returns(ref))]
@@ -508,20 +518,20 @@ fn spill_traversal_covers_supertype_leaves_and_generated_argument_keys() {
 fn spill_inspection_does_not_revive_idle_keys_or_release_a_reused_generation() {
     let mut fixture = Fixture::new();
     let first = reusable(&fixture.db, fixture.inputs[0]);
-    let first_id = first.as_id();
-    reusable_payload(&fixture.db, first);
+    let first_id = first.id();
+    reusable_payload(&fixture.db, first.to_db(db));
     fixture.inputs[0].set_value(&mut fixture.db).to(2);
     assert_eq!(fixture.db.try_spill_persisted().unwrap().written, 3);
     // Re-interning also checks that memo mutation preserved the hash map/LRU
     // pointers. Taking `&mut` to the whole slot here used to invalidate them.
     let second = reusable(&fixture.db, fixture.inputs[0]);
-    let second_id = second.as_id();
+    let second_id = second.id();
     assert_eq!(
         second_id,
         first_id.next_generation().unwrap(),
         "spilling must not retain the idle key"
     );
-    let alive = Arc::downgrade(&reusable_payload(&fixture.db, second).alive);
+    let alive = Arc::downgrade(&reusable_payload(&fixture.db, second.to_db(db)).alive);
     assert_eq!(
         fixture
             .db
@@ -545,7 +555,7 @@ fn spill_inspection_does_not_revive_idle_keys_or_release_a_reused_generation() {
     );
     assert_eq!(alive.strong_count(), 0);
     let second = reusable(&fixture.db, fixture.inputs[0]);
-    assert_eq!(reusable_payload(&fixture.db, second).value, 2);
+    assert_eq!(reusable_payload(&fixture.db, second.to_db(db)).value, 2);
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 4);
 }
 
@@ -554,8 +564,8 @@ fn spill_mutation_handles_tracked_keys_without_freezing_their_fields() {
     let mut fixture = Fixture::new();
     let input = fixture.inputs[0];
     let key = produced(&fixture.db, input);
-    let id = key.as_id();
-    let alive = Arc::downgrade(&produced_payload(&fixture.db, key).alive);
+    let id = key.id();
+    let alive = Arc::downgrade(&produced_payload(&fixture.db, key.to_db(db)).alive);
     assert_eq!(
         fixture
             .db
@@ -566,7 +576,7 @@ fn spill_mutation_handles_tracked_keys_without_freezing_their_fields() {
     );
     assert_eq!(alive.strong_count(), 0);
     let key = produced(&fixture.db, input);
-    assert_eq!(produced_payload(&fixture.db, key).value, 1);
+    assert_eq!(produced_payload(&fixture.db, key.to_db(db)).value, 1);
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 3);
     input.set_value(&mut fixture.db).to(20);
     // Spill the old memo before its creator has updated this tracked key.
@@ -579,8 +589,8 @@ fn spill_mutation_handles_tracked_keys_without_freezing_their_fields() {
         1
     );
     let key = produced(&fixture.db, input);
-    assert_eq!(key.as_id(), id);
-    assert_eq!(produced_payload(&fixture.db, key).value, 20);
+    assert_eq!(key.id(), id);
+    assert_eq!(produced_payload(&fixture.db, key.to_db(db)).value, 20);
     assert_eq!(EXECUTED.load(Ordering::SeqCst), 4);
 }
 

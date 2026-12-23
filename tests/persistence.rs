@@ -99,13 +99,27 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn unit_to_interned(db: &impl Needs) -> MyInterned<'_> {
-    MyInterned::new(db, "a".repeat(50))
+fn unit_to_interned(db: &impl Needs) -> salsa::Detached<MyInterned<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({ MyInterned::new(db, "a".repeat(50)) })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn input_to_tracked(db: &impl Needs, input: MyInput) -> MyTracked<'_> {
-    MyTracked::new(db, "a".repeat(input.field(db)))
+fn input_to_tracked(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({ MyTracked::new(db, "a".repeat(input.field(db))) })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(clone), persist)]
@@ -602,15 +616,32 @@ fn partial_query_interned() {
     use salsa::plumbing::{AsId, ZalsaDatabase};
 
     #[salsa::tracked(returns(copy), persist)]
-    fn intern(db: &impl LocalNeeds, input: MyInput, value: usize) -> MyInterned<'_> {
-        do_intern(db, input, value)
+    fn intern(
+        db: &impl LocalNeeds,
+        input: MyInput,
+        value: usize,
+    ) -> salsa::Detached<MyInterned<'static>, _> {
+        salsa::with_query(db, |query| do_intern(db, input, value)).unwrap()
     }
 
     // Note that the inner query is not persisted, but we should still preserve the dependency on `MyInterned`.
     #[salsa::tracked(returns(copy))]
-    fn do_intern(db: &impl LocalNeeds, input: MyInput, value: usize) -> MyInterned<'_> {
-        let _i = input.field(db); // Only low durability interned values are garbage collected.
-        MyInterned::new(db, value.to_string())
+    fn do_intern(
+        db: &impl LocalNeeds,
+        input: MyInput,
+        value: usize,
+    ) -> salsa::Detached<MyInterned<'static>, _> {
+        salsa::with_query(db, |query| {
+            query.detach(
+                query
+                    .adopt({
+                        let _i = input.field(db); // Only low durability interned values are garbage collected.
+                        MyInterned::new(db, value.to_string())
+                    })
+                    .unwrap(),
+            )
+        })
+        .unwrap()
     }
 
     let mut db = EventLoggerDatabase::default();
@@ -618,7 +649,7 @@ fn partial_query_interned() {
 
     // Intern `i0`.
     let i0 = intern(&db, input, 0);
-    assert_eq!(i0.field(&db), "0");
+    assert_eq!(i0.to_db(&db).field(&db), "0");
 
     let serialized =
         serde_json::to_string_pretty(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
@@ -748,8 +779,8 @@ fn partial_query_interned() {
 
     // Re-intern `i0`.
     let i0 = intern(&db, input, 0);
-    let i0_id = i0.as_id();
-    assert_eq!(i0.field(&db), "0");
+    let i0_id = i0.id();
+    assert_eq!(i0.to_db(&db).field(&db), "0");
 
     // The query was not re-executed.
     db.assert_logs(expect![[r#"
@@ -763,7 +794,7 @@ fn partial_query_interned() {
         db.synthetic_write(Durability::LOW);
 
         let ix = intern(&db, input, x);
-        let ix_id = ix.as_id();
+        let ix_id = ix.id();
 
         // We reused the slot of `i0`.
         if ix_id.index() == i0_id.index() {
@@ -776,8 +807,8 @@ fn partial_query_interned() {
 
     // The query was re-executed due to garbage collection, even though no inputs have changed
     // and the inner query was not persisted.
-    assert_eq!(i0.field(&db), "0");
-    assert_ne!(i0_id.index(), i0.as_id().index());
+    assert_eq!(i0.to_db(&db).field(&db), "0");
+    assert_ne!(i0_id.index(), i0.id().index());
 }
 
 #[test]

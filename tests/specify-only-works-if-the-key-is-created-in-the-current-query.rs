@@ -37,17 +37,27 @@ struct MyTracked<'db> {
 fn tracked_struct_created_in_another_query<'db>(
     db: &'db impl Needs,
     input: MyInput,
-) -> MyTracked<'db> {
-    MyTracked::new(db, input.field(db) * 2)
+) -> salsa::Detached<MyTracked<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(
+            query
+                .adopt({ MyTracked::new(db, input.field(db) * 2) })
+                .unwrap(),
+        )
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn<'db>(db: &'db impl Needs, input: MyInput) -> MyTracked<'db> {
-    let t = tracked_struct_created_in_another_query(db, input);
-    if input.field(db) != 0 {
-        tracked_fn_extra::specify(db, t, 2222);
-    }
-    t
+fn tracked_fn<'db>(db: &'db impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
+    salsa::with_query(db, |query| {
+        let t = tracked_struct_created_in_another_query(db, input);
+        if input.field(db) != 0 {
+            tracked_fn_extra::specify(db, t.to_db(db), 2222);
+        }
+        t
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy), specify)]

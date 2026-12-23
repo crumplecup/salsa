@@ -84,8 +84,13 @@ fn pair_of<'db>(db: &'db impl Needs, input: Input) -> Pair<'db> {
 }
 
 #[salsa::tracked]
-fn holder_of<'db>(db: &'db impl Needs, input: Input) -> Holder<'db> {
+fn holder_of<'db>(db: &'db impl Needs, input: Input) -> salsa::Detached<Holder<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     Holder::new(db, pair_of(db, input).clone())
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[test]
@@ -93,11 +98,11 @@ fn a_derived_value_is_a_query_output_and_a_field_and_says_every_handle() {
     let mut db = TestDb::default();
     let input = Input::new(&db, 10);
     assert_eq!(pair_of(&db, input).count, 3);
-    assert_eq!(holder_of(&db, input).pair(&db).first.0, 10);
+    assert_eq!(holder_of(&db, input).to_db(&db).pair(&db).first.0, 10);
 
     input.set_n(&mut db).to(20);
     let mut seen = Seen::default();
-    holder_of(&db, input).pair(&db).trace(&mut seen);
+    holder_of(&db, input).to_db(&db).pair(&db).trace(&mut seen);
     seen.0.sort_unstable();
     assert_eq!(seen.0, [20, 21, 22]);
 }
@@ -243,8 +248,13 @@ struct Maker<'db> {
 }
 
 #[salsa::tracked]
-fn make<'db>(db: &'db impl Needs, input: Input) -> Maker<'db> {
+fn make<'db>(db: &'db impl Needs, input: Input) -> salsa::Detached<Maker<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     Maker::new(db, *input.n(db))
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked]
@@ -267,7 +277,7 @@ fn the_walker_says_the_memos_in_the_slots_of_interned_values_and_tracked_structs
     pair_of_key(&db, key);
     let input = Input::new(&db, 2000);
     let maker = make(&db, input);
-    pair_of_maker(&db, *maker);
+    pair_of_maker(&db, *maker.to_db(&db));
 
     let mut seen = Seen::default();
     salsa::Database::trace_handles(&mut db, &mut seen);

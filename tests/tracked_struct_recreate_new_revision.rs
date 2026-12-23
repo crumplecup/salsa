@@ -32,12 +32,21 @@ struct TrackedStruct<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn tracked_fn(db: &impl Needs, input: MyInput) -> Option<TrackedStruct<'_>> {
-    if input.field(db) == 1 {
-        Some(TrackedStruct::new(db, 1))
-    } else {
-        None
-    }
+fn tracked_fn(
+    db: &impl Needs,
+    input: MyInput,
+) -> Option<salsa::Detached<TrackedStruct<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
+            if input.field(db) == 1 {
+                Some(TrackedStruct::new(db, 1))
+            } else {
+                None
+            }
+        }
+        .map(|made| query.detach(query.adopt(made).unwrap()))
+    })
+    .unwrap()
 }
 
 #[test]

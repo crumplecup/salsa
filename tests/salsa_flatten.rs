@@ -1459,13 +1459,18 @@ struct Shaped<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn shaped<'db>(db: &'db impl Needs, group: Group) -> Shaped<'db> {
+fn shaped<'db>(db: &'db impl Needs, group: Group) -> salsa::Detached<Shaped<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     Shaped::new(db, shape(db, group))
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn shaped_fingerprint(db: &impl Needs, group: Group) -> usize {
-    *shaped(db, group).count(db)
+    *shaped(db, group).to_db(db).count(db)
 }
 
 static READ_THROUGH_A_STRUCT: AtomicUsize = AtomicUsize::new(0);
@@ -1474,7 +1479,7 @@ static READ_THROUGH_A_STRUCT: AtomicUsize = AtomicUsize::new(0);
 #[salsa::tracked(returns(copy), persist)]
 fn sized_through_a_struct<'db>(db: &'db impl Needs, group: Group, key: Key<'db>) -> usize {
     READ_THROUGH_A_STRUCT.fetch_add(1, Ordering::SeqCst);
-    *shaped(db, group).count(db) + key.n(db)
+    *shaped(db, group).to_db(db).count(db) + key.n(db)
 }
 
 /// How many queries that read a tracked struct's field ran again after `edit`, with `shaped`

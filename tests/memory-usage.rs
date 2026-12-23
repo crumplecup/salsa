@@ -49,19 +49,34 @@ struct MyInterned<'db> {
 }
 
 #[salsa::tracked(returns(clone))]
-fn input_to_interned(db: &impl Needs, input: MyInput) -> MyInterned<'_> {
+fn input_to_interned(db: &impl Needs, input: MyInput) -> salsa::Detached<MyInterned<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     MyInterned::new(db, input.field(db))
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
-fn input_to_tracked(db: &impl Needs, input: MyInput) -> MyTracked<'_> {
+fn input_to_tracked(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     MyTracked::new(db, input.field(db))
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
-fn maybe_input_to_tracked(db: &impl Needs, input: MyInput) -> Option<MyTracked<'_>> {
+fn maybe_input_to_tracked(db: &impl Needs, input: MyInput) -> Option<salsa::Detached<MyTracked<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
     let field = input.field(db);
     (!field.is_empty()).then(|| MyTracked::new(db, field))
+}.map(|made| query.detach(query.adopt(made).unwrap()))
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
@@ -597,9 +612,9 @@ fn structs_that_hold_memos_are_measured_through_their_slots() {
     let input = MyInput::new(&db, "a".repeat(10));
     assert_eq!(input_to_length(&db, input), 10);
     let tracked = input_to_tracked(&db, input);
-    assert_eq!(tracked_field_length(&db, tracked), 10);
+    assert_eq!(tracked_field_length(&db, tracked.to_db(&db)), 10);
     let interned = input_to_interned(&db, input);
-    assert_eq!(interned_field_length(&db, interned), 10);
+    assert_eq!(interned_field_length(&db, interned.to_db(&db)), 10);
 
     let memory_usage = salsa::MemoryUsageExt::memory_usage(&mut db);
     for name in ["MyInput", "MyTracked", "MyInterned"] {

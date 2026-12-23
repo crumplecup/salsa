@@ -53,24 +53,34 @@ struct Node<'db> {
 
 /// An output that owns heap data and holds the database lifetime through a handle.
 #[salsa::tracked(returns(ref))]
-fn names<'db>(db: &'db impl Needs, input: Input) -> Vec<Name<'db>> {
+fn names<'db>(db: &'db impl Needs, input: Input) -> Vec<salsa::Detached<Name<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
     (0..*input.n(db))
         .map(|i| Name::new(db, format!("{}{i}", input.text(db)), vec![i.to_string(); i]))
         .collect()
+}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+    })
+    .unwrap()
 }
 
 #[salsa::tracked]
-fn node<'db>(db: &'db impl Needs, input: Input) -> Node<'db> {
+fn node<'db>(db: &'db impl Needs, input: Input) -> salsa::Detached<Node<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     let name = names(db, input)
         .first()
         .copied()
-        .unwrap_or_else(|| Name::new(db, String::new(), Vec::new()));
+        .unwrap_or_else(|| Name::new(db, String::new(), Vec::new()).to_db(db));
     Node::new(
         db,
-        name,
+        name.to_db(db),
         (0..*input.n(db)).map(|i| format!("item {i}")).collect(),
         input.text(db).clone(),
     )
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(ref))]
@@ -78,9 +88,9 @@ fn summary(db: &impl Needs, input: Input) -> String {
     let node = node(db, input);
     format!(
         "{} {} {}",
-        node.name(db).text(db),
-        node.items(db).join(","),
-        node.label(db)
+        node.to_db(db).name(db).text(db),
+        node.to_db(db).items(db).join(","),
+        node.to_db(db).label(db)
     )
 }
 
@@ -119,12 +129,17 @@ struct Made<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn maker<'db>(db: &'db impl Needs, input: Input) -> Made<'db> {
+fn maker<'db>(db: &'db impl Needs, input: Input) -> salsa::Detached<Made<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     let made = Made::new(db, input.text(db).clone());
     if *input.n(db) != 0 {
         specified::specify(db, made, format!("specified {}", input.text(db)));
     }
     made
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(specify, returns(ref))]
@@ -138,20 +153,20 @@ fn an_assigned_origin_is_made_replaced_and_freed() {
     let input = Input::new(&db, 1, "x".to_owned());
 
     let made = maker(&db, input);
-    assert_eq!(specified(&db, made), "specified x");
+    assert_eq!(specified(&db, made.to_db(&db)), "specified x");
 
     // Specified again with other data: the assigned origin is replaced.
     input.set_text(&mut db).to("y".to_owned());
     let made = maker(&db, input);
-    assert_eq!(specified(&db, made), "specified y");
+    assert_eq!(specified(&db, made.to_db(&db)), "specified y");
 
     // No longer specified: the memo is computed, and the origin of the earlier one is dropped.
     input.set_n(&mut db).to(0);
     let made = maker(&db, input);
-    assert_eq!(specified(&db, made), "computed y");
+    assert_eq!(specified(&db, made.to_db(&db)), "computed y");
 
     // And specified once more, then the database is dropped with the origin live.
     input.set_n(&mut db).to(2);
     let made = maker(&db, input);
-    assert_eq!(specified(&db, made), "specified y");
+    assert_eq!(specified(&db, made.to_db(&db)), "specified y");
 }

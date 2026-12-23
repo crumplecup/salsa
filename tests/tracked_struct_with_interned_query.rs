@@ -33,8 +33,13 @@ struct Tracked<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_tracked(db: &impl Needs, input: MyInput) -> Tracked<'_> {
+fn query_tracked(db: &impl Needs, input: MyInput) -> salsa::Detached<Tracked<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     Tracked::new(db, format!("{value}", value = input.value(db)))
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(clone))]
@@ -48,7 +53,7 @@ fn execute() {
     let input = MyInput::new(&db, 1);
 
     let tracked = query_tracked(&db, input);
-    let joined = join(&db, tracked, "world".to_string());
+    let joined = join(&db, tracked.to_db(&db), "world".to_string());
 
     assert_eq!(joined, "1world");
 
@@ -57,7 +62,7 @@ fn execute() {
     input.set_value(&mut db).to(2);
 
     let tracked = query_tracked(&db, input);
-    let joined = join(&db, tracked, "world".to_string());
+    let joined = join(&db, tracked.to_db(&db), "world".to_string());
 
     assert_eq!(joined, "2world");
 
@@ -68,7 +73,7 @@ fn execute() {
     input.set_value(&mut db).to(3);
 
     let tracked = query_tracked(&db, input);
-    let joined = join(&db, tracked, "world".to_string());
+    let joined = join(&db, tracked.to_db(&db), "world".to_string());
 
     assert_eq!(joined, "3world");
 }

@@ -45,11 +45,16 @@ struct Db {
 impl Database for Db {}
 
 #[salsa::tracked(returns(ref))]
-fn cells(db: &impl Needs) -> Vec<Cell<'_>> {
+fn cells(db: &impl Needs) -> Vec<salsa::Detached<Cell<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
     let source = Source::get(db).value(db);
     (0..STRUCTS)
         .map(|name| Cell::new(db, name, if name == CHANGING { source } else { 0 }))
         .collect()
+}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+    })
+    .unwrap()
 }
 
 /// The entries of a map in the order they were written: what a chunk is cut from.

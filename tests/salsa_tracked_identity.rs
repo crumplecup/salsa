@@ -61,35 +61,55 @@ const MODULES: usize = 8;
 
 /// Not saved. Makes the modules, in a query of its own, as a definition map makes its modules.
 #[salsa::tracked(returns(ref))]
-fn modules(db: &impl Needs) -> Vec<Module<'_>> {
+fn modules(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
     let source = Source::get(db).value(db);
     (0..MODULES)
         .map(|n| Module::new(db, n, source + n))
         .collect()
+}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+    })
+    .unwrap()
 }
 
 /// Not saved, and makes the modules the same query makes, under the same identities.
 #[salsa::tracked(returns(ref))]
-fn the_same_modules(db: &impl Needs) -> Vec<Module<'_>> {
+fn the_same_modules(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
     let source = Source::get(db).value(db);
     (0..MODULES)
         .map(|n| Module::new(db, n, source + n))
         .collect()
+}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+    })
+    .unwrap()
 }
 
 /// Not saved either, and makes modules under other names: other identities.
 #[salsa::tracked(returns(ref))]
-fn renamed_modules(db: &impl Needs) -> Vec<Module<'_>> {
+fn renamed_modules(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
     let source = Source::get(db).value(db);
     (0..MODULES)
         .map(|n| Module::new(db, n + 1000, source + n))
         .collect()
+}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+    })
+    .unwrap()
 }
 
 /// Saved, and holds the id of one of the modules, as an index of impls holds a module's.
 #[salsa::tracked(persist, returns(copy))]
-fn mentions(db: &impl Needs) -> Module<'_> {
+fn mentions(db: &impl Needs) -> salsa::Detached<Module<'static>, _> {
+    salsa::with_query(db, |query| {
+        {
     modules(db)[3]
+}
+    })
+    .unwrap()
 }
 
 /// What a query that was not saved makes when it runs again in the process that restored the
@@ -118,7 +138,7 @@ fn after_a_restore(naming: Naming) -> (bool, bool) {
         Naming::AsBefore | Naming::TakenByAnother => modules(&restored)[3],
         Naming::Renamed => renamed_modules(&restored)[3],
     };
-    (kept == again, kept.size(&restored) == again.size(&restored))
+    (kept == again, kept.to_db(&db).size(&restored) == again.to_db(&db).size(&restored))
 }
 
 #[test]

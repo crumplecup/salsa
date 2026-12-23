@@ -51,8 +51,8 @@ fn bad_equality_cannot_expose_unvalidated_interned_data() {
     let mut db = TestDb::default();
     let input = Input::new(&db, 0);
     let a = consumer(&db, input);
-    assert_eq!(a.value(&db), 0);
-    let a_id = a.as_id();
+    assert_eq!(a.to_db(&db).value(&db), 0);
+    let a_id = a.id();
 
     // The producer now interns B instead of A, but the wrappers compare equal.
     input.set_value(&mut db).to(1);
@@ -62,13 +62,18 @@ fn bad_equality_cannot_expose_unvalidated_interned_data() {
 
     // Backdating preserves the consumer's cached A without validating A in this revision.
     let cached_a = consumer(&db, input);
-    assert_eq!(cached_a.as_id(), a_id);
-    cached_a.value(&db);
+    assert_eq!(cached_a.id(), a_id);
+    cached_a.to_db(&db).value(&db);
 }
 
 #[salsa::tracked(returns(copy))]
-fn consumer<'db>(db: &'db impl Needs, input: Input) -> Value<'db> {
+fn consumer<'db>(db: &'db impl Needs, input: Input) -> salsa::Detached<Value<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     producer(db, input).value
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]

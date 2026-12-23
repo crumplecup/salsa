@@ -240,7 +240,9 @@ struct IterationNode<'db> {
 /// 4. Third iteration (only for variant=1): returns `[iter_0, iter_1, iter_2]`
 /// 5. Further iterations: no change, fixpoint reached
 #[salsa::tracked(returns(clone), cycle_initial=initial_with_structs)]
-fn create_tracked_in_cycle(db: &impl Needs, input: GraphInput) -> Vec<IterationNode<'_>> {
+fn create_tracked_in_cycle(db: &impl Needs, input: GraphInput) -> Vec<salsa::Detached<IterationNode<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
     // Check if we should create more nodes based on the input.
     let variant = input.fixpoint_variant(db);
 
@@ -266,14 +268,17 @@ fn create_tracked_in_cycle(db: &impl Needs, input: GraphInput) -> Vec<IterationN
                     db,
                     format!("iter_{}", nodes.len()),
                     nodes.len(),
-                ));
+                ).to_db(db));
                 nodes
             } else {
                 // Reached the limit.
                 previous
-            }
+            }.into_iter().map(|kept| kept.to_db(db)).collect::<Vec<_>>()
         }
     }
+}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+    })
+    .unwrap()
 }
 
 fn initial_with_structs<'db>(
@@ -298,9 +303,9 @@ fn test_cycle_with_fixpoint_structs() {
     // First iteration: previous is empty [], so we get [iter_0]
     // Second iteration: previous is [iter_0], so we get [iter_0, iter_1]
     // Third iteration: previous is [iter_0, iter_1], so we get [iter_0, iter_1, iter_2]
-    assert_eq!(nodes[0].name(&db), "iter_0");
-    assert_eq!(nodes[1].name(&db), "iter_1");
-    assert_eq!(nodes[2].name(&db), "iter_2");
+    assert_eq!(nodes[0].to_db(&db).name(&db), "iter_0");
+    assert_eq!(nodes[1].to_db(&db).name(&db), "iter_1");
+    assert_eq!(nodes[2].to_db(&db).name(&db), "iter_2");
 
     // Clear logs to focus on the change.
     db.clear_logs();
@@ -312,8 +317,8 @@ fn test_cycle_with_fixpoint_structs() {
     // Re-query - this should handle the tracked struct changes properly.
     let nodes = create_tracked_in_cycle(&db, input);
     assert_eq!(nodes.len(), 2);
-    assert_eq!(nodes[0].name(&db), "iter_0");
-    assert_eq!(nodes[1].name(&db), "iter_1");
+    assert_eq!(nodes[0].to_db(&db).name(&db), "iter_0");
+    assert_eq!(nodes[1].to_db(&db).name(&db), "iter_1");
 
     // Check the logs to ensure proper execution and struct management.
     // We should see the third struct (iter_2) being discarded.

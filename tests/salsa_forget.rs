@@ -52,12 +52,17 @@ struct Db {
 impl Database for Db {}
 
 #[salsa::tracked(returns(ref))]
-fn modules<'db>(db: &'db impl Needs, switch: Switch) -> Vec<Module<'db>> {
+fn modules<'db>(db: &'db impl Needs, switch: Switch) -> Vec<salsa::Detached<Module<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
     let mut found = vec![Module::new(db, "a".to_owned())];
     if switch.on(db) {
         found.push(Module::new(db, "b".to_owned()));
     }
     found
+}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+    })
+    .unwrap()
 }
 
 /// What is known of an item: it reads the switch, so it is stale when the switch is written, and the name of
@@ -102,14 +107,14 @@ fn a_tracked_struct_says_whether_it_exists_deleted_or_replaced_without_being_rea
     let b = {
         let all = modules(&db, switch);
         assert_eq!(
-            salsa::Database::existence(&db, all[0].as_id()),
+            salsa::Database::existence(&db, all[0].id()),
             Existence::Exists
         );
         assert_eq!(
-            salsa::Database::existence(&db, all[1].as_id()),
+            salsa::Database::existence(&db, all[1].id()),
             Existence::Exists
         );
-        all[1].as_id()
+        all[1].id()
     };
 
     // `b` is not made again: it is deleted, and asking says so; its fields are not read.
@@ -119,7 +124,7 @@ fn a_tracked_struct_says_whether_it_exists_deleted_or_replaced_without_being_rea
 
     // Made again, it takes the slot back with the next generation: the old id is not the new struct.
     switch.set_on(&mut db).to(true);
-    let again = modules(&db, switch)[1].as_id();
+    let again = modules(&db, switch)[1].id();
     assert_ne!(again, b);
     assert_eq!(salsa::Database::existence(&db, again), Existence::Exists);
     assert_eq!(salsa::Database::existence(&db, b), Existence::Replaced);
@@ -241,7 +246,7 @@ fn a_read_of_a_tracked_struct_that_is_gone_says_which_before_it_fails() {
     // An item of the module that will be gone, which nothing has asked about yet.
     let (b, item) = {
         let all = modules(&db, switch);
-        (all[1].as_id(), Item::new(&db, all[1], 9).as_id())
+        (all[1].id(), Item::new(&db, all[1], 9).as_id())
     };
     switch.set_on(&mut db).to(false);
     assert_eq!(modules(&db, switch).len(), 1);

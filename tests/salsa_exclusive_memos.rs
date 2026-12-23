@@ -57,13 +57,18 @@ fn payload<'db>(db: &'db impl Needs, key: Key<'db>) -> Vec<u32> {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn maker(db: &impl Needs) -> Cell<'_> {
+fn maker(db: &impl Needs) -> salsa::Detached<Cell<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     Cell::new(db, 0, Setting::get(db).value(db) / 10)
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(persist, returns(copy))]
 fn observed(db: &impl Needs) -> u32 {
-    *maker(db).value(db)
+    *maker(db).to_db(db).value(db)
 }
 
 #[salsa::db(jars(Setting, Key<'static>, Cell<'static>, ReusableKey<'static>, payload, maker, observed, mixed_value, reusable_key, key_number, read_reusable_number, paired_value, untracked_value, assigned_value, assigned_cell, persisted_reusable_number, native_double, persisted_double, native_cell_value, persisted_cell_value, persisted_tracked_value), events(Executions))]
@@ -173,7 +178,7 @@ fn invalidation_retains_output_identity_but_requires_replay_after_save_and_resto
     let mut db = Db::default();
     let setting = Setting::new(&db, 1);
     assert_eq!(observed(&db), 0);
-    let output = maker(&db).as_id();
+    let output = maker(&db).id();
     db.record_memo_layer();
     setting.set_value(&mut db).to(20);
     assert_eq!(observed(&db), 2);
@@ -214,7 +219,7 @@ fn invalidation_retains_output_identity_but_requires_replay_after_save_and_resto
             .is_empty()
     );
     assert_eq!(observed(&restored), 0);
-    assert_eq!(maker(&restored).as_id(), output);
+    assert_eq!(maker(&restored).id(), output);
     assert!(
         restored.execution_count() > 0,
         "the invalidated maker must replay"
@@ -243,10 +248,10 @@ fn inspection_covers_each_supertype_leaf_and_rejects_mismatched_memo_keys() {
     let setting = Setting::new(&db, 10);
     let key = Key::new(&db, 7);
     let cell = maker(&db);
-    let ids = [key.as_id(), setting.as_id(), cell.as_id()];
+    let ids = [key.as_id(), setting.as_id(), cell.id()];
     assert_eq!(mixed_value(&db, MixedKey::Key(key)), 7);
     assert_eq!(mixed_value(&db, MixedKey::Setting(setting)), 10);
-    assert_eq!(mixed_value(&db, MixedKey::Cell(cell)), 1);
+    assert_eq!(mixed_value(&db, MixedKey::Cell(cell.to_db(&db))), 1);
     payload(&db, key);
     let query = db.execution_key("mixed_value").ingredient_index();
     let memo_keys: Vec<_> = db
@@ -297,8 +302,13 @@ struct ReusableKey<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn reusable_key(db: &impl Needs) -> ReusableKey<'_> {
+fn reusable_key(db: &impl Needs) -> salsa::Detached<ReusableKey<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     ReusableKey::new(db, ReusableNumber(Setting::get(db).value(db)))
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
@@ -308,7 +318,7 @@ fn key_number(db: &impl Needs, key: ReusableKey<'_>) -> u32 {
 
 #[salsa::tracked(returns(copy))]
 fn read_reusable_number(db: &impl Needs) -> u32 {
-    key_number(db, reusable_key(db))
+    key_number(db, reusable_key(db).to_db(db))
 }
 
 #[test]
@@ -317,7 +327,7 @@ fn certification_retains_interned_dependencies_like_ordinary_verification() {
         let mut db = Db::default();
         Setting::new(&db, 0);
         assert_eq!(read_reusable_number(&db), 0);
-        let first_id = reusable_key(&db).as_id();
+        let first_id = reusable_key(&db).id();
         db.synthetic_write(salsa::Durability::LOW);
         if certify {
             let report = db.certify_unchanged_memos();
@@ -336,16 +346,16 @@ fn passive_inspection_preserves_slot_reuse_while_field_enumeration_keeps_slots_a
     let mut db = Db::default();
     let setting = Setting::new(&db, 0);
     let first = reusable_key(&db);
-    assert_eq!(key_number(&db, first), 0);
-    let first_id = first.as_id();
+    assert_eq!(key_number(&db, first.to_db(&db)), 0);
+    let first_id = first.id();
     let old_memo = db.execution_key("key_number");
     setting.set_value(&mut db).to(1);
     assert_eq!(db.memo_keys(&["key_number"]), [first_id]);
     db.certify_unchanged_memos();
     let second = reusable_key(&db);
-    assert_eq!(second.as_id(), first_id.next_generation().unwrap());
-    assert_eq!(key_number(&db, second), 1);
-    let second_id = second.as_id();
+    assert_eq!(second.id(), first_id.next_generation().unwrap());
+    assert_eq!(key_number(&db, second.to_db(&db)), 1);
+    let second_id = second.id();
     {
         let current_memo = db.execution_key("key_number");
         let memos = db.zalsa_mut_for_inspection().exclusive_memos();
@@ -363,8 +373,8 @@ fn passive_inspection_preserves_slot_reuse_while_field_enumeration_keeps_slots_a
     .collect::<Vec<_>>();
     assert_eq!(entries.len(), 1);
     let third = reusable_key(&db);
-    assert_ne!(third.as_id(), second_id.next_generation().unwrap());
-    assert_eq!(key_number(&db, third), 2);
+    assert_ne!(third.id(), second_id.next_generation().unwrap());
+    assert_eq!(key_number(&db, third.to_db(&db)), 2);
 }
 
 #[test]
@@ -373,8 +383,8 @@ fn bulk_payload_access_preserves_idle_slot_reuse_and_rejects_stale_generations()
         let mut db = Db::default();
         let setting = Setting::new(&db, 0);
         let first = reusable_key(&db);
-        let first_id = first.as_id();
-        assert_eq!(key_number(&db, first), 0);
+        let first_id = first.id();
+        assert_eq!(key_number(&db, first.to_db(&db)), 0);
         setting.set_value(&mut db).to(1);
         let revision = current_revision(&db);
         let executions = db.execution_count();
@@ -389,9 +399,9 @@ fn bulk_payload_access_preserves_idle_slot_reuse_and_rejects_stale_generations()
         // Neither counting nor dropping may keep the idle slot alive. Reusing
         // it also exercises pointers retained by the interner under Miri.
         let second = reusable_key(&db);
-        let second_id = second.as_id();
+        let second_id = second.id();
         assert_eq!(second_id, first_id.next_generation().unwrap());
-        assert_eq!(key_number(&db, second), 1);
+        assert_eq!(key_number(&db, second.to_db(&db)), 1);
         let executions = db.execution_count();
         db.values_in_memory_for_inputs(
             &[first_id, first_id],
@@ -419,7 +429,7 @@ fn bulk_payload_access_preserves_idle_slot_reuse_and_rejects_stale_generations()
         );
         assert_eq!(dropped, 1);
         assert_eq!(db.execution_count(), executions);
-        assert_eq!(key_number(&db, reusable_key(&db)), 1);
+        assert_eq!(key_number(&db, reusable_key(&db).to_db(&db)), 1);
         assert_eq!(db.execution_count(), executions + 1);
     }
 }
@@ -435,10 +445,10 @@ fn bulk_payload_access_covers_supertype_leaves_and_generated_argument_keys() {
     let setting = Setting::new(&db, 10);
     let key = Key::new(&db, 7);
     let cell = maker(&db);
-    let inputs = [setting.as_id(), key.as_id(), cell.as_id(), setting.as_id()];
+    let inputs = [setting.as_id(), key.as_id(), cell.id(), setting.as_id()];
     assert_eq!(mixed_value(&db, MixedKey::Setting(setting)), 10);
     assert_eq!(mixed_value(&db, MixedKey::Key(key)), 7);
-    assert_eq!(mixed_value(&db, MixedKey::Cell(cell)), 1);
+    assert_eq!(mixed_value(&db, MixedKey::Cell(cell.to_db(&db))), 1);
     assert_eq!(paired_value(&db, setting, key), 17);
     let executions = db.execution_count();
     let queries = &["mixed_value", "paired_value"];
@@ -480,8 +490,8 @@ fn bulk_payload_access_does_not_freeze_unverified_tracked_fields() {
     let mut db = Db::default();
     let setting = Setting::new(&db, 1);
     let cell = maker(&db);
-    let id = cell.as_id();
-    assert_eq!(persisted_tracked_value(&db, cell), 0);
+    let id = cell.id();
+    assert_eq!(persisted_tracked_value(&db, cell.to_db(&db)), 0);
     setting.set_value(&mut db).to(20);
     let executions = db.execution_count();
     for drop in [false, true] {
@@ -493,8 +503,8 @@ fn bulk_payload_access_does_not_freeze_unverified_tracked_fields() {
     }
     assert_eq!(db.execution_count(), executions);
     let cell = maker(&db);
-    assert_eq!(cell.as_id(), id);
-    assert_eq!(persisted_tracked_value(&db, cell), 2);
+    assert_eq!(cell.id(), id);
+    assert_eq!(persisted_tracked_value(&db, cell.to_db(&db)), 2);
     assert_eq!(db.execution_count(), executions + 2);
 }
 
@@ -510,10 +520,15 @@ fn assigned_value(_db: &impl Needs, _cell: Cell<'_>) -> u32 {
 }
 
 #[salsa::tracked(returns(copy))]
-fn assigned_cell(db: &impl Needs) -> Cell<'_> {
+fn assigned_cell(db: &impl Needs) -> salsa::Detached<Cell<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     let cell = Cell::new(db, 1, 0);
     assigned_value::specify(db, cell, 17);
     cell
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[test]
@@ -521,7 +536,7 @@ fn bulk_payload_drop_retains_values_that_cannot_be_recomputed() {
     let mut db = Db::default();
     Setting::new(&db, 3);
     assert_eq!(untracked_value(&db), 3);
-    assert_eq!(assigned_value(&db, assigned_cell(&db)), 17);
+    assert_eq!(assigned_value(&db, assigned_cell(&db).to_db(&db)), 17);
     let executions = db.execution_count();
     let queries = &["untracked_value", "assigned_value"];
     for drop in [false, true, false] {
@@ -533,7 +548,7 @@ fn bulk_payload_drop_retains_values_that_cannot_be_recomputed() {
         assert_eq!(found, [("assigned_value", 1), ("untracked_value", 1)]);
     }
     assert_eq!(untracked_value(&db), 3);
-    assert_eq!(assigned_value(&db, assigned_cell(&db)), 17);
+    assert_eq!(assigned_value(&db, assigned_cell(&db).to_db(&db)), 17);
     assert_eq!(db.execution_count(), executions);
 }
 
@@ -548,7 +563,7 @@ fn closure_verification_retains_idle_dependency_keys_like_ordinary_verification(
         let mut db = Db::default();
         Setting::new(&db, 0);
         assert_eq!(persisted_reusable_number(&db), 0);
-        let first_id = reusable_key(&db).as_id();
+        let first_id = reusable_key(&db).id();
         db.synthetic_write(salsa::Durability::LOW);
         if by_closure {
             salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
@@ -603,7 +618,7 @@ fn native_cell_value<'db>(db: &'db impl Needs, cell: Cell<'db>) -> u32 {
 
 #[salsa::tracked(persist, returns(copy))]
 fn persisted_cell_value(db: &impl Needs) -> u32 {
-    native_cell_value(db, maker(db))
+    native_cell_value(db, maker(db).to_db(db))
 }
 
 #[test]
@@ -625,7 +640,7 @@ fn persisted_tracked_value<'db>(db: &'db impl Needs, cell: Cell<'db>) -> u32 {
 fn closure_verification_leaves_tracked_keys_to_their_creators_and_preserves_reuse() {
     let mut db = Db::default();
     let setting = Setting::new(&db, 1);
-    assert_eq!(persisted_tracked_value(&db, maker(&db)), 0);
+    assert_eq!(persisted_tracked_value(&db, maker(&db).to_db(&db)), 0);
     let executions = db.execution_count();
     setting.set_value(&mut db).to(2);
     salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
@@ -634,7 +649,7 @@ fn closure_verification_leaves_tracked_keys_to_their_creators_and_preserves_reus
         executions,
         "the bulk walk runs nothing"
     );
-    assert_eq!(persisted_tracked_value(&db, maker(&db)), 0);
+    assert_eq!(persisted_tracked_value(&db, maker(&db).to_db(&db)), 0);
     assert_eq!(
         db.execution_count(),
         executions + 1,
@@ -642,5 +657,5 @@ fn closure_verification_leaves_tracked_keys_to_their_creators_and_preserves_reus
     );
     setting.set_value(&mut db).to(20);
     salsa::PersistenceExt::verify_persisted_memos_by_closure_part(&db, 0, 1);
-    assert_eq!(persisted_tracked_value(&db, maker(&db)), 2);
+    assert_eq!(persisted_tracked_value(&db, maker(&db).to_db(&db)), 2);
 }

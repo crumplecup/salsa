@@ -915,7 +915,7 @@ fn a_panicking_old_value_destructor_cannot_leave_old_allocation_caches() {
     let mut db = populated(7);
     Droppable::new(&db, DropBomb { armed: true });
     let old = Entry::new(&db, 100);
-    assert_eq!(node(&db, old).value(&db), 100);
+    assert_eq!(node(&db, old).to_db(&db).value(&db), 100);
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         salsa::PersistenceExt::try_deserialize(
             &mut db,
@@ -932,7 +932,7 @@ fn a_panicking_old_value_destructor_cannot_leave_old_allocation_caches() {
     assert_eq!(read(&db), 42);
     for value in 0..32 {
         let input = Entry::new(&db, value);
-        assert_eq!(node(&db, input).value(&db), value);
+        assert_eq!(node(&db, input).to_db(&db).value(&db), value);
     }
 }
 
@@ -951,8 +951,13 @@ struct Node<'db> {
     value: u32,
 }
 #[salsa::tracked(persist, returns(copy))]
-fn node(db: &impl Needs, entry: Entry) -> Node<'_> {
+fn node(db: &impl Needs, entry: Entry) -> salsa::Detached<Node<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     Node::new(db, entry.value(db))
+}).unwrap())
+    })
+    .unwrap()
 }
 #[derive(Default)]
 struct LruCalls(std::sync::atomic::AtomicUsize);
@@ -968,25 +973,25 @@ fn lru_value(db: &impl Needs, entry: Entry) -> String {
 fn replacement_retains_host_eviction_policy_and_rebuilds_allocation_caches() {
     let mut source = Db::default();
     let first = Entry::new(&source, 41);
-    assert_eq!(node(&source, first).value(&source), 41);
+    assert_eq!(node(&source, first).to_db(db).value(&source), 41);
     Token::new(&source, "incoming");
     let bytes = rmp_serde::to_vec(&salsa::PersistenceExt::as_serialize(&mut source)).unwrap();
     drop(source);
     let mut db = Db::default();
     // Populate both the old input and interned per-thread page caches.
     let old = Entry::new(&db, 7);
-    assert_eq!(node(&db, old).value(&db), 7);
+    assert_eq!(node(&db, old).to_db(&db).value(&db), 7);
     Token::new(&db, "old");
     lru_value::set_lru_capacity(&mut db, 0); // unlimited, overriding the declaration's eight
     salsa::PersistenceExt::try_deserialize(&mut db, &mut rmp_serde::Deserializer::new(&bytes[..]))
         .unwrap();
-    assert_eq!(node(&db, first).value(&db), 41);
+    assert_eq!(node(&db, first).to_db(&db).value(&db), 41);
     let token = Token::new(&db, "incoming");
     assert_eq!(token.text(&db), "incoming");
     let entries: Vec<_> = (0..32).map(|value| Entry::new(&db, value)).collect();
     for (value, &entry) in entries.iter().enumerate() {
         assert_eq!(entry.value(&db), value as u32);
-        assert_eq!(node(&db, entry).value(&db), value as u32);
+        assert_eq!(node(&db, entry).to_db(&db).value(&db), value as u32);
         assert_eq!(lru_value(&db, entry), value.to_string());
         Token::new(&db, value.to_string());
     }

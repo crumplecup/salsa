@@ -69,10 +69,10 @@ fn panic_during_memo_cleanup_leaves_slot_reusable() {
     let mut db = database(OnDiscard::PanicOnce(panic_once));
     let input = Input::new(&db, 0);
     let old = intern(&db, input);
-    let old_id = old.as_id();
+    let old_id = old.id();
     // Both memos own the same payload. Whichever callback panics first,
     // unwinding must also drop the memo that hasn't been visited.
-    let old_payload = Arc::downgrade(shared_payload(&db, old));
+    let old_payload = Arc::downgrade(shared_payload(&db, old.to_db(&db)));
     assert_eq!(old_payload.strong_count(), 2);
     input.set_value(&mut db).to(1);
 
@@ -80,9 +80,9 @@ fn panic_during_memo_cleanup_leaves_slot_reusable() {
     assert_eq!(old_payload.strong_count(), 0);
 
     let replacement = intern(&db, input);
-    assert_eq!(replacement.as_id(), old_id.next_generation().unwrap());
-    assert_eq!(replacement.value(&db), SameShard(1));
-    assert_eq!(shared_payload(&db, replacement).as_ref(), "1");
+    assert_eq!(replacement.id(), old_id.next_generation().unwrap());
+    assert_eq!(replacement.to_db(&db).value(&db), SameShard(1));
+    assert_eq!(shared_payload(&db, replacement.to_db(&db)).as_ref(), "1");
 }
 
 fn assert_unpublished_during_cleanup(non_reusable: bool) {
@@ -94,8 +94,8 @@ fn assert_unpublished_during_cleanup(non_reusable: bool) {
     });
     let input = Input::new(&db, 0);
     let old = intern(&db, input);
-    let old_id = old.as_id();
-    payload(&db, old);
+    let old_id = old.id();
+    payload(&db, old.to_db(&db));
     input.set_value(&mut db).to(1);
 
     let writer_db = db.clone();
@@ -104,7 +104,7 @@ fn assert_unpublished_during_cleanup(non_reusable: bool) {
             // Values interned outside queries are non-reusable.
             Value::new(&writer_db, SameShard(1))
         } else {
-            intern(&writer_db, input)
+            intern(&writer_db, input).to_db(&db)
         };
         assert_eq!(replacement.value(&writer_db), SameShard(1));
         replacement.as_id()
@@ -174,8 +174,13 @@ fn database(on_discard: OnDiscard) -> TestDb {
 }
 
 #[salsa::tracked(returns(copy))]
-fn intern(db: &impl Needs, input: Input) -> Value<'_> {
+fn intern(db: &impl Needs, input: Input) -> salsa::Detached<Value<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     Value::new(db, SameShard(input.value(db)))
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(ref))]

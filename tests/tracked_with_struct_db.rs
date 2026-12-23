@@ -43,16 +43,21 @@ enum MyList<'db> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn create_tracked_list(db: &impl Needs, input: MyInput) -> MyTracked<'_> {
+fn create_tracked_list(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     let t0 = MyTracked::new(db, input, MyList::None);
     MyTracked::new(db, input, MyList::Next(t0))
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[test]
 fn execute() {
     TestDb::default().attach(|db| {
         let input = MyInput::new(db, "foo".to_string());
-        let t0: MyTracked = create_tracked_list(db, input);
+        let t0: MyTracked = create_tracked_list(db, input).to_db(db);
         let t1 = create_tracked_list(db, input);
         expect_test::expect![[r#"
             MyTracked {
@@ -60,6 +65,6 @@ fn execute() {
             }
         "#]]
         .assert_debug_eq(&t0);
-        assert_eq!(t0, t1);
+        assert_eq!(t0, t1.to_db(db));
     })
 }

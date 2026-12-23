@@ -56,14 +56,19 @@ fn independent<'db>(db: &'db impl Needs, key: Key<'db>) -> String {
 }
 
 #[salsa::tracked(returns(ref))]
-fn keys(db: &impl Needs) -> Vec<Key<'_>> {
+fn keys(db: &impl Needs) -> Vec<salsa::Detached<Key<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
     (0..5).map(|n| Key::new(db, n)).collect()
+}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+    })
+    .unwrap()
 }
 
 fn populate(db: &Db) {
     for key in keys(db) {
-        derived(db, *key);
-        independent(db, *key);
+        derived(db, *key.to_db(db));
+        independent(db, *key.to_db(db));
     }
 }
 

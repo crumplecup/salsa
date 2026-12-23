@@ -329,8 +329,13 @@ fn looked_up<'db>(db: &'db impl Needs, name: Name<'db>) -> usize {
 }
 
 #[salsa::tracked(returns(copy))]
-fn one<'db>(db: &'db impl Needs) -> Name<'db> {
+fn one<'db>(db: &'db impl Needs) -> salsa::Detached<Name<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     Name::new(db, 1)
+}).unwrap())
+    })
+    .unwrap()
 }
 
 /// What a name holds now, said by the owner of the keys: a name nothing holds says so too.
@@ -376,14 +381,14 @@ fn lookups_of_a_second_flip(
     let mut db = Db::default();
     salsa::PersistenceExt::describe_keys(&mut db, NAMES, name_holds);
     let names = Names::new(&db, vec![(1, 10)]);
-    looked_up(&db, one(&db));
+    looked_up(&db, one(&db).to_db(&db));
     let mut said = 0;
     let mut lookups = 0;
     for held in [first, second] {
         salsa::Database::record_memo_layer(&mut db);
         write(&mut db, names, held);
         let before = LOOKUPS.load(Ordering::Relaxed);
-        said = looked_up(&db, one(&db));
+        said = looked_up(&db, one(&db).to_db(&db));
         lookups = LOOKUPS.load(Ordering::Relaxed) - before;
         salsa::PersistenceExt::keep_variants(&db);
         write(&mut db, names, vec![(1, 10)]);
@@ -478,7 +483,7 @@ fn a_result_that_read_a_key_that_is_not_a_slot_is_given_back_while_it_holds_what
     let mut db = Db::default();
     salsa::PersistenceExt::describe_keys(&mut db, NUMBERS, number_holds);
     let names = Names::new(&db, vec![(1, 10)]);
-    looked_up_by_number(&db, one(&db));
+    looked_up_by_number(&db, one(&db).to_db(&db));
     let mut said = 0;
     let mut lookups = 0;
     for held in [vec![(1, 20)], vec![(1, 20)]] {
@@ -489,7 +494,7 @@ fn a_result_that_read_a_key_that_is_not_a_slot_is_given_back_while_it_holds_what
             salsa::keyed::touch(&db, number_key(1));
         }
         let runs = LOOKUPS.load(Ordering::Relaxed);
-        said = looked_up_by_number(&db, one(&db));
+        said = looked_up_by_number(&db, one(&db).to_db(&db));
         lookups = LOOKUPS.load(Ordering::Relaxed) - runs;
         salsa::PersistenceExt::keep_variants(&db);
         names.set_held(&mut db).to(vec![(1, 10)]);
@@ -585,8 +590,13 @@ struct Holder<'db> {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn holder(db: &impl Needs) -> Holder<'_> {
+fn holder(db: &impl Needs) -> salsa::Detached<Holder<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     Holder::new(db, Held::new(db, Setting::get(db).value(db)))
+}).unwrap())
+    })
+    .unwrap()
 }
 
 static HELD_RUNS: AtomicUsize = AtomicUsize::new(0);
@@ -596,13 +606,18 @@ const HELD: u32 = 2;
 
 /// The struct the holder holds, read as a module's cell is read: the handle unrecorded, and a key beside it.
 #[salsa::tracked(returns(copy), persist)]
-fn the_held(db: &impl Needs) -> Held<'_> {
+fn the_held(db: &impl Needs) -> salsa::Detached<Held<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     use salsa::plumbing::AsId as _;
     HELD_RUNS.fetch_add(1, Ordering::Relaxed);
     let holder = holder(db);
-    let (held, durability) = salsa::keyed::unrecorded(db, || holder.held(db));
-    salsa::keyed::read_of(db, HELD, holder.as_id(), holder.as_id(), durability);
+    let (held, durability) = salsa::keyed::unrecorded(db, || holder.to_db(db).held(db));
+    salsa::keyed::read_of(db, HELD, holder.id(), holder.id(), durability);
     held
+}).unwrap())
+    })
+    .unwrap()
 }
 
 /// A describer that says too little: that there is a struct, and not which.
@@ -614,13 +629,13 @@ fn something_is_held(_db: &impl Needs, _scope: salsa::Id, _key: salsa::Id) -> Op
 fn write_what_is_held(db: &mut Db, setting: Setting, value: usize) {
     use salsa::plumbing::AsId as _;
     setting.set_value(db).to(value);
-    let key = holder(db).as_id();
+    let key = holder(db).id();
     salsa::keyed::touch(db, key);
 }
 
 #[salsa::tracked(returns(copy))]
 fn identity_of_the_held(db: &impl Needs) -> usize {
-    *the_held(db).identity(db)
+    *the_held(db).to_db(db).identity(db)
 }
 
 #[test]
@@ -1245,12 +1260,17 @@ struct Made<'db> {
 /// A struct always, and another only under the flip's setting, as a crate's map makes a cell for each module and one more under a context that declares one. Each is told
 /// apart by what it is made for, as a module cell is.
 #[salsa::tracked(persist, returns(clone))]
-fn made(db: &impl Needs) -> Vec<Made<'_>> {
+fn made(db: &impl Needs) -> Vec<salsa::Detached<Made<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
     let mut made = vec![Made::new(db, 10)];
     if Setting::get(db).value(db) == 2 {
         made.push(Made::new(db, 20));
     }
     made
+}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+    })
+    .unwrap()
 }
 
 static READS_OF_THE_MADE: AtomicUsize = AtomicUsize::new(0);
@@ -1258,7 +1278,7 @@ static READS_OF_THE_MADE: AtomicUsize = AtomicUsize::new(0);
 #[salsa::tracked(returns(copy), persist)]
 fn reads_the_made(db: &impl Needs) -> usize {
     READS_OF_THE_MADE.fetch_add(1, Ordering::Relaxed);
-    made(db).iter().map(|made| made.holds(db)).sum()
+    made(db).iter().map(|made| made.to_db(db).holds(db)).sum()
 }
 
 #[test]
@@ -1335,8 +1355,13 @@ fn of_the_asked<'db>(db: &'db impl Needs, asked: Asked<'db>) -> usize {
 }
 
 #[salsa::tracked(returns(copy))]
-fn asked_key(db: &impl Needs) -> Asked<'_> {
+fn asked_key(db: &impl Needs) -> salsa::Detached<Asked<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     Asked::new(db, Setting::get(db).value(db))
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[test]
@@ -1346,8 +1371,8 @@ fn a_query_fingerprint_validates_an_idle_interned_key_first() {
     let mut db = Db::default();
     let setting = Setting::new(&db, 7);
     let key = asked_key(&db);
-    assert_eq!(of_the_asked(&db, key), 7);
-    let id = key.as_id();
+    assert_eq!(of_the_asked(&db, key.to_db(&db)), 7);
+    let id = key.id();
     setting.set_value(&mut db).to(8);
 
     // A shared set can put the function before the key's own validation edge.

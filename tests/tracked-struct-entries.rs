@@ -31,8 +31,12 @@ mod deleted {
     }
 
     #[salsa::tracked(returns(copy))]
-    fn maybe_entity(db: &impl Needs, input: Input) -> Option<Entity<'_>> {
-        input.enabled(db).then(|| Entity::new(db, 22))
+    fn maybe_entity(db: &impl Needs, input: Input) -> Option<salsa::Detached<Entity<'static>, _>> {
+        salsa::with_query(db, |query| {
+            { input.enabled(db).then(|| Entity::new(db, 22)) }
+                .map(|made| query.detach(query.adopt(made).unwrap()))
+        })
+        .unwrap()
     }
 
     #[test]
@@ -85,15 +89,18 @@ mod stale {
     }
 
     #[salsa::tracked(returns(copy))]
-    fn make_entity(db: &impl Needs, input: Input) -> Entity<'_> {
-        Entity::new(db, input.value(db))
+    fn make_entity(db: &impl Needs, input: Input) -> salsa::Detached<Entity<'static>, _> {
+        salsa::with_query(db, |query| {
+            query.detach(query.adopt({ Entity::new(db, input.value(db)) }).unwrap())
+        })
+        .unwrap()
     }
 
     #[test]
     fn stale_tracked_structs_remain_enumerated() {
         let mut db = TestDb::default();
         let input = Input::new(&db, 1);
-        assert_eq!(make_entity(&db, input).value(&db), 1);
+        assert_eq!(make_entity(&db, input).to_db(&db).value(&db), 1);
 
         input.set_value(&mut db).to(2);
 
@@ -104,6 +111,6 @@ mod stale {
             .count(),
             1
         );
-        assert_eq!(make_entity(&db, input).value(&db), 2);
+        assert_eq!(make_entity(&db, input).to_db(&db).value(&db), 2);
     }
 }

@@ -39,19 +39,24 @@ impl Database for Db {}
 
 /// Not saved. Makes the modules the source says: the second of four is not made when the source is 2.
 #[salsa::tracked(returns(ref))]
-fn modules(db: &impl Needs) -> Vec<Module<'_>> {
+fn modules(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
     let names: &[usize] = if Source::get(db).value(db) == 2 {
         &[0, 2, 3]
     } else {
         &[0, 1, 2, 3]
     };
     names.iter().map(|name| Module::new(db, *name)).collect()
+}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+    })
+    .unwrap()
 }
 
 fn ids(db: &Db) -> Vec<u64> {
     modules(db)
         .iter()
-        .map(|module| module.as_id().as_bits())
+        .map(|module| module.id().as_bits())
         .collect()
 }
 

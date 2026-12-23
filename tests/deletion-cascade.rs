@@ -44,7 +44,7 @@ fn final_result(db: &impl Needs, input: MyInput) -> u32 {
     db.push_log(format!("final_result({input:?})"));
     let mut sum = 0;
     for tracked_struct in create_tracked_structs(db, input) {
-        sum += contribution_from_struct(db, tracked_struct);
+        sum += contribution_from_struct(db, tracked_struct.to_db(db));
     }
     sum
 }
@@ -56,11 +56,16 @@ struct MyTracked<'db> {
 }
 
 #[salsa::tracked(returns(clone))]
-fn create_tracked_structs(db: &impl Needs, input: MyInput) -> Vec<MyTracked<'_>> {
+fn create_tracked_structs(db: &impl Needs, input: MyInput) -> Vec<salsa::Detached<MyTracked<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
     db.push_log(format!("intermediate_result({input:?})"));
     (0..input.field(db))
         .map(|i| MyTracked::new(db, i))
         .collect()
+}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]

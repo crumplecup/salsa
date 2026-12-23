@@ -444,7 +444,9 @@ fn specified_output<'db>(_db: &'db impl Needs, _scratch: Scratch<'db>) -> u32 {
 }
 
 #[salsa::tracked(returns(copy))]
-fn side_output_producer<'db>(db: &'db impl Needs, key: Key<'db>, offset: u32) -> Scratch<'db> {
+fn side_output_producer<'db>(db: &'db impl Needs, key: Key<'db>, offset: u32) -> salsa::Detached<Scratch<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     db.record("side_output_producer");
     let n = *key.n(db) + offset;
     let base = if Order::get(db).reversed(db) { 60 } else { 70 };
@@ -457,6 +459,9 @@ fn side_output_producer<'db>(db: &'db impl Needs, key: Key<'db>, offset: u32) ->
     }
     transient(db);
     scratch
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(persist, returns(copy))]
@@ -2305,8 +2310,8 @@ fn check_side_output_variant(db: &Db, bits: u32) {
     );
     for n in 0..2 {
         let scratch = side_output_producer(db, Key::new(db, n), 0);
-        assert_eq!(*scratch.n(db), 60 + n);
-        assert_eq!(specified_output(db, scratch), bits + n);
+        assert_eq!(*scratch.to_db(db).n(db), 60 + n);
+        assert_eq!(specified_output(db, scratch.to_db(db)), bits + n);
     }
 }
 

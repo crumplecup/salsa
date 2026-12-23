@@ -36,12 +36,17 @@ fn read_specified(db: &impl Needs, item: Item<'_>) -> u32 {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = initial)]
-fn cycle(db: &impl Needs) -> Option<Item<'_>> {
-    let item = cycle(db).unwrap_or_else(|| Item::new(db, ()));
+fn cycle(db: &impl Needs) -> Option<salsa::Detached<Item<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
+    let item = cycle(db).unwrap_or_else(|| Item::new(db, ()).to_db(db));
 
-    specified::specify(db, item, 42);
-    assert_eq!(read_specified(db, item), 42);
+    specified::specify(db, item.to_db(db), 42);
+    assert_eq!(read_specified(db, item.to_db(db)), 42);
     Some(item)
+}
+    })
+    .unwrap()
 }
 
 fn initial<'db>(

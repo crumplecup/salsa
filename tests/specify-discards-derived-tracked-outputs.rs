@@ -81,20 +81,30 @@ struct Child<'db> {
 }
 
 #[salsa::tracked(returns(copy), specify)]
-fn overridable<'db>(db: &'db impl Needs, owner: Owner<'db>) -> Child<'db> {
+fn overridable<'db>(db: &'db impl Needs, owner: Owner<'db>) -> salsa::Detached<Child<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     Child::new(db, owner.value(db) + 10)
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
-fn specify_over_derived_memo(db: &impl Needs, input: Input) -> Child<'_> {
+fn specify_over_derived_memo(db: &impl Needs, input: Input) -> salsa::Detached<Child<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     let owner = Owner::new(db, 1);
     if input.specify(db) {
         let replacement = Child::new(db, 99);
-        overridable::specify(db, owner, replacement);
+        overridable::specify(db, owner, replacement.to_db(db));
         replacement
     } else {
-        overridable(db, owner)
+        overridable(db, owner).to_db(db)
     }
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[test]
@@ -102,13 +112,13 @@ fn specify_discards_tracked_outputs_of_derived_memo() {
     let mut db = EventDatabase::default();
     let input = Input::new(&db, false);
 
-    assert_eq!(specify_over_derived_memo(&db, input).value(&db), 11);
+    assert_eq!(specify_over_derived_memo(&db, input).to_db(&db).value(&db), 11);
     assert_eq!(db.will_discard.load(Ordering::Relaxed), 0);
     assert_eq!(db.did_discard.load(Ordering::Relaxed), 0);
 
     input.set_specify(&mut db).to(true);
 
-    assert_eq!(specify_over_derived_memo(&db, input).value(&db), 99);
+    assert_eq!(specify_over_derived_memo(&db, input).to_db(&db).value(&db), 99);
     assert_eq!(db.will_discard.load(Ordering::Relaxed), 1);
     assert_eq!(db.did_discard.load(Ordering::Relaxed), 1);
 }

@@ -35,10 +35,16 @@ struct Entity<'db> {
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn maybe_entity(db: &impl Needs, input: Input) -> Option<Entity<'_>> {
-    input
-        .enabled(db)
-        .then(|| Entity::new(db, DELETED_VALUE.to_owned()))
+fn maybe_entity(db: &impl Needs, input: Input) -> Option<salsa::Detached<Entity<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
+            input
+                .enabled(db)
+                .then(|| Entity::new(db, DELETED_VALUE.to_owned()))
+        }
+        .map(|made| query.detach(query.adopt(made).unwrap()))
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy), persist)]

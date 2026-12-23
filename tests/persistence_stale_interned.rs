@@ -43,7 +43,7 @@ fn serialize_stale_interned_query_key() {
     let mut db = TestDb::default();
     let input = Input::new(&db, 1);
     let value = create(&db, input);
-    assert_eq!(payload(&db, value), 1);
+    assert_eq!(payload(&db, value.to_db(&db)), 1);
 
     db.synthetic_write(salsa::Durability::LOW);
     serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
@@ -98,7 +98,7 @@ fn restored_flattened_queries_validate_idle_interned_keys_before_reading_their_m
 fn restore_into_a_later_revision() {
     let mut source = TestDb::default();
     let input = Input::new(&source, 1);
-    assert_eq!(payload(&source, create(&source, input)), 1);
+    assert_eq!(payload(&source, create(&source, input).to_db(&db)), 1);
     let serialized =
         serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut source)).unwrap();
 
@@ -112,12 +112,17 @@ fn restore_into_a_later_revision() {
     )
     .unwrap();
 
-    assert_eq!(payload(&restored, create(&restored, input)), 1);
+    assert_eq!(payload(&restored, create(&restored, input).to_db(&db)), 1);
 }
 
 #[salsa::tracked(returns(copy), persist)]
-fn create(db: &impl Needs, input: Input) -> Value<'_> {
+fn create(db: &impl Needs, input: Input) -> salsa::Detached<Value<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     Value::new(db, input.value(db))
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy), persist)]

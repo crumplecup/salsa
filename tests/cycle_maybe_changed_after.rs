@@ -166,9 +166,14 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     }
 
     #[salsa::tracked(returns(copy))]
-    fn create_interned<'db>(db: &'db impl LocalNeeds, scope: Scope<'db>) -> ClassLiteral<'db> {
+    fn create_interned<'db>(db: &'db impl LocalNeeds, scope: Scope<'db>) -> salsa::Detached<ClassLiteral<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
         ClassLiteral::new(db, scope)
-    }
+    }).unwrap())
+    })
+    .unwrap()
+}
 
     #[derive(Eq, PartialEq, Debug, salsa::SalsaValue)]
     struct Index<'db> {
@@ -176,7 +181,9 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     }
 
     #[salsa::tracked(returns(copy), cycle_initial=head_initial)]
-    fn cycle_head(db: &impl LocalNeeds, input: Input) -> Option<ClassLiteral<'_>> {
+    fn cycle_head(db: &impl LocalNeeds, input: Input) -> Option<salsa::Detached<ClassLiteral<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
         let b = cycle_outer(db, input);
         tracing::info!("query_b = {b:?}");
 
@@ -185,6 +192,9 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
             Some(create_interned(db, index.scope))
         })
     }
+    })
+    .unwrap()
+}
 
     fn head_initial<'db>(
         _db: &'db impl LocalNeeds,
@@ -196,22 +206,32 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
     }
 
     #[salsa::tracked(returns(copy))]
-    fn cycle_outer(db: &impl LocalNeeds, input: Input) -> Option<ClassLiteral<'_>> {
+    fn cycle_outer(db: &impl LocalNeeds, input: Input) -> Option<salsa::Detached<ClassLiteral<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
         cycle_participant(db, input)
     }
+    })
+    .unwrap()
+}
 
     #[salsa::tracked(returns(copy))]
-    fn cycle_participant(db: &impl LocalNeeds, input: Input) -> Option<ClassLiteral<'_>> {
+    fn cycle_participant(db: &impl LocalNeeds, input: Input) -> Option<salsa::Detached<ClassLiteral<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
         let value = cycle_head(db, input);
         tracing::info!("cycle_head = {value:?}");
 
         if let Some(value) = value {
-            value.context(db);
+            value.to_db(db).context(db);
             Some(value)
         } else {
             None
         }
     }
+    })
+    .unwrap()
+}
 
     #[salsa::tracked(returns(ref))]
     fn index(db: &impl LocalNeeds, input: Input) -> Index<'_> {
@@ -229,7 +249,7 @@ fn nested_cycle_fewer_dependencies_in_first_iteration() {
         tracing::debug!("head: {head:?}, participant: {participant:?}");
 
         head.or(participant)
-            .map(|class| class.scope(db).field(db))
+            .map(|class| class.to_db(db).scope(db).field(db))
             .unwrap_or(0)
     }
 

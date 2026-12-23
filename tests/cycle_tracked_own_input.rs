@@ -88,7 +88,9 @@ fn infer_class(db: &impl Needs, node: ClassNode) -> Type<'_> {
 }
 
 #[salsa::tracked(returns(copy))]
-fn infer_type_param(db: &impl Needs, node: TypeParamNode) -> TypeParam<'_> {
+fn infer_type_param(db: &impl Needs, node: TypeParamNode) -> salsa::Detached<TypeParam<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     if let Some(constraint) = node.constraint(db) {
         // Reuse the type param from the class if any.
         // The example is a bit silly, because it's a reduction of what we have in Astral's type checker
@@ -105,6 +107,9 @@ fn infer_type_param(db: &impl Needs, node: TypeParamNode) -> TypeParam<'_> {
     } else {
         TypeParam::new(db, node.name(db).clone(), None)
     }
+}).unwrap())
+    })
+    .unwrap()
 }
 
 fn infer_class_initial<'db>(

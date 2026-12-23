@@ -41,8 +41,13 @@ fn initial(db: &impl Needs, _id: salsa::Id) -> Item<'_> {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |db, id, _| initial(db, id))]
-fn cycle(db: &impl Needs) -> Item<'_> {
+fn cycle(db: &impl Needs) -> salsa::Detached<Item<'static>, _> {
+    salsa::with_query(db, |query| {
+        {
     cycle(db)
+}
+    })
+    .unwrap()
 }
 
 #[test]
@@ -53,8 +58,13 @@ fn initializer_cannot_create_tracked_structs() {
 }
 
 #[salsa::tracked(returns(copy), cycle_result = initial)]
-fn fallback(db: &impl Needs) -> Item<'_> {
+fn fallback(db: &impl Needs) -> salsa::Detached<Item<'static>, _> {
+    salsa::with_query(db, |query| {
+        {
     fallback(db)
+}
+    })
+    .unwrap()
 }
 
 #[test]
@@ -76,16 +86,26 @@ fn specified(_db: &impl Needs, _item: Item<'_>) -> u32 {
 }
 
 #[salsa::tracked(returns(copy))]
-fn initial_item(db: &impl Needs, input: Input) -> Item<'_> {
+fn initial_item(db: &impl Needs, input: Input) -> salsa::Detached<Item<'static>, _> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt({
     let revision = input.revision(db);
     let item = Item::new(db, 42);
     specified::specify(db, item, revision);
     item
+}).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input| initial_item(db, input))]
-fn cycle_with_helper(db: &impl Needs, input: Input) -> Item<'_> {
+fn cycle_with_helper(db: &impl Needs, input: Input) -> salsa::Detached<Item<'static>, _> {
+    salsa::with_query(db, |query| {
+        {
     cycle_with_helper(db, input)
+}
+    })
+    .unwrap()
 }
 
 #[test]
@@ -93,13 +113,13 @@ fn initializer_can_return_tracked_structs_from_a_query() {
     let mut db = TestDb::default();
     let input = Input::new(&db, 0);
     let first = cycle_with_helper(&db, input);
-    let first_id = first.as_id();
-    assert_eq!(first.value(&db), 42);
-    assert_eq!(specified(&db, first), 0);
+    let first_id = first.id();
+    assert_eq!(first.to_db(&db).value(&db), 42);
+    assert_eq!(specified(&db, first.to_db(&db)), 0);
 
     input.set_revision(&mut db).to(1);
     let second = cycle_with_helper(&db, input);
-    assert_eq!(second.as_id(), first_id);
-    assert_eq!(second.value(&db), 42);
-    assert_eq!(specified(&db, second), 1);
+    assert_eq!(second.id(), first_id);
+    assert_eq!(second.to_db(&db).value(&db), 42);
+    assert_eq!(specified(&db, second.to_db(&db)), 1);
 }

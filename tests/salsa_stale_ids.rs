@@ -49,26 +49,41 @@ impl Database for Db {}
 
 /// Saved: its memo lists the module `1`, and runs again whenever the source changes.
 #[salsa::tracked(persist, returns(ref))]
-fn owner(db: &impl Needs) -> Vec<Module<'_>> {
+fn owner(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
     vec![Module::new(db, 1, Source::get(db).value(db))]
+}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+    })
+    .unwrap()
 }
 
 /// Not saved. Makes the module `1` while the source is 1: the first to make it in the restored process takes what the
 /// saved state gave it, and when it stops making it the module is deleted.
 #[salsa::tracked(returns(ref))]
-fn thief(db: &impl Needs) -> Vec<Module<'_>> {
+fn thief(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
     if Source::get(db).value(db) == 1 {
         vec![Module::new(db, 1, 0)]
     } else {
         Vec::new()
     }
+}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+    })
+    .unwrap()
 }
 
 /// Not saved. Makes another module, which takes the slot the deleted one left.
 #[salsa::tracked(returns(ref))]
-fn other(db: &impl Needs) -> Vec<Module<'_>> {
+fn other(db: &impl Needs) -> Vec<salsa::Detached<Module<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
     let _ = Source::get(db).value(db);
     vec![Module::new(db, 99, 7)]
+}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+    })
+    .unwrap()
 }
 
 /// Whether the slot the saved memo lists is taken by another query's struct before the owner makes its module again.
@@ -98,12 +113,12 @@ fn after(slot: Slot) -> (Option<usize>, usize, bool) {
     .unwrap_or_else(|error| panic!("the saved database is restored: {error}"));
 
     // The module `1` is taken from the saved state by `thief`, then deleted when `thief` does not make it.
-    let listed = thief(&restored)[0].as_id();
+    let listed = thief(&restored)[0].id();
     let source = Source::get(&restored);
     source.set_value(&mut restored).to(2);
     assert!(thief(&restored).is_empty());
     let others = matches!(slot, Slot::ReusedByAnother).then(|| {
-        let taken = other(&restored)[0].as_id();
+        let taken = other(&restored)[0].id();
         assert_eq!(
             taken.index(),
             listed.index(),
@@ -114,11 +129,11 @@ fn after(slot: Slot) -> (Option<usize>, usize, bool) {
     });
     // The owner's memo is of the revision before: it runs again and makes the module `1` again.
     let mine = owner(&restored)[0];
-    let others_size = others.map(|_| other(&restored)[0].size(&restored));
+    let others_size = others.map(|_| other(&restored)[0].to_db(&db).size(&restored));
     (
         others_size,
-        mine.size(&restored),
-        others.is_some_and(|taken| taken.index() == mine.as_id().index()),
+        mine.to_db(&db).size(&restored),
+        others.is_some_and(|taken| taken.index() == mine.id().index()),
     )
 }
 

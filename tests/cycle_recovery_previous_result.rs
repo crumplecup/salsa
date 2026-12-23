@@ -85,7 +85,9 @@ fn b(db: &impl Needs, input: Input) {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| None, cycle_fn = recover)]
-fn a(db: &impl Needs, input: Input) -> Option<Literal<'_>> {
+fn a(db: &impl Needs, input: Input) -> Option<salsa::Detached<Literal<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
     if choose(db, input) == 0 {
         a(db, input);
         Some(Literal::new(db, input.payload(db)))
@@ -96,6 +98,9 @@ fn a(db: &impl Needs, input: Input) -> Option<Literal<'_>> {
         b(db, input);
         None
     }
+}.map(|made| query.detach(query.adopt(made).unwrap()))
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 99)]
@@ -152,6 +157,6 @@ fn check_recovery_retains_inputs(read_previous_in_recovery: bool) {
 
     // Recovery retained the old literal; its dependency must be revalidated.
     input.set_payload(&mut db).to(444);
-    let result = a(&db, input).map(|literal| literal.value(&db));
+    let result = a(&db, input).map(|literal| literal.to_db(&db).value(&db));
     assert_eq!(result, None);
 }

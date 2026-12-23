@@ -45,7 +45,7 @@ struct Value<'db> {
 fn displaced_memo_cannot_expose_unvalidated_interned_data() {
     let (db, input) = displaced_memo();
     let value = consumer(&db, input).unwrap();
-    assert_eq!(value.value(&db), 1);
+    assert_eq!(value.to_db(&db).value(&db), 1);
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn displaced_memo_cannot_expose_unvalidated_interned_memos() {
     let (db, input) = displaced_memo();
     let value = consumer(&db, input).unwrap();
     // Borrowing a memo must check the key's validity even without reading its fields.
-    payload(&db, value);
+    payload(&db, value.to_db(&db));
 }
 
 fn displaced_memo() -> (TestDb, Input) {
@@ -80,8 +80,8 @@ fn payload<'db>(_db: &'db impl Needs, _value: Value<'db>) -> String {
 }
 
 #[salsa::tracked(returns(copy))]
-fn consumer<'db>(db: &'db impl Needs, input: Input) -> Option<Value<'db>> {
-    producer(db, input)
+fn consumer<'db>(db: &'db impl Needs, input: Input) -> Option<salsa::Detached<Value<'static>, _>> {
+    salsa::with_query(db, |query| producer(db, input)).unwrap()
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| true)]
@@ -90,12 +90,18 @@ fn recursive_reader(db: &impl Needs, input: Input) -> bool {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| None)]
-fn producer<'db>(db: &'db impl Needs, input: Input) -> Option<Value<'db>> {
-    condition(db, input);
-    let present = recursive_reader(db, input);
-    // Both outcomes intern a value, so this does not depend on missing changed_at updates.
-    let value = Value::new(db, u32::from(present));
-    present.then_some(value)
+fn producer<'db>(db: &'db impl Needs, input: Input) -> Option<salsa::Detached<Value<'static>, _>> {
+    salsa::with_query(db, |query| {
+        {
+            condition(db, input);
+            let present = recursive_reader(db, input);
+            // Both outcomes intern a value, so this does not depend on missing changed_at updates.
+            let value = Value::new(db, u32::from(present));
+            present.then_some(value)
+        }
+        .map(|made| query.detach(query.adopt(made).unwrap()))
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| false)]
