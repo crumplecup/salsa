@@ -24,7 +24,7 @@ impl<'de> serde::Deserialize<'de> for Held {
 static RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[salsa::tracked(persist, returns(clone))]
-fn held(_db: &impl Needs) -> Held {
+fn held<'db, 'b>(_query: &salsa::Query<'db, 'b, impl Needs>) -> Held {
     RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     Held(7)
 }
@@ -37,12 +37,17 @@ struct Db {
 
 impl Database for Db {}
 
+/// What the query gives, in a session of the database.
+fn held_in(db: &Db) -> Held {
+    salsa::with_session(db, |session| held::in_session(session)).unwrap()
+}
+
 #[test]
 fn the_evidence_is_given_while_a_memo_is_decoded_and_not_after() {
     assert!(Restoring::current().is_none());
 
     let mut db = Db::default();
-    assert_eq!(held(&db), Held(7));
+    assert_eq!(held_in(&db), Held(7));
     let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
 
     drop(db);
@@ -53,7 +58,7 @@ fn the_evidence_is_given_while_a_memo_is_decoded_and_not_after() {
     )
     .unwrap();
     // Decoding is lazy: the first read decodes, and must have been given the evidence, or it is an error.
-    assert_eq!(held(&restored), Held(7));
+    assert_eq!(held_in(&restored), Held(7));
     assert_eq!(
         RUNS.load(std::sync::atomic::Ordering::Relaxed),
         1,
@@ -77,7 +82,10 @@ struct Keyed<'db> {
 #[test]
 fn the_evidence_is_given_while_the_fields_of_an_interned_value_are_decoded() {
     let mut db = Db::default();
-    Keyed::new(&db, Held(9));
+    salsa::with_session(&db, |session| {
+        Keyed::new_in(session, Held(9));
+    })
+    .unwrap();
     let serialized = serde_json::to_string(&salsa::PersistenceExt::as_serialize(&mut db)).unwrap();
 
     drop(db);

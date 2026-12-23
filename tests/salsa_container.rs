@@ -33,9 +33,12 @@ struct All {
 static RAN: AtomicUsize = AtomicUsize::new(0);
 
 #[salsa::tracked(returns(copy), persist)]
-fn double(db: &impl Needs, node: Node) -> usize {
+fn double<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    node: salsa::Branded<'db, 'b, Node>,
+) -> usize {
     RAN.fetch_add(1, Ordering::Relaxed);
-    node.value(db) * 2
+    Node::value_in(query.slotted(node), query) * 2
 }
 
 #[salsa::db(jars(Node, All, double))]
@@ -64,18 +67,33 @@ fn directory(test: &str) -> PathBuf {
 
 fn live() -> Db {
     let db = Db::default();
-    let nodes = (0..NODES).map(|n| Node::new(&db, n)).collect();
-    All::new(&db, nodes);
+    salsa::with_session(&db, |session| {
+        let nodes = (0..NODES)
+            .map(|n| session.detach(Node::new_in(session, n).key()).to_db(&db))
+            .collect();
+        All::new_in(session, nodes);
+    })
+    .unwrap();
     db
 }
 
+/// Every node, in the order that they were made.
+fn nodes(db: &Db) -> Vec<Node> {
+    salsa::with_session(db, |session| {
+        All::nodes_in(All::get_in(session).unwrap(), session).clone()
+    })
+    .unwrap()
+}
+
 /// What every node says, and so that everything is read.
-fn answers(db: &impl Needs) -> Vec<usize> {
-    All::get(db)
-        .nodes(db)
-        .iter()
-        .map(|&node| double(db, node))
-        .collect()
+fn answers(db: &Db) -> Vec<usize> {
+    salsa::with_session(db, |session| {
+        All::nodes_in(All::get_in(session).unwrap(), session)
+            .iter()
+            .map(|&node| double::in_session(session, session.adopt(node).unwrap()))
+            .collect()
+    })
+    .unwrap()
 }
 
 fn expected() -> Vec<usize> {
@@ -168,7 +186,7 @@ fn a_save_after_a_change_writes_what_changed_and_copies_the_rest() {
     let file = SavedFile::open(&first).unwrap();
     drop(db);
     let mut db = restored(&file);
-    let node = All::get(&db).nodes(&db)[NODES / 2];
+    let node = nodes(&db)[NODES / 2];
     node.set_value(&mut db).to(7);
     let mut want = expected();
     want[NODES / 2] = 14;
@@ -305,7 +323,7 @@ fn appended_generations(
     for generation in 1..=generations {
         let file = SavedFile::open(&path).unwrap();
         let mut db = restored(&file);
-        let node = All::get(&db).nodes(&db)[generation * 7];
+        let node = nodes(&db)[generation * 7];
         node.set_value(&mut db).to(1_000 + generation);
         want[generation * 7] = (1_000 + generation) * 2;
         assert_eq!(answers(&db), want, "generation {generation}");
@@ -391,7 +409,7 @@ fn a_save_that_did_not_finish_leaves_the_state_before_it() {
 
     // A save onto it cuts what follows the last whole save off, and is whole.
     let mut db = restored(&after);
-    let node = All::get(&db).nodes(&db)[21];
+    let node = nodes(&db)[21];
     node.set_value(&mut db).to(77);
     let made = save(&mut db, b"", Some(&after), &path).unwrap();
     assert_eq!(made.mode, SaveMode::Appended);
@@ -420,7 +438,7 @@ fn a_file_with_much_of_it_dead_is_written_whole_again() {
     for generation in 1..=6 {
         let file = SavedFile::open(&path).unwrap();
         let mut db = restored(&file);
-        for (n, node) in All::get(&db).nodes(&db).clone().into_iter().enumerate() {
+        for (n, node) in nodes(&db).into_iter().enumerate() {
             node.set_value(&mut db).to(n + generation);
         }
         answers(&db);
