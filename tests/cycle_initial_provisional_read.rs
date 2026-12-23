@@ -36,28 +36,42 @@ struct Input {
     value: u32,
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| input.value(db))]
-fn outer(db: &impl Needs, input: Input) -> u32 {
-    db.push_log("outer".to_owned());
+#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| salsa::with_query(db, |query| Input::value_in(query.slotted(query.adopt(input).unwrap()), query)).unwrap())]
+fn outer<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    query.db().push_log("outer".to_owned());
     // Establish a provisional value before entering the inner cycle.
-    outer(db, input);
-    inner(db, input)
+    outer::in_query(query, input);
+    *inner::in_query(query, input)
 }
 
-#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input| outer(db, input))]
-fn inner(db: &impl Needs, input: Input) -> u32 {
-    db.push_log("inner".to_owned());
-    inner(db, input)
+#[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input: Input| salsa::with_query(db, |query| *outer::in_query(query, query.adopt(input).unwrap())).unwrap())]
+fn inner<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> u32 {
+    query.db().push_log("inner".to_owned());
+    *inner::in_query(query, input)
 }
 
 #[test]
 fn initializer_can_read_an_existing_provisional_value() {
     let mut db = LoggerDatabase::default();
-    let input = Input::new(&db, 42);
-    assert_eq!(outer(&db, input), 42);
-
+    let input = salsa::with_session(&db, |session| {
+        session.detach(Input::new_in(session, 42).key())
+    })
+    .unwrap();
+    let run = |db: &LoggerDatabase| {
+        salsa::with_session(db, |session| {
+            outer::in_session(session, session.attach::<Input>(input).unwrap())
+        })
+        .unwrap()
+    };
+    assert_eq!(run(&db), 42);
     db.clear_logs();
     db.synthetic_write(Durability::LOW);
-    assert_eq!(outer(&db, input), 42);
+    assert_eq!(run(&db), 42);
     db.assert_logs(expect_test::expect![[r"[]"]]);
 }

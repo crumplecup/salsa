@@ -21,14 +21,21 @@ impl salsa::Database for TestDb {}
 impl Needs for TestDb {}
 
 #[salsa::tracked(returns(copy))]
-fn memoized(db: &impl Needs, input: MyInput) -> u32 {
-    memoized_a(db, MyTracked::new(db, input.field(db)))
+fn memoized<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    let field = MyInput::field_in(query.slotted(input), query);
+    *memoized_a::in_query(query, MyTracked::new_in(query, field).key())
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn memoized_a<'db>(db: &'db impl Needs, tracked: MyTracked<'db>) -> u32 {
-    MyTracked::new(db, 0);
-    memoized_b(db, tracked)
+fn memoized_a<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
+) -> u32 {
+    MyTracked::new_in(query, 0);
+    *memoized_b::in_query(query, tracked)
 }
 fn cycle_initial(
     _db: &impl Needs,
@@ -40,9 +47,12 @@ fn cycle_initial(
 }
 
 #[salsa::tracked(returns(copy))]
-fn memoized_b<'db>(db: &'db impl Needs, tracked: MyTracked<'db>) -> u32 {
-    let incr = tracked.field(db);
-    let a = memoized_a(db, tracked);
+fn memoized_b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    tracked: salsa::Branded<'db, 'b, MyTracked<'db>>,
+) -> u32 {
+    let incr = MyTracked::field_in(query.slotted(tracked), query);
+    let a = *memoized_a::in_query(query, tracked);
     if a > 8 { a } else { a + incr }
 }
 
@@ -61,8 +71,18 @@ struct MyTracked<'db> {
 #[test]
 fn cycle_memoized() {
     let mut db = TestDb::default();
-    let input = MyInput::new(&db, 2);
-    assert_eq!(memoized(&db, input), 10);
+    let input = salsa::with_session(&db, |session| {
+        session.detach(MyInput::new_in(session, 2).key())
+    })
+    .unwrap()
+    .to_db(&db);
+    let run = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            memoized::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
+    assert_eq!(run(&db), 10);
     input.set_field(&mut db).to(3);
-    assert_eq!(memoized(&db, input), 9);
+    assert_eq!(run(&db), 9);
 }

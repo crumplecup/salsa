@@ -32,29 +32,33 @@ impl std::ops::Add for CycleValue {
 const MIN: CycleValue = CycleValue(0);
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_a(db: &impl Needs) -> CycleValue {
-    let b = query_b(db);
+fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+    let b = *query_b::in_query(query);
 
     tracing::info!("query_b: {b:?}");
-    if b < CycleValue(1) { query_c(db) } else { b }
+    if b < CycleValue(1) {
+        *query_c::in_query(query)
+    } else {
+        b
+    }
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_b(db: &impl Needs) -> CycleValue {
-    query_a(db)
+fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+    *query_a::in_query(query)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_c(db: &impl Needs) -> CycleValue {
-    let a_value = query_a(db);
-    let d_value = query_d(db);
+fn query_c<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+    let a_value = *query_a::in_query(query);
+    let d_value = *query_d::in_query(query);
 
     a_value + d_value + CycleValue(1)
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=initial)]
-fn query_d(db: &impl Needs) -> CycleValue {
-    query_c(db)
+fn query_d<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> CycleValue {
+    *query_c::in_query(query)
 }
 
 fn initial(
@@ -68,7 +72,7 @@ fn initial(
 #[test]
 fn the_test() {
     let db = ExecuteValidateLoggerDatabase::default();
-    let result = query_a(&db);
+    let result = salsa::with_session(&db, |session| query_a::in_session(session)).unwrap();
 
     assert_eq!(result, CycleValue(1));
 

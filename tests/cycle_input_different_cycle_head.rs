@@ -56,9 +56,12 @@ impl MyDb for MyDbImpl {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_a(db: &impl Needs) -> u32 {
-    query_b(db);
-    db.input().value(db)
+fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    query_b::in_query(query);
+    Input::value_in(
+        query.slotted(query.adopt(query.db().input()).unwrap()),
+        query,
+    )
 }
 
 fn cycle_initial(_db: &impl Needs, _id: salsa::Id, _last_provisional_value: Option<&u32>) -> u32 {
@@ -72,11 +75,11 @@ struct Interned {
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_b(db: &impl Needs) -> u32 {
-    query_c(db)
+fn query_b<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    *query_c::in_query(query)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c(db: &impl Needs) -> u32 {
-    query_a(db)
+fn query_c<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) -> u32 {
+    *query_a::in_query(query)
 }
