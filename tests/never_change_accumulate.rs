@@ -1,7 +1,6 @@
 #![cfg(feature = "accumulator")]
 
-use expect_test::expect;
-use salsa::{Accumulator, Database, Durability};
+use salsa::{Accumulator, Branded, Database, Durability, Query};
 use test_log::test;
 
 trait Needs:
@@ -30,39 +29,40 @@ struct MyInput {
 struct Log(#[allow(dead_code)] u32);
 
 #[salsa::tracked(returns(copy))]
-fn push_log(db: &impl Needs, input: MyInput) {
-    Log(input.value(db)).accumulate(db);
+fn push_log<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, MyInput>) {
+    Log(MyInput::value_in(query.slotted(input), query)).accumulate_in(query);
 }
 
 #[salsa::tracked(returns(copy))]
-fn outer(db: &impl Needs, input: MyInput) {
-    push_log(db, input);
+fn outer<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, MyInput>) {
+    push_log::in_query(query, input);
 }
 
 #[test]
 fn retain_dependency_edge_to_never_change_query_with_accumulated_values() {
     let mut db = TestDb::default();
-    let input = MyInput::builder(10)
-        .durability(Durability::NEVER_CHANGE)
-        .new(&db);
+    let input = salsa::with_session(&db, |session| {
+        session.detach(
+            MyInput::builder(10)
+                .durability(Durability::NEVER_CHANGE)
+                .new_in(session)
+                .key(),
+        )
+    })
+    .unwrap();
+    let accumulated = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            outer::accumulated_in::<Log, _>(session, session.attach::<MyInput>(input).unwrap())
+                .into_iter()
+                .map(|log| log.0)
+                .collect::<Vec<_>>()
+        })
+        .unwrap()
+    };
 
-    expect![[r#"
-        [
-            Log(
-                10,
-            ),
-        ]
-    "#]]
-    .assert_debug_eq(&outer::accumulated::<Log>(&db, input));
+    assert_eq!(accumulated(&db), [10]);
 
     db.synthetic_write(Durability::LOW);
 
-    expect![[r#"
-        [
-            Log(
-                10,
-            ),
-        ]
-    "#]]
-    .assert_debug_eq(&outer::accumulated::<Log>(&db, input));
+    assert_eq!(accumulated(&db), [10]);
 }

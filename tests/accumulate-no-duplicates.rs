@@ -5,7 +5,7 @@
 mod common;
 
 use expect_test::expect;
-use salsa::{Accumulator, Database};
+use salsa::{Accumulator, Branded, Query};
 use test_log::test;
 
 trait Needs:
@@ -64,51 +64,52 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_logs(db: &impl Needs) {
-    push_a_logs(db, MyInput::new(db, 1));
+fn push_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) {
+    push_a_logs::in_query(query, MyInput::new_in(query, 1).key());
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_a_logs(db: &impl Needs, input: MyInput) {
-    Log("log a".to_string()).accumulate(db);
-    if input.n(db) == 1 {
-        push_b_logs(db);
-        push_b_logs(db);
-        push_c_logs(db);
-        push_b_logs(db);
+fn push_a_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>, input: Branded<'db, 'b, MyInput>) {
+    Log("log a".to_string()).accumulate_in(query);
+    if MyInput::n_in(query.slotted(input), query) == 1 {
+        push_b_logs::in_query(query);
+        push_b_logs::in_query(query);
+        push_c_logs::in_query(query);
+        push_b_logs::in_query(query);
     } else {
-        push_b_logs(db);
+        push_b_logs::in_query(query);
     }
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_b_logs(db: &impl Needs) {
-    Log("log b".to_string()).accumulate(db);
+fn push_b_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) {
+    Log("log b".to_string()).accumulate_in(query);
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_c_logs(db: &impl Needs) {
-    Log("log c".to_string()).accumulate(db);
-    push_d_logs(db);
-    push_e_logs(db);
+fn push_c_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) {
+    Log("log c".to_string()).accumulate_in(query);
+    push_d_logs(query);
+    push_e_logs::in_query(query);
 }
 
 // Note this isn't tracked
-fn push_d_logs(db: &impl Needs) {
-    Log("log d".to_string()).accumulate(db);
-    push_a_logs(db, MyInput::new(db, 2));
-    push_b_logs(db);
+fn push_d_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) {
+    Log("log d".to_string()).accumulate_in(query);
+    push_a_logs::in_query(query, MyInput::new_in(query, 2).key());
+    push_b_logs::in_query(query);
 }
 
 #[salsa::tracked(returns(copy))]
-fn push_e_logs(db: &impl Needs) {
-    Log("log e".to_string()).accumulate(db);
+fn push_e_logs<'db, 'b>(query: &Query<'db, 'b, impl Needs>) {
+    Log("log e".to_string()).accumulate_in(query);
 }
 
 #[test]
 fn accumulate_no_duplicates() {
-    TestDb::default().attach(|db| {
-        let logs = push_logs::accumulated::<Log>(db);
+    let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        let logs = push_logs::accumulated_in::<Log, _>(session);
         // Test that there aren't duplicate B logs.
         // Note that log A appears twice, because they both come
         // from different inputs.
@@ -135,4 +136,5 @@ fn accumulate_no_duplicates() {
             ]"#]]
         .assert_eq(&format!("{logs:#?}"));
     })
+    .unwrap();
 }
