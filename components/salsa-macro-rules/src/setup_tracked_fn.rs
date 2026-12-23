@@ -639,6 +639,33 @@ macro_rules! setup_tracked_fn {
                         $fn_name::fn_ingredient_(db, db.zalsa()).accumulated_by::<A>(db, key)
                     }
 
+                    /// [`Self::try_accumulated`] in a session: the arguments are the ones `in_session` takes, and the key they make
+                    /// is of the session's own storage.
+                    #[track_caller]
+                    #[allow(clippy::needless_lifetimes)]
+                    pub fn try_accumulated_in<$db_lt, '__salsa_b, A: ::salsa::Accumulator, $DB>(
+                        session: &$zalsa::Session<$db_lt, '__salsa_b, $DB>,
+                        $($input_id: $zalsa::macro_if! {
+                            if $needs_interner { $($in_ty)* } else { $zalsa::Branded<$db_lt, '__salsa_b, $interned_input_ty> }
+                        },)*
+                    ) -> ::std::result::Result<Vec<&$db_lt A>, ::salsa::AccumulatorReadError>
+                    where
+                        $DB: $($Db)+ + $zalsa::StoresJar<$fn_name> + $zalsa::StoresJar<$zalsa::accumulator::JarImpl<A>>,
+                    {
+                        let key = $zalsa::macro_if! {
+                            if $needs_interner {
+                                session.intern::<$Configuration, _>(
+                                    $fn_name::intern_ingredient_::<$DB>,
+                                    ($($($key_expr)*),*),
+                                ).id()
+                            } else {
+                                ($($input_id.id()),*)
+                            }
+                        };
+                        let db = session.db();
+                        $fn_name::fn_ingredient_(db, db.zalsa()).try_accumulated_by::<A>(db, key)
+                    }
+
                     /// Reads accumulated values, returning errors from persisted
                     /// accumulator codecs. Query panics and cancellation retain
                     /// their normal Salsa behavior.
