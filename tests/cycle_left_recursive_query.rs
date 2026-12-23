@@ -8,6 +8,7 @@ mod common;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = ExecuteValidateLoggerDatabase>
     + salsa::Has<Interned<'static>>
     + salsa::Has<StableInput>
     + salsa::Has<query_a>
@@ -23,38 +24,49 @@ common::execute_validate_logger_database!(
 impl Needs for ExecuteValidateLoggerDatabase {}
 
 /// A new interned value, kept lifetime-free.
-fn interned<D: Needs>(
-    db: &D,
+fn interned<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
     value: u32,
-) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt(Interned::new(db, value)).unwrap())
-    })
-    .unwrap()
+) -> salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase> {
+    query.detach(Interned::new_in(query, value).key())
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_a(db: &impl Needs) -> salsa::Detached<Interned<'static>, _> {
-    let kept = query_b(db);
-    let value = kept.to_db(db).value(db);
-
+fn query_a<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase> {
+    let kept = *query_b::in_query(query);
+    let value = Interned::value_in(
+        query.slotted(query.attach::<Interned<'static>>(kept).unwrap()),
+        query,
+    );
     if value < 10 {
-        interned(db, value + 1)
+        interned(query, value + 1)
     } else {
         kept
     }
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_b(db: &impl Needs) -> salsa::Detached<Interned<'static>, _> {
-    let kept = query_a(db);
-    query_x(db, kept.to_db(db));
+fn query_b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase> {
+    let kept = *query_a::in_query(query);
+    query_x::in_query(query, query.attach::<Interned<'static>>(kept).unwrap());
     kept
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_x<'db>(db: &'db impl Needs, _i: Interned<'db>) {
-    StableInput::get(db).value(db);
+fn query_x<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    _i: salsa::Branded<'db, 'b, Interned<'db>>,
+) {
+    stable(query);
+}
+
+/// Reads the singleton, which is what keeps cycle-created values reusable.
+fn stable<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) {
+    StableInput::value_in(StableInput::get_in(query).unwrap(), query);
 }
 
 fn cycle_initial<D: Needs>(
@@ -66,8 +78,11 @@ fn cycle_initial<D: Needs>(
 ) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
     // A low-durability input keeps cycle-created values reusable without forcing
     // reexecution, so the test still covers validation ordering in the next revision.
-    StableInput::get(db).value(db);
-    interned(db, 0)
+    salsa::with_query(db, |query| {
+        stable(query);
+        query.detach(Interned::new_in(query, 0).key())
+    })
+    .unwrap()
 }
 
 #[salsa::interned]
@@ -82,23 +97,33 @@ struct StableInput {
     value: (),
 }
 
+fn run(db: &ExecuteValidateLoggerDatabase) -> u32 {
+    salsa::with_session(db, |session| {
+        let result = query_a::in_session(session);
+        Interned::value_in(
+            session.slotted(session.attach::<Interned<'static>>(result).unwrap()),
+            session,
+        )
+    })
+    .unwrap()
+}
+
 #[test_log::test]
 fn the_test() {
     let mut db = ExecuteValidateLoggerDatabase::default();
-    let _ = StableInput::builder(())
-        .durability(Durability::LOW)
-        .new(&db);
+    salsa::with_session(&db, |session| {
+        StableInput::builder(())
+            .durability(Durability::LOW)
+            .new_in(session);
+    })
+    .unwrap();
 
-    let result = query_a(&db);
-
-    assert_eq!(result.to_db(&db).value(&db), 10);
+    assert_eq!(run(&db), 10);
 
     db.clear_logs();
     db.synthetic_write(Durability::HIGH);
 
-    let result = query_a(&db);
-
-    assert_eq!(result.to_db(&db).value(&db), 10);
+    assert_eq!(run(&db), 10);
 
     // What this test captures is that the interned values **must** be validated before validating their corresponding `query_x` call.
     db.assert_logs(expect![[r#"

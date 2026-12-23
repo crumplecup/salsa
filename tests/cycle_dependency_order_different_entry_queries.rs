@@ -8,6 +8,7 @@ mod common;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = ExecuteValidateLoggerDatabase>
     + salsa::Has<Interned<'static>>
     + salsa::Has<StableInput>
     + salsa::Has<query_a>
@@ -24,9 +25,9 @@ common::execute_validate_logger_database!(
 impl Needs for ExecuteValidateLoggerDatabase {}
 
 #[salsa::tracked(returns(copy), cycle_initial=a_cycle_initial)]
-fn query_a(db: &impl Needs) {
-    let b = query_b(db);
-    query_d(db, b.to_db(db));
+fn query_a<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) {
+    let b = *query_b::in_query(query);
+    query_d::in_query(query, query.attach::<Interned<'static>>(b).unwrap());
 }
 
 fn a_cycle_initial(_db: &impl Needs, _id: salsa::Id, _last_provisional_value: Option<&()>) {}
@@ -44,14 +45,11 @@ struct StableInput {
 }
 
 /// A new interned value, kept lifetime-free.
-fn interned<D: Needs>(
-    db: &D,
+fn interned<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
     value: u32,
-) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt(Interned::new(db, value)).unwrap())
-    })
-    .unwrap()
+) -> salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase> {
+    query.detach(Interned::new_in(query, value).key())
 }
 
 fn b_cycle_initial<D: Needs>(
@@ -61,42 +59,50 @@ fn b_cycle_initial<D: Needs>(
         &salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>,
     >,
 ) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
-    interned(db, 0)
+    salsa::with_query(db, |query| interned(query, 0)).unwrap()
 }
 
 #[salsa::tracked(returns(copy), cycle_initial=b_cycle_initial)]
-fn query_b(db: &impl Needs) -> salsa::Detached<Interned<'static>, _> {
-    query_c(db);
+fn query_b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+) -> salsa::Detached<Interned<'static>, ExecuteValidateLoggerDatabase> {
+    query_c::in_query(query);
     // Keep this value reusable so the test still covers validation ordering.
-    db.report_untracked_read();
-    interned(db, 2)
+    query.db().report_untracked_read();
+    interned(query, 2)
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_c(db: &impl Needs) {
-    query_a(db);
+fn query_c<'db, 'b>(query: &salsa::Query<'db, 'b, impl Needs>) {
+    query_a::in_query(query);
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_d<'db>(db: &'db impl Needs, _i: Interned<'db>) {
-    StableInput::get(db).value(db);
+fn query_d<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    _i: salsa::Branded<'db, 'b, Interned<'db>>,
+) {
+    StableInput::value_in(StableInput::get_in(query).unwrap(), query);
 }
 
 #[test_log::test]
 fn the_test() {
     let mut db = ExecuteValidateLoggerDatabase::default();
-    let _ = StableInput::builder(())
-        .durability(Durability::HIGH)
-        .new(&db);
+    salsa::with_session(&db, |session| {
+        StableInput::builder(())
+            .durability(Durability::HIGH)
+            .new_in(session);
+    })
+    .unwrap();
 
     // We compute the result starting from query a...
-    query_a(&db);
+    salsa::with_session(&db, |session| query_a::in_session(session)).unwrap();
 
     db.clear_logs();
     db.synthetic_write(Durability::HIGH);
 
     // ...but we now verify query_b
-    query_b(&db);
+    salsa::with_session(&db, |session| query_b::in_session(session)).unwrap();
 
     // What this test captures is that `Interned(Id(c00))` must be verified **before** `query_d(Id(c00))`
     // as we would when starting from `query_a`
