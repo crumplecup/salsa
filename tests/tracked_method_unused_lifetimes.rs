@@ -26,24 +26,29 @@ struct Call {
 #[salsa::tracked]
 impl Call {
     #[salsa::tracked(returns(ref), persist)]
-    fn big(self, db: &impl Needs) -> Vec<u32> {
-        vec![*self.id(db)]
+    fn big<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        this: salsa::Branded<'db, 'b, Call>,
+    ) -> Vec<u32> {
+        vec![*Call::id_in(query.slotted(this), query)]
     }
 
     #[salsa::tracked(persist)]
-    fn small(self, db: &impl Needs) -> u32 {
-        *self.id(db)
+    fn small<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        this: salsa::Branded<'db, 'b, Call>,
+    ) -> u32 {
+        *Call::id_in(query.slotted(this), query)
     }
 }
 
 #[test]
 fn a_persisted_tracked_method_with_no_lifetime_of_its_own_compiles_under_deny() {
-    use salsa::plumbing::KeyedFn;
     let db = TestDb::default();
     salsa::with_session(&db, |session| {
         let call = Call::new_in(session, 1).key();
-        assert_eq!(Call_big::handle().fetch(session, call).len(), 1);
-        assert_eq!(*Call_small::handle().fetch(session, call), 1);
+        assert_eq!(Call_big::in_session(session, call).len(), 1);
+        assert_eq!(*Call_small::in_session(session, call), 1);
     })
     .unwrap();
 }

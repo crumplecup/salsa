@@ -166,15 +166,27 @@ impl syn::visit_mut::VisitMut for ChangeSelfPath<'_> {
 
     fn visit_type_path_mut(&mut self, i: &mut syn::TypePath) {
         // `<Self as ..>` cases are handled in `visit_type_mut`
-        if i.qself.is_some() {
-            syn::visit_mut::visit_type_path_mut(self, i);
-            return;
+        if i.qself.is_none() {
+            self.rewrite_self_path(&mut i.qself, &mut i.path);
         }
+        syn::visit_mut::visit_type_path_mut(self, i);
+    }
 
+    fn visit_expr_path_mut(&mut self, i: &mut syn::ExprPath) {
+        if i.qself.is_none() {
+            self.rewrite_self_path(&mut i.qself, &mut i.path);
+        }
+        syn::visit_mut::visit_expr_path_mut(self, i);
+    }
+}
+
+impl ChangeSelfPath<'_> {
+    /// Replaces `Self::member` with `<Ty>::member`, or `<Ty as Trait>::member` if the member is one of the trait.
+    fn rewrite_self_path(&self, qself_slot: &mut Option<syn::QSelf>, path: &mut syn::Path) {
         // A single path `Self` case is handled in `visit_type_mut`
-        if let Some(first) = i.path.segments.first()
+        if let Some(first) = path.segments.first()
             && first.ident == "Self"
-            && let Some(second) = i.path.segments.iter().nth(1)
+            && let Some(second) = path.segments.iter().nth(1)
         {
             let span = first.span();
             let ty = Box::new(respan::<syn::Type>(self.self_ty, span));
@@ -184,39 +196,35 @@ impl syn::visit_mut::VisitMut for ChangeSelfPath<'_> {
                 // If the next segment's ident is a trait member, replace `Self::` with
                 // `<ActualTy as Trait>::`
                 Some((trait_, member_idents)) if member_idents.contains(&second.ident) => {
-                    let qself = syn::QSelf {
+                    *qself_slot = Some(syn::QSelf {
                         lt_token,
                         ty,
                         position: trait_.segments.len(),
                         as_token: Some(syn::Token![as](span)),
                         gt_token,
-                    };
-                    i.qself = Some(qself);
-                    i.path.segments = Punctuated::from_iter(
+                    });
+                    path.segments = Punctuated::from_iter(
                         trait_
                             .segments
                             .iter()
-                            .chain(i.path.segments.iter().skip(1))
+                            .chain(path.segments.iter().skip(1))
                             .cloned(),
                     );
                 }
                 // Replace `Self::` with `<ActualTy>::` otherwise
                 _ => {
-                    let qself = syn::QSelf {
+                    *qself_slot = Some(syn::QSelf {
                         lt_token,
                         ty,
                         position: 0,
                         as_token: None,
                         gt_token,
-                    };
-                    i.qself = Some(qself);
-                    i.path.segments =
-                        Punctuated::from_iter(i.path.segments.iter().skip(1).cloned());
+                    });
+                    path.leading_colon = Some(syn::Token![::](span));
+                    path.segments = Punctuated::from_iter(path.segments.iter().skip(1).cloned());
                 }
             }
         }
-
-        syn::visit_mut::visit_type_path_mut(self, i);
     }
 }
 

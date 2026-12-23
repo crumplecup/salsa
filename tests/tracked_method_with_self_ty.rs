@@ -21,9 +21,6 @@ impl salsa::Database for TestDb {}
 impl Needs for TestDb {}
 trait TrackedTrait {
     type Type;
-
-    fn tracked_trait_fn(self, db: &impl Needs, ty: Self::Type) -> Self::Type;
-
     fn untracked_trait_fn();
 }
 
@@ -36,8 +33,12 @@ struct MyInput {
 #[salsa::tracked]
 impl MyInput {
     #[salsa::tracked(returns(copy))]
-    fn tracked_fn(self, db: &impl Needs, other: Self) -> u32 {
-        self.field(db) + other.field(db)
+    fn tracked_fn<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        this: salsa::Branded<'db, 'b, Self>,
+        other: salsa::Branded<'db, 'b, Self>,
+    ) -> u32 {
+        Self::field_in(query.slotted(this), query) + Self::field_in(query.slotted(other), query)
     }
 }
 
@@ -46,18 +47,27 @@ impl TrackedTrait for MyInput {
     type Type = u32;
 
     #[salsa::tracked(returns(copy))]
-    fn tracked_trait_fn(self, db: &impl Needs, ty: Self::Type) -> Self::Type {
+    fn tracked_trait_fn<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        this: salsa::Branded<'db, 'b, Self>,
+        ty: Self::Type,
+    ) -> Self::Type {
         Self::untracked_trait_fn();
-        Self::tracked_fn(self, db, self) + ty
+        *MyInput_tracked_fn::in_query(query, this, this) + ty
     }
 
     fn untracked_trait_fn() {}
 }
 
-/// A tracked method with more than one argument is read through its plain door only, and the plain doors are going away; what this test
-/// keeps is that `Self` in the signature and the body of a tracked method, inherent and in a trait, compiles.
 #[test]
-fn compiles() {
-    let _: fn(MyInput, &TestDb, MyInput) -> u32 = MyInput::tracked_fn;
-    let _: fn(MyInput, &TestDb, u32) -> u32 = <MyInput as TrackedTrait>::tracked_trait_fn;
+fn execute() {
+    let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        let object = MyInput::new_in(session, 10).key();
+        assert_eq!(
+            MyInput_TrackedTrait_tracked_trait_fn::in_session(session, object, 1),
+            21
+        );
+    })
+    .unwrap();
 }

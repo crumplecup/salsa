@@ -43,9 +43,7 @@ impl Needs for ExecuteValidateLoggerDatabase {}
 
 impl Needs for TestDb {}
 
-trait TrackedTrait {
-    fn tracked_trait_fn(self, db: &impl Needs) -> &u32;
-}
+pub trait TrackedTrait {}
 
 #[salsa::input]
 struct MyInput {
@@ -55,46 +53,68 @@ struct MyInput {
 
 #[salsa::tracked]
 impl MyInput {
-    #[salsa::tracked]
-    fn tracked_fn(self, db: &impl Needs) -> u32 {
-        self.field(db) * 2
+    #[salsa::tracked(returns(copy))]
+    fn tracked_fn<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        this: salsa::Branded<'db, 'b, MyInput>,
+    ) -> u32 {
+        MyInput::field_in(query.slotted(this), query) * 2
     }
 
     #[salsa::tracked(returns(ref))]
-    fn tracked_fn_ref(self, db: &impl Needs) -> u32 {
-        self.field(db) * 3
+    fn tracked_fn_ref<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        this: salsa::Branded<'db, 'b, MyInput>,
+    ) -> u32 {
+        MyInput::field_in(query.slotted(this), query) * 3
     }
 
-    #[salsa::tracked]
-    fn tracked_unit(self, _db: &impl Needs) {}
+    #[salsa::tracked(returns(copy))]
+    fn tracked_unit<'db, 'b>(
+        _query: &salsa::Query<'db, 'b, impl Needs>,
+        _this: salsa::Branded<'db, 'b, MyInput>,
+    ) {
+    }
 }
 
 #[salsa::tracked]
 impl TrackedTrait for MyInput {
-    #[salsa::tracked]
-    fn tracked_trait_fn(self, db: &impl Needs) -> u32 {
-        self.field(db) * 4
+    #[salsa::tracked(returns(copy))]
+    fn tracked_trait_fn<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        this: salsa::Branded<'db, 'b, MyInput>,
+    ) -> u32 {
+        MyInput::field_in(query.slotted(this), query) * 4
     }
 }
 
 #[test]
 fn execute() {
-    let mut db = TestDb::default();
-    let object = MyInput::new(&mut db, 22);
-    assert_eq!(*object.tracked_fn(&db), 44);
-    assert_eq!(*object.tracked_fn_ref(&db), 66);
-    assert_eq!(*object.tracked_trait_fn(&db), 88);
-    let _: &() = object.tracked_unit(&db);
+    let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        let object = MyInput::new_in(session, 22).key();
+        assert_eq!(MyInput_tracked_fn::in_session(session, object), 44);
+        assert_eq!(*MyInput_tracked_fn_ref::in_session(session, object), 66);
+        assert_eq!(
+            MyInput_TrackedTrait_tracked_trait_fn::in_session(session, object),
+            88
+        );
+        let _: () = MyInput_tracked_unit::in_session(session, object);
+    })
+    .unwrap();
 }
 
 #[test]
 fn debug_name() {
-    let mut db = ExecuteValidateLoggerDatabase::default();
-    let object = MyInput::new(&mut db, 22);
-
-    assert_eq!(*object.tracked_trait_fn(&db), 88);
+    let db = ExecuteValidateLoggerDatabase::default();
+    let output = salsa::with_session(&db, |session| {
+        let object = MyInput::new_in(session, 22).key();
+        MyInput_TrackedTrait_tracked_trait_fn::in_session(session, object)
+    })
+    .unwrap();
+    assert_eq!(output, 88);
     db.assert_logs(expect![[r#"
         [
-            "salsa_event(WillExecute { database_key: MyInput::MyInput_TrackedTrait_tracked_trait_fn(Id(0)) })",
+            "salsa_event(WillExecute { database_key: MyInput_TrackedTrait_tracked_trait_fn(Id(0)) })",
         ]"#]]);
 }

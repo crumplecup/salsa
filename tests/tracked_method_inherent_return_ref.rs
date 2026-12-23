@@ -19,18 +19,22 @@ struct Input {
 #[salsa::tracked]
 impl Input {
     #[salsa::tracked(returns(ref))]
-    fn test(self, db: &impl Needs) -> Vec<String> {
-        (0..self.number(db)).map(|i| format!("test {i}")).collect()
+    fn test<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        this: salsa::Branded<'db, 'b, Input>,
+    ) -> Vec<String> {
+        (0..Input::number_in(query.slotted(this), query))
+            .map(|i| format!("test {i}"))
+            .collect()
     }
 }
 
 #[test]
 fn invoke() {
-    use salsa::plumbing::KeyedFn;
     let db = TestDb::default();
     salsa::with_session(&db, |session| {
         let input = Input::new_in(session, 3);
-        let x: &Vec<String> = Input_test::handle().fetch(session, input.key());
+        let x: &Vec<String> = Input_test::in_session(session, input.key());
         expect_test::expect![[r#"
             [
                 "test 0",
