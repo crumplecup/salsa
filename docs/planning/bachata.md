@@ -1005,9 +1005,7 @@ Built, with the thread-local still underneath so that nothing in RA breaks until
   The six call sites pass a writer (with the table where the save has one, `into_nothing` for a spill or a comparison) or a reader of the database's table.
 
 `tests/salsa_persist.rs`: a query whose output has no `Serialize`, whose leaf `Tree` writes rows through the writer it is given, is saved at
-under a third of its size in full and restores, including after an edit and a second save. Next: the rest of the codec that rows reach (tracked-struct
-and input fields are written in full and are not rows' business), the RA port of `Symbol`, `Interned` and `Ty` to the context, then Stage C: the
-brand `RowId<'t>`, and `CONTEXT`, `Scope`, `LOCAL` and the free functions deleted.
+under a third of its size in full and restores, including after an edit and a second save. Done after it: Stage C (below), which deleted `CONTEXT`, `Scope`, `LOCAL` and the free functions. Open: the RA port of `Symbol`, `Interned` and `Ty`.
 
 ### The proc-macro audit (2026-12-22)
 
@@ -1079,25 +1077,6 @@ once, or to a fixpoint) and `read_in_cycle` (the panic of a query that cannot re
 a missing case, or the initial memo). `ClaimGuard`, `TypedSlot` and `CompletedQuery` became nominally `pub` (in private modules, so not nameable) because
 the sealed trait names them. `struct_path` persistence, cgu=1: `tracked_fetch` 216 -> 216, `rerun` 2884.4 -> 2885.4.
 
-### Done so far
-
-Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
-`Query`/`Made` (specify looks for neither query nor struct); `with_query` typed; ingredient capabilities as views
-(`Dependable`, `Deletable`, function view; 12 panics); shuttle as `--cfg`; error sizes locked.
-
-## Measuring in rust-analyzer
-
-The RA fork pins this branch; measure there by pushing the branch and updating the pin in `Cargo.lock`, never by a path override, and
-only when asked for. The first comparison (RA `ea51bbb84f`, salsa `3c288f41` against `c205fc7a`) is in `../rust-analyzer/benches/`:
-hir-ide hits +0.5% to +2.8% per item, colds -1.4% to +1.0%, `.text` +1.6%; the whole-program `bench-persist` is the next number.
-
-## Standing rules
-
-- A type closes an item, not a better check. "A checked variant" is not a step.
-- No new `unsafe`; if a step needs one it is stopped and discussed. Panics and checks count in the census as much as `unsafe`.
-- Focused tests per step (`--lib`, `--test NAME`); the whole suite and Miri at the end of the plan.
-- Each step is committed with its census and instruction numbers; checkpoints are tagged only when asked.
-
 ### Rows Stage C: the thread-local is gone (2026-12-22)
 
 `CONTEXT`, `Scope`, `LOCAL` (`src/rows/local.rs`) and the free functions (`intern`, `read`, `cached`, `shared`, `known`, `remember`,
@@ -1126,3 +1105,28 @@ the page it is below the thread-local, not level with it. `benches/rows_threads.
 
 What RA must change to build: `Symbol`, `Interned<T>`, `Ty` and the two tests that call `set_writing` use the free functions and the
 scope; they move to `RowWriter`/`RowReader` in the RA port.
+
+**The brand `RowId<'t>` is not built, and the reason is the census rule, not time.** A row number is read from bytes (`RowId::new(number)` in a
+decoder), so whether the table has the row is a question the bytes answer, and it stays a run-time `Option` with or without a brand; a brand
+would only add that a number made by one table is not read in another, which no caller does and which `None` already answers. Moving the
+check from `read` to a validating constructor is a move and not a removal (the rule: a check that moves is the pattern applied wrong). What
+the typed context did remove: the thread-local, three erased maps (`shared`, scratch, `local`), and the `unwrap`s of "a scope was given".
+
+### Done so far
+
+Identity of ingredients (registry, typed index); claims and blocked edges as tokens; typed memo reads (`ErasedMemo::downcast` gone);
+`Query`/`Made` (specify looks for neither query nor struct); `with_query` typed; ingredient capabilities as views
+(`Dependable`, `Deletable`, function view; 12 panics); shuttle as `--cfg`; error sizes locked.
+
+## Measuring in rust-analyzer
+
+The RA fork pins this branch; measure there by pushing the branch and updating the pin in `Cargo.lock`, never by a path override, and
+only when asked for. The first comparison (RA `ea51bbb84f`, salsa `3c288f41` against `c205fc7a`) is in `../rust-analyzer/benches/`:
+hir-ide hits +0.5% to +2.8% per item, colds -1.4% to +1.0%, `.text` +1.6%; the whole-program `bench-persist` is the next number.
+
+## Standing rules
+
+- A type closes an item, not a better check. "A checked variant" is not a step.
+- No new `unsafe`; if a step needs one it is stopped and discussed. Panics and checks count in the census as much as `unsafe`.
+- Focused tests per step (`--lib`, `--test NAME`); the whole suite and Miri at the end of the plan.
+- Each step is committed with its census and instruction numbers; checkpoints are tagged only when asked.
