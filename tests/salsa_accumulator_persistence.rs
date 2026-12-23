@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + TestDb
     + salsa::Has<State>
     + salsa::Has<Order>
@@ -302,7 +303,13 @@ fn scalar_variant(db: &impl Needs) -> bool {
 struct NativeValue;
 
 #[salsa::tracked(returns(copy))]
-fn native_producer<'db>(db: &'db impl Needs, key: Key<'db>, offset: u32) -> NativeValue {
+fn native_producer(
+    db: &impl Needs,
+    key: salsa::Detached<Key<'static>, Db>,
+    offset: u32,
+) -> NativeValue {
+    let key = key.to_db(db);
+
     let n = *key.n(db) + offset;
     db.record(if n == 0 {
         "native_producer_0"
@@ -321,8 +328,22 @@ fn native_producer<'db>(db: &'db impl Needs, key: Key<'db>, offset: u32) -> Nati
 
 #[salsa::tracked(returns(copy))]
 fn native_forwarding(db: &impl Needs) -> u32 {
-    native_producer(db, Key::new(db, 0), 0);
-    native_producer(db, Key::new(db, 1), 0);
+    native_producer(
+        db,
+        salsa::with_session(db, |session| {
+            session.detach(session.adopt(Key::new(db, 0)).unwrap())
+        })
+        .unwrap(),
+        0,
+    );
+    native_producer(
+        db,
+        salsa::with_session(db, |session| {
+            session.detach(session.adopt(Key::new(db, 1)).unwrap())
+        })
+        .unwrap(),
+        0,
+    );
     0
 }
 
@@ -332,11 +353,25 @@ fn native_variant(db: &impl Needs) -> bool {
     Diagnostic(90).accumulate(db);
     let reversed = Order::get(db).reversed(db);
     if reversed {
-        native_producer(db, Key::new(db, 1), 0);
+        native_producer(
+            db,
+            salsa::with_session(db, |session| {
+                session.detach(session.adopt(Key::new(db, 1)).unwrap())
+            })
+            .unwrap(),
+            0,
+        );
         native_forwarding(db);
     } else {
         native_forwarding(db);
-        native_producer(db, Key::new(db, 1), 0);
+        native_producer(
+            db,
+            salsa::with_session(db, |session| {
+                session.detach(session.adopt(Key::new(db, 1)).unwrap())
+            })
+            .unwrap(),
+            0,
+        );
     }
     reversed
 }
@@ -444,22 +479,32 @@ fn specified_output<'db>(_db: &'db impl Needs, _scratch: Scratch<'db>) -> u32 {
 }
 
 #[salsa::tracked(returns(copy))]
-fn side_output_producer<'db>(db: &'db impl Needs, key: Key<'db>, offset: u32) -> salsa::Detached<Scratch<'static>, _> {
+fn side_output_producer<'db>(
+    db: &'db impl Needs,
+    key: salsa::Detached<Key<'static>, Db>,
+    offset: u32,
+) -> salsa::Detached<Scratch<'static>, _> {
+    let key = key.to_db(db);
+
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    db.record("side_output_producer");
-    let n = *key.n(db) + offset;
-    let base = if Order::get(db).reversed(db) { 60 } else { 70 };
-    let bits = State::get(db).bits(db);
-    let scratch = Scratch::new(db, base + n);
-    specified_output::specify(db, scratch, bits + n);
-    if bits & (1 << n) != 0 {
-        Diagnostic(base + n).accumulate(db);
-        TransientDiagnostic(base + n).accumulate(db);
-    }
-    transient(db);
-    scratch
-}).unwrap())
+        query.detach(
+            query
+                .adopt({
+                    db.record("side_output_producer");
+                    let n = *key.n(db) + offset;
+                    let base = if Order::get(db).reversed(db) { 60 } else { 70 };
+                    let bits = State::get(db).bits(db);
+                    let scratch = Scratch::new(db, base + n);
+                    specified_output::specify(db, scratch, bits + n);
+                    if bits & (1 << n) != 0 {
+                        Diagnostic(base + n).accumulate(db);
+                        TransientDiagnostic(base + n).accumulate(db);
+                    }
+                    transient(db);
+                    scratch
+                })
+                .unwrap(),
+        )
     })
     .unwrap()
 }
@@ -470,7 +515,14 @@ fn side_output_variant(db: &impl Needs) -> bool {
     Diagnostic(90).accumulate(db);
     let reversed = Order::get(db).reversed(db);
     for n in if reversed { [1, 0] } else { [0, 1] } {
-        side_output_producer(db, Key::new(db, n), 0);
+        side_output_producer(
+            db,
+            salsa::with_session(db, |session| {
+                session.detach(session.adopt(Key::new(db, n)).unwrap())
+            })
+            .unwrap(),
+            0,
+        );
     }
     reversed
 }
@@ -497,7 +549,10 @@ fn observe_output<'db>(db: &'db impl Needs, output: OwnedOutput<'db>) -> u32 {
 }
 
 #[salsa::tracked(persist, returns(copy))]
-fn output_owner<'db>(db: &'db impl Needs, key: Key<'db>) -> (bool, OwnedOutput<'db>) {
+fn output_owner<'db>(
+    db: &'db impl Needs,
+    key: Key<'db>,
+) -> (bool, salsa::Detached<OwnedOutput<'static>, _>) {
     db.record("output_owner");
     let mode = *key.n(db);
     let reversed = Order::get(db).reversed(db);
@@ -529,6 +584,7 @@ fn output_owner<'db>(db: &'db impl Needs, key: Key<'db>) -> (bool, OwnedOutput<'
     if matches!(mode, 0 | 1) {
         observe_output(db, output);
     }
+    let output = salsa::with_query(db, |query| query.detach(query.adopt(output).unwrap())).unwrap();
     (reversed, output)
 }
 
@@ -2074,6 +2130,7 @@ fn capture_output_owner(db: &mut Db, mode: u32) {
     Order::get(db).set_reversed(db).to(false);
     let _layer = salsa::Database::end_memo_layer(db);
     let (reversed, output) = output_owner(db, Key::new(db, mode));
+    let output = output.to_db(db);
     assert!(!reversed);
     assert_eq!(output.name(db), 0);
     assert_eq!(output.value(db), 7);
@@ -2081,6 +2138,7 @@ fn capture_output_owner(db: &mut Db, mode: u32) {
 
 fn check_output_owner(db: &Db, mode: u32, bits: u32) {
     let (reversed, output) = output_owner(db, Key::new(db, mode));
+    let output = output.to_db(db);
     assert!(reversed);
     assert_eq!(output.name(db), u32::from(mode == 2));
     assert_eq!(output.value(db), if mode == 1 { 8 } else { 7 });
@@ -2151,7 +2209,7 @@ fn output_guards_keep_identical_identities_separate_between_creators() {
     salsa::PersistenceExt::keep_fields_over_layers::<OwnedOutput<'static>, (u32, u32)>(&mut db);
     let read = |db: &Db, mode| {
         let (_, output) = output_owner(db, Key::new(db, mode));
-        (output.as_id(), output.value(db))
+        (output.id(), output.to_db(db).value(db))
     };
     let stable = read(&db, 0);
     let changing = read(&db, 1);
@@ -2309,7 +2367,14 @@ fn check_side_output_variant(db: &Db, bits: u32) {
         if bits == 0 { vec![] } else { vec![61, 60] }
     );
     for n in 0..2 {
-        let scratch = side_output_producer(db, Key::new(db, n), 0);
+        let scratch = side_output_producer(
+            db,
+            salsa::with_session(db, |session| {
+                session.detach(session.adopt(Key::new(db, n)).unwrap())
+            })
+            .unwrap(),
+            0,
+        );
         assert_eq!(*scratch.to_db(db).n(db), 60 + n);
         assert_eq!(specified_output(db, scratch.to_db(db)), bits + n);
     }
@@ -3132,8 +3197,22 @@ fn native_variant_reuse_reattaches_ownership_after_retirement() {
         // parent's scalar payload has a RAM ownership membership. Fetching
         // the native values must recreate and attach both payloads normally.
         assert_eq!(salsa::owner_index_stats(&mut db).memberships, 1);
-        native_producer(&db, Key::new(&db, 0), 0);
-        native_producer(&db, Key::new(&db, 1), 0);
+        native_producer(
+            &db,
+            salsa::with_session(&db, |session| {
+                session.detach(session.adopt(Key::new(&db, 0)).unwrap())
+            })
+            .unwrap(),
+            0,
+        );
+        native_producer(
+            &db,
+            salsa::with_session(&db, |session| {
+                session.detach(session.adopt(Key::new(&db, 1)).unwrap())
+            })
+            .unwrap(),
+            0,
+        );
         assert_eq!(salsa::owner_index_stats(&mut db).memberships, 3);
         let report = salsa::retire_owned_values(&mut db, &owners);
         assert_eq!(report.released, if spill { 3 } else { 2 });

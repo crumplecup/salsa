@@ -12,7 +12,7 @@ struct MyInput {
 struct MyTracked<'db> {
     #[tracked]
     #[returns(copy)]
-    field: MyInterned<'db>,
+    field: salsa::Detached<MyInterned<'static>, ()>,
 }
 
 #[salsa::interned]

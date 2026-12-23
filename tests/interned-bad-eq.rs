@@ -1,10 +1,10 @@
 //! Equality that ignores an interned value can leave a caller holding an unvalidated ID.
 
 use salsa::Setter;
-use salsa::plumbing::AsId;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Input>
     + salsa::Has<Value<'static>>
     + salsa::Has<consumer>
@@ -34,12 +34,12 @@ struct Value<'db> {
     value: u32,
 }
 
-#[derive(Clone, Copy, Eq, salsa::SalsaValue)]
-struct Wrapper<'db> {
-    value: Value<'db>,
+#[derive(Clone, Copy, Eq)]
+struct Wrapper {
+    value: salsa::Detached<Value<'static>, TestDb>,
 }
 
-impl PartialEq for Wrapper<'_> {
+impl PartialEq for Wrapper {
     fn eq(&self, _other: &Self) -> bool {
         true
     }
@@ -57,8 +57,8 @@ fn bad_equality_cannot_expose_unvalidated_interned_data() {
     // The producer now interns B instead of A, but the wrappers compare equal.
     input.set_value(&mut db).to(1);
     let b = producer(&db, input).value;
-    assert_eq!(b.value(&db), 1);
-    assert_ne!(b.as_id(), a_id);
+    assert_eq!(b.to_db(&db).value(&db), 1);
+    assert_ne!(b.id(), a_id);
 
     // Backdating preserves the consumer's cached A without validating A in this revision.
     let cached_a = consumer(&db, input);
@@ -67,18 +67,14 @@ fn bad_equality_cannot_expose_unvalidated_interned_data() {
 }
 
 #[salsa::tracked(returns(copy))]
-fn consumer<'db>(db: &'db impl Needs, input: Input) -> salsa::Detached<Value<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
+fn consumer(db: &impl Needs, input: Input) -> salsa::Detached<Value<'static>, _> {
     producer(db, input).value
-}).unwrap())
-    })
-    .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
-fn producer<'db>(db: &'db impl Needs, input: Input) -> Wrapper<'db> {
-    Wrapper {
-        value: Value::new(db, input.value(db)),
-    }
+fn producer(db: &impl Needs, input: Input) -> Wrapper {
+    salsa::with_query(db, |query| Wrapper {
+        value: query.detach(query.adopt(Value::new(db, input.value(db))).unwrap()),
+    })
+    .unwrap()
 }

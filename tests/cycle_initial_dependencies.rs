@@ -24,6 +24,7 @@ use salsa::Setter;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Input>
     + salsa::Has<Interned<'static>>
     + salsa::Has<head>
@@ -58,38 +59,44 @@ struct Interned<'db> {
 
 #[salsa::tracked(returns(copy), cycle_initial = initial)]
 fn head(db: &impl Needs, input: Input) -> salsa::Detached<Interned<'static>, _> {
-    salsa::with_query(db, |query| {
-        {
     // The first read creates the cycle's initial value.
     let initial = head(db, input);
     reader(db, input);
     initial
-}
-    })
-    .unwrap()
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |_, _, _, _| 0)]
 fn reader(db: &impl Needs, input: Input) -> u32 {
     // Start a subcycle before reading the head's initial value.
     reader(db, input);
-    consume(db, input, head(db, input).to_db(db))
+    consume(db, input, head(db, input))
 }
 
 #[salsa::tracked(returns(copy))]
-fn consume<'db>(db: &'db impl Needs, input: Input, value: Interned<'db>) -> u32 {
+fn consume(
+    db: &impl Needs,
+    input: Input,
+    value: salsa::Detached<Interned<'static>, TestDb>,
+) -> u32 {
+    let value = value.to_db(db);
+
     // Reexecute during reader validation, before using the interned argument.
     input.revision(db);
     value.value(db)
 }
 
-fn initial<'db>(
-    db: &'db impl Needs,
+fn initial<D: Needs>(
+    db: &D,
     _id: salsa::Id,
-    _last_provisional_value: Option<&Interned<'db>>,
+    _last_provisional_value: Option<
+        &salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>,
+    >,
     input: Input,
-) -> Interned<'db> {
-    Interned::new(db, input.value(db))
+) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt(Interned::new(db, input.value(db))).unwrap())
+    })
+    .unwrap()
 }
 
 #[test]

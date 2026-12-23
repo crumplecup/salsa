@@ -11,6 +11,7 @@ use test_log::test;
 #[cfg(all(not(feature = "compact_str"), not(feature = "triomphe")))]
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<InternedBoxed<'static>>
     + salsa::Has<InternedString<'static>>
     + salsa::Has<InternedPair<'static>>
@@ -31,6 +32,7 @@ trait Needs:
 #[cfg(all(feature = "compact_str", not(feature = "triomphe")))]
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<InternedBoxed<'static>>
     + salsa::Has<InternedString<'static>>
     + salsa::Has<InternedPair<'static>>
@@ -52,6 +54,7 @@ trait Needs:
 #[cfg(all(not(feature = "compact_str"), feature = "triomphe"))]
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<InternedBoxed<'static>>
     + salsa::Has<InternedString<'static>>
     + salsa::Has<InternedPair<'static>>
@@ -73,6 +76,7 @@ trait Needs:
 #[cfg(all(feature = "compact_str", feature = "triomphe"))]
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<InternedBoxed<'static>>
     + salsa::Has<InternedString<'static>>
     + salsa::Has<InternedPair<'static>>
@@ -115,7 +119,10 @@ struct InternedString<'db> {
 #[salsa::interned(debug)]
 struct InternedPair<'db> {
     #[returns(copy)]
-    data: (InternedString<'db>, InternedString<'db>),
+    data: (
+        salsa::Detached<InternedString<'static>, TestDb>,
+        salsa::Detached<InternedString<'static>, TestDb>,
+    ),
 }
 
 #[salsa::interned(debug)]
@@ -200,7 +207,14 @@ struct InternedOverGeneric {
 fn intern_stuff(db: &impl Needs) -> String {
     let s1 = InternedString::new(db, "Hello, ".to_string());
     let s2 = InternedString::new(db, "World, ");
-    let s3 = InternedPair::new(db, (s1, s2));
+    let kept = salsa::with_query(db, |query| {
+        (
+            query.detach(query.adopt(s1).unwrap()),
+            query.detach(query.adopt(s2).unwrap()),
+        )
+    })
+    .unwrap();
+    let s3 = InternedPair::new(db, kept);
 
     format!("{s3:?}")
 }

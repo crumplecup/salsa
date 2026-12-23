@@ -26,7 +26,7 @@ impl Needs for ExecuteValidateLoggerDatabase {}
 #[salsa::tracked(returns(copy), cycle_initial=a_cycle_initial)]
 fn query_a(db: &impl Needs) {
     let b = query_b(db);
-    query_d(db, b);
+    query_d(db, b.to_db(db));
 }
 
 fn a_cycle_initial(_db: &impl Needs, _id: salsa::Id, _last_provisional_value: Option<&()>) {}
@@ -43,12 +43,33 @@ struct StableInput {
     value: (),
 }
 
-#[salsa::tracked(returns(copy), cycle_initial=|db, _, _| Interned::new(db, 0))]
-fn query_b(db: &impl Needs) -> Interned<'_> {
+/// A new interned value, kept lifetime-free.
+fn interned<D: Needs>(
+    db: &D,
+    value: u32,
+) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt(Interned::new(db, value)).unwrap())
+    })
+    .unwrap()
+}
+
+fn b_cycle_initial<D: Needs>(
+    db: &D,
+    _id: salsa::Id,
+    _last_provisional_value: Option<
+        &salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>,
+    >,
+) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
+    interned(db, 0)
+}
+
+#[salsa::tracked(returns(copy), cycle_initial=b_cycle_initial)]
+fn query_b(db: &impl Needs) -> salsa::Detached<Interned<'static>, _> {
     query_c(db);
     // Keep this value reusable so the test still covers validation ordering.
     db.report_untracked_read();
-    Interned::new(db, 2)
+    interned(db, 2)
 }
 
 #[salsa::tracked(returns(copy))]

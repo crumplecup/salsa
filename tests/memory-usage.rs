@@ -51,9 +51,11 @@ struct MyInterned<'db> {
 #[salsa::tracked(returns(clone))]
 fn input_to_interned(db: &impl Needs, input: MyInput) -> salsa::Detached<MyInterned<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    MyInterned::new(db, input.field(db))
-}).unwrap())
+        query.detach(
+            query
+                .adopt({ MyInterned::new(db, input.field(db)) })
+                .unwrap(),
+        )
     })
     .unwrap()
 }
@@ -61,20 +63,26 @@ fn input_to_interned(db: &impl Needs, input: MyInput) -> salsa::Detached<MyInter
 #[salsa::tracked(returns(copy))]
 fn input_to_tracked(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    MyTracked::new(db, input.field(db))
-}).unwrap())
+        query.detach(
+            query
+                .adopt({ MyTracked::new(db, input.field(db)) })
+                .unwrap(),
+        )
     })
     .unwrap()
 }
 
 #[salsa::tracked(returns(copy))]
-fn maybe_input_to_tracked(db: &impl Needs, input: MyInput) -> Option<salsa::Detached<MyTracked<'static>, _>> {
+fn maybe_input_to_tracked(
+    db: &impl Needs,
+    input: MyInput,
+) -> Option<salsa::Detached<MyTracked<'static>, _>> {
     salsa::with_query(db, |query| {
         {
-    let field = input.field(db);
-    (!field.is_empty()).then(|| MyTracked::new(db, field))
-}.map(|made| query.detach(query.adopt(made).unwrap()))
+            let field = input.field(db);
+            (!field.is_empty()).then(|| MyTracked::new(db, field))
+        }
+        .map(|made| query.detach(query.adopt(made).unwrap()))
     })
     .unwrap()
 }
@@ -137,11 +145,22 @@ fn string_tuple_size_of((x,): &(String,)) -> usize {
 }
 
 #[salsa::tracked(returns(copy))]
-fn input_to_tracked_tuple(db: &impl Needs, input: MyInput) -> (MyTracked<'_>, MyTracked<'_>) {
-    (
-        MyTracked::new(db, input.field(db)),
-        MyTracked::new(db, input.field(db)),
-    )
+fn input_to_tracked_tuple(
+    db: &impl Needs,
+    input: MyInput,
+) -> (
+    salsa::Detached<MyTracked<'static>, _>,
+    salsa::Detached<MyTracked<'static>, _>,
+) {
+    salsa::with_query(db, |query| {
+        let first = MyTracked::new(db, input.field(db));
+        let second = MyTracked::new(db, input.field(db));
+        (
+            query.detach(query.adopt(first).unwrap()),
+            query.detach(query.adopt(second).unwrap()),
+        )
+    })
+    .unwrap()
 }
 
 #[rustversion::all(stable, since(1.91))]
@@ -420,7 +439,7 @@ fn test() {
             (
                 "input_to_interned",
                 IngredientInfo {
-                    debug_name: "memory_usage::MyInterned<'_>",
+                    debug_name: "salsa::session::Detached<memory_usage::MyInterned<'_>, memory_usage::TestDb>",
                     count: 3,
                     size_of_metadata: 168,
                     size_of_fields: 24,
@@ -455,7 +474,7 @@ fn test() {
             (
                 "input_to_tracked",
                 IngredientInfo {
-                    debug_name: "memory_usage::MyTracked<'_>",
+                    debug_name: "salsa::session::Detached<memory_usage::MyTracked<'_>, memory_usage::TestDb>",
                     count: 2,
                     size_of_metadata: 272,
                     size_of_fields: 16,
@@ -466,7 +485,7 @@ fn test() {
             (
                 "input_to_tracked_tuple",
                 IngredientInfo {
-                    debug_name: "(memory_usage::MyTracked<'_>, memory_usage::MyTracked<'_>)",
+                    debug_name: "(salsa::session::Detached<memory_usage::MyTracked<'_>, memory_usage::TestDb>, salsa::session::Detached<memory_usage::MyTracked<'_>, memory_usage::TestDb>)",
                     count: 1,
                     size_of_metadata: 160,
                     size_of_fields: 16,

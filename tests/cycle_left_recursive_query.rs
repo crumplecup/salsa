@@ -22,23 +22,34 @@ common::execute_validate_logger_database!(
 
 impl Needs for ExecuteValidateLoggerDatabase {}
 
+/// A new interned value, kept lifetime-free.
+fn interned<D: Needs>(
+    db: &D,
+    value: u32,
+) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt(Interned::new(db, value)).unwrap())
+    })
+    .unwrap()
+}
+
 #[salsa::tracked(returns(copy), cycle_initial=cycle_initial)]
-fn query_a(db: &impl Needs) -> Interned<'_> {
-    let interned = query_b(db);
-    let value = interned.value(db);
+fn query_a(db: &impl Needs) -> salsa::Detached<Interned<'static>, _> {
+    let kept = query_b(db);
+    let value = kept.to_db(db).value(db);
 
     if value < 10 {
-        Interned::new(db, value + 1)
+        interned(db, value + 1)
     } else {
-        interned
+        kept
     }
 }
 
 #[salsa::tracked(returns(copy))]
-fn query_b(db: &impl Needs) -> Interned<'_> {
-    let interned = query_a(db);
-    query_x(db, interned);
-    interned
+fn query_b(db: &impl Needs) -> salsa::Detached<Interned<'static>, _> {
+    let kept = query_a(db);
+    query_x(db, kept.to_db(db));
+    kept
 }
 
 #[salsa::tracked(returns(copy))]
@@ -46,15 +57,17 @@ fn query_x<'db>(db: &'db impl Needs, _i: Interned<'db>) {
     StableInput::get(db).value(db);
 }
 
-fn cycle_initial<'db>(
-    db: &'db impl Needs,
+fn cycle_initial<D: Needs>(
+    db: &D,
     _id: Id,
-    _last_provisional_value: Option<&Interned<'db>>,
-) -> Interned<'db> {
+    _last_provisional_value: Option<
+        &salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is>,
+    >,
+) -> salsa::Detached<Interned<'static>, <D as salsa::Identity>::Is> {
     // A low-durability input keeps cycle-created values reusable without forcing
     // reexecution, so the test still covers validation ordering in the next revision.
     StableInput::get(db).value(db);
-    Interned::new(db, 0)
+    interned(db, 0)
 }
 
 #[salsa::interned]
@@ -78,14 +91,14 @@ fn the_test() {
 
     let result = query_a(&db);
 
-    assert_eq!(result.value(&db), 10);
+    assert_eq!(result.to_db(&db).value(&db), 10);
 
     db.clear_logs();
     db.synthetic_write(Durability::HIGH);
 
     let result = query_a(&db);
 
-    assert_eq!(result.value(&db), 10);
+    assert_eq!(result.to_db(&db).value(&db), 10);
 
     // What this test captures is that the interned values **must** be validated before validating their corresponding `query_x` call.
     db.assert_logs(expect![[r#"

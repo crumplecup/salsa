@@ -18,6 +18,7 @@ use salsa::Setter;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Input>
     + salsa::Has<Literal<'static>>
     + salsa::Has<u>
@@ -88,17 +89,18 @@ fn b(db: &impl Needs, input: Input) {
 fn a(db: &impl Needs, input: Input) -> Option<salsa::Detached<Literal<'static>, _>> {
     salsa::with_query(db, |query| {
         {
-    if choose(db, input) == 0 {
-        a(db, input);
-        Some(Literal::new(db, input.payload(db)))
-    } else {
-        // w's old dependencies validate c, but its fresh execution omits c.
-        // b then adds a as a cycle head without carrying a's previous inputs.
-        w(db, input);
-        b(db, input);
-        None
-    }
-}.map(|made| query.detach(query.adopt(made).unwrap()))
+            if choose(db, input) == 0 {
+                a(db, input);
+                Some(Literal::new(db, input.payload(db)))
+            } else {
+                // w's old dependencies validate c, but its fresh execution omits c.
+                // b then adds a as a cycle head without carrying a's previous inputs.
+                w(db, input);
+                b(db, input);
+                None
+            }
+        }
+        .map(|made| query.detach(query.adopt(made).unwrap()))
     })
     .unwrap()
 }
@@ -113,13 +115,13 @@ fn choose(db: &impl Needs, input: Input) -> u32 {
     }
 }
 
-fn recover<'db>(
-    db: &'db impl Needs,
+fn recover(
+    db: &impl Needs,
     _cycle: &salsa::Cycle,
-    previous: &Option<Literal<'db>>,
-    current: Option<Literal<'db>>,
+    previous: &Option<salsa::Detached<Literal<'static>, TestDb>>,
+    current: Option<salsa::Detached<Literal<'static>, TestDb>>,
     input: Input,
-) -> Option<Literal<'db>> {
+) -> Option<salsa::Detached<Literal<'static>, TestDb>> {
     if input.read_previous_in_recovery(db)
         && let Some(previous) = previous
     {
@@ -129,7 +131,13 @@ fn recover<'db>(
 }
 
 #[salsa::tracked(returns(copy))]
-fn read_previous_literal<'db>(db: &'db impl Needs, input: Input, literal: Literal<'db>) -> u32 {
+fn read_previous_literal(
+    db: &impl Needs,
+    input: Input,
+    literal: salsa::Detached<Literal<'static>, TestDb>,
+) -> u32 {
+    let literal = literal.to_db(db);
+
     // Changing the payload forces this query to execute during validation. The
     // previous result's dependencies must be validated before it reads the literal.
     input.payload(db);

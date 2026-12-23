@@ -90,12 +90,23 @@ fn alternate(db: &impl Needs, input: MyInput) -> Either<TrackedStruct<'_>, Track
 }
 
 #[salsa::tracked(returns(clone))]
-fn batch(db: &impl Needs, inputs: MyInputs) -> Vec<Either<TrackedStruct<'_>, TrackedStruct2<'_>>> {
-    inputs
-        .field(db)
-        .iter()
-        .map(|input| alternate(db, input.clone()))
-        .collect()
+fn batch(
+    db: &impl Needs,
+    inputs: MyInputs,
+) -> Vec<
+    Either<salsa::Detached<TrackedStruct<'static>, _>, salsa::Detached<TrackedStruct2<'static>, _>>,
+> {
+    salsa::with_query(db, |query| {
+        inputs
+            .field(db)
+            .iter()
+            .map(|input| match alternate(db, input.clone()) {
+                Either::Left(made) => Either::Left(query.detach(query.adopt(made).unwrap())),
+                Either::Right(made) => Either::Right(query.detach(query.adopt(made).unwrap())),
+            })
+            .collect()
+    })
+    .unwrap()
 }
 
 #[test]

@@ -1,11 +1,12 @@
 //! Test that a setting a field on a `#[salsa::input]`
 //! overwrites and returns the old value.
 
-use salsa::{Database, SalsaValue};
+use salsa::Database;
 use test_log::test;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<MyInput>
     + salsa::Has<MyTracked<'static>>
     + salsa::Has<create_tracked_list>
@@ -33,22 +34,30 @@ struct MyTracked<'db> {
     #[returns(copy)]
     data: MyInput,
     #[tracked]
-    next: MyList<'db>,
+    next: MyList,
 }
 
-#[derive(PartialEq, Eq, Clone, Debug, SalsaValue)]
-enum MyList<'db> {
+#[derive(PartialEq, Eq, Clone, Debug)]
+enum MyList {
     None,
-    Next(MyTracked<'db>),
+    Next(salsa::Detached<MyTracked<'static>, TestDb>),
 }
 
 #[salsa::tracked(returns(copy))]
 fn create_tracked_list(db: &impl Needs, input: MyInput) -> salsa::Detached<MyTracked<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    let t0 = MyTracked::new(db, input, MyList::None);
-    MyTracked::new(db, input, MyList::Next(t0))
-}).unwrap())
+        query.detach(
+            query
+                .adopt({
+                    let t0 = MyTracked::new(db, input, MyList::None);
+                    MyTracked::new(
+                        db,
+                        input,
+                        MyList::Next(query.detach(query.adopt(t0).unwrap())),
+                    )
+                })
+                .unwrap(),
+        )
     })
     .unwrap()
 }

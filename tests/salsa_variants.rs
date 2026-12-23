@@ -13,6 +13,7 @@ use salsa::{Database, Setter, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Db>
     + salsa::Has<Setting>
     + salsa::Has<Names>
     + salsa::Has<Name<'static>>
@@ -331,9 +332,7 @@ fn looked_up<'db>(db: &'db impl Needs, name: Name<'db>) -> usize {
 #[salsa::tracked(returns(copy))]
 fn one<'db>(db: &'db impl Needs) -> salsa::Detached<Name<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    Name::new(db, 1)
-}).unwrap())
+        query.detach(query.adopt({ Name::new(db, 1) }).unwrap())
     })
     .unwrap()
 }
@@ -586,15 +585,24 @@ struct Held<'db> {
 struct Holder<'db> {
     #[tracked]
     #[returns(copy)]
-    held: Held<'db>,
+    held: salsa::Detached<Held<'static>, Db>,
 }
 
 #[salsa::tracked(returns(copy), persist)]
 fn holder(db: &impl Needs) -> salsa::Detached<Holder<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    Holder::new(db, Held::new(db, Setting::get(db).value(db)))
-}).unwrap())
+        query.detach(
+            query
+                .adopt({
+                    let held = query.detach(
+                        query
+                            .adopt(Held::new(db, Setting::get(db).value(db)))
+                            .unwrap(),
+                    );
+                    Holder::new(db, held)
+                })
+                .unwrap(),
+        )
     })
     .unwrap()
 }
@@ -607,17 +615,11 @@ const HELD: u32 = 2;
 /// The struct the holder holds, read as a module's cell is read: the handle unrecorded, and a key beside it.
 #[salsa::tracked(returns(copy), persist)]
 fn the_held(db: &impl Needs) -> salsa::Detached<Held<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    use salsa::plumbing::AsId as _;
     HELD_RUNS.fetch_add(1, Ordering::Relaxed);
     let holder = holder(db);
     let (held, durability) = salsa::keyed::unrecorded(db, || holder.to_db(db).held(db));
     salsa::keyed::read_of(db, HELD, holder.id(), holder.id(), durability);
     held
-}).unwrap())
-    })
-    .unwrap()
 }
 
 /// A describer that says too little: that there is a struct, and not which.
@@ -627,7 +629,6 @@ fn something_is_held(_db: &impl Needs, _scope: salsa::Id, _key: salsa::Id) -> Op
 
 /// Write the setting, as the owner of the key does: the key changes when what is held does.
 fn write_what_is_held(db: &mut Db, setting: Setting, value: usize) {
-    use salsa::plumbing::AsId as _;
     setting.set_value(db).to(value);
     let key = holder(db).id();
     salsa::keyed::touch(db, key);
@@ -1263,12 +1264,15 @@ struct Made<'db> {
 fn made(db: &impl Needs) -> Vec<salsa::Detached<Made<'static>, _>> {
     salsa::with_query(db, |query| {
         {
-    let mut made = vec![Made::new(db, 10)];
-    if Setting::get(db).value(db) == 2 {
-        made.push(Made::new(db, 20));
-    }
-    made
-}.into_iter().map(|made| query.detach(query.adopt(made).unwrap())).collect()
+            let mut made = vec![Made::new(db, 10)];
+            if Setting::get(db).value(db) == 2 {
+                made.push(Made::new(db, 20));
+            }
+            made
+        }
+        .into_iter()
+        .map(|made| query.detach(query.adopt(made).unwrap()))
+        .collect()
     })
     .unwrap()
 }
@@ -1357,16 +1361,18 @@ fn of_the_asked<'db>(db: &'db impl Needs, asked: Asked<'db>) -> usize {
 #[salsa::tracked(returns(copy))]
 fn asked_key(db: &impl Needs) -> salsa::Detached<Asked<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    Asked::new(db, Setting::get(db).value(db))
-}).unwrap())
+        query.detach(
+            query
+                .adopt({ Asked::new(db, Setting::get(db).value(db)) })
+                .unwrap(),
+        )
     })
     .unwrap()
 }
 
 #[test]
 fn a_query_fingerprint_validates_an_idle_interned_key_first() {
-    use salsa::plumbing::{AsId, ZalsaDatabase};
+    use salsa::plumbing::ZalsaDatabase;
 
     let mut db = Db::default();
     let setting = Setting::new(&db, 7);

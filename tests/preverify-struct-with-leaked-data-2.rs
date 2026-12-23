@@ -11,6 +11,7 @@ use test_log::test;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = EventLoggerDatabase>
     + salsa::Has<MyInput>
     + salsa::Has<MyTracked<'static>>
     + salsa::Has<function>
@@ -54,7 +55,8 @@ fn function(db: &impl Needs, input: MyInput) -> (usize, usize) {
     let tracked = MyTracked::new(db, counter);
 
     // Read the tracked field
-    let result = counter_field(db, input, tracked);
+    let kept = salsa::with_query(db, |query| query.detach(query.adopt(tracked).unwrap())).unwrap();
+    let result = counter_field(db, input, kept);
 
     // Read input 2. This will cause us to re-execute on revision 2.
     let _field2 = input.field2(db);
@@ -63,11 +65,15 @@ fn function(db: &impl Needs, input: MyInput) -> (usize, usize) {
 }
 
 #[salsa::tracked(returns(copy))]
-fn counter_field<'db>(db: &'db impl Needs, input: MyInput, tracked: MyTracked<'db>) -> usize {
+fn counter_field(
+    db: &impl Needs,
+    input: MyInput,
+    tracked: salsa::Detached<MyTracked<'static>, EventLoggerDatabase>,
+) -> usize {
     // Read input 2. This will cause us to re-execute on revision 2.
     let _field2 = input.field2(db);
 
-    tracked.counter(db)
+    tracked.to_db(db).counter(db)
 }
 
 #[test]

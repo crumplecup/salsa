@@ -2,6 +2,7 @@ use salsa::Database;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<Input>
     + salsa::Has<SourceTree<'static>>
     + salsa::Has<Input_source_tree>
@@ -31,8 +32,15 @@ pub struct Input {
 #[salsa::tracked]
 impl Input {
     #[salsa::tracked(returns(copy))]
-    pub fn source_tree(self, db: &impl Needs) -> SourceTree<'_> {
-        SourceTree::new(db, self.name(db).clone())
+    fn source_tree(self, db: &impl Needs) -> salsa::Detached<SourceTree<'static>, TestDb> {
+        salsa::with_query(db, |query| {
+            query.detach(
+                query
+                    .adopt(SourceTree::new(db, self.name(db).clone()))
+                    .unwrap(),
+            )
+        })
+        .unwrap()
     }
 }
 
@@ -65,7 +73,7 @@ impl<'db1> ItemName<'db1> for SourceTree<'db1> {
 fn test_inherent() {
     TestDb::default().attach(|db| {
         let input = Input::new(db, "foo".to_string());
-        let source_tree = input.source_tree(db);
+        let source_tree = input.source_tree(db).to_db(db);
         expect_test::expect![[r#"
             "foo"
         "#]]
@@ -77,7 +85,7 @@ fn test_inherent() {
 fn test_trait() {
     TestDb::default().attach(|db| {
         let input = Input::new(db, "foo".to_string());
-        let source_tree = input.source_tree(db);
+        let source_tree = input.source_tree(db).to_db(db);
         expect_test::expect![[r#"
             "foo"
         "#]]

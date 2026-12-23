@@ -6,7 +6,6 @@
 //! this preserves the struct's identity across revisions and updates its specified value.
 
 use salsa::Setter;
-use salsa::plumbing::AsId;
 
 trait Needs:
     salsa::Database
@@ -36,18 +35,19 @@ struct Item<'db> {
     value: u32,
 }
 
-fn initial(db: &impl Needs, _id: salsa::Id) -> Item<'_> {
-    Item::new(db, 42)
+fn initial<D: Needs>(
+    db: &D,
+    _id: salsa::Id,
+) -> salsa::Detached<Item<'static>, <D as salsa::Identity>::Is> {
+    salsa::with_query(db, |query| {
+        query.detach(query.adopt(Item::new(db, 42)).unwrap())
+    })
+    .unwrap()
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |db, id, _| initial(db, id))]
 fn cycle(db: &impl Needs) -> salsa::Detached<Item<'static>, _> {
-    salsa::with_query(db, |query| {
-        {
     cycle(db)
-}
-    })
-    .unwrap()
 }
 
 #[test]
@@ -59,12 +59,7 @@ fn initializer_cannot_create_tracked_structs() {
 
 #[salsa::tracked(returns(copy), cycle_result = initial)]
 fn fallback(db: &impl Needs) -> salsa::Detached<Item<'static>, _> {
-    salsa::with_query(db, |query| {
-        {
     fallback(db)
-}
-    })
-    .unwrap()
 }
 
 #[test]
@@ -88,24 +83,23 @@ fn specified(_db: &impl Needs, _item: Item<'_>) -> u32 {
 #[salsa::tracked(returns(copy))]
 fn initial_item(db: &impl Needs, input: Input) -> salsa::Detached<Item<'static>, _> {
     salsa::with_query(db, |query| {
-        query.detach(query.adopt({
-    let revision = input.revision(db);
-    let item = Item::new(db, 42);
-    specified::specify(db, item, revision);
-    item
-}).unwrap())
+        query.detach(
+            query
+                .adopt({
+                    let revision = input.revision(db);
+                    let item = Item::new(db, 42);
+                    specified::specify(db, item, revision);
+                    item
+                })
+                .unwrap(),
+        )
     })
     .unwrap()
 }
 
 #[salsa::tracked(returns(copy), cycle_initial = |db, _, _, input| initial_item(db, input))]
 fn cycle_with_helper(db: &impl Needs, input: Input) -> salsa::Detached<Item<'static>, _> {
-    salsa::with_query(db, |query| {
-        {
     cycle_with_helper(db, input)
-}
-    })
-    .unwrap()
 }
 
 #[test]

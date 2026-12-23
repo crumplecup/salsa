@@ -14,7 +14,7 @@ struct MyInput {
 #[salsa::tracked]
 struct MyTracked1<'db1> {
     #[returns(copy)]
-    field: MyTracked2<'db1>,
+    field: salsa::Detached<MyTracked2<'static>, ()>,
 }
 
 #[salsa::tracked]

@@ -9,6 +9,7 @@ use test_log::test;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<MyInput>
     + salsa::Has<MyTracked<'static>>
     + salsa::Has<MyInput_create_tracked_struct>
@@ -63,14 +64,18 @@ impl Drop for Bomb {
 #[salsa::tracked]
 impl MyInput {
     #[salsa::tracked(returns(copy))]
-    fn create_tracked_struct(self, db: &impl Needs) -> MyTracked<'_> {
-        MyTracked::new(
-            db,
-            self.identity(db),
-            Bomb {
-                identity: self.identity(db),
-            },
-        )
+    fn create_tracked_struct(self, db: &impl Needs) -> salsa::Detached<MyTracked<'static>, TestDb> {
+        salsa::with_query(db, |query| {
+            let made = MyTracked::new(
+                db,
+                self.identity(db),
+                Bomb {
+                    identity: self.identity(db),
+                },
+            );
+            query.detach(query.adopt(made).unwrap())
+        })
+        .unwrap()
     }
 }
 
@@ -86,7 +91,7 @@ fn deletion_drops() {
     .assert_debug_eq(&dropped());
 
     let tracked_struct = input.create_tracked_struct(&db);
-    assert_eq!(tracked_struct.field(&db).identity, 22);
+    assert_eq!(tracked_struct.to_db(&db).field(&db).identity, 22);
 
     expect_test::expect![[r#"
         []
@@ -102,7 +107,7 @@ fn deletion_drops() {
 
     // Now that we execute with rev = 44, the old id is put on the free list
     let tracked_struct = input.create_tracked_struct(&db);
-    assert_eq!(tracked_struct.field(&db).identity, 44);
+    assert_eq!(tracked_struct.to_db(&db).field(&db).identity, 44);
 
     expect_test::expect![[r#"
         []
