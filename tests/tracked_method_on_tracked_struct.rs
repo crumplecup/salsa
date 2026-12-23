@@ -1,5 +1,3 @@
-use salsa::Database;
-
 trait Needs:
     salsa::Database
     + salsa::Identity<Is = TestDb>
@@ -32,15 +30,12 @@ pub struct Input {
 #[salsa::tracked]
 impl Input {
     #[salsa::tracked(returns(copy))]
-    fn source_tree(self, db: &impl Needs) -> salsa::Detached<SourceTree<'static>, TestDb> {
-        salsa::with_query(db, |query| {
-            query.detach(
-                query
-                    .adopt(SourceTree::new(db, self.name(db).clone()))
-                    .unwrap(),
-            )
-        })
-        .unwrap()
+    fn source_tree<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        this: salsa::Branded<'db, 'b, Input>,
+    ) -> salsa::Detached<SourceTree<'static>, TestDb> {
+        let name = Input::name_in(query.slotted(this), query).clone();
+        query.detach(SourceTree::new_in(query, name).slotted().key())
     }
 }
 
@@ -52,43 +47,62 @@ pub struct SourceTree<'db> {
 #[salsa::tracked]
 impl<'db1> SourceTree<'db1> {
     #[salsa::tracked(returns(ref))]
-    pub fn inherent_item_name(self, db: &'db1 impl Needs) -> String {
-        self.name(db).clone()
+    pub fn inherent_item_name<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        this: salsa::Branded<'db, 'b, SourceTree<'db>>,
+    ) -> String {
+        SourceTree::name_in(query.slotted(this), query).clone()
     }
 }
 
-trait ItemName<'db1> {
-    fn trait_item_name(self, db: &'db1 impl Needs) -> &'db1 String;
-}
+pub trait ItemName {}
 
 #[salsa::tracked]
-impl<'db1> ItemName<'db1> for SourceTree<'db1> {
+impl<'db1> ItemName for SourceTree<'db1> {
     #[salsa::tracked(returns(ref))]
-    fn trait_item_name(self, db: &'db1 impl Needs) -> String {
-        self.name(db).clone()
+    fn trait_item_name<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        this: salsa::Branded<'db, 'b, SourceTree<'db>>,
+    ) -> String {
+        SourceTree::name_in(query.slotted(this), query).clone()
     }
+}
+
+/// What the method of the tracked struct that the input makes gives.
+fn name_of(
+    run: impl for<'s, 'b> FnOnce(
+        &salsa::Session<'s, 'b, TestDb>,
+        salsa::Branded<'s, 'b, SourceTree<'s>>,
+    ) -> String,
+) -> String {
+    let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        let input = Input::new_in(session, "foo".to_string()).key();
+        let source_tree = Input_source_tree::in_session(session, input);
+        let source_tree = session.attach::<SourceTree<'static>>(source_tree).unwrap();
+        run(session, source_tree)
+    })
+    .unwrap()
 }
 
 #[test]
 fn test_inherent() {
-    TestDb::default().attach(|db| {
-        let input = Input::new(db, "foo".to_string());
-        let source_tree = input.source_tree(db).to_db(db);
-        expect_test::expect![[r#"
-            "foo"
-        "#]]
-        .assert_debug_eq(source_tree.inherent_item_name(db));
-    })
+    let name = name_of(|session, source_tree| {
+        SourceTree_inherent_item_name::in_session(session, source_tree).clone()
+    });
+    expect_test::expect![[r#"
+        "foo"
+    "#]]
+    .assert_debug_eq(&name);
 }
 
 #[test]
 fn test_trait() {
-    TestDb::default().attach(|db| {
-        let input = Input::new(db, "foo".to_string());
-        let source_tree = input.source_tree(db).to_db(db);
-        expect_test::expect![[r#"
-            "foo"
-        "#]]
-        .assert_debug_eq(source_tree.trait_item_name(db));
-    })
+    let name = name_of(|session, source_tree| {
+        SourceTree_ItemName_trait_item_name::in_session(session, source_tree).clone()
+    });
+    expect_test::expect![[r#"
+        "foo"
+    "#]]
+    .assert_debug_eq(&name);
 }

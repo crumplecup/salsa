@@ -9,6 +9,7 @@ mod common;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = Self>
     + salsa::Has<MyInput>
     + salsa::Has<MyOutput<'static>>
     + salsa::Has<MyInput_tracked_fn>
@@ -43,8 +44,6 @@ impl Needs for TestDb {}
 
 trait TrackedTrait<'db> {
     type Output;
-
-    fn tracked_trait_fn(db: &'db impl Needs, input: MyInput) -> Self::Output;
 }
 
 #[salsa::input]
@@ -59,16 +58,24 @@ struct MyOutput<'db> {
     field: u32,
 }
 
+// A method written for the proof is a function of the module, named after the type, so that a database names its jar. It declares its own
+// lifetimes (nothing of the impl is in scope in it), and `Self` in an expression is the type written out.
 #[salsa::tracked]
 impl MyInput {
     #[salsa::tracked(returns(copy))]
-    fn tracked_fn(db: &impl Needs, input: MyInput) -> Self {
-        Self::new(db, 2 * input.field(db))
+    fn tracked_fn<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        input: salsa::Branded<'db, 'b, MyInput>,
+    ) -> u32 {
+        2 * MyInput::field_in(query.slotted(input), query)
     }
 
     #[salsa::tracked(returns(ref))]
-    fn tracked_fn_ref(db: &impl Needs, input: MyInput) -> Self {
-        Self::new(db, 3 * input.field(db))
+    fn tracked_fn_ref<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        input: salsa::Branded<'db, 'b, MyInput>,
+    ) -> u32 {
+        3 * MyInput::field_in(query.slotted(input), query)
     }
 }
 
@@ -77,8 +84,12 @@ impl<'db> TrackedTrait<'db> for MyOutput<'db> {
     type Output = u32;
 
     #[salsa::tracked(returns(copy))]
-    fn tracked_trait_fn(db: &'db impl Needs, input: MyInput) -> u32 {
-        Self::new(db, 4 * input.field(db)).field(db)
+    fn tracked_trait_fn<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        input: salsa::Branded<'db, 'b, MyInput>,
+    ) -> u32 {
+        let made = MyOutput::new_in(query, 4 * MyInput::field_in(query.slotted(input), query));
+        MyOutput::field_in(made.slotted(), query)
     }
 }
 
@@ -90,32 +101,59 @@ impl<'db> TrackedTrait<'db> for UntrackedHelper {
     type Output = u32;
 
     #[salsa::tracked(returns(copy))]
-    fn tracked_trait_fn(db: &'db impl Needs, input: MyInput) -> u32 {
-        MyOutput::tracked_trait_fn(db, input)
+    fn tracked_trait_fn<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl Needs>,
+        input: salsa::Branded<'db, 'b, MyInput>,
+    ) -> u32 {
+        *MyOutput_TrackedTrait_tracked_trait_fn::in_query(query, input)
     }
+}
+
+fn new_input<Db>(db: &Db, field: u32) -> MyInput
+where
+    Db: salsa::Database + salsa::Identity<Is = Db> + salsa::Has<MyInput>,
+{
+    salsa::with_session(db, |session| {
+        session
+            .detach(MyInput::new_in(session, field).key())
+            .to_db(db)
+    })
+    .unwrap()
 }
 
 #[test]
 fn execute() {
-    let mut db = TestDb::default();
-    let input = MyInput::new(&db, 22);
-    let output = MyOutput::tracked_trait_fn(&db, input);
-    let helper_output = UntrackedHelper::tracked_trait_fn(&db, input);
-    // assert_eq!(object.tracked_fn(&db), 44);
-    // assert_eq!(*object.tracked_fn_ref(&db), 66);
-    assert_eq!(output, 88);
-    assert_eq!(helper_output, 88);
+    let db = TestDb::default();
+    let input = new_input(&db, 22);
+
+    salsa::with_session(&db, |session| {
+        let input = session.adopt(input).unwrap();
+        assert_eq!(MyInput_tracked_fn::in_session(session, input), 44);
+        assert_eq!(*MyInput_tracked_fn_ref::in_session(session, input), 66);
+        assert_eq!(
+            MyOutput_TrackedTrait_tracked_trait_fn::in_session(session, input),
+            88
+        );
+        assert_eq!(
+            UntrackedHelper_TrackedTrait_tracked_trait_fn::in_session(session, input),
+            88
+        );
+    })
+    .unwrap();
 }
 
 #[test]
 fn debug_name() {
     let mut db = ExecuteValidateLoggerDatabase::default();
-    let input = MyInput::new(&db, 22);
-    let output = MyOutput::tracked_trait_fn(&db, input);
+    let input = new_input(&db, 22);
 
+    let output = salsa::with_session(&db, |session| {
+        MyOutput_TrackedTrait_tracked_trait_fn::in_session(session, session.adopt(input).unwrap())
+    })
+    .unwrap();
     assert_eq!(output, 88);
     db.assert_logs(expect![[r#"
         [
-            "salsa_event(WillExecute { database_key: MyOutput < 'db >::MyOutput_TrackedTrait_tracked_trait_fn(Id(0)) })",
+            "salsa_event(WillExecute { database_key: MyOutput_TrackedTrait_tracked_trait_fn(Id(0)) })",
         ]"#]]);
 }

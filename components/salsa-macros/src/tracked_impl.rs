@@ -39,7 +39,7 @@ struct AssociatedFunctionArguments<'syn> {
 
 impl Macro {
     fn try_generate(&self, mut impl_item: syn::ItemImpl) -> syn::Result<TokenStream> {
-        let mut member_items = std::mem::take(&mut impl_item.items);
+        let member_items = std::mem::take(&mut impl_item.items);
         let member_idents: HashSet<_> = member_items
             .iter()
             .filter_map(|item| match item {
@@ -52,6 +52,40 @@ impl Macro {
             })
             .collect();
         let mut companions = Vec::new();
+        // A method written for the proof (its first argument is a `Query`) is a function of the module, named as the jar of a method is,
+        // and is the same as one written there: it has no receiver, and nothing of the impl is in its body but the type that `Self` is.
+        let mut lifted = Vec::new();
+        let mut kept = Vec::with_capacity(member_items.len());
+        for mut member_item in member_items {
+            if let syn::ImplItem::Fn(fn_item) = &mut member_item
+                && self.is_query_form(fn_item)
+                && fn_item.attrs.iter().any(|attr| self.is_tracked_attr(attr))
+            {
+                let trait_ = match &impl_item.trait_ {
+                    Some((path, _)) if impl_item.modifiers.polarity.is_none() => {
+                        Some((path, &member_idents))
+                    }
+                    _ => None,
+                };
+                let mut change = ChangeSelfPath::new(&impl_item.self_ty, trait_);
+                change.visit_impl_item_fn_mut(fn_item);
+                let mut sig = fn_item.sig.clone();
+                sig.ident = self.jar_name(&impl_item, &fn_item.sig.ident)?;
+                let mut attrs = fn_item.attrs.clone();
+                attrs.push(syn::parse_quote!(#[allow(non_snake_case)]));
+                lifted.push(syn::ItemFn {
+                    attrs,
+                    vis: fn_item.vis.clone(),
+                    modifiers: fn_item.modifiers.clone(),
+                    sig,
+                    block: Box::new(fn_item.block.clone()),
+                });
+            } else {
+                kept.push(member_item);
+            }
+        }
+        let mut member_items = kept;
+        companions.extend(lifted.into_iter().map(|item| item.into_token_stream()));
         for member_item in &mut member_items {
             self.modify_member(&impl_item, member_item, &member_idents, &mut companions)?;
         }
@@ -311,6 +345,21 @@ impl Macro {
             None => format!("{type_name}_{method}"),
         };
         Ok(syn::Ident::new(&name, method.span()))
+    }
+
+    /// Whether the method is written for the proof: no receiver, and a `Query` as the first argument.
+    fn is_query_form(&self, fn_item: &syn::ImplItemFn) -> bool {
+        let Some(syn::FnArg::Typed(first)) = fn_item.sig.inputs.first() else {
+            return false;
+        };
+        let syn::Type::Reference(reference) = &*first.ty else {
+            return false;
+        };
+        matches!(
+            &*reference.elem,
+            syn::Type::Path(path)
+                if path.path.segments.last().is_some_and(|segment| segment.ident == "Query")
+        )
     }
 
     fn is_tracked_attr(&self, attr: &syn::Attribute) -> bool {
