@@ -50,32 +50,61 @@ struct MyInput {
 }
 
 #[salsa::tracked(returns(clone), lru = 8)]
-fn get_hot_potato(db: &impl Needs, input: MyInput) -> Arc<HotPotato> {
-    db.push_log(format!("get_hot_potato({:?})", input.field(db)));
-    Arc::new(HotPotato::new(input.field(db)))
+fn get_hot_potato<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> Arc<HotPotato> {
+    let field = MyInput::field_in(query.slotted(input), query);
+    query.db().push_log(format!("get_hot_potato({field:?})"));
+    Arc::new(HotPotato::new(field))
 }
 
 #[salsa::tracked(returns(copy))]
-fn get_hot_potato2(db: &impl Needs, input: MyInput) -> u32 {
-    db.push_log(format!("get_hot_potato2({:?})", input.field(db)));
-    get_hot_potato(db, input).0
+fn get_hot_potato2<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    let field = MyInput::field_in(query.slotted(input), query);
+    query.db().push_log(format!("get_hot_potato2({field:?})"));
+    get_hot_potato::in_query(query, input).0
 }
 
 fn load_n_potatoes() -> usize {
     N_POTATOES.with(|n| n.load(Ordering::SeqCst))
 }
 
+fn new_input(db: &LoggerDatabase, field: u32) -> MyInput {
+    salsa::with_session(db, |session| {
+        session
+            .detach(MyInput::new_in(session, field).key())
+            .to_db(db)
+    })
+    .unwrap()
+}
+
+/// The id of the potato that the input has.
+fn potato(db: &LoggerDatabase, input: MyInput) -> u32 {
+    salsa::with_session(db, |session| {
+        get_hot_potato::in_session(session, session.adopt(input).unwrap()).0
+    })
+    .unwrap()
+}
+
+fn potato2(db: &LoggerDatabase, input: MyInput) -> u32 {
+    salsa::with_session(db, |session| {
+        get_hot_potato2::in_session(session, session.adopt(input).unwrap())
+    })
+    .unwrap()
+}
+
 #[test]
 fn lru_works() {
     let mut db = LoggerDatabase::default();
     assert_eq!(load_n_potatoes(), 0);
-
     for i in 0..32u32 {
-        let input = MyInput::new(&db, i);
-        let p = get_hot_potato(&db, input);
-        assert_eq!(p.0, i);
+        let input = new_input(&db, i);
+        assert_eq!(potato(&db, input), i);
     }
-
     assert_eq!(load_n_potatoes(), 32);
     // trigger the GC
     db.synthetic_write(salsa::Durability::HIGH);
@@ -86,27 +115,24 @@ fn lru_works() {
 fn lru_can_be_changed_at_runtime() {
     let mut db = LoggerDatabase::default();
     assert_eq!(load_n_potatoes(), 0);
-
-    let inputs: Vec<(u32, MyInput)> = (0..32).map(|i| (i, MyInput::new(&db, i))).collect();
-
+    let inputs: Vec<(u32, MyInput)> = (0..32).map(|i| (i, new_input(&db, i))).collect();
     for &(i, input) in inputs.iter() {
-        let p = get_hot_potato(&db, input);
-        assert_eq!(p.0, i);
+        assert_eq!(potato(&db, input), i);
     }
-
     assert_eq!(load_n_potatoes(), 32);
+
     // trigger the GC
     db.synthetic_write(salsa::Durability::HIGH);
     assert_eq!(load_n_potatoes(), 8);
 
     get_hot_potato::set_lru_capacity(&mut db, 16);
     assert_eq!(load_n_potatoes(), 8);
-    for &(i, input) in inputs.iter() {
-        let p = get_hot_potato(&db, input);
-        assert_eq!(p.0, i);
-    }
 
+    for &(i, input) in inputs.iter() {
+        assert_eq!(potato(&db, input), i);
+    }
     assert_eq!(load_n_potatoes(), 32);
+
     // trigger the GC
     db.synthetic_write(salsa::Durability::HIGH);
     assert_eq!(load_n_potatoes(), 16);
@@ -114,12 +140,12 @@ fn lru_can_be_changed_at_runtime() {
     // Special case: setting capacity to zero disables LRU
     get_hot_potato::set_lru_capacity(&mut db, 0);
     assert_eq!(load_n_potatoes(), 16);
-    for &(i, input) in inputs.iter() {
-        let p = get_hot_potato(&db, input);
-        assert_eq!(p.0, i);
-    }
 
+    for &(i, input) in inputs.iter() {
+        assert_eq!(potato(&db, input), i);
+    }
     assert_eq!(load_n_potatoes(), 32);
+
     // trigger the GC
     db.synthetic_write(salsa::Durability::HIGH);
     assert_eq!(load_n_potatoes(), 32);
@@ -136,12 +162,11 @@ fn lru_keeps_dependency_info() {
     // Invoke `get_hot_potato2` 33 times. This will (in turn) invoke
     // `get_hot_potato`, which will trigger LRU after 8 executions.
     let inputs: Vec<MyInput> = (0..(capacity + 1))
-        .map(|i| MyInput::new(&db, i as u32))
+        .map(|i| new_input(&db, i as u32))
         .collect();
 
     for (i, input) in inputs.iter().enumerate() {
-        let x = get_hot_potato2(&db, *input);
-        assert_eq!(x as usize, i);
+        assert_eq!(potato2(&db, *input) as usize, i);
     }
 
     db.synthetic_write(salsa::Durability::HIGH);
@@ -152,8 +177,7 @@ fn lru_keeps_dependency_info() {
 
     // calling `get_hot_potato2(0)` has to check that `get_hot_potato(0)` is still valid;
     // even though we've evicted it (LRU), we find that it is still good
-    let p = get_hot_potato2(&db, *inputs.first().unwrap());
-    assert_eq!(p, 0);
+    assert_eq!(potato2(&db, *inputs.first().unwrap()), 0);
     db.assert_logs_len(0);
 }
 
@@ -162,9 +186,13 @@ fn eviction_defaults_to_lru() {
     trait LocalNeeds: Needs + salsa::Has<read> {}
 
     #[salsa::tracked(returns(copy), eviction(capacity = 1))]
-    fn read(db: &impl LocalNeeds, input: MyInput) -> u32 {
-        db.push_log(format!("read({})", input.field(db)));
-        input.field(db)
+    fn read<'db, 'b>(
+        query: &salsa::Query<'db, 'b, impl LocalNeeds>,
+        input: salsa::Branded<'db, 'b, MyInput>,
+    ) -> u32 {
+        let field = MyInput::field_in(query.slotted(input), query);
+        query.db().push_log(format!("read({field})"));
+        field
     }
 
     // The query is local to the test, so the database that runs it is too.
@@ -173,19 +201,33 @@ fn eviction_defaults_to_lru() {
     impl LocalNeeds for LoggerDatabase {}
 
     let mut db = LoggerDatabase::default();
-    let [a, b, c] = [0, 1, 2].map(|field| MyInput::new(&db, field));
+    let [a, b, c] = salsa::with_session(&db, |session| {
+        [0, 1, 2].map(|field| {
+            session
+                .detach(MyInput::new_in(session, field).key())
+                .to_db(&db)
+        })
+    })
+    .unwrap();
+    let read_of = |db: &LoggerDatabase, input: MyInput| {
+        salsa::with_session(db, |session| {
+            read::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
     read::set_eviction_capacity(&mut db, 2);
-    read(&db, a);
-    read(&db, b);
-    read(&db, b);
-    read(&db, a);
-    read(&db, c);
+
+    read_of(&db, a);
+    read_of(&db, b);
+    read_of(&db, b);
+    read_of(&db, a);
+    read_of(&db, c);
     db.assert_logs_len(3);
 
     // Both A and B were revisited. LRU keeps A because it was read last.
     db.trigger_lru_eviction();
-    read(&db, a);
+    read_of(&db, a);
     db.assert_logs_len(0);
-    read(&db, b);
+    read_of(&db, b);
     db.assert_logs_len(1);
 }
