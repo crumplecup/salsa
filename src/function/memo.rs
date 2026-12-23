@@ -173,6 +173,7 @@ pub(super) enum SpilledAt {
 }
 
 /// The store of the database that a query is of: what a read of a spilled value is given.
+#[cfg(feature = "persistence")]
 pub(super) type SpillOf<C> =
     <<C as Configuration>::DbView as crate::storage_layout::HasJars>::Spill;
 
@@ -643,10 +644,10 @@ impl<C: Configuration> Memo<C> {
 
     /// The value, read back from `spill` (the database's store) if it was spilled.
     #[inline(always)]
-    pub(super) fn value(&self, spill: &SpillOf<C>) -> Option<&C::Output<'_>> {
+    pub(super) fn value(&self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&C::Output<'_>> {
         let value = match self.value.as_ref() {
             Some(value) => value,
-            None => self.decoded(spill)?,
+            None => self.decoded(zalsa)?,
         };
         Some(C::output_erasure().restore(value))
     }
@@ -659,14 +660,14 @@ impl<C: Configuration> Memo<C> {
     /// The value decoded from its bytes, which are read back from the store if it was spilled.
     #[cfg(feature = "persistence")]
     #[inline(never)]
-    fn decoded(&self, spill: &SpillOf<C>) -> Option<&C::Output<'static>> {
+    fn decoded(&self, zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&C::Output<'static>> {
         let spilled = self.spilled.as_ref()?;
         // A failed initializer leaves OnceLock empty, so repairing a
         // transient store failure allows the same memo to be retried.
         Some(
             spilled
                 .restored
-                .get_or_init(|| match restore::<C>(spill, &spilled.at) {
+                .get_or_init(|| match restore::<C>(zalsa, &spilled.at) {
                     Ok(value) => value,
                     Err(error) => error.throw(),
                 }),
@@ -676,7 +677,7 @@ impl<C: Configuration> Memo<C> {
     /// Without persistence a value is only ever held as computed.
     #[cfg(not(feature = "persistence"))]
     #[inline(always)]
-    fn decoded(&self, _spill: &SpillOf<C>) -> Option<&C::Output<'static>> {
+    fn decoded(&self, _zalsa: &crate::zalsa::Zalsa<C::DbView>) -> Option<&C::Output<'static>> {
         None
     }
 
@@ -886,19 +887,19 @@ impl<C: Configuration> Memo<C> {
 #[cfg(feature = "persistence")]
 #[track_caller]
 fn restore<C: Configuration>(
-    spill: &SpillOf<C>,
+    zalsa: &crate::zalsa::Zalsa<C::DbView>,
     at: &SpilledAt,
 ) -> Result<C::Output<'static>, crate::SpillError> {
     let fetched;
     let bytes: &[u8] = match at {
         SpilledAt::Held(bytes) => bytes,
         SpilledAt::Stored(key) => {
-            fetched = crate::spill::read(spill, C::DEBUG_NAME, *key)?;
+            fetched = crate::spill::read(zalsa.spill(), C::DEBUG_NAME, *key)?;
             &fetched
         }
     };
-    // The value may name rows of the table of the database that is reading it.
-    let _rows = crate::rows::Scope::reading_attached();
+    // The value may name rows of the table of the database that is reading it: the one `zalsa` is the state of.
+    let _rows = crate::rows::Scope::reading(&crate::rows::RowsIngredient::table_of(zalsa));
     // What is decoded is the value of a memo, which the walk of the memos keeps the handles of.
     let _decoding = crate::restoring::Decoding::of_a_value_the_walk_keeps();
     match C::deserialize(&mut rmp_serde::Deserializer::from_read_ref(bytes)) {
@@ -1383,7 +1384,7 @@ mod publication_tests {
         }));
         assert!(failure.is_err());
         assert_eq!(original, "original");
-        assert_eq!(replacement.value(&crate::NoSpill).unwrap(), "replacement");
+        assert_eq!(replacement.value(zalsa).unwrap(), "replacement");
         let memo = Box::new(Memo::new(
             Some("latest".to_owned()),
             zalsa.current_revision(),
@@ -1392,8 +1393,8 @@ mod publication_tests {
         let (latest, retired) = ingredient.insert_memo_into_table_for(key.as_id(), memo, &slot);
         drop(retired);
         assert_eq!(original, "original");
-        assert_eq!(replacement.value(&crate::NoSpill).unwrap(), "replacement");
-        assert_eq!(latest.value(&crate::NoSpill).unwrap(), "latest");
+        assert_eq!(replacement.value(zalsa).unwrap(), "replacement");
+        assert_eq!(latest.value(zalsa).unwrap(), "latest");
     }
 }
 

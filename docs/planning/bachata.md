@@ -919,7 +919,9 @@ and `KeptMemo::written` take the store as a token (`zalsa.spill()`), so `SpillSt
 build it with `Memo::new(Some(value))`, but a `&Memo` does not remember that, so a proof would need the memo table to return the value it was
 given, a change to the table's insert. The fetch asks the memo for its value once (`value(spill)`), and a memo with none (which the producers do
 not make) is fetched again from a cold, out-of-line function; the hot path pays one branch (`tracked_fetch` 240 -> 243, 1.25%, persistence).
-Still open: `Held` proper (the table returns the stored value), and the decode token that `rows::Scope::reading_attached` needs (rows Stage A).
+Still open: `Held` proper (the table returns the stored value).
+
+Rows Stage A done (2026-12-22): `Memo::value` and `KeptMemo::written` take the `Zalsa` (which holds the store and the rows ingredient) instead of the store, and a decode enters its rows `Scope` from `RowsIngredient::table_of(zalsa)`. `Scope::reading_attached`, `attach::attached_rows` and the `ATTACHED_ROWS` thread-local (an `Arc` clone and a swap at every attach) are gone, so a decode no longer depends on `attach`. `tracked_fetch` (persistence, cgu=1) 243 -> 216 instructions, because the attach no longer makes the clone. Underneath, the rows context is still the thread-local `Scope`; B and C remove it.
 
 
 ### The rows context: a named floor, and what promotes it (2026-12-22)

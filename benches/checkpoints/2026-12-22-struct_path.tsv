@@ -59,3 +59,8 @@ accumulated-cells-before-69fa9f9f-default	accumulate_rerun	3267.0
 accumulated-cells-before-69fa9f9f-default	rerun	2500.9
 accumulated-cells-default	accumulate_rerun	3012.0
 accumulated-cells-default	rerun	2535.7
+spill-token-3	tracked_fetch	243.0
+spill-token-3	interned_fetch	241.0
+rows-token	tracked_fetch	216.0
+rows-token	tracked_field	78.0
+rows-token	rerun	2879.5

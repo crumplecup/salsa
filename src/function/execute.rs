@@ -620,7 +620,7 @@ where
         // Dated as the value before it when it is that value, as a computed result is.
         if let Some(old) = opt_old_memo
             // Decoded to be compared, as a run's value is compared with them: a restored memo nothing has read is still bytes.
-            && let (Some(before), Some(value)) = (old.value(zalsa.spill()), memo.value(zalsa.spill()))
+            && let (Some(before), Some(value)) = (old.value(zalsa), memo.value(zalsa))
             && C::values_equal(before, value)
             && memo.header.revisions.durability >= old.header.revisions.durability
         {
@@ -891,7 +891,7 @@ where
                 memo
             });
 
-            let last_provisional_value = last_provisional_memo.value(zalsa.spill());
+            let last_provisional_value = last_provisional_memo.value(zalsa);
 
             let last_provisional_value = last_provisional_value.expect(
                 "`fetch_cold_cycle` should have inserted a provisional memo with Cycle::initial",

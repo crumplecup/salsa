@@ -511,13 +511,6 @@ impl Scope {
         Self::enter(table, false)
     }
 
-    /// Rows may be read, from the table of the database that is attached to this thread (a query is being run): the scope a value
-    /// that was saved is decoded in. `None` where no database is attached, and a row that the value names is then not found.
-    pub(crate) fn reading_attached() -> Option<Self> {
-        let table = crate::attach::attached_rows()?;
-        Some(Self::reading(&table))
-    }
-
     /// No rows: what is written inside is written in full, and a row that is named inside is not found.
     pub(crate) fn none() -> Self {
         Self(CONTEXT.with(|it| it.replace(None)))

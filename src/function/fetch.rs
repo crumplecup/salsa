@@ -115,7 +115,7 @@ where
         };
 
         // The memo that was found or refreshed holds a value, which it says: one that somehow does not is refreshed again.
-        let Some(memo_value) = memo.value(zalsa.spill()) else {
+        let Some(memo_value) = memo.value(zalsa) else {
             return self.read_slot_again(db, zalsa_local, id);
         };
         self.finish_read(zalsa_local, id, memo, memo_value)
@@ -164,7 +164,7 @@ where
             let memo = self.refresh_memo_cold::<true>(db, zalsa_local, id);
             #[cfg(feature = "persistence")]
             memo.header.record_read(zalsa_local, key);
-            if let Some(value) = memo.value(zalsa.spill()) {
+            if let Some(value) = memo.value(zalsa) {
                 return self.finish_read(zalsa_local, id, memo, value);
             }
         }
@@ -446,7 +446,7 @@ where
                 let initial_value = C::cycle_initial(
                     db,
                     id,
-                    last_provisional_memo.and_then(|memo| memo.value(zalsa.spill())),
+                    last_provisional_memo.and_then(|memo| memo.value(zalsa)),
                     C::id_to_input(zalsa, id),
                 );
 

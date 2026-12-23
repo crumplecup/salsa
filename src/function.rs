@@ -897,7 +897,7 @@ where
         if let Some(bytes) = memo.encoded(zalsa.spill()) {
             return Some(crate::variants::of_bytes(&bytes));
         }
-        let value = memo.value(zalsa.spill())?;
+        let value = memo.value(zalsa)?;
         crate::variants::of_serialized(|serializer| C::serialize(value, serializer))
     }
 

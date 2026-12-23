@@ -450,6 +450,7 @@ pub struct Zalsa<Db: crate::storage_layout::HasJars> {
     events: Option<<Db as crate::storage_layout::HasJars>::Events>,
 
     /// Where this database spills the values of its memos: a read of one is given it.
+    #[cfg(feature = "persistence")]
     spill: <Db as crate::storage_layout::HasJars>::Spill,
 
     #[cfg(feature = "persistence")]
@@ -530,6 +531,8 @@ impl<Db: Database> Zalsa<Db> {
         spill: <Db as crate::storage_layout::HasJars>::Spill,
         jars: Db::Jars,
     ) -> Self {
+        #[cfg(not(feature = "persistence"))]
+        let _ = spill;
         #[cfg(all(feature = "accumulator", feature = "persistence"))]
         let has_accumulators = {
             let mut any = false;
@@ -562,6 +565,7 @@ impl<Db: Database> Zalsa<Db> {
             #[cfg(feature = "persistence")]
             held_layers: Vec::new(),
             events,
+            #[cfg(feature = "persistence")]
             spill,
             #[cfg(feature = "persistence")]
             ownership_resolvers: Default::default(),
@@ -620,6 +624,7 @@ impl<Db: Database> Zalsa<Db> {
     }
 
     /// The store that this database spills to: the token for reading a value that was spilled to it.
+    #[cfg(feature = "persistence")]
     #[inline(always)]
     pub(crate) fn spill(&self) -> &<Db as crate::storage_layout::HasJars>::Spill {
         &self.spill

@@ -24,10 +24,7 @@ pub(super) trait KeptMemo {
     fn holds_value(&self) -> bool;
     fn holds_bytes(&self) -> bool;
     /// The ids the value holds, decoded from its bytes if it is not in memory; `None` if it cannot be.
-    fn written(
-        &self,
-        spill: &<Self::Db as crate::storage_layout::HasJars>::Spill,
-    ) -> Option<Vec<Id>>;
+    fn written(&self, zalsa: &Zalsa<Self::Db>) -> Option<Vec<Id>>;
 }
 
 /// A query as keeping sees it.
@@ -224,7 +221,7 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
             && (!persist || {
                 // A scalar result carrying tracked handles still requires the
                 // native creators to establish live fields before publication.
-                memo.written(zalsa.spill()).is_some_and(|ids| {
+                memo.written(zalsa).is_some_and(|ids| {
                     ids.into_iter().all(|id| {
                         !zalsa
                             .ingredient_at(zalsa.ingredient_index(id))
@@ -280,7 +277,7 @@ pub(super) fn keep_variants<Db: Database, S: KeepSource<Db>>(
             if !persist {
                 return Some(read);
             }
-            for held in memo.written(zalsa.spill())? {
+            for held in memo.written(zalsa)? {
                 let index = zalsa.ingredient_index(held);
                 let ingredient = zalsa.ingredient_at(index);
                 if ingredient.is_tracked_struct() {
@@ -328,18 +325,16 @@ impl<C: super::Configuration> KeptMemo for super::memo::Memo<C> {
         self.spilled.is_some()
     }
 
-    fn written(
-        &self,
-        spill: &<C::DbView as crate::storage_layout::HasJars>::Spill,
-    ) -> Option<Vec<Id>> {
-        match self.value(spill) {
+    fn written(&self, zalsa: &Zalsa<C::DbView>) -> Option<Vec<Id>> {
+        match self.value(zalsa) {
             Some(value) => {
                 crate::variants::ids_written(|serializer| C::serialize(value, serializer))
             }
             None => {
-                let _rows = crate::rows::Scope::reading_attached();
+                let _rows =
+                    crate::rows::Scope::reading(&crate::rows::RowsIngredient::table_of(zalsa));
                 let decoded = C::deserialize(&mut rmp_serde::Deserializer::from_read_ref(
-                    self.encoded(spill)?.as_ref(),
+                    self.encoded(zalsa.spill())?.as_ref(),
                 ))
                 .ok()?;
                 crate::variants::ids_written(|serializer| C::serialize(&decoded, serializer))
