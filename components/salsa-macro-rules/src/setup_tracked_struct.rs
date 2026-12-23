@@ -501,6 +501,18 @@ macro_rules! setup_tracked_struct {
                     f.finish()
                 }
 
+                /// This struct with the values of its fields, which are read in the session, as something that is `Debug`.
+                pub fn debug_in<'b, $Db>(
+                    slot: $zalsa::Slotted<'_db, 'b, Self>,
+                    session: &$zalsa::Session<'_db, 'b, $Db>,
+                ) -> impl ::std::fmt::Debug + '_db
+                where
+                    $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
+                    $(for<$db_lt> $field_ty: ::std::fmt::Debug),*
+                {
+                    Self::debug(<Self as $zalsa::FromId>::from_id(slot.id()), session.db())
+                }
+
                 /// This struct with the values of its fields, which are read from `db`, as something that is `Debug`.
                 pub fn debug<$Db>(self, db: &'_db $Db) -> impl ::std::fmt::Debug + '_db
                 where

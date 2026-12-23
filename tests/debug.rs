@@ -1,10 +1,11 @@
 //! Test that `DeriveWithDb` is correctly derived.
 
 use expect_test::expect;
-use salsa::{Database, Setter};
+use salsa::Setter;
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = TestDb>
     + salsa::Has<MyInput>
     + salsa::Has<ComplexStruct>
     + salsa::Has<leak_debug_string>
@@ -51,23 +52,38 @@ struct ComplexStruct {
 
 #[test]
 fn input() {
-    TestDb::default().attach(|db| {
-        let input = MyInput::new(db, 22);
+    let db = TestDb::default();
+    salsa::with_session(&db, |session| {
+        let input = MyInput::new_in(session, 22);
         let not_salsa = NotSalsa {
             field: "it's salsa time".to_string(),
         };
-        let complex_struct = ComplexStruct::new(db, input, not_salsa);
+        let input_plain = session.detach(input.key()).to_db(&db);
+        let complex_struct = ComplexStruct::new_in(session, input_plain, not_salsa);
 
         // debug includes all fields of the struct (a salsa struct inside one is shown by its id)
-        let actual = format!("{:?}", complex_struct.debug(db));
+        let actual = format!("{:?}", ComplexStruct::debug_in(complex_struct, session));
         let expected = expect![[r#"ComplexStruct { [salsa id]: Id(80), my_input: MyInput { [salsa id]: Id(0) }, not_salsa: NotSalsa { field: "it's salsa time" } }"#]];
         expected.assert_eq(&actual);
     })
+    .unwrap();
 }
 
 #[salsa::tracked(returns(clone))]
-fn leak_debug_string(db: &impl Needs, input: MyInput) -> String {
-    format!("{:?}", input.debug(db))
+fn leak_debug_string<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> String {
+    format!("{:?}", MyInput::debug_in(query.slotted(input), query))
+}
+
+fn new_input(db: &TestDb, field: u32) -> MyInput {
+    salsa::with_session(db, |session| {
+        session
+            .detach(MyInput::new_in(session, field).key())
+            .to_db(db)
+    })
+    .unwrap()
 }
 
 /// Test that field reads that occur as part of `Debug` are not tracked.
@@ -76,10 +92,15 @@ fn leak_debug_string(db: &impl Needs, input: MyInput) -> String {
 #[test]
 fn untracked_dependencies() {
     let mut db = TestDb::default();
+    let input = new_input(&db, 22);
+    let leak = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            leak_debug_string::in_session(session, session.adopt(input).unwrap())
+        })
+        .unwrap()
+    };
 
-    let input = MyInput::new(&db, 22);
-
-    let s = leak_debug_string(&db, input);
+    let s = leak(&db);
     expect![[r#"
         "MyInput { [salsa id]: Id(0), field: 22 }"
     "#]]
@@ -89,29 +110,40 @@ fn untracked_dependencies() {
 
     // check that we reuse the cached result for debug string
     // even though the dependency changed.
-    let s = leak_debug_string(&db, input);
+    let s = leak(&db);
     assert!(s.contains(", field: 22 }"));
 }
 
 #[salsa::tracked(returns(copy))]
-fn dep_a(db: &impl Needs, input: MyInput) -> u32 {
-    input.field(db)
+fn dep_a<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    MyInput::field_in(query.slotted(input), query)
 }
 
 #[salsa::tracked(returns(copy))]
-fn dep_b(db: &impl Needs, input: MyInput) -> u32 {
-    input.field(db)
+fn dep_b<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
+    MyInput::field_in(query.slotted(input), query)
 }
 
 #[salsa::tracked(returns(copy))]
-fn debug_branch_query(db: &impl Needs, selector: MyInput, a: MyInput, b: MyInput) -> u32 {
+fn debug_branch_query<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    selector: salsa::Branded<'db, 'b, MyInput>,
+    a: salsa::Branded<'db, 'b, MyInput>,
+    b: salsa::Branded<'db, 'b, MyInput>,
+) -> u32 {
     // `Debug` for salsa structs is explicitly untracked; branching on it is unsound.
     // This test demonstrates it can break the backdate invariant.
-    let s = format!("{:?}", selector.debug(db));
+    let s = format!("{:?}", MyInput::debug_in(query.slotted(selector), query));
     if s.contains("field: 0") {
-        dep_a(db, a)
+        *dep_a::in_query(query, a)
     } else {
-        dep_b(db, b)
+        *dep_b::in_query(query, b)
     }
 }
 
@@ -121,26 +153,36 @@ fn debug_branch_query(db: &impl Needs, selector: MyInput, a: MyInput, b: MyInput
 #[cfg_attr(debug_assertions, should_panic(expected = "returned the same value"))]
 fn debug_branch_can_trip_backdate_assertion() {
     let mut db = TestDb::default();
-
-    let selector = MyInput::new(&db, 0);
-    let a = MyInput::new(&db, 0);
-    let b = MyInput::new(&db, 0);
+    let selector = new_input(&db, 0);
+    let a = new_input(&db, 0);
+    let b = new_input(&db, 0);
+    let branch = |db: &TestDb| {
+        salsa::with_session(db, |session| {
+            debug_branch_query::in_session(
+                session,
+                session.adopt(selector).unwrap(),
+                session.adopt(a).unwrap(),
+                session.adopt(b).unwrap(),
+            )
+        })
+        .unwrap()
+    };
 
     // R1: depends on `a`, returns 0
-    assert_eq!(debug_branch_query(&db, selector, a, b), 0);
+    assert_eq!(branch(&db), 0);
 
     // R2: force `debug_branch_query` to change (0 -> 1) so its memo's changed_at advances.
     a.set_field(&mut db).to(1);
-    assert_eq!(debug_branch_query(&db, selector, a, b), 1);
+    assert_eq!(branch(&db), 1);
 
     // R3: change back to 0; memo value is 0 but changed_at is now "recent".
     a.set_field(&mut db).to(0);
-    assert_eq!(debug_branch_query(&db, selector, a, b), 0);
+    assert_eq!(branch(&db), 0);
 
     // R4/R5: change `selector` (untracked) so the query switches to `b`, and change `a`
     // to force re-execution. New execution returns 0 (equal) but depends only on older `b`,
     // so `new.changed_at < old.changed_at` and backdating asserts.
     selector.set_field(&mut db).to(1);
     a.set_field(&mut db).to(1);
-    let _ = debug_branch_query(&db, selector, a, b);
+    let _ = branch(&db);
 }

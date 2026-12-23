@@ -411,6 +411,18 @@ macro_rules! setup_input_struct {
                     f.finish()
                 }
 
+                /// This struct with the values of its fields, which are read in the session, as something that is `Debug`.
+                pub fn debug_in<'s, 'b, $Db>(
+                    slot: $zalsa::Slotted<'s, 'b, Self>,
+                    session: &$zalsa::Session<'s, 'b, $Db>,
+                ) -> impl ::std::fmt::Debug + 's
+                where
+                    $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
+                    $(for<'__trivial_bounds> $field_ty: ::std::fmt::Debug),*
+                {
+                    Self::debug(<Self as $zalsa::FromId>::from_id(slot.id()), session.db())
+                }
+
                 /// This struct with the values of its fields, which are read from `db`, as something that is `Debug`.
                 pub fn debug<'db, $Db>(self, db: &'db $Db) -> impl ::std::fmt::Debug + 'db
                 where

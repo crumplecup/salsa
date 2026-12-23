@@ -399,6 +399,18 @@ macro_rules! setup_interned_struct {
                         )
                     }
                 )*
+
+                /// This struct with the values of its fields, as something that is `Debug`.
+                pub fn debug_in<'b, $Db>(
+                    slot: $zalsa::Slotted<$db_lt, 'b, Self>,
+                    session: &$zalsa::Session<$db_lt, 'b, $Db>,
+                ) -> impl ::std::fmt::Debug + $db_lt
+                where
+                    $Db: $zalsa::Database + $zalsa::StoresJar<$zalsa_struct::JarImpl<$Configuration>>,
+                    $(for<'__trivial_bounds> $field_ty: ::std::fmt::Debug),*
+                {
+                    Self::debug(<Self as $zalsa::FromId>::from_id(slot.id()), session.db())
+                }
             }
 
             // Duplication can be dropped here once we no longer allow the `no_lifetime` hack

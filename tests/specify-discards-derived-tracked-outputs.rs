@@ -5,6 +5,7 @@ use salsa::{Database, EventKind, Setter, Storage};
 
 trait Needs:
     salsa::Database
+    + salsa::Identity<Is = EventDatabase>
     + salsa::Has<Owner<'static>>
     + salsa::Has<Input>
     + salsa::Has<Child<'static>>
@@ -81,60 +82,56 @@ struct Child<'db> {
 }
 
 #[salsa::tracked(returns(copy), specify)]
-fn overridable<'db>(db: &'db impl Needs, owner: Owner<'db>) -> salsa::Detached<Child<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({ Child::new(db, owner.value(db) + 10) })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn overridable<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    owner: salsa::Branded<'db, 'b, Owner<'db>>,
+) -> salsa::Detached<Child<'static>, EventDatabase> {
+    let value = Owner::value_in(query.slotted(owner), query);
+    query.detach(Child::new_in(query, value + 10).slotted().key())
 }
 
 #[salsa::tracked(returns(copy))]
-fn specify_over_derived_memo(db: &impl Needs, input: Input) -> salsa::Detached<Child<'static>, _> {
-    salsa::with_query(db, |query| {
-        query.detach(
-            query
-                .adopt({
-                    let owner = Owner::new(db, 1);
-                    if input.specify(db) {
-                        let replacement = Child::new(db, 99);
-                        overridable::specify(
-                            db,
-                            owner,
-                            query.detach(query.adopt(replacement).unwrap()),
-                        );
-                        replacement
-                    } else {
-                        overridable(db, owner).to_db(db)
-                    }
-                })
-                .unwrap(),
-        )
-    })
-    .unwrap()
+fn specify_over_derived_memo<'db, 'b>(
+    query: &salsa::Query<'db, 'b, impl Needs>,
+    input: salsa::Branded<'db, 'b, Input>,
+) -> salsa::Detached<Child<'static>, EventDatabase> {
+    let owner = Owner::new_in(query, 1);
+    if Input::specify_in(query.slotted(input), query) {
+        let replacement = Child::new_in(query, 99);
+        let replacement = query.detach(replacement.slotted().key());
+        overridable::specify_in(query, owner, replacement);
+        replacement
+    } else {
+        *overridable::in_query(query, owner.slotted().key())
+    }
 }
 
 #[test]
 fn specify_discards_tracked_outputs_of_derived_memo() {
     let mut db = EventDatabase::default();
-    let input = Input::new(&db, false);
+    let input = salsa::with_session(&db, |session| {
+        session
+            .detach(Input::new_in(session, false).key())
+            .to_db(&db)
+    })
+    .unwrap();
+    let value = |db: &EventDatabase| {
+        salsa::with_session(db, |session| {
+            let child =
+                specify_over_derived_memo::in_session(session, session.adopt(input).unwrap());
+            let child = session.slotted(session.attach::<Child<'static>>(child).unwrap());
+            Child::value_in(child, session)
+        })
+        .unwrap()
+    };
 
-    assert_eq!(
-        specify_over_derived_memo(&db, input).to_db(&db).value(&db),
-        11
-    );
+    assert_eq!(value(&db), 11);
     assert_eq!(db.will_discard.load(Ordering::Relaxed), 0);
     assert_eq!(db.did_discard.load(Ordering::Relaxed), 0);
 
     input.set_specify(&mut db).to(true);
 
-    assert_eq!(
-        specify_over_derived_memo(&db, input).to_db(&db).value(&db),
-        99
-    );
+    assert_eq!(value(&db), 99);
     assert_eq!(db.will_discard.load(Ordering::Relaxed), 1);
     assert_eq!(db.did_discard.load(Ordering::Relaxed), 1);
 }
